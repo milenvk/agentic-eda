@@ -20,8 +20,10 @@ writing any code), and each chapter's runnable demo is in `chapters/chNN/`.
   `design/04_implementation_design.adoc` fixes the low-level conventions: the frozen
   `EventBroker` surface, event naming, repository layout, additive evolution, and the
   demo and README conventions; `design/05_data_consistency_and_state_model.adoc` fixes
-  aggregate ownership, views, and ordering; and `design/06_customer_relations.adoc` fixes
-  the Customer Relations, `FrontDesk`, and `TripsView` contracts across Chapters 4 to 15.
+  aggregate ownership, views, and ordering; `design/06_customer_relations.adoc` fixes
+  the Customer Relations, `FrontDesk`, and `TripsView` contracts across Chapters 4 to 15; and
+  `design/07_scenarios.adoc` walks four key scenarios across all of them, specifying nothing
+  of its own.
   Follow them, and when a change contradicts them, update the design doc in the same
   change or stop and ask.
 - **Never commit.** Commits are the author's review checkpoint.

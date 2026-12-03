@@ -5,7 +5,8 @@
 // documents: 01_system_overview.adoc (components, domain map, identifiers),
 // 02_workflows_and_events.adoc (workflows + events), 03_chapter_mapping.adoc (chapter mapping),
 // 04_implementation_design.adoc (implementation surfaces and conventions),
-// 06_customer_relations.adoc (Customer Relations v3 specification). This document defines the
+// 06_customer_relations.adoc (Customer Relations v3 specification), 07_scenarios.adoc (key
+// scenarios walked end to end). This document defines the
 // architectural strategy for handling state, consistency, and ordering in a distributed,
 // eventually-consistent system.
 

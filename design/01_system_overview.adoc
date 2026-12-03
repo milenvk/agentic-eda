@@ -5,8 +5,8 @@
 // documents: 02_workflows_and_events.adoc (workflow catalog + event catalog),
 // 03_chapter_mapping.adoc (chapter-to-design mapping), 04_implementation_design.adoc
 // (implementation surfaces and conventions), 05_data_consistency_and_state_model.adoc
-// (consistency strategy), and 06_customer_relations.adoc (Customer Relations, FrontDesk, and
-// TripsView contracts).
+// (consistency strategy), 06_customer_relations.adoc (Customer Relations, FrontDesk, and
+// TripsView contracts), and 07_scenarios.adoc (key scenarios walked end to end).
 
 == Purpose and Ground Rules
 

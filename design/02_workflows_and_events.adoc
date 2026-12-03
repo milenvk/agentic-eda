@@ -4,8 +4,9 @@
 // Design documentation for the Travel Agency application built across the book. Companion
 // documents: 01_system_overview.adoc (components, domain map, glossary, identifiers),
 // 03_chapter_mapping.adoc (chapter mapping), 04_implementation_design.adoc (ports, activator, and
-// layout), 05_data_consistency_and_state_model.adoc (consistency and state model), and
-// 06_customer_relations.adoc (Customer Relations, FrontDesk, and TripsView contracts).
+// layout), 05_data_consistency_and_state_model.adoc (consistency and state model),
+// 06_customer_relations.adoc (Customer Relations, FrontDesk, and TripsView contracts), and
+// 07_scenarios.adoc (key scenarios walked end to end).
 
 == Workflow Catalog
 
@@ -407,45 +408,9 @@ sequenceDiagram
 
 ==== The ch 7 demonstration: two Paris runs
 
-Ch 7's practical runs W1 twice through steps 3, 4, 5, 7, and 9, with every agent up, no
-seeding, and real events; the audit consumer's recording of the first run is ch 12's historical
-event file and an optional replay shortcut for readers who skip the first run. The
-demonstration uses only what the book has introduced by ch 7, and it does not spend ch 9's
-lesson early: a lapsing hold is not a saga.
-
-*First run.* A customer asks for two travelers, New York to Paris, 12 to 15 March, a hotel in
-the 8th arrondissement. The Planner's hotel-search sub-agent finds one room in the 8th and flags
-it as the last room from the sim's rooms-left field; the validator settles arrival against
-check-in; the proposal carries three itineraries. The Negotiator argues each itinerary's stay
-with the hotel's agent, the barrier releases, and the customer sees three prices already argued
-down, with their validity. The customer chooses the 8th after twenty-five minutes. The
-reservation step holds the flight, and the hotel reservation fails (`ReservationFailed`): the
-last room is sold. `FrontDesk` delivers `ReservationFailed` to the customer ("sold out, your
-flight is held until 18:00, shall I look nearby?"); the customer answers "try the 16th", written by `FrontDesk`
-as `CustomerReplied`; the Booking agent commits it as `TripChanged` and asks planning again with
-the flight item marked as carried over. The Planner re-plans the stay only; the
-flight hold carries over; the customer chooses; the hotel is reserved; the run ends with the
-trip reserved, both holds in place. The human fixed it.
-
-*The lesson.* A practice, not a frequency claim, as a human agent would draw it from one case.
-The experiential Observer writes under `/trips/*/paris/hotel`: a hotel offer flagged as the last
-room was gone by the time the customer chose; when a hotel offer is flagged last room, carry a
-backup hotel on the stay item and tell the customer the offer's validity. The lesson is filed
-where it was learned, and the path scoping is the epistemic humility: one case earns a local
-practice, not a global rule. The lesson's wording varies by run; ch 12's fixtures pin it in
-tests.
-
-*Second run.* Another customer asks for the 8th on similar dates. The Planner hydrates the
-lesson at wake-up (ch 6's port, now filled) and its hotel-search sub-agent proposes the 8th
-room, flagged last room, with a backup in the 16th on the stay item; the customer is slow again;
-the reservation step tries the 8th, fails the same way, reserves the backup without asking, and
-the customer is told of both through `FrontDesk`, the failed hold and then `HotelReserved`; the run ends with the trip reserved.
-The world did not change; the handling did.
-
-*What the design supplies:* a rooms-left field on hotel inventory; a backup on the stay item;
-the reservation step falling back to a backup on failure; `booking.ReservationFailed`; hold
-expiry as a reservation status; a partial re-plan as a new request naming the items that carry
-over.
+Ch 7's practical runs W1 twice: a last hotel room lost while the customer decides, fixed by
+the customer the first time, and by a learned backup the second time. The runs are walked step
+by step in `07_scenarios.adoc` (Walk 3), with what the design supplies for them.
 
 ==== The ch 7 interrupt: a newer request mid-planning
 
