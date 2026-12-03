@@ -4,8 +4,9 @@
 // Design documentation for the Travel Agency application built across the book. Companion
 // documents: 01_system_overview.adoc (components, domain map, glossary, identifiers),
 // 02_workflows_and_events.adoc (workflows and event catalog), 03_chapter_mapping.adoc (chapter
-// mapping), 04_implementation_design.adoc (ports, activator, layout, and demo conventions), and
-// 05_data_consistency_and_state_model.adoc (aggregates, views, and ordering).
+// mapping), 04_implementation_design.adoc (ports, activator, layout, and demo conventions),
+// 05_data_consistency_and_state_model.adoc (aggregates, views, and ordering), and
+// 07_scenarios.adoc (key scenarios walked end to end).
 
 == Purpose, Component Naming, Trust Boundaries, and Scaling Rules
 
@@ -785,6 +786,10 @@ are the mirrored `customer.*` types written by `intake`.
 
 === Twelve Scenario Invariants (`Anna Morales`, `customer_id = 1`; `David Chen`, `customer_id = 2`)
 
+The invariants below are Customer Relations' test list. Four of them are also walked end to
+end across every context in `07_scenarios.adoc`, as each one's last sentence says.
+
+
 1. **Scenario 1 (Multi-turn single-chat journey, return, and approval):** Anna (`customer_id = 1`,
    `web_account_id = "anna"`) receives out-of-scope pizza refusal with zero tool calls, gathers
    missing origin and budget across turns, answers commission FAQ via `lookup_agency_faq` while
@@ -794,7 +799,7 @@ are the mirrored `customer.*` types written by `intake`.
    validity via `get_trip_status` (`TripsView` `/mcp`), approves any unexpired accumulated proposal
    (`ItineraryApproved`: `"selection is recorded"`), and reaches `status = "confirmed"` on
    `TripConfirmed` in Chapter 8+ (or `TripActionRefused` when returning after `Offer.valid_until`
-   in Variation 1a, or zero-LLM `PortalActionClicked` -> `OptionSelected` in Variation 1b).
+   in Variation 1a, or zero-LLM `PortalActionClicked` -> `OptionSelected` in Variation 1b). Its trip part, up to the approval, is walked in `07_scenarios.adoc`, Walk 1.
 2. **Scenario 2 (Three interleaved trips on one customer lane):** One message opens three
    `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
    with open proposals on two trips stages zero events: `reply_to_trip` needs a trip, so the
@@ -811,7 +816,7 @@ are the mirrored `customer.*` types written by `intake`.
    approves by Email (the quoted proposal removed by `EmailChannel`'s splitter, and the proposal
    resolved from the reference in the subject), and on `servicing.HotelSoldOut` in
    Chapter 9 receives one dual SMS + Email alert via `RebookingProposed` (never double-firing
-   `DisruptionAlerted`), reaching `status = "confirmed"` on replacement confirmation.
+   `DisruptionAlerted`), reaching `status = "confirmed"` on replacement confirmation. Its part up to the approval is walked in `07_scenarios.adoc`, Walk 2; its disruption is the saga of Walk 4.
 4. **Scenario 4 (Return weeks later on a new channel after compaction):** After `Observer` compacts
    earlier turns into `/customers/1/narrative` (`compacted_through_seq = S`), a fresh Email `"book
    the Tokyo one"` calls `TripsView` `list_customer_trips(customer_id=1)`, detects two matching
@@ -851,7 +856,7 @@ are the mirrored `customer.*` types written by `intake`.
     is published as `EmailCustomerSent(customer_id=2, ...)`, a customer's message whatever
     its wording; unknown SMS returns fixed HTTP refusal at `SmsChannel`; and David querying or
     acting on Anna's trip 43 gets `404` at `TripsView`/`WebPortal`, a tool message at
-    `FrontDesk` when he names its reference, and pre-LLM `TripActionRefused` at `BookingAgent`.
+    `FrontDesk` when he names its reference, and pre-LLM `TripActionRefused` at `BookingAgent`. Its mail and SMS refusals are walked in `07_scenarios.adoc`, Walk 2.
 11. **Scenario 11 (`30m` reminder and pre-compaction dispute proof):** `BookingAgent` schedules
     `CustomerFollowUpDue` -> emits `FollowUpRequested` -> `FrontDesk` sends `SmsFrontDeskSent`;
     weeks later (`S > decision_seq`), `get_trip_status`, called with the reference of trip 92,
@@ -863,4 +868,4 @@ are the mirrored `customer.*` types written by `intake`.
     `ApprovalRequested`, so the workflow keeps one correlation id through the human step; on `TripConfirmed`,
     `FrontDesk` resolves the originating channel by that id (`"chat"`) and delivers both
     `ChatFrontDeskSent` and `EmailFrontDeskSent`, while `TripsView` serves REST and `/mcp` reads in
-    `< 20ms` even while `BookingAgent` restarts.
+    `< 20ms` even while `BookingAgent` restarts. Its approval part is walked in `07_scenarios.adoc`, Walk 4.
