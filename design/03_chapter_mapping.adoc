@@ -5,8 +5,9 @@
 // documents: 01_system_overview.adoc (components, domain map, identifiers),
 // 02_workflows_and_events.adoc (workflows + events), 04_implementation_design.adoc
 // (implementation surfaces and conventions), 05_data_consistency_and_state_model.adoc
-// (consistency strategy). This table is the summary of those four; they are the authority
-// where a row and a document differ.
+// (consistency strategy), 06_customer_relations.adoc (Customer Relations v3 specification).
+// This table is the summary of those five; they are the authority where a row and a document
+// differ.
 
 == The Three Mapping Types
 
@@ -23,7 +24,8 @@ Every chapter still ends with the working system one increment richer; the type 
 carries the narrative. Components grow by addition (01_system_overview.adoc, ground rules):
 the column "Selected for the first time" lists the components whose code first runs in that
 chapter, and "Switched on" the behaviour the chapter adds to components already running
-and enables in its compose file. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
+and enables in its compose file. The environment variable behind each Customer Relations switch is named in the
+flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
 named in the catalog (02_workflows_and_events.adoc); the fixed points of the spine are the
 customer's decision in ch 3, `booking.TripConfirmed` in ch 8 with the customer reference, and
 payment offstage until ch 10.
@@ -42,7 +44,7 @@ payment offstage until ch 10.
   over LiteLLM publishing the book's proposal shape with one itinerary), `EventBroker` port,
   Kafka adapter (one topic per context, per-key lanes with watermark commits, a null record key
   until ch 2), audit consumer (subscribed to each type by its constant until ch 4's
-  subscribe-all), first compose file
+  context-prefix subscriptions), first compose file
 | The round trip
 | Decoupling, durability, pub/sub, reply by subscription (causation by request id), second
   consumer at zero producer cost
@@ -111,75 +113,101 @@ payment offstage until ch 10.
 
 | 4
 | Workflow
-| W1 step 1 for chat; W3's inspiration path; W2 complete (support edge) (revamped 2026-11-18)
-| Front Desk (the Customer Relations hybrid conversational channel agent: chat UI shell out of
-  the page budget, multi-turn dialogue loop and open-host request publishing in it, writer of
-  Customer and Conversation in PostgreSQL holding transcript + correlation pointers `trip_id`,
-  `latest_proposal_id`, `pending_question` with zero `Trip` field duplication, delivery by
-  subscription), Destination Inspiration crew (CrewAI, in `destination`, answering
-  `destination.InspirationRequested` with `destination.SuggestionPackReady` via `output_pydantic`
-  inside FastAPI + `eda.attach`, zero PDF/MinIO dependency yet), support adapter and Support Desk
-  AaaS sim (the first component not our code)
-| The Booking agent's read-only `/mcp` endpoint (`mcp==2.2.0` streamable HTTP exposing `get_trip`
-  for live `Trip` status and offer-validity checks while all `Trip` mutations stay on
-  `EventBroker`), the Audit Consumer upgraded to `subscribe("*")`, `customer.CustomerNotified`,
+| W1 step 1 for chat; W3's inspiration path; S3 complete (the support request)
+| `ChatChannel` (Customer Relations edge app, HTTP + WebSocket over `LiveRelay`), `FrontDesk`
+  (PydanticAI tool-using conversational agent over `FunctionModel` + LiteLLM, headless on
+  `EventBroker`, writer of `Customer` and the append-only `MessageLog` in PostgreSQL over one
+  shared `Journal` under unified namespace `"FrontDesk:customers"`, pre-seeded by the one-shot `front-desk-prepare` step with
+  `Anna Morales` and `David Chen`), `TripsView` (`booking`, read-only REST and `/mcp` over
+  `StateView` on `trips`, committed rows only, and leaving out the blank `Trip` of a rejected request),
+  `DestinationInspirationAgent` (CrewAI, in `destination`, answering
+  `destination.InspirationRequested` with a narrow `SuggestionPackDraft` on `output_pydantic`
+  stamped deterministically onto `destination.SuggestionPackReady` inside FastAPI + `eda.attach`,
+  zero PDF/MinIO dependency yet), `SupportAdapter` and Support Desk AaaS sim (the first component
+  not written as agency code)
+| `CUSTOMER_RELATIONS_ENABLED=1` and `PROMPT_VERSION=v2` (`reply.v2.md` rendering all accumulated
+  proposals with `Offer.valid_until` expiry status) on `BookingAgent`, `booking.TripActionRefused`,
+  `customer.ChatCustomerSent` and `customer.ChatFrontDeskSent`,
   `destination.InspirationRequested` and `destination.SuggestionPackReady`,
-  `support.SupportRequested` and `support.SupportTicketResolved`; the multi-turn chat path end to
-  end
-| Hybrid conversational edge (not a stateless reflex router: synchronous greetings, guardrails,
-  slot gathering, local policy FAQs, and read-only `Trip` MCP lookups in chat; open-host request
-  publishing when crossing a bounded context; `CustomerReplied` carries raw `words` and
-  `answering` context so two LLMs read in two bounded contexts; `Conversation` holds correlation
-  pointers rather than shadow `Trip` state; delivery by subscription), the customer and
-  destination and support contexts by the boundary test, polyglot capability growth on CrewAI
-  beside ADK and LangGraph, subscribe-all (`"*"` sentinel floor on `EventBroker`), three-part
-  external boundary rule: (1) synchronous-query rule for perishable single-caller reads
-  (`BookingAgent` `/mcp`, Hotel `/mcp`, legacy Airline REST), (2) pull loops vs infrastructure
-  HTTP push (`Kafka Connect` + Aiven HTTP Sink Connector locally, `Eventarc Advanced` in ch 15)
-  with an invariant activator handler, and (3) vendor anticorruption layer + deterministic edge
-  prompting at the `support` boundary (`Support Desk` AaaS shock absorber)
+  `support.SupportRequested` and `support.SupportTicketResolved`, the Audit Consumer upgraded to
+  context-prefix subscriptions (`subscribe("<context>.*")`), `FrontDesk`'s stateless `intake` rekey stage and its mirrored `customer.*`
+  notifications (every input of `Customer` on one topic and one key), per-context
+  `STATE_STORE_SCHEMA` isolation (`booking` vs `customer`); the multi-turn chat path end to end
+| Headless conversational agent behind thin channel adapters (PydanticAI `FrontDesk` separated
+  from `ChatChannel`; synchronous greetings, guardrails, slot gathering, local policy FAQs, and
+  read-only `TripsView` `/mcp` lookups answered in one activation; open-host request publishing
+  when crossing into `booking`, `destination`, or `support`; `CustomerReplied` carrying raw
+  `words`, nullable `proposal_id`, `answering`, and `context_note` so two LLMs read in two bounded
+  contexts; `Customer` and `MessageLog` recording communication history and `refs` with zero
+  `Trip` field duplication; delivery by subscription; rekeying the notifications of other
+  contexts onto the `customer` topic, so the broker serializes each customer with no lock), the
+  customer, destination, and support
+  contexts by the boundary test, polyglot capability growth on PydanticAI and CrewAI beside ADK
+  and LangGraph, shared `_handlers_for` matching exact types and `"<context>.*"` on
+  `EventBroker`, three-part external boundary rule: (1) synchronous-query rule for perishable
+  single-caller reads (`TripsView` `/mcp` and REST, Hotel `/mcp`, legacy Airline REST), (2) pull
+  loops vs infrastructure HTTP push with an invariant activator handler (author,
+  2026-12-01: push with scale to zero is taught and built locally in a chapter before ch 15,
+  probably not this one, and the chapter is open; the local bridge is Kafka Connect with an
+  HTTP sink if size and licensing allow, or another relay from Kafka to HTTP with retries;
+  `Eventarc Advanced` in ch 15), and (3) vendor
+  anticorruption layer + deterministic edge prompting at the `support` boundary (`SupportAdapter`
+  + Support Desk AaaS shock absorber)
 
 | 5
 | Component
-| W1 step 1 for email; the Semantic Router and Booking agent at two replicas; the lanes under a
-  burst (revamped 2026-11-18)
-| Email replay script + seeded dataset (`customer.EmailReceived`), Semantic Router at two
-  replicas (the stateless reflex classifier, `eda.produces` discriminated union as
-  `response_format`, writing booking's, support's, and destination's open-host requests directly
-  plus `booking.SupplierUpdateReceived`; time window sorted by sender timestamp), email delivery
-  adapter, Token Defense Filter, the Booking agent at two replicas, the lanes demonstration (a
-  burst of trip requests into one Planner process, every inference in flight, order kept per
-  trip, a kill mid-burst replayed from the watermark)
-| `customer.EmailReceived` and email delivery on `customer.CustomerNotified`; two-replica
-  consumer groups on the Semantic Router and Booking agent; per-key `Lanes`, `Watermark`, and
-  `max_in_flight` demonstrated under burst and mid-burst crash
-| Stateless reflex semantic routing over asynchronous event bursts (contrasted with ch 4's
-  stateful conversational Front Desk), deterministic token-defense filtering, semantic windowing,
-  payload mediation, the ingress re-sequencer at one line, order per key in the contract
-  (`order_per` and `partitionkey`, subject key vs `correlationid`) and across competing replicas
-  (one component, one consumer group; partition count caps replicas), concurrency inside one
-  consumer process (per-key `Lanes`, `Watermark` offset commits, `max_in_flight` backpressure;
-  client-side lanes on Kafka vs broker-serialized keys on Pub/Sub, SQS FIFO, and Service Bus)
+| W1 step 1 for portal, email, and SMS; email triage (W2); uniform two-replica scaling behind
+  NGINX; the lanes under a traffic spike
+| `WebPortal` (read-only `TripsView` REST + `customer.PortalActionClicked` to `FrontDesk` to
+  `booking.OptionSelected`), `EmailChannel` + Mailpit (`inbox.EmailReceived` ingress on the
+  `inbox` perimeter topic and SMTP egress on `customer.EmailFrontDeskSent`), `SmsChannel`
+  (`customer.SmsCustomerSent` for registered E.164 numbers, synchronous rejection for unknown
+  numbers, 160-character greedy word-boundary splitter on `customer.SmsFrontDeskSent`),
+  `SemanticRouter` (stateless plain-coroutine `Activator` consuming `inbox.EmailReceived`, running
+  a deterministic Python Token Defense Filter followed by the narrow extraction
+  schema `CustomerEmailBody` on local Ollama via LiteLLM, and
+  deterministically stamping `customer.EmailCustomerSent` or `eda.Nothing`), `nginx:alpine`
+  reverse proxy (`compose/proxy.yaml` + `compose/nginx.conf`), the lanes demonstration (a traffic spike
+  of trip requests into one Planner replica, every inference in flight, order kept per trip, a
+  kill mid-spike replayed from the watermark)
+| `EMAIL_OUTREACH_ENABLED=1` (the durable `EmailFrontDeskSent` copy beside a non-email
+  originating channel),
+  `booking.OptionSelected` (`Refused` translated to `booking.TripActionRefused` on
+  `BookingAgent`), uniform `deploy.replicas: 2` across all 11
+  active agency components behind `nginx:alpine`; per-key `Lanes`, `Watermark`, and
+  `max_in_flight` demonstrated under a traffic spike and a mid-spike crash
+| Channel perimeter filtering and narrow-schema payload mediation on `SemanticRouter`
+  (deterministic Token Defense Filter before local Ollama inference; a verified customer's mail
+  reduced to a content-only schema stamped by Python, contrasted with ch 4's stateful
+  conversational `FrontDesk`), order per key in the contract (`order_per` and `partitionkey`, `customer_id`,
+  `trip_id`, `conversation_id`, `ticket_id`, and `from_address` vs `correlationid`) and across
+  competing replicas (`deploy.replicas: 2` per component group behind `nginx:alpine`; partition
+  count caps replicas), concurrency inside one consumer process (per-key `Lanes`, `Watermark`
+  offset commits, `max_in_flight` backpressure; client-side lanes on Kafka vs broker-serialized
+  keys on Pub/Sub, SQS FIFO, and Service Bus)
 
 | 6
 | Component
-| W3's ingestion; S1 variants and S1 complete (unified 2026-11-18)
+| W3's ingestion; S1 in both variants with hydration (unified 2026-11-18); S1's context
+  paths and lessons follow in ch 7
 | `BlobStore` (MinIO), claim-check ingestion (`destination.BrochureUploaded`,
   `destination.DocumentAvailable`), Destination Research agent (LlamaIndex, an MCP tool server
   over the indexed brochures, the Planner's optional enrichment tool with graceful degradation),
-  the Observer/Reflector agent in both variants (summarizing vs experiential) built once with
-  `SemanticViewStore` (PostgreSQL, keyed by `trip_id`)
+  the Observer/Reflector agent in both variants (summarizing vs experiential, subscribed by
+  exact event type) built once with `SemanticViewStore` (PostgreSQL, keyed
+  by context path: `/trips/{trip_id}/...` for a trip's views and
+  `/customers/{customer_id}/narrative` for a customer's)
 | The Planner's MCP tool call to Destination Research; both Observer variants projecting into
   `SemanticViewStore` for side-by-side A/B comparison; the Planner's hydration adapter
   (`HYDRATION_ADAPTER`, stateless hydration by `trip_id`, `correlationid` scoping the current
-  workflow only); the five-round drifting scenario run without and with `SemanticViewStore`
-  hydration
+  workflow only); the drifting conversation run without `SemanticViewStore` hydration (seven
+  rounds, and the customer gives up) and with it (agreement in four rounds)
 | Context bottleneck, event sourcing (NDC and ONE Order as the sidebar), Claim Check (`BlobStore`
   + MinIO) paired with LlamaIndex MCP retrieval and graceful degradation, Agentic CQRS (evolving
-  ch 4's point-to-point MCP read into cross-context materialized semantic views), summarizing vs
-  experiential memory (`sb_ch06_memory_debate`), idempotent projections, Tier 1+2 stateless
-  hydration; the three kinds of state named (working memory, the record, the log; moved from ch 3
-  on 2026-10-16)
+  ch 4's point-to-point `TripsView` MCP read into cross-context materialized semantic views),
+  summarizing vs experiential memory (`sb_ch06_memory_debate`), idempotent projections, Tier 1+2
+  stateless hydration; the three kinds of state named (working memory, the record, the log; moved
+  from ch 3 on 2026-10-16)
 
 | 7
 | Workflow
@@ -187,20 +215,25 @@ payment offstage until ch 10.
   in place; the two Paris runs; the newer-request interrupt (consolidated to 6 sections on
   2026-11-18)
 | Hotel Negotiator (ADK, A2A client; one activation per distinct stay, `booking.RateNegotiated`
-  through the book's first publish tool; running inside ADK's FastAPI app with the activator
-  attached in its lifespan, as every ADK agent does),
-  the Hotel Reservation System sim's agent face over A2A with its instant auto-responder,
+  through the book's first bound `publish_tool` binding `trip_id` and stay identity in Python;
+  running inside ADK's FastAPI app with the activator attached in its lifespan, as every ADK agent
+  does),
+  the Hotel Reservation System sim's agent face over A2A (LLM-backed, with no stall switched on),
   `BarrierStore`, Rental Car agent (py, on `FlightReserved`), Car Rental sim; the first run's
   recording for ch 12;
-  the `InboxStore` table (the Agentic Inbox staging an early supplier update)
+  the `InboxStore` table (the Agentic Inbox staging an event arriving on one topic before its
+  prerequisite on another; the example case is open since the supplier update was removed,
+  author 2026-12-01)
 | The Booking agent's wait at the barrier before `ProposalReady` and its reservation step
   (`FlightReserved`, `HotelReserved`, `ReservationFailed`, `CarReserved`, holds with an expiry,
-  the fallback decided by reasoning among the backup, a re-plan, and a question to the
-  customer); the partial re-plan (items carried over on a re-request, the re-plan brief a
+  the fallback a fixed rule: the stay item's backup where one exists, and otherwise a notice
+  to the customer, who steers a partial re-plan); the partial re-plan (items carried over on a re-request, the re-plan brief a
   reasoning step); the
   Planner's own request type declared interrupting for its key, the older request answered with
-  `planning.ItineraryRequestSuperseded`; context paths and lessons filed
-  under them, hydrated by the Planner in the second run
+  `planning.ItineraryRequestSuperseded` (through the transactional `LaneInbox`), `FrontDesk`'s
+  `save_preference` (`customer.PreferencesUpdated`) and `FrontDesk`'s notifications, through `intake`, of
+  `ReservationFailed`, `CarRentalUnavailable`, `HotelReserved`, and `CarReserved`; context paths
+  and lessons filed under them, hydrated by the Planner in the second run
 | Orchestration vs choreography and the seven communication topologies, scatter-gather and the
   barrier on the broker (argued against the searches, which stay inside), A2A as the book's first
   agent-to-agent edge, with the protocols of the agent world (A2A, MCP, REST, and the vendor that
@@ -210,8 +243,7 @@ payment offstage until ch 10.
   Planner proposes, the customer commits; the Negotiator proposes, the reservation step commits),
   the last-room conflict, hierarchical context, planning without side effects, the edge observes
   and the owner commits, interrupting events and their three strategies, out-of-sequence handling
-  (the Agentic Inbox as activation gated on completeness, the ingress re-sequencer cited from
-  ch 5, NACK and retry analyzed, not built), experiential lessons in context paths, ACRISS beside
+  (the Agentic Inbox as activation gated on completeness, NACK and retry analyzed, not built), experiential lessons in context paths, ACRISS beside
   the Rental Car agent; 7.5's dynamic provisioning stays a horizon with its costs stated
 
 | 8
@@ -219,14 +251,18 @@ payment offstage until ch 10.
 | W4 complete; W1 slice 4 (the policy check, `TripConfirmed` with the customer reference, the
   follow-up nudge); S2; **B2B pivot**
 | `EventScheduler` (APScheduler+PG), outbox relay, Policy Gate over seeded rules
-  (`PolicyCheckPassed`, `PolicyViolationDetected`), approval console (a policy-context app, the
-  writer of the ApprovalRequest), Duty-of-Care Monitor (proactive, stateless, in servicing, with
-  the Travel Advisory Feed sim), the hotel sim's slow-counter auto-responder
-| The `StateStore`'s macro-state, with the version check as the fence (the Trip's row
-  exists since ch 3), and the `GuardStateStore`; the Booking agent's wait for the pass or the manager's
-  decision, `ApprovalRequested` through the outbox, the 48-hour timeout, the follow-up nudge
-  scheduled from `ProposalReady`; the barrier's straggler timeout; a negotiation durable across
-  a slow counter
+  (`PolicyCheckPassed`, `PolicyViolationDetected`), approval console (a policy-context app
+  surfaced on `:8004` through `compose/proxy.yaml`, the writer of the ApprovalRequest),
+  Duty-of-Care Monitor (proactive, stateless, in servicing, with the Travel Advisory Feed sim),
+  the hotel sim's slow-counter switch (a deterministic mode of its agent face)
+| The `StateStore`'s macro-state (the Trip's row and its version check exist since ch 3;
+  the fence is taught here); the Booking agent's wait for the pass or the manager's
+  decision, `ApprovalRequested` through the outbox, `HandoffRequested` at the clarification cap,
+  `PlanningTimedOut`, the 48-hour approval timeout, the follow-up nudge scheduled from
+  `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS by
+  `FrontDesk`), `DisruptionAlerted` (delivered over SMS and Email by `FrontDesk`),
+  `TripConfirmed` outreach on `FrontDesk`, and corporate affiliation on `Customer`; the barrier's
+  straggler timeout; a negotiation durable across a slow counter
 | Durable state machines, the aggregate as intent-named operations, agentic outbox,
   human-in-the-loop, semantic checkpointing, macro-timeouts, ABA, proactive agents (the
   Monitor; proactive re-shopping on a fare drop as a candidate), the dual key stated,
@@ -235,15 +271,16 @@ payment offstage until ch 10.
 | 9
 | Workflow
 | W5 complete
-| Recovery agent (ADK, in servicing, `CompensationDrafted` through a publish tool), the livelock
-  guard (platform, per correlation id in the
+| Recovery agent (ADK, in servicing, `CompensationDrafted` through a bound `publish_tool`), the
+  livelock guard (platform, per correlation id in the
   `GuardStateStore`, `system.LivelockDetected`), the Hotel Reservation System sim's callback
   adapter (`servicing.HotelSoldOut`) with sold-out injection and its non-converging
-  auto-responder
+  switch
 | The Policy Gate's `EntitlementDetermined`; the Booking agent's wait for it, its rebooking
-  request to planning, `RebookingProposed` after the barrier, its compensation step
-  (`FlightReservationCancelled`, `TripCancelled`); the misconfigured rule behind the deadlock and
-  the macro-timeout that breaks it
+  request to planning, `RebookingProposed` after the barrier (dual SMS + Email outreach on
+  `FrontDesk`), its compensation step (`FlightReservationCancelled`, `TripCancelled` with
+  `FrontDesk` outreach); the misconfigured rule behind the deadlock and the macro-timeout that
+  breaks it
 | Sagas, semantic rollback, livelock circuit breaker as a guard over the workflow, deadlock
   resolution (a cycle between two contexts from two locally sensible rules), the servicing
   context's second meaning of "trip"
@@ -258,8 +295,9 @@ payment offstage until ch 10.
   `max_attempts` set on the Kafka adapter, which dead-letters at the cap, and the activator's
   two silent acknowledgments (a malformed event, a state missing from the store) dead-lettered
   (decided 2026-11-03)
-| The payment step; `promptversion` and `modelversion` stamped by the activator; dead-letter
-  routing on contract failure
+| The payment step; `eda.idempotent_step` guarding SMTP delivery on `EmailChannel` and SMS
+  delivery on `SmsChannel`; `promptversion` and `modelversion` stamped by the activator;
+  dead-letter routing on contract failure
 | At-least-once reality and the three delivery guarantees, deterministic idempotency, internal checkpointing, DLQ, time travel,
   the prompt regression replayed by version, PCI DSS in one sentence beside the adapter
 
@@ -279,7 +317,7 @@ payment offstage until ch 10.
 | all workflows under test
 | Offline semantic test harness over ch 7's recording (the replay module into the
   `InMemoryBroker`), LLM mock fixtures (pinning the Paris lesson's wording), LLM-as-judge
-  scripts, shadow consumer (a V2 Semantic Router classifier beside the live one, routed to the
+  scripts, shadow consumer (a V2 `SemanticRouter` beside the live one, routed to the
   evaluation sink)
 | Shadow routing to the evaluation sink
 | Deterministic testing of non-deterministic agents; two test kinds on the Planner (feasibility
@@ -292,20 +330,20 @@ payment offstage until ch 10.
 | Guardrail Worker, quarantine DLQ, Egress DLP Interceptor (on the support vendor and the
   hotels' agents), red-team script (the forged `booking.TripConfirmed`)
 | `identitytoken` (per-component keys, the registry, verification at the boundary), Kafka
-  principals and topic ACLs in compose, Policy Gate hardening, contextual data segregation
-  (traveler documents as the niche; the Negotiator's bounded brief and the leakage finding as
-  the reason)
+  principals and topic write ACLs in compose (each component writing only its own context topic,
+  declared open-host/edge-observation `produces` topics, `inbox` for `EmailChannel`, and
+  `dlq.<consumed_topic>`), Policy Gate hardening, contextual data segregation (segregated
+  `TravelDocument` entities beside `Customer`; the Negotiator's bounded brief and the leakage
+  finding as the reason)
 | Zero trust, agent identity, asynchronous prompt injection defense, confused deputy and the
   dual key, egress DLP, disclosure (the agent asked whether it is an AI)
 
 | 14
 | Layer
-| observability across W1 end to end; schema evolution on `booking.TripRequested` and on
-  `planning.ItineraryProposed`
+| observability across W1 end to end; schema evolution on `booking.TripRequested`
 | OTel instrumentation, Jaeger in compose, the partner adapter writing `booking.TripRequested`
   V2 (traveller documents, a loyalty programme), the Translator serving V1 to the Booking agent
-  through a deprecation window; the rail item, a new kind of item in a proposal, with its
-  rail source
+  through a deprecation window
 | Tracing; the deprecation window
 | Semantic observability, schema evolution (a published language evolves as callers appear, and
   a consumer still on V1 is the reason the Translator exists)
@@ -313,18 +351,21 @@ payment offstage until ch 10.
 | 15
 | Layer
 | all workflows on cloud adapters, under load
-| Broker, scheduler, and store cloud adapters, each against a broker that orders by key (GCP
-  primary: Pub/Sub ordering keys, with Eventarc Advanced's push delivery and ordering verified at
-  planning; AWS secondary: EventBridge behind FIFO SQS; Azure repo: Service Bus sessions), Redis
-  Streams adapter sharded per key, Terraform, load + chaos test; share groups as a sidebar
-  candidate
+| Broker, scheduler, and store cloud adapters (`StateStore`, `StateView`, `MessageLog` /
+  `MessageView`, `Journal`, `LiveRelay`, `BlobStore`, and `SemanticViewStore`), each against a
+  broker that orders by key (GCP primary: Pub/Sub ordering keys, with Eventarc Advanced's push
+  delivery and ordering verified at planning; AWS secondary: EventBridge behind FIFO SQS; Azure
+  repo: Service Bus sessions), Redis Streams adapter sharded per key (sharing `_handlers_for` and
+  `Lanes`), Terraform, load + chaos test; share groups as a sidebar candidate
 | The same components on other brokers and stores; LLM swap to Vertex/Bedrock via LiteLLM
   config
 | Ports pay off: zero agent-code changes; the 12-row broker capability intersection matrix
   (`tbl_ch15_capability_intersection`, moved from ch 4 on 2026-11-18); serverless scale-to-zero;
   per-key order kept by construction on every supported broker, the lanes the broker's where it
   serializes per key and the adapter's own (reused from Kafka) where it hands out partitions;
-  the push attachment, a CloudEvents route on the ADK app of ch 7 with Eventarc Advanced
-  delivering into it and no agent code changed; ADK's Eventarc toolset named as the same idea as
-  the activator's publish tools, on GCP
+  `interrupting` never firing where the adapter keeps no lanes, so every activation there takes
+  one event;
+  the push attachment, a CloudEvents route on `eda.attach` (on `FrontDesk` and on the ADK app of
+  ch 7) with Eventarc Advanced delivering into it and no agent code changed; ADK's Eventarc
+  toolset named as the same idea as the activator's publish tools, on GCP
 |===

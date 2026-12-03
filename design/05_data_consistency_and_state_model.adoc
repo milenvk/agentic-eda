@@ -4,8 +4,9 @@
 // Design documentation for the Travel Agency application built across the book. Companion
 // documents: 01_system_overview.adoc (components, domain map, identifiers),
 // 02_workflows_and_events.adoc (workflows + events), 03_chapter_mapping.adoc (chapter mapping),
-// 04_implementation_design.adoc (implementation surfaces and conventions). This document defines
-// the architectural strategy for handling state, consistency, and ordering in a distributed,
+// 04_implementation_design.adoc (implementation surfaces and conventions),
+// 06_customer_relations.adoc (Customer Relations v3 specification). This document defines the
+// architectural strategy for handling state, consistency, and ordering in a distributed,
 // eventually-consistent system.
 
 == Overview
@@ -38,8 +39,9 @@ sourcing on the log as the record behind the read models.
   on planning's topic and therefore ordered against each other. A trip accumulates proposals. A payment is not an aggregate:
   the Payment is an entity inside
   the Trip, and `booking.PaymentRequested` and `booking.PaymentAuthorized` are trip events. The
-  other contexts' aggregates (Customer and Conversation, ApprovalRequest, Document) follow the
-  same rules with their own writers and topics; this document works through the spine.
+  other contexts' aggregates (`Customer` paired with the append-only `MessageLog`,
+  `ApprovalRequest`, `Document`) follow the same rules with their own writers and topics; this
+  document works through the spine.
 * **Immutability:** events are written once and never modified. Correction is a new event
   (e.g., `booking.TripCancelled`), not an edit to an existing one.
 * **Replay and Rebuilding:** a read model is rebuilt from the events. If one is corrupted or
@@ -58,10 +60,14 @@ from its events.
   not express an opinion about whether the request is valid; the event is the record of the fact
   that it was requested.
 * **Read Model (Projected State):** a separate service or component listens to events and builds a
-  materialized view, a queryable snapshot. For example, the Observer's `TripView` (ch 6) says
-  "Trip 123 has status = 'requested', traveler count = 2". This view is mutable and can be
-  rebuilt from scratch. The `StateStore` is not a read model: nothing queries it but the
-  activator, by the trip's id.
+  materialized view, a queryable snapshot. For example, the Observer's `TripMemory` (ch 6) says
+  "Trip 123: round one was rejected as too expensive, and no flight may leave before ten in
+  the morning". This view is mutable and can be
+  rebuilt from scratch. `StateStore` itself exposes no query methods: single-context read-only
+  views (`TripsView` on `trips` and `CustomerDirectory` on `customers`, ch 4) read committed rows
+  through `StateView` (`version > 0`), while cross-context read
+  models (`SemanticViewStore`, ch 6) project from the broker, with one exception: the Observer
+  summarizes the customer's narrative from `MessageView.tail`.
 * **Eventual Consistency:** the read model lags behind the event log. When an event is published,
   the read model has not yet been updated. A subscriber listening for events and projecting them
   into the read model does so at its own pace. If the subscriber is fast, the lag is milliseconds;
@@ -77,20 +83,19 @@ principle, not violations of it:
 * **A context's requests.** A context is an open-host service for the requests it serves: it
   publishes their schema as its published language, and whoever asks writes the request under
   the serving context's prefix. `booking.TripRequested` creates the Trip rather than changing
-  it, and `booking.CustomerReplied` records what the customer said about a proposal, in the
-  customer's words, a fact about the request rather than a change to the trip, read by the
-  Booking agent, which alone commits what it means; the demo script (ch 3), the Front Desk
-  (ch 4), the Router (ch 5), and a partner adapter (ch 14) write them. `planning.ItineraryRequested`
-  is written by the Booking agent (the demo script in ch 1 and 2), `support.SupportRequested`
-  and `destination.InspirationRequested` by the classifiers. Every transition of the thing
-  requested has one writer.
+  it, `booking.CustomerReplied` records what the customer said about a proposal in natural
+  language, and `booking.OptionSelected` (ch 5) records a deterministic portal selection, each a
+  fact about the customer's request read by the Booking agent, which alone commits what it means;
+  the demo script (ch 3), `FrontDesk` (ch 4 and ch 5), and a partner adapter (ch 14) write them.
+  `planning.ItineraryRequested` is written by the Booking agent (the demo script in ch 1 and 2),
+  and `support.SupportRequested` and `destination.InspirationRequested` are written by `FrontDesk`
+  (ch 4). Every transition of the aggregate requested has one writer.
 * **Edge observations.** The Hotel Negotiator's `booking.RateNegotiated`, the Rental Car
-  agent's `booking.CarRentalReserved`, the payment provider adapter's
-  `booking.PaymentAuthorized`, and the Router's `booking.SupplierUpdateReceived` are
-  observations published by components at booking's edge. They are inputs to the Booking
-  agent, which records each with a fact of its own (`booking.ProposalReady` after the barrier,
-  `booking.CarReserved`, `booking.TripConfirmed`), causation set to the observation. The
-  aggregate still has one writer.
+  agent's `booking.CarRentalReserved` and `booking.CarRentalUnavailable`, the payment provider
+  adapter's `booking.PaymentAuthorized` and `booking.PaymentRefunded` are observations published by components at booking's edge. They are
+  inputs to the Booking agent, which records each with a fact of its own (`booking.ProposalReady`
+  after the barrier, `booking.CarReserved`, `booking.TripConfirmed`), causation set to the
+  observation. The aggregate still has one writer.
 
 This principle does not prevent reads. The Audit Consumer reads all events. The Booking agent
 consumes `planning.ItineraryProposed` to know what has been proposed (a read). But when the
@@ -105,16 +110,33 @@ writer.
 === Multiple Replicas of the Same Writer
 
 The single writer principle does not require a single process. A component may have multiple
-replicas for scaling or availability, and the ordering contract serializes them: the broker
-assigns each key's lane (the Kafka partition holding it, a Pub/Sub ordering key) to one replica of the group
-at a time, so at any moment exactly one replica handles a given trip, and it handles that trip's
-events one at a time, in order. No lock and no coordination protocol is needed.
+replicas for scaling or availability, and the ordering contract serializes them on one topic:
+the broker assigns each key's lane (the Kafka partition holding it, a Pub/Sub ordering key) to
+one replica of the group at a time, so at any moment exactly one replica handles a given key's
+events of that topic, one at a time, in order. No lock and no coordination protocol is needed.
 
-The one gap is a rebalance. A replica in the middle of an activation when the broker reassigns
-its lane can write after the new owner has moved on. The store's version check is the fence: a
+The Trip's inputs arrive on more than one topic under one key value: `booking` and `planning`
+from ch 3, `policy` and `servicing` later. Inside one replica that changes nothing, because the
+adapter's lanes are keyed by the record's key across every subscribed topic, so one replica
+runs one activation per trip at a time whatever the topic. Across replicas the contract
+promises nothing (Across Topics, below): the partition holding a trip on `booking` and the one
+holding it on `planning` may belong to two replicas, and both may then activate the trip at
+once. The store's version check is the fence: the second commit carries a stale expected
+version and is rejected, its event is delivered again, and the activation runs on the committed
+state, at the cost of one discarded activation (`04_implementation_design.adoc`). The book's
+local configuration avoids that cost by arithmetic, not by contract. The Kafka client's default
+round-robin assignment gives partition N of every subscribed topic to the same replica whenever
+the partition count is a multiple of the replica count, and every chapter runs two partitions
+and at most two replicas (checked against the client's assignor on 2026-12-01: two partitions
+and two replicas hold, three and two do not). The Customer has the stronger arrangement, a
+rekey onto one topic (the first condition, below), because its inputs from other contexts are
+routine and each discarded activation would be an LLM turn.
+
+The other gap is a rebalance. A replica in the middle of an activation when the broker reassigns
+its lane can write after the new owner has moved on. The same version check is the fence: a
 write carrying a stale expected version of the aggregate is rejected, and the rejection returns
-to the handler as an error (`04_implementation_design.adoc`). The demos never hit it; ch 8 states
-it in one sentence.
+to the handler as an error (`04_implementation_design.adoc`). The demos hit neither gap; ch 8
+states the fence in one sentence.
 
 == Causation Chains: Linking Events Across Aggregates
 
@@ -150,7 +172,7 @@ trip anyway. This design is rejected because:
   must be serialized by a lock or a consensus step. As separate aggregates both proceed: the
   Booking agent commits the change and writes a new request, the Planner's running activation
   takes it from its inbox, answers the older request with `planning.ItineraryRequestSuperseded`,
-  and restarts from its checkpoint, and the pairing of change, request, and proposal is
+  and starts again from a clean state, and the pairing of change, request, and proposal is
   explicit through causation and the proposal's id.
 * **Different Lifecycles:** a Proposal is immutable once published, and a trip accumulates them
   until the customer chooses an itinerary from one; the Trip lives on through reservation,
@@ -166,7 +188,7 @@ the trip's wait.
 By keeping Trip and Proposal separate, each maintains a single writer, a clear lifecycle, and
 independent concurrency. Trade-offs:
 
-* **Cross-Aggregate Reads:** the Booking agent learns the current proposal from
+* **Cross-Aggregate Reads:** the Booking agent learns of each proposal from
   `planning.ItineraryProposed`, not from a synchronous call; its view may lag.
 * **No Atomic Transactions:** a trip change and the proposal it causes cannot be made atomic.
   The change is published first; the proposal follows. If the proposal never arrives (a crash),
@@ -205,7 +227,7 @@ Out-of-order arrival occurs only *across topics*. The Booking agent writes
 `booking.TripRequested`'s consequences on the booking topic and `planning.ItineraryRequested`
 on the planning topic, and the Planner's `planning.ItineraryProposed` follows on the planning
 topic. Two lanes carry the same key value, so nothing orders them against each other: a view
-joining both topics (the Observer's `TripView`) can see the proposal before the
+joining both topics (the Observer's `TripMemory`) can see the proposal before the
 `booking.TripCreated` that started it. The Booking agent itself is not exposed, since it wrote the request only after
 recording the trip, and a crash between the two is ch 8's durability lesson.
 
@@ -297,8 +319,10 @@ force at that point and not against the finished system. The closings were decid
   length, so a chain of any depth carries no history in its ids, and its collision odds are a
   random UUID's. The first stated fact wins, which is the right rule for an LLM whose second
   answer may differ. It is always on, since nothing before ch 10 observes how an id is
-  derived; a publisher outside an activation (a demo script, a channel) has no inbound event
-  and keeps a random id. A fact stated mid-activation through `eda.publish` leaves through
+  derived; a demo script with no client idempotency key keeps a random id, whereas channel
+  ingress adapters (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`) derive deterministic
+  UUIDv5 ids scoped to the verified principal and client or provider message key. A fact stated
+  mid-activation through `eda.publish` leaves through
   the same path and gets a derived id too, so a rerun stating the same facts in the same
   order repeats their ids; the side effect behind such a fact is repeated all the same, and
   that belongs to ch 8's durable checkpoint (`04_implementation_design.adoc`,
@@ -337,14 +361,16 @@ force at that point and not against the finished system. The closings were decid
   from a backup leaves a replayable trace rather than dropping every newer trip's events.
   Before the cap and the DLQ topic are configured, both stay acknowledged warnings.
 
-Two narrower gaps stay with the Kafka adapter and are recorded under Subscription Mechanics
-in `04_implementation_design.adoc`: a consumer group killed before its first offset commit
-resets by `start` and skips its in-flight event, and the shield lets a second cancellation
-through at once, so a forced shutdown during a commit-and-publish is the first gap above.
+One narrower gap stays in the activator and is recorded under The Agent Activator
+in `04_implementation_design.adoc`: the shield lets a second cancellation through at once, so
+a forced shutdown during a commit-and-publish is the first gap above. A second one is closed
+in the adapter: a partition without a committed position has its starting position committed
+once it is assigned, so a consumer killed during its first record on a partition resumes at
+that record and does not skip it (the same section).
 
 == Ordering Guarantees: The Contract
 
-Within-aggregate order **is part of the `EventBroker` contract** (`ch04_consumer_concurrency`),
+Within-aggregate order **is part of the `EventBroker` contract** (`ch05_consumer_concurrency`),
 though the frozen `publish` surface takes no key: the key is the
 CloudEvents `partitionkey` extension attribute, on every event of a class declaring `order_per`, and the
 adapter maps it to whatever its broker orders by. The contract sentence: *events sharing a
@@ -352,7 +378,8 @@ adapter maps it to whatever its broker orders by. The contract sentence: *events
 order per key, never partitions; partitions are one of the adapter's ways of keeping it.
 
 The key is a group label, never a per-event ordinal: events sharing a key form one lane, and a
-key unique per event is no order at all. There are no sequence numbers, no highest-wins
+key unique per event is no order at all. There are no sequence numbers for ordering (the `seq` of `MessageLog` is a position in one
+writer's log), no highest-wins
 resolution, and no staging inside an aggregate; order is the transport's, per key, never the
 consumer's by content.
 
@@ -361,7 +388,13 @@ Three conditions make the promise hold, each stated where it lives:
 1. **All of an aggregate's events share a topic.** Ordering brokers order per key within one
    topic, so two events of one aggregate on two topics are unordered whatever their key. The
    adapter therefore maps one topic per context from ch 1, with the type inside the event and
-   subscription by type filtered in the adapter (`04_implementation_design.adoc`).
+   subscription by type filtered in the adapter (`04_implementation_design.adoc`). An aggregate
+   with inputs from several contexts meets the condition through a rekey stage: `FrontDesk`'s
+   `intake` republishes the notifications of `booking`, `destination`, and `support` on the
+   `customer` topic keyed by `customer_id` (`06_customer_relations.adoc`). The Trip does not
+   meet the condition, since its inputs arrive on `booking` and `planning` (later on `policy`
+   and `servicing`): one replica's lanes and the version check cover it (Multiple Replicas of
+   the Same Writer, above).
 2. **The adapter handles one key at a time and commits by watermark**: per-key lanes, with
    keys concurrent and the commit trailing the slowest (the consumer rule in
    `04_implementation_design.adoc`).
@@ -416,7 +449,7 @@ the Planner publishes proposals to the `planning` topic keyed by the same trip i
 since every proposal is keyed by the trip. Request and proposal share a topic and a key, so a
 proposal never overtakes the request it answers. Same key value on different topics: nothing
 orders one against the other, and a read model needing both (e.g., "Trip 123 with its
-current proposal") must join them.
+proposals") must join them.
 
 Co-partitioning across topics is not the answer: lanes are per topic, a Kafka join would tie two
 topics to identical partition counts and one consumer, and an ordering-key broker has no such
@@ -430,8 +463,9 @@ notion at all. In the Travel Agency system **the solution is causation and stagi
    to it.
 3. The Trip records proposals as they arrive; the trip exists, because the
    Booking agent wrote the request after recording it.
-4. Cross-topic views (the Observer's `TripView`, ch 6) are built from every topic, stage what
-   arrives early, and reconcile by causation, scoped by `contextpath` from ch 7.
+4. Cross-topic views (the Observer's `TripMemory`, ch 6) subscribe by exact event type across the
+   context topics involved, stage what arrives early, and reconcile by causation, scoped by
+   `contextpath` from ch 7.
 
 This tolerates the out-of-order arrival of events from different topics without a global order.
 
@@ -449,22 +483,25 @@ moving the system keeps the guarantee by construction.
 === Aggregates
 
 * **Trip:** owned by the Booking agent. Created on `booking.TripRequested` (written by whoever
-  asks, keyed by the conversation's id) under an id assigned by the store, announced by
-  `booking.TripCreated`, the first event keyed by the trip id; changed by `booking.TripRequestRejected`,
+  asks, keyed by `customer_id`, the subject until a trip exists; the ch 3 demo script states `customer_id=1`) under an id
+  assigned by the store, announced by `booking.TripCreated`, the first event keyed by the trip id;
+  changed or answered by `booking.TripRequestRejected`, `booking.TripActionRefused` (ch 4),
   `booking.ProposalReady` (recording a proposal, and from ch 7 the negotiated rates),
   `booking.TripChanged` (the customer changes the request), `booking.ItineraryApproved` and
   `booking.ItineraryRejected` (the customer's decision on a proposal, the approval naming the
   proposal's id and the chosen itinerary's rank), `booking.FlightReserved`,
   `booking.HotelReserved`, `booking.ReservationFailed`, and `booking.CarReserved` (recording the
-  Rental Car agent's observation), `booking.ApprovalRequested` and `booking.ApprovalTimedOut`
+  Rental Car agent's observation), `booking.ApprovalRequested`, `booking.HandoffRequested`,
+  `booking.PlanningTimedOut`, `booking.FollowUpRequested`, `booking.DisruptionAlerted`, and
+  `booking.ApprovalTimedOut`
   (ch 8), `booking.RebookingProposed` (ch 9), `booking.PaymentRequested` with the recording of
   `booking.PaymentAuthorized` (ch 10), and finalized by `booking.TripConfirmed`, or by
   `booking.TripCancelled` after `booking.FlightReservationCancelled` and a refund. State
   includes the trip request, the count of planning requests made (the latest is outstanding,
   and a proposal names it by `request_id`), the proposals received as event-carried state, the accepted
   proposal's id and itinerary rank, the count of questions asked per proposal, the status
-  (new, requested, planning, proposed, awaiting clarification, approved, awaiting policy
-  approval, reserving, reserved, confirmed, cancelled), the Traveler entities, the Reservation entities (status pending,
+  (new, requested, planning, negotiating, proposed, awaiting clarification, approved, awaiting policy
+  approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the customer named in ch 7 and ch 9), the Traveler entities, the Reservation entities (status pending,
   hold, confirmed, or cancelled, hold expiry, supplier reference, the negotiated rate), from
   ch 8 the customer reference and the workflow's macro-state (`StateStore`) as part of
   this aggregate, and from ch 10 the Payment entity. The Trip as built through ch 3 holds
@@ -472,16 +509,18 @@ moving the system keeps the guarantee by construction.
 * **Proposal:** owned by the Itinerary Planner. Identified by a `proposal_id` generated by the
   Planner at publish time, keyed by the trip id; each
   `planning.ItineraryProposed` is the immutable answer, published under its own event id and
-  carrying one to three ranked Itineraries with their items and offers; a re-request produces
+  carrying one to three ranked Itineraries with their items and offers (none, with an
+  `unavailable_reason`, when the search finds no inventory, from ch 4); a re-request produces
   another proposal, re-planning the items the request does not name as carried over, and a
   request interrupted by a newer one is answered with `planning.ItineraryRequestSuperseded`.
   `booking.ItineraryApproved` marks the chosen itinerary. State: the requirements as they
   stood, the status (proposed or accepted), the itineraries, the chosen rank
   (01_system_overview.adoc, The Proposal).
 * **Not aggregates of the spine:** the ApprovalRequest (policy, written by the approval
-  console), the Customer and the Conversation (customer, written by the Front Desk), the
-  Document (destination, written by the claim-check ingestion). The platform holds no aggregate;
-  its guards keep their counters in the `GuardStateStore`.
+  console), the `Customer` aggregate paired with the append-only `MessageLog` in one `Journal`
+  transaction under unified namespace `"FrontDesk:customers"` (`customer`, written by
+  `FrontDesk`), and the Document (`destination`, written by the claim-check ingestion). The
+  platform holds no aggregate; its guards keep their counters in the `GuardStateStore`.
 
 === The Trip's Operations
 
@@ -527,11 +566,15 @@ agent code publishes or touches the store; nothing in chapter 3 calls `eda.publi
 
 Four rules hold for every activation:
 
-* **One event per activation.** An activation answers with one event of a declared class, or
+* **One event per activation, through chapter 3.** An activation answers with one event of a declared class, or
   `Nothing`, and the Booking agent reaches its next step by consuming its own event:
   `booking.TripCreated` triggers the planning request, `booking.ItineraryRejected` and
   `booking.TripChanged` trigger it again. The audit record then shows each request caused by
-  the event that made it necessary.
+  the event that made it necessary. The rule is relaxed as each pattern arrives
+  (`04_implementation_design.adoc`, The Agent Activator): from chapter 4 an activation may
+  answer with several events, published in order after its commit, and from chapter 7 the
+  reservation step publishes each reservation's fact before it places the next hold, as the
+  compensation step does from chapter 9.
 * **One cause, once.** The activator records the inbound event's id with the trip at commit. A
   redelivered event whose id is already recorded is acknowledged with no effect and no event
   produced a second time, before any agent code runs: deduplication by event id, built and
@@ -556,7 +599,7 @@ Four rules hold for every activation:
   out after it checks in, a budget above nothing or null for no limit (at least one
   origin-destination and the party stated are the contract's checks, made at the boundary).
   A failed check returns `booking.TripRequestRejected` with what is wrong, under the
-  conversation's key, and the Trip stays `new`
+  customer's key, and the Trip stays `new`
 | `booking.TripCreated`, with the store-assigned id and the accepted request; status
   `requested`
 
@@ -628,7 +671,9 @@ approval; until then the refusal forces the decision on the words (2026-10-27).
 sent it back. A trip accumulates proposals and the customer may choose from any of them; the
 status tracks the latest request. Chapter 8 adds `awaiting policy approval` and the workflow's
 macro-state; chapter 7 adds `negotiating` between `planning` and `proposed`, and `reserving`
-and `reserved` after `approved`.
+and `reserved` after `approved`. Chapters 7 and 9 each add one more status, open to the
+customer's reply: after a reservation fails with no backup, and after a rebooking is proposed
+(the closed-status guard in `06_customer_relations.adoc`).
 
 ==== The state and its schema
 
@@ -649,21 +694,45 @@ activator has no upcast step.
 ==== Operations added in later chapters
 
 Each is designed and added to the Trip in its chapter, and listed here so the Trip's whole
-surface is in one place: `record_rate` and the barrier (ch 7), `reserve_flight`, `reserve_hotel`,
-`record_reservation_failure`, `record_car` (ch 7), `record_policy_result`,
-`request_approval`, `record_approval`, `time_out` (ch 8), `confirm` (ch 8), `record_rebooking`,
-`compensate`, `cancel` (ch 9), `request_payment`, `record_payment` (ch 10).
+surface is in one place:
+
+* **Chapter 4 (`CUSTOMER_RELATIONS_ENABLED=1` and `PROMPT_VERSION=v2`):** pre-LLM ownership and
+  closed-status guards on `CustomerReplied` returning `booking.TripActionRefused`, accumulated
+  proposal rendering in `reply.v2.md` so the customer can approve any earlier unexpired proposal,
+  `Offer.valid_until` expiry enforcement inside `approve` against UTC `_now()` returning
+  `booking.TripActionRefused`, and mid-planning `CustomerReplied` (`status` in `requested` or
+  `planning`) exposing `[Trip.change, Trip.request_clarification]` while preserving `self.status`
+  on a general clarification question (`general_questions_asked`).
+* **Chapter 5 (`booking.OptionSelected`):** deterministic portal approval calling
+  `approve(proposal_id, rank)` and translating any `Refused` (still planning, unknown proposal, or
+  invalid rank) into `booking.TripActionRefused` so `WebPortal` resolves its pending state.
+* **Chapters 7 to 10:** `record_rate` and the barrier (ch 7), `reserve_flight`, `reserve_hotel`,
+  `record_reservation_failure`, `record_car` (ch 7), `record_policy_result`, `request_approval`,
+  `record_approval`, `time_out` (ch 8), `confirm` (ch 8), `record_rebooking`, `compensate`,
+  `cancel` (ch 9), `request_payment`, `record_payment` (ch 10).
 
 === Stores and Read Models
 
 * **The Trip's state:** the write model, kept for the Booking agent by the activator in the
-  `StateStore`, PostgreSQL from ch 3. Stores the trip id, the requirements, the status, the
-  count of planning requests, the
+  `StateStore`, PostgreSQL from ch 3 (`STATE_STORE_SCHEMA=booking` from ch 4). Stores the trip id,
+  the customer id (a fixed `1` stated by the ch 3 scripts, the customer's own from ch 4), the requirements, the status, the count of planning requests, the
   proposals received through `planning.ItineraryProposed` (event-carried state, immutable, so
   a copy cannot drift), the accepted proposal's id and itinerary rank, and from ch 7 the
   reservations. Changed by the Trip's operations, one per activation, on booking's requests,
   the agent's own events, planning's answers, and the edge observations. The Booking agent
   never queries planning's store.
+* **`Customer` state, `MessageLog`, and `TripsView` (ch 4, `06_customer_relations.adoc`):**
+  `FrontDesk` owns `Customer` (`StateStore`, `STATE_STORE_SCHEMA=customer`, pre-seeded
+  by the one-shot `front-desk-prepare` step with `Anna Morales` as `1` and `David Chen` as `2`) and the append-only
+  `MessageLog` (`(customer_id, seq)` with GIN-indexed `refs`) over one shared `Journal` under
+  unified `handled_events` namespace `"FrontDesk:customers"`. Every activation commits
+  `Customer` with its expected version, as `Trip`'s activations do, and no lock is taken:
+  `FrontDesk`'s `intake` stage republishes the notifications of other contexts on the `customer`
+  topic keyed by `customer_id`, so every input of a customer shares one topic and one key (the
+  first of the three ordering conditions). `seq` is an entry's position in the log, never an
+  ordering mechanism between events. `TripsView` (`STATE_STORE_SCHEMA=booking`)
+  exposes read-only REST and `/mcp` over `StateView` (`version > 0`), leaving out the blank
+  `Trip` of a rejected request in its own code.
 * **Proposal store** (designed, not built through ch 3; `01_system_overview.adoc`, The
   Proposal): maintained by the Itinerary Planner behind its store port. One table
   keyed by the proposal's id, with the trip id, the published event id, the request and
@@ -671,8 +740,13 @@ surface is in one place: `record_rate` and the barrier (ch 7), `reserve_flight`,
   documents, indexed on trip id and request time; a trip's proposals are listed in the order
   of their requests. Updated by planning's own events and by `booking.ItineraryApproved`.
 * **Semantic Views:** maintained by the Observer/Reflector agent (ch 6) in the
-  `SemanticViewStore`: `TripView` per trip, built from every topic and reconciled by causation,
-  scoped by `contextpath`.
+  `SemanticViewStore`: `TripMemory` per trip, projected from the Observer's subscribed event types
+  (each named exactly) and reconciled by causation, scoped by `contextpath`; and the customer's
+  narrative per customer (`/customers/{customer_id}/narrative`, summarized from
+  `MessageView.tail`). `TripMemory` is singular because the store holds one per trip;
+  `TripsView` (ch 4) is plural because it is one view over every row of `trips`. The first is
+  projected from events and holds the trip's history in summary, and the second reads the
+  aggregate's committed rows and returns the trip's current state.
 * **Audit Read Model:** maintained by the Audit Consumer. Appends every event, whole, as one
   line of JSON to a file (`AUDIT_LOG`) in arrival order; a workflow is read out of it by
   filtering on its correlation id.
@@ -691,9 +765,11 @@ Scenario: the customer changes the dates while the Planner is composing the prop
 2. **T2:** the Planner is mid-activation on request `R1` (key `T-123`).
    `planning.ItineraryRequested` is declared interrupting for that activation, so the running
    loop takes `R2` from its inbox between tool steps, publishes
-   `planning.ItineraryRequestSuperseded(request=R1)` with causation `R2`, and restarts from its
-   checkpoint with the new requirements, re-planning the stay only; had the activation already
-   finished, `R2` would be handled in the next one and the trip would have two proposals.
+   `planning.ItineraryRequestSuperseded(request=R1)` with causation `R2`, and starts again from a clean
+   state with the new requirements, re-planning the stay only (the request carries the flight
+   over); had the activation already
+   finished, `R2` would be handled in the next one and the Planner would publish two
+   proposals, the first of them refused by the Trip as the answer to an earlier request.
    Either way the Planner publishes `planning.ItineraryProposed(trip_id=T-123)` answering `R2`,
    causation id `R2`, correlation id `CID-A` (inherited), key `T-123` on the planning topic.
 3. **The Trip:** at T1, records the new dates and the outstanding request.
@@ -733,10 +809,12 @@ does not wait.
 
 One kind of synchronous call across contexts is allowed, and the rule is drawn from the
 boundary criteria of 2.2: a query whose answer is perishable and on which no other component
-acts. The Planner reads the hotel sim's inventory over MCP and, from ch 5, asks the Research
-agent's tool, because a search result expires in minutes and nothing else reacts to it; if the Research agent
-is down the Planner degrades its proposal rather than blocking a workflow. A fact anyone else
-acts on, or must be able to replay, goes on the broker.
+acts. `FrontDesk` reads `TripsView` over MCP from ch 4, `WebPortal` reads `TripsView` over REST
+from ch 5, and the Planner reads the hotel sim's inventory over MCP and, from ch 6, asks the
+Research agent's MCP tool, because a live view or search result expires in minutes and nothing
+else reacts to the read; if the Research agent is down the Planner degrades its proposal rather
+than blocking a workflow. A fact anyone else acts on, or must be able to replay, goes on the
+broker.
 
 === Why Ordering in the Contract Rather Than an Order-Free Design?
 
