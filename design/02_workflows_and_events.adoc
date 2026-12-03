@@ -24,19 +24,19 @@ conversation belongs to Customer Relations. The correlation id is the workflow's
 by the customer channel when the customer asks and inherited by everything that follows,
 and separate from `conversation_id`; every booking,
 planning, and policy fact after `booking.TripRequested` carries `trip_id` as its partition
-key, `TripRequested` and `TripRequestRejected` carry `customer_id`, and every `customer.*`
-fact carries `customer_id`. The chapter in brackets is where a step first runs. Before ch 3 the demo
+key (one request excepted, `booking.RateNegotiationRequested` of ch 7, keyed by its own
+`negotiation_id`), `TripRequested` and `TripRequestRejected` carry `customer_id`, and every
+`customer.*` fact carries `customer_id`. The chapter in brackets is where a step first runs. Before ch 3 the demo
 script stands in for the Booking agent; in ch 3 it stands in for the customer, writing booking's
 requests and printing what booking publishes; `ChatChannel` and `FrontDesk` form the customer
-channel in ch 4, joined by `WebPortal`, `EmailChannel`, `SmsChannel`, and `SemanticRouter` in
+channel in ch 4, joined by `WebPortal`, `EmailChannel`, and `SmsChannel` in
 ch 5 (`06_customer_relations.adoc`).
 
 *End-state flow:*
 
 1. **The customer asks** [4]. The customer writes in Web Chat (`ChatChannel` ->
-   `customer.ChatCustomerSent`), email (`EmailChannel` -> `inbox.EmailReceived` ->
-   `SemanticRouter` -> `customer.EmailCustomerSent`, ch 5), or SMS (`SmsChannel` ->
-   `customer.SmsCustomerSent`, ch 5). `FrontDesk` loads `Customer` and `MessageLog`, gathers any
+   `customer.ChatCustomerSent`), email (`EmailChannel` -> `customer.EmailCustomerSent`, ch 5),
+   or SMS (`SmsChannel` -> `customer.SmsCustomerSent`, ch 5). `FrontDesk` loads `Customer` and `MessageLog`, gathers any
    missing slots across turns, and when the trip requirements are complete stages
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
    origin-destinations with dates and optional windows, stays, party, budget, and preferences in
@@ -58,8 +58,8 @@ ch 5 (`06_customer_relations.adoc`).
    boundary, and nothing answers it. A request that passes is recorded as the Trip
    under a store-assigned id, with the request's event id kept beside it under a unique index
    so a redelivered request finds its trip instead of creating a second one; announced by
-   `booking.TripCreated` (the trip's id, the accepted request, causation pointing at
-   `TripRequested`, and the trip's id as the key from here on). The Booking agent then consumes
+   `booking.TripCreated` (the trip's id, the trip reference generated from it, the accepted
+   request, causation pointing at `TripRequested`, and the trip's id as the key from here on). The Booking agent then consumes
    its own `TripCreated` and, in that activation, sends the trip to planning as
    `planning.ItineraryRequested`: the trip id as the key, the request's own `request_id`
    (the trip's id and the count of its planning requests), the validated requirements, causation
@@ -82,20 +82,37 @@ ch 5 (`06_customer_relations.adoc`).
    items in travel order with their offers and validity, a total, and a rationale. A multi-city
    itinerary is the same structure with more items. A trip accumulates proposals; none is
    "current", and the customer may choose from any of them.
-4. **The Negotiator argues the rates** [7]. The Hotel Negotiator consumes `ItineraryProposed`
-   and opens one negotiation per distinct stay across the proposal's itineraries, each in its own activation
-   over A2A with that hotel's agent, several turns each. Each ends in `booking.RateNegotiated`
-   (the stay, the hotel, the list rate, the negotiated rate, the terms, the validity). The
-   Booking agent's barrier is set to the number of distinct stays; in ch 7 no hotel's
+4. **Booking asks for the rates, and the Negotiator argues them** [7]. The Booking agent
+   records the proposal on the Trip and, in that activation, publishes one
+   `booking.RateNegotiationRequested` per distinct stay across the proposal's itineraries: a
+   `negotiation_id` of its own generation as the key, the trip id, and the Negotiator's whole
+   brief (the stay with its dates, the hotel, the room, the list rate, and the limits of the
+   negotiation). The request carries `customer_id` too, as every `booking.*` fact of the Booking
+   agent does (author, 2026-12-02); Python keeps the id out of the brief handed to the model and
+   out of the dialogue with the hotel's agent. The Hotel Negotiator consumes that request, its one
+   inbound request type, and no longer `planning.ItineraryProposed`: one request is one activation over
+   A2A with that hotel's agent, several turns each. The requests of one trip are keyed apart,
+   by `negotiation_id` and not by `trip_id`, so its negotiations run side by side and not one
+   after another. Each ends in `booking.RateNegotiated` (the `negotiation_id` of
+   its request, the stay, the hotel, the list rate, the negotiated rate, the terms, the validity), keyed by
+   `trip_id`. The Trip has committed the proposal before any request exists, so no rate can
+   reach the Trip before its proposal: the pair is a request and its answer, as
+   `planning.ItineraryRequested` and `planning.ItineraryProposed` are
+   (`05_data_consistency_and_state_model.adoc`, Across Topics). The barrier counts the Booking agent's published requests
+   and matches each answer by `negotiation_id`; a proposal
+   with no stay publishes none and is ready at once. In ch 7 no hotel's
    agent stalls, so every negotiation ends within its own turns, and from ch 8 the `EventScheduler` times out the stragglers.
-5. **Booking declares the proposal ready** [3]. The Booking agent records the proposal and
-   publishes `booking.ProposalReady`: the trip id, `customer_id`, the proposal's id,
+5. **Booking declares the proposal ready** [3]. The Booking agent
+   publishes `booking.ProposalReady`: the trip id, `customer_id`, the proposal's id, the
+   proposal reference (the trip reference and the proposal's number within the trip),
    and the itineraries as the
-   customer should see them, at once until ch 7 and, from ch 7, when the barrier
+   customer should see them, at once on recording the proposal until ch 7 and, from ch 7, when
+   the barrier
    releases, each stay at its negotiated rate (`ClarificationRequested` when zero supplier offers
    matched, from ch 4). `ProposalReady` exists so `FrontDesk` never joins two types.
 6. **The customer sees the itineraries** [4]. `FrontDesk` records the outbound `MessageEntry` and
-   delivers the itineraries with their offers' validity on the originating channel
+   delivers the itineraries with their offers' validity and the proposal reference on the
+   originating channel
    (`ChatFrontDeskSent`, `PortalFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus
    an `EmailFrontDeskSent` durable copy when `EMAIL_OUTREACH_ENABLED=1` in ch 5+). The Booking
    agent never reads a `customer.*` type; from ch 8 it schedules `booking.CustomerFollowUpDue`
@@ -105,11 +122,14 @@ ch 5 (`06_customer_relations.adoc`).
    `ProposalReady`.
 7. **The customer chooses** [3]. In chat, email, or SMS, `FrontDesk` calls `reply_to_trip` and
    writes `booking.CustomerReplied` (`trip_id`, `customer_id`, `proposal_id`, verbatim `words`,
-   `answering`, `context_note`); in `WebPortal` (ch 5), a deterministic button click publishes
+   `answering`, `context_note`). The `proposal_id` is resolved in Python from the proposal
+   reference named in the conversation or held in an email's subject, and is absent when the
+   reply names no proposal and the trip has more than one live proposal: nothing guesses
+   (`06_customer_relations.adoc`, Which Proposal a Reply Names). In `WebPortal` (ch 5), a deterministic button click publishes
    `customer.PortalActionClicked`, translated by `FrontDesk` with zero LLM calls into
    `booking.OptionSelected`. What a free-text reply means is booking's reading, evaluated against
-   all accumulated proposals on the Trip (after pre-LLM ownership, closed-status, and
-   `Offer.valid_until` expiry guards from ch 4, which answer invalid or expired actions with
+   all accumulated proposals on the Trip (after the pre-LLM ownership and closed-status
+   guards, and with the `Offer.valid_until` expiry check inside `approve`, all from ch 4, which answer invalid or expired actions with
    `booking.TripActionRefused`): the Booking agent commits `booking.ItineraryApproved` (the
    proposal's id and the chosen itinerary's rank, from any unexpired proposal on the trip),
    `booking.ItineraryRejected` (the customer's reason), `booking.TripChanged` (the changed
@@ -132,10 +152,10 @@ ch 5 (`06_customer_relations.adoc`).
    Reservation System sims, each hold
    committed as its own fact before the next: `booking.FlightReserved` and
    `booking.HotelReserved` (at the negotiated rate), holds with an expiry. A reservation no
-   longer granted by the supplier is `booking.ReservationFailed`; the step falls back to the
-   stay item's backup when it carries one (`booking.HotelReserved`), and otherwise `FrontDesk`
-   notifies the customer directly on `booking.ReservationFailed` so the customer can steer a
-   partial re-plan. The Rental Car agent reacts to `FlightReserved` by pure
+   longer granted by the supplier is `booking.ReservationFailed`; `FrontDesk` tells the customer of
+   every `booking.ReservationFailed` (author, 2026-12-02). The step falls back to the stay
+   item's backup when it carries one (`booking.HotelReserved`, delivered next), and otherwise
+   the customer steers a partial re-plan. The Rental Car agent reacts to `FlightReserved` by pure
    choreography: a pay-later `booking.CarRentalReserved` in the requested class with its
    estimated total, or `booking.CarRentalUnavailable` when no class fits; the Booking agent
    records the car on the trip with `booking.CarReserved`, causation set to the car event.
@@ -145,7 +165,7 @@ ch 5 (`06_customer_relations.adoc`).
     idempotency key); the payment provider adapter charges the Payment sim under that key and
     answers with `booking.PaymentAuthorized`; the Booking agent records the Payment entity on
     the trip.
-11. **Confirmation** [8]. `booking.TripConfirmed` (Booking agent), carrying the customer
+11. **Confirmation** [8]. `booking.TripConfirmed` (Booking agent), repeating the trip
     reference: the holds are converted to confirmed reservations with the suppliers (`status =
     "confirmed"`). `FrontDesk` delivers it on the originating channel plus `EmailFrontDeskSent`
     (when `EMAIL_OUTREACH_ENABLED=1`). In ch 8 and ch 9 confirmation means the reservations
@@ -159,7 +179,7 @@ Planner replacing the plain one on the same events; CloudEvents contracts, corre
 causation, `partitionkey`), ch 3 (the Booking agent takes planning's end and the demo script the
 customer's: steps 2, 5, and 7), ch 4 (`ChatChannel` and `FrontDesk` become the
 customer channel, with `TripsView` as booking's read view: steps 1 and 6 for chat), ch 5 (`WebPortal`, `EmailChannel`, `SmsChannel`,
-`SemanticRouter`, and two-replica scaling), ch 6 (the Research agent's tool in step 3, plus
+and two-replica scaling), ch 6 (the Research agent's tool in step 3, plus
 `Observer` and `SemanticViewStore`), ch 7 (steps 4 and 9 and
 the partial re-plan: the demonstration ends with the trip reserved, both holds in place), ch 8
 (steps 8 and 11, the follow-up nudge), ch 10 (step 10, idempotent).
@@ -183,10 +203,10 @@ Planner reads none of booking's facts except the approval.
 | 4
 
 | 1'. Or by email or SMS
-| `inbox.EmailReceived` -> `customer.EmailCustomerSent`, or `customer.SmsCustomerSent`
-| `EmailChannel` -> `SemanticRouter`, or `SmsChannel` (`customer`)
-| `SemanticRouter` -> `FrontDesk`, audit, Observer
-| sender / customer
+| `customer.EmailCustomerSent` or `customer.SmsCustomerSent`
+| `EmailChannel` or `SmsChannel` (`customer`), each after its perimeter check in code
+| `FrontDesk`, audit, Observer
+| customer
 | 5
 
 | 2. Intake stages a trip request
@@ -206,7 +226,7 @@ Planner reads none of booking's facts except the approval.
 | 3
 
 | 3b. Validation passes
-| `booking.TripCreated` (the store-assigned trip id, the accepted request)
+| `booking.TripCreated` (the store-assigned trip id, the trip reference, the accepted request)
 | Booking agent, a deterministic step
 | The Booking agent itself; `FrontDesk` (`MessageLog.link_trip`); demo script in ch 3; audit,
   Observer
@@ -227,20 +247,29 @@ Planner reads none of booking's facts except the approval.
 | `planning.ItineraryProposed` (`proposal_id`, ranked itineraries, or empty with
   `unavailable_reason` from ch 4)
 | Planner (planning)
-| Booking agent, Hotel Negotiator from ch 7, Observer; the demo script in ch 1 and 2
+| Booking agent, Observer; the demo script in ch 1 and 2
 | trip
 | 1
 
+| 5'. Booking asks for the rates
+| `booking.RateNegotiationRequested` (one per distinct stay, carrying the Negotiator's brief
+  and `customer_id`)
+| Booking agent, in its activation on `planning.ItineraryProposed`, after recording the proposal
+| Hotel Negotiator, audit
+| negotiation
+| 7
+
 | 6. Rates negotiated
-| `booking.RateNegotiated` (one per distinct stay, an edge observation)
+| `booking.RateNegotiated` (one per request, repeating its `negotiation_id`, an edge
+  observation)
 | Hotel Negotiator (booking's edge), over A2A with each hotel's agent
 | Booking agent's barrier, audit
 | trip
 | 7
 
 | 7. Booking declares the proposal ready
-| `booking.ProposalReady` (the itineraries as the customer should see them; at once until ch 7,
-  after the barrier from ch 7)
+| `booking.ProposalReady` (the proposal reference and the itineraries as the customer should
+  see them; at once until ch 7, after the barrier from ch 7)
 | Booking agent, a deterministic step
 | `FrontDesk`, audit, Observer; the demo script in ch 3
 | trip
@@ -263,7 +292,7 @@ Planner reads none of booking's facts except the approval.
 
 | 9. The customer replies or clicks
 | `customer.ChatCustomerSent`, `EmailCustomerSent`, `SmsCustomerSent`, or `PortalActionClicked`
-| `ChatChannel`, `SemanticRouter`, `SmsChannel`, or `WebPortal` (`customer`)
+| `ChatChannel`, `EmailChannel`, `SmsChannel`, or `WebPortal` (`customer`)
 | `FrontDesk`, audit, Observer
 | customer
 | 4, 5
@@ -310,7 +339,7 @@ Planner reads none of booking's facts except the approval.
   `booking.ReservationFailed`
 | Booking agent's reservation step, on the Airline and Hotel sims
 | `FlightReserved`: Rental Car agent, Observer; `HotelReserved` and `ReservationFailed`:
-  `FrontDesk`, Observer (and a failed hold back to the Booking agent's reasoning)
+  `FrontDesk`, Observer (and a failed hold to the Booking agent's fixed fallback)
 | trip
 | 7
 
@@ -331,7 +360,7 @@ Planner reads none of booking's facts except the approval.
 | 10
 
 | 17. Confirmation
-| `booking.TripConfirmed` (customer reference), then `customer.*FrontDeskSent`
+| `booking.TripConfirmed` (repeating the trip reference), then `customer.*FrontDeskSent`
 | Booking agent; `FrontDesk`
 | `FrontDesk`, `ChatChannel` / `WebPortal` / `EmailChannel` / `SmsChannel`, Observer
 | trip / customer
@@ -359,8 +388,8 @@ sequenceDiagram
     PL->>PL: search, validate, rank
     activate PL
     PL->>BA: planning.ItineraryProposed
-    PL->>NG: planning.ItineraryProposed
     deactivate PL
+    BA->>NG: booking.RateNegotiationRequested (one per stay)
     activate NG
     NG->>BA: booking.RateNegotiated (one per stay)
     deactivate NG
@@ -410,7 +439,7 @@ tests.
 lesson at wake-up (ch 6's port, now filled) and its hotel-search sub-agent proposes the 8th
 room, flagged last room, with a backup in the 16th on the stay item; the customer is slow again;
 the reservation step tries the 8th, fails the same way, reserves the backup without asking, and
-`HotelReserved` notifies the customer through `FrontDesk`; the run ends with the trip reserved.
+the customer is told of both through `FrontDesk`, the failed hold and then `HotelReserved`; the run ends with the trip reserved.
 The world did not change; the handling did.
 
 *What the design supplies:* a rooms-left field on hotel inventory; a backup on the stay item;
@@ -454,25 +483,27 @@ them as a change, commits `TripChanged`, and asks planning again; the Planner's 
 from its inbox between tool steps, publishes `ItineraryRequestSuperseded` for the old one,
 starts again from a clean state with the new requirements, and carries over the items named
 as unchanged on the request. The book's other cases stay
-activation-level and are named beside it: hydration at wake-up (6.3), the semantic checkpoint
+activation-level and are named beside it: hydration at wake-up (6.4), the semantic checkpoint
 resumed with the new fact (8.3), the stale input rejected (8.5), the loop stopped from outside
 (9.1).
 
-=== W2: Inbound Email Triage
+=== W2: Inbound Email at the Channel's Perimeter
 
-Email arrives in volume; most of it must never reach an expensive reasoning agent.
+Email arrives in volume, and much of it is not a customer writing: mail from unknown senders,
+automatic replies, and reply chains quoting the agency's own words. Recognizing any of the
+three needs no model, and none of it must reach an expensive reasoning agent.
 
-*Flow:* `EmailChannel` normalizes `POST /webhooks/email` onto `inbox.EmailReceived` on the
-untrusted `inbox` perimeter topic (`order_per="from_address"`, lowercased). `SemanticRouter`
-consumes `inbox.EmailReceived` as a stateless single-event `Activator` across two competing
-replicas (`06_customer_relations.adoc`). First, its deterministic Python Token Defense Filter
-resolves `from_address` against `CustomerDirectory` (`StateView(table="customers")`), dropping
-spam and unknown senders immediately (`eda.Nothing`, zero LLM tokens). Second, a verified
-customer's email binds strictly to the narrow `CustomerEmailBody(text: str)` schema
-(quote-stripping into `customer.EmailCustomerSent` for `FrontDesk`), so principal and header
-fields are always stamped in Python. A supplier branch was designed and removed on 2026-12-01
-(author): its observation had no consumer and no workflow used it
-(`06_customer_relations.adoc`).
+*Flow:* `EmailChannel` receives `POST /webhooks/email` and applies its perimeter in
+deterministic code, across two competing replicas (`06_customer_relations.adoc`). It resolves
+the lowercased `from_address` against `CustomerDirectory` (`StateView(table="customers")`) and
+refuses an unknown sender at the webhook, with zero events. It drops automatic mail by the
+`Auto-Submitted` header (RFC 3834). It removes the quoted reply chain with a splitter of its
+own. The customer's own words are then published directly as `customer.EmailCustomerSent`,
+keyed by `customer_id`, and `FrontDesk` runs them as one conversation turn, as it does a chat
+message or an SMS. No model, no perimeter topic, and no router take part: the `inbox` topic
+and the `SemanticRouter` formerly on this path are removed (author, 2026-12-02). Every message
+of a known customer goes to `FrontDesk`'s conversation turn. The book's semantic router routes
+support tickets (S3).
 
 Out-of-sequence handling is taught in ch 7 on another case, an event of one key arriving on
 one topic before its prerequisite on another
@@ -487,7 +518,9 @@ at-least-once.
 
 Outbound email replies flow symmetrically: `FrontDesk` publishes `customer.EmailFrontDeskSent`
 (`comm_id`, `to_address`, `subject`, `body_text`, `in_reply_to`), and `EmailChannel` delivers
-over SMTP to Mailpit with RFC 5322 `Message-ID: <{comm_id}@agency.local>` (`06_customer_relations.adoc`).
+over SMTP to Mailpit with RFC 5322 `Message-ID: <{comm_id}@agency.local>` and the header
+`Auto-Submitted: auto-replied`, so that a compliant responder does not answer the agency's
+mail (`06_customer_relations.adoc`).
 
 *Built in:* ch 5; the Agentic Inbox (`InboxStore`) in ch 7.
 
@@ -536,14 +569,23 @@ The unhappy path as a business reality: the trip is confirmed and the world chan
 *Flow:* the manager approves, the trip confirms (ch 8's sense), then the Hotel Reservation
 System sim's scripted `servicing.HotelSoldOut` arrives through the sim's callback adapter, a
 business event from the environment. Entitlements gate the re-plan and the customer's message
-needs the re-plan, so only part of the work runs in parallel. The Policy Gate determines what
-the customer is owed, first and deterministically, as `policy.EntitlementDetermined`. Then two
-things run at once: the Booking agent asks planning for a replacement within that envelope
+needs the re-plan, so only part of the work runs in parallel. The Booking agent orchestrates
+the workflow, and every other party acts on a request of the Booking agent, never on the
+sold-out event itself (author, 2026-12-02). The Booking agent, the one consumer of
+`servicing.HotelSoldOut`, records the sold-out stay on the Trip and asks the Policy Gate what
+the customer is owed (`policy.EntitlementRequested`, in policy's language). The Policy Gate
+determines it, first and deterministically, as `policy.EntitlementDetermined`, answered to the
+Booking agent alone. On that answer the Booking agent publishes two requests in one
+activation, and two things run at once: planning looks for a replacement within that envelope
 (`planning.ItineraryRequested`, naming the stay to replace), and the Recovery
-agent (ADK) assesses the trip through the Observer's view and drafts
+agent (ADK), on `servicing.CompensationRequested` carrying the entitlement, assesses the trip
+through the Observer's view and drafts
 `servicing.CompensationDrafted`, the customer's message and a compensation plan computed from
-the entitlement, which does not depend on which replacement is chosen. After the barrier the
-Booking agent assembles both into `booking.RebookingProposed`, and the customer accepts
+the entitlement, which does not depend on which replacement is chosen. The barrier counts the
+Booking agent's two published requests. The replacement proposal counts as answered when it
+is ready as any proposal is, its replacement stay negotiated through the request and the
+rate barrier of W1 step 4. After the barrier the
+Booking agent assembles both answers into `booking.RebookingProposed`, and the customer accepts
 (approval, reservation, confirmation) or declines. On a decline, or when no replacement exists,
 the Booking agent's deterministic compensation step executes the mutations, cancelling the
 flight on the Airline Reservation System sim (`booking.FlightReservationCancelled`) and, from
@@ -551,10 +593,21 @@ ch 10, refunding through the payment provider adapter (`booking.RefundRequested`
 `booking.PaymentRefunded`), and closes the workflow with `booking.TripCancelled`. The draft is
 an immutable payload superseded by a new draft if the plan is rejected.
 
+This is an orchestrated saga. Each answer follows a commit of the Trip's owner, so no effect
+can reach the Trip before its cause: the entitlement cannot precede the sold-out stay, and the
+draft cannot precede the entitlement (`05_data_consistency_and_state_model.adoc`, Across
+Topics). The policy context acting on a booking fact has precedents in ch 8: the Policy Gate
+answers `booking.ItineraryApproved` with `policy.PolicyCheckPassed`, and the approval console
+answers `booking.ApprovalRequested` with `policy.ApprovalGranted`.
+
 If a replacement stay must be argued with a hotel whose agent never converges (the sim's
 non-converging switch), the platform's livelock guard counts turns per `correlationid`
 in the `GuardStateStore`, the shape of ch 11's token budget guard, and publishes
-`system.LivelockDetected`, consumed by the Recovery agent into the same compensation path. The
+`system.LivelockDetected`, naming the trip and the negotiation and keyed by `trip_id`. The
+Booking agent consumes it (author, 2026-12-02): it records the negotiation as abandoned on the
+Trip and publishes `servicing.CompensationRequested` again, with the entitlement recorded on
+the Trip and the reason, so the Recovery agent drafts on a request, as it always does, and the
+workflow joins the same compensation path. The Recovery agent has one inbound type. The
 counter is a guard over the workflow, not state of any aggregate.
 
 *Built in:* ch 9 (on ch 8's machinery; the refund step with ch 10's payment step).
@@ -562,15 +615,18 @@ counter is a guard over the workflow, not state of any aggregate.
 [source,mermaid]
 ----
 flowchart LR
-    HS[servicing.HotelSoldOut] --> PG[Policy Gate]
+    HS[servicing.HotelSoldOut] --> BA1[Booking agent]
+    BA1 --> ER[policy.EntitlementRequested]
+    ER --> PG[Policy Gate]
     PG --> ED[policy.EntitlementDetermined]
     ED --> BA[Booking agent]
-    ED --> RA[Recovery agent - ADK]
     BA --> IR[planning.ItineraryRequested]
+    BA --> CR[servicing.CompensationRequested]
     IR --> PL[Planner]
     PL --> IP[planning.ItineraryProposed]
+    CR --> RA[Recovery agent - ADK]
     RA --> CD[servicing.CompensationDrafted]
-    IP --> BAR[barrier]
+    IP -- rate negotiated as in W1 step 4 --> BAR[barrier]
     CD --> BAR
     BAR --> RP[booking.RebookingProposed]
     RP -- declined --> EX[compensation step]
@@ -578,7 +634,8 @@ flowchart LR
     EX --> RF[booking.RefundRequested, ch 10]
     FC --> TC[booking.TripCancelled]
     NG[Hotel Negotiator, replacement stay] -. loops .-> LG[Livelock guard]
-    LG -- system.LivelockDetected --> RA
+    LG -- system.LivelockDetected --> BA2[Booking agent]
+    BA2 --> CR
 ----
 
 ==== The ch 9 deadlock scenario
@@ -591,14 +648,18 @@ Both stopped, and the Planner, with its one inbound request type, is never a par
 macro-timeout on the Booking agent's wait breaks the cycle: the Booking agent proceeds with the
 default entitlement and the chapter shows the rule that caused it. The scenario runs on ch 8's
 scheduler and lives in ch 9's practical. Whether the hotel's agent stalls or loops is a
-different failure with a different guard (the livelock guard above).
+different failure with a different guard (the livelock guard above). How the misconfigured
+rule comes to wait on the proposal is open: no input of the Policy Gate carries a proposal,
+and the mechanism is designed with ch 9 (the outline's note in its Section 9.2).
 
 === W6: Failure Recovery and Replay
 
 *Flow:* a prompt change ships to the Planner (a compose file selects a new prompt version) and
 its proposals start failing outbound contract validation at the activator boundary. Each failed
-event parks on the dead-letter queue with its key preserved, so a replay keeps the trip's order
-among the parked events; later events for the same trip are not held back. A prompt is a versioned artifact and the fix is a version bump: the replay
+event parks on the dead-letter queue with its key preserved. On the Kafka adapter the
+dead-letter topic is keyed as its source is, so a replay keeps the trip's order among the
+parked events; that order is a property of this adapter and not a promise of the port
+(`04_implementation_design.adoc`). Later events for the same trip are not held back. A prompt is a versioned artifact and the fix is a version bump: the replay
 tool selects parked events by type and by the `promptversion` that produced them, republishes
 them, and the Planner on the fixed prompt emits valid proposals. The audit record shows both
 attempts on one correlation id. Separately, a duplicate delivery of `booking.PaymentRequested`
@@ -669,7 +730,13 @@ Support Desk AaaS sim over HTTP with a deterministic edge prompt, and publishes
 resolution on the originating channel. No trip fact is written: support is a context of its
 own.
 
-*Built in:* ch 4.
+Tentatively from ch 8 (author, 2026-12-02), a semantic router in the support context reads
+each ticket and routes it by meaning, by its nearest example phrases, to one of several
+destinations, with the vendor as one of them. This is the book's semantic router. Its
+destinations, its events, and its keys are designed when that chapter is planned
+(`03_chapter_mapping.adoc`); until then S3 has the one destination above.
+
+*Built in:* ch 4; the semantic router tentatively in ch 8.
 
 === Cross-cutting layers (ch 10 to 15)
 
@@ -688,8 +755,9 @@ Not workflows but behaviors applied across W1 to W6:
   failing dependencies have two breakers.
 * **Testing (ch 12):** the whole system exercised offline: `InMemoryBroker`, deterministic LLM
   fixtures (which also pin the Paris lesson's wording), LLM-as-judge regression scoring, a
-  shadow consumer (a V2 `SemanticRouter` beside the live one, its extractions
-  routed to the evaluation sink), and ch 7's audit recording as the historical event file. Two
+  shadow consumer (a V2 of the support context's `SemanticRouter` beside the live one, its
+  routes sent to the evaluation sink; tentative, as the router's chapter is), and ch 7's audit
+  recording as the historical event file. Two
   test kinds on the Planner: feasibility is a contract test at the validating boundary,
   deterministic; optimality is a semantic regression, the same recorded `ItineraryRequested`
   replayed through a new prompt version and the proposal compared with the recorded one by the
@@ -719,8 +787,8 @@ Conventions:
   rejected, only answered or left unanswered.
 * On the wire, every event is a CloudEvent; `type` is `<domain>.<Name>` (e.g.
   `booking.TripRequested`), where `<domain>` is the bounded context (`customer`, `planning`,
-  `booking`, `policy`, `servicing`, `support`, `destination`), the untrusted `inbox` email
-  perimeter (`inbox.EmailReceived`), or the technical `system` namespace outside the domain map
+  `booking`, `policy`, `servicing`, `support`, `destination`) or the technical `system`
+  namespace outside the domain map
   (`01_system_overview.adoc`). The book's prose uses the same qualified form. Payload schemas are
   Pydantic models (`ch02_semantic_data_contracts`), one `@event` class per event in
   `travel_agency.events`, each bound to its type and its key
@@ -734,17 +802,19 @@ Conventions:
   `identitytoken` (from ch 13) as CloudEvents extension attributes. `correlationid` is the
   workflow's label, an id of its own and never `conversation_id`. `partitionkey` is the id of
   the subject the event is ordered within: `trip_id` on booking, planning, servicing, and policy
-  facts after creation, `customer_id` on `customer.*` facts and on `booking.TripRequested` and
-  `booking.TripRequestRejected` (no trip exists yet), lowercased `from_address` on
-  `inbox.EmailReceived`, `ticket_id` on `support.*` facts, and `conversation_id` on
+  facts after creation and on the platform's `system.LivelockDetected`, `customer_id` on `customer.*` facts and on `booking.TripRequested` and
+  `booking.TripRequestRejected` (no trip exists yet), `negotiation_id` on
+  `booking.RateNegotiationRequested` (so the negotiations of one trip run side by side),
+  `ticket_id` on `support.*` facts, and `conversation_id` on
   `destination.InspirationRequested` / `SuggestionPackReady`.
   Ordering by key is part of the broker contract: events sharing a `partitionkey` are
-  delivered in publish order, one at a time, to one consumer, and all of a prefix's events
+  delivered in publish order, one at a time, to one consumer, within one topic, and all of a
+  prefix's events
   travel on one topic (the adapter's mapping from ch 1). No event carries a sequence number or a
   per-event ordinal for ordering: order is the transport's, per key, never the consumer's by content.
   The `seq` on the `*FrontDeskSent` events is `FrontDesk`'s position in `MessageLog`, a reference
   for the channels and never an ordering mechanism. The
-  full identity conventions (UUID event ids, causation, `customer_id`, `trip_id`, the customer
+  full identity conventions (UUID event ids, causation, `customer_id`, `trip_id`, the trip
   reference) are the Identifiers section of `01_system_overview.adoc`.
 * One owning context per event type: the producer named stands in that context, or relays for
   it (the `EventScheduler`, the outbox relay) with `source` naming the owner. The exception is
@@ -766,15 +836,12 @@ Conventions:
 |===
 | Event | Producer | Typical consumers | Debut
 
-4+e| inbox: untrusted inbound email perimeter before sender verification (W2)
-| EmailReceived | `EmailChannel`, normalizing `POST /webhooks/email` (`order_per="from_address"`, lowercased) | `SemanticRouter`, audit | ch 5
-
 4+e| customer: registered customer accounts, channels, and `FrontDesk` deliveries (W1, W2, S2)
 | ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk, Observer, audit | ch 4
 | ChatFrontDeskSent | Front Desk, carrying `customer_id`, `comm_id`, `seq`, `text`, `trip_ids`, and optional `proposal_id` | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
 | PortalActionClicked | `WebPortal`, deterministic self-service button click (`trip_id`, `proposal_id`, `rank`) | Front Desk (deterministic `OptionSelected`), Observer, audit | ch 5
 | PortalFrontDeskSent | Front Desk, carrying `status_kind` (`pending`, `approved`, `updated`, `refused`, `confirmed`, `cancelled`) and `message` | `WebPortal` (via `LiveRelay`), Observer, audit | ch 5
-| EmailCustomerSent | `SemanticRouter`, quote-stripped verified customer email (`CustomerEmailBody`) stamped with `customer_id` | Front Desk, Observer, audit | ch 5
+| EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
 | EmailFrontDeskSent | Front Desk, carrying `comm_id`, `seq`, `to_address`, `subject`, `body_text`, and optional `in_reply_to` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
 | SmsCustomerSent | `SmsChannel`, registered E.164 phone text published directly onto `customer` (`customer_id`) | Front Desk, Observer, audit | ch 5
 | SmsFrontDeskSent | Front Desk, carrying `comm_id`, `seq`, `to_phone`, and `text` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
@@ -782,23 +849,24 @@ Conventions:
 | Mirrored notifications: the 19 `booking`, `destination`, and `support` types listing Front Desk as a consumer, each under its own name with the `customer.` prefix | Front Desk's `intake` stage, republishing the original with the same data, keyed by `customer_id` | Front Desk (the delivery listed on the original), audit | ch 4, 7, 8, 9
 
 4+e| planning: trip planning, the proposals
-| ItineraryRequested | *open host.* The Booking agent, in its activation on its own `booking.TripCreated`, `booking.ItineraryRejected`, or `booking.TripChanged` (the demo script in ch 1 and 2), in planning's published language: `trip_id` as key, `request_id` numbered by the Trip, validated requirements, and on a re-plan the reason and carried-over items | Planner (its only inbound request), audit, Observer | ch 1
-| ItineraryProposed | Planner; every proposal immutable, keyed by `trip_id`, identified by `proposal_id` generated by the Planner, naming `request_id`, carrying ranked itineraries (or empty with `unavailable_reason` from ch 4) | Booking agent, Hotel Negotiator (from ch 7), Observer; the demo script in ch 1 and 2 | ch 1
+| ItineraryRequested | *open host.* The Booking agent, in its activation on its own `booking.TripCreated`, `booking.ItineraryRejected`, or `booking.TripChanged`, or in ch 9 on `policy.EntitlementDetermined` (the demo script in ch 1 and 2), in planning's published language: `trip_id` as key, `request_id` numbered by the Trip, validated requirements, and on a re-plan the reason and carried-over items | Planner (its only inbound request), audit, Observer | ch 1
+| ItineraryProposed | Planner; every proposal immutable, keyed by `trip_id`, identified by `proposal_id` generated by the Planner, naming `request_id`, carrying ranked itineraries (or empty with `unavailable_reason` from ch 4) | Booking agent, Observer; the demo script in ch 1 and 2 | ch 1
 | ItineraryRequestSuperseded | Planner, when a newer request for the same trip interrupts the run in progress; names the abandoned request, causation the newer one | Booking agent (stops expecting that proposal), audit | ch 7
 
 4+e| booking: the trip's lifecycle, from request to confirmation or cancellation
 | TripRequested | *open host.* Whoever asks, in booking's published language: the demo script (ch 3), Front Desk (ch 4), the partner adapter in V2 (ch 14); keyed by `customer_id`, the subject until a trip exists | Booking agent (validates and records the trip), audit, Observer | ch 3
-| TripCreated | Booking agent, on recording the Trip: the store-assigned `trip_id` and the accepted request; causation `TripRequested`; the first event keyed by `trip_id` | The Booking agent itself (its next step, `ItineraryRequested`), Front Desk (`MessageLog.link_trip`), the demo script in ch 3, audit, Observer | ch 3
+| TripCreated | Booking agent, on recording the Trip: the store-assigned `trip_id`, the trip reference generated from it, and the accepted request; causation `TripRequested`; the first event keyed by `trip_id` | The Booking agent itself (its next step, `ItineraryRequested`), Front Desk (`MessageLog.link_trip`), the demo script in ch 3, audit, Observer | ch 3
 | TripRequestRejected | Booking agent, when the request fails the Trip's business checks; what is missing or wrong; keyed by `customer_id`, as the request is, since no trip was opened | Front Desk (delivers on originating channel), audit | ch 3
 | CustomerReplied | *open host.* Whoever asks: the demo script (ch 3) and Front Desk (ch 4); `proposal_id` (optional from ch 4, when the customer names none), verbatim `words`, optional `answering` question, and optional `context_note`; what it means is booking's reading | Booking agent | ch 3
-| ProposalReady | Booking agent, on recording a proposal (at once until ch 7, after the barrier from ch 7); the itineraries as the customer should see them | Front Desk, audit, Observer; the demo script in ch 3 | ch 3
+| ProposalReady | Booking agent, on recording a proposal (at once until ch 7, after the barrier from ch 7); the proposal reference (the trip reference and the proposal's number within the trip, numbered by the Booking agent) and the itineraries as the customer should see them | Front Desk, audit, Observer; the demo script in ch 3 | ch 3
 | ItineraryApproved | Booking agent, naming the proposal by `proposal_id` and the chosen itinerary by `rank` | Front Desk, Planner (marks the itinerary), Policy Gate (from ch 8), the reservation step (from ch 7), Observer | ch 3
 | ItineraryRejected | Booking agent, with the customer's reason | The Booking agent itself (its next step, a new `ItineraryRequested`), Observer, audit | ch 3
 | TripChanged | Booking agent, with the requirements as they now stand and the customer's reason | The Booking agent itself (its next step, a new `ItineraryRequested`), Observer, audit | ch 3
 | ClarificationRequested | Booking agent, when a reply, empty offer set (ch 4), or `PlanningTimedOut` (ch 8) needs customer input: what is unclear and optional choices | Front Desk (delivers on originating channel), audit | ch 3
 | TripActionRefused | Booking agent, when an action targets another customer's trip, a closed trip, an expired offer (`Offer.valid_until <= _now()`), or a superseded `OptionSelected` | Front Desk (delivers on originating channel), audit | ch 4
 | OptionSelected | *open host.* Front Desk (deterministic translation of `PortalActionClicked`), naming `trip_id`, `customer_id`, `proposal_id`, and `rank` | Booking agent (deterministic `Trip.approve` -> `ItineraryApproved` or `TripActionRefused`) | ch 5
-| RateNegotiated | Hotel Negotiator, one per distinct stay, an edge observation | Booking agent (the barrier), audit | ch 7
+| RateNegotiationRequested | Booking agent, in its activation on `planning.ItineraryProposed`, after recording the proposal: one per distinct stay, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
+| RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
 | FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim); a hold with an expiry | Rental Car agent, Observer | ch 7
 | HotelReserved | Booking agent (reservation step, via the Hotel Reservation System sim, at the negotiated rate) | Front Desk, Observer | ch 7
 | ReservationFailed | Booking agent (reservation step; the supplier no longer grants the item) | Booking agent (fallback to backup), Front Desk, Observer | ch 7
@@ -812,8 +880,8 @@ Conventions:
 | FollowUpRequested | Booking agent, on `CustomerFollowUpDue` when the proposal still awaits a customer decision | Front Desk (`SmsFrontDeskSent`), audit | ch 8
 | HandoffRequested | Booking agent, when the clarification cap is reached or policy escalation hands the trip to a human agent | Approval console, Front Desk, audit | ch 8
 | DisruptionAlerted | Booking agent, recording a `servicing.TravelRiskDetected` warning on an active trip | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), Observer, audit | ch 8
-| TripConfirmed | Booking agent, carrying the 6-character customer reference (`status = "confirmed"`) | Front Desk, Observer, audit | ch 8
-| RebookingProposed | Booking agent, after the barrier joins the replacement proposal and the compensation draft | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), Observer | ch 9
+| TripConfirmed | Booking agent, repeating the 6-character trip reference (`status = "confirmed"`) | Front Desk, Observer, audit | ch 8
+| RebookingProposed | Booking agent, after the barrier joins the replacement proposal and the compensation draft; carries a proposal reference of the same form as `ProposalReady`'s | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), Observer | ch 9
 | TripCancelled | Booking agent | Front Desk, Observer | ch 9
 | FlightReservationCancelled | Booking agent (compensation step, via the Airline Reservation System sim) | Observer | ch 9
 | PaymentRequested | Booking agent | Payment provider adapter | ch 10
@@ -826,12 +894,14 @@ Conventions:
 | PolicyViolationDetected | Policy Gate, on `ItineraryApproved` | Booking agent (opens W4) | ch 8
 | ApprovalGranted | Approval console, writer of the ApprovalRequest | Booking agent | ch 8
 | ApprovalRejected | Approval console | Booking agent | ch 8
-| EntitlementDetermined | Policy Gate, on `servicing.HotelSoldOut` | Booking agent, Recovery agent | ch 9
+| EntitlementRequested | *open host.* The Booking agent, in its activation on `servicing.HotelSoldOut`, after recording the sold-out stay, in policy's published language | Policy Gate | ch 9
+| EntitlementDetermined | Policy Gate, answering `policy.EntitlementRequested` | Booking agent | ch 9
 
 4+e| servicing: keeping a sold trip whole (W5, S2)
 | TravelRiskDetected | Duty-of-Care Monitor | Booking agent | ch 8
-| HotelSoldOut | Hotel Reservation System sim's callback adapter | Policy Gate, Recovery agent, Booking agent (W5) | ch 9
-| CompensationDrafted | Recovery agent | Booking agent (the barrier, then the compensation step) | ch 9
+| HotelSoldOut | Hotel Reservation System sim's callback adapter | Booking agent (W5), its one consumer | ch 9
+| CompensationRequested | *open host.* The Booking agent, in its activation on `policy.EntitlementDetermined`, carrying the entitlement and the sold-out stay, in servicing's published language | Recovery agent | ch 9
+| CompensationDrafted | Recovery agent, answering `servicing.CompensationRequested` | Booking agent (the barrier, then the compensation step) | ch 9
 
 4+e| support: customer support, fulfilled by a vendor (S3)
 | SupportRequested | *open host.* Front Desk; keyed by `ticket_id`, carrying `customer_id`, optional `trip_id`, `summary`, and `details` | Support adapter (strips `customer_id`, edge prompting to Support Desk AaaS sim) | ch 4
@@ -845,7 +915,7 @@ Conventions:
 
 4+e| system: the platform's technical namespace, outside the domain map
 | DutyOfCareSweepDue | EventScheduler | Duty-of-Care Monitor | ch 8
-| LivelockDetected | Livelock guard | Recovery agent | ch 9
+| LivelockDetected | Livelock guard, naming the trip and the negotiation; keyed by `trip_id` | Booking agent (records the negotiation as abandoned and requests the compensation draft again) | ch 9
 | BudgetExceeded | Token budget guard (economic circuit breaker) | Model fallback, ops | ch 11
 | ModelFallbackActivated | Model access layer (LiteLLM callback) | Observer, ops | ch 11
 | EventQuarantined | Guardrail Worker | Quarantine DLQ, security review | ch 13
@@ -866,8 +936,8 @@ Notes:
 * The customer's decision (`CustomerReplied`, `ItineraryApproved`, `ItineraryRejected`,
   `TripChanged`) debuts in ch 3 with the Booking agent: acceptance is a fact whether or not
   anything reserves on it yet, and ch 6's scenario needs rejections from ch 3. `TripConfirmed`
-  debuts in ch 8 with the customer reference, and until ch 10 confirmation means the
-  reservations confirmed with payment offstage.
+  debuts in ch 8, repeating the trip reference assigned at creation, and until ch 10
+  confirmation means the reservations confirmed with payment offstage.
 * DLQ and replay are broker-contract behavior (ch 10), not separate event types: dead-lettered
   events are the original business events on a DLQ topic, selected for replay by type and
   `promptversion`.

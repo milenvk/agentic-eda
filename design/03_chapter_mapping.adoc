@@ -27,8 +27,8 @@ chapter, and "Switched on" the behaviour the chapter adds to components already 
 and enables in its compose file. The environment variable behind each Customer Relations switch is named in the
 flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
 named in the catalog (02_workflows_and_events.adoc); the fixed points of the spine are the
-customer's decision in ch 3, `booking.TripConfirmed` in ch 8 with the customer reference, and
-payment offstage until ch 10.
+customer's decision in ch 3, the trip reference assigned at creation in ch 3 and repeated by
+`booking.TripConfirmed` in ch 8, and payment offstage until ch 10.
 
 == Chapter-by-Chapter Mapping
 
@@ -95,8 +95,11 @@ payment offstage until ch 10.
   a second proposal, an approval), `demo-redelivered` (one request published twice under one
   id, one trip), and `demo-rejected` (a request valid against its contract and refused by
   the Trip's rules)
-| The Booking agent's validation (`TripRequestRejected`), the trip's creation (`TripCreated`),
-  its request to planning, `ProposalReady`,
+| The Booking agent's validation (`TripRequestRejected`), the trip's creation (`TripCreated`,
+  carrying the trip reference generated from the trip's id),
+  its request to planning, `ProposalReady` (carrying the proposal reference, the trip
+  reference and the proposal's number; both references were designed on 2026-12-02 and are not
+  yet in the built code),
   and its reply step, the chapter's reasoning step (`ItineraryApproved`, `ItineraryRejected`,
   `TripChanged`, `ClarificationRequested`, the re-request); the trip-booking workflow end to end
   for the first time
@@ -138,7 +141,9 @@ payment offstage until ch 10.
   read-only `TripsView` `/mcp` lookups answered in one activation; open-host request publishing
   when crossing into `booking`, `destination`, or `support`; `CustomerReplied` carrying raw
   `words`, nullable `proposal_id`, `answering`, and `context_note` so two LLMs read in two bounded
-  contexts; `Customer` and `MessageLog` recording communication history and `refs` with zero
+  contexts; a trip named to the customer and to the model by its trip reference, and the
+  proposal reference shown in every proposal message and resolved to the `proposal_id` in
+  Python, never guessed; `Customer` and `MessageLog` recording communication history and `refs` with zero
   `Trip` field duplication; delivery by subscription; rekeying the notifications of other
   contexts onto the `customer` topic, so the broker serializes each customer with no lock), the
   customer, destination, and support
@@ -150,41 +155,49 @@ payment offstage until ch 10.
   2026-12-01: push with scale to zero is taught and built locally in a chapter before ch 15,
   probably not this one, and the chapter is open; the local bridge is Kafka Connect with an
   HTTP sink if size and licensing allow, or another relay from Kafka to HTTP with retries;
-  `Eventarc Advanced` in ch 15), and (3) vendor
+  a Pub/Sub push subscription in ch 15), and (3) vendor
   anticorruption layer + deterministic edge prompting at the `support` boundary (`SupportAdapter`
   + Support Desk AaaS shock absorber)
 
 | 5
 | Component
-| W1 step 1 for portal, email, and SMS; email triage (W2); uniform two-replica scaling behind
-  NGINX; the lanes under a traffic spike
+| W1 step 1 for portal, email, and SMS; the email perimeter in the channel (W2); uniform
+  two-replica scaling behind NGINX; the lanes under a traffic spike; a version conflict on one
+  trip and its rerun
 | `WebPortal` (read-only `TripsView` REST + `customer.PortalActionClicked` to `FrontDesk` to
-  `booking.OptionSelected`), `EmailChannel` + Mailpit (`inbox.EmailReceived` ingress on the
-  `inbox` perimeter topic and SMTP egress on `customer.EmailFrontDeskSent`), `SmsChannel`
+  `booking.OptionSelected`), `EmailChannel` + Mailpit (registered-sender admission at the
+  webhook, automatic mail dropped by the `Auto-Submitted` header, the quoted reply chain
+  removed by a splitter in code, `customer.EmailCustomerSent` published directly onto
+  `customer`, and SMTP egress on `customer.EmailFrontDeskSent`), `SmsChannel`
   (`customer.SmsCustomerSent` for registered E.164 numbers, synchronous rejection for unknown
   numbers, 160-character greedy word-boundary splitter on `customer.SmsFrontDeskSent`),
-  `SemanticRouter` (stateless plain-coroutine `Activator` consuming `inbox.EmailReceived`, running
-  a deterministic Python Token Defense Filter followed by the narrow extraction
-  schema `CustomerEmailBody` on local Ollama via LiteLLM, and
-  deterministically stamping `customer.EmailCustomerSent` or `eda.Nothing`), `nginx:alpine`
+  `nginx:alpine`
   reverse proxy (`compose/proxy.yaml` + `compose/nginx.conf`), the lanes demonstration (a traffic spike
   of trip requests into one Planner replica, every inference in flight, order kept per trip, a
-  kill mid-spike replayed from the watermark)
+  kill mid-spike replayed from the watermark), the conflict demonstration (a customer's reply
+  sent during planning, two events of one trip on two topics reaching two replicas, the
+  refused commit and the rerun in the logs). No semantic router and no local model in this
+  chapter (author, 2026-12-02)
 | `EMAIL_OUTREACH_ENABLED=1` (the durable `EmailFrontDeskSent` copy beside a non-email
   originating channel),
   `booking.OptionSelected` (`Refused` translated to `booking.TripActionRefused` on
-  `BookingAgent`), uniform `deploy.replicas: 2` across all 11
+  `BookingAgent`), uniform `deploy.replicas: 2` across all 10
   active agency components behind `nginx:alpine`; per-key `Lanes`, `Watermark`, and
-  `max_in_flight` demonstrated under a traffic spike and a mid-spike crash
-| Channel perimeter filtering and narrow-schema payload mediation on `SemanticRouter`
-  (deterministic Token Defense Filter before local Ollama inference; a verified customer's mail
-  reduced to a content-only schema stamped by Python, contrasted with ch 4's stateful
-  conversational `FrontDesk`), order per key in the contract (`order_per` and `partitionkey`, `customer_id`,
-  `trip_id`, `conversation_id`, `ticket_id`, and `from_address` vs `correlationid`) and across
+  `max_in_flight` demonstrated under a traffic spike and a mid-spike crash; the activator's
+  rerun of a refused commit, shown on a trip with three partitions and two replicas
+| The channel perimeter in deterministic code, with no model (sender lookup, the
+  `Auto-Submitted` rule, quote removal), the same on email and SMS and contrasted with ch 4's
+  stateful conversational `FrontDesk`; order per key in the contract (`order_per` and `partitionkey`, `customer_id`,
+  `trip_id`, `conversation_id`, and `ticket_id` vs `correlationid`) and across
   competing replicas (`deploy.replicas: 2` per component group behind `nginx:alpine`; partition
   count caps replicas), concurrency inside one consumer process (per-key `Lanes`, `Watermark`
   offset commits, `max_in_flight` backpressure; client-side lanes on Kafka vs broker-serialized
-  keys on Pub/Sub, SQS FIFO, and Service Bus)
+  keys on Pub/Sub and SQS FIFO, and Service Bus sessions with one session's messages handled
+  one at a time by the adapter); two patterns for a conflict on one aggregate
+  (the ordering key prevents one, as for the Customer after its rekey; the version check
+  resolves one, as for the Trip across topics, at the cost of a second model turn), and the
+  rule keeping an effect behind its cause (a component that changes an aggregate acts on the
+  owner's facts and requests, never on a third party's event about the same subject)
 
 | 6
 | Component
@@ -214,27 +227,33 @@ payment offstage until ch 10.
 | W1 slice 3: the proposal negotiated and reserved, ending with the trip reserved and both holds
   in place; the two Paris runs; the newer-request interrupt (consolidated to 6 sections on
   2026-11-18)
-| Hotel Negotiator (ADK, A2A client; one activation per distinct stay, `booking.RateNegotiated`
-  through the book's first bound `publish_tool` binding `trip_id` and stay identity in Python;
+| Hotel Negotiator (ADK, A2A client; one activation per distinct stay, on the Booking agent's
+  `booking.RateNegotiationRequested`, answered with `booking.RateNegotiated`
+  through the book's first bound `publish_tool` binding `trip_id`, `negotiation_id`, and stay
+  identity in Python;
   running inside ADK's FastAPI app with the activator attached in its lifespan, as every ADK agent
   does),
   the Hotel Reservation System sim's agent face over A2A (LLM-backed, with no stall switched on),
   `BarrierStore`, Rental Car agent (py, on `FlightReserved`), Car Rental sim; the first run's
   recording for ch 12;
   the `InboxStore` table (the Agentic Inbox staging an event arriving on one topic before its
-  prerequisite on another; the example case is open since the supplier update was removed,
-  author 2026-12-01)
-| The Booking agent's wait at the barrier before `ProposalReady` and its reservation step
+  prerequisite on another; the example is a view's, a projection receiving
+  `planning.ItineraryProposed` before `booking.TripCreated`, since the Trip itself no longer
+  supplies an out-of-order case, author 2026-12-02)
+| The Booking agent's request for each rate (`booking.RateNegotiationRequested`, one per
+  distinct stay, keyed by `negotiation_id`), its wait at the barrier before `ProposalReady`,
+  and its reservation step
   (`FlightReserved`, `HotelReserved`, `ReservationFailed`, `CarReserved`, holds with an expiry,
-  the fallback a fixed rule: the stay item's backup where one exists, and otherwise a notice
-  to the customer, who steers a partial re-plan); the partial re-plan (items carried over on a re-request, the re-plan brief a
+  the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
+  customer steers a partial re-plan; the customer is told of the failed hold in both cases); the partial re-plan (items carried over on a re-request, the re-plan brief a
   reasoning step); the
   Planner's own request type declared interrupting for its key, the older request answered with
   `planning.ItineraryRequestSuperseded` (through the transactional `LaneInbox`), `FrontDesk`'s
   `save_preference` (`customer.PreferencesUpdated`) and `FrontDesk`'s notifications, through `intake`, of
   `ReservationFailed`, `CarRentalUnavailable`, `HotelReserved`, and `CarReserved`; context paths
   and lessons filed under them, hydrated by the Planner in the second run
-| Orchestration vs choreography and the seven communication topologies, scatter-gather and the
+| Orchestration vs choreography (the rate negotiation as request and answer, applying ch 5's
+  rule; the Rental Car agent as the choreography example) and the seven communication topologies, scatter-gather and the
   barrier on the broker (argued against the searches, which stay inside), A2A as the book's first
   agent-to-agent edge, with the protocols of the agent world (A2A, MCP, REST, and the vendor that
   speaks none; the protocol table), the broker as universal translator, ingress and egress
@@ -248,15 +267,21 @@ payment offstage until ch 10.
 
 | 8
 | Workflow
-| W4 complete; W1 slice 4 (the policy check, `TripConfirmed` with the customer reference, the
-  follow-up nudge); S2; **B2B pivot**
+| W4 complete; W1 slice 4 (the policy check, `TripConfirmed` repeating the trip reference, the
+  follow-up nudge); S2; **B2B pivot**; tentatively, support triage by the semantic router (S3)
 | `EventScheduler` (APScheduler+PG), outbox relay, Policy Gate over seeded rules
   (`PolicyCheckPassed`, `PolicyViolationDetected`), approval console (a policy-context app
   surfaced on `:8004` through `compose/proxy.yaml`, the writer of the ApprovalRequest),
   Duty-of-Care Monitor (proactive, stateless, in servicing, with the Travel Advisory Feed sim),
-  the hotel sim's slow-counter switch (a deterministic mode of its agent face)
+  the hotel sim's slow-counter switch (a deterministic mode of its agent face); tentatively
+  (author, 2026-12-02) the `SemanticRouter` (py + a local embedding model, in `support`), the
+  book's semantic router: support tickets routed by meaning, by their nearest example phrases,
+  to several destinations. Its chapter (this one or ch 9), its destinations, its events on
+  the broker, and its keys are decided when this chapter is planned (the outline's note in
+  this chapter)
 | The `StateStore`'s macro-state (the Trip's row and its version check exist since ch 3;
-  the fence is taught here); the Booking agent's wait for the pass or the manager's
+  the version check is taught as a pattern in ch 5, and its use as the fence against a stale
+  replica is stated here); the Booking agent's wait for the pass or the manager's
   decision, `ApprovalRequested` through the outbox, `HandoffRequested` at the clarification cap,
   `PlanningTimedOut`, the 48-hour approval timeout, the follow-up nudge scheduled from
   `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS by
@@ -271,19 +296,25 @@ payment offstage until ch 10.
 | 9
 | Workflow
 | W5 complete
-| Recovery agent (ADK, in servicing, `CompensationDrafted` through a bound `publish_tool`), the
+| Recovery agent (ADK, in servicing, acting on the Booking agent's
+  `servicing.CompensationRequested`, `CompensationDrafted` through a bound `publish_tool`), the
   livelock guard (platform, per correlation id in the
-  `GuardStateStore`, `system.LivelockDetected`), the Hotel Reservation System sim's callback
+  `GuardStateStore`, `system.LivelockDetected`, consumed by the Booking agent), the Hotel Reservation System sim's callback
   adapter (`servicing.HotelSoldOut`) with sold-out injection and its non-converging
   switch
-| The Policy Gate's `EntitlementDetermined`; the Booking agent's wait for it, its rebooking
-  request to planning, `RebookingProposed` after the barrier (dual SMS + Email outreach on
+| The Booking agent's two requests in the receivers' language (`policy.EntitlementRequested`
+  on recording the sold-out stay; `servicing.CompensationRequested` beside its rebooking
+  request to planning, on the entitlement); the Policy Gate's `EntitlementDetermined`,
+  answering the first; on `system.LivelockDetected`, the negotiation recorded as abandoned and
+  the draft requested again; `RebookingProposed` after the barrier (dual SMS + Email outreach on
   `FrontDesk`), its compensation step (`FlightReservationCancelled`, `TripCancelled` with
   `FrontDesk` outreach); the misconfigured rule behind the deadlock and the macro-timeout that
   breaks it
-| Sagas, semantic rollback, livelock circuit breaker as a guard over the workflow, deadlock
+| Sagas (orchestrated by the Booking agent: every other party acts on its request, never on the
+  sold-out event, applying ch 5's rule), semantic rollback, livelock circuit breaker as a guard over the workflow, deadlock
   resolution (a cycle between two contexts from two locally sensible rules), the servicing
-  context's second meaning of "trip"
+  context's second meaning of "trip"; open, the travel concierge (the outline's note in this
+  chapter)
 
 | 10
 | Layer (with W6 demos)
@@ -317,8 +348,8 @@ payment offstage until ch 10.
 | all workflows under test
 | Offline semantic test harness over ch 7's recording (the replay module into the
   `InMemoryBroker`), LLM mock fixtures (pinning the Paris lesson's wording), LLM-as-judge
-  scripts, shadow consumer (a V2 `SemanticRouter` beside the live one, routed to the
-  evaluation sink)
+  scripts, shadow consumer (a V2 of the support context's `SemanticRouter` beside the live
+  one, its routes sent to the evaluation sink; tentative, as the router's chapter is)
 | Shadow routing to the evaluation sink
 | Deterministic testing of non-deterministic agents; two test kinds on the Planner (feasibility
   as a contract test at the boundary, optimality as a semantic regression over replayed
@@ -331,7 +362,7 @@ payment offstage until ch 10.
   hotels' agents), red-team script (the forged `booking.TripConfirmed`)
 | `identitytoken` (per-component keys, the registry, verification at the boundary), Kafka
   principals and topic write ACLs in compose (each component writing only its own context topic,
-  declared open-host/edge-observation `produces` topics, `inbox` for `EmailChannel`, and
+  declared open-host/edge-observation `produces` topics, and
   `dlq.<consumed_topic>`), Policy Gate hardening, contextual data segregation (segregated
   `TravelDocument` entities beside `Customer`; the Negotiator's bounded brief and the leakage
   finding as the reason)
@@ -353,19 +384,23 @@ payment offstage until ch 10.
 | all workflows on cloud adapters, under load
 | Broker, scheduler, and store cloud adapters (`StateStore`, `StateView`, `MessageLog` /
   `MessageView`, `Journal`, `LiveRelay`, `BlobStore`, and `SemanticViewStore`), each against a
-  broker that orders by key (GCP primary: Pub/Sub ordering keys, with Eventarc Advanced's push
-  delivery and ordering verified at planning; AWS secondary: EventBridge behind FIFO SQS; Azure
-  repo: Service Bus sessions), Redis Streams adapter sharded per key (sharing `_handlers_for` and
-  `Lanes`), Terraform, load + chaos test; share groups as a sidebar candidate
+  broker that orders by key (GCP primary: a Pub/Sub subscription with message ordering,
+  pushing straight to Cloud Run; AWS secondary: SNS FIFO into SQS FIFO, with the Lambda event
+  source mapping for scale to zero; Azure repo: Service Bus sessions on the standard or
+  premium tier, one session's messages handled one at a time), Terraform, load + chaos test;
+  share groups as a sidebar candidate. Out (author, 2026-12-02): Eventarc and EventBridge,
+  which keep no order per key on the documentation read that day (Eventarc is checked again
+  when this chapter is planned), Redis Streams, and the EventBridge Custom Event Bus
 | The same components on other brokers and stores; LLM swap to Vertex/Bedrock via LiteLLM
   config
 | Ports pay off: zero agent-code changes; the 12-row broker capability intersection matrix
   (`tbl_ch15_capability_intersection`, moved from ch 4 on 2026-11-18); serverless scale-to-zero;
   per-key order kept by construction on every supported broker, the lanes the broker's where it
-  serializes per key and the adapter's own (reused from Kafka) where it hands out partitions;
+  serializes per key and the adapter's own where it hands out partitions;
   `interrupting` never firing where the adapter keeps no lanes, so every activation there takes
-  one event;
+  one event, and the version check the Trip's only protection across topics there;
   the push attachment, a CloudEvents route on `eda.attach` (on `FrontDesk` and on the ADK app of
-  ch 7) with Eventarc Advanced delivering into it and no agent code changed; ADK's Eventarc
-  toolset named as the same idea as the activator's publish tools, on GCP
+  ch 7) with a Pub/Sub push subscription delivering into it and no agent code changed; ADK's
+  Eventarc toolset named as the same idea as the activator's publish tools, on GCP (a
+  planning-time item, beside the Eventarc check)
 |===

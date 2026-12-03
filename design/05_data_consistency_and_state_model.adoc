@@ -88,9 +88,11 @@ principle, not violations of it:
   fact about the customer's request read by the Booking agent, which alone commits what it means;
   the demo script (ch 3), `FrontDesk` (ch 4 and ch 5), and a partner adapter (ch 14) write them.
   `planning.ItineraryRequested` is written by the Booking agent (the demo script in ch 1 and 2),
+  as are `policy.EntitlementRequested` and `servicing.CompensationRequested` (ch 9),
   and `support.SupportRequested` and `destination.InspirationRequested` are written by `FrontDesk`
   (ch 4). Every transition of the aggregate requested has one writer.
-* **Edge observations.** The Hotel Negotiator's `booking.RateNegotiated`, the Rental Car
+* **Edge observations.** The Hotel Negotiator's `booking.RateNegotiated` (the answer to the
+  Booking agent's own `booking.RateNegotiationRequested`, ch 7), the Rental Car
   agent's `booking.CarRentalReserved` and `booking.CarRentalUnavailable`, the payment provider
   adapter's `booking.PaymentAuthorized` and `booking.PaymentRefunded` are observations published by components at booking's edge. They are
   inputs to the Booking agent, which records each with a fact of its own (`booking.ProposalReady`
@@ -116,27 +118,54 @@ one replica of the group at a time, so at any moment exactly one replica handles
 events of that topic, one at a time, in order. No lock and no coordination protocol is needed.
 
 The Trip's inputs arrive on more than one topic under one key value: `booking` and `planning`
-from ch 3, `policy` and `servicing` later. Inside one replica that changes nothing, because the
+from ch 3, `policy` and `servicing` later, and one platform event on `system` in ch 9. Inside one replica that changes nothing, because the
 adapter's lanes are keyed by the record's key across every subscribed topic, so one replica
 runs one activation per trip at a time whatever the topic. Across replicas the contract
 promises nothing (Across Topics, below): the partition holding a trip on `booking` and the one
 holding it on `planning` may belong to two replicas, and both may then activate the trip at
-once. The store's version check is the fence: the second commit carries a stale expected
-version and is rejected, its event is delivered again, and the activation runs on the committed
-state, at the cost of one discarded activation (`04_implementation_design.adoc`). The book's
-local configuration avoids that cost by arithmetic, not by contract. The Kafka client's default
-round-robin assignment gives partition N of every subscribed topic to the same replica whenever
-the partition count is a multiple of the replica count, and every chapter runs two partitions
-and at most two replicas (checked against the client's assignor on 2026-12-01: two partitions
-and two replicas hold, three and two do not). The Customer has the stronger arrangement, a
-rekey onto one topic (the first condition, below), because its inputs from other contexts are
-routine and each discarded activation would be an LLM turn.
+once. No rebalance is needed for that. It is part of normal running, and the design accepts it
+(author, 2026-12-02). It takes two unrelated events of one trip at the same moment on two
+topics, such as a customer's reply arriving while planning answers; a request and its answer
+never overlap (Across Topics, below).
+
+The store's version check resolves the conflict. The second commit carries a stale expected
+version and is refused with `StaleVersion`. The activator then loads the state again and runs
+the activation again at once, in the same lane, on the committed state
+(`04_implementation_design.adoc`, The Agent Activator); when the other replica has already
+handled the same event, the rerun finds it in the handled list and ends without a model call.
+The cost of a conflict is one discarded activation, which is a second model turn when the
+refused activation was a model turn. It usually was: of two overlapping activations lasting a
+and b, the one lasting a is refused with probability a/(a+b), which is 0.999 for a 10 s model
+turn against a 10 ms deterministic step. An activation that publishes mid-turn (the reservation
+step of ch 7, the compensation step of ch 9) repeats its supplier call on the rerun, under the
+same derived ids.
+
+These are the design's two patterns for a conflict on one aggregate, taught side by side in
+ch 5:
+
+* **The ordering key prevents the conflict.** An aggregate with every input on one topic under
+  one key is serialized by the broker. The Customer has this arrangement through its rekey (the
+  first condition, below), because its inputs from other contexts are routine and each
+  discarded activation would be an LLM turn; any aggregate with one input topic has it for
+  free. Its version check is a backstop for a rebalance only.
+* **The version check resolves the conflict.** An aggregate with inputs on several topics is
+  serialized by the lanes inside one replica and by the version check across replicas, at the
+  cost above. The Trip stays this way: no rekey stage and no shared topic is built for it.
+
+The book looks for the pattern common to every covered broker, so no property of one
+broker's partition assignment carries the Trip's protection. The local stack shows the
+conflict and does not hide it: `KAFKA_NUM_PARTITIONS` defaults to three, and with three
+partitions and two replicas the topics of one trip can reach different replicas, as they can
+on the cloud brokers (computed from the client's assignor classes on 2026-12-01; a live observation
+is owed when the ch 5 demonstration is built). The ch 5 demonstration sends a customer's reply
+during planning and shows the conflict and the rerun in the logs. Under push delivery (ch 15)
+no adapter builds lanes inside a process, so the version check is the Trip's only protection
+across topics there.
 
 The other gap is a rebalance. A replica in the middle of an activation when the broker reassigns
 its lane can write after the new owner has moved on. The same version check is the fence: a
-write carrying a stale expected version of the aggregate is rejected, and the rejection returns
-to the handler as an error (`04_implementation_design.adoc`). The demos hit neither gap; ch 8
-states the fence in one sentence.
+write carrying a stale expected version of the aggregate is refused in the same way. The demos
+do not show a rebalance; ch 8 states that fence in one sentence.
 
 == Causation Chains: Linking Events Across Aggregates
 
@@ -147,7 +176,8 @@ attributes.
 * **Causation id:** when the Planner receives a `planning.ItineraryRequested` event, it
   publishes `planning.ItineraryProposed` with `causationid` set to that event's id, and the
   request's own causation points at the `booking.TripCreated`, `booking.ItineraryRejected`, or
-  `booking.TripChanged` that led the Booking agent to write it. The read model can trace
+  `booking.TripChanged` that led the Booking agent to write it (or, in ch 9's disruption
+  workflow, at `policy.EntitlementDetermined`). The read model can trace
   backward: "this proposal answered this request, which followed this rejection."
 * **Correlation id:** all events in a logical flow share a correlation id, an id of its
   own, generated by whoever starts the workflow (the customer channel, or the demo script
@@ -288,8 +318,9 @@ Activator) is: validate, create or load, invoke, check the answer, commit the st
 handled event id in one transaction, publish, acknowledge. Reviewed against the chapter 3 code
 on 2026-11-02, it guarantees four things on every supported broker: no state is committed
 unless the activation produced a valid answer; no committed state is lost; no event changes
-one aggregate twice; and one replica at a time writes a given aggregate, with the version
-fence as the backstop. What it does not guarantee is listed here, each gap with the mechanism
+one aggregate twice; and no two activations commit on the same version of an aggregate: the
+broker serializes a key on one topic, and the version check refuses the second commit
+everywhere else. What it does not guarantee is listed here, each gap with the mechanism
 and the chapter that closes it, so each chapter's demo is read against the guarantee in
 force at that point and not against the finished system. The closings were decided on
 2026-11-03.
@@ -318,8 +349,8 @@ force at that point and not against the finished system. The closings were decid
   rerun answering in another order on the same ids. A name-based UUID is a hash of fixed
   length, so a chain of any depth carries no history in its ids, and its collision odds are a
   random UUID's. The first stated fact wins, which is the right rule for an LLM whose second
-  answer may differ. It is always on, since nothing before ch 10 observes how an id is
-  derived; a demo script with no client idempotency key keeps a random id, whereas channel
+  answer may differ. It is always on from ch 3. The first component to rely on it is ch 4's
+  `intake` stage, whose repeated mirrored events are dropped by id, and ch 10 teaches it; a demo script with no client idempotency key keeps a random id, whereas channel
   ingress adapters (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`) derive deterministic
   UUIDv5 ids scoped to the verified principal and client or provider message key. A fact stated
   mid-activation through `eda.publish` leaves through
@@ -331,7 +362,8 @@ force at that point and not against the finished system. The closings were decid
   adapter commits the watermark and forgets the partition while the lane in flight runs on,
   and the new owner fetches the same record. Both invoke the agent, and the LLM, on the same
   version. The fence lets one commit and refuses the other with `StaleVersion`; the loser's
-  redelivery is found handled and skipped. The state is consistent, and the cost is a second
+  rerun inside the activator loads the state again, finds the event handled, and ends. The
+  state is consistent, and the cost is a second
   LLM call per in-flight activation per moved partition, with an arbitrary winner. The
   alternative, canceling a revoked partition's lanes before their commit starts, cuts the
   second call but, under Kafka's eager rebalance protocol, cancels every running activation
@@ -352,7 +384,13 @@ force at that point and not against the finished system. The closings were decid
   the store or the broker unreachable or a `StaleVersion`, retries without a cap, because
   the event is sound and dead-lettering it for an outage would be wrong. The activator tells
   the two apart by raising its port calls' failures as `PortFailure`, which `StaleVersion`
-  extends, and the adapter counts every other failure.
+  extends, and the adapter counts every other failure. A `StaleVersion` reaches the adapter
+  only after the activator's own handling: the activator reruns a refused activation at once,
+  up to three times (four runs in all), without touching any other key, and raises the
+  `StaleVersion` only when the fourth commit is refused too. The adapter then delivers the
+  event again after `retry_delay`, as for any `PortFailure`, so a conflict never drops an event
+  and the 5 s pause is kept for real outages, where every key would fail anyway
+  (`04_implementation_design.adoc`, The Agent Activator).
 * **Two silent acknowledgments** (closed in ch 10, poison pills). A malformed event, and an
   event about a state missing from the store, are raised by the activator as a `PoisonPill`, and a record that is no CloudEvent by the
   adapter itself; the adapter acknowledges a `PoisonPill` until a cap is set;
@@ -370,11 +408,12 @@ that record and does not skip it (the same section).
 
 == Ordering Guarantees: The Contract
 
-Within-aggregate order **is part of the `EventBroker` contract** (`ch05_consumer_concurrency`),
+Within-aggregate order **is part of the `EventBroker` contract** (`ch05_order_per_key`),
 though the frozen `publish` surface takes no key: the key is the
 CloudEvents `partitionkey` extension attribute, on every event of a class declaring `order_per`, and the
 adapter maps it to whatever its broker orders by. The contract sentence: *events sharing a
-`partitionkey` are delivered in publish order, one at a time, to one consumer.* It promises
+`partitionkey` are delivered in publish order, one at a time, to one consumer.* The promise holds
+within one topic (the first condition, below). It promises
 order per key, never partitions; partitions are one of the adapter's ways of keeping it.
 
 The key is a group label, never a per-event ordinal: events sharing a key form one lane, and a
@@ -392,13 +431,16 @@ Three conditions make the promise hold, each stated where it lives:
    with inputs from several contexts meets the condition through a rekey stage: `FrontDesk`'s
    `intake` republishes the notifications of `booking`, `destination`, and `support` on the
    `customer` topic keyed by `customer_id` (`06_customer_relations.adoc`). The Trip does not
-   meet the condition, since its inputs arrive on `booking` and `planning` (later on `policy`
-   and `servicing`): one replica's lanes and the version check cover it (Multiple Replicas of
-   the Same Writer, above).
+   meet the condition, since its inputs arrive on `booking` and `planning` (later on `policy`,
+   `servicing`, and, for one platform event, `system`), and it is not made to: one replica's lanes and the version check cover
+   the race between its unrelated inputs (Multiple Replicas of the Same Writer, above), and the
+   rule of requests and answers keeps every effect behind its cause (Across Topics, below).
 2. **The adapter handles one key at a time and commits by watermark**: per-key lanes, with
    keys concurrent and the commit trailing the slowest (the consumer rule in
    `04_implementation_design.adoc`).
-3. **A version check in the store fences a stale replica** (Multiple Replicas, above).
+3. **A version check in the store refuses the second of two commits on one version**
+   (Multiple Replicas, above): the backstop against a stale replica for every aggregate, and
+   the resolving pattern for an aggregate with inputs on several topics.
 
 Two mechanisms build the lanes, and who builds them differs:
 
@@ -406,17 +448,20 @@ Two mechanisms build the lanes, and who builds them differs:
 `partitionkey` as the record key, so all events for a given aggregate hash into one of a fixed
 number of physical logs. The broker delivers a partition in order and assigns the whole partition
 to one replica of a group, ordering unrelated keys along with related ones; the adapter then
-builds the per-key lanes inside the partition itself, so strangers sharing a partition do not
+builds its own per-key lanes over the records it fetches, so strangers sharing a partition do not
 wait for each other (`04_implementation_design.adoc`, the consumer rule).
 
 **Ordering keys (Google Pub/Sub with ordering enabled, Azure Service Bus sessions, SQS FIFO
 message groups):** the adapter uses `partitionkey` as the ordering key, the session id, or the
-message group id, a logical lane per key value. The broker holds the next message for a key until
-the previous one is acknowledged.
+message group id, a logical lane per key value. On a Pub/Sub push subscription and on an SQS
+FIFO queue the broker holds the next message for a key until the previous one is acknowledged.
+A Service Bus session is different: its one receiver may hold several messages of the session
+at once, received in order, so the adapter (or the Functions trigger) must itself handle one
+session's messages one at a time.
 
 Both solve the reserve-and-cancel race the same way: `booking.FlightReserved` and
 `booking.FlightReservationCancelled` travel on the booking topic with the trip's id as key,
-arrive in order, and reach one replica. Both need the one-topic condition, since lanes are
+arrive in order, and reach one replica. Both need the one-topic condition, since the broker's lanes are
 scoped to a topic. On either, a slow activation holds up only its own key.
 
 === Supported Brokers
@@ -426,16 +471,25 @@ underneath, and the guarantee is the same on every supported one.
 
 * **Supported, ordering per key:** Kafka and Redpanda (record key); Azure Event Hubs (partition
   key; Kafka-compatible); RabbitMQ Streams (partitioning by key); Google Pub/Sub (ordering keys,
-  enabled on the subscription); Azure Service Bus (sessions); AWS EventBridge only behind a FIFO
-  SQS queue (message group id), at the cost of a hop; Redis Streams by sharding streams per key
-  hash, one consumer group per shard.
-* **Unsupported, no per-key order:** AWS EventBridge standalone, Azure Event Grid, RabbitMQ
-  classic queues (per-queue order exists but not per key, and one queue per aggregate does not
-  scale).
-* **To verify at ch 15 planning:** Google Eventarc's ordering guarantee behind Eventarc Advanced,
-  and the exact Redis Streams sharding; the ch 15 adapters are written only against brokers
-  confirmed in the first list, and the book's list of replacement brokers (ch 1.5) is
-  restricted to them.
+  with message ordering enabled on the subscription, pull or push straight to the consumer);
+  AWS SQS FIFO (message group id), fed directly or by an SNS FIFO topic; Azure Service Bus
+  (sessions, on the standard or premium tier, with one session's messages handled one at a
+  time by the adapter).
+* **Unsupported, no per-key order:** Google Eventarc in both editions (neither promises
+  in-order delivery, so "Pub/Sub ordering keys behind Eventarc" is not an ordered path); AWS
+  EventBridge, alone or in front of a FIFO SQS queue (the classic bus delivers to its targets
+  in arbitrary order, and the queue then keeps that order of arrival, not the order of
+  publication); Azure Event Grid; RabbitMQ classic queues (per-queue order exists but not per
+  key, and one queue per aggregate does not scale). Vendor documentation read on 2026-12-02.
+* **Not covered:** Redis Streams and the EventBridge Custom Event Bus (author, 2026-12-02).
+  The book builds no adapter for either and makes no claim about them.
+* **To verify at ch 15 planning:** Google Eventarc again (author, 2026-12-02: it may order by
+  then; until it does, the Google path is a Pub/Sub subscription with message ordering,
+  pushing straight to Cloud Run); the shape of a Pub/Sub push request and what the CloudEvents
+  push route of `eda.attach` must accept; and whether a filtered ordered Pub/Sub subscription
+  keeps the order of the passed messages (no vendor statement was found). The ch 15
+  adapters are written only against brokers confirmed in the first list, and the book's list
+  of replacement brokers (ch 1.5) is restricted to them.
 
 **An adapter that cannot order per key is not an adapter of this book.** The port promises order
 per key, so a backend without it is unsupported or reached through a workaround from the first
@@ -443,7 +497,9 @@ list; it never ignores the key silently.
 
 === Across Topics
 
-Lanes stop at the topic boundary. The Booking agent publishes trip events to the `booking` topic
+The broker's lanes stop at the topic boundary. The adapter's lanes inside one replica do not
+(Multiple Replicas of the Same Writer, above), and across replicas nothing joins two topics.
+The Booking agent publishes trip events to the `booking` topic
 keyed by the trip id, and the planning request to the `planning` topic keyed by the same id;
 the Planner publishes proposals to the `planning` topic keyed by the same trip id, by design,
 since every proposal is keyed by the trip. Request and proposal share a topic and a key, so a
@@ -451,7 +507,7 @@ proposal never overtakes the request it answers. Same key value on different top
 orders one against the other, and a read model needing both (e.g., "Trip 123 with its
 proposals") must join them.
 
-Co-partitioning across topics is not the answer: lanes are per topic, a Kafka join would tie two
+Co-partitioning across topics is not the answer: the broker's lanes are per topic, a Kafka join would tie two
 topics to identical partition counts and one consumer, and an ordering-key broker has no such
 notion at all. In the Travel Agency system **the solution is causation and staging**:
 
@@ -459,8 +515,8 @@ notion at all. In the Travel Agency system **the solution is causation and stagi
    requirements and, on a re-plan, the reason, so the Planner reads no trip model before
    proposing; what it already proposed it reads from its own store.
 2. The Planner publishes `planning.ItineraryProposed` with `causationid` pointing to the
-   request, keyed by the trip id; the request's causation points at the booking fact that led
-   to it.
+   request, keyed by the trip id; the request's causation points at the fact that led
+   to it (a booking fact, or in ch 9 `policy.EntitlementDetermined`).
 3. The Trip records proposals as they arrive; the trip exists, because the
    Booking agent wrote the request after recording it.
 4. Cross-topic views (the Observer's `TripMemory`, ch 6) subscribe by exact event type across the
@@ -468,6 +524,30 @@ notion at all. In the Travel Agency system **the solution is causation and stagi
    `contextpath` from ch 7.
 
 This tolerates the out-of-order arrival of events from different topics without a global order.
+
+Items 1 to 3 are one rule, stated in ch 5 and applied in ch 7 and ch 9 (author, 2026-12-02):
+**a component that changes an aggregate acts on that aggregate owner's facts and requests, not
+on a third party's event about the same subject.** Every answer then follows a commit by the
+owner, so an effect cannot reach the aggregate before its cause, whatever the topics. Two
+workflows are shaped by it:
+
+* **Ch 7, the rates.** The Hotel Negotiator acts on the Booking agent's
+  `booking.RateNegotiationRequested`, published after the Trip has recorded the proposal, and
+  no longer on `planning.ItineraryProposed`. A rate cannot reach the Trip before its proposal.
+* **Ch 9, the entitlement and the draft.** The Policy Gate acts on the Booking agent's
+  `policy.EntitlementRequested` and the Recovery agent on its `servicing.CompensationRequested`,
+  and neither acts on `servicing.HotelSoldOut`. The entitlement cannot precede the sold-out
+  stay, and the draft cannot precede the entitlement. The platform's
+  `system.LivelockDetected` goes to the Booking agent as well, which requests the draft again,
+  so the Recovery agent has one inbound type.
+
+What remains across topics is the race between unrelated events of one aggregate, settled by
+the lanes and the version check (Multiple Replicas of the Same Writer, above). Of the Trip's
+300 pairs of input types counted on 2026-12-02, before the two requests above existed, 119
+shared a topic, 53 were already request and answer, 125 were unrelated races, and 3 were
+relayed pairs, the ones turned into request and answer by those requests. Components that
+only read (views, the audit consumer) may listen to anything, and they stage by causation
+(item 4).
 
 == Broker Selection and Implementation Trade-offs
 
@@ -486,7 +566,8 @@ moving the system keeps the guarantee by construction.
   asks, keyed by `customer_id`, the subject until a trip exists; the ch 3 demo script states `customer_id=1`) under an id
   assigned by the store, announced by `booking.TripCreated`, the first event keyed by the trip id;
   changed or answered by `booking.TripRequestRejected`, `booking.TripActionRefused` (ch 4),
-  `booking.ProposalReady` (recording a proposal, and from ch 7 the negotiated rates),
+  `booking.ProposalReady` (recording a proposal, and from ch 7 the negotiated rates, asked for
+  with one `booking.RateNegotiationRequested` per stay),
   `booking.TripChanged` (the customer changes the request), `booking.ItineraryApproved` and
   `booking.ItineraryRejected` (the customer's decision on a proposal, the approval naming the
   proposal's id and the chosen itinerary's rank), `booking.FlightReserved`,
@@ -498,13 +579,15 @@ moving the system keeps the guarantee by construction.
   `booking.PaymentAuthorized` (ch 10), and finalized by `booking.TripConfirmed`, or by
   `booking.TripCancelled` after `booking.FlightReservationCancelled` and a refund. State
   includes the trip request, the count of planning requests made (the latest is outstanding,
-  and a proposal names it by `request_id`), the proposals received as event-carried state, the accepted
+  and a proposal names it by `request_id`), the proposals received as event-carried state, numbered
+  by the Trip in the order recorded (the number in a proposal reference), the accepted
   proposal's id and itinerary rank, the count of questions asked per proposal, the status
   (new, requested, planning, negotiating, proposed, awaiting clarification, approved, awaiting policy
   approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the customer named in ch 7 and ch 9), the Traveler entities, the Reservation entities (status pending,
   hold, confirmed, or cancelled, hold expiry, supplier reference, the negotiated rate), from
-  ch 8 the customer reference and the workflow's macro-state (`StateStore`) as part of
-  this aggregate, and from ch 10 the Payment entity. The Trip as built through ch 3 holds
+  ch 8 the workflow's macro-state (`StateStore`) as part of
+  this aggregate, and from ch 10 the Payment entity. The trip reference is no stored field: it
+  is a function of the trip's id (`01_system_overview.adoc`, Identifiers). The Trip as built through ch 3 holds
   the fields ch 3 uses (The state and its schema, below).
 * **Proposal:** owned by the Itinerary Planner. Identified by a `proposal_id` generated by the
   Planner at publish time, keyed by the trip id; each
@@ -582,7 +665,7 @@ Four rules hold for every activation:
   `trips` table, so a redelivered `booking.TripRequested` finds its trip.
 * **One version.** The activator's commit carries the version it loaded, and the
   store refuses a stale one (the fence, `04_implementation_design.adoc`; built from chapter 3
-  and taught in chapter 8).
+  and taught in chapter 5).
 * **One writer.** Only the Booking agent's activations call the operations, and only the
   activator writes the row. The LLM proposes an operation by calling its tool; the operation
   decides.
@@ -600,7 +683,8 @@ Four rules hold for every activation:
   origin-destination and the party stated are the contract's checks, made at the boundary).
   A failed check returns `booking.TripRequestRejected` with what is wrong, under the
   customer's key, and the Trip stays `new`
-| `booking.TripCreated`, with the store-assigned id and the accepted request; status
+| `booking.TripCreated`, with the store-assigned id, the trip reference, and the accepted
+  request; status
   `requested`
 
 | `request_planning(reason=None)`, on the agent's own `booking.TripCreated`,
@@ -617,7 +701,8 @@ Four rules hold for every activation:
 | the proposal is this trip's and names its outstanding request (`request_id`); one answering
   an earlier request, or arriving when the trip is already `proposed`, is refused, and the
   agent answers `Nothing` with the reason, which acknowledges it
-| `booking.ProposalReady` with the itineraries as the customer should see them; status
+| `booking.ProposalReady` with the proposal reference and the itineraries as the customer
+  should see them; status
   `proposed`. From chapter 7 the event waits for the barrier (`record_rate`, below)
 
 | `approve(proposal_id, rank)`, a reply tool
@@ -774,8 +859,9 @@ Scenario: the customer changes the dates while the Planner is composing the prop
    causation id `R2`, correlation id `CID-A` (inherited), key `T-123` on the planning topic.
 3. **The Trip:** at T1, records the new dates and the outstanding request.
    At T2, receives the superseded fact and stops expecting a proposal for `R1`, then receives
-   proposal `R2` and records it. **No conflict, because Trip and Proposal are separate
-   aggregates.**
+   proposal `R2` and records it. **No conflict between the two aggregates, because Trip and Proposal are
+   separate.** (A version conflict on the Trip itself, when two of its events are activated
+   on two replicas at once, is another matter: Multiple Replicas of the Same Writer.)
 
 If Trip and Proposal were in the same aggregate, the two updates (one from the Booking agent at
 T1, one from the Planner at T2) would conflict. One would be rejected, or they would need to be
@@ -796,7 +882,8 @@ downstream effects, and publishes a compensating event if needed.
 Pessimistic locking (holding locks across multiple operations) is an alternative to eventual
 consistency. A component could acquire a lock on Trip 123 before allowing the Planner to propose
 for it. But locks are slow, do not scale, and are fragile (a dead component may hold a lock
-forever). Per-key ordering gives the write side its serialization for free, and eventual
+forever). Per-key ordering gives the write side its serialization for free within one
+topic, the version check settles an aggregate with inputs on several topics, and eventual
 consistency covers the rest.
 
 === Why Not Real-Time Queries?
@@ -822,8 +909,8 @@ An order-free design is possible: the writer assigns a sequence number per subje
 under a version check, state-carrying inputs resolve by highest sequence, and delta consumers
 stage gaps. It is portable to any broker, and it is four mechanisms for the reader to hold at once.
 Mandating brokers that order per key costs one condition on the topic mapping, one on the
-consumer, and one fence in the store, and every broker likely to be found in an enterprise
-qualifies.
+consumer, and one version check in the store, and the brokers of the supported list qualify.
+A broker that keeps no order per key is left out of the book (author, 2026-12-02).
 
 === Why Not a Payment Aggregate?
 
@@ -837,7 +924,8 @@ lifecycle to a fact already owned by the trip.
 The Travel Agency system is a **hybrid consistency model**: strong within aggregates, eventual
 across them. It combines one writer per aggregate with its state in a store, immutable
 facts for every change, CQRS (separated read models), ordering
-by key in the broker contract (one lane per aggregate, one consumer at a time), and causation
+by key in the broker contract (one lane per aggregate on a topic, one consumer at a time), a
+version check for an aggregate with inputs on several topics, and causation
 tracking (explicit dependency chains). Each aggregate has a single writer, in-order delivery on
 every supported broker, and an independent lifecycle. Idempotent projections handle
 redeliveries. Out-of-order arrival is tolerated only across topics, where causation and staging

@@ -34,10 +34,12 @@ reconciliation of 2026-09-11:
 * **Front door:** every entry into the *system* is a published event. Four channel components
   in Customer Relations terminate external transports without LLM dependencies: `ChatChannel`
   (ch 4, Web Chat and Live Event View), `WebPortal` (ch 5, self-service trip pages and
-  deterministic approval clicks), `EmailChannel` (ch 5, inbound email webhooks onto the `inbox`
-  perimeter topic and outbound SMTP to Mailpit), and `SmsChannel` (ch 5, registered-phone
-  admission onto `customer` and 160-character multi-segment splitting), while `SemanticRouter`
-  (ch 5) mediates untrusted `inbox.EmailReceived` messages at the email perimeter. Behind them,
+  deterministic approval clicks), `EmailChannel` (ch 5, registered-sender admission onto
+  `customer`, with automatic mail dropped and quoted text removed in code, and outbound SMTP to
+  Mailpit), and `SmsChannel` (ch 5, registered-phone
+  admission onto `customer` and 160-character multi-segment splitting). No router stands
+  between a channel and the conversation: every message of a known customer is one turn of
+  `FrontDesk` (author, 2026-12-02). Behind them,
   `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over `Customer` in
   `StateStore` and `MessageLog` (`06_customer_relations.adoc`), reading live `Trip` status over
   `TripsView`'s `/mcp` surface, writing open-host requests (`booking.TripRequested`,
@@ -51,7 +53,8 @@ reconciliation of 2026-09-11:
   architecture (`ch01_when_not_to_use_eda`). A framework's own UI is an entry into a single
   agent, never into the system.
 * **LLM strategy:** reasoning agents default to one cloud API key; Ollama is the documented
-  zero-cost fallback and powers the Semantic Router and Guardrail models. Model access goes
+  zero-cost fallback and powers the Guardrail model (ch 13) and, tentatively in ch 8, the
+  local embedding model of the semantic router. Model access goes
   through **LiteLLM** rather than a hand-written port (see Ports below).
 * **Vendors and outside stand-ins:** external *software* APIs (airline, hotel inventory and
   reservations, car rental, payment, travel advisories) are shipped, deterministic, seeded
@@ -145,8 +148,7 @@ The business evolves in four phases that track the book's parts:
 
 The business divides into seven subdomains, each held one-to-one with a bounded context and a
 domain event prefix (`customer`, `planning`, `booking`, `policy`, `servicing`, `support`,
-`destination`), alongside the untrusted `inbox` email perimeter prefix (`inbox.EmailReceived`,
-acted on by `SemanticRouter` alone and recorded by the audit consumer) and the technical `system` prefix. The one-to-one hold is a
+`destination`), alongside the technical `system` prefix. The one-to-one hold is a
 deliberate simplification: where DDD would split a subdomain into several contexts (a language
 that diverges inside it, or an external system's own model), this design answers with
 aggregates inside one context and with edge adapters at the vendor's boundary. Each aggregate
@@ -160,19 +162,19 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | Subdomain | Prefix | Language and facts | Components
 
 | Customer Relations (supporting)
-| `customer` (plus `inbox` perimeter)
-| customer, preference, channel, message log, sequence, portal click, email triage, SMS segment,
-  delivery; `inbox.EmailReceived`, `ChatCustomerSent`, `ChatFrontDeskSent`,
+| `customer`
+| customer, preference, channel, message log, sequence, portal click, email perimeter, SMS segment,
+  delivery; `ChatCustomerSent`, `ChatFrontDeskSent`,
   `PortalActionClicked`, `PortalFrontDeskSent`, `EmailCustomerSent`, `EmailFrontDeskSent`,
   `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one aggregate, `FrontDesk`'s:
   the Customer (`customer_id`, full name, `web_account_id`, email, phone, preferences, from ch 8
   a corporate affiliation, and from ch 13 segregated `TravelDocument` entities), paired inside
   the `customer` PostgreSQL schema with `MessageLog` (`MessageEntry` rows ordered by per-customer
   `seq`, read via `MessageView` and compacted into `SemanticViewStore` from ch 6; zero shadow
-  `Trip` fields). `SemanticRouter` mediates untrusted `inbox.EmailReceived` messages into
-  `customer.EmailCustomerSent` (for verified customers); `FrontDesk` writes open-host requests in each serving context's
+  `Trip` fields). `EmailChannel` and `SmsChannel` admit registered senders in code and publish
+  their messages directly onto `customer`; `FrontDesk` writes open-host requests in each serving context's
   published language (`06_customer_relations.adoc`).
-| `ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`, `SemanticRouter`, `FrontDesk`
+| `ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`, `FrontDesk`
 
 | Trip Planning (core)
 | `planning`
@@ -206,7 +208,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   refund; TripRequested, TripRequestRejected, TripCreated, CustomerReplied, OptionSelected,
   ProposalReady,
   ItineraryApproved, ItineraryRejected, TripChanged, ClarificationRequested, TripActionRefused,
-  RateNegotiated,
+  RateNegotiationRequested, RateNegotiated,
   FlightReserved,
   HotelReserved, ReservationFailed, CarRentalReserved, CarRentalUnavailable, CarReserved,
   ApprovalRequested, ApprovalTimedOut, PlanningTimedOut,
@@ -221,13 +223,16 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   requests, the count of clarifications asked per proposal,
   its status (new, requested, planning, negotiating, proposed, awaiting clarification, approved, awaiting policy
   approval, reserving,
-  reserved, confirmed, cancelled), its Traveler entities, its Reservation entities (one per
+  reserved, confirmed, cancelled, and the two statuses open to the customer named in ch 7 and
+  ch 9), its Traveler entities, its Reservation entities (one per
   item of the accepted itinerary: kind, supplier reference, status pending, hold, confirmed, or cancelled, hold
-  expiry, price, the negotiated rate where one was won), from ch 8 the customer reference, and
-  from ch 10 a Payment entity (provider reference, amount, status, never card data). The
+  expiry, price, the negotiated rate where one was won), and
+  from ch 10 a Payment entity (provider reference, amount, status, never card data). The trip
+  reference (Identifiers, below) is the trip's id in the notation shown to people, and no
+  stored field. The
   `StateStore` is the Trip's persistence: a PostgreSQL row from ch 3 (an in-memory
   adapter for the tests), read over `StateView` by `TripsView` from ch 4, and from ch 8 the
-  workflow's macro-state with the version check as the fence.
+  workflow's macro-state. Its version check exists from ch 3 and is taught in ch 5.
 | Booking agent (the demo script stands in during ch 1 and 2), TripsView (ch 4, read-only REST
   and `/mcp`), Hotel Negotiator, Rental Car
   agent, payment provider adapter (ch 10, with the Payment sim behind it), partner adapter
@@ -237,7 +242,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | `policy`
 | policy, rule, check, pass, violation, approval, manager, deadline, escalation, entitlement;
   PolicyCheckPassed, PolicyViolationDetected, ApprovalGranted, ApprovalRejected,
-  EntitlementDetermined; one aggregate, the approval console's: the ApprovalRequest, the
+  EntitlementRequested, EntitlementDetermined; one aggregate, the approval console's: the ApprovalRequest, the
   manager's record of an out-of-policy trip (the trip, the rule set applied, its Violation
   entities with the observed value and the limit, the assigned approver, the deadline, the
   Decision). The corporate client's rules are seeded configuration read by the Policy Gate,
@@ -247,7 +252,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | Trip Servicing (core)
 | `servicing`
 | disruption, sold out, rebooking, compensation plan, advisory, risk; HotelSoldOut,
-  CompensationDrafted, TravelRiskDetected; no aggregate: the record of a disruption's handling
+  CompensationRequested, CompensationDrafted, TravelRiskDetected; no aggregate: the record of a disruption's handling
   is the trip's event stream read through the Observer's views, the compensation plan is the
   immutable payload of the Recovery agent's draft (superseded by a new draft if rejected), and
   the Recovery agent's working memory is its private ADK session. Every mutation of the trip is
@@ -258,7 +263,8 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | `support`
 | support request, ticket, resolution; SupportRequested, SupportTicketResolved; a bought
   capability whose vendor model (the ticket) stops at the edge adapter
-| support adapter, Support Desk AaaS sim behind it
+| support adapter, Support Desk AaaS sim behind it; tentatively from ch 8, the semantic
+  router
 
 | Destination Knowledge (supporting)
 | `destination`
@@ -495,7 +501,8 @@ The map's rules:
   `booking.TripRequested`, `booking.CustomerReplied`, and `booking.OptionSelected` (ch 5),
   written by the demo script (ch 3), `FrontDesk` (ch 4 and ch 5), and the partner adapter
   (ch 14); planning serves `planning.ItineraryRequested`, written by the Booking agent (and by
-  the demo script in ch 1 and 2); support serves `support.SupportRequested` and destination
+  the demo script in ch 1 and 2); policy serves `policy.EntitlementRequested` and servicing
+  serves `servicing.CompensationRequested` (ch 9), both written by the Booking agent; support serves `support.SupportRequested` and destination
   serves `destination.InspirationRequested`, both written by `FrontDesk`. A request is a fact
   that something is wanted, which cannot be rejected, only answered or left unanswered; a
   request that fails validation is answered with a fact (`booking.TripRequestRejected` or
@@ -506,7 +513,8 @@ The map's rules:
   transition of an aggregate by its one writer.
 * **The edge observes, the owner commits.** A component at a context's edge publishes what it
   observed under that context's prefix, and the aggregate's writer records it with a fact of
-  its own, causation set to the observation. The Hotel Negotiator's `booking.RateNegotiated`
+  its own, causation set to the observation. The Hotel Negotiator's `booking.RateNegotiated`,
+  the answer to the Booking agent's `booking.RateNegotiationRequested`,
   is recorded on the trip when the Booking agent publishes `booking.ProposalReady`; the Rental
   Car agent's `booking.CarRentalReserved` by `booking.CarReserved`; the payment provider
   adapter's `booking.PaymentAuthorized` by `booking.TripConfirmed`. The observation is an input to the owner, never a change to
@@ -629,7 +637,7 @@ flowchart TB
     subgraph Agents["LLM agents"]
         FRONT_DESK[FrontDesk - PydanticAI, ch 4]
         BA[Booking agent - ADK]
-        ROUTER[SemanticRouter - py/Ollama, ch 5]
+        ROUTER[SemanticRouter - py/local embedding model, support triage, tentatively ch 8]
         PLANNER[Itinerary Planner - LangGraph]
         RESEARCH[DestinationResearch - LlamaIndex, MCP tool server, ch 6]
         CREW[DestinationInspiration - CrewAI, ch 4]
@@ -663,7 +671,6 @@ Kafka adapter))
         PAYGW[Payment sim - provider API]
         SUPPORT[Support Desk AaaS sim]
         ADVISORY[Travel Advisory Feed sim - REST]
-        MAILPIT[Mailpit - local SMTP capture]
     end
 
     subgraph Infra["Ports and infrastructure"]
@@ -672,6 +679,7 @@ Kafka adapter))
 Journal, SemanticView, Inbox, Barrier, Idempotency, GuardState)]
         RELAY[LiveRelay - PG LISTEN/NOTIFY or Redis]
         BLOB[(BlobStore - MinIO)]
+        MAILPIT[Mailpit - local SMTP capture]
         OTEL[OTel -> Jaeger]
     end
 
@@ -729,17 +737,19 @@ Identity conventions, in the book's order of introduction:
   every publisher of an event computes the same key. A class with an order to keep declares
   the field from its first appearance (the planning events from the ch 2 practical), and the
   book teaches ordering in ch 5 (`ch05_order_per_key`). The key is the id of the subject the event is
-  ordered within: the trip's id on every booking, planning, servicing, and policy fact (a
+  ordered within: the trip's id on every booking, planning, servicing, and policy fact and on the platform's
+  `system.LivelockDetected` (a
   proposal is identified by its `proposal_id` and ordered within its trip), `customer_id` on
-  every `customer.*` fact, lowercased `from_address` on `inbox.EmailReceived`, `ticket_id` on
+  every `customer.*` fact, `negotiation_id` on `booking.RateNegotiationRequested` (ch 7, so that
+  one trip's negotiations run side by side), `ticket_id` on
   `support.*` facts, `customer_id` on `booking.TripRequested` and `booking.TripRequestRejected` (the customer is
   the subject until a trip exists, so one customer's requests are handled in order), and
   `conversation_id` on `destination.InspirationRequested` / `SuggestionPackReady`. Ordering by key is part of the broker contract: events sharing a
-  `partitionkey` are delivered in publish order, one at a time, to one consumer. The adapter
-  maps the attribute to whatever its broker orders by (Kafka's record key, Pub/Sub's ordering
+  `partitionkey` are delivered in publish order, one at a time, to one consumer. The promise holds within one
+  topic: events sharing a key on two topics are not ordered against each other. The adapter maps the attribute to whatever its broker orders by (Kafka's record key, Pub/Sub's ordering
   key, a message group id), and a broker that cannot order per key is unsupported or reached
-  through a workaround. The contract's three conditions (one topic per context, one key at a
-  time, a version check in the store) and the supported brokers are in
+  through a workaround. The contract's three conditions (all of an aggregate's events on one topic, one key at
+  a time, a version check in the store) and the supported brokers are in
   `05_data_consistency_and_state_model.adoc`; the mapping is in `04_implementation_design.adoc`.
 * **The customer's id** (`customer_id`) is an integer assigned by the `StateStore` in the
   `customer` schema (`customers` table), pre-seeded by the one-shot `front-desk-prepare` step, before any replica starts, through
@@ -776,11 +786,32 @@ Identity conventions, in the book's order of introduction:
   an agent publishes, from the agent's own configuration. No consumer reads them to act; the
   dead-letter tooling, the replay script, and the audit record read them to answer "which
   logic produced this".
-* **The customer reference:** a `TripConfirmed` payload field from ch 8, assigned by the
-  Booking agent against the `StateStore`: six characters from a 32-character alphabet
-  (letters without I and O, digits 2 to 9), random with a clash check, never a sequence and
-  never recycled. A reference identifies and never authorizes (ch 13). Until ch 8 the demos
-  show no reference.
+* **The trip reference:** the trip's id in the notation shown to people: six characters from a
+  32-character alphabet (letters without I and O, digits 2 to 9), generated from `trip_id` by
+  a fixed one-to-one scramble (`travel_agency.reference.trip_reference`, with its inverse
+  `trip_id_of`). It does not look like a sequence, and it is never recycled. One-to-one by
+  construction, it needs no clash check, no query on the `StateStore`, no extra service, and
+  no stored field, and a redelivered request cannot produce a second one. The function refuses
+  an id outside 1 to 1,073,741,823 (30 bits). The reference is introduced in ch 3 (author,
+  2026-12-02): `booking.TripCreated` carries it as `trip_reference`, so a consumer of that event reads the reference as data and needs no function, and `booking.TripConfirmed` repeats it in ch 8. The trips of ch 1 and ch 2
+  have no store, carry ids generated by the demo script outside that range, and have no
+  reference. The two notations are one identity, and one rule divides their use. `trip_id`,
+  the integer, is used for everything inside the system: event fields and the partition key,
+  the store's key, `contextpath`, the `MessageLog` ref, and the logs. The reference is used
+  for everything a person reads or types, and in whatever a model writes for a person or reads from one: message
+  texts, the email subject, the parameters of `FrontDesk`'s tools, whose Python converts
+  the reference and checks ownership, and the Booking agent's question to the customer
+  (`06_customer_relations.adoc`). A reference identifies
+  and never authorizes (ch 13): anyone with the repository can compute it from a trip's id,
+  and nothing depends on it being unguessable.
+* **The proposal reference:** the trip reference, a dash, and the proposal's number within the
+  trip, for example `K7M2QX-2`. The Booking agent, the Trip's single writer, numbers a trip's
+  proposals in the order recorded and puts the reference on `booking.ProposalReady` as
+  `proposal_reference`, from ch 3; `booking.RebookingProposed` (ch 9) carries one of the same
+  form. The alphabet has no dash, so the form parses without ambiguity, and no other
+  identifier of the design has this shape. Every message delivering a proposal shows it, and
+  from ch 4 `FrontDesk` resolves it to the `proposal_id` and never guesses a proposal
+  (`06_customer_relations.adoc`, Which Proposal a Reply Names).
 * **`contextpath`** (from ch 7.5): hierarchical context scoping on the trip's id, e.g.
   `/trips/{trip_id}/paris/hotel`.
 * **`identitytoken`** (from ch 13): a signed identity extension attribute per agent whose
@@ -793,8 +824,8 @@ Identity conventions, in the book's order of introduction:
 
 Agents exist only where non-deterministic reasoning is genuinely needed: where inputs are
 unstructured or the decision is open-ended. That is conversational dialogue and open-host
-delegation (`FrontDesk`) plus email triage (`SemanticRouter`), the Booking agent's reading of the customer's reply against the
-proposal and, later, its re-plan brief, its choice when a hold fails, and its approval brief,
+delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's reading of the customer's reply against the
+proposal and, later, its re-plan brief and its approval brief,
 the Planner's composition of ranked itineraries and its sub-agents'
 judgement over routes and hotels, the Negotiator's argument with a hotel's agent, the crew's
 inspiration, the Recovery agent's compensation plan, the Monitor's impact judgement, and the
@@ -947,8 +978,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   is recorded as the Trip under a store-assigned id (the `StateStore`, a PostgreSQL row
   from ch 3), announced by `TripCreated`, and sent to planning as
   `planning.ItineraryRequested`. On `planning.ItineraryProposed` it records the proposal
-  as received (event-carried state) and publishes `ProposalReady`, at once until ch 7 and after
-  the barrier collects every `RateNegotiated` from then on; on
+  as received (event-carried state), numbers it, and publishes `ProposalReady` with its
+  proposal reference, at once until ch 7. From ch 7 it publishes one
+  `booking.RateNegotiationRequested` per distinct stay in that activation, and publishes
+  `ProposalReady` when the barrier has collected the `RateNegotiated` answering each request; on
   `planning.ItineraryRequestSuperseded` it stops expecting that proposal. From ch 4 (behind
   `CUSTOMER_RELATIONS_ENABLED=1`) it enforces pre-LLM ownership and closed-status guards
   (`TripActionRefused`), checks `Offer.valid_until` across all accumulated proposals, accepts
@@ -972,8 +1005,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   what the accepted itinerary contains, from the proposal it received, on the Airline and Hotel
   Reservation System sims (`FlightReserved`, `HotelReserved`, holds with an expiry, at the
   negotiated rate where one was won), on `ReservationFailed` reserves the
-  stay item's backup where one exists, by rule and with no LLM call (with no backup,
-  `FrontDesk` tells the customer, who steers a partial re-plan), and records the car
+  stay item's backup where one exists, by rule and with no LLM call (`FrontDesk` tells the
+  customer of every failed hold; with no backup the customer steers a partial re-plan), and records the car
   (`CarReserved`). From ch 8 it owns the trip's workflow: macro-state in
   the `StateStore`, the wait for `policy.PolicyCheckPassed` or the manager's decision,
   `ApprovalRequested` through the outbox with the approval brief composed by the sub-agent (the
@@ -982,9 +1015,13 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `EventScheduler` (`PlanningTimedOut`, the manager's 48 hours `ApprovalTimedOut`, and
   `CustomerFollowUpDue` scheduled from its own `ProposalReady` emitting `FollowUpRequested`) and
   the choice each forces when
-  it fires (a nudge, or the holds released), and `TripConfirmed` with the customer
-  reference; in ch 9 the wait for `policy.EntitlementDetermined`, the rebooking request to
-  planning, `RebookingProposed` after the barrier, the deterministic compensation step applying
+  it fires (a nudge, or the holds released), and `TripConfirmed` repeating the trip
+  reference; in ch 9 the recording of `servicing.HotelSoldOut` and the request for the
+  entitlement (`policy.EntitlementRequested`), then on `policy.EntitlementDetermined` the
+  rebooking request to planning and the request for the compensation draft
+  (`servicing.CompensationRequested`), `RebookingProposed` after the barrier, on the
+  platform's `system.LivelockDetected` the negotiation recorded as abandoned and the draft
+  requested again, the deterministic compensation step applying
   the Recovery agent's draft, and `TripCancelled`;
   in ch 10 the payment request (`PaymentRequested`, recorded on the adapter's
   `PaymentAuthorized`, idempotent). Each of those steps is added in its chapter, behind a
@@ -1031,14 +1068,17 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 
 | Semantic Router
 | Reflex
-| py + local Ollama
-| 5
-| Stateless plain-coroutine `Activator` at the `inbox` email perimeter (`inbox.EmailReceived`,
-  ordered per lowercased `from_address`). Its deterministic Python Token Defense Filter drops
-  spam and unknown senders with zero LLM spend (`eda.Nothing`), and its narrow
-  LiteLLM schema (`CustomerEmailBody`, for verified customers) keeps principal and header
-  fields stamped in Python: customer mail strips quoted reply chains into
-  `customer.EmailCustomerSent` for `FrontDesk`. Runs at two competing replicas from ch 5 (`06_customer_relations.adoc`).
+| py + a local embedding model
+| 8 (tentative)
+| The book's semantic router, in the support context (author, 2026-12-02). It reads each
+  `support.SupportRequested` ticket written by `FrontDesk` and routes it by meaning to one of
+  several destinations, following the pattern of the open-source `semantic-router` library: a
+  route is a set of example phrases, a ticket takes the route of its nearest example, and a
+  ticket unlike every route gets none. Its destinations, its events on the broker, and its
+  keys are designed when its chapter is planned (`03_chapter_mapping.adoc`). The component of
+  this name formerly at the email perimeter in ch 5 was removed with the `inbox` topic on
+  2026-12-02: `EmailChannel` applies the email perimeter in code, and no router stands in
+  front of `FrontDesk`.
 
 | Destination Inspiration crew
 | Reflective
@@ -1068,15 +1108,20 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | Tool-Using, Negotiating; Durable from 8
 | ADK (A2A client)
 | 7
-| Booking's edge with the hotels' agents. Consumes `planning.ItineraryProposed` and opens one
-  negotiation per distinct stay across the proposal's itineraries (the same hotel on the same
-  dates in two itineraries is one negotiation), each in its own activation over A2A with that
+| Booking's edge with the hotels' agents. Consumes `booking.RateNegotiationRequested`, its one
+  inbound request type, and no longer `planning.ItineraryProposed`: the Booking agent publishes one
+  request per distinct stay across a recorded proposal's itineraries (the same hotel on the same
+  dates in two itineraries is one request), and each request is one negotiation in its own
+  activation over A2A with that
   hotel's agent,
   for several turns: ask, counter, push, final. Its brief is narrow by construction: room,
   dates, a target rate, a walk-away ceiling, nothing about the customer, because a buyer agent
   negotiating in natural language leaks the buyer's willingness to pay through the dialogue
-  itself (ch 13's contextual segregation). Each negotiation ends in `booking.RateNegotiated`
-  (the stay, the hotel, the list rate, the negotiated rate, the terms, the validity), an edge
+  itself (ch 13's contextual segregation). The request carries that brief beside
+  `customer_id`, an opaque id carried as on every `booking.*` fact of the Booking agent, bound
+  in Python and kept out of the model's prompt and out of the dialogue. Each negotiation ends in `booking.RateNegotiated`
+  (the `negotiation_id` of its request, the stay, the hotel, the list rate, the
+  negotiated rate, the terms, the validity), an edge
   observation the Booking agent records at the barrier. The fact is stated from inside the A2A
   loop through the activator's publish tool, the book's first, once, at the loop's end; the
   agent runs inside ADK's own FastAPI app with the activator attached in its lifespan, as
@@ -1104,8 +1149,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | Reflective, Tool-Using
 | ADK
 | 9
-| Semantic rollback in the servicing context: catches the failure event (`HotelSoldOut`, or
-  the platform's `LivelockDetected`), assesses the disrupted trip through the Observer's view,
+| Semantic rollback in the servicing context: acts on the Booking agent's request
+  (`servicing.CompensationRequested`, carrying the entitlement and the sold-out stay), its one
+  inbound type: it consumes neither `servicing.HotelSoldOut` nor the platform's
+  `LivelockDetected`, both of which go to the Booking agent. It assesses the disrupted trip through the Observer's view,
   and drafts `servicing.CompensationDrafted` through the activator's publish tool: the
   customer's message and a compensation plan
   computed from the entitlement, an immutable payload superseded by a new draft if rejected.
@@ -1140,7 +1187,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | Audit Consumer
 | 1
 | Appends every event to a durable audit record, upgrading in ch 4 to one context-prefix
-  subscription (`"<context>.*"`) for each of the seven domain topics, `inbox`, and `system`. Permanent: auditing is deterministic work,
+  subscription (`"<context>.*"`) for each of the seven domain topics and `system`. Permanent: auditing is deterministic work,
   so it never becomes an agent and is never replaced; the Observer agent (ch 6, on
   exact event types) is a separate component projecting semantic views with
   reasoning. Its recording of ch 7's first Paris run is ch 12's historical event file.
@@ -1175,8 +1222,11 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 
 | EmailChannel
 | 5
-| Customer Relations' email webhook and SMTP gateway: normalizes `POST /webhooks/email` onto
-  `inbox.EmailReceived` and delivers `customer.EmailFrontDeskSent` over SMTP to Mailpit
+| Customer Relations' email webhook and SMTP gateway. At `POST /webhooks/email` it applies the
+  email perimeter in code, as `SmsChannel` does for SMS: it refuses an unknown sender, drops
+  automatic mail by the `Auto-Submitted` header, removes the quoted reply chain, and publishes
+  the customer's own words directly as `customer.EmailCustomerSent`. It delivers
+  `customer.EmailFrontDeskSent` over SMTP to Mailpit
   (guarded in ch 10 by `eda.idempotent_step`).
 
 | SmsChannel
@@ -1197,7 +1247,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   approval), and publishes `PolicyCheckPassed` or `PolicyViolationDetected`. Its pass is the
   first of the two keys required by the reservation step; in ch 13 it is the deterministic
   security gate that stops any injected prompt from talking its way through. In ch 9 it
-  determines what a disrupted customer is owed (`EntitlementDetermined`), and a misconfigured
+  determines what a disrupted customer is owed (`EntitlementDetermined`), on the Booking
+  agent's `policy.EntitlementRequested` and not on the sold-out event itself, and a misconfigured
   rule that prices the entitlement from the replacement's cost is the deadlock's cause.
 
 | Approval console
@@ -1315,7 +1366,7 @@ code a flight search takes, so nearby airports (JFK and Newark) appear in one se
 |===
 
 Inbound email in ch 5 arrives as seeded webhook calls to `EmailChannel` (`POST /webhooks/email`
--> `inbox.EmailReceived`), paired with Mailpit (`:1025` SMTP / `:8025` Web UI) for local
+-> `customer.EmailCustomerSent` for a registered sender), paired with Mailpit (`:1025` SMTP / `:8025` Web UI) for local
 outbound email capture.
 
 === Ports and infrastructure
@@ -1333,19 +1384,20 @@ offers one wildcard, the context prefix (`"<context>.*"`): every event type of o
 the intersection floor across backends, never arbitrary regex and never a subscribe-all
 (`"*"`). A context is one topic, so the Kafka adapter resolves a prefix to that topic by name,
 exactly as it resolves an exact type, and needs no pattern subscription and no rule for topics
-found late; on GCP (ch 15) the mechanism moves into infrastructure, where an
-Eventarc Advanced enrollment feeds a pipeline that pushes to the consumer's ingestion
-endpoint, so the consumer does not subscribe at all. The prefix is built in ch 4 for `AuditConsumer`, which subscribes to the nine prefixes
-(the seven domain contexts, `inbox`, and `system`), and the ch 6 `Observer` subscribes by
+found late; on GCP (ch 15) the mechanism moves into infrastructure, where a Pub/Sub push
+subscription with message ordering on the context's topic pushes to the consumer's ingestion
+endpoint, so the consumer does not subscribe at all. The prefix is built in ch 4 for `AuditConsumer`, which subscribes to the eight prefixes
+(the seven domain contexts and `system`), and the ch 6 `Observer` subscribes by
 exact event type; until ch 4 the audit consumer subscribes to each type by its constant. From
 ch 1 the adapter maps one topic per
 prefix and hands each record to the handlers of its exact type; from ch 4 that dispatch is the
 shared `_handlers_for(event_type)` matcher, which adds the context prefix. Agents see neither. Consumers
 therefore come in both invocation models the activator supports: a pull loop, or a push
 endpoint the infrastructure delivers into (`ch02_agent_activator` promises the second; a chapter before ch 15 teaches it and builds it
-locally with scale to zero, that chapter being open, author 2026-12-01; ch 15 moves it to
-`Eventarc Advanced`). The audit consumer is the
-standing beneficiary: from ch 4 it sees every event of the nine contexts, including types
+locally with scale to zero, that chapter being open, author 2026-12-01; ch 15 moves it to a
+Pub/Sub push subscription with message ordering, since Eventarc promises no order on the
+documentation read on 2026-12-02). The audit consumer is the
+standing beneficiary: from ch 4 it sees every event of its eight prefixes, including types
 added chapters later, with no further code change.
 
 **Model access: LiteLLM, not a Port.** There is deliberately no hand-written model port.
@@ -1395,7 +1447,7 @@ dependencies have two breakers.
 Infrastructure: Kafka (KRaft, single container) + a local push bridge (Kafka Connect with an
 HTTP sink if size and licensing allow, or another relay from Kafka to HTTP; open), PostgreSQL,
 MinIO, Mailpit (local SMTP capture), NGINX (`nginx:alpine` reverse proxy in `compose/proxy.yaml`
-fronting multi-replica HTTP and WebSocket channels from ch 5), Redis (alternative broker and
-cloud `LiveRelay` adapter), Ollama, LiteLLM (SDK in-process), APScheduler relay process, OTel +
+fronting multi-replica HTTP and WebSocket channels from ch 5), Redis (the cloud `LiveRelay`
+adapter only; Redis Streams is not a broker of the book), Ollama, LiteLLM (SDK in-process), APScheduler relay process, OTel +
 Jaeger, Docker Compose (each chapter's compose file *is* that chapter's stack), Terraform
 (ch 15).

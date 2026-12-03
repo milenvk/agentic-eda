@@ -143,8 +143,8 @@ class EventBroker(Protocol):
   extensions and a producer outside the book may send one; the book's own are strings.
 * Deferred capabilities carried by the frozen surface: `attributes` is exercised from ch 2
   (CloudEvents, `correlationid`, `causationid`, and `partitionkey`), and from ch 4 one shared
-  `_handlers_for(event_type)` matcher across `KafkaEventBroker`, `InMemoryBroker`, and the ch 15
-  `RedisStreamsBroker` resolves exact `event_type` matches and the `"<context>.*"` context
+  `_handlers_for(event_type)` matcher across `KafkaEventBroker` and `InMemoryBroker`
+  resolves exact `event_type` matches and the `"<context>.*"` context
   prefix. Ch 1 code uses neither `attributes` nor
   wildcards, and the adapter underneath is already the production-shaped one (one topic per
   context, per-key lanes): ch 1 prints none of its internals, so nothing in the chapter changes
@@ -210,7 +210,8 @@ like every port, with four methods and no others:
 * `commit(id, state, expected_version, event_id)`: writes the state, bumps the version, and
   records the event id as handled, all in one transaction; from chapter 8 the same
   transaction writes the outbox rows. A stale `expected_version` is refused (the fence,
-  Ordering above), built from chapter 3 and taught in chapter 8. Before chapter 8 the
+  Ordering below), built from chapter 3 and taught in chapter 5 as one of two patterns for a
+  conflict. Before chapter 8 the
   activator publishes the activation's returned events itself, after the commit.
 
 There is no update, because `commit` is the only write after creation and it insists on the
@@ -268,7 +269,7 @@ recorded there):
   `MessageLog.link_trip` in `06_customer_relations.adoc`),
   keyed by
   `(customer_id, seq)` with a GIN index on `refs` (`"trip:{trip_id}"`, `"proposal:{proposal_id}"`,
-  `"ticket:{ticket_id}"`, `"inspiration:{conversation_id}"`). Entries are appended inside
+  `"proposal_reference:{proposal_reference}"`, `"ticket:{ticket_id}"`, `"inspiration:{conversation_id}"`). Entries are appended inside
   the `Journal` transaction committing the `customers` row with its expected version, numbered
   from `loaded_max_seq + 1`. The version check is the only fence and no row lock is taken,
   because `FrontDesk`'s `intake` stage puts every input of one customer on one lane
@@ -344,11 +345,14 @@ in order of introduction:
 * `partitionkey` (the ch 2 practical; ordering is taught in ch 5, `ch05_order_per_key`): the
   standard CloudEvents partitioning extension, on every event of a class declaring `order_per`;
   the id of the subject ordered within that lane: `trip_id` on booking (once a trip exists),
-  planning, policy, and servicing facts; `customer_id` on customer facts and on
+  planning, policy, and servicing facts, and on the platform's `system.LivelockDetected`;
+  `customer_id` on customer facts and on
   `booking.TripRequested` and `booking.TripRequestRejected` (`booking.TripCreated` is the first
   event keyed by `trip_id`);
   `conversation_id` on destination inspiration facts; `ticket_id` on support facts; and
-  `from_address` on untrusted `inbox.EmailReceived` perimeter events. The adapter maps it to
+  `negotiation_id` on `booking.RateNegotiationRequested` (ch 7), the one booking fact of a
+  trip keyed apart from it, so that the negotiations of one trip run side by side. The adapter
+  maps it to
   whatever its broker orders by (Ordering, below).
 * `contextpath` (ch 7): hierarchical context scoping, `/trips/{trip_id}/paris/hotel`.
 * `promptversion` and `modelversion` (ch 10): stamped by the activator on every event an agent
@@ -376,8 +380,8 @@ binding the same way.
 
 * An event type is `<domain>.<Name>`, where `<domain>` is the bounded context (the seven
   business catalog groups in `02_workflows_and_events.adoc`, `customer`, `planning`, `booking`,
-  `policy`, `servicing`, `support`, and `destination`), the untrusted email perimeter prefix
-  `inbox` (`inbox.EmailReceived`, ch 5), or the technical namespace `system`. There is no
+  `policy`, `servicing`, `support`, and `destination`) or the technical namespace `system`.
+  There is no
   organization segment: the domain is what a reader and a subscriber need, and a reverse-DNS
   prefix adds length without adding meaning inside one system.
 * Every type is declared exactly once, as a constant in
@@ -390,12 +394,18 @@ binding the same way.
   producer stands in that context, and a relay publishing for an owner (the `EventScheduler`,
   the outbox relay) sets `source` to that owner. A context's requests (its open-host published
   language: `booking.TripRequested`, `booking.CustomerReplied`, `booking.OptionSelected`,
-  `planning.ItineraryRequested`, `support.SupportRequested`,
+  `planning.ItineraryRequested`, `policy.EntitlementRequested`,
+  `servicing.CompensationRequested`, `support.SupportRequested`,
   `destination.InspirationRequested`) and edge observations (`booking.RateNegotiated`, `booking.CarRentalReserved`, `booking.CarRentalUnavailable`,
   `booking.PaymentAuthorized`, `booking.PaymentRefunded`) are written by their edge callers or
-  observers, and the catalog marks them. The book replaces a producer behind stable events (ch 2)
-  and adds callers of a published language (ch 3, 4, 5, 14), and producer-named types would break
-  both.
+  observers, and the catalog marks them. A request is named in the receiver's language, under
+  the receiver's prefix. A request to a component at the writer's own edge stays on the
+  writer's prefix: `booking.RateNegotiationRequested` (ch 7), written by the Booking agent to
+  the Hotel Negotiator, a component at booking's edge with no context of its own, whose
+  `booking.RateNegotiated` answers it, as `booking.PaymentRequested` and
+  `booking.RefundRequested` (ch 10) are written to the payment provider adapter. The book replaces a producer behind stable events (ch 2)
+  and adds callers of a published language (ch 3, 4, 5, 9, 14), and producer-named types would
+  break both.
 * Quoting registers: code uses the full string; repository documentation (chapter READMEs,
   design docs where disambiguation helps) quotes domain-qualified, `booking.TripRequested`;
   book prose uses the same domain-qualified form.
@@ -406,10 +416,10 @@ binding the same way.
 name one. The mapping is the same from ch 1 to the end of the book, and the port never sees it.
 
 * **One topic per prefix.** `topic_for` returns the type's prefix, so the `booking` topic
-  carries every booking event, and likewise for the other six business contexts, the untrusted
-  `inbox` perimeter topic, and `system`. The
-  type travels inside the event (CloudEvents `type`); `KafkaEventBroker`, `InMemoryBroker`, and
-  the ch 15 `RedisStreamsBroker` share one `_handlers_for(event_type)` matcher resolving exact
+  carries every booking event, and likewise for the other six business contexts and `system`.
+  The
+  type travels inside the event (CloudEvents `type`); `KafkaEventBroker` and `InMemoryBroker`
+  share one `_handlers_for(event_type)` matcher resolving exact
   `event_type` and its `"<context>.*"` prefix (deduplicated in registration order). At the poll loop, `KafkaEventBroker.run()` decodes each fetched record before
   `lanes.submit`: when `not self._handlers_for(event.type)` (for example `FrontDesk`'s own
   `*FrontDeskSent` and `PreferencesUpdated` records sharing `record.key = str(customer_id)` on
@@ -417,28 +427,32 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   lane item, while raw-byte decode `PoisonPill` records still submit `_handle` for standard
   parking and logging. The reason for one topic per context is the ordering contract: an ordering
   broker orders per key within one topic, so two events of one aggregate on two topics are
-  unordered whatever their key. One topic per context is the first of the contract's three
-  conditions (`05_data_consistency_and_state_model.adoc`). Ch 1 shows the mapping in one listing
+  unordered whatever their key. One topic per context serves the first of the contract's three
+  conditions, all of an aggregate's events on one topic (`05_data_consistency_and_state_model.adoc`). Ch 1 shows the mapping in one listing
   and says why in one sentence; the record key is null until the ch 2 practical introduces
   `partitionkey`.
 * **Context-prefix subscription** (built in ch 4): `"<context>.*"` subscribes to every event
-  type of one context, which is one topic. `AuditConsumer` subscribes to nine prefixes from ch 4
-  (the seven business contexts, `inbox`, and `system`), so every perimeter, domain, and
+  type of one context, which is one topic. `AuditConsumer` subscribes to eight prefixes from ch 4
+  (the seven business contexts and `system`), so every domain and
   technical event lands in the audit log, a type added in a later chapter included. The Kafka
   adapter resolves a prefix to its topic by name, as `topic_for` resolves an exact type, so the
   topic list is fixed when the subscription is made, and the dead-letter topics
   (`dlq.<context>`) and Kafka's internal topics are never matched. The port has no
   subscribe-all (`"*"`), decided on 2026-12-01: it would need a pattern subscription over
   topics and a rule for a topic found after the subscriber started (measured the same day: a
-  subscriber starting at `"now"` lost the first two seconds of a new topic), and the nine
+  subscriber starting at `"now"` lost the first two seconds of a new topic), and the eight
   prefixes give the audit consumer the same events without either. Every other consumer, the
   ch 6 `Observer` included, subscribes by exact event type, so a consumer's inputs are a list
   open to a reader's check.
   Through ch 3 the adapter subscribes to the context topics behind exact subscribed types and
   refreshes metadata every five seconds, so a topic created after startup is found quickly.
 * **Dead letters** (ch 10) go to one DLQ topic per context, `dlq.<context>`, with the record
-  key preserved, so a replay from the DLQ keeps per-key order; the adapter parks a record
-  there at `max_attempts` (Subscription Mechanics, below).
+  key preserved; the adapter parks a record there at `max_attempts` (Subscription Mechanics,
+  below). On this adapter a replay from the DLQ therefore keeps per-key order among the parked
+  records. That is a property of the Kafka adapter's keyed DLQ topic and not a promise of the
+  port: on Pub/Sub and SQS FIFO a dead letter leaves its key's order, and on Service Bus a
+  resubmitted dead letter loses its place in its session (vendor documentation read on
+  2026-12-02).
 
 == Subscription Mechanics (Kafka adapter)
 
@@ -462,7 +476,9 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   counted per record in memory (`Attempts`, beside `Lanes` and `Watermark`), and only the
   activation's own failures count: a `PortFailure`, raised by the activator around every call
   on its ports and by a store as `StaleVersion`, retries without a cap, because the event is
-  sound; a `PoisonPill`, raised by the activator for an event that can never be handled, is
+  sound (a `StaleVersion` reaches the adapter only after the activator's three immediate
+  reruns, The Agent Activator, below, so one conflict on one key no longer pauses the
+  replica); a `PoisonPill`, raised by the activator for an event that can never be handled, is
   parked at once, or acknowledged where no cap is set. A record the adapter cannot decode
   as a CloudEvent is a `PoisonPill` too, raised by the adapter itself, since the same bytes
   fail the same way on every delivery. `connect.event_broker` reads the cap
@@ -476,6 +492,19 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   does not cut the drain short. Independently of the drain, the activator runs an
   activation's commit and publish to their end once the commit has started, holding the
   cancellation until the publish is out (The Agent Activator, below).
+* The delivery loop never stops silently (author, 2026-12-02). Two rules give that. First, a
+  commit refused because the group has rebalanced (`CommitFailedError` or `IllegalStateError`
+  from the client, in the loop's own commit and in the revocation callback) is a rebalance
+  that has already happened: the adapter logs a warning and goes on. The records concerned
+  were never committed, so their new owner receives them again; a stateful agent skips them
+  through the handled list, and an activation still running on the old owner is refused by
+  the version check. Second, a delivery loop that ends for any reason other than shutdown ends
+  the process with a nonzero exit code, after logging the cause. A component is hosted in a
+  web app, so without this rule the process would keep running and consume nothing (found on
+  2026-12-01, after a replica stalled past its session timeout). An unknown failure thus
+  becomes a crash, the case that at-least-once delivery already handles (ch 1 and ch 10), and
+  the container's restart policy brings the component back (Repository Layout Conventions,
+  below).
 * `event_broker(client_name, start=...)` chooses where a component reads from the first
   time it subscribes, and `start` has exactly two values.
 +
@@ -513,7 +542,8 @@ from then on the component resumes from its own committed position.
 
 The contract (on the wire from the ch 2 practical, taught in ch 5): events sharing a
 `partitionkey` are delivered in publish order, one at a time, to one consumer, and nothing
-is promised for an event without one. It promises order per key, never
+is promised for an event without one. The promise holds within one topic, and nothing is
+promised between two topics, whatever the key. It promises order per key, never
 partitions: a Kafka adapter keeps it with the record key, a Pub/Sub adapter with the ordering
 key, a Service Bus adapter with the session id. A broker that cannot order per key is
 unsupported or reached through a workaround (`05_data_consistency_and_state_model.adoc` lists
@@ -540,22 +570,30 @@ both). The Kafka adapter keeps the promise as follows.
   long activation, and resumes them when a lane frees. On revocation the listener commits
   the watermark for the partitions being taken away and forgets them; a lane still running
   for one of them finishes unheard, and the store's version check (the fence, below) covers
-  its write. `Lanes` and `Watermark` are broker-neutral: the Redis Streams adapter (ch 15)
-  reuses them, and an adapter over a broker that serializes per key itself (Pub/Sub ordering
-  keys, SQS FIFO groups, Service Bus sessions) needs neither. An adapter without lanes has no
+  its write. `Lanes` and `Watermark` are broker-neutral, and an adapter over a broker that
+  serializes per key itself (Pub/Sub ordering keys, SQS FIFO groups) needs neither; a Service
+  Bus adapter needs neither only when it handles one session's messages one at a time itself.
+  An adapter without lanes has no
   lane queue, so `LaneInbox` has nothing to drain there, and on a push route each event is a
   request of its own: `interrupting` never fires. That costs tokens and time and breaks
   nothing, because the declaration is an optimization over one event per activation; ch 15 says so beside its capability matrix.
+  Without lanes nothing serializes one key across topics inside a process either, so on those
+  adapters and on every push route the version check is the only protection of an aggregate
+  with inputs on several topics (`05_data_consistency_and_state_model.adoc`, Multiple Replicas
+  of the Same Writer).
   Consumer settings:
   `enable.auto.commit=false`; `auto.offset.reset` follows `start` (`latest` for `"now"`,
   `earliest` for `"beginning"`); session, heartbeat, and poll intervals at their defaults.
-* **The fence.** A replica mid-activation when the broker reassigns its partition (a rebalance)
-  can write after the new owner has moved on. A version check in the store is the fence: the
-  `StateStore` rejects a write whose expected aggregate version is stale, and the
-  rejection returns to the handler as an error. One sentence in ch 8; never hit by the demos.
-  The same check covers an aggregate with inputs on two topics, when the two partitions belong
-  to two replicas, as the Trip's may (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of
-  the Same Writer).
+* **The fence (the version check).** A replica mid-activation when the broker reassigns its
+  partition (a rebalance) can write after the new owner has moved on. A version check in the
+  store is the fence: the `StateStore` refuses a write whose expected aggregate version is
+  stale, with `StaleVersion`. The same check resolves the ordinary conflict on an aggregate
+  with inputs on two topics, when the two partitions belong to two replicas, as the Trip's may
+  (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of the Same Writer). The
+  activator handles the refusal by running the activation again on the committed state (The
+  Agent Activator, below). Ch 5 teaches the check as one of two patterns for a conflict, beside
+  the ordering key, and its demonstration shows a conflict on a trip and the rerun; the
+  rebalance case is one sentence in ch 8 and is not demonstrated.
 * **Head-of-line blocking** is per key only. A slow activation holds up the events behind it
   on its own key and nothing else; the partition count caps a component's replicas, not the
   activations one replica runs at once. A slow lane does hold the watermark back, so a crash
@@ -571,8 +609,12 @@ both). The Kafka adapter keeps the promise as follows.
   watermark in the commit's metadata, so a restart skips them instead of replaying them.
 * **The partition count** is a deployment decision: it caps a component's useful replicas and
   is expensive to change once keys have hashed into it. The demos create every topic with
-  two (`KAFKA_NUM_PARTITIONS` in `compose/kafka.yaml`, the same in every chapter), the count
-  needed by ch 5's uniform `deploy.replicas: 2` across all active agency components. A reader
+  three (`KAFKA_NUM_PARTITIONS` in `compose/kafka.yaml`, the same in every chapter; author,
+  2026-12-02). Three covers ch 5's uniform `deploy.replicas: 2` across all active agency
+  components, and with three partitions and two replicas the topics of one trip can reach
+  different replicas, as they can on the cloud brokers, so the ch 5 demonstration can show a
+  version conflict and its rerun. The README says in one sentence that a trip's topics can
+  reach different replicas; the book does not explain the client's assignor. A reader
   changes the count by setting `KAFKA_NUM_PARTITIONS` in `.env`, and the new count applies to
   topics created afterwards.
 * **Share groups** (KIP-932, GA in Apache Kafka 4.2): many consumers per partition with
@@ -622,8 +664,8 @@ model an adapter concern. The activator owns five things.
   `produces` may be passed directly to an LLM's typed-output parameter only when every declared
   `@event` class carries zero principal, routing, or header fields; whenever an
   `@event` carries any such field (`starter/review_triage/agent.py`, `ItineraryPlannerAgent`,
-  `DestinationInspirationAgent` with `SuggestionPackDraft`, `SemanticRouter` with
-  `CustomerEmailBody`), the LLM receives a narrow content-only Pydantic
+  `DestinationInspirationAgent` with `SuggestionPackDraft`), the LLM receives a narrow
+  content-only Pydantic
   model and deterministic Python stamps the verified principal, routing, or header fields
   onto the `@event` instance. An agent that may decide not to publish declares
   `produces(A, B, eda.Nothing)`:
@@ -721,6 +763,25 @@ model an adapter concern. The activator owns five things.
    carries into every task a framework spawns and into a worker thread, and that is how
    anything publishing from inside the activation, a publish tool or code, finds the inbound
    event, the source, and `produces` without being handed them.
+** *A refused commit* (author, 2026-12-02). When the store refuses the commit with
+   `StaleVersion`, another activation of the same aggregate committed first. The activator
+   discards the refused run with its staged answers, loads the state again, and runs the
+   activation again at once, in the same lane, as a new `Activation` on the committed state.
+   No other key is affected and the key's own order is kept. The handled check comes first on
+   every run, so when another replica has already handled this event the rerun ends there,
+   without a model call. A framework with a durable checkpoint keyed by the state's id must
+   reason over the reloaded state on a rerun and must not resume the refused run's checkpoint.
+   Facts published mid-turn are published again under the same derived ids, as on any
+   redelivery. The reruns are bounded at three (four runs in all). After the fourth refusal
+   the activator raises the `StaleVersion` to the adapter, which delivers the event again
+   after its pause and never counts it toward `max_attempts` (Subscription Mechanics, above),
+   so a conflict never drops an event and the worst case is the redelivery of a port failure.
+   The bound exists for two reasons. Each refusal means that another event of the same
+   aggregate committed first, and an aggregate has few events, so repeated conflicts end by
+   themselves; a conflict without end indicates a defect, such as a store refusing every
+   commit, and an unbounded immediate loop would then call the model without pause. And on a
+   push route a request must return inside the broker's acknowledgement deadline. Because the
+   handling is in the activator, it is the same on every broker.
 ** *One event in, one activation's facts out, relaxed as each pattern arrives* (settled 2026-10-16,
    refined for Customer Relations v3). The activator runs one activation per delivery unit and
    publishes what the activation answers after the `Journal` or `StateStore` commit succeeds.
@@ -733,9 +794,12 @@ model an adapter concern. The activator owns five things.
    ch 7, on `ItineraryPlannerAgent`); mid-activation streaming facts leave through
    bound `publish_tool` and `eda.publish` (ch 7, the reservation step; ch 9, the compensation
    step; the Duty-of-Care Monitor's sweep), with the at-least-once cost taught in ch 8. A
-   scheduled event is a port side effect, not an activation answer. Open for chapter 7: how one
-   `planning.ItineraryProposed` becomes one Negotiator activation per distinct stay, a
-   per-subscription "one activation per item" declaration or one published event per stay.
+   scheduled event is a port side effect, not an activation answer. Decided for chapter 7
+   (author, 2026-12-02): one proposal becomes one Negotiator activation per distinct stay
+   through one published event per stay. The Booking agent publishes one
+   `booking.RateNegotiationRequested` per stay after recording the proposal, and the Negotiator
+   consumes that request and no longer `planning.ItineraryProposed`; no per-subscription "one
+   activation per item" declaration is added.
 ** *An activation that answers nothing.* Because that one path is the only way out, the
    activator knows what an activation published, and silence is the failure an event-driven
    system has nobody waiting to notice: a model may answer in prose instead of calling a
@@ -845,9 +909,7 @@ model an adapter concern. The activator owns five things.
 
 | none
 | `await fn(request)`
-| the return value (`FunctionAdapter.check` accepts `-> produces` or an unannotated handler, as
-  `SemanticRouter` uses in ch 5 when Python stamps `EmailCustomerSent`
-  or `eda.Nothing` from the narrow `CustomerEmailBody` extraction model)
+| the return value (`FunctionAdapter.check` accepts `-> produces` or an unannotated handler)
 |===
 +
 A framework the book does not cover is one more pair, and `attach(..., adapter=...)` names
@@ -889,8 +951,8 @@ promised.
    `get_fast_api_app` and LangGraph Server's custom app
    through `langgraph.json`'s `http.app`. Where the framework runs embedded with no mandatory
    server of its own, the activator attaches inside *the component's own* FastAPI app, where the
-   ch 2 LangGraph Planner, the ch 4 PydanticAI `FrontDesk` and CrewAI
-   `DestinationInspirationAgent`, and the ch 5 plain-coroutine `SemanticRouter` run (`ch 6`'s
+   ch 2 LangGraph Planner and the ch 4 PydanticAI `FrontDesk` and CrewAI
+   `DestinationInspirationAgent` run (`ch 6`'s
    LlamaIndex `DestinationResearchAgent` is an MCP tool server with no activator; its one
    subscription, to `destination.DocumentAvailable`, is a plain indexing handler).
    Where the host is managed (LangGraph Cloud, CrewAI AMP), the activator
@@ -950,7 +1012,7 @@ promised.
    supported by specific models only, with a fallback ADK's own documentation calls
    unreliable) and the natural one everywhere else, since stating a fact becomes one tool
    call. The Hotel Negotiator states `booking.RateNegotiated` this way from inside its A2A
-   loop with `trip_id` and stay identity bound in Python (ch 7, the book's first publish tool);
+   loop with `trip_id`, `negotiation_id`, `customer_id`, and stay identity bound in Python from its request (ch 7, the book's first publish tool);
    the Recovery agent states `servicing.CompensationDrafted` with `trip_id` bound the same way
    (ch 9). Both a generic publish tool (free `type`, `source`, or attributes) and an unbound
    `order_per` or `customer_id` field are ruled out at construction so neither a confused LLM
@@ -979,8 +1041,7 @@ rerun stating the same facts in the same order repeats their ids and a consumer
 deduplicating by id drops them; the side effect behind the fact (a second hold on a
 supplier) is repeated all the same. A durable agent resumes from its checkpoint past the fact (ch 8);
 until then the design's agents state their facts at the end of the activation (the Planner's
-typed answer, `FrontDesk`'s staged request and channel reply, `SemanticRouter`'s one mediated
-event, the Negotiator's one `RateNegotiated` at the end
+typed answer, `FrontDesk`'s staged request and channel reply, the Negotiator's one `RateNegotiated` at the end
 of its loop, made durable in ch 8), and the Booking agent's step returns the one event its
 operation produced after committing the Trip's document with the inbound event's id, so a
 rerun after a mid-activation death finds the event already handled and answers nothing (ch 3's
@@ -1068,8 +1129,8 @@ An application-layer identity, portable across brokers:
   Kafka principal holds write ACLs strictly for its own context topic, the topics of any
   open-host request or edge-observation event classes declared in its `produces` (`FrontDesk`
   writing `booking`, `destination`, and `support` alongside `customer`; `BookingAgent` writing
-  `planning` alongside `booking`), `inbox`
-  solely for `EmailChannel`, `dlq.<consumed_topic>` for dead-letter parking on its subscribed
+  `planning`, and from ch 9 `policy` and `servicing`, alongside `booking`),
+  `dlq.<consumed_topic>` for dead-letter parking on its subscribed
   topics, and platform relays or interceptors (`EventScheduler`, outbox relay, `Guardrail Worker`,
   and `system` emitters) for their designated target topics.
 * Before ch 13 the attribute is absent and the boundary does not require it; the attribute and
@@ -1088,7 +1149,8 @@ Uses: the optional shortcut for ch 7's first Paris run (the recording ships in
 `chapters/ch07/data/`), and ch 12's offline harness, which replays the same recording into the
 `InMemoryBroker`. DLQ replay (ch 10) is broker behavior and a different script: it selects
 parked events on `dlq.<context>` by `--type` and by the `--promptversion` that produced them,
-and republishes them with their keys, so the Planner on the fixed prompt answers them in order.
+and republishes them with their keys, so the Planner on the fixed prompt answers them
+in order on the Kafka adapter, whose DLQ topic keeps the keys (Topic Mapping, above).
 
 == Prompts as Configuration
 
@@ -1099,8 +1161,8 @@ through `importlib.resources`, never through a path built from `__file__`. Throu
 files are the Planner's `brief`, `flights`, `hotels`, and `rank`, and the Booking agent's
 `reply`, each at `v1` (joined in ch 4 by `BookingAgent`'s `reply.v2.md` under
 `PROMPT_VERSION=v2` and `CUSTOMER_RELATIONS_ENABLED=1`, rendering all accumulated `trip.proposals`
-with `Offer.valid_until` expiry status alongside `FrontDesk`'s, `DestinationInspirationAgent`'s,
-and ch 5 `SemanticRouter`'s versioned prompt files). The code that
+with `Offer.valid_until` expiry status alongside `FrontDesk`'s and
+`DestinationInspirationAgent`'s versioned prompt files). The code that
 writes the agent's state as the LLM reads it is in that module too, beside the prompt file
 (the Booking agent's journeys numbered in travel order, and each itinerary by what a
 customer would describe it by), so the agent module passes its state and the request and
@@ -1220,7 +1282,18 @@ plain format of the file.
   `depends_on` with `condition: service_completed_successfully`. A demo
   script is a service of its own under the `demo` profile, one per act (`demo`,
   `demo-change`, and so on), run in the `python.Dockerfile` image with the chapter's
-  directory mounted.
+  directory mounted. Every long-running service carries `restart: on-failure` from ch 1, in
+  the chapters' compose files and in the shared fragments (author, 2026-12-02: this is not a
+  book on operations). A component
+  ending its process on a stopped delivery loop (Subscription Mechanics, above) therefore
+  comes back by itself. The policy is never put on a one-shot service (a `<component>-prepare`
+  step, a demo script): a failing one-shot service would otherwise run again without end.
+  Under this policy `docker compose kill` and `docker compose stop` leave a service down, a
+  process exiting with a nonzero code is started again, and a one-shot service exiting with
+  zero is not (observed on 2026-12-02 with Docker 29.10.1), so the ch 1 durability
+  demonstration behaves as before. A component failing at every start (a missing key, a wrong
+  setting) restarts in a loop and repeats its error, and each chapter's README says what that
+  loop looks like.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
   image with the three shared packages, used by demo scripts, the replay script, the suites
   of `travel_agency` and `supplier_world`, and chapter-level tests; and
@@ -1294,8 +1367,9 @@ plain format of the file.
   "Local models with Ollama" section; chapter READMEs and `.env.example` point there.
   Predictive throttling against provider limits (ch 11) is LiteLLM's rate-limit
   configuration, tokens and requests per minute per deployment, never hand-written.
-* **Chapter-mandated local models** (the ch 5 `SemanticRouter`'s local Ollama extraction LLM,
-  ch 13's Llama Guard, the ch 11 fallback chain) never read the general `LLM_MODEL`. The chapter
+* **Chapter-mandated local models** (ch 13's Llama Guard, the ch 11 fallback chain, and,
+  tentatively in ch 8, the local embedding model of the support context's semantic router)
+  never read the general `LLM_MODEL`. Ch 5 mandates none: its email perimeter is code. The chapter
   pins the component's model in its own compose files and forces the service on by
   including `compose/ollama.yaml` with an env-file list,
   `env_file: [../../.env, ollama-required.env]`, where the committed second file
