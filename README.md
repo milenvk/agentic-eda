@@ -9,7 +9,7 @@ systems* by Milen Kovachev. Two things are here, kept apart on purpose:
   and an activator that validates what comes in and what goes out and keeps the state
   between activations. It names no business.
 - **The Travel Agency**, one application built on it chapter by chapter: autonomous agents
-  from four frameworks (LangGraph, Google ADK, LlamaIndex, CrewAI), traditional
+  from five frameworks (LangGraph, Google ADK, PydanticAI, CrewAI, LlamaIndex), traditional
   deterministic services, and simulated suppliers.
 
 To build an application of your own, start from [starter/](starter/): the smallest
@@ -62,11 +62,12 @@ release per tag, so the code in your printed copy is always reachable.
 
 | Document | Contents |
 |---|---|
-| [design/01_system_overview.adoc](design/01_system_overview.adoc) | The business, architecture, and every component: 12 agents, 6 vendor simulators, 10 deterministic components, the Ports |
+| [design/01_system_overview.adoc](design/01_system_overview.adoc) | The business, architecture, and every component: 12 agents, 6 vendor simulators, 14 deterministic components, the Ports |
 | [design/02_workflows_and_events.adoc](design/02_workflows_and_events.adoc) | The workflow catalog and the event catalog |
 | [design/03_chapter_mapping.adoc](design/03_chapter_mapping.adoc) | What each chapter adds to the system |
 | [design/04_implementation_design.adoc](design/04_implementation_design.adoc) | The low-level design: port surfaces, event envelope, naming, the agent activator, and repository conventions |
 | [design/05_data_consistency_and_state_model.adoc](design/05_data_consistency_and_state_model.adoc) | How state stays consistent: one writer per aggregate, ordering per key, the Trip's operations, and what the activation protocol leaves open |
+| [design/06_customer_relations.adoc](design/06_customer_relations.adoc) | Customer Relations, `FrontDesk`, channel adapters, and `TripsView`: routes, event schemas, tools, and scenario invariants |
 
 ## Requirements
 
@@ -129,7 +130,8 @@ set `OLLAMA_GPU=1` in place of `OLLAMA_ENABLED=1` in `.env` once the runtime is 
 The default model is `qwen3:4b-instruct` (about 2.5 GB). A larger machine runs a larger model by
 changing the `LLM_MODEL` string in `.env`; the download happens automatically.
 
-Per-chapter setup instructions are in each chapter directory's README. A minimal web UI (a
-chat front door with a live event view) joins in chapter 4 and gains a manager approval
-console in chapter 8. The book's examples run from scripts and never depend on it; it is
-included for convenience.
+Per-chapter setup instructions are in each chapter directory's README. Minimal web UIs join
+as the channels grow: Web Chat (`:8000`) in chapter 4, the self-service Web Portal (`:8001`)
+plus email (`:8002` webhook, `:8025` Mailpit) and SMS (`:8003`) behind an NGINX reverse proxy
+in chapter 5, and a manager approval console (`:8004`) in chapter 8. The book's examples run
+from scripts and never depend on the browser shells; they are included for convenience.

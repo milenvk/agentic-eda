@@ -1,0 +1,788 @@
+= Travel Agency Application, System Design: Customer Relations and Front Desk Specification
+:toc:
+
+// Design documentation for the Travel Agency application built across the book. Companion
+// documents: 01_system_overview.adoc (components, domain map, glossary, identifiers),
+// 02_workflows_and_events.adoc (workflows and event catalog), 03_chapter_mapping.adoc (chapter
+// mapping), 04_implementation_design.adoc (ports, activator, layout, and demo conventions), and
+// 05_data_consistency_and_state_model.adoc (aggregates, views, and ordering).
+
+== Purpose, Component Naming, Trust Boundaries, and Scaling Rules
+
+This document fixes the contract-level specification for the Customer Relations bounded context
+(`customer` and the untrusted `inbox` email perimeter), its read-only Booking counterpart
+(`TripsView`), and the collaborating edges introduced from Chapter 4 through Chapter 15. Where
+`02_workflows_and_events.adoc` fixes event ownership and workflow order, this document fixes the
+HTTP, WebSocket, and MCP surfaces, exact Pydantic payload schemas, LLM tool contracts,
+outbound channel routing matrix, progressive feature flags, and twelve
+end-to-end scenario invariants.
+
+=== Component Boundaries and Naming
+
+* **PascalCase `COMPONENT_NAME` and CloudEvents `source`:** Every component uses a single
+  PascalCase identifier for `COMPONENT_NAME`, CloudEvents `source`, `derived_id(COMPONENT_NAME,
+  ...)`, and Chapter 13 `identitytoken` subject verification: `ChatChannel`, `WebPortal`,
+  `EmailChannel`, `SmsChannel`, `SemanticRouter`, and `FrontDesk` in `customer`; `TripsView` and
+  `BookingAgent` in `booking`; `ItineraryPlannerAgent` in `planning`;
+  `DestinationInspirationAgent` and `DestinationResearchAgent` in `destination`; and
+  `SupportAdapter` in `support`.
+* **Five agent frameworks across the application:** LangGraph (`ItineraryPlannerAgent`, ch 2),
+  Google ADK (`BookingAgent` in ch 3, `HotelNegotiator` in ch 7, `RecoveryAgent` in ch 9),
+  PydanticAI (`FrontDesk`, ch 4), CrewAI (`DestinationInspirationAgent`, ch 4), and LlamaIndex
+  (`DestinationResearchAgent` MCP tool server, ch 6), alongside stateless plain-Python coroutine
+  agents (`FrontDesk`'s `intake` stage in ch 4, `SemanticRouter` in ch 5, and `Observer` in ch 6).
+* **Parked voice channel (`Phone`):** Spoken voice calls requiring sub-second bidirectional audio
+  streaming and mid-sentence barge-in stay outside the brokered architecture (`ch01_when_not_to_use_eda`
+  and `01_system_overview.adoc`). Web Chat (`ChatChannel`), Web Portal (`WebPortal`), Email
+  (`EmailChannel` + `SemanticRouter`), and SMS (`SmsChannel`) carry all brokered customer
+  traffic.
+* **Canonical pre-seeded customer accounts:** The one-shot `front-desk-prepare` step (Horizontal
+  Scaling and Reverse Proxy Topology, below) seeds two registered accounts
+  through the frozen 4-method `StateStore` port (`lst_ch03_statestore_port` in `ch03_trip_aggregate`):
+  1. `customer_id = 1`: `Anna Morales` (`web_account_id = "anna"`,
+     `email = "anna.morales@example.com"`, `phone = "+14155550101"`).
+  2. `customer_id = 2`: `David Chen` (`web_account_id = "david"`,
+     `email = "david.chen@example.com"`, `phone = "+14155550102"`).
+
+=== Universal Trust-Boundary Stamping Invariant
+
+Across every LLM structured-output schema, `publish_tool`, tool signature, and external vendor
+HTTP payload in the application, an LLM or external vendor never populates principal identifiers
+(`customer_id`), routing or correlation keys (`conversation_id`, `ticket_id`, `trip_id` on
+outbound responses, `request_id`, `proposal_id` creation), transport or envelope headers
+(`message_id`, `from_address`, `to_address`, `to_phone`, `comm_id`, `seq`). Every LLM receives a narrow content-only schema
+(`Brief`/`Picks`/`Ranking` in `ItineraryPlannerAgent`, `SuggestionPackDraft` in
+`DestinationInspirationAgent`, `CustomerEmailBody` in `SemanticRouter`,
+principal-free tool parameters in `FrontDesk` and `BookingAgent`, and bound `publish_tool`
+parameters in `HotelNegotiator` and `RecoveryAgent`), while deterministic Python resolves and
+stamps all identity, routing, and header fields onto outbound `@event`
+instances.
+
+=== Trust Assumption at the Webhooks
+
+`POST /webhooks/email` and `POST /webhooks/sms` stand in for a mail or SMS provider's callback,
+and the demo scripts call them inside the compose network. The channels take `from_address` and
+`from_phone` as given: nothing in the book authenticates the caller of a webhook or the sender
+of a message. "Verified" in this document therefore means resolved by an exact match to a
+registered customer, never authenticated. In production the
+provider signs each callback and reports the sender checks of the mail itself (SPF, DKIM), and
+the channel verifies both before reading the body. That verification is outside the book's
+scope; its place is in the channel, ahead of everything specified here.
+
+=== Horizontal Scaling and Reverse Proxy Topology
+
+* **Chapter 4 (`deploy.replicas: 1`):** `chat-channel` binds host port `8000:8000` directly
+  (`http://localhost:8000`).
+* **Chapter 5 onward (uniform `deploy.replicas: 2` + single NGINX reverse proxy):** All eleven
+  active agency components (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`,
+  `SemanticRouter`, `FrontDesk`, `TripsView`, `BookingAgent`, `ItineraryPlannerAgent`,
+  `DestinationInspirationAgent`, and `SupportAdapter`) run with `deploy.replicas: 2`, while the
+  append-only file logger (`AuditConsumer`) the stateful external simulators (`Airline`, `Hotel`,
+  and `Support Desk AaaS`), and the `Mailpit` mail capture remain at one container instance. A single `nginx:alpine`
+  container (`compose/proxy.yaml` and `compose/nginx.conf`) fronts all surfaced agency HTTP and
+  WebSocket ports using Docker embedded DNS (`resolver 127.0.0.11 valid=5s ipv6=off;`),
+  per-request upstream variables (`set $upstream http://<service>:8000; proxy_pass $upstream;`
+  with no trailing slash so request URIs pass unmodified), HTTP/1.1 keepalive and WebSocket
+  upgrade headers (`proxy_http_version 1.1;`, `Upgrade $http_upgrade`,
+  `Connection $connection_upgrade`), and `proxy_read_timeout 3600s;` on `/ws/*` locations so idle
+  browser sockets do not close at NGINX's 60-second default:
+  - `:8000` -> `chat-channel:8000` (Web Chat + Live Event View, ch 4+)
+  - `:8001` -> `web-portal:8000` (Self-Service Trip Portal, ch 5+)
+  - `:8002` -> `email-channel:8000` (Inbound Email Webhook, ch 5+)
+  - `:8003` -> `sms-channel:8000` (Inbound SMS Webhook + Mock SMS Feed, ch 5+)
+  - `:8004` -> `approval-console:8000` (Corporate Policy Manager Console, ch 8+)
+  - `:8025` -> `Mailpit` Web UI (single container, ch 5+). Mailpit's SMTP port `:1025`
+    is not proxied: `EmailChannel` reaches it inside the compose network, and the HTTP proxy
+    carries no SMTP.
+* **One-shot preparation steps (from Chapter 4):** `front-desk-prepare` and
+  `booking-agent-prepare` each run their component's own image once
+  (`python -m front_desk.prepare`, `python -m booking_agent.prepare`) and exit before any
+  replica of that component starts (`depends_on` with
+  `condition: service_completed_successfully`). Each step opens its component's stores, so the
+  adapter creates the schema and the tables in one process, and `front-desk-prepare` then seeds
+  the two customer accounts (`Customer` Aggregate and Seeding, below). A step is a run of an
+  existing image, not a component, so the component count stands, and a step is never
+  replicated. The readers of those tables through `StateView` (the channels'
+  `CustomerDirectory` and `TripsView`) wait for the same step.
+* **Chapter 15 (serverless scale-to-zero):** Pull subscriptions give way to CloudEvents HTTP push
+  routes registered by `eda.attach` (`ch15_mapping_topologies`), while WebSocket fan-out swaps
+  `PostgresLiveRelay` (`LISTEN`/`NOTIFY`) for Redis 7+ Sharded Pub/Sub (`SSUBSCRIBE`/`SPUBLISH`).
+
+== Component Specifications and HTTP / WebSocket / MCP Surfaces
+
+=== `ChatChannel` (`components/chat_channel/`, `customer`, Debut ch 4)
+
+* **Responsibility:** Terminates browser Web Chat HTTP and WebSocket traffic (`COMPONENT_NAME=ChatChannel`)
+  with zero LLM calls and zero `Trip` dependencies.
+* **Routes:**
+  - `GET /`: Serves the plain-text Web Chat + Live Event View HTML shell.
+  - `GET /customers/{web_account_id}/messages?after_seq=0&limit=50`: Resolves `web_account_id` via
+    read-only `CustomerDirectory` (`StateView(table="customers")` in `STATE_STORE_SCHEMA=customer`;
+    returns `404` if unknown) and returns `MessageView.tail(customer_id, after_seq=after_seq, limit=limit)`.
+  - `POST /customers/{web_account_id}/messages`: Accepts `{client_msg_id: str, text: str}`. Signals
+    a typing indicator on `LiveRelay` (`channel = f"chat:{customer_id}"`; the page shows the
+    customer's own message on send), then publishes `customer.ChatCustomerSent` with principal-scoped
+    `id = derived_id("ChatChannel", f"{customer_id}:{client_msg_id}", "customer.ChatCustomerSent", 0)`.
+  - `WS /ws/chat?web_account_id=...`: Subscribes to `LiveRelay` channel `f"chat:{customer_id}"` and
+    accepts inbound JSON frames with the same `{client_msg_id, text}` contract as `POST`.
+* **Broker subscriptions:** `customer.ChatFrontDeskSent` -> publishes the signal `{seq}` onto
+  `LiveRelay` channel `f"chat:{customer_id}"`. A relay payload never carries the text: every
+  `ChatChannel` replica holding a socket of that customer reads the entry through
+  `MessageView.tail(customer_id, after_seq=seq - 1, limit=1)` and forwards the frame
+  `{comm_id, seq, text, trip_ids, proposal_id}` built from it (clearing the typing indicator
+  across all connected browser tabs). The message's length therefore never meets a relay limit.
+
+=== `WebPortal` (`components/web_portal/`, `customer`, Debut ch 5)
+
+* **Responsibility:** Serves self-service trip list and detail views alongside deterministic
+  option-approval buttons (`COMPONENT_NAME=WebPortal`, zero LLM calls).
+* **Routes:**
+  - `GET /customers/{web_account_id}/trips` and `GET /customers/{web_account_id}/trips/{trip_id}`:
+    Resolves `web_account_id` via `CustomerDirectory` (`404` if unknown) and proxies read-only
+    queries to `TripsView` REST (`GET /customers/{customer_id}/trips` and
+    `GET /customers/{customer_id}/trips/{trip_id}`) with an `800ms` local timeout (`3s` in ch 15).
+  - `WS /ws/portal?web_account_id=...`: Subscribes to `LiveRelay` channel `f"portal:{customer_id}"`
+    (`proxy_read_timeout 3600s;` on `/ws/portal`).
+  - `POST /customers/{web_account_id}/trips/{trip_id}/actions`: Accepts `{client_action_id: str,
+    action: Literal["approve"], proposal_id: str, rank: int}`. Before publishing, verifies
+    ownership via `TripsView` `GET /customers/{customer_id}/trips/{trip_id}` (returning HTTP `404`
+    when `TripsView` returns `404`; proceeding if `TripsView` times out so `BookingAgent` enforces
+    ownership asynchronously). Publishes `customer.PortalActionClicked` with
+    `id = derived_id("WebPortal", f"{customer_id}:{client_action_id}", "customer.PortalActionClicked", 0)`.
+* **Broker subscriptions:** `customer.PortalFrontDeskSent` -> publishes the signal `{seq,
+  trip_id, proposal_id, status_kind}` onto `LiveRelay` channel `f"portal:{customer_id}"`; the
+  replica holding the socket reads `message` by `seq` from `MessageView`, as in `ChatChannel`,
+  and forwards the frame `{comm_id, seq, trip_id, proposal_id, status_kind, message}`. The
+  browser keeps its optimistic pending spinner while `status_kind == "pending"` and triggers a
+  `TripsView` re-fetch plus status banner whenever `status_kind != "pending"`.
+
+=== `EmailChannel` (`components/email_channel/`, `customer`, Debut ch 5)
+
+* **Responsibility:** Adapts inbound email webhooks to the `inbox` perimeter topic and delivers
+  outbound `customer.EmailFrontDeskSent` messages over SMTP to Mailpit (`COMPONENT_NAME=EmailChannel`).
+* **Routes:**
+  - `POST /webhooks/email`: Accepts `{message_id: str, from_address: str, subject: str,
+    raw_text: str, in_reply_to: str | None = None, references: str | None = None}`.
+    Lowercases `from_address` and publishes `inbox.EmailReceived` (`order_per="from_address"`) with
+    `id = derived_id("EmailChannel", f"{from_address.lower()}:{message_id}", "inbox.EmailReceived", 0)`.
+* **Broker subscriptions:** `customer.EmailFrontDeskSent` -> formats an RFC 5322 message with
+  deterministic `Message-ID: <{comm_id}@agency.local>` and optional `In-Reply-To: {in_reply_to}`
+  and sends over SMTP to Mailpit (`:1025`), guarded in Chapter 10 by `eda.idempotent_step("smtp_send")`.
+
+=== `SmsChannel` (`components/sms_channel/`, `customer`, Debut ch 5)
+
+* **Responsibility:** Enforces registered-phone admission at webhook ingress, publishes verified
+  customer texts directly onto `customer`, and performs 160-character multi-segment word-boundary
+  splitting on egress (`COMPONENT_NAME=SmsChannel`).
+* **Routes:**
+  - `POST /webhooks/sms`: Accepts `{message_id: str, from_phone: str, text: str}`.
+    Normalizes `from_phone` to E.164, then queries `CustomerDirectory.resolve_phone(e164_phone)`:
+    * *Unknown number:* Returns synchronous HTTP `200` JSON
+      `{"accepted": false, "reply": "This number is for registered Travel Agency customers only."}`
+      with zero database writes, zero LLM calls, and zero broker events.
+    * *Registered number:* Publishes `customer.SmsCustomerSent` directly onto `customer`
+      (`order_per="customer_id"`, zero `SemanticRouter` hop) with
+      `id = derived_id("SmsChannel", f"{e164_phone}:{message_id}", "customer.SmsCustomerSent", 0)`
+      and returns `{"accepted": true}`.
+  - `GET /feed?phone=...`: The Mock SMS Feed, a plain HTML page standing in for a handset.
+    Resolves the phone through `CustomerDirectory.resolve_phone`, reads that customer's entries
+    from `MessageView.tail`, keeps the outbound ones with `channel == "sms"`, and shows each as
+    its segments from the egress splitter. The feed is read from the log on every request, so
+    both replicas serve the same feed and no replica keeps it in memory.
+* **Broker subscriptions:** `customer.SmsFrontDeskSent` (guarded in Chapter 10 by
+  `eda.idempotent_step("sms_send")`). Texts up to `160` characters send as one segment; texts
+  exceeding `160` characters split greedily on word boundaries into ordered segments prefixed
+  `"k/N "` with each complete segment (prefix included) at most `160` characters.
+
+=== `SemanticRouter` (`components/semantic_router/`, `customer`, Debut ch 5)
+
+* **Responsibility:** Stateless plain-coroutine `Activator` (`COMPONENT_NAME=SemanticRouter`)
+  consuming `inbox.EmailReceived` (`order_per="from_address"`) with static outbound contract
+  `produces = eda.produces(EmailCustomerSent, eda.Nothing)` (handler
+  return annotation `-> produces` or omitted per `FunctionAdapter.check`).
+* **Two-step execution:**
+  1. *Deterministic Python Token Defense Filter:* Resolves lowercased `request.from_address`
+     against `CustomerDirectory.resolve_email`. Unknown or spam
+     senders immediately return `eda.Nothing(reason="unknown sender")` with zero LLM tokens.
+  2. *Narrow LLM extraction on local Ollama via LiteLLM:* for the verified customer, calls
+     LiteLLM with `response_format=CustomerEmailBody`:
++
+[source,python]
+----
+class CustomerEmailBody(BaseModel):
+    text: str
+----
++
+Deterministic Python then constructs `EmailCustomerSent(customer_id=verified_customer.customer_id,
+message_id=request.message_id, from_address=request.from_address, subject=request.subject,
+text=extracted.text, in_reply_to=request.in_reply_to)`. The LLM returns the mail's own text
+with the quoted reply chain removed and nothing else, so it can neither name the customer nor
+drop the mail.
+
+A supplier branch (mail from an allowlisted supplier domain turned into a typed booking
+observation) was designed and removed on 2026-12-01 (author): the observation had no consumer
+and no workflow in the book used it.
+
+=== `DestinationInspirationAgent` (`components/destination_inspiration/`, `destination`, Debut ch 4)
+
+* **Responsibility:** CrewAI multi-persona ideation crew (`COMPONENT_NAME=DestinationInspirationAgent`)
+  attached via `eda.attach(app, crew, consumes=eda.consumes(InspirationRequested),
+  produces=SuggestionPackReady)` with zero PDF or MinIO dependency in Chapter 4.
+* **Narrow CrewAI structured output and deterministic stamping:** CrewAI task templates interpolate
+  `{origin}`, `{preferences}`, and `{budget_usd}` only. The synthesis task declares
+  `output_pydantic=SuggestionPackDraft`:
++
+[source,python]
+----
+class SuggestionPackDraft(BaseModel):
+    themes: list[DestinationTheme]
+----
++
+`CrewAIAdapter.invoke` preserves `_ACTIVATION` across async/thread boundaries (`akickoff` or
+`asyncio.to_thread`), and the synthesis task's `callback` guards `if output.pydantic is not None:`
+before calling `eda.activation().answer(SuggestionPackReady(conversation_id=act.request.conversation_id,
+customer_id=act.request.customer_id, themes=output.pydantic.themes))` (leaving malformed LLM runs
+unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
+
+=== `SupportAdapter` (`components/support_adapter/`, `support`, Debut ch 4)
+
+* **Responsibility:** Deterministic Python anticorruption adapter (`COMPONENT_NAME=SupportAdapter`)
+  consuming `support.SupportRequested` (`order_per="ticket_id"`), stripping internal `customer_id`,
+  invoking the external `Support Desk` simulator over HTTP via deterministic edge prompting,
+  reading untrusted `resolution: str` from the vendor reply, and stamping
+  `SupportTicketResolved(ticket_id=request.ticket_id, customer_id=request.customer_id,
+  trip_id=request.trip_id, resolution=vendor_reply.resolution)`.
+
+=== `FrontDesk` (`components/front_desk/`, `customer`, Debut ch 4)
+
+* **Responsibility:** Pure headless PydanticAI `Activator` (`COMPONENT_NAME=FrontDesk`,
+  `Agent(..., output_type=str)` over `FunctionModel` wrapping `litellm.acompletion`,
+  `PYDANTIC_AI_NO_BANNER=1`) with zero customer HTTP or WebSocket routes (plus Chapter 15's
+  CloudEvents push route on `eda.attach`).
+* **Two activators under one `COMPONENT_NAME`:** `components/front_desk/app.py` carries two
+  `eda.attach` lines. The stateless `intake` stage (next section) republishes every notification
+  from another context on the `customer` topic keyed by `customer_id`, and the stateful agent
+  consumes `customer.*` types only. Every input of `Customer` therefore shares one topic and one
+  key, which is the first condition of the ordering contract
+  (`05_data_consistency_and_state_model.adoc`): one replica handles a given customer at a time,
+  one event at a time, in order.
+* **State and journal binding:** Declares `eda.state(Customer, key="customer_id", read_only=False)`
+  over `StateStore(table="customers", client_name="FrontDesk")` (`STATE_STORE_SCHEMA=customer`)
+  paired with `MessageLog(table="messages", client_name="FrontDesk", state_table="customers")`
+  sharing one `Journal` and one unified `handled_events` namespace `"FrontDesk:customers"`.
+* **Subscribed events (`23` classes across Chapters 4 to 9, all on the `customer` topic):**
+  - *Conversational LLM path (`3` classes):* `ChatCustomerSent` (ch 4), `EmailCustomerSent` (ch 5),
+    and `SmsCustomerSent` (ch 5). One message is one turn: a message arriving while a turn
+    runs waits in the customer's lane and is answered next, in arrival order. `FrontDesk`
+    neither merges rapid messages nor lets a newer one supersede a running turn.
+  - *Deterministic zero-LLM path (`20` classes):* `PortalActionClicked` (ch 5 ->
+    `booking.OptionSelected` + `PortalFrontDeskSent(status_kind="pending")`) and the 19 mirrored
+    notifications written by `intake`: `customer.TripCreated` (ch 4 -> `MessageLog.link_trip` +
+    `eda.Nothing`), `customer.TripRequestRejected` (ch 4), `customer.ProposalReady` (ch 4),
+    `customer.ClarificationRequested` (ch 4), `customer.ItineraryApproved` (ch 4),
+    `customer.TripActionRefused` (ch 4), `customer.SuggestionPackReady` (ch 4),
+    `customer.SupportTicketResolved` (ch 4), `customer.ReservationFailed` (ch 7),
+    `customer.CarRentalUnavailable` (ch 7), `customer.HotelReserved` (ch 7),
+    `customer.CarReserved` (ch 7), `customer.ApprovalRequested` (ch 8),
+    `customer.HandoffRequested` (ch 8), `customer.FollowUpRequested` (ch 8),
+    `customer.TripConfirmed` (ch 8), `customer.DisruptionAlerted` (ch 8),
+    `customer.RebookingProposed` (ch 9), and `customer.TripCancelled` (ch 9). Note that
+    `FlightReserved` is *not* mirrored (it triggers `RentalCarAgent` by choreography, while
+    `HotelReserved` and `CarReserved` report completed holds to `FrontDesk`).
+
+=== `intake` (second activator in `components/front_desk/`, `customer`, Debut ch 4)
+
+* **Responsibility:** Stateless deterministic rekey stage: a plain-Python coroutine with zero LLM
+  calls, no `state`, and no store, attached by `FrontDesk`'s second `eda.attach` line. It consumes
+  the 19 notifications published by other contexts and answers each one as the mirrored
+  `customer.*` class with the same name and the same data, validated from the inbound event. This
+  is the rekey of stream processing: the consuming component republishes foreign events on its
+  own topic under its own aggregate's key, so the broker serializes the aggregate and no lock is
+  needed.
+* **Consumed events (`19` classes):** `booking.TripCreated`, `booking.TripRequestRejected`,
+  `booking.ProposalReady`, `booking.ClarificationRequested`, `booking.ItineraryApproved`,
+  `booking.TripActionRefused`, `destination.SuggestionPackReady`, and
+  `support.SupportTicketResolved` (ch 4); `booking.ReservationFailed`,
+  `booking.CarRentalUnavailable`, `booking.HotelReserved`, and `booking.CarReserved` (ch 7);
+  `booking.ApprovalRequested`, `booking.HandoffRequested`, `booking.FollowUpRequested`,
+  `booking.TripConfirmed`, and `booking.DisruptionAlerted` (ch 8); and `booking.RebookingProposed`
+  and `booking.TripCancelled` (ch 9).
+* **Envelope of a mirrored event:** `type` carries the `customer.` prefix, `partitionkey` is
+  `str(customer_id)` whatever the source's key (`trip_id`, `conversation_id`, `ticket_id`, or
+  `customer_id` already on `TripRequestRejected`),
+  `id = derived_id("FrontDesk", inbound.id, type, 0)`, `causationid = inbound.id`, and
+  `correlationid` is copied unchanged, so `FrontDesk` still resolves the originating channel by
+  `correlation_id` (Outbound Channel Routing Matrix).
+* **Order through the stage:** Events sharing a source key (one trip's events) are read from one
+  partition, handled in one lane, and published by an idempotent producer awaiting each send, so
+  they reach the customer's lane in their source order. Events of two trips of one customer may
+  reach the lane in either order, and no causal link exists between them.
+* **Redelivery:** The stage has no state to fence. A crash between its publish and its offset
+  commit, or a stalled replica publishing late after a rebalance, repeats a mirrored event under
+  the same derived `id`, and `FrontDesk`'s `handled_events` check drops the repeat.
+* **Consumer group:** Both activators join the consumer group `FrontDesk`, subscribed to
+  different topic sets (`booking`, `destination`, and `support` for `intake`; `customer` for the
+  agent).
+
+=== `TripsView` (`components/trips_view/`, `booking`, Debut ch 4)
+
+* **Responsibility:** Stateless read-only Composite Service (`COMPONENT_NAME=TripsView`,
+  `STATE_STORE_SCHEMA=booking`) over `StateView(table="trips")`, which returns committed rows
+  (`version > 0`), with zero broker subscriptions, zero writes, and zero LLM calls. One rule is
+  `TripsView`'s own, in its code: a `Trip` at status `new` is the blank row of a rejected
+  request, so it is left out of every list and `get_trip` answers `404` for it.
+* **Name:** plural, because the one component reads every trip: it is a view over the `trips`
+  table, and its reads return a customer's list of trips or one trip of that list. The
+  Observer's `TripMemory` (ch 6, `05_data_consistency_and_state_model.adoc`) is singular,
+  because the `SemanticViewStore` holds one per trip and an activation hydrates exactly one.
+  The two differ in source and content as well: `TripsView` reads the `Trip` aggregate's
+  committed rows and returns the trip's current state (status, proposals, offer validity),
+  while a `TripMemory` is projected from events and holds the trip's history in summary (each
+  rejection with its reason, and every constraint stated on the way).
+* **Surfaces:**
+  - *REST:* `GET /customers/{customer_id}/trips` and `GET /customers/{customer_id}/trips/{trip_id}`
+    (returns `404` when `trip.customer_id != customer_id`).
+  - *MCP (`/mcp` streamable HTTP):* `get_trip(customer_id: int, trip_id: int)` and
+    `list_customer_trips(customer_id: int)`, returning all accumulated `proposals` in request
+    order, each carrying `quotes_valid_until: AwareDatetime | None` (minimum `item.offer.valid_until`
+    across items where `item.offer is not None`) and `is_expired: bool` evaluated against current
+    UTC time.
+
+== Data Models, Port-Legal Seeding, and Unified `Journal` Commit
+
+=== `Customer` Aggregate and Seeding
+
+* **`Customer(BaseModel)` (`< 12 KB` lifetime bound in `customer.customers`):**
+  `schema_version: int = 1`, `customer_id: int`, `full_name: str`, `web_account_id: str`,
+  `email: str`, `phone: str`, and `preferences: list[str] = []` (at most `50` entries, each at
+  most `200` characters, extended additively in Chapter 8 with corporate affiliation and in
+  Chapter 13 with segregated `TravelDocument` entities).
+* **Port-legal seeding in a one-shot step:** `front-desk-prepare` runs once, before any
+  `FrontDesk` replica starts. It opens the `Journal`'s ports, which creates the tables of the
+  `customer` schema, and then seeds Anna and David, in that order, strictly through `StateStore`:
+  `cid = await store.create(f"seed:customer:{seed.web_account_id}")`, followed when loaded
+  `version == 0` by `await store.commit(cid, doc, expected_version=0,
+  event_id=f"seed:customer:{seed.web_account_id}")`. One process seeding in a fixed order makes
+  the ids deterministic: on a new database Anna is `1` and David is `2`. A rerun finds both rows
+  and writes nothing. The step exits with an error when either id differs, and the replicas do
+  not start. A replica never seeds and never creates a table, for two reasons, both measured
+  against PostgreSQL on 2026-12-01. An `INSERT` losing the conflict on `request_event_id` still
+  consumes a serial value, so two replicas seeding at once gave David the id `3` in 40 of 40
+  trials. Two processes creating one missing table at once fail one of them with a
+  duplicate-key error on the system catalog. `StateView` filters `version > 0` and nothing else, so
+  `CustomerDirectory` reads both seeded `Customer` rows, and a newly allocated `version = 0`
+  placeholder is hidden from every reader.
+
+=== `MessageEntry`, `MessageLog`, `MessageView`, and Unified `Journal` Fencing
+
+* **`MessageEntry(BaseModel)` (`< 32 KB` per row in `customer.messages`, `PRIMARY KEY (customer_id, seq)`
+  with GIN index on `refs`):** `comm_id: str`, `seq: int`, `customer_id: int`,
+  `created_at: AwareDatetime`, `channel: Literal["chat", "portal", "email", "sms"]`,
+  `direction: Literal["inbound", "outbound"]`, `external_message_id: str | None = None`,
+  `in_reply_to: str | None = None`, `content: str`, `refs: list[str]`,
+  `proposal_id: str | None = None`, `caused_by_event_id: str`, and `correlation_id: str`.
+* **`MessageView.tail(customer_id: int, after_seq: int = 0, limit: int = 50, ref: str | None = None) -> list[MessageEntry]`:**
+  Returns entries ordered by ascending `seq`. When `ref` is supplied (such as `ref=f"trip:{trip_id}"`
+  inside `FrontDesk`'s `get_trip_status` tool), filters by `refs @> ARRAY[ref]` so pre-compaction
+  approval or reply rows (`seq <= S`) remain directly retrievable for dispute verification even
+  after Chapter 6's `Observer` advances `compacted_through_seq = S`. For a trip's ref the result
+  also holds the customer's message that opened the trip: the inbound entry with a
+  `correlation_id` linked to the trip (`link_trip`, next).
+* **`MessageLog.link_trip(customer_id: int, correlation_id: str, trip_id: int) -> None`:**
+  Appends one row to `customer.trip_links` (`PRIMARY KEY (customer_id, correlation_id, trip_id)`,
+  `ON CONFLICT DO NOTHING`) inside the turn's `Journal` transaction. `FrontDesk` calls it on
+  `customer.TripCreated` with the event's `correlationid`, which is the correlation id of the
+  customer's message that asked for the trip, so the customer's own words are found under the
+  trip. The relation is many to many: a message opening three trips gives one correlation id
+  three links, and the key admits several correlation ids for one trip. A message written after
+  the trip exists needs no link, because its entry names the trip in `refs` when it is appended.
+  No entry is ever changed or deleted: the log is append-only without exception.
+* **`conversation_id` from Chapter 4:** an opaque id generated in Python for each staged request
+  (`derived_id("FrontDesk", anchor_event_id, "conversation", ordinal)`), as the Chapter 3
+  scripts generate a UUID. It identifies one request until its answer returns (`TripCreated` or
+  `TripRequestRejected`; `SuggestionPackReady`), holds no customer id and no message number, and
+  links nothing: the trip link is by correlation id.
+* **Unified `"FrontDesk:customers"` namespace and one commit mode:**
+  - `StateStore(table="customers", client_name="FrontDesk")` and
+    `MessageLog(table="messages", client_name="FrontDesk", state_table="customers")` write to the
+    same `handled_events` namespace `"FrontDesk:customers"` (`scope_id = str(customer_id)`),
+    composed once by the `Journal` and taken from it by both ports, using
+    `INSERT INTO handled_events (namespace, scope_id, event_id) VALUES (%s, %s, %s) ON CONFLICT
+    (namespace, scope_id, event_id) DO NOTHING`. `Activator._load` calling
+    `self._store.handled(customer_id, event.id)` therefore catches redeliveries across preference
+    mutations, message-only turns, and `Nothing` turns alike without raising
+    `UniqueViolation`.
+  - `FrontDesk` tools stage outbound requests in memory (`deps.staged_requests`) without publishing
+    mid-inference. Inside `Activator._commit_and_publish`, one `Journal.transaction()` commits
+    `customers` with `expected_version=loaded_version` on every turn (conversational or
+    deterministic, with `Customer` changed or unchanged, so the version rises by one per
+    activation, as `Trip`'s does in Chapter 3), appends `MessageEntry` rows numbered from
+    `loaded_max_seq + 1`, and inserts all handled `event_id`s before any broker publish runs.
+  - No row lock is taken and no second fence exists. The broker serializes one customer's
+    activations (`intake`, above), so a notification arriving during an LLM turn waits in the
+    customer's lane, and `StaleVersion` is raised only when a rebalance lets a stale replica reach
+    its commit, the same backstop as for `Trip` (`05_data_consistency_and_state_model.adoc`,
+    Multiple Replicas of the Same Writer). Activations of one customer commit and publish one
+    after another, so the `*FrontDeskSent` events of a customer are published in `seq` order.
+  - `seq` is an entry's position in the customer's log: the paging cursor of `MessageView.tail`
+    and the compaction mark of Chapter 6. It is never an ordering mechanism between events.
+
+== Event Payload Contracts (`travel_agency.events`)
+
+Every `@event` class complies with `contracts.py` (`_require_no_default_but_none` and
+`_require_strict`: list fields carry no `= []` default, and optional fields default to `= None`).
+
+=== `inbox` Perimeter Contract (Debut ch 5)
+
+* **`inbox.EmailReceived`** (`order_per="from_address"`): `from_address: str`, `subject: str`,
+  `raw_text: str`, `message_id: str`, `in_reply_to: str | None = None`,
+  `references: str | None = None`.
+
+=== `customer` Context Contracts
+
+* **`customer.ChatCustomerSent`** (`order_per="customer_id"`, ch 4): `customer_id: int`,
+  `client_msg_id: str`, `text: str`.
+* **`customer.ChatFrontDeskSent`** (`order_per="customer_id"`, ch 4): `customer_id: int`,
+  `comm_id: str`, `seq: int`, `text: str`, `trip_ids: list[int]`,
+  `proposal_id: str | None = None`.
+* **`customer.PortalActionClicked`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `client_action_id: str`, `trip_id: int`, `action: Literal["approve"]`, `proposal_id: str`,
+  `rank: int`.
+* **`customer.PortalFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `comm_id: str`, `seq: int`, `trip_id: int`, `trip_ids: list[int]`,
+  `proposal_id: str | None = None`,
+  `status_kind: Literal["pending", "approved", "updated", "refused", "confirmed", "cancelled"]`,
+  `message: str`.
+* **`customer.EmailCustomerSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `message_id: str`, `from_address: str`, `subject: str`, `text: str`,
+  `in_reply_to: str | None = None`.
+* **`customer.EmailFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `comm_id: str`, `seq: int`, `to_address: str`, `subject: str`, `body_text: str`,
+  `in_reply_to: str | None = None`, `trip_ids: list[int]`, `proposal_id: str | None = None`.
+* **`customer.SmsCustomerSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `message_id: str`, `from_phone: str`, `text: str`.
+* **`customer.SmsFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
+  `comm_id: str`, `seq: int`, `to_phone: str`, `text: str`, `trip_ids: list[int]`,
+  `proposal_id: str | None = None`.
+* **`customer.PreferencesUpdated`** (`order_per="customer_id"`, ch 7): `customer_id: int`,
+  `preferences: list[str]`.
+* **Mirrored notifications** (`order_per="customer_id"`, written by `intake` only, each from the later of
+  ch 4 and its original's chapter): one class per notification consumed by `intake`, declared in
+  `travel_agency.events.customer` as a subclass of the original class and bound to the same name
+  under the `customer.` prefix, for example
+  `@event(CUSTOMER_PROPOSAL_READY, order_per="customer_id") class ProposalReady(booking.ProposalReady)`.
+  The 19 types are `customer.TripCreated`, `customer.TripRequestRejected`,
+  `customer.ProposalReady`, `customer.ClarificationRequested`, `customer.ItineraryApproved`,
+  `customer.TripActionRefused`, `customer.SuggestionPackReady`, `customer.SupportTicketResolved`,
+  `customer.ReservationFailed`, `customer.CarRentalUnavailable`, `customer.HotelReserved`,
+  `customer.CarReserved`, `customer.ApprovalRequested`, `customer.HandoffRequested`,
+  `customer.FollowUpRequested`, `customer.TripConfirmed`, `customer.DisruptionAlerted`,
+  `customer.RebookingProposed`, and `customer.TripCancelled`. A mirrored event is Customer
+  Relations' copy of another context's fact, never a new fact: it adds no field and changes none.
+  Its one business consumer is `FrontDesk`; `AuditConsumer` logs it like every other event.
+
+=== `destination`, `support`, and New / Additive `booking` & `planning` Contracts
+
+* **`destination.InspirationRequested`** (`order_per="conversation_id"`, ch 4):
+  `conversation_id: str`, `customer_id: int`, `origin: str`, `preferences: str`, `budget_usd: int`.
+* **`destination.SuggestionPackReady`** (`order_per="conversation_id"`, ch 4):
+  `conversation_id: str`, `customer_id: int`, `themes: list[DestinationTheme]` where
+  `DestinationTheme` holds `title: str`, `destination: str`, `highlights: str`,
+  `estimated_budget_usd: int`.
+* **`support.SupportRequested`** (`order_per="ticket_id"`, ch 4): `ticket_id: str`,
+  `customer_id: int`, `trip_id: int | None = None`, `summary: str`, `details: str`.
+* **`support.SupportTicketResolved`** (`order_per="ticket_id"`, ch 4): `ticket_id: str`,
+  `customer_id: int`, `trip_id: int | None = None`, `resolution: str`.
+* **`booking.TripActionRefused`** (`order_per="trip_id"`, ch 4): `trip_id: int`,
+  `customer_id: int`, `proposal_id: str | None = None`, `reason: str`.
+* **`booking.OptionSelected`** (`order_per="trip_id"`, ch 5): `trip_id: int`,
+  `customer_id: int`, `proposal_id: str`, `rank: int`.
+* **`booking.PlanningTimedOut`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
+  `customer_id: int`, `request_id: str`.
+* **`booking.CustomerFollowUpDue`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
+  `customer_id: int`, `proposal_id: str`.
+* **`booking.FollowUpRequested`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
+  `customer_id: int`, `proposal_id: str`, `trip_summary: str`,
+  `valid_until: AwareDatetime | None = None`.
+* **`booking.DisruptionAlerted`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
+  `customer_id: int`, `severity: str`, `advisory_summary: str`, `affected_leg: str`.
+* **Additive fields on existing `booking.*` and `planning.*` contracts (from ch 4 onward):**
+  - `Offer.valid_until: AwareDatetime` in `travel_agency.events.planning` (ch 2/3 backport so
+    expiry comparisons are timezone-aware everywhere).
+  - `customer_id: int` (required) on every event built by `BookingAgent`, with no exception
+    (author, 2026-12-01): each `booking.*` fact it publishes, from `TripCreated` and
+    `TripRequestRejected` to `TripCancelled`, `ItineraryRejected`, `TripChanged`, and the
+    reservation, approval, payment-request, and compensation facts included; and its scheduled
+    reminders (`PlanningTimedOut`, `CustomerFollowUpDue`, and `ApprovalTimedOut`), relayed by
+    the `EventScheduler`. The requests written to it (`TripRequested`, `CustomerReplied`, and
+    `OptionSelected`) carry it as well, and so does every `customer.*` event, as its key. The
+    `Trip` holds the customer, so `BookingAgent` stamps the field from its own state, and
+    `FrontDesk` never loads `Customer` by a missing key. `TripRequested` and its
+    rejection, `TripRequestRejected`, declare `order_per="customer_id"` (no trip exists yet, so
+    the customer is the subject), and one customer's requests reach `BookingAgent` one at a
+    time, in order. The Chapter 3 demo scripts,
+    standing in for the customer channel, state a fixed `customer_id=1` on `TripRequested` and
+    `CustomerReplied`. An edge observation written by another component carries
+    `customer_id` only where its writer was given one: `RentalCarAgent` copies it from
+    `FlightReserved` onto `CarRentalReserved` and `CarRentalUnavailable`. The other edge
+    observations (`RateNegotiated`, `PaymentAuthorized`, and
+    `PaymentRefunded`) and every `planning.*` event carry none: their writers know the trip and
+    not the customer.
+  - `CustomerReplied`: `proposal_id: str | None = None` and `context_note: str | None = None`.
+  - `ProposalReady`: `trip_summary: str | None = None`.
+  - `ClarificationRequested`: `proposal_id: str | None = None` and
+    `trip_summary: str | None = None`.
+  - `ItineraryProposed`: `itineraries: list[Itinerary]` relaxed to `min_length=0` alongside
+    `unavailable_reason: str | None = None` for zero-inventory searches.
+
+== `FrontDesk` Tool Contracts and Grounding Validator
+
+=== Conversational Tools (`6` in Chapter 4, `+1` in Chapter 7)
+
+None of `FrontDesk`'s tools exposes `customer_id`, `conversation_id`, or `ticket_id` to the LLM:
+
+1. `lookup_agency_faq(question: str) -> str` (ch 4): Deterministic in-memory retail FAQ lookup
+   (commission, cancellation fees, baggage, booking rules).
+2. `get_trip_status(trip_id: int | None = None) -> dict` (ch 4): Calls `TripsView` `/mcp`
+   (`get_trip(customer_id, trip_id)` or `list_customer_trips(customer_id)`) and, when `trip_id` is
+   given, includes `MessageView.tail(customer_id, ref=f"trip:{trip_id}")` decision rows so
+   pre-compaction approvals remain verifiable; catches `/mcp` timeouts as structured tool
+   observations rather than `PortFailure` crashes.
+3. `request_inspiration(origin: str, preferences: str, budget_usd: int) -> dict` (ch 4): Rejects
+   placeholder origins or `budget_usd <= 0` in tool validation; stages
+   `destination.InspirationRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
+   "conversation", ordinal), customer_id=customer_id, ...)`.
+4. `request_support(summary: str, details: str, trip_id: int | None = None) -> dict` (ch 4):
+   Generates `ticket_id = "sup-" + derived_id("FrontDesk", anchor_event_id, "support.ticket",
+   ordinal)` in Python (`anchor_event_id` is the inbound event id anchoring the turn's other
+   derived ids) and stages `support.SupportRequested`. The id holds no `customer_id`, because
+   the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its calls.
+5. `open_trip_request(...) -> dict` (ch 4): Validates `TripRequirements` fields (catching Pydantic
+   `ValidationError` inside the turn as an actionable tool message) and stages
+   `booking.TripRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
+   "conversation", ordinal), customer_id=customer_id, ...)`.
+6. `reply_to_trip(trip_id: int, proposal_id: str | None = None, context_note: str | None = None) -> dict`
+   (ch 4): Verifies `trip:{trip_id}` in `MessageLog` (or `TripsView`), defaults `proposal_id` to
+   the latest delivered proposal for `trip_id` when omitted, fills `answering` from any open
+   `ClarificationRequested`, and sets `words` to the customer's message text verbatim in Python.
+7. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
+   `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
+   `customer.PreferencesUpdated`.
+
+An `@agent.output_validator` inspects the final prose reply against `deps.staged_requests` and
+raises `ModelRetry` whenever the reply claims a trip request, reply, inspiration request, support
+ticket, or preference update was submitted or saved without the matching staged event, or claims a
+reservation is already confirmed on receipt alone.
+
+=== Shared `_handlers_for(event_type)` Poll Filtering
+
+* **Shared `_handlers_for(event_type: str)` subscription matcher:** `KafkaEventBroker`,
+  `InMemoryBroker`, and Chapter 15's `RedisStreamsBroker` resolve handlers through one shared
+  `_handlers_for(event_type)` helper matching exact `event_type` and its `"<context>.*"`
+  prefix (deduplicated in registration order). In
+  `KafkaEventBroker.run()` (and `RedisStreamsBroker`), each fetched record is decoded before
+  `lanes.submit`: if `not self._handlers_for(event.type)` (for example, `FrontDesk`'s own outbound
+  `*FrontDeskSent` and `PreferencesUpdated` records on `customer` sharing `record.key = str(customer_id)`),
+  `watermark.finished(partition, record.offset)` runs immediately without `lanes.submit`, while
+  raw-byte decode `PoisonPill`s still submit `_handle` for standard parking.
+
+== Chapter 4+ `BookingAgent` Guards, `reply.v2.md`, and Non-Tool Clock Seam
+
+All Chapter 4+ `BookingAgent` and `Trip` extensions stay gated behind
+`CUSTOMER_RELATIONS_ENABLED=1` (off by default in Chapter 3 so Chapter 3's seven operations, nine
+`booking.*` events, `reply.v1.md`, and `ch03_trip_aggregate` / `ch03_practical_implementation`
+behavior stay untouched; enabled in `chapters/ch04/compose.yaml` alongside `PROMPT_VERSION=v2`
+selecting `prompts/reply.v2.md`). The required `customer_id` is the one extension outside the
+flag, because a required field cannot be switched off: `Trip` stores it from `TripRequested` and
+`BookingAgent` stamps it on every event with the flag on or off. The gated extensions:
+
+1. **Pre-LLM and pre-dispatch guards:** Ownership mismatch (`trip.customer_id != request.customer_id`)
+   or closed status (`trip.status in ("approved", "awaiting policy approval", "reserving",
+   "reserved", "confirmed", "cancelled")`) on `CustomerReplied` or `OptionSelected` immediately
+   answers `TripActionRefused(trip_id=trip.trip_id, customer_id=request.customer_id,
+   proposal_id=request.proposal_id, reason=...)` with zero LLM tokens. The list is complete for
+   the statuses through Chapter 6. A later chapter adding a status places it: Chapter 7's
+   `negotiating` joins the mid-planning statuses of item 4, and the status of a trip waiting on
+   the customer stays out of the list. Two such moments are already fixed. After
+   `booking.ReservationFailed` with no backup (Chapter 7), the Trip moves from `reserving` to a
+   status open to `CustomerReplied`, so the customer can steer the partial re-plan. After
+   `booking.RebookingProposed` (Chapter 9), the Trip moves from `confirmed` to a status open to the
+   customer's accept or decline. Both statuses are named in their chapters. The guard refuses a
+   reply to a trip with nothing awaiting the customer, never a reply requested by the workflow.
+2. **Accumulated-proposal `reply_prompt` (`reply.v2.md`):** Renders all accumulated
+   `trip.proposals` in request order, each with its `proposal_id`, earliest `Offer.valid_until` and
+   `[VALID]` / `[EXPIRED]` tag against `_now()`, and numbered itineraries (or `"none"` when
+   `trip.proposals == []`), plus `reply.proposal_id`, `reply.answering`, and `reply.context_note`,
+   allowing the ADK `LlmAgent` to approve any unexpired accumulated proposal.
+3. **`OptionSelected` refusal translation (ch 5):** When `OptionSelected` calls
+   `trip.approve(request.proposal_id, request.rank)` and `Trip.approve` raises `eda.Refused`
+   (including `trip.status in ("requested", "planning")` when a concurrent change superseded the
+   proposal, unknown `proposal_id`, or invalid `rank`), `BookingAgent` answers `TripActionRefused`
+   rather than `eda.Nothing` so `WebPortal` always resolves its `"pending"` spinner; internal
+   `ItineraryProposed` refusals continue to answer `eda.Nothing`.
+4. **Mid-planning `CustomerReplied` (`trip.status in ("requested", "planning")`):** Exposes
+   `[StateOperations(Trip.change, Trip.request_clarification)]`. Calling
+   `Trip.request_clarification(proposal_id=None, ...)` while `self.status in ("requested", "planning")`
+   increments `general_questions_asked` (capped at `CLARIFICATION_CAP`) and preserves
+   `self.status` (`"requested"` or `"planning"`) so an in-flight `ItineraryProposed` from
+   `ItineraryPlannerAgent` still passes `self._allowed_in("planning")` in `record_proposal`.
+5. **Non-tool UTC clock seam on `Trip.approve`:** `Trip.approve(self, proposal_id: ProposalId,
+   rank: Annotated[int, ...]) -> ItineraryApproved | TripActionRefused` keeps only `(proposal_id,
+   rank)` on its signature (`StateOperations` passes every method parameter to the LLM tool schema),
+   reads UTC time via module-level `ContextVar` `_now()`, and returns `TripActionRefused` directly
+   whenever `any(item.offer is not None and item.offer.valid_until <= _now() for item in chosen.items)`
+   across any chosen proposal in `self.proposals`. `Trip.change(..., preferences: str | None = None)`,
+   `Trip.reject(proposal_id: str | None = None, reason: str)`, and
+   `Trip.request_clarification(proposal_id: str | None = None, ...)` remain valid on expired and
+   zero-proposal trips.
+
+== Outbound Channel Routing Matrix
+
+`FrontDesk` resolves the originating channel in `MessageLog` by `correlation_id`, falling back to
+the customer's most recent inbound `MessageEntry` referencing `f"trip:{trip_id}"` (for example,
+for a second workflow on the trip under a correlation id of its own, such as Chapter 8's
+duty-of-care alert),
+and finally to the customer's latest inbound `MessageEntry`. Notification names in the matrix
+are the mirrored `customer.*` types written by `intake`.
+
+* **When originating channel is `"chat"`, `"email"`, or `"sms"`:**
+  1. *Originating channel only:* conversational turn replies, `SuggestionPackReady`,
+     `ClarificationRequested`, `ItineraryApproved`, `TripActionRefused`, `TripRequestRejected`, and
+     Chapter 7 `ReservationFailed` and `CarRentalUnavailable`.
+  2. *Originating channel plus `EmailFrontDeskSent` (when `EMAIL_OUTREACH_ENABLED=1` in ch 5+ and
+     originating channel != `"email"`):* `ProposalReady`, Chapter 7 `HotelReserved` and
+     `CarReserved`, Chapter 8 `ApprovalRequested`, `HandoffRequested`, `TripConfirmed`, and
+     `SupportTicketResolved`, and Chapter 9 `TripCancelled`.
+  3. *SMS-only proactive reminder:* Chapter 8 `FollowUpRequested` -> `SmsFrontDeskSent`.
+  4. *Dual urgent disruption outreach (`SmsFrontDeskSent` + `EmailFrontDeskSent`):* Chapter 8
+     `DisruptionAlerted` and Chapter 9 `RebookingProposed` (`BookingAgent` emits `RebookingProposed`
+     alone on `servicing.HotelSoldOut`, never firing both on one disruption).
+* **When originating channel is `"portal"` (`PortalFrontDeskSent.status_kind` mapping):**
+  `PortalActionClicked` -> `"pending"`; `ItineraryApproved` -> `"approved"`; `ProposalReady`,
+  `ClarificationRequested`, `ApprovalRequested`, `HandoffRequested`, `HotelReserved`, and
+  `CarReserved` -> `"updated"`; `TripRequestRejected`, `TripActionRefused`, `ReservationFailed`,
+  and `CarRentalUnavailable` -> `"refused"`; `TripConfirmed` -> `"confirmed"`; and `TripCancelled`
+  -> `"cancelled"` (paired with `EmailFrontDeskSent` on durable records when
+  `EMAIL_OUTREACH_ENABLED=1`, and SMS/Email on reminders and disruptions).
+
+== Progressive Feature Flags and Twelve Scenario Invariants
+
+=== Progressive Feature Flags (All Default-Off)
+
+[cols="2,1,4", options="header"]
+|===
+| Environment Variable | Enabled From | Behavior Switched On
+
+| `CUSTOMER_RELATIONS_ENABLED`
+| ch 4
+| `BookingAgent` pre-LLM ownership/closed-status guards, `Offer.valid_until > _now()` `TripActionRefused`, mid-planning `[Trip.change, Trip.request_clarification]`, `Trip.change(..., preferences)`, and empty-offer `ClarificationRequested` (`PROMPT_VERSION=v2` selects `reply.v2.md`).
+
+| `EMAIL_OUTREACH_ENABLED`
+| ch 5
+| `FrontDesk` durable-record `EmailFrontDeskSent` mirror alongside non-email originating channels.
+
+| `HYDRATION_ADAPTER=semantic_view`
+| ch 6
+| `FrontDesk` (`/customers/{customer_id}/narrative` `Summary(1..S)` + `seq > S`) and `ItineraryPlannerAgent` (`/trips/{trip_id}/...`) read projections written by `Observer`.
+
+| `INTERRUPTING_ENABLED`
+| ch 7
+| `ItineraryPlannerAgent` mid-activation `LaneInbox` superseding.
+
+| `PREFERENCES_ENABLED`
+| ch 7
+| `FrontDesk` `save_preference` tool mutating `Customer` and publishing `customer.PreferencesUpdated`.
+
+| `RESERVATION_ENABLED`
+| ch 7
+| `BookingAgent` supplier holds (`FlightReserved` -> `RentalCarAgent`, `HotelReserved`, `ReservationFailed`, `CarReserved`) and `FrontDesk` hold/failure notifications.
+
+| `OUTBOX_ENABLED` / `SCHEDULER_ADAPTER=postgres` / `POLICY_ENABLED`
+| ch 8
+| Per-schema `Journal` outbox + advisory-locked `OutboxRelay`, `PlanningTimedOut` / `CustomerFollowUpDue` -> `FollowUpRequested` / `ApprovalTimedOut`, `ApprovalRequested` / `HandoffRequested`, `DisruptionAlerted`, and `TripConfirmed`.
+
+| `SAGA_ENABLED`
+| ch 9
+| `HotelSoldOut` + `CompensationDrafted` -> `RebookingProposed` and `TripCancelled` compensation.
+
+| `IDEMPOTENCY_ADAPTER=postgres` / `MAX_ATTEMPTS=3`
+| ch 10
+| Pre-call `eda.idempotent_step` on `PaymentAdapter`, `EmailChannel`, and `SmsChannel`, plus DLQ parking and `promptversion` replay.
+|===
+
+=== Twelve Scenario Invariants (`Anna Morales`, `customer_id = 1`; `David Chen`, `customer_id = 2`)
+
+1. **Scenario 1 (Multi-turn single-chat journey, return, and approval):** Anna (`customer_id = 1`,
+   `web_account_id = "anna"`) receives out-of-scope pizza refusal with zero tool calls, gathers
+   missing origin and budget across turns, answers commission FAQ via `lookup_agency_faq` while
+   delegating ideation via `destination.InspirationRequested` -> `SuggestionPackDraft` ->
+   `SuggestionPackReady`, opens `Trip` via `TripRequested` -> `TripCreated` (`MessageLog.link_trip`),
+   refines preferences via `reply_to_trip` -> `Trip.change(..., preferences=...)`, verifies quote
+   validity via `get_trip_status` (`TripsView` `/mcp`), approves any unexpired accumulated proposal
+   (`ItineraryApproved`: `"selection is recorded"`), and reaches `status = "confirmed"` on
+   `TripConfirmed` in Chapter 8+ (or `TripActionRefused` when returning after `Offer.valid_until`
+   in Variation 1a, or zero-LLM `PortalActionClicked` -> `OptionSelected` in Variation 1b).
+2. **Scenario 2 (Three interleaved trips on one customer lane):** One message opens three
+   `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
+   across two open proposals stages zero events (`@agent.output_validator` enforced). A
+   `ProposalReady` published while that turn runs reaches `FrontDesk` as `customer.ProposalReady`
+   in Anna's lane and is handled after the turn commits, so the reply and the proposal are logged
+   in lane order with no `StaleVersion` and no discarded inference; split instructions emit two
+   `CustomerReplied` events resolved independently on each trip's `BookingAgent` lane.
+3. **Scenario 3 (Cross-channel continuity, 160-character SMS splitting, and single disruption alert):**
+   Anna opens a trip in Web Chat (`anna`), closes her browser, receives `ProposalReady` on Email
+   (`anna.morales@example.com`), shifts dates by SMS (`+14155550101` -> direct `SmsCustomerSent`,
+   outbound `> 160`-char reply split on word boundaries into `1/2` and `2/2` by `SmsChannel`),
+   approves by Email (`CustomerEmailBody` quote-stripping), and on `servicing.HotelSoldOut` in
+   Chapter 9 receives one dual SMS + Email alert via `RebookingProposed` (never double-firing
+   `DisruptionAlerted`), reaching `status = "confirmed"` on replacement confirmation.
+4. **Scenario 4 (Return weeks later on a new channel after compaction):** After `Observer` compacts
+   earlier turns into `/customers/1/narrative` (`compacted_through_seq = S`), a fresh Email `"book
+   the Tokyo one"` calls `TripsView` `list_customer_trips(customer_id=1)`, detects two matching
+   expired Tokyo inquiries, stages zero events, and names both trips on Email.
+5. **Scenario 5 (Concurrent two-channel race on one trip):** Concurrent `WebPortal`
+   `PortalActionClicked` (`OptionSelected`) and `Email` `CustomerReplied` serialize on
+   `BookingAgent`'s `trip_id` lane: when `OptionSelected` wins first (`status = "approved"`),
+   `CustomerReplied` hits `BookingAgent`'s pre-LLM closed-status guard and emits `TripActionRefused`
+   to Email; when `CustomerReplied` wins first (`status = "planning"`, Variation 5b),
+   `OptionSelected` catches `Refused` from `Trip.approve` and emits `TripActionRefused` ->
+   `PortalFrontDeskSent(status_kind="refused")`, clearing `WebPortal`'s pending spinner.
+6. **Scenario 6 (Rapid messages, one turn each):** Three rapid SMS texts (`"yes"`, `"wait"`,
+   `"no, the second one"`) wait in Anna's lane and run as three turns in arrival order, each
+   committed and answered before the next is read. Nothing is merged and nothing is reordered:
+   the first text is acted on as it stands, and the later two are read against the state left
+   by it. Merging such messages is a production refinement outside the book's application.
+7. **Scenario 7 (Zero-inventory, `PlanningTimedOut`, invalid input, and closed trips):** Empty
+   supplier offers return `ItineraryProposed(itineraries=[], unavailable_reason=...)` ->
+   `ClarificationRequested(proposal_id=None, ...)` with `proposals = []`; stalled planning triggers
+   `PlanningTimedOut` -> `ClarificationRequested(proposal_id=None, ...)`; `adults = 0` fails inside
+   `open_trip_request`; replies to a `"confirmed"` trip return pre-LLM `TripActionRefused`.
+8. **Scenario 8 (Edge duplicates, non-raising DLQ safety, multi-replica outbox, and live relay):**
+   Principal-scoped `derived_id("ChatChannel", "1:cmsg-1", ...)` vs `"2:cmsg-1"` isolates Anna (`1`)
+   from David (`2`); `"FrontDesk:customers"` deduplicates webhook retries;
+   Chapter 8's advisory-locked `OutboxRelay` preserves per-key order across `replicas: 2`; and
+   `PostgresLiveRelay` fans out replies across `ChatChannel` replicas behind `nginx:alpine`.
+9. **Scenario 9 (Mid-planning SMS with support + preference + trip update):** One SMS stages
+   `SupportRequested`, `PreferencesUpdated` (the turn's one commit raises `Customer.version` by one),
+   `CustomerReplied(proposal_id=None, ...)`, and `SmsFrontDeskSent` in one `"FrontDesk:customers"`
+   `Journal` transaction without `UniqueViolation`; `BookingAgent` runs mid-planning
+   `[Trip.change, Trip.request_clarification]`, and Chapter 7 `ItineraryPlannerAgent` supersedes the
+   in-flight run via `ItineraryRequestSuperseded`.
+10. **Scenario 10 (Spam defense, a customer's mail worded as a supplier notice, and Anna/David isolation):** Unknown email
+    returns `eda.Nothing` at `SemanticRouter` with zero LLM tokens; David (`customer_id = 2`,
+    `david.chen@example.com`) emailing `"FLIGHT CANCELLED Trip #43"` binds strictly to
+    `CustomerEmailBody` -> `EmailCustomerSent(customer_id=2, ...)`, a customer's message whatever
+    its wording; unknown SMS returns fixed HTTP refusal at `SmsChannel`; and David querying or
+    acting on Anna's `Trip #43` gets `404` at `TripsView`/`WebPortal` and pre-LLM
+    `TripActionRefused` at `BookingAgent`.
+11. **Scenario 11 (`30m` reminder and pre-compaction dispute proof):** `BookingAgent` schedules
+    `CustomerFollowUpDue` -> emits `FollowUpRequested` -> `FrontDesk` sends `SmsFrontDeskSent`;
+    weeks later (`S > decision_seq`), `get_trip_status(trip_id=92)` retrieves the exact approval
+    `MessageEntry` via `MessageView.tail(1, ref="trip:92")` alongside `/data/audit.log`.
+12. **Scenario 12 (Corporate policy HITL and `TripsView` fault isolation):** After
+    `policy.PolicyViolationDetected` -> `ApprovalRequested`, a manager decision in `approval-console`
+    publishes `policy.ApprovalGranted` with the `correlationid` copied from the answered
+    `ApprovalRequested`, so the workflow keeps one correlation id through the human step; on `TripConfirmed`,
+    `FrontDesk` resolves the originating channel by that id (`"chat"`) and delivers both
+    `ChatFrontDeskSent` and `EmailFrontDeskSent`, while `TripsView` serves REST and `/mcp` reads in
+    `< 20ms` even while `BookingAgent` restarts.

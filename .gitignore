@@ -25,3 +25,4 @@ chapters/*/data/
 *.log
 .local/
 compose.override.yaml
+run-archive/*
