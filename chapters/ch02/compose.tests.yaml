@@ -49,6 +49,7 @@ services:
       dockerfile: docker/python.Dockerfile
     volumes:
       - .:/chapter
+      - ../../compose:/compose:ro  # the shared fragments, read by the compose test
     command: ["pytest", "/chapter/tests", "-q"]
 
   # Where the Planner and its suppliers meet: its clients against both running simulators.

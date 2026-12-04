@@ -15,6 +15,11 @@ answered nothing, or with a class the agent did not declare, fails before the co
 its redelivery runs the agent again; and once the commit is made, the publish follows even
 if the activation is cancelled meanwhile, so the state and the facts it records never part.
 
+A commit the store refuses as stale means that another activation of the same state
+committed first. The activator then loads the state again and runs the activation again at
+once, on the committed state, a bounded number of times before it hands the refusal to the
+adapter like any other failure of a port.
+
 Every fact leaves under an id derived from the inbound event, so an activation run again
 states the same facts under the same ids. An event that can never be handled, malformed or
 about a state missing from the store, is raised as a ``PoisonPill`` for the adapter to park
@@ -26,7 +31,7 @@ import asyncio
 import json
 import logging
 import os
-from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
@@ -35,13 +40,20 @@ from pydantic import BaseModel, ValidationError
 from .. import connect
 from ..broker import PARTITION_KEY, EventBroker, PoisonPill, PortFailure, WireEvent
 from ..contracts import EventContract, Nothing, binding_of
+from ..delivery import delivering
 from ..envelope import ContextAttributes
 from ..publishing import derived_id, publish_fact
-from ..state import StateStore
+from ..state import StaleVersion, StateStore
 from .adapters import adapter_for
 from .declarations import Consumes, State, produced_classes
 
 log = logging.getLogger("Activator")
+
+# How many times an activation is run again at once after the store refused its commit.
+# Each refusal means another event of the same state committed first, and a state has few
+# events, so conflicts end by themselves; a store refusing every commit must not turn into
+# a loop of model calls without a pause.
+RERUNS_AFTER_A_REFUSED_COMMIT = 3
 
 
 class NoAnswer(RuntimeError):
@@ -145,24 +157,38 @@ class Activator:
                 self._store = await opened.enter_async_context(connect.state_store(self.source))
             for event_type in self._consumed:
                 await self._broker.subscribe(event_type, self.activate)
-            delivering = asyncio.create_task(self._broker.run())
-            delivering.add_done_callback(_report_a_dead_loop)
-            try:
+            async with delivering(self._broker):
                 yield self
-            finally:
-                delivering.cancel()
-                with suppress(asyncio.CancelledError):
-                    await delivering
 
     async def activate(self, event: WireEvent) -> None:
         """One activation: returning acknowledges the event, raising redelivers it.
 
         A ``PoisonPill`` is the exception: the event can never be handled, and the adapter
         parks or acknowledges it instead of delivering it again.
+
+        A commit refused as stale is not raised at once. Another activation of the same
+        state committed first, so this one is run again on the committed state, in the same
+        lane, and only the last refusal reaches the adapter.
         """
         request = self._validated(event)
         if request is None:
             raise PoisonPill(f"{event.type} {event.id} never validates")
+        for rerun in range(RERUNS_AFTER_A_REFUSED_COMMIT + 1):
+            try:
+                return await self._activate_once(event, request)
+            except StaleVersion as refused:
+                if rerun == RERUNS_AFTER_A_REFUSED_COMMIT:
+                    raise
+                log.warning(
+                    "%s: the commit for %s %s was refused (%s); the activation runs again "
+                    "on the committed state, rerun %d of %d",
+                    self.source, event.type, event.id, refused, rerun + 1, RERUNS_AFTER_A_REFUSED_COMMIT,
+                )  # fmt: skip
+
+    async def _activate_once(self, event: WireEvent, request: EventContract) -> None:
+        """One run of the activation: load, invoke, check the answer, commit, publish."""
+        # A new activation for every run: a run after a refused commit starts from the
+        # committed state and from no staged answer, and states its facts under the same ids.
         activation = Activation(event=event, request=request, activator=self)
         if self._state is not None and not await self._load(activation):
             return  # acknowledged: already handled
@@ -393,8 +419,3 @@ def _require_every_event_to_name_its_state(consumes: Consumes, state: State) -> 
             f"{strangers} carry no {state.key!r} and do not create a {state.cls.__name__}: "
             f"name them in `created_by`, or give them the field"
         )
-
-
-def _report_a_dead_loop(delivering: asyncio.Task) -> None:
-    if not delivering.cancelled() and delivering.exception() is not None:
-        log.error("the delivery loop stopped", exc_info=delivering.exception())

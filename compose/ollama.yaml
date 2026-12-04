@@ -10,6 +10,7 @@
 
 x-ollama: &ollama
   image: ollama/ollama:0.32.14
+  restart: on-failure  # a process that ends with a failure is started again
   # Interpolated from the including chapter's env-file list, so a chapter's
   # override file reaches the running container too.
   environment:

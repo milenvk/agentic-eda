@@ -23,6 +23,7 @@ x-starter: &starter
 services:
   review-triage:
     <<: *starter
+    restart: on-failure  # a process that ends with a failure is started again
     depends_on:
       kafka:
         condition: service_healthy

@@ -15,6 +15,7 @@ suites=(
     tests-airline-reservation-system
     tests-hotel-reservation-system
     tests-audit-consumer
+    tests-scripted-llm-sim
     tests-chapter
 )
 

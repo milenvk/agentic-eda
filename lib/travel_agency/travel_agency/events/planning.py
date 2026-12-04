@@ -3,7 +3,7 @@
 from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
 
 from agentic_eda.contracts import EventContract, event
 
@@ -94,7 +94,9 @@ class Offer(BaseModel):
     supplier: str
     offer_id: str = Field(description="The supplier's own identifier for the quote.")
     price: Money = Field(description="For all travellers together.")
-    valid_until: datetime
+    valid_until: AwareDatetime = Field(
+        description="With its time zone, so that expiry is compared the same way everywhere."
+    )
 
 
 class FlightSegment(BaseModel):

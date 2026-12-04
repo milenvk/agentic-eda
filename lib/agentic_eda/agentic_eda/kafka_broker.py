@@ -350,9 +350,24 @@ class KafkaEventBroker:
         watermark.forget(positions)
 
     async def _commit_finished(self, consumer: AIOKafkaConsumer, watermark: Watermark) -> None:
+        """Commit the positions moved since the last commit.
+
+        A commit the group refuses means that a rebalance has already happened, for example
+        after this consumer stalled past its session timeout. The records concerned were
+        never committed, so their new owner receives them again, and the loop goes on.
+        """
         offsets = watermark.advanced()
-        if offsets:
+        if not offsets:
+            return
+        try:
             await consumer.commit(offsets)
+        except (CommitFailedError, IllegalStateError) as refused:
+            log.warning(
+                "%s could not commit its finished events: the group has reassigned its "
+                "partitions (%r). Their new owner receives the uncommitted events again.",
+                self._client_name,
+                refused,
+            )
 
     async def _commit_starts(
         self,

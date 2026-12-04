@@ -1,0 +1,119 @@
+# Chapter 3's integration gate: the chapter's components on Kafka and PostgreSQL, with the
+# scripted LLM in the model provider's place. It reads no `.env`, needs no key, and publishes
+# no host port. It is a Compose project of its own, so a run neither adopts nor removes the
+# demo stack's containers and volumes. `./integration.sh` runs it; see README.md.
+#
+# Each component is defined as in compose.yaml, apart from its model settings: a chapter-level
+# test compares the two files.
+name: ch03-integration
+
+include:
+  - ../../compose/kafka.yaml
+  - ../../compose/postgres.yaml
+
+x-scripted-llm: &scripted-llm
+  OPENAI_API_BASE: http://scripted-llm:8000/v1
+  OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+
+services:
+  # In the model provider's place: it answers each component from rules a test loads.
+  scripted-llm:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+
+  booking-agent:
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/booking_agent/Dockerfile
+    environment:
+      <<: *scripted-llm
+      LLM_MODEL: openai/booking-agent
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_TABLE: trips
+      FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  itinerary-planner:
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/itinerary_planner/Dockerfile
+    environment:
+      <<: *scripted-llm
+      LLM_MODEL: openai/itinerary-planner
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AIRLINE_URL: http://airline-reservation-system:8000
+      HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
+      FORCE_COLOR: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  airline-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/airline_reservation_system_sim/Dockerfile
+
+  hotel-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/hotel_reservation_system_sim/Dockerfile
+
+  audit-consumer:
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/audit_consumer/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AUDIT_LOG: /data/audit.log
+      FORCE_COLOR: "1"
+    volumes:
+      - audit-record:/data
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The tests, standing in for the customer channel. Behind a profile, so `up` leaves them
+  # out and `integration.sh` runs them one phase at a time.
+  tests-integration:
+    profiles: [tests]
+    build:
+      context: ../..
+      dockerfile: docker/python.Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      SCRIPTED_LLM_URL: http://scripted-llm:8000
+      AUDIT_LOG: /data/audit.log
+    volumes:
+      - .:/chapter:ro
+      - audit-record:/data:ro
+      - between-phases:/state  # what one phase leaves for the next
+    working_dir: /chapter/integration_tests
+    command: ["pytest", "-q", "-p", "no:cacheprovider"]
+
+volumes:
+  audit-record:
+  between-phases:

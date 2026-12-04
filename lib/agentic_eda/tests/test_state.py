@@ -14,6 +14,8 @@ from agentic_eda.activator import Activator, NoAnswer
 from agentic_eda.broker import PoisonPill, PortFailure
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_state_store import InMemoryStateStore
+from agentic_eda.publishing import derived_id
+from agentic_eda.state import StaleVersion
 
 # A small copy of the book's trip: a request with no trip yet, the trip it creates, and
 # the request the trip then makes.
@@ -289,6 +291,123 @@ async def test_an_activation_answers_once(system):
 
     ((_, error),) = broker.failed
     assert "already answered with TripCreated" in str(error)
+
+
+# --- a commit the store refuses: another activation of the same state committed first
+
+
+async def a_trip(store) -> int:
+    """A trip as its request left it: requested, and nothing planned yet."""
+    id = await store.create("req-0")
+    await store.commit(id, {"trip_id": id, "status": "requested", "origin": "NYC"}, 0, "req-0")
+    return id
+
+
+def another_writer_commits_first(store, monkeypatch, times: int, also=lambda id, event_id: None) -> None:  # fmt: skip
+    """Before each of the next ``times`` commits, another replica commits to the same trip.
+
+    The other replica planned five times, so a run on the committed state is told apart
+    from a run on the state loaded first. The store then refuses the commit by itself.
+    """
+    committing, left = store.commit, [times]
+
+    async def commit(id, state, expected_version, event_id):
+        if left[0] > 0:
+            left[0] -= 1
+            row = store.rows[id]
+            row["state"] = {**row["state"], "planned": row["state"].get("planned", 0) + 5}
+            row["version"] += 1
+            also(id, event_id)
+        await committing(id, state, expected_version, event_id)
+
+    monkeypatch.setattr(store, "commit", commit)
+
+
+async def created(broker, trip_id: int, id: str = "created-1"):
+    return await broker.publish(TRIP_CREATED, "BookingAgent", {"trip_id": trip_id, "origin": "NYC"}, id=id)  # fmt: skip
+
+
+async def test_a_refused_commit_runs_the_activation_again_on_the_committed_state(system, monkeypatch, caplog):  # fmt: skip
+    broker, store = system
+    trip_id = await a_trip(store)
+    another_writer_commits_first(store, monkeypatch, times=1)
+    seen = []
+
+    async def agent(request):
+        trip = eda.activation().state
+        seen.append(trip.planned)
+        return trip.request_planning()
+
+    async with activator(agent).running():
+        event = await created(broker, trip_id)
+        await broker.settled()
+
+    assert seen == [0, 5]  # the second run reasons over what the other replica committed
+    (planning,) = broker.of_type(ITINERARY_REQUESTED)  # the refused run published nothing
+    assert planning.id == derived_id("BookingAgent", event.id, ITINERARY_REQUESTED, 0)
+    document, version = await store.load(trip_id)
+    assert document["planned"] == 6 and version == 3  # the seed, the other replica, this one
+    assert broker.failed == []  # the adapter never heard of the conflict
+    assert "rerun 1 of 3" in caplog.text
+
+
+async def test_a_commit_refused_every_time_reaches_the_adapter_after_three_reruns(system, monkeypatch):  # fmt: skip
+    broker, store = system
+    trip_id = await a_trip(store)
+    another_writer_commits_first(store, monkeypatch, times=99)
+    runs = []
+
+    async def agent(request):
+        runs.append(1)
+        return eda.activation().state.request_planning()
+
+    async with activator(agent).running():
+        await created(broker, trip_id)
+        await broker.settled()
+
+    assert len(runs) == 4  # the first run and three reruns, and no fifth
+    ((_, error),) = broker.failed  # then it is the adapter's: delivered again after its pause
+    assert isinstance(error, StaleVersion) and isinstance(error, PortFailure)
+    assert broker.of_type(ITINERARY_REQUESTED) == []
+
+
+async def test_a_rerun_ends_at_the_handled_check_when_another_replica_handled_the_event(system, monkeypatch):  # fmt: skip
+    broker, store = system
+    trip_id = await a_trip(store)
+    # The other replica's commit was for this very event, delivered to both after a rebalance.
+    another_writer_commits_first(
+        store, monkeypatch, times=1, also=lambda id, event_id: store.handled_events.add((id, event_id))
+    )  # fmt: skip
+    runs = []
+
+    async def agent(request):
+        runs.append(1)
+        return eda.activation().state.request_planning()
+
+    async with activator(agent).running():
+        await created(broker, trip_id)
+        await broker.settled()
+
+    assert len(runs) == 1  # no second run of the agent, so no second model call
+    assert broker.of_type(ITINERARY_REQUESTED) == [] and broker.failed == []
+    assert (await store.load(trip_id))[1] == 2  # this replica committed nothing
+
+
+async def test_a_fact_stated_mid_activation_is_stated_again_under_the_same_id_on_a_rerun(system, monkeypatch):  # fmt: skip
+    broker, store = system
+    trip_id = await a_trip(store)
+    another_writer_commits_first(store, monkeypatch, times=1)
+
+    async def agent(request):
+        await eda.publish(eda.activation().state.request_planning())  # out before the commit
+
+    async with activator(agent).running():
+        await created(broker, trip_id)
+        await broker.settled()
+
+    first, second = broker.of_type(ITINERARY_REQUESTED)
+    assert first.id == second.id  # a consumer deduplicating by id drops the repeat
+    assert broker.failed == []
 
 
 async def test_an_agent_whose_state_no_event_creates_reads_it_and_never_commits(system):

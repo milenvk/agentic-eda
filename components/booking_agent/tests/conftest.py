@@ -50,8 +50,13 @@ def requirements(**changes) -> TripRequirements:
     return TripRequirements(**{**fields, **changes})
 
 
+CUSTOMER = 7  # the customer every test speaks for
+
+
 def trip_request(conversation_id: str = "conv-1", **changes) -> TripRequested:
-    return TripRequested(conversation_id=conversation_id, **requirements(**changes).model_dump())
+    return TripRequested(
+        conversation_id=conversation_id, customer_id=CUSTOMER, **requirements(**changes).model_dump()
+    )
 
 
 def itinerary(rank: int, label: str, departs_at: int, total: float) -> Itinerary:

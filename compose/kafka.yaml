@@ -2,6 +2,7 @@
 services:
   kafka:
     image: apache/kafka:4.3.1
+    restart: on-failure  # a process that ends with a failure is started again
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -14,7 +15,7 @@ services:
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
       # A topic is created on first use, with this many partitions.
-      KAFKA_NUM_PARTITIONS: ${KAFKA_NUM_PARTITIONS:-2}
+      KAFKA_NUM_PARTITIONS: ${KAFKA_NUM_PARTITIONS:-3}
     healthcheck:
       test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "localhost:9092", "--list"]
       interval: 5s

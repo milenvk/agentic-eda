@@ -410,7 +410,9 @@ sequenceDiagram
 
 Ch 7's practical runs W1 twice: a last hotel room lost while the customer decides, fixed by
 the customer the first time, and by a learned backup the second time. The runs are walked step
-by step in `07_scenarios.adoc` (Walk 3), with what the design supplies for them.
+by step in `07_scenarios.adoc` (Walk 3), with what the design supplies for them. The
+demonstration uses only patterns introduced by ch 7, and it does not spend ch 9's lesson
+early: a lapsing hold is not a saga.
 
 ==== The ch 7 interrupt: a newer request mid-planning
 

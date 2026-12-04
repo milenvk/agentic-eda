@@ -3,7 +3,7 @@
 from datetime import date, timedelta
 
 import pytest
-from conftest import NEXT_YEAR, proposal, requirements, trip_request, usd
+from conftest import CUSTOMER, NEXT_YEAR, proposal, requirements, trip_request, usd
 
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
@@ -38,6 +38,30 @@ def test_a_request_that_passes_the_checks_becomes_the_trip():
     assert isinstance(created, TripCreated)
     assert (created.trip_id, created.conversation_id) == (42, "conv-1")
     assert trip.status == "requested" and trip.requirements == requirements()
+    assert trip.customer_id == created.customer_id == CUSTOMER  # kept from the request
+
+
+def test_the_trip_announces_its_reference_and_numbers_its_proposals():
+    """The reference is the trip's id as people read it, and the Trip alone counts its proposals."""
+    trip = Trip(trip_id=1)
+    assert trip.open(trip_request()).trip_reference == "4SZLCW"
+    trip.request_planning()
+    first = trip.record_proposal(proposal(1, "p-1"))
+    trip.reject("p-1", "too dear")
+    trip.request_planning(reason="too dear")
+    second = trip.record_proposal(proposal(1, "p-2", request_id="1-2"))
+    assert (first.proposal_reference, second.proposal_reference) == ("4SZLCW-1", "4SZLCW-2")
+    assert trip.reference_of("p-1") == "4SZLCW-1"
+
+
+def test_every_event_the_trip_states_names_its_customer():
+    trip = proposed_trip()
+    asked = trip.request_clarification("p-1", "Which one?")
+    approved = trip.approve("p-1", 1)
+    assert asked.customer_id == approved.customer_id == CUSTOMER
+    again = proposed_trip()
+    assert again.reject("p-1", "too dear").customer_id == CUSTOMER
+    assert proposed_trip().change("a day later", budget=usd(3000)).customer_id == CUSTOMER
 
 
 @pytest.mark.parametrize(
@@ -83,7 +107,7 @@ def test_a_proposal_is_recorded_and_passed_on():
     assert trip.status == "proposed"
     assert [p.proposal_id for p in trip.proposals] == ["p-1"]
     with pytest.raises(Refused, match="is for trip 7"):
-        Trip(trip_id=42, status="planning").record_proposal(proposal(7))
+        Trip(trip_id=42, customer_id=CUSTOMER, status="planning").record_proposal(proposal(7))
 
 
 def test_a_proposal_answers_the_outstanding_request_or_is_refused():
@@ -97,10 +121,11 @@ def test_a_proposal_answers_the_outstanding_request_or_is_refused():
 
 
 def test_a_proposal_ready_event_carries_the_itineraries_as_proposed():
-    trip = Trip(trip_id=42, status="planning", planning_requests=1)
+    trip = Trip(trip_id=42, customer_id=CUSTOMER, status="planning", planning_requests=1)
     ready = trip.record_proposal(proposal(42))
     assert isinstance(ready, ProposalReady)
     assert [i.rank for i in ready.itineraries] == [1, 2, 3]
+    assert ready.customer_id == CUSTOMER
 
 
 # --- the reply's operations

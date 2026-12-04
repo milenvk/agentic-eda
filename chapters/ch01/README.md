@@ -209,6 +209,12 @@ The same suites can be run one at a time:
 - **The demo hangs forever in Act 1.** Look at the `itinerary-planner-1`
   lines in the stream: an invalid or missing API key shows up there, not in
   the demo.
+- **A component starts again and again.** Every long-running service runs under
+  `restart: on-failure`, so a process that ends with a failure is started again. A component
+  failing at every start, for example on a setting missing from `.env`, repeats the same
+  error in the stream, with a longer pause before each new start. Stop it with
+  `docker compose stop` and the service's name, correct the cause named in its log, and
+  start it again.
 - **`kafka` is unhealthy on first start.** Give it a few seconds; the
   healthcheck retries for a minute before anything else starts.
 - **The first `docker compose up` with Ollama takes minutes.** The model

@@ -26,6 +26,7 @@ x-demo: &demo
 services:
   # The same events as chapter 1's Planner, and a new inside: the book's one replacement.
   itinerary-planner:
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
@@ -57,6 +58,7 @@ services:
 
   # A REST flight supplier. Its API is browsable at http://localhost:8001/docs
   airline-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
     build:
       context: ../..
       dockerfile: components/airline_reservation_system_sim/Dockerfile
@@ -65,11 +67,13 @@ services:
 
   # A hotel supplier, its inventory served over MCP.
   hotel-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
     build:
       context: ../..
       dockerfile: components/hotel_reservation_system_sim/Dockerfile
 
   audit-consumer:
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
