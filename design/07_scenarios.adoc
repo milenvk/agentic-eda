@@ -12,9 +12,8 @@
 == Purpose and Rules
 
 The other design documents specify the application one part at a time. This document follows
-the trips of its two customers through all of the parts at once, in four walks, step by step, so that a reader, a
-chapter's demonstration, and a test can check that the parts fit. Each walk is the end-to-end
-case of the chapters named beside it.
+the trips of its two customers through all of the parts at once, in four walks, step by step, so that a reader
+and a test can check that the parts fit. Each walk is a story of the complete application.
 
 A walk restates facts specified elsewhere, so it is kept thin by three rules:
 
@@ -30,7 +29,7 @@ A walk restates facts specified elsewhere, so it is kept thin by three rules:
   under that name. A walk introduces no event.
 
 Three things hold in every walk and are not repeated in its steps. The audit consumer records
-every event, and from ch 6 the Observer projects the events naming it in the catalog. Every
+every event, and the Observer projects the events naming it in the catalog. Every
 fact of another context listed with `FrontDesk` as a consumer reaches `FrontDesk` through its
 `intake` stage, mirrored under the `customer.` prefix and keyed by `customer_id`
 (`06`, `intake`). And an activation commits its state and the handled event id (for `FrontDesk`,
@@ -39,6 +38,13 @@ stated mid-activation through a publish tool or `eda.publish` (the Hotel Negotia
 reservation and compensation steps, the Recovery agent) leaves when it is stated (`04`, The
 Agent Activator; `05`, The Activation Protocol; `06`, Unified `Journal` Fencing).
 
+Two parts of the trip workflow occur on every trip and are stated once, in the walk exercising
+them. Between the Planner's proposal and `booking.ProposalReady`, the Booking agent asks for
+the rate of each distinct stay and waits for every answer; a proposal with no stay is ready at
+once (Walk 3, first run, steps 2 to 4; `02`, W1 steps 4 and 5). After an approval, the Policy
+Gate checks it before the reservation step runs: `policy.PolicyCheckPassed`, or the violation
+of Walk 4 (Walk 4, steps 2 to 5; `02`, W1 step 8).
+
 *Cast.* The two pre-seeded customers: Anna Morales (`customer_id = 1`) and David Chen
 (`customer_id = 2`) (`06`, Canonical pre-seeded customer accounts). *Identifiers.* Trip ids
 are illustrative. Each trip reference below is the value of the reference function for that
@@ -46,41 +52,34 @@ id (`01`, Identifiers): trip 1 is `4SZLCW`, trip 2 is `SGS8YK`, trip 3 is `QF5EL
 `QFREML`, and trip 5 is `GKVL2S`. A proposal reference is the trip reference, a dash, and the
 proposal's number within the trip (`4SZLCW-1`).
 
-[cols="1,2,2,3", options="header"]
+[cols="2,2,3", options="header"]
 |===
-| Walk | Chapters | Customer and channels | What it exercises
+| Walk | Customer and channels | What it exercises
 
 | 1. One trip in one chat
-| 3, 4
 | Anna, Web Chat
 | W1 from request to approval; the `intake` rekey; the trip and proposal references; a reply
   resolved to its proposal, never guessed; a synchronous read of `TripsView`
 
 | 2. One trip across channels, with a reply during planning
-| 5
 | Anna, Web Chat, email, SMS
 | The channel perimeters in code; the proposal reference in an email subject; a version
   conflict on one trip across two replicas and its rerun
 
 | 3. Negotiation and reservation: the two Paris runs
-| 6, 7
 | Anna, then David, Web Chat
 | The rate requests and the barrier; a failed hold told to the customer; the partial re-plan;
   a lesson learned and used
 
 | 4. Policy approval, then disruption
-| 8, 9
 | David, Web Chat, SMS, email
 | Human approval through the outbox; confirmation; the orchestrated saga; the livelock path
 |===
 
-== Walk 1: One Trip in One Chat (Chapters 3 and 4)
+== Walk 1: One Trip in One Chat
 
-Anna plans one trip in Web Chat and approves it. In ch 3 the demo script stands in for Anna
-and for `FrontDesk`: it writes booking's requests and prints what booking publishes, so the
-Booking agent's and the Planner's steps run as below, and the steps of `FrontDesk`,
-`TripsView`, and the resolution of a reply to its proposal arrive with ch 4. The walk ends at the approval:
-reservation arrives in ch 7 (Walk 3).
+Anna plans one trip in Web Chat and approves it. The walk ends at the approval: what follows
+an approval is walked in Walks 3 and 4.
 
 . *Anna writes in Web Chat.* `ChatChannel` publishes `customer.ChatCustomerSent` (key:
   customer 1), with a derived id scoped to Anna (`06`, `ChatChannel`).
@@ -136,12 +135,11 @@ numbered 1 and 2, no `booking.CustomerReplied` carrying a guessed `proposal_id`,
 Scenario 1, up to the approval; its refusal of an off-topic request and its inspiration
 request are not walked.
 
-== Walk 2: One Trip Across Channels, With a Reply During Planning (Chapter 5)
+== Walk 2: One Trip Across Channels, With a Reply During Planning
 
-Anna opens a trip in Web Chat, changes it by SMS, and approves it by email. From ch 5 every
-agency component runs two replicas, and the Kafka topics have three partitions (the default
-of every chapter), so the topics of one trip can reach different replicas (`04`, the partition
-count).
+Anna opens a trip in Web Chat, changes it by SMS, and approves it by email. Every agency
+component runs two replicas, and the Kafka topics have three partitions, so the topics of one
+trip can reach different replicas (`04`, the partition count).
 
 . *Anna opens trip 2 in Web Chat and closes the browser.* Steps 1 to 8 of Walk 1 run again:
   trip 2 is `SGS8YK`, and `booking.ProposalReady` carries `SGS8YK-1`.
@@ -186,19 +184,21 @@ click in `WebPortal` approves instead of the email (`customer.PortalActionClicke
 by `FrontDesk` into `booking.OptionSelected`, answered by `booking.ItineraryApproved` with no
 model call) (`06`, `WebPortal`).
 
-*What a test checks:* one `StaleVersion` refusal and one successful rerun on trip 2, no event
-lost or duplicated; the SMS reply in two segments; no event for the refused and dropped mail;
-the approval names the proposal of the subject's reference. Covers design 06's Scenario 3 up
+*What a test checks:* Anna receives the proposals `SGS8YK-2` and `SGS8YK-3`, with no event
+lost or duplicated, whether or not the two activations met; the SMS reply in two segments; no event for the refused and dropped mail;
+the approval names the proposal of the subject's reference. The refusal and the rerun
+themselves are the library's mechanism, tested in the library and not through a trip (`04`,
+Tests). Covers design 06's Scenario 3 up
 to the approval (its approval is by email, as here), and the mail and SMS refusals of its
 Scenario 10.
 
-== Walk 3: Negotiation and Reservation, the Two Paris Runs (Chapters 6 and 7)
+== Walk 3: Negotiation and Reservation, the Two Paris Runs
 
-Ch 7's practical runs W1 twice, with every agent up, no seeding, and real events. The audit
-consumer's recording of the first run is ch 12's historical event file and an optional replay
-shortcut for readers who skip the first run (`04`, The Replay Script). The walk uses only
-patterns introduced by ch 7, and it does not spend ch 9's lesson early: a lapsing hold is not a
-saga.
+The trip workflow runs twice, with every agent up, no seeding, and real events: a last hotel
+room is lost while the customer decides, fixed by the customer the first time and by a learned
+backup the second time. The audit consumer's recording of the first run is the historical
+event file of the replay, and an optional shortcut for readers who skip the first run (`04`,
+The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 4's.
 
 *First run.*
 
@@ -228,8 +228,8 @@ saga.
   carries `QF5EL2-2` (`02`, W1 step 7, the partial re-plan).
 . *Anna chooses, and the hotel is reserved.* `booking.ItineraryApproved`, then
   `booking.HotelReserved`, told to Anna. How the Trip approves a second time after a failed
-  hold (its `approve` refuses when something is already approved) is designed with ch 7 (the
-  outline's note in its Section 7.6). The run ends with trip 3 reserved, both holds in place.
+  hold (its `approve` refuses when something is already approved) is an open question, noted
+  in the outline. The run ends with trip 3 reserved, both holds in place.
   The human fixed it.
 
 *The lesson.* A practice, not a frequency claim, as a human agent would draw it from one case.
@@ -237,13 +237,12 @@ The experiential Observer writes under `/trips/*/paris/hotel`: a hotel offer fla
 room was gone by the time the customer chose; when a hotel offer is flagged last room, carry a
 backup hotel on the stay item and tell the customer the offer's validity. The lesson is filed
 where it was learned, and the path scoping keeps one case to a local practice, not a global
-rule. The lesson's wording varies by run; ch 12's fixtures pin it in
-tests (`02`, S1).
+rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, S1).
 
 *Second run.*
 
 . *David asks for the 8th on similar dates.* Trip 4 is `QFREML`. The Planner hydrates the
-  lesson at wake-up (ch 6's port, now filled), and its hotel-search sub-agent proposes the 8th
+  lesson at wake-up (its `Hydration` port), and its hotel-search sub-agent proposes the 8th
   room, flagged last room, with a backup in the 16th on the stay item. The rates, the barrier,
   and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
 . *David is slow too, and the hotel fails the same way.* `booking.ReservationFailed` is told to
@@ -257,13 +256,13 @@ expiry as a reservation status; a partial re-plan as a new request naming the it
 over; one negotiation request per distinct stay. A rental car, where one is requested, follows
 `booking.FlightReserved` by choreography (`02`, W1 step 9).
 
-== Walk 4: Policy Approval, Then Disruption (Chapters 8 and 9)
+== Walk 4: Policy Approval, Then Disruption
 
 David books a trip for his employer, a corporate client of the agency with seeded rules
 (flights over $1000 need a manager's approval). The trip is confirmed; then the hotel sells out
 before the stay.
 
-*Approval and confirmation (ch 8).*
+*Approval and confirmation.*
 
 . *David approves a proposal with a flight over $1000.* Walk 1's steps 1 to 9 run: trip 5 is
   `GKVL2S`, and its first proposal `GKVL2S-1`. David approves it by naming its reference, and
@@ -282,15 +281,14 @@ before the stay.
   `booking.HotelReserved`, then `booking.TripConfirmed`, repeating the trip reference `GKVL2S`.
   `FrontDesk` delivers the confirmation on the originating channel and by email (`02`, W1
   steps 9 and 11). After a violation no pass exists; whether the manager's decision alone then
-  opens the reservation step (`02`, W1 step 8) or a pass and the decision both (`01`) is open
-  for ch 8's planning (the outline's note in its Section 8.3).
+  opens the reservation step (`02`, W1 step 8) or a pass and the decision both (`01`) is an
+  open question, noted in the outline.
 
 *Variations:* no decision within 48 hours: `booking.ApprovalTimedOut` fires and the Booking
 agent escalates with `booking.HandoffRequested` (`02`, W4; the alternative is open in the same
-note); an approval arriving after the timeout is the ABA demonstration (the outline's Section
-8.5).
+note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
 
-*Disruption (ch 9).*
+*Disruption.*
 
 . *The hotel sells out.* The Hotel Reservation System simulator's callback adapter publishes
   `servicing.HotelSoldOut` (key: trip 5). The Booking agent, its one consumer, records the
@@ -313,7 +311,7 @@ note); an approval arriving after the timeout is the ABA demonstration (the outl
   urgently by SMS and by email (`06`, Outbound Channel Routing Matrix).
 . *David decides.* Accepting runs approval, reservation, and confirmation again. Declining runs
   the Booking agent's deterministic compensation step: `booking.FlightReservationCancelled`,
-  and from ch 10 the refund (`booking.RefundRequested`, `booking.PaymentRefunded`), then
+  the refund (`booking.RefundRequested`, `booking.PaymentRefunded`), then
   `booking.TripCancelled`, told to David (`02`, W5).
 
 *Variation, the livelock:* the replacement hotel's agent never converges. The livelock guard
@@ -321,8 +319,8 @@ counts negotiation turns per correlation id in the `GuardStateStore` and publish
 `system.LivelockDetected` (key: trip 5). The Booking agent records the negotiation as
 abandoned and publishes `servicing.CompensationRequested` again, with the reason; the Recovery
 agent drafts on that request, and the workflow joins the same compensation path (`02`, W5).
-*The deadlock* of ch 9 is not walked here: its mechanism is open for ch 9's planning (`02`,
-The ch 9 deadlock scenario).
+*The deadlock* is not walked here: its mechanism is an open question (`02`, W5, the deadlock
+scenario).
 
 *What a test checks:* one `booking.ApprovalRequested`, written in the transaction of the
 status change; one correlation id from the approval request to `booking.TripConfirmed`; neither

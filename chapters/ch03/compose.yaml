@@ -36,6 +36,7 @@ services:
   # The booking context's agent: the Trip's one writer, reasoning only over the customer's reply.
   booking-agent:
     <<: *llm
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
@@ -61,6 +62,7 @@ services:
   # Chapter 2's Planner, unchanged: it now answers the Booking agent instead of a script.
   itinerary-planner:
     <<: *llm
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
@@ -85,16 +87,19 @@ services:
         required: false
 
   airline-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
     build:
       context: ../..
       dockerfile: components/airline_reservation_system_sim/Dockerfile
 
   hotel-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
     build:
       context: ../..
       dockerfile: components/hotel_reservation_system_sim/Dockerfile
 
   audit-consumer:
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..

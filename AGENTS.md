@@ -29,6 +29,9 @@ writing any code), and each chapter's runnable demo is in `chapters/chNN/`.
 - **Never commit.** Commits are the author's review checkpoint.
 - **Verify with the chapter test gate.** `chapters/chNN/test.sh` runs every suite inside
   its component's own image, with no host Python, no `.env`, and no network.
+- **Verify integration with the chapter integration gate, where a chapter has one.**
+  `chapters/chNN/integration.sh` runs the chapter's components together on Kafka and
+  PostgreSQL with a scripted model, with no host Python, no `.env`, and no key.
 - **Demos surface messy reality.** Routine-but-alarming output (such as Kafka's
   fresh-start reports) stays visible and is explained in the README, never filtered or
   suppressed.

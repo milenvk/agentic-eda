@@ -22,6 +22,7 @@ dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "starlette==1.6.0",  # the attachment's tests run a real lifespan
+    "uvicorn==0.53.0",  # one test serves an app in a real process, to see it exit
 ]
 
 [tool.hatch.build.targets.wheel]

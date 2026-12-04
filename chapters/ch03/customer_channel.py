@@ -2,8 +2,10 @@
 
 Until the Front Desk arrives in chapter 4, this script writes `booking.TripRequested` and
 `booking.CustomerReplied` in booking's published language, and shows what booking publishes
-back. The script generates the workflow's `correlationid` and matches every event by it; the
-trip's id it learns from `booking.TripCreated`, since the store assigns it.
+back. It speaks for one customer, whose id it states on every request and reply. The script
+generates the workflow's `correlationid` and matches every event by it; the trip's id it
+learns from `booking.TripCreated`, since the store assigns it, with the trip reference a
+customer is shown in place of the id.
 
 Run on its own, it is the demo's first act: one request, one proposal, one reply that approves
 an itinerary. The other acts import the channel from here and send their own replies.
@@ -28,6 +30,7 @@ from travel_agency.events.booking import (
 from travel_agency.events.planning import Money, OriginDestination, Stay
 
 SOURCE = "CustomerChannelScript"
+CUSTOMER_ID = 1  # the one customer every script speaks for
 PATIENCE = 300  # seconds to wait for one event; planning on a local model takes a while
 
 # The events the channel reads, and the one that ends the conversation.
@@ -58,6 +61,7 @@ def lisbon_trip(conversation_id: str) -> TripRequested:
     leaving = date.today() + timedelta(days=180)
     return TripRequested(
         conversation_id=conversation_id,
+        customer_id=CUSTOMER_ID,
         origin_destinations=[
             journey("NYC", "MAD", leaving),
             journey("MAD", "LIS", leaving + timedelta(days=3)),
@@ -133,7 +137,9 @@ class Conversation:
 
 
 def show_itineraries(ready: WireEvent) -> None:
-    for itinerary in ProposalReady.model_validate(ready.data).itineraries:
+    proposal = ProposalReady.model_validate(ready.data)
+    print(f"  Proposal {proposal.proposal_reference}:")
+    for itinerary in proposal.itineraries:
         total = itinerary.total
         print(f"  {itinerary.rank}. {itinerary.label}: {total.amount:,.0f} {total.currency}")
 
@@ -149,7 +155,8 @@ async def open_trip(conversation: Conversation) -> tuple[int, WireEvent] | None:
         console.success("booking refused the request, and no itinerary was planned for it.")
         return None
     trip_id = answer.data["trip_id"]
-    console.success(f"the trip is {trip_id}: the store assigned the id, booking announced it.")
+    reference = answer.data["trip_reference"]
+    console.success(f"the trip is {trip_id}, shown to the customer as {reference}: the store assigned the id, booking announced it.")  # fmt: skip
     ready = await conversation.hear()
     show_itineraries(ready)
     return trip_id, ready
@@ -160,7 +167,7 @@ async def converse(conversation: Conversation, trip_id: int, ready: WireEvent, r
     question = None  # the question the next reply answers, when booking asked one
     for words in replies:
         print(f'\nThe customer replies: "{words}"\n', flush=True)
-        reply = CustomerReplied(trip_id=trip_id, proposal_id=ready.data["proposal_id"], words=words, answering=question)  # fmt: skip
+        reply = CustomerReplied(trip_id=trip_id, customer_id=CUSTOMER_ID, proposal_id=ready.data["proposal_id"], words=words, answering=question)  # fmt: skip
         await conversation.say(reply, caused_by=ready.id)
         outcome = await conversation.hear()
         question = outcome.data["question"] if outcome.type == event_types.CLARIFICATION_REQUESTED else None  # fmt: skip

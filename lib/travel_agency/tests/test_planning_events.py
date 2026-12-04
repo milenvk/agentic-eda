@@ -106,3 +106,13 @@ def test_the_proposal_contract_holds_one_to_three_itineraries():
         ItineraryProposed.model_validate(
             {"trip_id": 1, "request_id": "1-1", "proposal_id": "p-1", "itineraries": [itinerary(n) for n in range(1, 5)]}  # fmt: skip
         )
+
+
+def test_an_offer_is_valid_until_a_moment_with_its_time_zone():
+    """Expiry is compared against the clock in UTC, and a time without a zone has no place on it."""
+    from travel_agency.events.planning import Offer
+
+    quoted = {"supplier": "WW", "offer_id": "o-1", "price": {"amount": 900, "currency": "USD"}}
+    assert Offer(**quoted, valid_until="2027-05-01T12:00:00Z").valid_until.utcoffset() is not None
+    with pytest.raises(ValidationError, match="timezone"):
+        Offer(**quoted, valid_until="2027-05-01T12:00:00")

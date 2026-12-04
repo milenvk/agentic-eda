@@ -54,7 +54,8 @@ split.
 The application's code has a line of its own, between what its components share and what
 one component keeps (settled 2026-10-24). `travel_agency` holds only what two or more
 components must agree on to talk to each other: the event classes and the value objects
-inside them, the event-type constants, and the key registry.
+inside them, the event-type constants, the two notations of a trip's identity
+(`travel_agency.reference`), and the key registry.
 Everything a component needs only for itself lives in that component's directory: its
 aggregate and the aggregate's operations (the Booking agent's Trip, in
 `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
@@ -505,7 +506,15 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   2026-12-01, after a replica stalled past its session timeout). An unknown failure thus
   becomes a crash, the case that at-least-once delivery already handles (ch 1 and ch 10), and
   the container's restart policy brings the component back (Repository Layout Conventions,
-  below).
+  below). The mechanism is one function, `agentic_eda.delivery.delivering`, used by the
+  activator and by a host that is no agent (a channel): it runs the loop as a task beside the
+  app, and when the task ends without having been asked to stop, it logs the cause and ends
+  the process at once with exit code 1. A graceful stop is not attempted, for two reasons:
+  nothing awaits the task once the app has started, and a server stopped by a signal exits
+  with code 0, after which `restart: on-failure` leaves it down. In a host with two
+  activators (`FrontDesk`) the other activator's activation in flight is cut where it stands,
+  which is the same crash case, with the gap between a commit and its publish registered in
+  `05_data_consistency_and_state_model.adoc` (The Activation Protocol) until ch 8's outbox.
 * `event_broker(client_name, start=...)` chooses where a component reads from the first
   time it subscribes, and `start` has exactly two values.
 +
@@ -730,7 +739,7 @@ model an adapter concern. The activator owns five things.
    not `type` so that it cannot collide with a payload field (a room's type, a fare's), and
    it never travels in the data, since the envelope carries the type. The attachment touches
    only the app's `router.lifespan_context`, so the `agentic_eda` library needs no web framework of its own:
-   the components bring FastAPI, and Starlette is a test dependency alone.
+   the components bring FastAPI, and Starlette and uvicorn are test dependencies alone.
 ** *One activation.* For each inbound event the activator validates its data into the
    class bound to the event's type, with its attributes in `attributes_`; for an agent with a
    `state` declaration it first asks the `StateStore` whether this event was already handled
@@ -1294,7 +1303,9 @@ plain format of the file.
   zero is not (observed on 2026-12-02 with Docker 29.10.1), so the ch 1 durability
   demonstration behaves as before. A component failing at every start (a missing key, a wrong
   setting) restarts in a loop and repeats its error, and each chapter's README says what that
-  loop looks like.
+  loop looks like. A chapter-level test (`tests/test_compose.py`) reads the chapter's
+  `compose.yaml` and the shared fragments and fails where a long-running service lacks the
+  policy or a one-shot service carries it.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
   image with the three shared packages, used by demo scripts, the replay script, the suites
   of `travel_agency` and `supplier_world`, and chapter-level tests; and
@@ -1318,6 +1329,33 @@ plain format of the file.
   the Planner's clients, and the whole graph with a scripted model, against both simulators.
   Its tests are located in `chapters/chNN/supplier_tests/`, apart from `tests/`, because they
   need the caller's image and the chapter's own tests need only the two libraries'.
+* The integration gate (from ch 3; author, 2026-12-03): `chapters/chNN/integration.sh` runs
+  the chapter's components in their own images on Kafka and PostgreSQL, with the scripted LLM
+  simulator (`components/scripted_llm_sim`) in the model provider's place, so that every run
+  reads the same answers and needs no key. Its rules:
+  ** `compose.integration.yaml` is a Compose project of its own (`name: chNN-integration`),
+     so a run neither adopts nor removes the demo stack's containers and volumes, and its
+     database is empty because it is its own. It includes the shared fragments with no
+     `env_file`, reads no `.env`, and publishes no host port.
+  ** Each component is defined as in `compose.yaml`, apart from its model settings
+     (`LLM_MODEL=openai/<component>`, `OPENAI_API_BASE`, and a placeholder key). A
+     chapter-level test compares the two files, so the gate certifies the stack the reader
+     runs.
+  ** The script is plain shell on the host, as `test.sh` is. It starts the stack, waits for
+     each component's subscription line, and runs the `tests-integration` service once per
+     phase. A step needing the container runtime (a second replica, a paused container, a
+     line of a component's log) is a line of the script between two phases. No container is
+     handed the Docker socket, and the library has no fault switch.
+  ** The tests stand in for the customer channel, as the demo scripts do. They load the
+     simulator's rules, publish and read through the port, and read the store and the audit
+     record. A request no rule answers is refused by the simulator and listed for the test.
+  ** What a gate on Kafka cannot make happen every time is tested where it can be forced:
+     the version conflict of two replicas on a PostgreSQL store with two activators (the
+     library's PostgreSQL suite), and the delivery loop's exit in a served process (the
+     library's suite). Observed on 2026-12-03 in ch 3's gate: with three partitions and two
+     replicas the client's round-robin assignment gives one replica `booking` 0 and 2 and
+     `planning` 1, and the other the rest, so the `booking` and `planning` partitions of
+     every key belong to different replicas.
 * Simulators: a simulator stores nothing it can generate. Its offers come from the world
   seed and a generator seeded by the question asked (`world.dice`), so the same question
   gets the same answer on every run and every machine; only what a caller creates (an offer

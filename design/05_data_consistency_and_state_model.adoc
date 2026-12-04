@@ -616,7 +616,8 @@ The Trip is one class in the Booking agent's component (`components/booking_agen
 never in `travel_agency`, which holds only what components share), a Pydantic model whose fields are the trip's state and
 whose methods are its operations, one per business action, each guarded by the checks that
 keep the trip consistent (the invariants) and each returning the one event it produces. The
-class depends on the event classes and the library's `Refused`, and on nothing else: it never meets the store, the broker,
+class depends on the event classes, the trip reference beside them in `travel_agency`, and the
+library's `Refused`, and on nothing else: it never meets the store, the broker,
 the framework, or the LLM, which is what makes it testable as plain Python and what lets its
 operations be handed to an LLM as tools. The word aggregate names this pattern once, for readers
 who know Domain-Driven Design; the book otherwise says the Trip, the Trip's operations, the
@@ -766,9 +767,10 @@ customer's reply: after a reservation fails with no backup, and after a rebookin
 The store keeps the Trip's state, saved as one JSON document: the class's fields serialised by the activator
 (`trip.model_dump()`) on the way out and rebuilt (`Trip.model_validate`) on the way in, with
 `schema_version` as one of the fields from chapter 3. As built through chapter 3 the fields
-are `schema_version`, `trip_id`, `status`, `requirements`, `planning_requests`, `proposals`
-(each with its id, its itineraries, and the count of questions asked about it), and
-`approved` (the proposal's id and the rank). Within the book the state's shape changes by
+are `schema_version`, `trip_id`, `customer_id`, `status`, `requirements`, `planning_requests`,
+`proposals` (each with its id, its itineraries, and the count of questions asked about it; a
+proposal's number is its position in the list, so the proposal reference is computed and not
+stored), and `approved` (the proposal's id and the rank). Within the book the state's shape changes by
 addition only: a later chapter adds its fields with defaults (reservations empty, macro-state
 absent, payment absent), so a row written by an earlier chapter loads unchanged. The rule
 is the one chapter 14 teaches for events: an additive

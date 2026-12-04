@@ -40,7 +40,9 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
 - **`chapters/chNN/`**: one directory per chapter, with a README describing what the chapter
   demonstrates and how to run it, the Docker Compose files that assemble exactly that
   chapter's components, the chapter's demo scripts, and `test.sh`, which runs every test
-  suite of the chapter inside its component's own image.
+  suite of the chapter inside its component's own image. From chapter 3, `integration.sh`
+  runs the chapter's components together on Kafka and PostgreSQL, with a scripted model in
+  the provider's place, so it needs no key.
 - **`compose/`** and **`docker/`**: one Compose fragment per infrastructure service (Kafka,
   PostgreSQL, Ollama), included by the chapters that need it, and the two shared images for
   demo scripts and tests.

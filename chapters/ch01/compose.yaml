@@ -10,6 +10,7 @@ include:
 
 services:
   itinerary-planner:
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
@@ -35,6 +36,7 @@ services:
 
   # Act 3: started live, mid-demo, without the publishers changing a line.
   audit-consumer:
+    restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     profiles: [audit]
     build:

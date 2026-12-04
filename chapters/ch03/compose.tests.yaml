@@ -55,6 +55,12 @@ services:
       dockerfile: components/hotel_reservation_system_sim/Dockerfile
     command: ["pytest", "tests", "-q"]
 
+  tests-scripted-llm-sim:
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
   tests-audit-consumer:
     build:
       context: ../..
@@ -67,6 +73,7 @@ services:
       dockerfile: docker/python.Dockerfile
     volumes:
       - .:/chapter
+      - ../../compose:/compose:ro  # the shared fragments, read by the compose test
     command: ["pytest", "/chapter/tests", "-q"]
 
   postgres:

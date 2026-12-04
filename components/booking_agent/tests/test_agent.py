@@ -8,7 +8,7 @@ same proposal. The store is the in-memory one.
 from contextlib import asynccontextmanager
 
 import pytest
-from conftest import FakeLlm, calls, proposal, says, trip_request
+from conftest import CUSTOMER, FakeLlm, calls, proposal, says, trip_request
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator, NoAnswer
@@ -93,7 +93,7 @@ async def reply(broker: InMemoryBroker, words: str, proposal_id: str = "p-1", tr
     await publish_fact(
         broker,
         CHANNEL,
-        CustomerReplied(trip_id=trip_id, proposal_id=proposal_id, words=words, answering=question),
+        CustomerReplied(trip_id=trip_id, customer_id=CUSTOMER, proposal_id=proposal_id, words=words, answering=question),  # fmt: skip
         attributes={"correlationid": "wf-1"},
     )
     await broker.settled()
@@ -129,18 +129,22 @@ async def test_a_request_becomes_a_trip_a_planning_request_and_a_proposal_for_th
     assert planning.causationid == created.id  # the trip's own event caused the request
     assert all(event.correlationid == "wf-1" for event in broker.published)
     assert ready.data["proposal_id"] == "p-1"
+    assert (created.data["trip_reference"], ready.data["proposal_reference"]) == ("4SZLCW", "4SZLCW-1")  # fmt: skip
+    assert requested.partitionkey == str(CUSTOMER)  # the request: no trip yet, so the customer
+    assert all(event.data["customer_id"] == CUSTOMER for event in (created, ready))
     assert llm.requests == []  # no LLM was called for any of this
     document, version = await store.load(1)
     assert (document["status"], version) == ("proposed", 3)
 
 
-async def test_a_request_that_fails_the_checks_is_rejected_under_the_conversations_key(system, llm):  # fmt: skip
+async def test_a_request_that_fails_the_checks_is_rejected_under_the_customers_key(system, llm):  # fmt: skip
     broker, store = system
     async with booking_agent(llm).running():
         await request(broker, budget={"amount": 0, "currency": "USD"})
 
     (rejected,) = broker.of_type(types.TRIP_REQUEST_REJECTED)
-    assert rejected.partitionkey == "conv-1" and "more than nothing" in rejected.data["reason"]
+    assert rejected.partitionkey == str(CUSTOMER) and "more than nothing" in rejected.data["reason"]
+    assert rejected.data["conversation_id"] == "conv-1"  # the requester matches its answer by it
     assert broker.of_type(types.TRIP_CREATED) == []
     assert (await store.load(1))[0]["status"] == "new"  # the row exists; no trip does
 
@@ -149,7 +153,7 @@ async def test_a_redelivered_request_creates_nothing_twice(system, llm):
     broker, _ = system
     async with booking_agent(llm).running():
         requested = await request(broker)
-        await broker.publish(requested.type, requested.source, requested.data, id=requested.id, attributes={"correlationid": "wf-1", "partitionkey": "conv-1"})  # fmt: skip
+        await broker.publish(requested.type, requested.source, requested.data, id=requested.id, attributes={"correlationid": "wf-1", "partitionkey": requested.partitionkey})  # fmt: skip
         await broker.settled()
 
     assert len(broker.of_type(types.TRIP_CREATED)) == 1
@@ -184,7 +188,7 @@ async def test_the_llm_reads_the_reply_against_the_proposal_and_approves(system)
         await reply(broker, "The one with the morning flights, please.")
 
     (approved,) = broker.of_type(types.ITINERARY_APPROVED)
-    assert approved.data == {"trip_id": 1, "proposal_id": "p-1", "rank": 1}
+    assert approved.data == {"trip_id": 1, "customer_id": CUSTOMER, "proposal_id": "p-1", "rank": 1}
     assert (await store.load(1))[0]["status"] == "approved"
     # The LLM saw the proposal and the words, once: an accepted operation ends its turn.
     assert len(llm.requests) == 1

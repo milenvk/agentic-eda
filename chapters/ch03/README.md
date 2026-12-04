@@ -32,6 +32,8 @@ Where to read the code, in the order the chapter teaches it:
   how the Trip is written for it.
 - [events/booking.py](../../lib/travel_agency/travel_agency/events/booking.py): booking's
   nine contracts.
+- [reference.py](../../lib/travel_agency/travel_agency/reference.py): the trip reference and
+  the proposal reference, a trip's id as a customer is shown it.
 - The customer channel, one script per act: [customer_channel.py](customer_channel.py),
   [change_of_mind.py](change_of_mind.py), [redelivered_request.py](redelivered_request.py), and
   [rejected_request.py](rejected_request.py).
@@ -92,16 +94,18 @@ docker compose --profile demo up -d --build --force-recreate demo
 Observe in the watch terminal, in order:
 
 1. `demo-1` prints the request in a customer's words, then a PUBLISHED card for
-   `booking.TripRequested`. Its `partitionkey` is the conversation's id and its data has no
-   trip id: no trip exists yet.
+   `booking.TripRequested`. Its `partitionkey` is the customer's id, `1` in every script, and
+   its data has no trip id: no trip exists yet.
 2. `booking-agent-1` receives it and, with no LLM call, publishes `booking.TripCreated` with
-   a `trip_id` of 1 (or the next free number: the store assigned it). `demo-1` prints the id.
+   a `trip_id` of 1 (or the next free number: the store assigned it) and a `trip_reference`,
+   the same id in the form shown to a customer, `4SZLCW` for trip 1. `demo-1` prints both.
 3. `booking-agent-1` receives its own `booking.TripCreated` and publishes
    `planning.ItineraryRequested` for the trip. Its `causationid` is the `TripCreated` event's
    id: the agent reached its next step by consuming its own event.
 4. `itinerary-planner-1` plans as in chapter 2 and publishes `planning.ItineraryProposed`.
-   `booking-agent-1` records the proposal on the Trip and publishes `booking.ProposalReady`;
-   `demo-1` lists the itineraries.
+   `booking-agent-1` records the proposal on the Trip and publishes `booking.ProposalReady`
+   with its `proposal_reference`, the trip reference and the proposal's number within the
+   trip (`4SZLCW-1`); `demo-1` lists the itineraries under it.
 5. The customer replies `The cheapest one, please.` `booking-agent-1` runs its LLM over the
    reply and the proposal, logs `the LLM decided: ItineraryApproved`, and publishes
    `booking.ItineraryApproved` with the rank the Trip accepted. `demo-1` prints a green ✔
@@ -195,7 +199,7 @@ Observe in the watch terminal:
 
 1. `demo-rejected-1` prints a PUBLISHED card. The event is valid against its contract, so
    the activator lets it through to the agent.
-2. `booking-agent-1` publishes `booking.TripRequestRejected` under the conversation's key,
+2. `booking-agent-1` publishes `booking.TripRequestRejected` under the customer's key,
    its `reason` naming the broken rule. The Trip's `open` operation checked the rules in
    code; no LLM was involved, no trip was opened, and planning was never asked.
 
@@ -231,14 +235,40 @@ function in place of the Planner: a request, the proposal, each kind of reply, a
 redelivered request. The library's PostgreSQL adapter is tested against a database the test
 runner starts.
 
+Run the integration gate: the chapter's components in their own images on Kafka and
+PostgreSQL, with a scripted LLM in the model provider's place, so it needs no API key and no
+`.env`. It takes a few minutes, most of them the first build:
+
+```sh
+./integration.sh
+```
+
+The gate is a Compose project of its own, `ch03-integration`, and removes its containers and
+volumes when it ends, so the demo stack and its trips are left alone. Its tests stand in for
+the customer channel: a request to an approved itinerary, a request delivered twice, a request
+refused by the Trip, and the three partitions of each topic. Its last part adds a second
+Booking agent and pauses the one reading a reply for longer than Kafka waits for a consumer.
+The other replica reads the reply and commits the trip. The paused one wakes, has its own
+commit refused by the store, runs the activation again on the committed trip, finds the reply
+handled, and states nothing: one approval is published.
+
 ## Troubleshooting
 
+- **The Booking agent fails on a trip from an earlier run.** A trip stored by an earlier
+  version of the chapter holds no customer. Discard the old database with
+  `docker compose --profile demo down --volumes` and start the stack again.
 - **Nothing follows the request.** Look at the `booking-agent-1` lines in the stream. A
   database it cannot reach shows up at startup, and a model's refusal to call a tool shows
   up as a failed activation, redelivered.
 - **The same reply is read again and again.** The LLM answers in prose every time. A larger
   model in `.env` ends it; so does stopping the Booking agent, which leaves the trip where it
   was in PostgreSQL.
+- **A component starts again and again.** Every long-running service runs under
+  `restart: on-failure`, so a process that ends with a failure is started again. A component
+  failing at every start, for example on a setting missing from `.env`, repeats the same
+  error in the stream, with a longer pause before each new start. Stop it with
+  `docker compose stop` and the service's name, correct the cause named in its log, and
+  start it again.
 - **Ollama is slow.** A reply is one model call, a proposal several. See
   [Local models with Ollama](../../README.md#local-models-with-ollama) in the repository
   README for the GPU options.

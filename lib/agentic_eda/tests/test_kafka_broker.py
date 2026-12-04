@@ -12,7 +12,7 @@ from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
-from aiokafka.errors import IllegalStateError
+from aiokafka.errors import CommitFailedError, IllegalStateError
 from aiokafka.structs import TopicPartition
 
 from agentic_eda import kafka_broker
@@ -54,6 +54,7 @@ class FakeConsumer:
 
     last: "FakeConsumer" = None
     prepared: list[dict] = []
+    refusals: list[Exception] = []  # raised by the next commits, one each
 
     def __init__(self, **config: object) -> None:
         self.config = config
@@ -112,6 +113,8 @@ class FakeConsumer:
         FakeConsumer.prepared.insert(0, {partition: again})
 
     async def commit(self, offsets=None) -> None:
+        if FakeConsumer.refusals:
+            raise FakeConsumer.refusals.pop(0)
         self.calls.append("commit")
         self.commits.append(dict(offsets))
 
@@ -130,6 +133,7 @@ def fake_kafka(monkeypatch):
     monkeypatch.setattr(kafka_broker, "AIOKafkaProducer", FakeProducer)
     monkeypatch.setattr(kafka_broker, "AIOKafkaConsumer", FakeConsumer)
     FakeConsumer.prepared = []
+    FakeConsumer.refusals = []
     FakeConsumer.last = None
     return FakeConsumer
 
@@ -429,6 +433,49 @@ async def test_a_partition_taken_away_meanwhile_is_tried_again(fake_kafka):
         await until(lambda: consumer.commits)
 
     assert consumer.commits == [{BOOKING: 7}]
+
+
+@pytest.mark.parametrize("refusal", [CommitFailedError("the group has rebalanced"), IllegalStateError("not assigned")])  # fmt: skip
+async def test_a_commit_the_group_refuses_is_a_rebalance_that_happened_and_the_loop_goes_on(fake_kafka, caplog, refusal):  # fmt: skip
+    """A consumer that stalled past its session timeout comes back to a group that has
+    moved on. Its commit is refused, the new owner receives the events again, and the
+    loop keeps delivering: before this rule the loop ended there and consumed nothing more."""
+    broker = KafkaEventBroker("kafka:9092", client_name="BookingAgent")
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.id)
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.refusals.append(refusal)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event(id="first"))]})
+    fake_kafka.prepared.append({BOOKING: [record(1, make_event(id="second"))]})
+
+    with caplog.at_level(logging.WARNING, logger="EventBroker"):
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert handled == ["first", "second"]  # the loop outlived the refused commit
+    assert fake_kafka.last.commits == [{BOOKING: 2}]
+    assert "the group has reassigned its partitions" in caplog.text
+
+
+async def test_a_refused_commit_on_revocation_does_not_stop_the_listener(fake_kafka):
+    """The revocation callback commits too, and a refusal there must not break the rebalance."""
+    broker = KafkaEventBroker("kafka:9092", client_name="BookingAgent")
+    consumer, watermark = FakeConsumer(), Watermark()
+    fake_kafka.refusals.append(CommitFailedError("the group has rebalanced"))
+    listener = kafka_broker._PartitionListener(
+        "BookingAgent",
+        lambda: broker._commit_finished(consumer, watermark),
+        watermark.forget,
+        set().update,
+    )
+    watermark.fetched(BOOKING, 0)
+    watermark.finished(BOOKING, 0)
+
+    await listener.on_partitions_revoked([BOOKING])
+
+    assert consumer.commits == [] and watermark.positions() == {}  # refused, then forgotten
 
 
 async def test_commit_happens_only_after_the_handler_finishes(fake_kafka):

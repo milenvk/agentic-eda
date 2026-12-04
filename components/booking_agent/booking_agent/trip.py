@@ -4,8 +4,9 @@ One class whose fields are the state and whose methods are the operations, one p
 action. Each operation checks the rules, changes the Trip in memory, and returns the one event
 that says what happened; a check that fails raises `Refused`, which says why. The Trip decides,
 the store writes (the activator loads the Trip before an activation and commits it after), and
-the activator publishes. The class depends on the event classes and the library's `Refused`, and on nothing
-else: no store, no broker, no framework, no LLM.
+the activator publishes. The class depends on the event classes, the trip reference beside them
+in the application's shared code, and the library's `Refused`, and on nothing else: no store, no
+broker, no framework, no LLM.
 """
 
 import os
@@ -27,6 +28,7 @@ from travel_agency.events.booking import (
     TripRequirements,
 )
 from travel_agency.events.planning import Itinerary, ItineraryProposed, ItineraryRequested, Money
+from travel_agency.reference import proposal_reference, trip_reference
 
 # How many questions the Trip asks the customer about one proposal before it insists on a
 # decision: each one costs a round trip of hours or days.
@@ -55,6 +57,8 @@ class Choice(BaseModel):
 class Trip(BaseModel):
     schema_version: int = 1
     trip_id: int
+    # The customer the trip belongs to, kept from the request and stated on every event.
+    customer_id: int | None = None
     status: Status = "new"
     requirements: TripRequirements | None = None
     # How many times planning was asked; the latest request is the outstanding one.
@@ -67,6 +71,19 @@ class Trip(BaseModel):
         """The id of the latest planning request, the one a proposal must answer."""
         return f"{self.trip_id}-{self.planning_requests}"
 
+    @property
+    def reference(self) -> str:
+        """The trip's id in the notation shown to people."""
+        return trip_reference(self.trip_id)
+
+    def reference_of(self, proposal_id: str) -> str:
+        """A proposal as shown to people: the trip reference and the proposal's number.
+
+        The Trip numbers its proposals in the order it recorded them, and nobody else counts.
+        """
+        number = [proposal.proposal_id for proposal in self.proposals].index(proposal_id) + 1
+        return proposal_reference(self.trip_id, number)
+
     # --- operations with no judgement in them, called by the agent's code
 
     def open(self, request: TripRequested) -> TripCreated | TripRequestRejected:
@@ -77,10 +94,19 @@ class Trip(BaseModel):
         )
         problems = _problems(requirements)
         if problems:
-            return TripRequestRejected(conversation_id=request.conversation_id, reason=problems)
+            return TripRequestRejected(
+                conversation_id=request.conversation_id,
+                customer_id=request.customer_id,
+                reason=problems,
+            )
+        self.customer_id = request.customer_id
         self.requirements, self.status = requirements, "requested"
         return TripCreated(
-            trip_id=self.trip_id, conversation_id=request.conversation_id, requirements=requirements
+            trip_id=self.trip_id,
+            customer_id=self.customer_id,
+            trip_reference=self.reference,
+            conversation_id=request.conversation_id,
+            requirements=requirements,
         )
 
     def request_planning(self, reason: str | None = None) -> ItineraryRequested:
@@ -114,7 +140,9 @@ class Trip(BaseModel):
         self.status = "proposed"
         return ProposalReady(
             trip_id=self.trip_id,
+            customer_id=self.customer_id,
             proposal_id=proposal.proposal_id,
+            proposal_reference=self.reference_of(proposal.proposal_id),
             itineraries=proposal.itineraries,
         )
 
@@ -132,7 +160,12 @@ class Trip(BaseModel):
         if rank not in [itinerary.rank for itinerary in proposal.itineraries]:
             raise Refused(f"proposal {proposal_id} has no itinerary ranked {rank}")
         self.approved, self.status = Choice(proposal_id=proposal_id, rank=rank), "approved"
-        return ItineraryApproved(trip_id=self.trip_id, proposal_id=proposal_id, rank=rank)
+        return ItineraryApproved(
+            trip_id=self.trip_id,
+            customer_id=self.customer_id,
+            proposal_id=proposal_id,
+            rank=rank,
+        )
 
     def reject(
         self,
@@ -143,7 +176,12 @@ class Trip(BaseModel):
         self._allowed_in(*REPLYING)
         self._proposal(proposal_id)
         self.status = "requested"
-        return ItineraryRejected(trip_id=self.trip_id, proposal_id=proposal_id, reason=reason)
+        return ItineraryRejected(
+            trip_id=self.trip_id,
+            customer_id=self.customer_id,
+            proposal_id=proposal_id,
+            reason=reason,
+        )
 
     def change(
         self,
@@ -169,7 +207,12 @@ class Trip(BaseModel):
         if problems:
             raise Refused(problems)
         self.requirements, self.status = requirements, "requested"
-        return TripChanged(trip_id=self.trip_id, requirements=requirements, reason=reason)
+        return TripChanged(
+            trip_id=self.trip_id,
+            customer_id=self.customer_id,
+            requirements=requirements,
+            reason=reason,
+        )
 
     def request_clarification(
         self,
@@ -191,7 +234,11 @@ class Trip(BaseModel):
         proposal.questions_asked += 1
         self.status = "awaiting clarification"
         return ClarificationRequested(
-            trip_id=self.trip_id, proposal_id=proposal_id, question=question, options=options
+            trip_id=self.trip_id,
+            customer_id=self.customer_id,
+            proposal_id=proposal_id,
+            question=question,
+            options=options,
         )
 
     # --- the checks

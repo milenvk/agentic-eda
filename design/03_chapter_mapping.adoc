@@ -28,8 +28,9 @@ and enables in its compose file. The environment variable behind each Customer R
 flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
 named in the catalog (02_workflows_and_events.adoc); the fixed points of the spine are the
 customer's decision in ch 3, the trip reference assigned at creation in ch 3 and repeated by
-`booking.TripConfirmed` in ch 8, and payment offstage until ch 10. Four key scenarios, the
-demonstrations of chapters 3 to 9, are walked end to end in `07_scenarios.adoc`.
+`booking.TripConfirmed` in ch 8, and payment offstage until ch 10. Four key scenarios of the
+complete application are walked end to end in `07_scenarios.adoc`. A walk belongs to no
+chapter: a chapter's demonstration may follow a part of one, and this table says which.
 
 == Chapter-by-Chapter Mapping
 
@@ -99,8 +100,8 @@ demonstrations of chapters 3 to 9, are walked end to end in `07_scenarios.adoc`.
 | The Booking agent's validation (`TripRequestRejected`), the trip's creation (`TripCreated`,
   carrying the trip reference generated from the trip's id),
   its request to planning, `ProposalReady` (carrying the proposal reference, the trip
-  reference and the proposal's number; both references were designed on 2026-12-02 and are not
-  yet in the built code),
+  reference and the proposal's number; both references were designed on 2026-12-02 and built
+  on 2026-12-03),
   and its reply step, the chapter's reasoning step (`ItineraryApproved`, `ItineraryRejected`,
   `TripChanged`, `ClarificationRequested`, the re-request); the trip-booking workflow end to end
   for the first time

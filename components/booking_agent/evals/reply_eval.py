@@ -46,7 +46,7 @@ QUESTION = "Which itinerary did you choose?"
 def trip_from(capture: dict, asked: bool) -> Trip:
     """A trip in status proposed, as the demo's was: the captured request and proposal, ids kept."""
     trip = Trip(trip_id=capture["proposal"]["trip_id"])
-    trip.open(TripRequested(conversation_id="eval", **capture["request"]))
+    trip.open(TripRequested(conversation_id="eval", customer_id=1, **capture["request"]))
     trip.request_planning()
     # The captures predate the request id on proposals; each answered the request just made.
     proposal = ItineraryProposed(**{**capture["proposal"], "request_id": trip.outstanding_request})
@@ -79,7 +79,7 @@ def cases_for(capture: dict) -> list[tuple[str, bool, str]]:
 async def read(runner: InMemoryRunner, trip: Trip, words: str, question: str | None) -> str:
     """One reading: the agent's reply step on this trip and these words, and what it decided."""
     proposal_id = trip.proposals[-1].proposal_id
-    reply = CustomerReplied(trip_id=trip.trip_id, proposal_id=proposal_id, words=words, answering=question)  # fmt: skip
+    reply = CustomerReplied(trip_id=trip.trip_id, customer_id=1, proposal_id=proposal_id, words=words, answering=question)  # fmt: skip
     activation = Activation(event=None, request=reply, activator=None, state=trip)
     token = _ACTIVATION.set(activation)
     try:
