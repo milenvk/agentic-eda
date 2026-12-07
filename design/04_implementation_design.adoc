@@ -898,9 +898,9 @@ model an adapter concern. The activator owns five things.
    bound `publish_tool` and `eda.publish` (ch 7, the reservation step; ch 9, the compensation
    step; the Duty-of-Care Monitor's sweep), with the at-least-once cost taught in ch 8. A
    scheduled event is a port side effect, not an activation answer. Decided for chapter 7
-   (author, 2026-12-02): one proposal becomes one Negotiator activation per distinct stay
-   through one published event per stay. The Booking agent publishes one
-   `booking.RateNegotiationRequested` per stay after recording the proposal, and the Negotiator
+   (author, 2026-12-02): one accepted option becomes one Negotiator activation per stay item
+   through one published event per stay. At the reservation step the Booking agent publishes one
+   `booking.RateNegotiationRequested` per stay item of the accepted option, and the Negotiator
    consumes that request and no longer `planning.PlanProposed`; no per-subscription "one
    activation per item" declaration is added.
 ** *An activation that answers nothing.* Because that one path is the only way out, the

@@ -48,12 +48,12 @@ Three parts of the trip workflow occur on every trip and are stated once, in the
 exercising them. A customer's message is stored by one activation of `FrontDesk` and handled
 by a second, and the Booking agent scopes the travellers' wishes before the plan requests and
 composes the options in the proposing turn after the answers (Walk 1, steps 2 and 4 to 8;
-`02`, W1 steps 1, 2, and 5). Between the proposing turn and `booking.ProposalReady`, the
-Booking agent asks for the rate of each distinct stay across the proposal's options and waits
-for every answer; a proposal with no stay is ready at once (Walk 3, first run, steps 2 to 4;
-`02`, W1 steps 4 and 5). After an approval, the Policy
+`02`, W1 steps 1, 2, and 5). After an approval, the Policy
 Gate checks it before the reservation step runs: `policy.PolicyCheckPassed`, or the violation
-of Walk 4 (Walk 4, steps 2 to 5; `02`, W1 step 8).
+of Walk 4 (Walk 4, steps 2 to 5; `02`, W1 step 8). The reservation step begins by asking for
+the rate of each stay item of the accepted option and places the holds when every answer has
+arrived; an accepted option with no stay is held at once (Walk 3, first run, steps 4 to 6;
+`02`, W1 step 9).
 
 *Cast.* The two pre-seeded customers: Anna Morales (`customer_id = 1`) and David Chen
 (`customer_id = 2`) (`06`, Canonical pre-seeded customer accounts). A party's name is a label
@@ -81,7 +81,8 @@ reference, a dash, and the proposal's number within the trip (`4SZLCW-1`).
 
 | 3. Negotiation and reservation: the two Paris runs
 | Anna, then David, Web Chat
-| The rate requests and the barrier; a failed hold told to the customer; the partial re-plan
+| The rate requests at the reservation step and the barrier; a failed hold told to the
+  customer; the partial re-plan
   on items; a lesson learned and used
 
 | 4. Policy approval, then disruption
@@ -270,22 +271,24 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
   adults, a round-trip ticket (item 1) and a stay in Paris (item 2), and trip 3 is `QF5EL2`.
   The Planner's stays specialist finds one room in the 8th and flags it as the last room from
   the simulator's rooms-left field (`02`, W1 step 3; `01`, Planner agent).
-. *The Booking agent proposes and asks for the rates.* The activation recording the last
-  answer runs the proposing turn, records the proposal, and, in the same activation,
-  publishes one `booking.RateNegotiationRequested` per distinct stay across the proposal's
-  options, each keyed by a generated `negotiation_id` and carrying the Negotiator's brief and
-  `customer_id` (`02`, W1 step 4).
+. *The Booking agent proposes.* The activation recording the last answer runs the proposing
+  turn, records the proposal, and publishes `booking.ProposalReady` with `QF5EL2-1` at once,
+  each option at the list prices of its offers; Anna sees the options with their validity
+  (`02`, W1 steps 4 and 5).
+. *Anna chooses the 8th after twenty-five minutes.* She selects an option and confirms it in
+  her next message: `booking.OptionSelected`, then `booking.ItineraryApproved` (`02`, W1 step
+  7; as in Walk 1, steps 13 and 14).
+. *The reservation step asks for the rates.* In the activation that starts the step, the
+  Booking agent publishes one `booking.RateNegotiationRequested` per stay
+  item of the accepted option, here the one stay in the 8th, keyed by a generated
+  `negotiation_id` and carrying the Negotiator's brief and `customer_id` (`02`, W1 step 9).
 . *The Hotel Negotiator argues each stay.* One activation per request, over A2A with the
   hotel's agent, several turns each. Each negotiation ends in `booking.RateNegotiated` (key:
   trip 3), repeating the request's `negotiation_id`, stated through the activator's publish tool
   (`01`, Hotel Negotiator; `04`, publish tools).
-. *The barrier releases.* When an answer has arrived for every published request, the Booking
-  agent publishes `booking.ProposalReady` with `QF5EL2-1` and each stay at its negotiated rate,
-  and Anna sees options with prices already argued down, with their validity (`02`, W1 step 5).
-. *Anna chooses the 8th after twenty-five minutes.* She selects an option and confirms it in
-  her next message: `booking.OptionSelected`, then `booking.ItineraryApproved` (`02`, W1 step
-  7; as in Walk 1, steps 13 and 14).
-. *The reservation step holds the flight, and the hotel fails.* `booking.FlightReserved` for
+. *The barrier releases; the flight is held, and the hotel fails.* When an answer has arrived
+  for every published request, the reservation step takes a negotiated rate only when it is
+  lower than the list rate, and places the holds: `booking.FlightReserved` for
   the ticket (a hold with an expiry), then `booking.ReservationFailed` naming the stay item: the
   last room is sold. The stay has no backup. `FrontDesk` tells Anna that the hotel is sold out,
   so that she can steer a partial re-plan (`02`, W1 step 9; `06`, Outbound Channel Routing
@@ -296,10 +299,11 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
   Booking agent, after the scoping turn, publishes `booking.TripChanged` together with one
   `planning.PlanRequested`, for the stay item alone: the flights item, whose reservation
   stands, is kept. The Planner plans the stay only; the proposing turn composes the options
-  beside the item kept, the rate is negotiated as in steps 2 to 4, and
-  `booking.ProposalReady` carries `QF5EL2-2` (`02`, W1 step 9, the partial re-plan).
-. *Anna chooses, and the hotel is reserved.* `booking.ItineraryApproved`, then
-  `booking.HotelReserved`, told to Anna. The Trip accepts her requests again by a status open to
+  beside the item kept, and `booking.ProposalReady` carries `QF5EL2-2` at list prices (`02`,
+  W1 step 9, the partial re-plan).
+. *Anna chooses, and the hotel is reserved.* `booking.ItineraryApproved`, the new stay's rate
+  asked for and answered as in steps 4 to 6, then `booking.HotelReserved` at the rate reserved,
+  told to Anna. The Trip accepts her requests again by a status open to
   the customer, added in ch 7 (`05`, What each event leads to in chapter 3); how its `approve`
   approves a second time is an open question, noted in the outline. The run ends with trip 3
   reserved, both holds in place.
@@ -317,10 +321,10 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 . *David asks for the 8th on similar dates.* Trip 4 is `QFREML`. The Planner hydrates the
   lesson at wake-up (its `Hydration` port), and its stays specialist puts forward the 8th
   room, flagged last room, with a backup in the 16th on the stay item. The scoping turn, the
-  proposing turn, the rates, the barrier, and `booking.ProposalReady` (`QFREML-1`) run as in
-  the first run.
-. *David is slow too, and the hotel fails the same way.* `booking.ReservationFailed` is told to
-  David. The reservation step reserves the backup by its fixed rule, with no model call and
+  proposing turn, and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
+. *David is slow too, and the hotel fails the same way.* After his selection the rates, the
+  barrier, and the flight's hold run as in the first run, and `booking.ReservationFailed` is
+  told to David. The reservation step reserves the backup by its fixed rule, with no model call and
   without asking: `booking.HotelReserved`, told to David next. The run ends with trip 4
   reserved. The world did not change; the handling did.
 
@@ -328,8 +332,8 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 the reservation step falling back to a backup on failure; `booking.ReservationFailed` naming
 the item; hold expiry as a reservation status; a partial re-plan in which every item with a
 standing reservation is kept and only the other items are planned again; one negotiation
-request per distinct stay. A rental car, where the trip asks for one, follows
-`booking.FlightReserved` by choreography (`02`, W1 step 9).
+request per stay item of the accepted option, asked for at the reservation step. A rental car,
+where the trip asks for one, follows `booking.FlightReserved` by choreography (`02`, W1 step 9).
 
 == Walk 4: Policy Approval, Then Disruption
 
@@ -378,9 +382,8 @@ note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
   planned again), and `servicing.CompensationRequested`, carrying the entitlement and the
   sold-out stay. The saga's barrier counts these two requests (`02`, W5).
 . *Planning answers.* `planning.PlanProposed`; the Booking agent records it as a Plan,
-  composes the options in a proposing turn beside the items kept, and the replacement stay's
-  rate is negotiated through its own request and rate barrier (`02`, W1 step 4; as in Walk 3,
-  steps 2 to 4). The replacement proposal then counts as answered (`02`, W5).
+  composes the options in a proposing turn beside the items kept, at the list prices of their
+  offers. The replacement proposal then counts as answered (`02`, W5).
 . *The Recovery agent drafts.* On `servicing.CompensationRequested`, its one inbound type, it
   assesses the trip through the Observer's view and states `servicing.CompensationDrafted`
   through its publish tool: David's message and a compensation plan computed from the
@@ -388,7 +391,9 @@ note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
 . *The barrier releases.* The Booking agent assembles both answers into
   `booking.RebookingProposed` with the proposal reference `GKVL2S-2`, and `FrontDesk` sends it
   urgently by SMS and by email (`06`, Outbound Channel Routing Matrix).
-. *David decides.* Accepting runs approval, reservation, and confirmation again. Declining runs
+. *David decides.* Accepting runs approval, reservation, and confirmation again; the
+  reservation step negotiates the replacement stay's rate through its own request and rate
+  barrier before the hold (`02`, W1 step 9; as in Walk 3, steps 4 to 6). Declining runs
   the Booking agent's deterministic compensation step: `booking.FlightReservationCancelled` for
   each flights item still reserved, the refund (`booking.RefundRequested`,
   `booking.PaymentRefunded`), then `booking.TripCancelled`, told to David (`02`, W5).

@@ -266,11 +266,11 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 
 | 7
 | Workflow
-| W1 slice 3: the proposal negotiated and reserved, ending with the trip reserved and both holds
+| W1 slice 3: the accepted option negotiated and reserved, ending with the trip reserved and both holds
   in place; the two Paris runs; the newer-request interrupt (consolidated to 6 sections on
   2026-11-18)
-| Hotel Negotiator (ADK, A2A client; one activation per distinct stay across a proposal's
-  options, on the Booking agent's
+| Hotel Negotiator (ADK, A2A client; one activation per stay item of the accepted option, on
+  the Booking agent's
   `booking.RateNegotiationRequested`, answered with `booking.RateNegotiated`
   through the book's first bound `publish_tool` binding `trip_id`, `negotiation_id`, and stay
   identity in Python;
@@ -285,10 +285,11 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `planning.PlanProposed` before `booking.TripCreated` and holding it until that fact of the
   same trip is read, since the Trip itself no longer supplies an out-of-order case, author
   2026-12-02)
-| The Booking agent's request for each rate (`booking.RateNegotiationRequested`, one per
-  distinct stay across the options named by the proposing turn, keyed by `negotiation_id`),
-  its wait at the barrier before `ProposalReady`, and its reservation step on items, one
-  reservation per item of the accepted option from the alternatives copied into the Trip
+| `ProposalReady` at once, at the list prices of the offers; the Booking agent's reservation
+  step on items, beginning with its request for each rate (`booking.RateNegotiationRequested`,
+  one per stay item of the accepted option, keyed by `negotiation_id`) and its wait at the
+  barrier before the holds (a negotiated rate taken only when lower than the list rate), then
+  one reservation per item of the accepted option from the alternatives copied into the Trip
   (`FlightReserved` for a flights item's ticket, `HotelReserved` for a stay item,
   `ReservationFailed` naming the item, `CarReserved`, holds with an expiry,
   the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
@@ -340,8 +341,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `PlanningTimedOut`, the 48-hour approval timeout, the follow-up nudge scheduled from
   `ProposalReady` (`CustomerFollowUpDue` to `FollowUpRequested`, delivered over SMS by
   `FrontDesk`), `DisruptionAlerted` (delivered over SMS and Email by `FrontDesk`),
-  `TripConfirmed` outreach on `FrontDesk`, and corporate affiliation on `Customer`; the barrier's
-  straggler timeout; a negotiation durable across a slow counter
+  `TripConfirmed` outreach on `FrontDesk`, and corporate affiliation on `Customer`; the rate barrier's
+  straggler timeout (the stay reserved at the list rate); a negotiation durable across a slow counter
 | Durable state machines, the aggregate as intent-named operations, agentic outbox,
   human-in-the-loop, semantic checkpointing, macro-timeouts, ABA, proactive agents (the
   Monitor; proactive re-shopping on a fare drop as a candidate), the dual key stated,
@@ -362,7 +363,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   standing reservation kept); the Policy Gate's `EntitlementDetermined`,
   answering the first; on `system.LivelockDetected`, the negotiation recorded as abandoned and
   the draft requested again; `RebookingProposed` after the barrier (the replacement stay's
-  options composed in a proposing turn beside the items kept; dual SMS + Email outreach on
+  options composed in a proposing turn beside the items kept, at list prices, the stay's rate
+  negotiated at its reservation after the customer accepts; dual SMS + Email outreach on
   `FrontDesk`), its compensation step (`FlightReservationCancelled` for each flights item still
   reserved, `TripCancelled` with `FrontDesk` outreach); the misconfigured rule behind the
   deadlock and the macro-timeout that breaks it

@@ -235,7 +235,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options; the accepted option and a copy of its alternatives;
   its status, stored and set by its operations (through ch 3 new, planning, proposed,
-  awaiting clarification, or approved; from later chapters also negotiating, awaiting policy
+  awaiting clarification, or approved; from later chapters also awaiting policy
   approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the
   customer named in ch 7 and ch 9); from later chapters its Traveler entities, its Reservation entities (one per
   item of the accepted option: kind, supplier reference, status pending, hold, confirmed, or cancelled, hold
@@ -636,7 +636,7 @@ The map's rules:
   observed under that context's prefix, and the aggregate's writer records it with a fact of
   its own, causation set to the observation. The Hotel Negotiator's `booking.RateNegotiated`,
   the answer to the Booking agent's `booking.RateNegotiationRequested`,
-  is recorded on the trip when the Booking agent publishes `booking.ProposalReady`; the Rental
+  is recorded on the trip when the Booking agent publishes `booking.HotelReserved`; the Rental
   Car agent's `booking.CarRentalReserved` by `booking.CarReserved`; the payment provider
   adapter's `booking.PaymentAuthorized` by `booking.TripConfirmed`. The observation is an input to the owner, never a change to
   the aggregate, which keeps one writer per trip.
@@ -1141,7 +1141,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   order (at most 80 in all), the wishes as scoped, and the travellers' own text, and names up
   to ten options, one alternative per item each, best first, each saying which wishes it gives
   up. Code verifies every option named (the dates line up, every budget holds), adds up its
-  price, and publishes `ProposalReady` with the proposal's number and reference; where every
+  price, and publishes `ProposalReady` at once with the proposal's number and reference, at the
+  list prices of the offers; where every
   item has one alternative, the proposal is published without the model. When no combination
   is valid, the turn asks instead (`ClarificationRequested`, with typed trade-offs and the
   cause filled by code), and the number of questions has no cap. On `OptionSelected` it
@@ -1155,15 +1156,15 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   where the free text, the parties, or the items change), and publishes `TripChanged` together
   with the plan requests of every item with a changed brief. Every request about a trip is
   refused with `TripActionRefused` when its `customer_id` is not the trip's, and then when the
-  trip is approved. From ch 7 it publishes one
-  `booking.RateNegotiationRequested` per distinct stay of the options named by the proposing
-  turn, and publishes
-  `ProposalReady` when the barrier has collected the `RateNegotiated` answering each request; a
+  trip is approved. A
   `planning.PlanRequestSuperseded` answers a request no longer awaited by the Trip and changes
-  nothing. It runs the reservation step from ch 7 as intent-named aggregate operations: it reserves
+  nothing. It runs the reservation step from ch 7 as intent-named aggregate operations: it
+  first publishes one `booking.RateNegotiationRequested` per stay item of the accepted option,
+  and when the barrier has collected the `RateNegotiated` answering each request, it reserves
   the items of the accepted option, from the alternatives copied into the Trip, on the Airline and Hotel
   Reservation System sims (`FlightReserved`, `HotelReserved`, holds with an expiry, at the
-  negotiated rate where one was won), on `ReservationFailed` reserves the
+  negotiated rate where one was won below the list rate, otherwise at the list rate, so the
+  option's total never rises), on `ReservationFailed` reserves the
   stay item's backup where one exists, by rule and with no LLM call (`FrontDesk` tells the
   customer of every failed hold; with no backup the customer steers a partial re-plan, in which
   an item kept is one with a standing reservation, and only the other items are planned again), and records the car
@@ -1285,9 +1286,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | ADK (A2A client)
 | 7
 | Booking's edge with the hotels' agents. Consumes `booking.RateNegotiationRequested`, its one
-  inbound request type, and no planning event: the Booking agent publishes one
-  request per distinct stay across the options of a proposal (the same hotel on the same
-  dates in two options is one request), and each request is one negotiation in its own
+  inbound request type, and no planning event: at the reservation step the Booking agent
+  publishes one request per stay item of the accepted option, and each request is one
+  negotiation in its own
   activation over A2A with that
   hotel's agent,
   for several turns: ask, counter, push, final. Its brief is narrow by construction: room,
@@ -1305,8 +1306,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   service, and the host's dev UI keeps sessions of its own
   (`04_implementation_design.adoc`, The Agent Activator). A checkpoint
   between turns (ADK session state) lets ch 8 run a negotiation across a slow counter, the
-  book's first session kept across turns. Nobody negotiates after an
-  approval.
+  book's first session kept across turns. Nobody negotiates before the customer's selection is
+  approved.
 
 | Rental Car agent
 | Tool-Using
