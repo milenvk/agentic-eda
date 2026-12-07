@@ -781,8 +781,7 @@ The Trip's parts:
 | Item
 | number within the trip
 | Requirements
-| its kind; what is wanted (journeys, or a stay, which states its rooms or leaves their number
-  to the Planner); its parties, each optionally with dates of its own inside the item's;
+| its kind; what is wanted (journeys, or a stay, which states its rooms or states none); its parties, each optionally with dates of its own inside the item's;
   preferences of its own; a date window where it has one
 
 | Budget
@@ -819,7 +818,8 @@ text by the Booking agent's model, private to the Trip. The rejected options are
 customer's answers to the proposals of that revision. None of the three is kept in a list of
 its own beside the others. A change of dates, windows, rooms, or budgets alone copies the
 wishes into the new revision as recorded (The scoping turn, below), and a new revision starts
-with no rejected option.
+with no rejected option, while the reasons given with earlier rejections stay in force for
+every later proposing turn (Rejected options, below).
 
 Three times are recorded: `stated_at` on a requirements revision, `proposed_at` on a
 proposal, and `rejected_at` on a rejected option. Each is the `time` of the event handled by
@@ -1009,7 +1009,8 @@ it.
 | For every item with a brief in force different from the brief last asked for, or with a
   plan holding any lapsed offer (an item with a request awaited is not checked for this): one
   `planning.PlanRequested`. A rejection adds no item to these. The brief of an item is what is
-  wanted; the travellers counted over its parties; its preferences text, composed by code from
+  wanted, a stay always with its rooms (the number stated, or one room per party of the item
+  where none is stated); the travellers counted over its parties; its preferences text, composed by code from
   the wishes recorded as applying to it, in their recorded wording, the item's own
   `preferences`, and the wishes judged across the trip; a budget naming that item alone (of
   two such budgets, the lower limit; a budget naming several items or a kind stays with the
@@ -1292,7 +1293,9 @@ refuses an option with dates not lining up, with the reason. When no combination
 `cause` carries the facts of the case: for "over a budget", the cheapest combination's total and
 each budget broken by it; for "nothing found", every item with no alternative and planning's
 reason for each; for "dates do not meet", the items and their days. On requirements holding
-rejected options, the request lists them and the customer's reason.
+rejected options, the request lists them. And the request always lists every reason given
+with a rejection of this trip, with its time, whatever requirements were in force then
+(Rejected options, below).
 
 **When no combination is valid.** Code states the cause from the plans and the requirements, and fills the
 event's `cause` and `items` itself: an item with no alternative (`nothing found`, with
@@ -1383,6 +1386,16 @@ rejection. And the rejected options belong to the requirements in force at their
 change puts new requirements in force and starts with none rejected, so after a change of a
 budget alone a proposal may again hold an option rejected before; carrying the set across
 changes is not built.
+
+A rejection's reason outlasts a change. The rejected options count on their own revision
+only, but the reason is something the customer said about the trip ("these flights depart too
+early"), so every later proposing turn of the trip is shown every reason given with a
+rejection, with its time, read from the rejected options of all the trip's revisions; nothing
+more is stored for it. The reason is weighed by the proposing turn among the alternatives of
+the plans at hand, and it reaches no plan request: a wish meant to last and to shape the
+search is sent as a change of the preferences text, which is scoped and planned
+(`06_customer_relations.adoc`, Conversational Tools). When the plans hold nothing meeting the
+reason, the turn proposes with the wish named in `gives_up` or asks the customer.
 
 **Two words for an offer's time.** An offer has *expired* when its validity has passed. It is
 *lapsed* when it has expired or expires within 5 minutes. `approve` refuses on expired offers
@@ -1653,12 +1666,17 @@ Told to the author on 2026-12-07, and repeated in a few sentences in the ch 3 RE
 * **One proposing request of 80 alternatives.** Plans holding more are cut to it, by equal
   share from the end of the Planner's order (The Trip's Operations, above).
 * **No budget per party.** A budget covers everything, kinds, or items.
+* **A rejection's reason does not reach the Planner.** It is shown to every later proposing
+  turn of the trip and is weighed among the alternatives already planned. A reason meant as a
+  lasting wish is sent as a change of the preferences text; the Front Desk chooses between
+  the two, and a script or the portal states its own choice.
 * **Who shares a room is not modelled.** A stay states a number of rooms for all its
-  travellers, or leaves the number to the Planner, which then puts forward offers of several
-  room counts (`01_system_overview.adoc`, Planner agent). A wish about sharing ("the
-  grandparents in a room of their own") is weighed by the models and verified by no code. The
-  number of rooms is one for the whole stay, also where a party joins or leaves on a day of
-  its own.
+  travellers; where it states none, the Booking agent asks for one room per party, and the
+  Planner raises a number refused by the supplier as too few (`01_system_overview.adoc`,
+  Planner agent). A plan holds stays of one number of rooms, so a wish about sharing ("the
+  grandparents in a room of their own") is met only by stating the rooms, in the request or
+  by the rooms trade-off of a question. The number of rooms is one for the whole stay, also
+  where a party joins or leaves on a day of its own.
 * **The Trip's record grows and is never trimmed.** Every proposal keeps up to ten options,
   each holding a copy of one alternative per item, and every requirements revision, proposal,
   and rejected option stays for the life of the trip; the whole record is written on every

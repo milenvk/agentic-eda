@@ -690,7 +690,14 @@ anchoring the turn's derived ids).
    `booking.TripChangeRequested` with those requirements, the clarification's `requirements_revision`, and
    the option's label as the reason.
 9. `reject_proposal(proposal_reference: str, reason: str) -> dict` (ch 4): Stages
-   `booking.ProposalRejected(trip_id, customer_id, proposal, reason)`.
+   `booking.ProposalRejected(trip_id, customer_id, proposal, reason)`. It is the tool for a
+   "no" about these options alone ("show me others"). Where the customer's "no" states a wish
+   meant to last ("these flights depart too early", "too many stops"), the prompt tells the
+   model to call `change_trip` with a new preferences text, the text in force with the wish
+   added, in place of a rejection: the wish is then scoped, reaches the Planner, and stays
+   with the trip. A wrong choice between the two loses nothing said by the customer, because
+   `BookingAgent` shows the reason of every rejection to every later proposing turn of the
+   trip (`05_data_consistency_and_state_model.adoc`, Rejected options).
 10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Records the
     selection as pending on the `Customer` and makes the turn's reply the restatement of the
     selection, written by code (Confirming a Selection, below). It sends nothing.

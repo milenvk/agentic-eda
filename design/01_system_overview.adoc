@@ -190,7 +190,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   aggregate. Planning plans one item of a trip per request. A plan request names the trip and
   the item, and carries what is wanted (flights: one or more journeys on one ticket, each an
   origin-destination with an optional window; or a stay: a city, its check-in and check-out
-  with an optional range of days at each end, and the rooms where the request states them), the travellers counted over the
+  with an optional range of days at each end, and the rooms), the travellers counted over the
   item's parties, a budget only where one is placed on that item alone, and one preferences
   text composed by booking from the item's wishes and the wishes judged across the trip.
   Planning's answer, the plan, names the `request_id` of its request and holds at
@@ -296,7 +296,7 @@ as text on the wire and never a binary floating-point number, and an ISO 4217 cu
 (one journey: two IATA city or airport codes, a date, and an optional window of up to three
 days each way), what an item wants (FlightsWanted: one or more journeys on one ticket;
 StayWanted: a city, its check-in and check-out dates with an optional range of days at each
-end, and the rooms wanted, or none stated, which leaves their number to the Planner), the
+end, and the rooms wanted, or none stated, for which booking asks one room per party), the
 item's alternatives (each naming what it offers by a `kind`: a ticket of FlightItems or a StayItem),
 and the travellers (the adults as a count, and a Child for every traveller under 18, with an
 age at the end of the trip and whether they have a seat of their own, since an infant under
@@ -1068,11 +1068,11 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   from the others. With a window, a specialist searches every date of the window, and after
   the alternatives on the dates asked for lists the cheapest ticket of each other combination of
   dates, cheapest first; a stay's hotels are taken from the whole window and ordered by their
-  distance in days from the dates asked for, then by price. Where a stay states no number of
-  rooms, the stays specialist searches in code the smallest number of rooms accepted by the
-  supplier for the item's travellers and the next two numbers above it, never more rooms than
-  adults, and puts forward the offers of each, so the plan's stay items differ in their rooms
-  and the two model steps weigh a wish about sharing as any other wish. The stays specialist weighs the
+  distance in days from the dates asked for, then by price. A plan request for a stay always
+  states its rooms (the customer's number, or one room per party, set by booking). Where the
+  supplier refuses that number as too few for the travellers, the stays specialist searches in
+  code the next number up, never more rooms than adults, and the plan's note says so; a plan
+  holds stays of one number of rooms. The stays specialist weighs the
   sim's rooms-left field, and from ch 7 flags an offer as the last room and carries a backup on
   the stay item. Code sets each alternative's basis (cheapest; fastest, the least total time of
   the ticket's journeys; best value, the cheapest ticket of nonstop journeys or the cheapest
