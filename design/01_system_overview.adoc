@@ -33,17 +33,18 @@ reconciliation of 2026-09-11:
   deterministic work is done by deterministic code and simulated vendor services.
 * **Front door:** every entry into the *system* is a published event. Four channel components
   in Customer Relations terminate external transports without LLM dependencies: `ChatChannel`
-  (ch 4, Web Chat and Live Event View), `WebPortal` (ch 5, self-service trip pages and
-  deterministic approval clicks), `EmailChannel` (ch 5, registered-sender admission onto
+  (ch 4, Web Chat and Live Event View), `WebPortal` (ch 5, self-service trip pages publishing
+  booking's typed requests directly), `EmailChannel` (ch 5, registered-sender admission onto
   `customer`, with automatic mail dropped and quoted text removed in code, and outbound SMTP to
   Mailpit), and `SmsChannel` (ch 5, registered-phone
   admission onto `customer` and 160-character multi-segment splitting). No router stands
   between a channel and the conversation: every message of a known customer is one turn of
   `FrontDesk` (author, 2026-12-02). Behind them,
-  `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over `Customer` in
-  `StateStore` and `MessageLog` (`06_customer_relations.adoc`), reading live `Trip` status over
-  `TripsView`'s `/mcp` surface, writing open-host requests (`booking.TripRequested`,
-  `booking.CustomerReplied`, `booking.OptionSelected` from `PortalActionClicked`,
+  `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over the `Customer`
+  and its messages, states of the `StateStore` (`06_customer_relations.adoc`), reading live
+  `Trip` status over `TripsView`'s `/mcp` surface, writing open-host requests
+  (`booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejected`,
+  `booking.OptionSelected` once the customer has confirmed a restated selection,
   `support.SupportRequested`, `destination.InspirationRequested`), and delivering downstream
   facts across `customer.*FrontDeskSent` events. Until ch 4 the demo scripts stand in for the
   customer channel and write booking's requests directly; once the channels arrive, every demo
@@ -65,7 +66,7 @@ reconciliation of 2026-09-11:
 * **Frameworks:** the roster is fixed by section 1.5: **LangGraph, Google ADK, PydanticAI,
   CrewAI, LlamaIndex**. Framework agents are the showcases; every other agent is plain Python
   against the Ports. Debut order: LangGraph in ch 2 (the Planner), ADK in ch 3 (the Booking
-  agent as a custom agent hosting deterministic steps beside a reasoning sub-agent), PydanticAI
+  agent as a custom agent hosting deterministic steps beside two reasoning sub-agents), PydanticAI
   in ch 4 (`FrontDesk`) and CrewAI in ch 4 (`DestinationInspirationAgent`), LlamaIndex in ch 6
   (`DestinationResearchAgent` as an MCP tool server over the claim-checked brochures), ADK again
   in ch 7 (the Hotel Negotiator) and ch 9 (the Recovery agent). Every ADK agent runs
@@ -96,8 +97,8 @@ reconciliation of 2026-09-11:
   it selects, and the configuration it applies. A new component directory beside the old
   one, selected by compose, with the superseded one staying in the tree as its chapter's
   artifact, is the exception, used only where the new behaviour cannot be added behind a
-  flag: the LangGraph Planner (`itinerary_planner`) selected in ch 2 in place of ch 1's plain
-  one (`itinerary_planner_minimal`) is the one planned case. New workflows arrive as new
+  flag: the LangGraph Planner (`planner`) selected in ch 2 in place of ch 1's plain
+  one (`planner_minimal`) is the one planned case. New workflows arrive as new
   components; a new agent that duplicates an existing one with different sub-agents is
   avoided. Prompts and agent configuration are not code: every prompt is a versioned file
   selected by configuration, and from ch 10 the activator stamps its version on every event.
@@ -114,7 +115,7 @@ multi-city itineraries. Customers reach it through Web Chat, a self-service Web 
 and SMS (with low-latency spoken voice parked outside the brokered design). Suppliers are reached
 through their reservation systems (airline, hotel, car rental), their agents where they have
 one (hotels, from ch 7), and a payment provider. A corporate client adds a travel policy and
-manager approvals. Narratively the operation still has a front office (intake, planning,
+manager approvals. Narratively the operation still has a front office (enquiries, planning,
 reservations), a mid office (policy checks, human approvals), and a back office (audit trail,
 memory), but that framing is one paragraph of story, not a population target.
 
@@ -126,8 +127,9 @@ The business evolves in four phases that track the book's parts:
 
 | Consumer booking core
 | Part 1 (ch 1 to 6)
-| Take a trip request, plan it as ranked itineraries, let the customer choose, support
-  the customer, inspire the undecided, remember everything that happened.
+| Take a trip request of several parties and items, plan each item, propose whole-trip
+  options, let the customer choose, support the customer, inspire the undecided, remember
+  everything that happened.
 
 | Richer products + first B2B client
 | Part 2 (ch 7 to 9)
@@ -163,50 +165,56 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 
 | Customer Relations (supporting)
 | `customer`
-| customer, preference, channel, message log, sequence, portal click, email perimeter, SMS segment,
-  delivery; `ChatCustomerSent`, `ChatFrontDeskSent`,
-  `PortalActionClicked`, `PortalFrontDeskSent`, `EmailCustomerSent`, `EmailFrontDeskSent`,
-  `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one aggregate, `FrontDesk`'s:
-  the Customer (`customer_id`, full name, `web_account_id`, email, phone, preferences, from ch 8
-  a corporate affiliation, and from ch 13 segregated `TravelDocument` entities), paired inside
-  the `customer` PostgreSQL schema with `MessageLog` (`MessageEntry` rows ordered by per-customer
-  `seq`, read via `MessageView` and compacted into `SemanticViewStore` from ch 6; zero shadow
-  `Trip` fields). `EmailChannel` and `SmsChannel` admit registered senders in code and publish
-  their messages directly onto `customer`; `FrontDesk` writes open-host requests in each serving context's
-  published language (`06_customer_relations.adoc`).
+| customer, preference, channel, message, sequence, pending selection, restatement,
+  confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
+  `ChatCustomerReceived` (internal to `FrontDesk`), `ChatFrontDeskSent`, `EmailCustomerSent`,
+  `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one
+  aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name, `web_account_id`, email,
+  phone, preferences, the count of its messages, a pending selection, from ch 8 a corporate
+  affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow `Trip`
+  fields). Beside it, inside the `customer` PostgreSQL schema, each of the customer's messages
+  is a state of its own (`messages` table: `customer_id`, `seq` given by the Customer's count,
+  `created_at`, `channel`, `direction`, `content`, `correlation_id`), created with the
+  Customer and committed with it, read through `StateView`, and compacted into
+  `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel` admit registered senders in
+  code and publish their messages directly onto `customer`; `FrontDesk` writes open-host
+  requests in each serving context's published language, and `WebPortal` writes booking's
+  typed requests directly (`06_customer_relations.adoc`).
 | `ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`, `FrontDesk`
 
 | Trip Planning (core)
 | `planning`
-| planning request, requirements, origin-destination, stay, party, proposal, itinerary, rank,
-  rationale, item, segment, rate plan, offer, validity, fare conditions, backup;
-  ItineraryRequested, ItineraryProposed,
-  ItineraryRequestSuperseded; one aggregate, the Itinerary Planner's: the Proposal, one answer
-  to one planning request, identified by a `proposal_id` generated by the Planner when it
-  publishes and keyed by the trip's id, holding the requirements as they stood, its status
-  (proposed, then accepted when the customer chooses one of its itineraries), and one to three
-  ranked Itineraries, or none with an `unavailable_reason` when the search finds no inventory (from ch 4) (a rank, a label, a total, the Planner's rationale), each with its items
-  in travel order: a FlightItem per requested origin-destination (its segments, one per flight
-  number, and the fare conditions) and a StayItem per requested stay (hotel, the number of
-  rooms and their type, the nights, rate plan, cancellation terms, optionally a backup, itself
-  a StayItem with a backup of its own where one is known), every item carrying its Offer
-  (supplier, offer id, price, validity). A trip accumulates proposals,
-  ordered by the time of their requests, and the customer may choose from any of them. A car is
-  never an item: it is reserved by choreography in booking. `ItineraryProposed` is the one
-  completion event, for a one-way, a round, and a multi-city trip alike; the flight and hotel
-  searches are
-  the Planner's own sub-agents and publish nothing.
-| Itinerary Planner
+| plan request, item, flights, journey (origin-destination), stay, window, brief, limit,
+  alternative, basis (cheapest, fastest, best value), plan, segment, rate plan, offer,
+  validity, fare conditions, backup; PlanRequested, PlanProposed, PlanRequestSuperseded; no
+  aggregate. Planning plans one item of a trip per request. A plan request names the trip and
+  the item, and carries what is wanted (flights: one or more journeys on one ticket, each an
+  origin-destination with an optional window; or a stay: a city, its check-in and check-out
+  with an optional range of days at each end, and the rooms where the request states them), the travellers counted over the
+  item's parties, a budget only where one is placed on that item alone, and one preferences
+  text composed by booking from the item's wishes and the wishes judged across the trip.
+  Planning's answer, the plan, names the `request_id` of its request and holds at
+  most 64 alternatives, each covering the whole item with its dates and price: for flights a
+  FlightItem per journey (its segments, one per flight number, and the fare conditions), for
+  a stay a StayItem (hotel, the number of rooms and their type, the nights, rate plan,
+  cancellation terms, optionally a backup, itself a StayItem with a backup of its own where
+  one is known), every item carrying its Offer (supplier, offer id, price, validity); or none,
+  with an `unavailable_reason`, when the suppliers offer nothing. The Planner keeps no record of
+  its plans: the plans stored by booking are the only record. Activity and car are item kinds
+  named by the design and added to the contract when something can plan them.
+  `PlanProposed` is the one completion event, for every kind of item; the flights and stays
+  specialists are the Planner's own and publish nothing.
+| Planner
 
 | Booking (supporting; the book's spine)
 | `booking`
-| trip request, trip, validation, proposal ready, reply, option click, action refusal,
-  clarification, approval, rejection,
-  change, negotiated rate, reservation, hold, confirmation (a supplier's, then the trip's),
-  cancellation, car class, follow-up, approval wait, handoff, payment request, rebooking,
-  compensation,
-  refund; TripRequested, TripRequestRejected, TripCreated, CustomerReplied, OptionSelected,
-  ProposalReady,
+| trip request, trip, requirements, requirements revision, party, item, participation, budget, wish,
+  scope, plan, combination, lining up the dates, lapsed offer, proposal, option (the trip's
+  itinerary), what an option gives up, validation, selection, action refusal, clarification,
+  trade-off, approval, rejection, change, negotiated rate, reservation, hold, confirmation (a
+  supplier's, then the trip's), cancellation, follow-up, approval wait, handoff, payment
+  request, rebooking, compensation, refund; TripRequested, TripRequestRejected, TripCreated,
+  TripChangeRequested, ProposalRejected, OptionSelected, ProposalReady,
   ItineraryApproved, ItineraryRejected, TripChanged, ClarificationRequested, TripActionRefused,
   RateNegotiationRequested, RateNegotiated,
   FlightReserved,
@@ -217,17 +225,25 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   PaymentRequested, PaymentAuthorized, RefundRequested, PaymentRefunded; one aggregate, the
   Booking agent's: the Trip, created on `TripRequested` under an id assigned by the store and
   announced by `TripCreated`,
-  holding the trip request, `customer_id` (a fixed `1` stated by the ch 3 scripts, the customer's own from ch 4), the proposals it has consumed
-  (event-carried state, immutable),
-  the accepted proposal's id and the chosen itinerary's rank, the count of its planning
-  requests, the count of clarifications asked per proposal,
-  its status (new, requested, planning, negotiating, proposed, awaiting clarification, approved, awaiting policy
-  approval, reserving,
-  reserved, confirmed, cancelled, and the two statuses open to the customer named in ch 7 and
-  ch 9), its Traveler entities, its Reservation entities (one per
-  item of the accepted itinerary: kind, supplier reference, status pending, hold, confirmed, or cancelled, hold
+  holding `customer_id` (a fixed `1` stated by the ch 3 scripts, the customer's own from ch
+  4); its requirements revisions by number, never edited, and which of them is in force
+  (`requirements_revision`), each holding the requirements as stated (parties, items, budgets,
+  and the travellers' preferences in their own words), the time of the statement, the wishes
+  as scoped, and the options rejected by the customer while it was in force, with the reason
+  and the time; per
+  item the brief last asked for, the plan request awaited, and the last request answered; its
+  proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
+  their `request_id`, and holding its options; the accepted option and a copy of its alternatives;
+  its status, stored and set by its operations (through ch 3 new, planning, proposed,
+  awaiting clarification, or approved; from later chapters also negotiating, awaiting policy
+  approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the
+  customer named in ch 7 and ch 9); from later chapters its Traveler entities, its Reservation entities (one per
+  item of the accepted option: kind, supplier reference, status pending, hold, confirmed, or cancelled, hold
   expiry, price, the negotiated rate where one was won), and
-  from ch 10 a Payment entity (provider reference, amount, status, never card data). The trip
+  from ch 10 a Payment entity (provider reference, amount, status, never card data). Beside
+  the Trip, each of planning's answers is a Plan, a state of its own (`plans` table)
+  identified by its `request_id`, created with the Trip when the Booking agent records it,
+  and holding the trip, the item, the brief, and the alternatives. The trip
   reference (Identifiers, below) is the trip's id in the notation shown to people, and no
   stored field. The
   `StateStore` is the Trip's persistence: a PostgreSQL row from ch 3 (an in-memory
@@ -275,50 +291,104 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | claim-check ingestion, Destination Research agent, Destination Inspiration crew
 |===
 
-Value objects every context shares: Money (amount and ISO 4217 currency), OriginDestination
-(one journey: two IATA city or airport codes, a date, and an optional window), Stay (a city,
-its check-in and check-out dates, the rooms wanted), and the party (the adults as a count,
-and a Child for every traveller under 18, with an age at the end of the trip and whether
-they have a seat of their own, since an infant under 2 is held by an adult or seated, and
-nothing is assumed). A place is a plain string holding an IATA code. The value objects are
-defined beside the event classes using them (`travel_agency.events.planning`, imported by
-booking's module), and a traveller's name joins them with the Traveler entity.
-The shared kernel is otherwise the identities and the catalog of event types, as code in
+Value objects every context shares: Money (a decimal amount of at most two places, written
+as text on the wire and never a binary floating-point number, and an ISO 4217 currency), OriginDestination
+(one journey: two IATA city or airport codes, a date, and an optional window of up to three
+days each way), what an item wants (FlightsWanted: one or more journeys on one ticket;
+StayWanted: a city, its check-in and check-out dates with an optional range of days at each
+end, and the rooms wanted, or none stated, which leaves their number to the Planner), the
+item's alternatives (each naming what it offers by a `kind`: a ticket of FlightItems or a StayItem),
+and the travellers (the adults as a count, and a Child for every traveller under 18, with an
+age at the end of the trip and whether they have a seat of their own, since an infant under
+2 is held by an adult or seated, and nothing is assumed). A place is a plain string holding
+an IATA code. The value objects are defined beside the event classes using them
+(`travel_agency.events.planning`, imported by booking's module); booking's own Party
+(a number within the trip, a name as a label, the adults, the children) is defined in
+booking's module, and a traveller's name joins them with the Traveler entity.
+The shared kernel is otherwise the identities, the catalog of event types, and the pure
+functions of booking's published language (`travel_agency.requirements` and
+`travel_agency.timeline`, used by the Booking agent and `FrontDesk` alike), as code in
 `lib/travel_agency`. The event envelope is not in it: the envelope is the
 library's (`lib/agentic_eda`), which no context owns and any business could use. Every cross-context reference is by id; no context holds a copy of another's aggregate.
 
-==== The Proposal
+==== The Trip of Items
 
-The planning context's one aggregate, drawn because it is the shape every later chapter keys
-off. Each planning request produces one Proposal; a trip accumulates them; the customer
-chooses one Itinerary from any of them.
+Booking's aggregate and the plans beside it, drawn because they are the shape every later
+chapter keys off. A trip is a set of items, each booked as one unit from one supplier and
+each for some of the trip's parties, so one shape serves a solo traveller and several parties
+who gather, travel together, and disperse. Planning plans one item per request; booking keeps
+each answer as a Plan, composes whole-trip options from the plans, and the customer chooses one
+option from any proposal of the trip.
 
 [source,mermaid]
 ----
 classDiagram
-    class Proposal {
-        proposal_id
+    class Trip {
         trip_id
-        request_id
-        published_event_id
-        requested_at
+        customer_id
+        requirements_revision
         status
-        chosen_rank
+    }
+    class RequirementsRevision {
+        number
+        stated_at
+        rejected_options
     }
     class Requirements {
-        origin_destinations
-        stays
+        preferences
+    }
+    class Party {
+        party
+        name
         adults
         children
-        budget
-        preferences
-        car_class
     }
-    class Itinerary {
+    class TripItem {
+        item
+        wanted
+        preferences
+    }
+    class Participation {
+        party
+        from_date
+        to_date
+    }
+    class Budget {
+        limit
+        covers
+        kinds
+        items
+    }
+    class Wish {
+        text
+        scope
+        items
+    }
+    class Proposal {
+        number
+        requirements_revision
+        proposed_at
+        plans
+    }
+    class TripItinerary {
         rank
         label
-        total
         rationale
+        total
+        gives_up
+    }
+    class Plan {
+        request_id
+        trip_id
+        item
+        brief
+    }
+    class Alternative {
+        basis
+        label
+        rationale
+        total
+        offered
     }
     class FlightItem {
         segments
@@ -340,40 +410,51 @@ classDiagram
         price
         valid_until
     }
-    Proposal "1" *-- "1" Requirements
-    Proposal "1" *-- "0..3" Itinerary
-    Itinerary "1" *-- "1..*" FlightItem
-    Itinerary "1" *-- "1..*" StayItem
+    Trip "1" *-- "1..*" RequirementsRevision
+    RequirementsRevision "1" *-- "1" Requirements
+    RequirementsRevision "1" *-- "0..*" Wish
+    Requirements "1" *-- "1..*" Party
+    Requirements "1" *-- "1..*" TripItem
+    Requirements "1" *-- "0..*" Budget
+    TripItem "1" *-- "1..*" Participation
+    Trip "1" *-- "0..*" Proposal
+    Proposal "0..*" --> "1" RequirementsRevision : answers
+    Proposal "1" *-- "1..10" TripItinerary
+    Proposal "1" ..> "1..*" Plan : draws on
+    TripItinerary "1" --> "1..*" Alternative : one per item
+    Plan "1" *-- "0..64" Alternative
+    Alternative "1" *-- "0..*" FlightItem
+    Alternative "1" *-- "0..1" StayItem
     FlightItem "1" --> "1" Offer
     StayItem "1" --> "1" Offer
     StayItem "1" --> "0..1" StayItem : backup
 ----
 
-The proposal's id is a UUID generated by the Planner when it publishes, carried on
-`ItineraryProposed` as `proposal_id`, beside the `request_id` of the request it answers; the
-event has its own id, recorded on the proposal. There is no version and no per-trip
-root: a request is identified by the `request_id` its requester gives it (the Trip numbers
-its own, `7-2` for trip 7's second), the planning topic's per-key lane orders a trip's
-requests and answers, and the store lists a trip's proposals by the time of their requests. There is no current
-proposal either. Every proposal stays choosable, so its statuses are proposed and accepted;
-"superseded" and "rejected" are booking's facts about what the customer was shown, not states
-of the proposal. The Requirements sit on the Proposal, so a change of dates or budget mid-workflow
-keeps every earlier proposal readable against the requirements it answered. An itinerary's
-items carry the supplier offers the Planner found; the negotiated rate a stay item later wins
-is booking's fact, recorded on the Trip's Reservation, never written back into the proposal.
+Requirements are numbered within the trip and never edited: a change adds a new requirements
+revision and puts it in force, and the number in force is the trip's `requirements_revision`.
+A requirements revision holds the requirements as stated, the time of the statement, the
+wishes scoped from them, and the options rejected while it was in force. Choosing an option of
+a past proposal puts that proposal's revision back in force. Parties and items are
+numbered within the trip as well (Identifiers, below). A party is travellers who always move
+together, and its name is a label; a party's participation in an item may carry dates of its
+own inside the item's dates. A budget is a limit on everything, on one or more kinds, or on
+one or more items (its `covers` names which), never on a party: booking alone composes and applies the budgets, and
+planning sees only a budget placed on its own item. The wishes are the travellers' free text
+as scoped by the Booking agent's model, each applying to some items or judged across the
+trip (its `scope` names which), and each recorded on the requirements revision of its
+scoping.
 
-The Planner keeps its proposals behind a store port (in-memory until ch 8, Postgres after):
-one `proposals` table keyed by `proposal_id`, with `trip_id`, `published_event_id`,
-`requested_at`, `published_at`, `status`, `chosen_rank`, and the requirements and itineraries
-as documents, indexed on `(trip_id, requested_at)`; the port offers save, get, list by trip,
-and mark accepted, and nothing more. The table is the Planner's own state, rebuildable from the
-`ItineraryProposed` stream. Booking never queries it: what booking needs of a proposal it
-received in the event, and what planning needs of earlier proposals it reads from its own
-store. The store is designed and not built through ch 3: the Planner as built keeps nothing
-between requests except its graph's checkpoint, plans from the request alone (the
-requirements as they now stand and, on a re-plan, the customer's reason), and does not
-consume `booking.ItineraryApproved`. The store, and the approval marking a proposal accepted,
-are added together.
+A Plan is identified by the `request_id` of its plan request and holds the trip, the item, the
+brief asked for, and the alternatives, each covering the whole item with its dates and price.
+Plans are states of their own outside the Trip, and the planning context keeps no record of
+them: planning has no aggregate, no store, and no marking on approval. A proposal is booking's,
+kept in the Trip: numbered within the trip, answering one set of requirements, and naming its
+source plans by `request_id`. Its options (the trip's itineraries), up to ten and best
+first, each pick one alternative per item, carry a total added up by code, and say in a few
+words which wishes they give up. Every proposal stays choosable, and accepting an option copies
+its alternatives into the Trip. An alternative's items carry the supplier offers found by the
+Planner; a negotiated rate won later for a stay is booking's fact, recorded on the Trip's
+Reservation, never written back into the plan.
 
 ==== Glossary
 
@@ -387,18 +468,17 @@ book.
 
 | trip request
 | booking
-| What the customer asked for, in the travel industry's terms: the origin-destinations (each a
+| What the customer asked for, in the travel industry's terms, as the trip's first
+  requirements: the parties, the items (flights of one or more journeys on one ticket, each
   journey from one place to another with its date and, where the customer is flexible, an
-  optional window of up to three days before and after it, so one for a one-way trip, two
-  for a round trip, and several for a multi-city one), the stays (each a city, its nights, and
-  the rooms wanted), the party, a budget or an explicit "no limit", the customer's
-  preferences in their own words, and a car class when one is wanted. The fact that
-  creates a trip.
+  optional window of up to three days before and after it; or a stay in a city, with its
+  nights and, where the customer states them, the rooms wanted), each item for some of the parties, the budgets (none means no
+  limit), and the travellers' preferences in their own words. The fact that creates a trip.
 
 | trip
 | booking
-| The aggregate, from request to confirmation or cancellation, holding the accepted itinerary
-  and its reservations. Servicing uses the same word for a journey already under way (ch 9), a
+| The aggregate, from request to confirmation or cancellation, holding the requirements, the
+  proposals, the accepted itinerary, and its reservations. Servicing uses the same word for a journey already under way (ch 9), a
   second meaning across a boundary.
 
 | booking
@@ -429,32 +509,72 @@ book.
 
 | request
 | booking
-| The customer's trip request (`TripRequested`), what the customer said about a proposal
-  (`CustomerReplied`), and from ch 5 a deterministic option click from the Web Portal
-  (`OptionSelected`). All three are written by whoever asks, in booking's published language.
+| The customer's trip request (`TripRequested`), a change of its requirements
+  (`TripChangeRequested`), the rejection of a proposal (`ProposalRejected`), and the selection
+  of an option (`OptionSelected`). All four are typed and written by whoever asks, in booking's
+  published language: the demo script from ch 3, `FrontDesk` from ch 4, and the Web Portal from
+  ch 5.
+
+| requirements
+| booking
+| One numbered version of what the trip asks for: parties, items, budgets, and the travellers'
+  preferences. Never edited: a change adds new requirements and puts them in force, and the
+  number in force is the trip's `requirements_revision`. The Trip records each with its time,
+  its scoped wishes, and its rejected options as one requirements revision.
+
+| party
+| booking
+| Travellers who always move together, numbered within the trip; its name is a label. Booking's
+  requests refer to a party by its number.
+
+| item
+| booking
+| One thing booked as one unit from one supplier, numbered within the trip, for some of the
+  trip's parties, each party optionally with dates of its own inside the item's: flights (one or
+  more journeys on one ticket) or a stay. Activity and car are kinds named by the design and
+  added when something can plan them. Planning plans one item per request.
+
+| budget
+| booking
+| A limit on everything, on one or more kinds, or on one or more items, never on a party.
+  Booking composes and applies the budgets; a budget placed on one item alone is part of that
+  item's brief.
+
+| wish
+| booking
+| One wish of the travellers' free text, as scoped by the Booking agent's model: it applies to
+  some of the trip's items, or it is judged across the whole trip. Each plan request carries its
+  item's wishes and the trip-wide ones.
 
 | confirmation
 | booking
 | A supplier's confirmation of a reservation, and then the trip's own (`TripConfirmed`).
 
 | proposal
-| planning
-| The aggregate. One answer to one planning request: the requirements it answered, its ranked
-  itineraries, and its status (proposed, then accepted when the customer chooses one of its
-  itineraries). Identified by the `proposal_id` generated by the Planner; immutable once published; a trip
-  accumulates proposals, and the customer may choose from any of them.
+| booking
+| One answer of the Booking agent to one set of requirements: up to ten options, best first,
+  composed from the plans of the trip's items. Identified by the trip and its number within the
+  trip, kept in the Trip, and shown as the proposal reference; a trip accumulates proposals, and
+  the customer may choose from any of them.
 
 | itinerary
-| planning
-| One option inside a proposal: its items in travel order, a rank, a label (cheapest, fastest,
-  best value), a total, and the Planner's rationale. The customer chooses one; the chosen one is
-  marked in its proposal and recorded on the Trip. The industry says offer or proposal before
+| booking
+| One option inside a proposal, the trip's itinerary: one alternative per item, a total added
+  up by code, a rank, a label, a rationale, and the wishes it gives up. The customer chooses
+  one, and its alternatives are copied into the Trip. The industry says offer or proposal before
   the sale and itinerary after; the book uses one word, and the event names carry it.
 
-| item
+| plan
 | planning
-| The flights serving one origin-destination, or one stay, inside an itinerary, carrying its
-  offer; a stay may carry a backup.
+| Planning's answer to one plan request (`PlanProposed`): at most 64 alternatives for the
+  item, in the Planner's order, or none with the reason. Identified by its request's
+  `request_id`; kept by booking as a state of its own, the only record of it.
+
+| alternative
+| planning
+| One way to provide a whole item, with its dates and price: for flights, a ticket of one
+  FlightItem per journey; for a stay, one StayItem, which may carry a backup. Each carries its
+  offers and a basis (cheapest, fastest, best value, or other).
 
 | offer
 | planning
@@ -464,9 +584,9 @@ book.
 
 | request
 | planning
-| A planning request (`ItineraryRequested`): the validated trip request as it now stands,
-  written by booking in planning's published language; the proposal answering it names its
-  `request_id`.
+| A plan request (`PlanRequested`): one item of the trip as its requirements now stand, with
+  its wishes and any budget placed on it alone, written by booking in planning's published
+  language; the plan answering it names its `request_id`.
 
 | confirmation
 | planning
@@ -498,10 +618,11 @@ The map's rules:
   the requests it serves as its published language, and whoever asks writes the request in
   that language, under the serving context's prefix; the serving context answers with its own
   fact and writes every later fact about the thing requested. Booking serves
-  `booking.TripRequested`, `booking.CustomerReplied`, and `booking.OptionSelected` (ch 5),
-  written by the demo script (ch 3), `FrontDesk` (ch 4 and ch 5), and the partner adapter
-  (ch 14); planning serves `planning.ItineraryRequested`, written by the Booking agent (and by
-  the demo script in ch 1 and 2); policy serves `policy.EntitlementRequested` and servicing
+  `booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejected`, and
+  `booking.OptionSelected`, written by the demo script (ch 3), `FrontDesk` (ch 4 and ch 5),
+  `WebPortal` (ch 5), and the partner adapter (ch 14); planning serves
+  `planning.PlanRequested`, written by the Booking agent (and by the demo script in ch 1 and
+  2); policy serves `policy.EntitlementRequested` and servicing
   serves `servicing.CompensationRequested` (ch 9), both written by the Booking agent; support serves `support.SupportRequested` and destination
   serves `destination.InspirationRequested`, both written by `FrontDesk`. A request is a fact
   that something is wanted, which cannot be rejected, only answered or left unanswered; a
@@ -519,8 +640,8 @@ The map's rules:
   Car agent's `booking.CarRentalReserved` by `booking.CarReserved`; the payment provider
   adapter's `booking.PaymentAuthorized` by `booking.TripConfirmed`. The observation is an input to the owner, never a change to
   the aggregate, which keeps one writer per trip.
-* **Planning has no side effects.** Reasoning publishes proposals, and one deterministic owner
-  turns a proposal into a commitment. The Planner places no holds and negotiates nothing; a
+* **Planning has no side effects.** Planning publishes plans, and one deterministic owner turns
+  a chosen option into a commitment. The Planner places no holds and negotiates nothing; a
   hold is a reservation, booking's entity, created at the reservation step, and a negotiated
   rate is booking's edge observation.
 * **A high-risk side effect needs two independent keys.** The reservation step runs only on
@@ -529,12 +650,13 @@ The map's rules:
   key (ch 13's dual key). Before ch 8 no Gate runs and the Booking agent's configuration lets
   the step proceed on `ItineraryApproved` alone.
 * **Delivery is a subscription.** Booking publishes facts and never addresses a channel.
-  `FrontDesk` follows its customers' trips and decides which channel events
-  (`ChatFrontDeskSent`, `PortalFrontDeskSent`, `EmailFrontDeskSent`, `SmsFrontDeskSent`) each
-  fact produces according to the routing matrix in `06_customer_relations.adoc`, while the
-  four channel components deliver over WebSocket, HTTP, SMTP, and SMS. The Booking agent
-  consumes booking's types and planning's answers, never a `customer.*` type, and depends
-  on no channel and no message log.
+  `FrontDesk` consumes its customers' facts directly and tells each on the channel of the
+  customer's message that started its workflow, found among its own stored messages by
+  correlation id, according to the routing matrix in `06_customer_relations.adoc`
+  (`ChatFrontDeskSent`, `EmailFrontDeskSent`, `SmsFrontDeskSent`), while the chat, email,
+  and SMS channels deliver over WebSocket, SMTP, and SMS. The Booking agent consumes booking's
+  requests and planning's answers, never a `customer.*` type, and depends on no channel and on
+  no customer's messages.
 * **Synchronous queries across contexts are allowed for perishable answers nobody else acts
   on.** `FrontDesk` reads current `Trip` status and offer validity from `TripsView`'s `/mcp`
   surface and `WebPortal` reads `TripsView`'s REST endpoints (ch 4 and ch 5), while the Planner
@@ -573,7 +695,7 @@ store.
 | Observer/Reflector agent
 | 6
 | Subscribes by exact event type to the trip's and the customer's facts and projects them (plus
-  `MessageView.tail` for customer narratives) into Materialized Semantic Views through the
+  the customer's stored messages, read through `StateView`, for customer narratives) into Materialized Semantic Views through the
   `SemanticViewStore`, comparing summarization against experiential learning; from ch 7 files
   lessons learned under the context path where they were learned.
 | none
@@ -638,7 +760,7 @@ flowchart TB
         FRONT_DESK[FrontDesk - PydanticAI, ch 4]
         BA[Booking agent - ADK]
         ROUTER[SemanticRouter - py/local embedding model, support triage, tentatively ch 8]
-        PLANNER[Itinerary Planner - LangGraph]
+        PLANNER[Planner - LangGraph]
         RESEARCH[DestinationResearch - LlamaIndex, MCP tool server, ch 6]
         CREW[DestinationInspiration - CrewAI, ch 4]
         NEGOTIATOR[Hotel Negotiator - ADK, A2A client]
@@ -675,8 +797,8 @@ Kafka adapter))
 
     subgraph Infra["Ports and infrastructure"]
         SCHED[EventScheduler - APScheduler+PG]
-        STORES[(PostgreSQL: StateStore, StateView, MessageLog,
-Journal, SemanticView, Inbox, Barrier, Idempotency, GuardState)]
+        STORES[(PostgreSQL: StateStore, StateView, Journal,
+SemanticView, Inbox, Barrier, Idempotency, GuardState)]
         RELAY[LiveRelay - PG LISTEN/NOTIFY or Redis]
         BLOB[(BlobStore - MinIO)]
         MAILPIT[Mailpit - local SMTP capture]
@@ -690,7 +812,6 @@ Journal, SemanticView, Inbox, Barrier, Idempotency, GuardState)]
     FRONT_DESK -.MCP.-> TRIPS_VIEW
     WEB_PORTAL -.REST.-> TRIPS_VIEW
     CHAT_CH <-.-> RELAY
-    WEB_PORTAL <-.-> RELAY
     EMAIL_CH -.SMTP.-> MAILPIT
     SUPPORT_ADAPTER -.HTTP.-> SUPPORT
     CLAIM_CHECK -.S3.-> BLOB
@@ -716,10 +837,13 @@ Identity conventions, in the book's order of introduction:
   one-column simple. The book explains this reasoning where CloudEvents is introduced
   (`ch02_semantic_data_contracts`).
 * **Causation:** a reply carries the globally unique id of its request. Ch 1's
-  `ItineraryProposed` holds the `ItineraryRequested` id as a `request_id` payload field, and the
+  `PlanProposed` holds the `PlanRequested` id as a `request_id` payload field, and the
   demo script matches on it. `ch02_correlation_id` promotes it to a `causationid` extension
   attribute (one attribute, since ids are globally unique); ch 14's `traceparent` carries
-  parent identity for observability, not business causation.
+  parent identity for observability, not business causation. Every event of one activation
+  has the same cause, the event that activated it: the plan requests published beside
+  `booking.TripCreated` are its siblings, caused by the customer's `TripRequested`, and not
+  its children.
 * **`correlationid`:** the workflow's label (`ch02_correlation_id`), an id of its own,
   generated by whoever starts the workflow (the customer channel at the customer's request,
   or the demo script that stands in for it) and
@@ -733,13 +857,15 @@ Identity conventions, in the book's order of introduction:
   event to every fact an activation answers with, and an inbound event carrying none starts a
   workflow labelled by its own id.
 * **`partitionkey`:** the standard CloudEvents partitioning extension, optional on an event and
-  read from the event's own data: the value of the field named by its class's `order_per`, so
-  every publisher of an event computes the same key. A class with an order to keep declares
-  the field from its first appearance (the planning events from the ch 2 practical), and the
+  read from the event's own data: the value of the field named by its class's `order_per`, or,
+  for a key of several fields, the JSON array of their values (`[42,1]` for trip 42's item 1),
+  so every publisher of an event computes the same key. A class with an order to keep declares
+  the fields from its first appearance (the planning events from the ch 2 practical), and the
   book teaches ordering in ch 5 (`ch05_order_per_key`). The key is the id of the subject the event is
-  ordered within: the trip's id on every booking, planning, servicing, and policy fact and on the platform's
-  `system.LivelockDetected` (a
-  proposal is identified by its `proposal_id` and ordered within its trip), `customer_id` on
+  ordered within: the trip's id on every booking, servicing, and policy fact and on the platform's
+  `system.LivelockDetected`; the trip and the item on planning's events
+  (`order_per=("trip_id", "item")`), so the requests and answers of one item are handled in
+  order and several items of one trip are planned at once; `customer_id` on
   every `customer.*` fact, `negotiation_id` on `booking.RateNegotiationRequested` (ch 7, so that
   one trip's negotiations run side by side), `ticket_id` on
   `support.*` facts, `customer_id` on `booking.TripRequested` and `booking.TripRequestRejected` (the customer is
@@ -764,24 +890,36 @@ Identity conventions, in the book's order of introduction:
   causation pointing at the request, and is the first event keyed by it; `TripRequested` itself
   is keyed by `customer_id`, and `id` and `partitionkey` never coincide on any event.
   The requester generates only its event id and learns the trip's id from `TripCreated`, matched by
-  correlation id in the ch 3 script (one request per workflow). From ch 4 `FrontDesk` records
-  each `TripCreated` as a link between the workflow's correlation id and the trip, many to
-  many, because one customer message may open several trips under one correlation id
-  (`MessageLog.link_trip`, `06_customer_relations.adoc`). In ch 1 and 2, with no Booking agent, the demo script generates a timestamp-based
-  integer for its `planning.ItineraryRequested`. Store-generated identity is a choice: the id
+  correlation id in the ch 3 script (one request per workflow). From ch 4 `FrontDesk` keeps no
+  link from a trip to a conversation: it finds the customer's message that started a fact's
+  workflow among its own stored messages, by the correlation id copied to the fact
+  (`06_customer_relations.adoc`). In ch 1 and 2, with no Booking agent, the demo script generates a timestamp-based
+  integer for its `planning.PlanRequested`. Store-generated identity is a choice: the id
   exists before the creation event is built, and from ch 8 inside the transaction that writes
   the outbox row; ch 15's managed document store adapters (`DynamoStateStore`,
   `FirestoreStateStore`) allocate sequential integer ids via an atomic counter item (`ADD next_id
   :one` / `FieldValue.increment(1)`) so `int` key contracts remain identical across backends. A
   trip's id identifies and never authorizes (ch 13); a sequential id is guessable, which is why
   both `BookingAgent` and `TripsView` verify `trip.customer_id == customer_id`.
-* **A proposal's id** is a UUID generated by the Planner when it publishes, carried on
-  `planning.ItineraryProposed` as `proposal_id` from the ch 2 contract on (ch 1's plain
-  Planner replies with the free-form `request_id` its chapter shows). The Planner owns the
-  Proposal and has no durable store until ch 8 (its proposals are kept in memory behind the
-  store port), so it assigns identity itself, the other way an owner
-  can. The event has its own id, with causation pointing at the request.
-  `booking.ItineraryApproved` names the proposal by its id and the chosen itinerary by its rank.
+* **Numbers within the trip:** requirements, parties, and items are numbered within their
+  trip, not across the system. The requirements' number in force is the trip's `requirements_revision`,
+  carried by booking's facts and by a change request; the Trip refuses a change composed
+  against an older revision. Party and item numbers are stated by the caller and checked by
+  the Trip: a first request numbers them from 1, and a change keeps every existing number and
+  gives a new party or item the next number never used in any requirements of the trip, so a
+  dropped item's number is never given again. Booking's contract refers to parties and items
+  by number, and a plan request names its item by `trip_id` and `item`.
+* **A plan** is identified by the `request_id` of its plan request. The Booking agent
+  generates a request id for each plan request; planning's answer carries it, the Plan state
+  stored by booking is identified by it, and a proposal names its source plans by it. Planning
+  generates no identity of its own and keeps no record (ch 1's plain Planner replies with the
+  free-form `request_id` shown in its chapter). The answer's event has an id of its own, with
+  causation pointing at the request.
+* **A proposal** is identified by the trip and its number within the trip, generated by the
+  Booking agent in order of recording; booking's requests and facts name
+  it by `trip_id` and `proposal`, and an option within it by `rank`.
+  `booking.ItineraryApproved` names the proposal by its number and the chosen option by its
+  rank.
 * **`promptversion` and `modelversion`** (from ch 10): stamped by the activator on every event
   an agent publishes, from the agent's own configuration. No consumer reads them to act; the
   dead-letter tooling, the replay script, and the audit record read them to answer "which
@@ -797,7 +935,7 @@ Identity conventions, in the book's order of introduction:
   have no store, carry ids generated by the demo script outside that range, and have no
   reference. The two notations are one identity, and one rule divides their use. `trip_id`,
   the integer, is used for everything inside the system: event fields and the partition key,
-  the store's key, `contextpath`, the `MessageLog` ref, and the logs. The reference is used
+  the store's key, `contextpath`, and the logs. The reference is used
   for everything a person reads or types, and in whatever a model writes for a person or reads from one: message
   texts, the email subject, the parameters of `FrontDesk`'s tools, whose Python converts
   the reference and checks ownership, and the Booking agent's question to the customer
@@ -810,8 +948,8 @@ Identity conventions, in the book's order of introduction:
   `proposal_reference`, from ch 3; `booking.RebookingProposed` (ch 9) carries one of the same
   form. The alphabet has no dash, so the form parses without ambiguity, and no other
   identifier of the design has this shape. Every message delivering a proposal shows it, and
-  from ch 4 `FrontDesk` resolves it to the `proposal_id` and never guesses a proposal
-  (`06_customer_relations.adoc`, Which Proposal a Reply Names).
+  from ch 4 the Python of `FrontDesk`'s tools converts it to the trip and the proposal's number
+  and never guesses a proposal (`06_customer_relations.adoc`).
 * **`contextpath`** (from ch 7.5): hierarchical context scoping on the trip's id, e.g.
   `/trips/{trip_id}/paris/hotel`.
 * **`identitytoken`** (from ch 13): a signed identity extension attribute per agent whose
@@ -824,23 +962,27 @@ Identity conventions, in the book's order of introduction:
 
 Agents exist only where non-deterministic reasoning is genuinely needed: where inputs are
 unstructured or the decision is open-ended. That is conversational dialogue and open-host
-delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's reading of the customer's reply against the
-proposal and, later, its re-plan brief and its approval brief,
-the Planner's composition of ranked itineraries and its sub-agents'
-judgement over routes and hotels, the Negotiator's argument with a hotel's agent, the crew's
+delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's scoping of the travellers' free-text
+wishes to the trip's items and its composition of whole-trip options from every item's
+alternatives, weighing several parties' wishes against each other, and later its approval
+brief, the Planner's briefing of an item's search from the item's wishes and its ordering of
+the offers found, the Negotiator's argument with a hotel's agent, the crew's
 inspiration, the Recovery agent's compensation plan, the Monitor's impact judgement, and the
 Rental Car agent joining a flow with no orchestrator behind it. Everything else is deterministic
 code or a simulated vendor, and the same test applies step by step inside an agent: the
-Booking agent's validation, its bookkeeping (recording the trip, recording a proposal,
-`ProposalReady`), and its reservation calls are deterministic steps that make no LLM call, as
-the Planner's validator node is a deterministic node in its graph; the Policy Gate, the payment
+Booking agent's validation, its bookkeeping (recording the trip, the plan requests, recording
+each plan), its verification of every option named by its model (the dates line up, every
+budget holds) with the price added up, the combinations computed for its rule's fallback and
+for a question, and its reservation calls are deterministic steps that make no LLM call, as
+the Planner's routing node and its validator are deterministic nodes in its graph; the Policy Gate, the payment
 provider adapter, the projections, and every simulator are deterministic components. Reasoning
 proposes; a deterministic owner commits. In the Booking agent both halves live in one
-component: the LLM proposes which of the Trip's intent-named operations to call, and the
-operation enforces the invariant and commits (decided 2026-10-06).
+component: the LLM proposes which of the Trip's intent-named operations to call (it names the
+options, and code verifies each one), and the operation enforces the invariant and commits
+(decided 2026-10-06).
 
 Chapter 1's request-response scenario and its cascade figure use design-true components only:
-the Booking agent calls the Itinerary Planner agent, the Planner calls the Airline Reservation
+the Booking agent calls the Planner agent, the Planner calls the Airline Reservation
 System and the Hotel Reservation System in parallel, and a slow Airline Reservation System is
 the callee that blocks the healthy chain above it (the slow-vendor mode ch 11's supplier breaker
 later answers). The outage is the Planner's: dead for 20 minutes, it is the subscriber that
@@ -898,127 +1040,145 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 |===
 | Agent | Type | Framework | Chapter | Responsibility
 
-| Itinerary Planner agent
+| Planner agent
 | Tool-Using
 | py (ch 1), LangGraph (from ch 2)
 | 1 (plain), replaced 2
-| The planning context's agent and the Proposal's one writer. Consumes `planning.ItineraryRequested`,
-  its only inbound request, and, once it keeps its store, `booking.ItineraryApproved` (to mark
-  the chosen itinerary), and nothing else. Inside one LangGraph graph: a planner node, a
-  flight-search sub-agent that
-  searches each requested origin-destination, across the airports of a city code and with or
-  without a stop, on the date the planner node settled; a hotel-search sub-agent that matches the customer's preferences per stay
-  against the hotel sim's inventory over MCP, weighing the sim's rooms-left field, and from
-  ch 7 flags an offer as the last room and carries a backup on the stay item;
-  a join assembling the candidate itineraries in code; and a deterministic validator node
-  that rejects anything breaking a hard constraint (never the model), after which the
-  planner node ranks one to three itineraries and writes a rationale for each. The division
-  of labour inside is fixed: code fetches and code
-  carries the facts, and the model only judges. The planner node briefs the two searches
-  (the date, the stops allowed, and price limits per origin-destination, a spending limit and
-  an area per stay, and one
-  note on what to favour); each search queries its supplier in code, applies the limits in
-  code, and asks the model, given the customer's preferences, the note, and the area, which
-  of the offers returned to keep, best first, falling back to price when the model names an
-  offer nobody made; the join assembles up to three candidates in code from the suppliers' offers exactly as
-  made: cheapest and fastest by arithmetic over every offer that fit the brief, so they are
-  the same on every run, and the searches' own first picks as best value; the validator
-  checks the budget, the order of the flights, and the offers' validity; and it always
-  hands back to the planner, which briefs again with the problems it was told, up to three
-  attempts, or ranks the survivors and proposes; out of attempts, it proposes the nearest
-  candidates it found. Where a journey has a window, the dates are
-  settled before either search starts, because a hotel's price depends on its nights: the
-  planner node asks the airline for the lowest fare on each date of the window (the
-  industry's calendar shopping), its brief names the date to search, and each stay begins
-  with the journey before it and ends with the journey after it. A date outside the window,
-  or dates leaving a stay without a night, are replaced in code by the requested dates. So a price or a flight time in a proposal
-  is never something a model retyped, and the graph has the five nodes 2.2 draws. It consults the Destination Research agent's tool (ch 6), and
+| The planning context's agent: it plans one item of a trip per request and keeps no record of
+  its plans. Consumes `planning.PlanRequested`, its only inbound request, and nothing else.
+  Inside one LangGraph graph, a first node reads the request's `wanted.kind` and routes to the
+  flights specialist or the stays specialist; each specialist is a planner node, a search, a
+  deterministic validator, and a rank node, and the flights specialist plans every journey of
+  the item and returns whole tickets. The division of labour inside is fixed: code fetches and
+  code carries the facts, and the model only judges, in two steps. The brief: the planner node
+  reads the request's preferences text (the item's wishes and the wishes judged across the
+  trip, composed by booking) and writes the limits of the search (the stops allowed, a price
+  limit, an area hint, the date within a window), a limit only for a wish stated as a must and
+  never for a liking, because a limit removes offers needed for a trade-off. Each search
+  queries its supplier in code and applies the limits in code; a limited search that finds
+  nothing runs again without that limit, and the plan's note says that the must could not be
+  met. The order: the rank node is sent the offers found, each with a code, and the
+  preferences text, and names up to ten offers to put first, best first, each with a
+  one-sentence reason; code places the named offers first and the others after them, cheapest
+  first. A plan holds at most 64 alternatives: under that cap every offer found is put forward
+  in that order and nothing is dropped; above it the first 64 are kept, always including the
+  cheapest, the fastest, and the best value on the dates asked for. A ticket may mix fare
+  brands, one per journey. Above 100 whole tickets, the rank node is sent each journey's offers
+  and names up to five per journey, and code builds the tickets from the named offers, then
+  from the others. With a window, a specialist searches every date of the window, and after
+  the alternatives on the dates asked for lists the cheapest ticket of each other combination of
+  dates, cheapest first; a stay's hotels are taken from the whole window and ordered by their
+  distance in days from the dates asked for, then by price. Where a stay states no number of
+  rooms, the stays specialist searches in code the smallest number of rooms accepted by the
+  supplier for the item's travellers and the next two numbers above it, never more rooms than
+  adults, and puts forward the offers of each, so the plan's stay items differ in their rooms
+  and the two model steps weigh a wish about sharing as any other wish. The stays specialist weighs the
+  sim's rooms-left field, and from ch 7 flags an offer as the last room and carries a backup on
+  the stay item. Code sets each alternative's basis (cheapest; fastest, the least total time of
+  the ticket's journeys; best value, the cheapest ticket of nonstop journeys or the cheapest
+  stay of at least four stars), and the validator checks the order of the journeys (a journey
+  departs after the one before it lands), a budget placed on the item, and the offers'
+  validity. So a price or a flight time in a plan is never retyped by a model. A plan
+  over 512 KB is cut from the end of its list, and a supplier offering nothing ends in a plan
+  with no alternative and its reason. When a model call raises and no fallback model answers,
+  the Planner writes no limit, orders by price, and its note says that the wishes were not
+  weighed. It consults the Destination Research agent's tool (ch 6), and
   the flight search reaches the Airline Reservation System sim over REST. It publishes
-  `planning.ItineraryProposed`, each proposal immutable and keyed by the trip's id, and places no
+  `planning.PlanProposed`, each plan immutable and keyed by the trip and the item, and places no
   holds; the activator publishes the typed answer found in the graph's final state, the one
   class in its `produces`
   (`04_implementation_design.adoc`, The Agent Activator). Its checkpoint is private to the
-  graph, kept per trip, and a new request for the trip starts from a clean state; its
-  hydration port is empty until ch 6's
+  graph, kept under the request's key, and a new request for the item starts from a clean
+  state; its hydration port is empty until ch 6's
   compose file selects the `SemanticViewStore` adapter. From ch 7 its own request type is
-  declared interrupting for its key: a newer request for the same trip arriving mid-run is taken from
+  declared interrupting for its key: a newer request for the same item arriving mid-run is taken from
   the lane's pending queue between steps, the run is abandoned, the older request is answered
-  with `planning.ItineraryRequestSuperseded`, and the newer one starts from a clean state, as
-  every request does;
-  a partial re-plan carries over the items named as unchanged on the request. On a
-  re-request it reads its own store for what it already proposed, once the store is built
-  (The Proposal, above). Its prompts are versioned files selected by `PROMPT_VERSION`, the subject
-  of ch 10's replay. The ch 1 Planner is a plain loop over LiteLLM answering a free-form
-  request with the proposal's shape, one itinerary and no offers; it stays in the tree as
+  with `planning.PlanRequestSuperseded`, and the newer one starts from a clean state, as
+  every request does. Its prompts are versioned files selected by `PROMPT_VERSION`, the subject
+  of ch 10's replay. The ch 1 Planner is a plain loop over LiteLLM answering a plan request
+  with the plan's shape, one alternative and no offers; it stays in the tree as
   ch 1's artifact.
 
 | Booking agent
 | Tool-Using; Durable from 8
 | ADK
 | 3
-| The booking context's agent, the Trip's one writer, and the orchestrator of W1, event-only:
-  it has no HTTP surface of its own beyond the ADK host's, and consumes booking's types and
-  planning's answers. It is an ADK custom
-  agent that dispatches on the inbound event's class: bookkeeping events run with no
-  LLM call, and events carrying judgement run an `LlmAgent` sub-agent whose tools
-  are the Trip's intent-named operations. The Trip decides (an operation checks its invariants
-  in memory and returns the event), the store writes (the activator loads the Trip before the activation and commits
-  it after, so the agent never meets the store), and the activator publishes the one event the activation returns; a refused
-  operation returns to the LLM as the tool's result. Until ch 7's reservation step, every
-  activation is one event in, one
-  event out, and the agent reaches its next activation by consuming its own `booking.TripCreated`,
-  `booking.ItineraryRejected`, and `booking.TripChanged`. Which events carry judgement follows
-  the realism rule, event by event. On
-  `TripRequested` it checks the request as a business
-  request (dates after today and in order, every stay checking out after it checks in, a
-  budget above nothing or an explicit "no limit"), in code; at least one origin-destination
-  and the party stated are the contract's checks, made at the activator's boundary before
-  the agent runs. A request that fails the business checks gets
-  `TripRequestRejected`, and one that passes
-  is recorded as the Trip under a store-assigned id (the `StateStore`, a PostgreSQL row
-  from ch 3), announced by `TripCreated`, and sent to planning as
-  `planning.ItineraryRequested`. On `planning.ItineraryProposed` it records the proposal
-  as received (event-carried state), numbers it, and publishes `ProposalReady` with its
-  proposal reference, at once until ch 7. From ch 7 it publishes one
-  `booking.RateNegotiationRequested` per distinct stay in that activation, and publishes
-  `ProposalReady` when the barrier has collected the `RateNegotiated` answering each request; on
-  `planning.ItineraryRequestSuperseded` it stops expecting that proposal. From ch 4 (behind
-  `CUSTOMER_RELATIONS_ENABLED=1`) it enforces pre-LLM ownership and closed-status guards
-  (`TripActionRefused`), checks `Offer.valid_until` across all accumulated proposals, accepts
-  deterministic `OptionSelected` from `WebPortal` (ch 5, translating `Refused` to
-  `TripActionRefused`), and handles empty-offer `ItineraryProposed` as `ClarificationRequested`.
-  On `CustomerReplied`,
-  its first reasoning step, the sub-agent reads the customer's words against the accumulated
-  proposals and
-  the trip's requirements as they now stand and calls one operation: `ItineraryApproved` (the
-  proposal and the rank, resolved from the customer's description of the itinerary),
-  `ItineraryRejected` (the reason), `TripChanged` (the changed requirements, including
-  `preferences` from ch 4), or, when the reply
-  does not settle it, `ClarificationRequested` (what is unclear and the options), which puts
-  the trip in the awaiting-clarification status read by the next reply (or preserves
-  `"requested"` / `"planning"` on mid-planning questions); the aggregate caps
-  clarifications (`CLARIFICATION_CAP`, three by default), and the agent never
-  guesses on the trip. After a rejection or a
-  change it asks planning again with the requirements as they now stand and the reason (from
-  ch 7 naming the items that carry over, the re-plan brief being a reasoning step from then
-  on). It runs the reservation step from ch 7 as intent-named aggregate operations: it reserves
-  what the accepted itinerary contains, from the proposal it received, on the Airline and Hotel
+| The booking context's agent, the Trip's one writer, and the coordinator of W1, event-only:
+  it has no HTTP surface of its own beyond the ADK host's, and consumes booking's requests
+  (`TripRequested`, `TripChangeRequested`, `ProposalRejected`, `OptionSelected`) and
+  planning's answers, never its own facts. It is an ADK custom agent with a dispatch in code:
+  the checks, then the scoping turn where one is due, then the plan requests, or the
+  combination and the proposing turn. Two `LlmAgent` sub-agents hold the model's part, with
+  the Trip's intent-named operations as their tools: `scope` calls the operation `scope`, and
+  `propose` calls `present` or `request_clarification`. The Trip decides (an operation checks
+  its invariants in memory and returns its events), the store writes (the activator loads the
+  Trip before the activation and commits it after, with any Plan created in the activation, so
+  the agent never meets the store), and the activator publishes the activation's events, code's
+  first and then the one event of the model's accepted call. A refused operation returns to
+  the model as the tool's result. A turn ending with no accepted call (no call, or three
+  refused responses) falls back to code's rule, and so does a model call that raises when no
+  fallback model answers, the answer then saying that the wishes were not weighed. Each model
+  request holds the text built by code for its turn and no event's payload. Which steps carry
+  judgement follows the realism rule, step by step. On `TripRequested` it checks the
+  requirements in code (the numbering, every party named by an item, dates after today and in
+  order, a participation's dates inside its item's, budgets above nothing and naming existing
+  items, a window of at most three days each way, no ambiguous link between a stay and its
+  journeys); the contract's checks are made at the activator's boundary before the agent runs.
+  A request that fails the checks gets `TripRequestRejected`. Otherwise, where the
+  requirements hold free text, the scoping turn runs: the model breaks the travellers' text
+  into wishes and decides, for each wish and each item, whether the wish applies to that item,
+  or marks the wish as judged across the trip. The Trip is recorded under a store-assigned id
+  (the `StateStore`, a PostgreSQL row from ch 3), and `TripCreated` is published together
+  with one `planning.PlanRequested` per item, in the same activation, each request carrying
+  its item's wishes and the trip-wide wishes as its preferences text, so no request about the
+  trip can arrive between a fact and the planning caused by it. On `planning.PlanProposed` it
+  records the answer as a Plan, a state of its own, and waits while answers of other items are
+  awaited; answers for several items of one trip run at once, and the version check with its
+  rerun settles them. With no answer awaited it combines: an item with a lapsed offer in its
+  plan is planned again, once per customer request; code computes whether any combination is
+  valid (the dates line up, every budget holds) and the cheapest, the fastest, and the
+  best-value one; then the proposing turn is shown every item's alternatives in the Planner's
+  order (at most 80 in all), the wishes as scoped, and the travellers' own text, and names up
+  to ten options, one alternative per item each, best first, each saying which wishes it gives
+  up. Code verifies every option named (the dates line up, every budget holds), adds up its
+  price, and publishes `ProposalReady` with the proposal's number and reference; where every
+  item has one alternative, the proposal is published without the model. When no combination
+  is valid, the turn asks instead (`ClarificationRequested`, with typed trade-offs and the
+  cause filled by code), and the number of questions has no cap. On `OptionSelected` it
+  approves (`ItineraryApproved`), putting the proposal's requirements in force and copying the
+  option's alternatives into the Trip, or refuses an option holding an expired offer with
+  `TripActionRefused` and plans the expired items again for a fresh proposal. On
+  `ProposalRejected` it records the rejected options with the customer's reason, publishes
+  `ItineraryRejected`, and runs a new proposing turn, told the rejected options; a rejection
+  plans nothing again except items holding lapsed offers. On `TripChangeRequested` it refuses a
+  change composed against an older revision, puts the new requirements in force (scoped again
+  where the free text, the parties, or the items change), and publishes `TripChanged` together
+  with the plan requests of every item with a changed brief. Every request about a trip is
+  refused with `TripActionRefused` when its `customer_id` is not the trip's, and then when the
+  trip is approved. From ch 7 it publishes one
+  `booking.RateNegotiationRequested` per distinct stay of the options named by the proposing
+  turn, and publishes
+  `ProposalReady` when the barrier has collected the `RateNegotiated` answering each request; a
+  `planning.PlanRequestSuperseded` answers a request no longer awaited by the Trip and changes
+  nothing. It runs the reservation step from ch 7 as intent-named aggregate operations: it reserves
+  the items of the accepted option, from the alternatives copied into the Trip, on the Airline and Hotel
   Reservation System sims (`FlightReserved`, `HotelReserved`, holds with an expiry, at the
   negotiated rate where one was won), on `ReservationFailed` reserves the
   stay item's backup where one exists, by rule and with no LLM call (`FrontDesk` tells the
-  customer of every failed hold; with no backup the customer steers a partial re-plan), and records the car
+  customer of every failed hold; with no backup the customer steers a partial re-plan, in which
+  an item kept is one with a standing reservation, and only the other items are planned again), and records the car
   (`CarReserved`). From ch 8 it owns the trip's workflow: macro-state in
   the `StateStore`, the wait for `policy.PolicyCheckPassed` or the manager's decision,
-  `ApprovalRequested` through the outbox with the approval brief composed by the sub-agent (the
-  semantic checkpoint), `HandoffRequested` when the clarification cap is reached or policy is
-  rejected, `DisruptionAlerted` on `servicing.TravelRiskDetected`, the timeouts through the
+  `ApprovalRequested` through the outbox with the approval brief composed by a sub-agent (the
+  semantic checkpoint), `HandoffRequested` on policy
+  escalation, `DisruptionAlerted` on `servicing.TravelRiskDetected`, the timeouts through the
   `EventScheduler` (`PlanningTimedOut`, the manager's 48 hours `ApprovalTimedOut`, and
   `CustomerFollowUpDue` scheduled from its own `ProposalReady` emitting `FollowUpRequested`) and
   the choice each forces when
   it fires (a nudge, or the holds released), and `TripConfirmed` repeating the trip
   reference; in ch 9 the recording of `servicing.HotelSoldOut` and the request for the
   entitlement (`policy.EntitlementRequested`), then on `policy.EntitlementDetermined` the
-  rebooking request to planning and the request for the compensation draft
+  rebooking's plan requests and the request for the compensation draft
   (`servicing.CompensationRequested`), `RebookingProposed` after the barrier, on the
   platform's `system.LivelockDetected` the negotiation recorded as abandoned and the draft
   requested again, the deterministic compensation step applying
@@ -1030,7 +1190,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   its lifespan, the first attachment inside a framework's own app; its ADK session, keyed by
   the trip like every activation's, is its private working memory and the trip's reasoning
   trace, never re-sent to the LLM, and the Trip is persisted only in the `StateStore`. In ch 1 and 2 the demo script
-  publishes `ItineraryRequested` directly as booking's stand-in.
+  publishes `PlanRequested` directly as booking's stand-in.
 
 | FrontDesk
 | Tool-Using
@@ -1039,18 +1199,34 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | Customer Relations' headless conversational agent (`Agent(..., output_type=str)` over
   PydanticAI `FunctionModel` and LiteLLM), holding zero HTTP or WebSocket routes (`ChatChannel`,
   `WebPortal`, `EmailChannel`, and `SmsChannel` own external transports; see
-  `06_customer_relations.adoc`). Owns the `Customer` aggregate in `StateStore(table="customers")`
-  paired with `MessageLog(table="messages")` inside one `customer` schema `Journal`
-  (`"FrontDesk:customers"`). Consumes conversational turns (`ChatCustomerSent` in ch 4;
-  `EmailCustomerSent` and `SmsCustomerSent` in ch 5; one message is one turn), answers greetings, out-of-scope refusals, slot
-  gathering, local `lookup_agency_faq`, and read-only `TripsView` `/mcp` status lookups inside the
-  turn, stages open-host requests (`booking.TripRequested`, `booking.CustomerReplied`,
-  `destination.InspirationRequested`, `support.SupportRequested`, plus ch 7
-  `customer.PreferencesUpdated`) enforced by a grounding `@agent.output_validator`, translates `PortalActionClicked`
-  deterministically into `booking.OptionSelected` (ch 5), and delivers the `booking.*`,
-  `destination.*`, and `support.*` notifications, republished by its stateless `intake` stage as
-  mirrored `customer.*` events keyed by `customer_id`, across `customer.*FrontDeskSent` events. In ch 3 the demo script stands in
-  for it.
+  `06_customer_relations.adoc`). Owns the `Customer` aggregate in `StateStore(table="customers")`,
+  with each message a state of its own (`messages` table) created with the `Customer` and
+  committed with it, and each handled-event note recorded under the label of its state's
+  table. One activator. A chat message takes two activations: the first, on
+  `ChatCustomerSent`, runs no model, stores the message with the next `seq`, and publishes
+  `customer.ChatCustomerReceived`; the second, on that event, reads the customer's stored
+  messages, runs the model turn, stores the reply, and publishes `ChatFrontDeskSent`. Email
+  and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and acts on the message
+  that caused it, and on no later message of the customer; it is sent the latest 20 messages up
+  to that one and every message sent by `FrontDesk` since, and its tool
+  `read_earlier_messages` reads further back. Inside the turn it answers greetings,
+  out-of-scope refusals, slot gathering, and the agency's FAQ (`lookup_agency_faq`), reads trips from `TripsView`'s `/mcp`
+  (`list_customer_trips`, `get_trip`), and sends open-host requests through typed tools
+  (`open_trip_request`, `change_trip`, `take_tradeoff`, `reject_proposal`, `propose_selection`,
+  `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
+  the customer, converts references, reads the revision, and composes whole requirements from
+  typed deltas; a grounding `@agent.output_validator` checks the reply against what was sent,
+  and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelected` is sent
+  only after a restatement of the selection, written by code, and the customer's confirmation
+  in a later message, under four conditions checked in code; a change, a rejection, and a
+  trade-off are sent directly. It consumes booking's facts about its customers' trips
+  (`TripCreated`, `TripRequestRejected`, `ProposalReady`, `ClarificationRequested`,
+  `ItineraryApproved`, `TripActionRefused`), `destination.SuggestionPackReady`, and
+  `support.SupportTicketResolved` directly, loading the `Customer` by each event's
+  `customer_id`, and tells each fact, stored as a message of its own, on the channel of the
+  customer's message that started its workflow, found among the stored messages by correlation id; a fact of a workflow started by
+  no message of the customer (a script, the portal) is told nothing. In ch 3 the demo script
+  stands in for it.
 
 | Destination Research agent
 | Tool-Using
@@ -1097,10 +1273,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | py
 | 6
 | Agentic CQRS projector: subscribes by exact event type and prunes and
-  summarizes the event log (plus `MessageView.tail` for `/customers/{customer_id}/narrative`)
-  into Materialized Semantic Views through `SemanticViewStore`, comparing narrative
-  summarization against structured experiential learning; `FrontDesk` and `ItineraryPlannerAgent`
-  enable `HYDRATION_ADAPTER=semantic_view` in ch 6. From ch 7 the experiential variant files
+  summarizes the event log (plus the customer's stored messages, read through `StateView`, for
+  `/customers/{customer_id}/narrative`) into Materialized Semantic Views through
+  `SemanticViewStore`, comparing narrative summarization against structured experiential
+  learning; `FrontDesk` and the Planner enable `HYDRATION_ADAPTER=semantic_view` in ch 6. From ch 7 the experiential variant files
   lessons learned under the context path where they were learned (`/trips/*/paris/hotel`).
   Runs beside the ch 1 audit consumer rather than replacing it.
 
@@ -1109,9 +1285,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | ADK (A2A client)
 | 7
 | Booking's edge with the hotels' agents. Consumes `booking.RateNegotiationRequested`, its one
-  inbound request type, and no longer `planning.ItineraryProposed`: the Booking agent publishes one
-  request per distinct stay across a recorded proposal's itineraries (the same hotel on the same
-  dates in two itineraries is one request), and each request is one negotiation in its own
+  inbound request type, and no planning event: the Booking agent publishes one
+  request per distinct stay across the options of a proposal (the same hotel on the same
+  dates in two options is one request), and each request is one negotiation in its own
   activation over A2A with that
   hotel's agent,
   for several turns: ask, counter, push, final. Its brief is narrow by construction: room,
@@ -1137,7 +1313,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | py
 | 7
 | Pure choreography demo; nobody orchestrates it. Reacts to `FlightReserved` by reserving a
-  pay-later car in the class specified by the trip request (or the corporate policy), at the
+  pay-later car in the class asked for by the trip's car item (or the corporate policy), at the
   arrival airport and time, and publishes `CarRentalReserved` with the quoted estimated total;
   on no availability it escalates through a similar class and other vendors before publishing
   `CarRentalUnavailable` for the customer to answer. Cars are reserved by ACRISS class, keyed
@@ -1195,8 +1371,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | ChatChannel
 | 4
 | Customer Relations' Web Chat and Live Event View gateway: resolves `web_account_id` via
-  `StateView(table="customers")`, serves history from `MessageView.tail`, publishes
-  `customer.ChatCustomerSent`, and relays `customer.ChatFrontDeskSent` bubbles across replicas
+  `StateView(table="customers")`, serves history from the customer's stored messages, read
+  through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays `customer.ChatFrontDeskSent` bubbles across replicas
   over `LiveRelay` (`06_customer_relations.adoc`).
 
 | TripsView
@@ -1205,7 +1381,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (committed rows, `version > 0`; the blank `Trip` of a rejected request left out by
   `TripsView`'s own code), exposing REST for `WebPortal` and CLI
   scripts and `/mcp` (`get_trip`, `list_customer_trips`) for `FrontDesk` with zero broker
-  subscriptions and zero LLM calls.
+  subscriptions and zero LLM calls. It offers a trip with its requirements in force, its
+  revision, its proposals, and any open question, and on request with its plans, read through
+  `StateView(table="plans")`.
 
 | Support adapter
 | 4
@@ -1217,8 +1395,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | WebPortal
 | 5
 | Customer Relations' self-service trip UI: renders trip lists and detail pages from `TripsView`
-  REST, publishes `customer.PortalActionClicked` with zero LLM calls, and updates over
-  `LiveRelay` on `customer.PortalFrontDeskSent`.
+  REST and publishes booking's typed requests directly (`booking.TripRequested`,
+  `booking.TripChangeRequested` with any requirements, `booking.ProposalRejected`,
+  `booking.OptionSelected` on the customer's click), with zero LLM calls and no `FrontDesk` between the page and booking.
 
 | EmailChannel
 | 5
@@ -1379,8 +1558,8 @@ outbound email capture.
 
 === Ports and infrastructure
 
-Ports in `lib/agentic_eda`: `EventBroker`, `EventScheduler`, `StateStore`, `StateView`,
-`MessageLog`, `MessageView`, `Journal`, `LiveRelay`, `Hydration` (the Planner's port at
+Ports in `lib/agentic_eda`: `EventBroker`, `EventScheduler`, `StateStore` (with states
+created beside an aggregate and committed with it), `StateView`, `Journal`, `LiveRelay`, `Hydration` (the Planner's port at
 wake-up, loading nothing until ch 6), `SemanticViewStore`, `BlobStore`,
 `InboxStore`, `BarrierStore`, `IdempotencyStore`, and the platform's `GuardStateStore`. The
 low-level design (exact port
@@ -1428,7 +1607,7 @@ abstracting an abstraction. Concretely:
   point their OpenAI-compatible client at a LiteLLM endpoint (CrewAI's own LLM class is built
   on LiteLLM), so either way the model choice stays in config. A graph's nodes are plain
   functions, so the LangGraph Planner calls the LiteLLM SDK from its nodes directly, with the
-  narrow judgement Pydantic class (`Brief`, `Picks`, `Ranking`) as `response_format`, as the ch 1
+  narrow judgement Pydantic class of each step (the brief, the order) as `response_format`, as the ch 1
   Planner calls it in JSON mode: LangGraph
   orchestrates, and no LangChain model or agent wrapper sits between a node and the model,
   which keeps the judgements reliable on a small local model.

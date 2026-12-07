@@ -7,21 +7,22 @@
 // mapping), 04_implementation_design.adoc (ports, activator, layout, and demo conventions),
 // 05_data_consistency_and_state_model.adoc (aggregates, views, and ordering), and
 // 06_customer_relations.adoc (Customer Relations, FrontDesk, and TripsView contracts). This
-// document walks four scenarios across all of them; it specifies nothing of its own.
+// document walks five scenarios across all of them; it specifies nothing of its own.
 
 == Purpose and Rules
 
 The other design documents specify the application one part at a time. This document follows
-the trips of its two customers through all of the parts at once, in four walks, step by step, so that a reader
+the trips of its two customers through all of the parts together, in five walks, step by step, so that a reader
 and a test can check that the parts fit. Each walk is a story of the complete application.
 
 A walk restates facts specified elsewhere, so it is kept thin by three rules:
 
 * **A step says who acts, what goes in and out, and what changes.** The event in, the events
   out, the state written, and what the customer sees. Keys follow the key list of `01`
-  (Identifiers): a `customer.*` event by the customer, a trip's events by the trip, the rate
-  request by its negotiation; a step names a key where the step depends on it. No payload
-  field lists, no counts, no prompts, and no timestamps: those are in the specifications.
+  (Identifiers): a `customer.*` event by the customer, a trip's events by the trip, a
+  `planning.*` event by the trip and the item, the rate request by its negotiation; a step
+  names a key where the step depends on it. No payload field lists, no counts, no prompts,
+  and no timestamps: those are in the specifications.
 * **A step points to its specification** (`02`, `05`, `06`, and so on, with the section) and
   never replaces it. Where a walk and a specification disagree, the specification is right
   and the walk is corrected in the same change.
@@ -30,27 +31,38 @@ A walk restates facts specified elsewhere, so it is kept thin by three rules:
 
 Three things hold in every walk and are not repeated in its steps. The audit consumer records
 every event, and the Observer projects the events naming it in the catalog. Every
-fact of another context listed with `FrontDesk` as a consumer reaches `FrontDesk` through its
-`intake` stage, mirrored under the `customer.` prefix and keyed by `customer_id`
-(`06`, `intake`). And an activation commits its state and the handled event id (for `FrontDesk`,
-with the message log) in one transaction, and publishes its answer after the commit; a fact
+fact of another context listed with `FrontDesk` as a consumer reaches `FrontDesk` directly,
+from its owning context's topic and under its own key: `FrontDesk` loads `Customer` by the
+fact's `customer_id`, stores the message telling it, and tells it on the channel of the
+customer's message that started its workflow, found among the stored messages by the
+workflow's correlation id (`06`, `FrontDesk`; Outbound Channel Routing Matrix). And an
+activation commits its state, the states created with it (the Booking agent's plans,
+`FrontDesk`'s messages), and the handled event id in one transaction, and publishes its
+answer after the commit; a fact
 stated mid-activation through a publish tool or `eda.publish` (the Hotel Negotiator, the
 reservation and compensation steps, the Recovery agent) leaves when it is stated (`04`, The
-Agent Activator; `05`, The Activation Protocol; `06`, Unified `Journal` Fencing).
+Agent Activator; `05`, The Activation Protocol; `06`, The `Message` State, Handled Events per
+Table, and the Commit).
 
-Two parts of the trip workflow occur on every trip and are stated once, in the walk exercising
-them. Between the Planner's proposal and `booking.ProposalReady`, the Booking agent asks for
-the rate of each distinct stay and waits for every answer; a proposal with no stay is ready at
-once (Walk 3, first run, steps 2 to 4; `02`, W1 steps 4 and 5). After an approval, the Policy
+Three parts of the trip workflow occur on every trip and are stated once, in the walk
+exercising them. A customer's message is stored by one activation of `FrontDesk` and handled
+by a second, and the Booking agent scopes the travellers' wishes before the plan requests and
+composes the options in the proposing turn after the answers (Walk 1, steps 2 and 4 to 8;
+`02`, W1 steps 1, 2, and 5). Between the proposing turn and `booking.ProposalReady`, the
+Booking agent asks for the rate of each distinct stay across the proposal's options and waits
+for every answer; a proposal with no stay is ready at once (Walk 3, first run, steps 2 to 4;
+`02`, W1 steps 4 and 5). After an approval, the Policy
 Gate checks it before the reservation step runs: `policy.PolicyCheckPassed`, or the violation
 of Walk 4 (Walk 4, steps 2 to 5; `02`, W1 step 8).
 
 *Cast.* The two pre-seeded customers: Anna Morales (`customer_id = 1`) and David Chen
-(`customer_id = 2`) (`06`, Canonical pre-seeded customer accounts). *Identifiers.* Trip ids
+(`customer_id = 2`) (`06`, Canonical pre-seeded customer accounts). A party's name is a label
+within its trip (`01`, The Trip of Items), so a party named David on Anna's trip is not the
+customer David Chen. *Identifiers.* Trip ids
 are illustrative. Each trip reference below is the value of the reference function for that
 id (`01`, Identifiers): trip 1 is `4SZLCW`, trip 2 is `SGS8YK`, trip 3 is `QF5EL2`, trip 4 is
-`QFREML`, and trip 5 is `GKVL2S`. A proposal reference is the trip reference, a dash, and the
-proposal's number within the trip (`4SZLCW-1`).
+`QFREML`, trip 5 is `GKVL2S`, and trip 6 is `LEFJQ6`. A proposal reference is the trip
+reference, a dash, and the proposal's number within the trip (`4SZLCW-1`).
 
 [cols="2,2,3", options="header"]
 |===
@@ -58,22 +70,28 @@ proposal's number within the trip (`4SZLCW-1`).
 
 | 1. One trip in one chat
 | Anna, Web Chat
-| W1 from request to approval; the `intake` rekey; the trip and proposal references; a reply
-  resolved to its proposal, never guessed; a synchronous read of `TripsView`
+| W1 from request to approval; a message stored, then handled; the scoping and proposing
+  turns; the trip and proposal references; a selection restated and confirmed, never
+  guessed; a synchronous read of `TripsView`
 
-| 2. One trip across channels, with a reply during planning
+| 2. One trip across channels, with a selection during the proposing turn
 | Anna, Web Chat, email, SMS
 | The channel perimeters in code; the proposal reference in an email subject; a version
-  conflict on one trip across two replicas and its rerun
+  conflict on one trip and its rerun
 
 | 3. Negotiation and reservation: the two Paris runs
 | Anna, then David, Web Chat
-| The rate requests and the barrier; a failed hold told to the customer; the partial re-plan;
-  a lesson learned and used
+| The rate requests and the barrier; a failed hold told to the customer; the partial re-plan
+  on items; a lesson learned and used
 
 | 4. Policy approval, then disruption
 | David, Web Chat, SMS, email
 | Human approval through the outbox; confirmation; the orchestrated saga; the livelock path
+
+| 5. Two parties and flexible dates
+| Anna, Web Chat
+| Two parties on one trip; wishes scoped per item; a date window on one journey, planned in
+  one round; an option on the dates asked for and one on a cheaper day
 |===
 
 == Walk 1: One Trip in One Chat
@@ -83,65 +101,100 @@ an approval is walked in Walks 3 and 4.
 
 . *Anna writes in Web Chat.* `ChatChannel` publishes `customer.ChatCustomerSent` (key:
   customer 1), with a derived id scoped to Anna (`06`, `ChatChannel`).
-. *`FrontDesk` answers turn by turn.* Each message is one turn: `FrontDesk` loads `Customer`
-  and the message log, answers greetings and FAQs itself, and asks for what is missing (origin,
-  dates, budget). Each answer is `customer.ChatFrontDeskSent`, delivered by `ChatChannel` (`06`,
-  `FrontDesk`; Conversational Tools).
-. *The requirements are complete.* In that turn `open_trip_request` stages
-  `booking.TripRequested` (key: customer 1, with a generated `conversation_id`), published
-  after the turn commits, beside the reply to Anna (`02`, W1 step 1).
-. *The Booking agent validates and records the Trip.* The request passes the business checks;
-  the store assigns trip 1, and the Booking agent publishes `booking.TripCreated` (key: trip 1,
-  the first event keyed by the trip), carrying the trip reference `4SZLCW` (`02`, W1 step 2;
-  `05`, The Trip's Operations). A request failing the checks gets
-  `booking.TripRequestRejected` instead, delivered to Anna as a question.
-. *`FrontDesk` links the trip.* On `customer.TripCreated` it records the link between the
-  workflow's correlation id and trip 1 in the message log and answers nothing (`06`,
-  `MessageLog.link_trip`).
-. *The Booking agent asks planning.* On its own `booking.TripCreated` it publishes
-  `planning.ItineraryRequested` (key: trip 1) (`02`, W1 step 2).
-. *The Planner proposes.* `planning.ItineraryProposed` (key: trip 1), one to three ranked
-  itineraries with their offers and validity (`02`, W1 step 3).
-. *The Booking agent records the proposal.* It numbers the proposal 1 on the Trip and
-  publishes `booking.ProposalReady` with the proposal reference `4SZLCW-1` (`02`, W1 step 5).
-. *Anna sees the itineraries.* `FrontDesk` delivers them with their validity and the reference
-  `4SZLCW-1`; the outbound message log entry lists `trip:1` and
-  `proposal_reference:4SZLCW-1` (`06`, `MessageView.tail`; References in outbound messages).
-. *Anna asks for an earlier flight.* `FrontDesk` calls `reply_to_trip` with the trip reference
-  `4SZLCW`; Python converts it to trip 1, checks that the trip is Anna's, and resolves the
-  proposal: Anna names none, and the trip has one live proposal, so it is used. `FrontDesk`
-  publishes `booking.CustomerReplied` (key: trip 1) with Anna's words verbatim (`06`, Which
-  Proposal a Reply Names). The Booking agent's model reads the words against the proposal and
-  calls `Trip.change`: `booking.TripChanged`, and on its own event a new
-  `planning.ItineraryRequested`. The Planner answers, and `booking.ProposalReady` carries
-  `4SZLCW-2` (`02`, W1 step 7).
-. *Anna checks whether the first offer is still valid.* `FrontDesk`'s `get_trip_status` reads
+. *`FrontDesk` stores the message, then handles it.* The first activation runs no model: it
+  loads `Customer`, stores the message as a state of its own with the next `seq`, and
+  publishes `customer.ChatCustomerReceived` (key: customer 1). The second, on that event, reads
+  Anna's stored messages and runs the model turn, which answers that message alone: it answers
+  greetings and FAQs itself and asks for what is missing (the travellers, the journeys, the
+  dates, the budget). The reply is stored with the next `seq` and published as
+  `customer.ChatFrontDeskSent`, delivered by `ChatChannel`. Each of Anna's messages takes the
+  same two activations (`06`, `FrontDesk`; Conversational Tools).
+. *The requirements are complete.* In that turn `open_trip_request` takes the parties, the
+  items, the budgets, and Anna's own words; Python numbers the parties and the items and
+  stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
+  party, Anna, and two items, a round-trip ticket (item 1) and a stay at her destination
+  (item 2). It is published after the turn commits, beside the reply to Anna (`02`, W1 step 1;
+  `06`, Conversational Tools).
+. *The Booking agent checks the request and scopes the wishes.* The request passes the
+  business checks, and the store assigns trip 1. Anna's words hold wishes, so the scoping turn
+  runs: the model breaks the text into wishes and decides, for each wish and each item,
+  whether the wish applies to that item, or marks it as judged across the trip; code checks
+  the call and records the wishes on the Trip (`02`, W1 step 2; `05`, The Trip's Operations).
+  A request failing the checks gets `booking.TripRequestRejected` instead, delivered to Anna
+  as a question.
+. *The Booking agent records the Trip and asks planning per item.* In the same activation,
+  committed with the Trip, it publishes `booking.TripCreated` (key: trip 1, the first event
+  keyed by the trip), carrying the trip reference `4SZLCW`, together with one
+  `planning.PlanRequested` per item (keys: trip 1 and item 1, trip 1 and item 2), each
+  carrying its item's wishes and the wishes judged across the trip as its preferences text.
+  The plan requests are caused by `booking.TripRequested`: `booking.TripCreated` is their
+  sibling, not their cause (`02`, W1 step 2; `05`, The operations).
+. *`FrontDesk` tells Anna.* On `booking.TripCreated` it finds Anna's stored message by the
+  workflow's correlation id and tells her on chat, naming the trip by `4SZLCW` (`06`, Outbound
+  Channel Routing Matrix).
+. *The Planner plans each item.* One `planning.PlanProposed` per item, under its request's
+  key: the item's alternatives in the Planner's order, each with its offers and their
+  validity. The two items are planned side by side (`02`, W1 step 3).
+. *The Booking agent collects the answers and proposes.* It records each answer as a Plan, a
+  state of its own created with the Trip; two answers may run at once, and the version check
+  reruns the second commit (`05`, Multiple Replicas of the Same Writer). The activation
+  recording the last answer combines: code computes whether any combination is valid, and in
+  the proposing turn the model names the options, one alternative per item each, best first,
+  each with the wishes given up; code verifies every option and adds up its total. The Booking
+  agent numbers the proposal 1 on the Trip and publishes `booking.ProposalReady` with the
+  proposal reference `4SZLCW-1` (`02`, W1 step 5; `05`, The operations).
+. *Anna sees the options.* `FrontDesk` stores the message and delivers the options on chat,
+  with their validity, the wishes given up by each, and the reference `4SZLCW-1` (`02`, W1 step 6;
+  `06`, Outbound Channel Routing Matrix, References in outbound messages).
+. *Anna asks for a morning flight.* The turn's `change_trip` takes the trip reference
+  `4SZLCW` and a new preferences text; Python converts the reference to trip 1, checks that the
+  trip is Anna's, reads the requirements in force and their revision from `TripsView`,
+  composes the whole revised requirements, and stages `booking.TripChangeRequested` (key:
+  trip 1) (`06`, Conversational Tools). The Booking agent's guards pass and the revision is the one
+  in force; the free text changed, so the scoping turn runs again, and the activation
+  publishes `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each
+  item whose brief changed, committed with the Trip. The Planner answers, the activation
+  recording the last answer runs the proposing turn, and `booking.ProposalReady` carries
+  `4SZLCW-2` (`02`, W1 step 7; `05`, The operations).
+. *Anna checks whether the first offer is still valid.* `FrontDesk`'s `get_trip` reads
   `TripsView` over `/mcp` in the turn, a synchronous query with no event (`06`, Conversational
-  Tools, item 2; `01`, the rule on synchronous queries across contexts).
-. *Anna writes "book the first one, option 2" without a reference.* Two proposals are live and
-  none is named, so `booking.CustomerReplied` carries no `proposal_id`. The Booking agent's
-  model is instructed to choose none: it calls `Trip.request_clarification`, and
-  `booking.ClarificationRequested` asks Anna which proposal she means, naming `4SZLCW-1` and
-  `4SZLCW-2` (`06`, `reply.v2.md`).
-. *Anna answers "4SZLCW-1, option 2".* `reply_to_trip` resolves the named reference to its
-  `proposal_id` among the delivered proposals of trip 1, and `booking.CustomerReplied` carries
-  it. The Booking agent's model calls `Trip.approve` with that id and rank 2; the offers are
-  unexpired, and `booking.ItineraryApproved` is committed. `FrontDesk` tells Anna that her
-  selection is recorded (`02`, W1 step 7; `05`, The Trip's Operations).
+  Tools, item 3; `01`, the rule on synchronous queries across contexts).
+. *Anna writes "book the first one, option 2" without a reference.* Two proposals are live
+  and none is named, so the model asks which one is meant, and nothing is staged (`06`, Which
+  Proposal a Reply Names).
+. *Anna answers "4SZLCW-1, option 2".* `propose_selection` takes the reference and rank 2;
+  Python looks the reference up among the proposals of Anna's trips in `TripsView` and records
+  the selection as pending on `Customer`, and the turn's reply is the restatement as code
+  wrote it: the reference, the option's picks and total, and the wishes given up. Nothing is sent
+  to booking (`06`, Confirming a Selection).
+. *Anna confirms.* Her next message ("yes") gets a turn of its own, and `confirm_selection`
+  stages `booking.OptionSelected` (key: trip 1; proposal 1, rank 2), with an id generated from
+  her message, because the four conditions hold: a pending selection, the restatement as the
+  last message sent to Anna, no `propose_selection` in this turn, and her message sent after
+  the restatement was saved (`06`, Confirming a Selection). The Booking agent's guards pass.
+  Proposal 1 answers revision 1, so it is a past proposal; its option holds no expired offer,
+  so `booking.ItineraryApproved` is committed, naming proposal 1 and rank 2 and putting
+  revision 1 back in force. `FrontDesk` tells Anna that her selection is recorded (`02`, W1
+  step 7; `05`, The operations, A selection, case by case).
 
-*What a test checks:* one `booking.TripRequested`, one `booking.TripCreated`, two proposals
-numbered 1 and 2, no `booking.CustomerReplied` carrying a guessed `proposal_id`, and one
-`booking.ItineraryApproved` naming proposal 1 and rank 2. Covers the trip part of design 06's
+*What a test checks:* one `booking.TripRequested`; one `booking.TripCreated`, published with
+one `planning.PlanRequested` per item, each caused by the `booking.TripRequested`; each of
+Anna's messages stored before its turn runs; two proposals numbered 1 and 2; no
+`booking.OptionSelected` before Anna's confirming message; and one `booking.ItineraryApproved`
+naming proposal 1 and rank 2, with revision 1 in force. Covers the trip part of design 06's
 Scenario 1, up to the approval; its refusal of an off-topic request and its inspiration
 request are not walked.
 
-== Walk 2: One Trip Across Channels, With a Reply During Planning
+== Walk 2: One Trip Across Channels, With a Selection During the Proposing Turn
 
-Anna opens a trip in Web Chat, changes it by SMS, and approves it by email. Every agency
-component runs two replicas, and the Kafka topics have three partitions, so the topics of one
-trip can reach different replicas (`04`, the partition count).
+Anna opens a trip in Web Chat, changes it by SMS, and then selects by email from the first
+proposal while the change is being proposed. Every agency component runs two replicas, and
+the Kafka topics have three partitions, so the topics of one trip can reach different
+replicas (`04`, the partition count); inside one replica the events of different keys run at
+once (`05`, Multiple Replicas of the Same Writer).
 
-. *Anna opens trip 2 in Web Chat and closes the browser.* Steps 1 to 8 of Walk 1 run again:
+. *Anna opens trip 2 in Web Chat and closes the browser.* Steps 1 to 9 of Walk 1 run again,
+  with the scoping turn before the plan requests and the proposing turn after the answers:
   trip 2 is `SGS8YK`, and `booking.ProposalReady` carries `SGS8YK-1`.
 . *The proposal reaches Anna on two channels.* The originating channel is chat, so `FrontDesk`
   delivers on chat and, with `EMAIL_OUTREACH_ENABLED=1`, sends `customer.EmailFrontDeskSent`
@@ -150,47 +203,57 @@ trip can reach different replicas (`04`, the partition count).
 . *Next morning Anna asks by SMS to leave a day later.* `SmsChannel` resolves her phone number
   in `CustomerDirectory` and publishes `customer.SmsCustomerSent` (key: customer 1) directly. A
   number of no customer gets a fixed refusal at the webhook and no event (`06`, `SmsChannel`).
-  `FrontDesk` runs the message as one turn: `booking.CustomerReplied` (key: trip 2), then, at
-  the Booking agent, `booking.TripChanged` and a new `planning.ItineraryRequested`. Its reply,
-  longer than 160 characters, goes back by SMS as two segments, `1/2` and `2/2` (`06`,
-  `SmsChannel`).
-. *Anna writes again, by SMS, while planning answers.* Her message ("and a hotel with a pool,
-  please") becomes `booking.CustomerReplied` on the `booking` topic at the moment the Planner's
-  `planning.ItineraryProposed` for trip 2 arrives on the `planning` topic. The two records are
-  on different topics, and their partitions can belong to two Booking agent replicas, so both
-  replicas activate trip 2 at once. No rebalance is involved (`05`, Multiple Replicas of the
-  Same Writer).
-. *The version check resolves the conflict.* Recording the proposal is a deterministic step and
-  commits first. The reply's activation, a model turn, reaches its commit with a stale version
-  and is refused with `StaleVersion`. The activator reloads trip 2 and runs the activation again
-  at once, in the same lane: the model reads Anna's words against the trip as committed, with
-  the new proposal on it, and its commit succeeds. One model turn is discarded, and no event is
-  lost (`04`, The Agent Activator, A refused commit). The Booking agent's log shows the refusal
-  and the rerun. Anna receives proposal `SGS8YK-2`, and after the re-plan asked for by her words,
-  `SGS8YK-3`.
-. *Anna approves by email.* She replies to the proposal mail; the subject keeps `[SGS8YK-3]`,
-  and the body quotes the agency's mail below her words. `EmailChannel` looks up her address,
-  finds no `Auto-Submitted` header, removes the quoted chain with its line rules, and publishes
+  `FrontDesk` stores and handles the message in the same two activations as a chat message;
+  the turn's `change_trip` sends a shift of one day as `booking.TripChangeRequested` (key:
+  trip 2). Dates alone changed, so the Booking agent runs no scoping turn: it publishes
+  `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each item
+  whose brief changed, the shift moving the items linked to the one shifted (`05`, The
+  operations; Lining up the dates). The reply, longer than 160 characters, goes back by SMS as
+  two segments, `1/2` and `2/2` (`06`, `FrontDesk`; `SmsChannel`).
+. *Anna selects from the first proposal by email.* While the items are planned again, she
+  replies to the proposal mail asking for option 2; the subject keeps `[SGS8YK-1]`, and the
+  body quotes the agency's mail below her words. `EmailChannel` looks up her address, finds no
+  `Auto-Submitted` header, removes the quoted chain with its line rules, and publishes
   `customer.EmailCustomerSent` (key: customer 1) with her own words (`06`, `EmailChannel`).
-  `FrontDesk`'s `reply_to_trip` takes the proposal from the reference in the subject, so
-  `booking.CustomerReplied` carries that proposal's id, and the Booking agent commits
-  `booking.ItineraryApproved`. The originating channel of this workflow is email, so the
-  confirmation goes back by email (`06`, Which Proposal a Reply Names).
+  `FrontDesk`'s `propose_selection` takes the proposal from the reference in the subject, and
+  the restatement goes back by email. Anna confirms in her next mail, and `confirm_selection`
+  stages `booking.OptionSelected` (key: trip 2; proposal 1, rank 2) (`06`, Which Proposal a
+  Reply Names; Confirming a Selection).
+. *The selection arrives during the proposing turn.* The Planner's answers for trip 2 arrive
+  on the `planning` topic, and the activation recording the last of them runs the proposing
+  turn, the Trip's slow activation, at the moment `booking.OptionSelected` arrives on the
+  `booking` topic. The two records carry different keys (trip 2 and an item, and trip 2) on
+  different topics, so they run at once, inside one replica or on two, and both activate
+  trip 2. No rebalance is involved (`05`, Multiple Replicas of the Same Writer).
+. *The version check resolves the conflict.* The approval is a short step with no model and
+  commits first: proposal 1 answers revision 1, a past proposal, and its option is valid, so
+  `booking.ItineraryApproved` names proposal 1 and rank 2, puts revision 1 back in force, and
+  the Trip stops awaiting its plan requests (`05`, The operations, A selection, case by case).
+  The proposing turn reaches its commit with a stale version and is refused with
+  `StaleVersion`. The activator waits a random time of up to 100 ms, reloads trip 2, and runs
+  the activation again, in the same lane: the Trip awaits no request now, so the answer is
+  ignored and the activation answers nothing. One model turn is discarded, and no event is
+  lost (`04`, The Agent Activator, A refused commit; `05`, The operations). The Booking agent's
+  log shows the refusal and the rerun. The approval is told to Anna by email, the channel of
+  the mail confirming the selection (`06`, Outbound Channel Routing Matrix).
 
 *Variations:* a vacation notice from Anna's address with `Auto-Submitted: auto-replied` is
 dropped at `EmailChannel`'s webhook, with no event and no model call; mail from an address of
 no customer is refused there in the same way, and both show as lines of the channel's log; a
-click in `WebPortal` approves instead of the email (`customer.PortalActionClicked`, translated
-by `FrontDesk` into `booking.OptionSelected`, answered by `booking.ItineraryApproved` with no
-model call) (`06`, `WebPortal`).
+click in `WebPortal` selects instead of the email: the portal publishes `booking.OptionSelected`
+itself, with no `FrontDesk` between and no model call, the button being the confirmation; the
+Booking agent answers with `booking.ItineraryApproved`, told on no channel, and the page shows
+it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Routing Matrix).
 
-*What a test checks:* Anna receives the proposals `SGS8YK-2` and `SGS8YK-3`, with no event
-lost or duplicated, whether or not the two activations met; the SMS reply in two segments; no event for the refused and dropped mail;
-the approval names the proposal of the subject's reference. The refusal and the rerun
-themselves are the library's mechanism, tested in the library and not through a trip (`04`,
-Tests). Covers design 06's Scenario 3 up
-to the approval (its approval is by email, as here), and the mail and SMS refusals of its
-Scenario 10.
+*What a test checks:* the SMS reply in two segments; no event for the refused and dropped
+mail; one `booking.OptionSelected`, sent only after Anna's confirming mail and naming the
+proposal of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with
+revision 1 in force; and no event lost or duplicated, whether or not the two activations met.
+`SGS8YK-2` is published only when the proposing turn commits before the approval. The refusal
+and the rerun themselves are the library's mechanism, tested in the library and not through a
+trip (`04`, Repository Layout Conventions, the integration gate). Covers design 06's Scenario
+3 up to the approval (its selection is by email, as here), and the mail and SMS refusals of
+its Scenario 10.
 
 == Walk 3: Negotiation and Reservation, the Two Paris Runs
 
@@ -203,33 +266,43 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 *First run.*
 
 . *Anna asks for two travelers, New York to Paris, 12 to 15 March, a hotel in the 8th
-  arrondissement.* Walk 1's steps 1 to 7 run: trip 3 is `QF5EL2`. The Planner's hotel-search
-  sub-agent finds one room in the 8th and flags it as the last room from the simulator's
-  rooms-left field, and the proposal carries three itineraries (`02`, W1 step 3).
-. *The Booking agent asks for the rates.* It records the proposal and, in the same activation,
-  publishes one `booking.RateNegotiationRequested` per distinct stay, each keyed by a generated
-  `negotiation_id` and carrying the Negotiator's brief and `customer_id` (`02`, W1 step 4).
+  arrondissement.* Walk 1's steps 1 to 7 run, the scoping turn included: one party of two
+  adults, a round-trip ticket (item 1) and a stay in Paris (item 2), and trip 3 is `QF5EL2`.
+  The Planner's stays specialist finds one room in the 8th and flags it as the last room from
+  the simulator's rooms-left field (`02`, W1 step 3; `01`, Planner agent).
+. *The Booking agent proposes and asks for the rates.* The activation recording the last
+  answer runs the proposing turn, records the proposal, and, in the same activation,
+  publishes one `booking.RateNegotiationRequested` per distinct stay across the proposal's
+  options, each keyed by a generated `negotiation_id` and carrying the Negotiator's brief and
+  `customer_id` (`02`, W1 step 4).
 . *The Hotel Negotiator argues each stay.* One activation per request, over A2A with the
   hotel's agent, several turns each. Each negotiation ends in `booking.RateNegotiated` (key:
   trip 3), repeating the request's `negotiation_id`, stated through the activator's publish tool
   (`01`, Hotel Negotiator; `04`, publish tools).
 . *The barrier releases.* When an answer has arrived for every published request, the Booking
   agent publishes `booking.ProposalReady` with `QF5EL2-1` and each stay at its negotiated rate,
-  and Anna sees three prices already argued down, with their validity (`02`, W1 step 5).
-. *Anna chooses the 8th after twenty-five minutes.* `booking.CustomerReplied`, then
-  `booking.ItineraryApproved` (`02`, W1 step 7; as in Walk 1, step 13).
-. *The reservation step holds the flight, and the hotel fails.* `booking.FlightReserved` (a hold
-  with an expiry), then `booking.ReservationFailed`: the last room is sold. The stay has no
-  backup. `FrontDesk` tells Anna that the hotel is sold out, so that she can steer a partial
-  re-plan (`02`, W1 step 9; `06`, Outbound Channel Routing Matrix).
-. *Anna answers "try the 16th".* `booking.CustomerReplied`, then `booking.TripChanged`, and a
-  new `planning.ItineraryRequested` naming the flight item as carried over. The Planner
-  re-plans the stay only; its rate is negotiated as in steps 2 to 4; `booking.ProposalReady`
-  carries `QF5EL2-2` (`02`, W1 step 7, the partial re-plan).
+  and Anna sees options with prices already argued down, with their validity (`02`, W1 step 5).
+. *Anna chooses the 8th after twenty-five minutes.* She selects an option and confirms it in
+  her next message: `booking.OptionSelected`, then `booking.ItineraryApproved` (`02`, W1 step
+  7; as in Walk 1, steps 13 and 14).
+. *The reservation step holds the flight, and the hotel fails.* `booking.FlightReserved` for
+  the ticket (a hold with an expiry), then `booking.ReservationFailed` naming the stay item: the
+  last room is sold. The stay has no backup. `FrontDesk` tells Anna that the hotel is sold out,
+  so that she can steer a partial re-plan (`02`, W1 step 9; `06`, Outbound Channel Routing
+  Matrix).
+. *Anna answers "try the 16th".* After a failed hold with no backup the Trip accepts the
+  customer's requests again (`06`, Chapter 4 and `BookingAgent`: the Trip's Refusals). Her
+  turn's `change_trip` sends a new preferences text as `booking.TripChangeRequested`, and the
+  Booking agent, after the scoping turn, publishes `booking.TripChanged` together with one
+  `planning.PlanRequested`, for the stay item alone: the flights item, whose reservation
+  stands, is kept. The Planner plans the stay only; the proposing turn composes the options
+  beside the item kept, the rate is negotiated as in steps 2 to 4, and
+  `booking.ProposalReady` carries `QF5EL2-2` (`02`, W1 step 9, the partial re-plan).
 . *Anna chooses, and the hotel is reserved.* `booking.ItineraryApproved`, then
-  `booking.HotelReserved`, told to Anna. How the Trip approves a second time after a failed
-  hold (its `approve` refuses when something is already approved) is an open question, noted
-  in the outline. The run ends with trip 3 reserved, both holds in place.
+  `booking.HotelReserved`, told to Anna. The Trip accepts her requests again by a status open to
+  the customer, added in ch 7 (`05`, What each event leads to in chapter 3); how its `approve`
+  approves a second time is an open question, noted in the outline. The run ends with trip 3
+  reserved, both holds in place.
   The human fixed it.
 
 *The lesson.* A practice, not a frequency claim, as a human agent would draw it from one case.
@@ -242,18 +315,20 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 *Second run.*
 
 . *David asks for the 8th on similar dates.* Trip 4 is `QFREML`. The Planner hydrates the
-  lesson at wake-up (its `Hydration` port), and its hotel-search sub-agent proposes the 8th
-  room, flagged last room, with a backup in the 16th on the stay item. The rates, the barrier,
-  and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
+  lesson at wake-up (its `Hydration` port), and its stays specialist puts forward the 8th
+  room, flagged last room, with a backup in the 16th on the stay item. The scoping turn, the
+  proposing turn, the rates, the barrier, and `booking.ProposalReady` (`QFREML-1`) run as in
+  the first run.
 . *David is slow too, and the hotel fails the same way.* `booking.ReservationFailed` is told to
   David. The reservation step reserves the backup by its fixed rule, with no model call and
   without asking: `booking.HotelReserved`, told to David next. The run ends with trip 4
   reserved. The world did not change; the handling did.
 
 *What the design supplies:* a rooms-left field on hotel inventory; a backup on the stay item;
-the reservation step falling back to a backup on failure; `booking.ReservationFailed`; hold
-expiry as a reservation status; a partial re-plan as a new request naming the items that carry
-over; one negotiation request per distinct stay. A rental car, where one is requested, follows
+the reservation step falling back to a backup on failure; `booking.ReservationFailed` naming
+the item; hold expiry as a reservation status; a partial re-plan in which every item with a
+standing reservation is kept and only the other items are planned again; one negotiation
+request per distinct stay. A rental car, where the trip asks for one, follows
 `booking.FlightReserved` by choreography (`02`, W1 step 9).
 
 == Walk 4: Policy Approval, Then Disruption
@@ -264,9 +339,11 @@ before the stay.
 
 *Approval and confirmation.*
 
-. *David approves a proposal with a flight over $1000.* Walk 1's steps 1 to 9 run: trip 5 is
-  `GKVL2S`, and its first proposal `GKVL2S-1`. David approves it by naming its reference, and
-  the Booking agent commits `booking.ItineraryApproved` (`02`, W1 step 7).
+. *David approves a proposal with a flight over $1000.* Walk 1's steps 1 to 9 run, with the
+  scoping turn before the plan requests and the proposing turn after the answers: trip 5 is
+  `GKVL2S`, and its first proposal `GKVL2S-1`. David selects an option by naming its reference
+  and confirms it in his next message, and the Booking agent commits
+  `booking.ItineraryApproved` (`02`, W1 step 7).
 . *The Policy Gate checks the approval.* On `booking.ItineraryApproved` it reads the client's
   rules and publishes `policy.PolicyViolationDetected` (key: trip 5) (`02`, W4).
 . *The Booking agent waits durably.* It saves the status `awaiting policy approval` and writes
@@ -278,11 +355,11 @@ before the stay.
   id of the answered request, so the workflow keeps one correlation id through the human step
   (`02`, W4).
 . *The reservation step runs and the trip is confirmed.* `booking.FlightReserved` and
-  `booking.HotelReserved`, then `booking.TripConfirmed`, repeating the trip reference `GKVL2S`.
-  `FrontDesk` delivers the confirmation on the originating channel and by email (`02`, W1
-  steps 9 and 11). After a violation no pass exists; whether the manager's decision alone then
-  opens the reservation step (`02`, W1 step 8) or a pass and the decision both (`01`) is an
-  open question, noted in the outline.
+  `booking.HotelReserved`, one per item, then `booking.TripConfirmed`, repeating the trip
+  reference `GKVL2S`. `FrontDesk` delivers the confirmation on the originating channel and by
+  email (`02`, W1 steps 9 and 11). After a violation no pass exists; whether the manager's
+  decision alone then opens the reservation step (`02`, W1 step 8) or a pass and the decision
+  both (`01`) is an open question, noted in the outline.
 
 *Variations:* no decision within 48 hours: `booking.ApprovalTimedOut` fires and the Booking
 agent escalates with `booking.HandoffRequested` (`02`, W4; the alternative is open in the same
@@ -291,17 +368,19 @@ note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
 *Disruption.*
 
 . *The hotel sells out.* The Hotel Reservation System simulator's callback adapter publishes
-  `servicing.HotelSoldOut` (key: trip 5). The Booking agent, its one consumer, records the
-  sold-out stay on the Trip and publishes `policy.EntitlementRequested` (`02`, W5).
+  `servicing.HotelSoldOut` (key: trip 5). The Booking agent, its one consumer, records on the
+  Trip that the stay item's reservation is lost and publishes `policy.EntitlementRequested`
+  (`02`, W5).
 . *The Policy Gate determines what David is owed.* `policy.EntitlementDetermined`, to the
   Booking agent alone (`02`, W5).
-. *The Booking agent asks for the two answers in one activation.* `planning.ItineraryRequested`,
-  naming the stay to replace, and `servicing.CompensationRequested`, carrying the entitlement
-  and the sold-out stay. The saga's barrier counts these two requests (`02`, W5).
-. *Planning answers.* `planning.ItineraryProposed`; the Booking agent records it, and the
-  replacement stay's rate is negotiated through its own request and rate barrier (`02`, W1
-  step 4; as in Walk 3, steps 2 to 4). The replacement proposal then counts as answered (`02`,
-  W5).
+. *The Booking agent asks for the two answers in one activation.* `planning.PlanRequested`,
+  for the sold-out stay item alone (every item with a standing reservation is kept and not
+  planned again), and `servicing.CompensationRequested`, carrying the entitlement and the
+  sold-out stay. The saga's barrier counts these two requests (`02`, W5).
+. *Planning answers.* `planning.PlanProposed`; the Booking agent records it as a Plan,
+  composes the options in a proposing turn beside the items kept, and the replacement stay's
+  rate is negotiated through its own request and rate barrier (`02`, W1 step 4; as in Walk 3,
+  steps 2 to 4). The replacement proposal then counts as answered (`02`, W5).
 . *The Recovery agent drafts.* On `servicing.CompensationRequested`, its one inbound type, it
   assesses the trip through the Observer's view and states `servicing.CompensationDrafted`
   through its publish tool: David's message and a compensation plan computed from the
@@ -310,9 +389,9 @@ note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
   `booking.RebookingProposed` with the proposal reference `GKVL2S-2`, and `FrontDesk` sends it
   urgently by SMS and by email (`06`, Outbound Channel Routing Matrix).
 . *David decides.* Accepting runs approval, reservation, and confirmation again. Declining runs
-  the Booking agent's deterministic compensation step: `booking.FlightReservationCancelled`,
-  the refund (`booking.RefundRequested`, `booking.PaymentRefunded`), then
-  `booking.TripCancelled`, told to David (`02`, W5).
+  the Booking agent's deterministic compensation step: `booking.FlightReservationCancelled` for
+  each flights item still reserved, the refund (`booking.RefundRequested`,
+  `booking.PaymentRefunded`), then `booking.TripCancelled`, told to David (`02`, W5).
 
 *Variation, the livelock:* the replacement hotel's agent never converges. The livelock guard
 counts negotiation turns per correlation id in the `GuardStateStore` and publishes
@@ -329,3 +408,61 @@ the Policy Gate nor the Recovery agent consumes `servicing.HotelSoldOut`; one
 approval part of design 06's Scenario 12; its `TripsView` reads during a `BookingAgent`
 restart are not walked. The disruption of design 06's Scenario 3 is the same saga on Anna's
 trip.
+
+== Walk 5: Two Parties and Flexible Dates
+
+Anna plans a trip for two parties in Web Chat: she flies from New York and David from London,
+they share a stay in Lisbon, and each flies home alone. David's journey to Lisbon may move by
+a day either way, where a day is cheaper. The walk ends at the proposal: the selection and
+the approval run as in Walk 1, steps 13 and 14.
+
+. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `open_trip_request` stages
+  `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), three items
+  (1, Anna's round-trip ticket; 2, David's round-trip ticket, its journey to Lisbon with a
+  window of one day either way; 3, the stay in Lisbon, for both parties), a budget, and the
+  travellers' own words, among them a wish about Anna's flights and one about the hotel (`02`,
+  W1 step 1; `06`, Conversational Tools).
+. *The Booking agent checks the request and scopes the wishes.* The checks pass, among them the
+  window of at most three days each way, and the store assigns trip 6. In the scoping turn the
+  model decides for each wish and each item: the wish about Anna's flights applies to her ticket
+  and not to David's, and the wish about the hotel to the stay alone; code records the wishes
+  on the Trip (`05`, The operations; The scoping turn).
+. *One planning round.* In the same activation, committed with the Trip, the Booking agent
+  publishes `booking.TripCreated`, carrying `LEFJQ6`, together with three
+  `planning.PlanRequested` (keys: trip 6 and items 1, 2, and 3). David's request carries his
+  window; the stay, linked to both arriving journeys and to both leaving ones, is asked for the
+  range of check-in days usable by a valid combination, computed by code from that window. Each
+  request's preferences text holds the wishes scoped to its item and the wishes judged across
+  the trip, and no wish scoped to another item alone (`05`, The operations, Lining up the dates;
+  The scoping turn).
+. *The Planner plans the three items side by side.* For David's ticket the flights specialist
+  searches every date of the window and lists, after the alternatives on the dates asked for,
+  the cheapest ticket of each other combination of dates; for the stay the stays specialist
+  takes hotels from the whole range, ordered by their distance in days from the dates asked
+  for, then by price. Each answer is one `planning.PlanProposed`, and no item is planned twice
+  (`02`, W1 step 3; `01`, Planner agent).
+. *The Booking agent collects the answers and proposes.* Each answer is recorded as a Plan, and
+  the activation recording the last one combines. Code computes whether a valid combination
+  exists, the cheapest valid combination, the cheapest valid combination on the dates asked
+  for, the fastest, and the best-value one. The proposing request lists every item's
+  alternatives with their dates, and always holds the alternatives of the cheapest combination
+  and of the cheapest on the dates asked for (`05`, The operations, What code computes,
+  without the model; What the proposing turn is sent). In the proposing turn the model names
+  the options: one keeps David's journey on the day asked for, and one flies him a day later
+  at a lower total, so that he joins the shared stay a night after Anna (the stay checks in on
+  the earliest first night among its parties); each names the wishes given up. Code checks that
+  every option's dates line up and every
+  budget holds, adds up each total, and the Booking agent publishes `booking.ProposalReady`
+  with `LEFJQ6-1` (`05`, The operations, `present`; Lining up the dates).
+. *Anna sees the options.* `FrontDesk` stores the message and delivers the options on chat, each
+  with its picks and their dates, its total, the wishes given up, and the reference `LEFJQ6-1`
+  (`02`, W1 step 6; `06`, Outbound Channel Routing Matrix).
+
+*What a test checks:* one scoping request; three `planning.PlanRequested`, published with
+`booking.TripCreated`, and no second planning round; each plan request's preferences text
+holding the wishes scoped to its item and the wishes judged across the trip, and no wish
+scoped to another item alone; the proposing request holding the alternatives of the cheapest
+valid combination on the dates asked for and of the cheapest valid combination on any dates;
+one `booking.ProposalReady` holding an option on the dates asked for and one on a cheaper
+day, every option's dates lining up and its total equal to the sum of its picks. Walked on the
+Chapter 4 stack, as Walk 1 is. It covers no scenario of design 06.

@@ -24,14 +24,14 @@ end-to-end scenario invariants.
   PascalCase identifier for `COMPONENT_NAME`, CloudEvents `source`, `derived_id(COMPONENT_NAME,
   ...)`, and Chapter 13 `identitytoken` subject verification: `ChatChannel`, `WebPortal`,
   `EmailChannel`, `SmsChannel`, and `FrontDesk` in `customer`; `TripsView` and
-  `BookingAgent` in `booking`; `ItineraryPlannerAgent` in `planning`;
+  `BookingAgent` in `booking`; `PlannerAgent` in `planning`;
   `DestinationInspirationAgent` and `DestinationResearchAgent` in `destination`; and
   `SupportAdapter` in `support`.
-* **Five agent frameworks across the application:** LangGraph (`ItineraryPlannerAgent`, ch 2),
+* **Five agent frameworks across the application:** LangGraph (`PlannerAgent`, ch 2),
   Google ADK (`BookingAgent` in ch 3, `HotelNegotiator` in ch 7, `RecoveryAgent` in ch 9),
   PydanticAI (`FrontDesk`, ch 4), CrewAI (`DestinationInspirationAgent`, ch 4), and LlamaIndex
-  (`DestinationResearchAgent` MCP tool server, ch 6), alongside stateless plain-Python coroutine
-  agents (`FrontDesk`'s `intake` stage in ch 4 and `Observer` in ch 6).
+  (`DestinationResearchAgent` MCP tool server, ch 6), alongside the stateless plain-Python
+  coroutine agent `Observer` (ch 6).
 * **Parked voice channel (`Phone`):** Spoken voice calls requiring sub-second bidirectional audio
   streaming and mid-sentence barge-in stay outside the brokered architecture (`ch01_when_not_to_use_eda`
   and `01_system_overview.adoc`). Web Chat (`ChatChannel`), Web Portal (`WebPortal`), Email
@@ -49,9 +49,9 @@ end-to-end scenario invariants.
 Across every LLM structured-output schema, `publish_tool`, tool signature, and external vendor
 HTTP payload in the application, an LLM or external vendor never populates principal identifiers
 (`customer_id`), routing or correlation keys (`conversation_id`, `ticket_id`, `trip_id` on
-outbound responses, `request_id`, `proposal_id` creation), transport or envelope headers
-(`message_id`, `from_address`, `to_address`, `to_phone`, `comm_id`, `seq`). Every LLM receives a narrow content-only schema
-(`Brief`/`Picks`/`Ranking` in `ItineraryPlannerAgent`, `SuggestionPackDraft` in
+outbound responses, `request_id`, a proposal's number), transport or envelope headers
+(`message_id`, `from_address`, `to_address`, `to_phone`, `seq`). Every LLM receives a narrow content-only schema
+(`Brief`/`Picks`/`Ranking` in `PlannerAgent`, `SuggestionPackDraft` in
 `DestinationInspirationAgent`,
 principal-free tool parameters in `FrontDesk` and `BookingAgent`, and bound `publish_tool`
 parameters in `HotelNegotiator` and `RecoveryAgent`), while deterministic Python resolves and
@@ -81,7 +81,7 @@ message of a known customer is one conversation turn.
   (`http://localhost:8000`).
 * **Chapter 5 onward (uniform `deploy.replicas: 2` + single NGINX reverse proxy):** All ten
   active agency components of Chapter 5 (`ChatChannel`, `WebPortal`, `EmailChannel`,
-  `SmsChannel`, `FrontDesk`, `TripsView`, `BookingAgent`, `ItineraryPlannerAgent`,
+  `SmsChannel`, `FrontDesk`, `TripsView`, `BookingAgent`, `PlannerAgent`,
   `DestinationInspirationAgent`, and `SupportAdapter`) run with `deploy.replicas: 2`, while the
   append-only file logger (`AuditConsumer`) the stateful external simulators (`Airline`, `Hotel`,
   and `Support Desk AaaS`), and the `Mailpit` mail capture remain at one container instance. A single `nginx:alpine`
@@ -122,9 +122,10 @@ message of a known customer is one conversation turn.
   with zero LLM calls and zero `Trip` dependencies.
 * **Routes:**
   - `GET /`: Serves the plain-text Web Chat + Live Event View HTML shell.
-  - `GET /customers/{web_account_id}/messages?after_seq=0&limit=50`: Resolves `web_account_id` via
+  - `GET /customers/{web_account_id}/messages?last=50`: Resolves `web_account_id` via
     read-only `CustomerDirectory` (`StateView(table="customers")` in `STATE_STORE_SCHEMA=customer`;
-    returns `404` if unknown) and returns `MessageView.tail(customer_id, after_seq=after_seq, limit=limit)`.
+    returns `404` if unknown) and returns the customer's latest stored messages,
+    `StateView(table="messages").find(customer_id=customer_id, last=last)`, ordered by `seq`.
   - `POST /customers/{web_account_id}/messages`: Accepts `{client_msg_id: str, text: str}`. Signals
     a typing indicator on `LiveRelay` (`channel = f"chat:{customer_id}"`; the page shows the
     customer's own message on send), then publishes `customer.ChatCustomerSent` with principal-scoped
@@ -133,15 +134,22 @@ message of a known customer is one conversation turn.
     accepts inbound JSON frames with the same `{client_msg_id, text}` contract as `POST`.
 * **Broker subscriptions:** `customer.ChatFrontDeskSent` -> publishes the signal `{seq}` onto
   `LiveRelay` channel `f"chat:{customer_id}"`. A relay payload never carries the text: every
-  `ChatChannel` replica holding a socket of that customer reads the entry through
-  `MessageView.tail(customer_id, after_seq=seq - 1, limit=1)` and forwards the frame
-  `{comm_id, seq, text, trip_ids, proposal_id}` built from it (clearing the typing indicator
-  across all connected browser tabs). The message's length therefore never meets a relay limit.
+  `ChatChannel` replica holding a socket of that customer reads the stored message through
+  `StateView(table="messages").find(customer_id=customer_id, seq=seq)` and forwards the frame
+  `{seq, text}` built from it (clearing the typing indicator across all connected browser
+  tabs). The message's length therefore never meets a relay limit. The page orders messages by
+  `seq`, not by arrival: the `*FrontDeskSent` events of one customer may be published out of
+  `seq` order (`FrontDesk`, Order and conflict).
 
 === `WebPortal` (`components/web_portal/`, `customer`, Debut ch 5)
 
 * **Responsibility:** Serves self-service trip list and detail views alongside deterministic
-  option-approval buttons (`COMPONENT_NAME=WebPortal`, zero LLM calls).
+  option-approval buttons (`COMPONENT_NAME=WebPortal`, zero LLM calls). The portal publishes
+  booking's typed requests itself, directly onto `booking`: a click is a request, sent by a
+  button and typed by no person, so it needs no conversation and no translation by
+  `FrontDesk`. Its approval button sends `OptionSelected`; any other request offered by a page
+  (`TripRequested`, `ProposalRejected`, `TripChangeRequested`) is sent the same way, in
+  booking's language.
 * **Routes:**
   - `GET /customers/{web_account_id}/trips` and
     `GET /customers/{web_account_id}/trips/{trip_reference}`: Resolves `web_account_id` via
@@ -149,20 +157,19 @@ message of a known customer is one conversation turn.
     to its `trip_id` (`travel_agency.reference.trip_id_of`; `404` for a string that is no
     reference), and proxies read-only queries to `TripsView` REST (`GET /customers/{customer_id}/trips` and
     `GET /customers/{customer_id}/trips/{trip_id}`) with an `800ms` local timeout (`3s` in ch 15).
-  - `WS /ws/portal?web_account_id=...`: Subscribes to `LiveRelay` channel `f"portal:{customer_id}"`
-    (`proxy_read_timeout 3600s;` on `/ws/portal`).
   - `POST /customers/{web_account_id}/trips/{trip_reference}/actions`: Accepts `{client_action_id: str,
-    action: Literal["approve"], proposal_id: str, rank: int}`. Before publishing, verifies
+    action: Literal["approve"], proposal: int, rank: int}`. Before publishing, verifies
     ownership via `TripsView` `GET /customers/{customer_id}/trips/{trip_id}` (returning HTTP `404`
-    when `TripsView` returns `404`; proceeding if `TripsView` times out so `BookingAgent` enforces
-    ownership asynchronously). Publishes `customer.PortalActionClicked` with
-    `id = derived_id("WebPortal", f"{customer_id}:{client_action_id}", "customer.PortalActionClicked", 0)`.
-* **Broker subscriptions:** `customer.PortalFrontDeskSent` -> publishes the signal `{seq,
-  trip_id, proposal_id, status_kind}` onto `LiveRelay` channel `f"portal:{customer_id}"`; the
-  replica holding the socket reads `message` by `seq` from `MessageView`, as in `ChatChannel`,
-  and forwards the frame `{comm_id, seq, trip_id, proposal_id, status_kind, message}`. The
-  browser keeps its optimistic pending spinner while `status_kind == "pending"` and triggers a
-  `TripsView` re-fetch plus status banner whenever `status_kind != "pending"`.
+    when `TripsView` returns `404`; proceeding if `TripsView` times out, because the `Trip`
+    refuses another customer's request itself). Publishes `booking.OptionSelected(trip_id,
+    customer_id, proposal, rank)` with
+    `id = derived_id("WebPortal", f"{customer_id}:{client_action_id}", "booking.OptionSelected", 0)`.
+    The button is the confirmation: the rule of two messages (Confirming a Selection) applies to
+    a selection read from a conversation, not to a click.
+* **No broker subscription:** `FrontDesk` tells a fact only on the channel of a stored customer
+  message (Outbound Channel Routing Matrix), and a portal request has none, so nothing is told
+  to the portal. The page shows the outcome of its request by reading the trip from
+  `TripsView` again (an approved trip shows its accepted option).
 
 === `EmailChannel` (`components/email_channel/`, `customer`, Debut ch 5)
 
@@ -183,7 +190,7 @@ message of a known customer is one conversation turn.
     * *Automatic mail from a registered sender:* `auto_submitted` holds any value other than
       `no` (the rule of RFC 3834: a vacation notice, a bounce, or another responder's answer).
       Returns `{"accepted": false}`, again with zero writes and zero events. The mail is not
-      carried to `FrontDesk` and not written to `MessageLog`. A notice sent without the header
+      carried to `FrontDesk` and not stored as a message. A notice sent without the header
       passes as a normal message and costs one turn and one reply, which is accepted.
     * *A registered customer's mail:* A splitter in the channel's own code removes the quoted
       reply chain by line rules (a line starting with `>`, an `On ... wrote:` line, an
@@ -197,7 +204,8 @@ message of a known customer is one conversation turn.
 Refused and dropped mail is no event. Each shows as one line of the channel's log, as a refused
 SMS does, and the chapter's README explains those lines.
 * **Broker subscriptions:** `customer.EmailFrontDeskSent` -> formats an RFC 5322 message with
-  deterministic `Message-ID: <{comm_id}@agency.local>`, the header `Auto-Submitted: auto-replied`
+  deterministic `Message-ID: <{customer_id}.{seq}@agency.local>` (a message is identified by
+  its customer and its `seq`), the header `Auto-Submitted: auto-replied`
   (so that a compliant responder does not answer the agency's mail), and optional
   `In-Reply-To: {in_reply_to}`, and sends over SMTP to Mailpit (`:1025`), guarded in Chapter 10
   by `eda.idempotent_step("smtp_send")`.
@@ -218,10 +226,11 @@ SMS does, and the chapter's README explains those lines.
       `id = derived_id("SmsChannel", f"{e164_phone}:{message_id}", "customer.SmsCustomerSent", 0)`
       and returns `{"accepted": true}`.
   - `GET /feed?phone=...`: The Mock SMS Feed, a plain HTML page standing in for a handset.
-    Resolves the phone through `CustomerDirectory.resolve_phone`, reads that customer's entries
-    from `MessageView.tail`, keeps the outbound ones with `channel == "sms"`, and shows each as
-    its segments from the egress splitter. The feed is read from the log on every request, so
-    both replicas serve the same feed and no replica keeps it in memory.
+    Resolves the phone through `CustomerDirectory.resolve_phone`, reads that customer's stored
+    messages through `StateView(table="messages").find(customer_id=customer_id, last=...)`, keeps
+    the outbound ones with `channel == "sms"`, and shows each as its segments from the egress
+    splitter. The feed is read from the stored messages on every request, so both replicas
+    serve the same feed and no replica keeps it in memory.
 * **Broker subscriptions:** `customer.SmsFrontDeskSent` (guarded in Chapter 10 by
   `eda.idempotent_step("sms_send")`). Texts up to `160` characters send as one segment; texts
   exceeding `160` characters split greedily on word boundaries into ordered segments prefixed
@@ -269,105 +278,165 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
 * **Responsibility:** Pure headless PydanticAI `Activator` (`COMPONENT_NAME=FrontDesk`,
   `Agent(..., output_type=str)` over `FunctionModel` wrapping `litellm.acompletion`,
   `PYDANTIC_AI_NO_BANNER=1`) with zero customer HTTP or WebSocket routes (plus Chapter 15's
-  CloudEvents push route on `eda.attach`).
-* **Two activators under one `COMPONENT_NAME`:** `components/front_desk/app.py` carries two
-  `eda.attach` lines. The stateless `intake` stage (next section) republishes every notification
-  from another context on the `customer` topic keyed by `customer_id`, and the stateful agent
-  consumes `customer.*` types only. Every input of `Customer` therefore shares one topic and one
-  key, which is the first condition of the ordering contract
-  (`05_data_consistency_and_state_model.adoc`): one replica handles a given customer at a time,
-  one event at a time, in order.
-* **State and journal binding:** Declares `eda.state(Customer, key="customer_id", read_only=False)`
-  over `StateStore(table="customers", client_name="FrontDesk")` (`STATE_STORE_SCHEMA=customer`)
-  paired with `MessageLog(table="messages", client_name="FrontDesk", state_table="customers")`
-  sharing one `Journal` and one unified `handled_events` namespace `"FrontDesk:customers"`.
-* **Subscribed events (`23` classes across Chapters 4 to 9, all on the `customer` topic):**
-  - *Conversational LLM path (`3` classes):* `ChatCustomerSent` (ch 4), `EmailCustomerSent` (ch 5),
-    and `SmsCustomerSent` (ch 5). One message is one turn: a message arriving while a turn
-    runs waits in the customer's lane and is answered next, in arrival order. `FrontDesk`
-    neither merges rapid messages nor lets a newer one supersede a running turn.
-  - *Deterministic zero-LLM path (`20` classes):* `PortalActionClicked` (ch 5 ->
-    `booking.OptionSelected` + `PortalFrontDeskSent(status_kind="pending")`) and the 19 mirrored
-    notifications written by `intake`: `customer.TripCreated` (ch 4 -> `MessageLog.link_trip` +
-    `eda.Nothing`), `customer.TripRequestRejected` (ch 4), `customer.ProposalReady` (ch 4),
-    `customer.ClarificationRequested` (ch 4), `customer.ItineraryApproved` (ch 4),
-    `customer.TripActionRefused` (ch 4), `customer.SuggestionPackReady` (ch 4),
-    `customer.SupportTicketResolved` (ch 4), `customer.ReservationFailed` (ch 7),
-    `customer.CarRentalUnavailable` (ch 7), `customer.HotelReserved` (ch 7),
-    `customer.CarReserved` (ch 7), `customer.ApprovalRequested` (ch 8),
-    `customer.HandoffRequested` (ch 8), `customer.FollowUpRequested` (ch 8),
-    `customer.TripConfirmed` (ch 8), `customer.DisruptionAlerted` (ch 8),
-    `customer.RebookingProposed` (ch 9), and `customer.TripCancelled` (ch 9). Note that
-    `FlightReserved` is *not* mirrored (it triggers `RentalCarAgent` by choreography, while
-    `HotelReserved` and `CarReserved` report completed holds to `FrontDesk`).
-
-=== `intake` (second activator in `components/front_desk/`, `customer`, Debut ch 4)
-
-* **Responsibility:** Stateless deterministic rekey stage: a plain-Python coroutine with zero LLM
-  calls, no `state`, and no store, attached by `FrontDesk`'s second `eda.attach` line. It consumes
-  the 19 notifications published by other contexts and answers each one as the mirrored
-  `customer.*` class with the same name and the same data, validated from the inbound event. This
-  is the rekey of stream processing: the consuming component republishes foreign events on its
-  own topic under its own aggregate's key, so the broker serializes the aggregate and no lock is
-  needed.
-* **Consumed events (`19` classes):** `booking.TripCreated`, `booking.TripRequestRejected`,
-  `booking.ProposalReady`, `booking.ClarificationRequested`, `booking.ItineraryApproved`,
-  `booking.TripActionRefused`, `destination.SuggestionPackReady`, and
-  `support.SupportTicketResolved` (ch 4); `booking.ReservationFailed`,
-  `booking.CarRentalUnavailable`, `booking.HotelReserved`, and `booking.CarReserved` (ch 7);
-  `booking.ApprovalRequested`, `booking.HandoffRequested`, `booking.FollowUpRequested`,
-  `booking.TripConfirmed`, and `booking.DisruptionAlerted` (ch 8); and `booking.RebookingProposed`
-  and `booking.TripCancelled` (ch 9).
-* **Envelope of a mirrored event:** `type` carries the `customer.` prefix, `partitionkey` is
-  `str(customer_id)` whatever the source's key (`trip_id`, `conversation_id`, `ticket_id`, or
-  `customer_id` already on `TripRequestRejected`),
-  `id = derived_id("FrontDesk", inbound.id, type, 0)`, `causationid = inbound.id`, and
-  `correlationid` is copied unchanged, so `FrontDesk` still resolves the originating channel by
-  `correlation_id` (Outbound Channel Routing Matrix).
-* **Order through the stage:** Events sharing a source key (one trip's events) are read from one
-  partition, handled in one lane, and published by an idempotent producer awaiting each send, so
-  they reach the customer's lane in their source order. Events of two trips of one customer may
-  reach the lane in either order, and no causal link exists between them.
-* **Redelivery:** The stage has no state to fence. A crash between its publish and its offset
-  commit, or a stalled replica publishing late after a rebalance, repeats a mirrored event under
-  the same derived `id`, and `FrontDesk`'s `handled_events` check drops the repeat.
-* **Consumer group:** Both activators join the consumer group `FrontDesk`, subscribed to
-  different topic sets (`booking`, `destination`, and `support` for `intake`; `customer` for the
-  agent).
+  CloudEvents push route on `eda.attach`). Its instructions are the prompt file
+  `prompts/front_desk.v1.md`.
+* **Model:** configuration, never fixed by the designs (`04_implementation_design.adoc`):
+  `FRONT_DESK_MODEL`, else `LLM_MODEL`, read from `.env`. The call sets two retries
+  (`num_retries=2`), `drop_params`, and `max_tokens` 16,000, sends no temperature unless
+  `LLM_TEMPERATURE` is set, and passes `FRONT_DESK_FALLBACK_MODEL`, else `LLM_FALLBACK_MODEL`,
+  to LiteLLM as its list of fallbacks when one is set. The Front Desk sets the limit of model
+  requests in one turn itself, at ten; a turn at the limit answers with what it has.
+* **A model call that raises:** A provider that is down, a rate limit, or a model that does
+  not exist raises after the two retries, and the call goes to the fallback model where one is
+  configured. When the fallback raises too, or none is configured, the Front Desk has no rule
+  to answer by: its activation fails and the event is delivered again. On Kafka this pauses new
+  work on the Front Desk's consumer until the event succeeds or, with `max_attempts` set, is
+  parked (`05_data_consistency_and_state_model.adoc` states the cost); the in-memory broker
+  does not deliver a raised activation again. The customer's message is already stored by then
+  (Two activations per message, below), so a failed turn loses no message.
+* **One activator:** `components/front_desk/app.py` carries one `eda.attach` line. It declares
+  `eda.state(Customer, key="customer_id", read_only=False)` over
+  `StateStore(table="customers", client_name="FrontDesk")` (`STATE_STORE_SCHEMA=customer`), and
+  `Message` as a state created with the `Customer`, in the table `messages` of the same schema
+  and the same `Journal` (Data Models, below). It consumes the customer's messages on the
+  `customer` topic and, directly, the facts told to the customer, on the topics of the
+  contexts owning them, and loads the `Customer` by each event's `customer_id`. A fact naming a
+  customer that does not exist is parked by the activator. No stage republishes another
+  context's event under the customer's key: the facts keep their own keys, and the version
+  check on the `Customer` settles a conflict between them (Order and conflict, below).
+* **Subscribed events:**
+  - *The customer's messages:* `customer.ChatCustomerSent` (ch 4), `customer.EmailCustomerSent`
+    and `customer.SmsCustomerSent` (ch 5), and `customer.ChatCustomerReceived` (ch 4), the
+    Front Desk's own event, consumed by the activator producing it.
+  - *Facts told to the customer, with zero LLM calls (`19` classes):* `booking.TripCreated`,
+    `booking.TripRequestRejected`, `booking.ProposalReady`, `booking.ClarificationRequested`,
+    `booking.ItineraryApproved`, `booking.TripActionRefused`, `destination.SuggestionPackReady`,
+    and `support.SupportTicketResolved` (ch 4); `booking.ReservationFailed`,
+    `booking.CarRentalUnavailable`, `booking.HotelReserved`, and `booking.CarReserved` (ch 7);
+    `booking.ApprovalRequested`, `booking.HandoffRequested`, `booking.FollowUpRequested`,
+    `booking.TripConfirmed`, and `booking.DisruptionAlerted` (ch 8); and
+    `booking.RebookingProposed` and `booking.TripCancelled` (ch 9). Each is told on the channel
+    of the customer's own message that started its workflow (Outbound Channel Routing Matrix).
+    Note that `FlightReserved` is *not* consumed (it triggers `RentalCarAgent` by choreography,
+    while `HotelReserved` and `CarReserved` report completed holds to `FrontDesk`).
+* **Two activations per message (from ch 4):**
+  1. *Storing.* The activation of `customer.ChatCustomerSent` runs no model: it loads the
+     `Customer`, stores the message as a `Message` with the next `seq`, and publishes
+     `customer.ChatCustomerReceived(customer_id, seq)`, keyed by the customer, with an id
+     generated from the message's event, so a redelivery publishes it once.
+  2. *Handling.* The activation of `ChatCustomerReceived` reads the customer's stored messages
+     (`StateView(table="messages").find(customer_id=..., last=...)`), runs the model turn, stores
+     the reply as a `Message` with the next `seq`, and publishes
+     `ChatFrontDeskSent(customer_id, seq, text)`.
+* **Beside the two activations:** A fact is handled in an activation of its own, which stores
+  its own outbound `Message` and publishes the `*FrontDeskSent` event of its channel. What the
+  two activations buy over one: the customer's message is in the store before the model runs,
+  and stays there when the turn fails. Chapter 5's `EmailCustomerSent` and `SmsCustomerSent`
+  are stored and handled in the same two activations; the event announcing a stored email or
+  SMS message is fixed with Chapter 5's contracts.
+* **What a model turn answers and reads:** A turn answers and acts on the customer's message
+  that caused it, and is not shown messages sent by the customer after that message: those
+  have turns of their own. It is sent the latest 20 messages up to its own (the read reaches
+  back to the turn's own `seq` and 20 before it, so a backlog longer than 20 does not push the
+  turn's own message out of the read), together with every message sent by the Front Desk
+  after it, such as a notification told meanwhile. When several messages are stored before the
+  first is handled (a burst, or a Front Desk started on a backlog), each gets a turn of its
+  own, in order, and none is answered or acted on twice. The tool `read_earlier_messages`
+  returns the 20 messages before the earliest message already shown to the turn, so a long
+  conversation can be read as far back as the turn needs; it reads through
+  `StateView.find(customer_id=..., last=...)` with a larger `last` and returns the part not yet
+  shown, so `find` needs no range. Two things do not depend on the conversation's length: a
+  trip's facts come from `TripsView` through the trip tools, and a pending selection and the
+  customer's standing preferences are on the `Customer`. Summaries and recall across months
+  are Chapter 15's subject and are not built here. `FrontDesk` neither merges rapid messages
+  nor lets a newer one supersede a running turn.
+* **Order and conflict:** The library runs the events of one key one after another, across
+  topics. A customer's `ChatCustomerSent` and `ChatCustomerReceived` share the customer's key,
+  so the customer's two activations never overlap, and a second message sent during a model
+  turn is stored when that turn ends and then gets a turn of its own. A fact from another
+  context arrives under its own key (a trip's facts under the trip's id) and runs beside the
+  customer's activations, so it may commit during a model turn. Its commit then makes the
+  `Customer`'s version check refuse the turn's commit, and the turn runs again (five reruns,
+  each after a random wait of up to 100 ms, `04_implementation_design.adoc`); the rerun reads
+  the stored messages again, the notification included, so its answer may take account of
+  the notification. The stored order is then the customer's message, the notification, the
+  reply, and the turn costs two model requests. This is the version check's cost, taught in
+  Chapter 5; no lock is taken. Observed on Kafka with PostgreSQL (2026-12-07):
+  - A notification arriving in the same instant as the storing activation leaves either order
+    and loses nothing. When the notification commits first, the storing activation is refused
+    once, with no model involved, and the turn is never refused: one model request, stored
+    order notification, message, reply. When the storing activation commits first, the
+    notification is refused once and then the turn is refused once: two model requests,
+    stored order message, notification, reply.
+  - The in-memory broker hands over one event at a time, in publish order, whatever the key:
+    on it the notification is told after the turn and no commit is refused, so the conflict is
+    shown on Kafka only.
+  - A trip whose id equals its customer's id shares that customer's lane: its facts wait
+    behind the customer's turn instead of conflicting with it. A test of the conflict uses a
+    trip whose id differs from its customer's.
+  - Activations of different keys commit and publish independently, so the `*FrontDeskSent`
+    events of one customer may be published out of `seq` order; a reader orders by `seq`.
+* **A residue until Chapter 8:** When the publish of `ChatCustomerReceived` fails after the
+  storing activation has committed, the redelivered `ChatCustomerSent` is skipped as handled,
+  no model turn runs, and the message stays stored and unanswered. This is the gap of a fact
+  lost between the commit and the publish (`05_data_consistency_and_state_model.adoc`, The
+  Activation Protocol: What It Does Not Yet Close), closed by Chapter 8's outbox. The two
+  activations make the Front Desk one more place where the gap shows, and Chapter 8 uses it as
+  an example. The message is stored, so the customer and an operator can see that it was
+  received.
 
 === `TripsView` (`components/trips_view/`, `booking`, Debut ch 4)
 
 * **Responsibility:** Stateless read-only Composite Service (`COMPONENT_NAME=TripsView`,
   `STATE_STORE_SCHEMA=booking`) over `StateView(table="trips")`, which returns committed rows
   (`version > 0`), with zero broker subscriptions, zero writes, and zero LLM calls. One rule is
-  `TripsView`'s own, in its code: a `Trip` at status `new` is the blank row of a rejected
-  request, so it is left out of every list and `get_trip` answers `404` for it.
+  `TripsView`'s own, in its code: a `Trip` at status `new` (holding no requirements) is the
+  blank row of a rejected request, so it is left out of every list and `get_trip` answers
+  `404` for it.
 * **Name:** plural, because the one component reads every trip: it is a view over the `trips`
   table, and its reads return a customer's list of trips or one trip of that list. The
   Observer's `TripMemory` (ch 6, `05_data_consistency_and_state_model.adoc`) is singular,
   because the `SemanticViewStore` holds one per trip and an activation hydrates exactly one.
   The two differ in source and content as well: `TripsView` reads the `Trip` aggregate's
-  committed rows and returns the trip's current state (status, proposals, offer validity),
-  while a `TripMemory` is projected from events and holds the trip's history in summary (each
-  rejection with its reason, and every constraint stated on the way).
+  committed rows and returns the trip's current state (status, items, revision, proposals,
+  offer validity), while a `TripMemory` is projected from events and holds the trip's history
+  in summary (each rejection with its reason, and every constraint stated on the way).
+* **What a trip read returns:** the trip as the `Trip` holds it, under its trip reference: its
+  status (`05_data_consistency_and_state_model.adoc`, The Trip's status), its
+  parties and items by number (the requirements in force, each item with its kind, what is
+  wanted, and its parties), its budgets, its `requirements_revision` (the number of the requirements in
+  force, named by every change), its proposals by number with their proposal references and
+  options (each option's pick per item, its total, and the wishes given up), the open
+  clarification (its question, cause, items, typed trade-off options, and requirements revision) when the
+  trip awaits an answer, and the accepted option once approved. Each proposal carries
+  `quotes_valid_until: AwareDatetime | None` (the earliest `valid_until` among the offers of its
+  options) and `is_expired: bool` evaluated against current UTC time. On request, the trip's
+  plans are included (`include_plans`, M14): the states of the `plans` table, read through
+  `StateView(table="plans")`, with every alternative of each item. Without them a read stays
+  small.
 * **Surfaces:**
-  - *REST:* `GET /customers/{customer_id}/trips` and `GET /customers/{customer_id}/trips/{trip_id}`
+  - *REST:* `GET /customers/{customer_id}/trips` and
+    `GET /customers/{customer_id}/trips/{trip_id}?include_plans=false`
     (returns `404` when `trip.customer_id != customer_id`).
-  - *MCP (`/mcp` streamable HTTP):* `get_trip(customer_id: int, trip_id: int)` and
-    `list_customer_trips(customer_id: int)`, returning all accumulated `proposals` in request
-    order, each carrying `quotes_valid_until: AwareDatetime | None` (minimum `item.offer.valid_until`
-    across items where `item.offer is not None`) and `is_expired: bool` evaluated against current
-    UTC time.
+  - *MCP (`/mcp` streamable HTTP):* `get_trip(customer_id: int, trip_id: int,
+    include_plans: bool = False)` and `list_customer_trips(customer_id: int)`. The two tools
+    are `FrontDesk`'s reads of a trip, and `FrontDesk` checks ownership through them.
 
-== Data Models, Port-Legal Seeding, and Unified `Journal` Commit
+== Data Models, Port-Legal Seeding, and the `Journal` Commit
 
 === `Customer` Aggregate and Seeding
 
-* **`Customer(BaseModel)` (`< 12 KB` lifetime bound in `customer.customers`):**
+* **`Customer(BaseModel)` (`< 12 KB` lifetime bound in `customer.customers`):** identity,
+  contact, standing preferences, the message count, and the pending selection.
   `schema_version: int = 1`, `customer_id: int`, `full_name: str`, `web_account_id: str`,
-  `email: str`, `phone: str`, and `preferences: list[str] = []` (at most `50` entries, each at
+  `email: str`, `phone: str`, `preferences: list[str] = []` (at most `50` entries, each at
   most `200` characters, extended additively in Chapter 8 with corporate affiliation and in
-  Chapter 13 with segregated `TravelDocument` entities).
+  Chapter 13 with segregated `TravelDocument` entities), `message_count: int = 0` (the number of
+  messages stored for the customer; each new message takes the next number as its `seq`), and
+  `pending_selection: PendingSelection | None = None` (`trip_id: int`, `proposal: int`,
+  `rank: int`, and `restatement_seq: int`, the `seq` of the message restating the selection;
+  set by `propose_selection` and cleared by the turn confirming it, Confirming a Selection,
+  below). The `Customer` holds no conversation: the messages are states of their own.
 * **Port-legal seeding in a one-shot step:** `front-desk-prepare` runs once, before any
   `FrontDesk` replica starts. It opens the `Journal`'s ports, which creates the tables of the
   `customer` schema, and then seeds Anna and David, in that order, strictly through `StateStore`:
@@ -384,64 +453,68 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `CustomerDirectory` reads both seeded `Customer` rows, and a newly allocated `version = 0`
   placeholder is hidden from every reader.
 
-=== `MessageEntry`, `MessageLog`, `MessageView`, and Unified `Journal` Fencing
+=== The `Message` State, Handled Events per Table, and the Commit
 
-* **`MessageEntry(BaseModel)` (`< 32 KB` per row in `customer.messages`, `PRIMARY KEY (customer_id, seq)`
-  with GIN index on `refs`):** `comm_id: str`, `seq: int`, `customer_id: int`,
-  `created_at: AwareDatetime`, `channel: Literal["chat", "portal", "email", "sms"]`,
-  `direction: Literal["inbound", "outbound"]`, `external_message_id: str | None = None`,
-  `in_reply_to: str | None = None`, `content: str`, `refs: list[str]`,
-  `proposal_id: str | None = None`, `caused_by_event_id: str`, and `correlation_id: str`.
-* **`MessageView.tail(customer_id: int, after_seq: int = 0, limit: int = 50, ref: str | None = None) -> list[MessageEntry]`:**
-  Returns entries ordered by ascending `seq`. When `ref` is supplied (such as `ref=f"trip:{trip_id}"`
-  inside `FrontDesk`'s `get_trip_status` tool), filters by `refs @> ARRAY[ref]` so pre-compaction
-  approval or reply rows (`seq <= S`) remain directly retrievable for dispute verification even
-  after Chapter 6's `Observer` advances `compacted_through_seq = S`. For a trip's ref the result
-  also holds the customer's message that opened the trip: the inbound entry with a
-  `correlation_id` linked to the trip (`link_trip`, next). The outbound entry delivering a
-  proposal lists `f"proposal_reference:{proposal_reference}"` in `refs` beside the trip's ref, so
-  `MessageView.tail(customer_id, ref=f"proposal_reference:{proposal_reference}")` returns that entry with
-  its `proposal_id`: this is the lookup from a proposal reference to a delivered proposal.
-* **`MessageLog.link_trip(customer_id: int, correlation_id: str, trip_id: int) -> None`:**
-  Appends one row to `customer.trip_links` (`PRIMARY KEY (customer_id, correlation_id, trip_id)`,
-  `ON CONFLICT DO NOTHING`) inside the turn's `Journal` transaction. `FrontDesk` calls it on
-  `customer.TripCreated` with the event's `correlationid`, which is the correlation id of the
-  customer's message that asked for the trip, so the customer's own words are found under the
-  trip. The relation is many to many: a message opening three trips gives one correlation id
-  three links, and the key admits several correlation ids for one trip. A message written after
-  the trip exists needs no link, because its entry names the trip in `refs` when it is appended.
-  No entry is ever changed or deleted: the log is append-only without exception.
+* **`Message(BaseModel)` (`< 32 KB` per state in `customer.messages`):** a state of its own,
+  created with the `Customer` in the activation storing it and never committed again:
+  `customer_id: int`, `seq: int`, `created_at: AwareDatetime`,
+  `channel: Literal["chat", "email", "sms"]`, `direction: Literal["inbound", "outbound"]`,
+  `content: str`, and `correlation_id: str` (the correlation id of the event causing the
+  message: for a customer's message, the id carried by its `ChatCustomerSent`). A message is
+  identified by its customer and its `seq`; its state id is generated from the activation's
+  event id and the state's position, so a redelivery creates nothing twice. Only the creating
+  activation writes a message, and every reader holds `StateView`. No log port exists: a
+  message is an ordinary state behind the four-method `StateStore`.
+* **What `created_at` is:** for a customer's message on any channel, the time its channel
+  received it: the `time` of the event that carried it (`ChatCustomerSent`, and from ch 5
+  `EmailCustomerSent` or `SmsCustomerSent`), stamped by the channel when the message arrived,
+  and copied when the message is stored, not the moment of storing. For a message of the Front
+  Desk, the time its activation staged it for the commit: for a turn's reply, after the turn's
+  last model request, and taken again on a rerun. The confirmation compares the two
+  (Confirming a Selection, below).
+* **Reading messages:** `StateView(table="messages").find(customer_id=..., last=n)` returns the
+  customer's latest `n` messages, and a reader orders them by `seq`;
+  `find(customer_id=..., correlation_id=..., direction="inbound", last=1)` is the routing
+  lookup of `FrontDesk` (Outbound Channel Routing Matrix), which names the direction because
+  the Front Desk's own messages of a workflow hold the same correlation id, and one of them
+  may be a mail sent beside a chat reply; `find(customer_id=..., seq=...)` reads one
+  message, as `ChatChannel` does on a relay signal. An old message stays a stored state, so a
+  turn reaches it with `read_earlier_messages`, even after Chapter 6's `Observer` compacts
+  earlier turns.
 * **`conversation_id` from Chapter 4:** an opaque id generated in Python for each staged request
   (`derived_id("FrontDesk", anchor_event_id, "conversation", ordinal)`), as the Chapter 3
   scripts generate a UUID. It identifies one request until its answer returns (`TripCreated` or
   `TripRequestRejected`; `SuggestionPackReady`), holds no customer id and no message number, and
-  links nothing: the trip link is by correlation id.
-* **Unified `"FrontDesk:customers"` namespace and one commit mode:**
-  - `StateStore(table="customers", client_name="FrontDesk")` and
-    `MessageLog(table="messages", client_name="FrontDesk", state_table="customers")` write to the
-    same `handled_events` namespace `"FrontDesk:customers"` (`scope_id = str(customer_id)`),
-    composed once by the `Journal` and taken from it by both ports, using
-    `INSERT INTO handled_events (namespace, scope_id, event_id) VALUES (%s, %s, %s) ON CONFLICT
-    (namespace, scope_id, event_id) DO NOTHING`. `Activator._load` calling
-    `self._store.handled(customer_id, event.id)` therefore catches redeliveries across preference
-    mutations, message-only turns, and `Nothing` turns alike without raising
-    `UniqueViolation`.
-  - `FrontDesk` tools stage outbound requests in memory (`deps.staged_requests`) without publishing
-    mid-inference. Inside `Activator._commit_and_publish`, one `Journal.transaction()` commits
-    `customers` with `expected_version=loaded_version` on every turn (conversational or
-    deterministic, with `Customer` changed or unchanged, so the version rises by one per
-    activation, as `Trip`'s does in Chapter 3), appends `MessageEntry` rows numbered from
-    `loaded_max_seq + 1`, and inserts all handled `event_id`s before any broker publish runs.
-  - No row lock is taken and no second fence exists. The broker serializes one customer's
-    activations (`intake`, above), so a notification arriving during an LLM turn waits in the
-    customer's lane, and `StaleVersion` is raised only when a rebalance lets a stale replica reach
-    its commit. The ordering key prevents the conflict here, and the version check is the
-    backstop. For `Trip`, with inputs on several topics, the version check also resolves the
-    ordinary conflict between two replicas (`05_data_consistency_and_state_model.adoc`, Multiple
-    Replicas of the Same Writer). Activations of one customer commit and publish one
-    after another, so the `*FrontDeskSent` events of a customer are published in `seq` order.
-  - `seq` is an entry's position in the customer's log: the paging cursor of `MessageView.tail`
-    and the compaction mark of Chapter 6. It is never an ordering mechanism between events.
+  links nothing: a fact is routed by correlation id.
+* **Handled events, one label per table:** The `Journal` records each handled-event note under
+  a label naming the table of the state concerned, composed in one function from the client's
+  name and that table: `"FrontDesk:customers"` for the `Customer` (`scope_id =
+  str(customer_id)`), and `"FrontDesk:messages"` for a message created with it (the scope is
+  the message's own id). Each note is inserted with `ON CONFLICT DO NOTHING`, so a commit
+  recording several notes raises no `UniqueViolation`. `Activator._load` calling
+  `self._store.handled(customer_id, event.id)` therefore catches redeliveries across
+  preference mutations, message-only turns, and `Nothing` turns alike, and a `Customer` whose
+  id equals a message's id is never taken for handled by that message's note.
+* **One commit mode:** `FrontDesk` tools stage outbound requests in memory
+  (`deps.staged_requests`) without publishing mid-inference. Inside
+  `Activator._commit_and_publish`, one `Journal.transaction()` commits `customers` with
+  `expected_version=loaded_version` on every activation (storing, handling, or telling a fact,
+  with `Customer` changed or unchanged, so the version rises by one per activation, as
+  `Trip`'s does in Chapter 3), creates the activation's `Message` states numbered from the
+  loaded `message_count + 1`, and records every handled note, before any broker publish runs.
+  A refused commit rolls the messages back with the `Customer`, and the rerun reloads both and
+  numbers its messages again.
+* **No lock; the version check settles the conflict:** No row lock is taken and no second fence
+  exists. The `Customer`'s inputs do not share one key: the customer's messages are keyed by
+  the customer, and each fact told to the customer is keyed by its own subject. A fact may therefore
+  commit during a model turn, and the version check refuses the turn's commit and reruns the
+  turn (`FrontDesk`, Order and conflict, above), as it settles the conflict between two
+  replicas from Chapter 5 (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of the
+  Same Writer). Activations of different keys publish after their own commits, so the
+  `*FrontDeskSent` events of one customer may be published out of `seq` order.
+* **`seq`:** a message's position in the customer's conversation, given by the `Customer`'s
+  count at the commit: the order of the chat page, the reach of `read_earlier_messages`, and
+  the compaction mark of Chapter 6. It is never an ordering mechanism between events.
 
 == Event Payload Contracts (`travel_agency.events`)
 
@@ -452,45 +525,33 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
 
 * **`customer.ChatCustomerSent`** (`order_per="customer_id"`, ch 4): `customer_id: int`,
   `client_msg_id: str`, `text: str`.
+* **`customer.ChatCustomerReceived`** (`order_per="customer_id"`, ch 4, written and consumed by
+  `FrontDesk` only): `customer_id: int`, `seq: int`. Published by the activation storing a
+  customer's chat message, with an id generated from the preceding `ChatCustomerSent`, and
+  handled by the activation running the model turn. It carries no text: the turn reads the
+  stored message. It travels on the `customer` topic with the customer's other events and is
+  visible to every consumer of the context; nothing marks it internal, and `AuditConsumer` logs
+  it like every other event.
 * **`customer.ChatFrontDeskSent`** (`order_per="customer_id"`, ch 4): `customer_id: int`,
-  `comm_id: str`, `seq: int`, `text: str`, `trip_ids: list[int]`,
-  `proposal_id: str | None = None`.
-* **`customer.PortalActionClicked`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
-  `client_action_id: str`, `trip_id: int`, `action: Literal["approve"]`, `proposal_id: str`,
-  `rank: int`.
-* **`customer.PortalFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
-  `comm_id: str`, `seq: int`, `trip_id: int`, `trip_ids: list[int]`,
-  `proposal_id: str | None = None`,
-  `status_kind: Literal["pending", "approved", "updated", "refused", "confirmed", "cancelled"]`,
-  `message: str`.
+  `seq: int`, `text: str`. One per stored outbound chat message: a turn's reply, a
+  restatement, or a fact told on chat.
 * **`customer.EmailCustomerSent`** (`order_per="customer_id"`, ch 5, written by `EmailChannel`):
   `customer_id: int`, `message_id: str`, `from_address: str`, `subject: str`, `text: str` (the
   customer's own words, with the quoted reply chain removed by the channel), and
   `in_reply_to: str | None = None`.
 * **`customer.EmailFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
-  `comm_id: str`, `seq: int`, `to_address: str`, `subject: str`, `body_text: str`,
-  `in_reply_to: str | None = None`, `trip_ids: list[int]`, `proposal_id: str | None = None`.
+  `seq: int`, `to_address: str`, `subject: str`, `body_text: str`,
+  `in_reply_to: str | None = None`.
 * **`customer.SmsCustomerSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
   `message_id: str`, `from_phone: str`, `text: str`.
 * **`customer.SmsFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
-  `comm_id: str`, `seq: int`, `to_phone: str`, `text: str`, `trip_ids: list[int]`,
-  `proposal_id: str | None = None`.
+  `seq: int`, `to_phone: str`, `text: str`.
 * **`customer.PreferencesUpdated`** (`order_per="customer_id"`, ch 7): `customer_id: int`,
   `preferences: list[str]`.
-* **Mirrored notifications** (`order_per="customer_id"`, written by `intake` only, each from the later of
-  ch 4 and its original's chapter): one class per notification consumed by `intake`, declared in
-  `travel_agency.events.customer` as a subclass of the original class and bound to the same name
-  under the `customer.` prefix, for example
-  `@event(CUSTOMER_PROPOSAL_READY, order_per="customer_id") class ProposalReady(booking.ProposalReady)`.
-  The 19 types are `customer.TripCreated`, `customer.TripRequestRejected`,
-  `customer.ProposalReady`, `customer.ClarificationRequested`, `customer.ItineraryApproved`,
-  `customer.TripActionRefused`, `customer.SuggestionPackReady`, `customer.SupportTicketResolved`,
-  `customer.ReservationFailed`, `customer.CarRentalUnavailable`, `customer.HotelReserved`,
-  `customer.CarReserved`, `customer.ApprovalRequested`, `customer.HandoffRequested`,
-  `customer.FollowUpRequested`, `customer.TripConfirmed`, `customer.DisruptionAlerted`,
-  `customer.RebookingProposed`, and `customer.TripCancelled`. A mirrored event is Customer
-  Relations' copy of another context's fact, never a new fact: it adds no field and changes none.
-  Its one business consumer is `FrontDesk`; `AuditConsumer` logs it like every other event.
+
+The `customer` context publishes no copy of another context's fact: `FrontDesk` consumes
+`booking`, `destination`, and `support` facts as their owners publish them, under their own
+types and keys.
 
 === `destination`, `support`, and New / Additive `booking` & `planning` Contracts
 
@@ -504,16 +565,27 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
   `customer_id: int`, `trip_id: int | None = None`, `summary: str`, `details: str`.
 * **`support.SupportTicketResolved`** (`order_per="ticket_id"`, ch 4): `ticket_id: str`,
   `customer_id: int`, `trip_id: int | None = None`, `resolution: str`.
-* **`booking.TripActionRefused`** (`order_per="trip_id"`, ch 4): `trip_id: int`,
-  `customer_id: int`, `proposal_id: str | None = None`, `reason: str`.
-* **`booking.OptionSelected`** (`order_per="trip_id"`, ch 5): `trip_id: int`,
-  `customer_id: int`, `proposal_id: str`, `rank: int`.
+* **Booking's requests and facts from Chapter 3:** `TripRequested`, `TripChangeRequested`,
+  `ProposalRejected`, `OptionSelected`, `TripCreated`, `TripRequestRejected`, `ProposalReady`,
+  `ClarificationRequested`, `ItineraryApproved`, and `TripActionRefused` are Booking's language
+  from Chapter 3 (`02_workflows_and_events.adoc`, the catalog), with requirements of parties,
+  items, and budgets, and a proposal named by its number within the trip. `FrontDesk` and
+  `WebPortal` send the requests and `FrontDesk` reads the facts as they are; Chapter 4 adds no
+  field to any of them. The two used most by Customer Relations:
+* **`booking.TripActionRefused`** (`order_per="trip_id"`, ch 3): `trip_id: int`,
+  `customer_id: int`, `reason: str`.
+* **`booking.OptionSelected`** (`order_per="trip_id"`, ch 3, any caller): `trip_id: int`,
+  `customer_id: int`, `proposal: int`, `rank: int`. Sent by `FrontDesk` only under the
+  confirmation (ch 4, Confirming a Selection) and by `WebPortal` on a click (ch 5).
 * **`booking.PlanningTimedOut`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
-  `customer_id: int`, `request_id: str`.
+  `customer_id: int`, `request_id: str`. On it `BookingAgent` asks the customer with
+  `booking.ClarificationRequested`, cause `nothing found`, naming in `items` the items whose
+  request was not answered, with the reason "the planner did not answer in time" in the
+  question; no cause is added for it.
 * **`booking.CustomerFollowUpDue`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
-  `customer_id: int`, `proposal_id: str`.
+  `customer_id: int`, `proposal: int`.
 * **`booking.FollowUpRequested`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
-  `customer_id: int`, `proposal_id: str`, `trip_summary: str`,
+  `customer_id: int`, `proposal: int`, `trip_summary: str`,
   `valid_until: AwareDatetime | None = None`.
 * **`booking.DisruptionAlerted`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
   `customer_id: int`, `severity: str`, `advisory_summary: str`, `affected_leg: str`.
@@ -526,8 +598,9 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
     rate-negotiation request (author, 2026-12-02), reservation, approval, payment-request, and
     compensation facts included; and its scheduled
     reminders (`PlanningTimedOut`, `CustomerFollowUpDue`, and `ApprovalTimedOut`), relayed by
-    the `EventScheduler`. The requests written to it (`TripRequested`, `CustomerReplied`, and
-    `OptionSelected`) carry it as well, and so does every `customer.*` event, as its key. The
+    the `EventScheduler`. The requests written to it (`TripRequested`, `TripChangeRequested`,
+    `ProposalRejected`, and `OptionSelected`) carry it as well, and so does every `customer.*`
+    event, as its key. The
     `Trip` holds the customer, so `BookingAgent` stamps the field from its own state, and
     `FrontDesk` never loads `Customer` by a missing key. One refusal takes the value from the
     request: on an ownership mismatch `TripActionRefused` carries the requester's
@@ -535,8 +608,8 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
     rejection, `TripRequestRejected`, declare `order_per="customer_id"` (no trip exists yet, so
     the customer is the subject), and one customer's requests reach `BookingAgent` one at a
     time, in order. The Chapter 3 demo scripts,
-    standing in for the customer channel, state a fixed `customer_id=1` on `TripRequested` and
-    `CustomerReplied`. An edge observation written by another component copies
+    standing in for the customer channel, state a fixed `customer_id=1` on every request.
+    An edge observation written by another component copies
     `customer_id` from the Booking agent's fact it answers: `RentalCarAgent` from
     `FlightReserved` onto `CarRentalReserved` and `CarRentalUnavailable`, `HotelNegotiator` from
     `RateNegotiationRequested` onto `RateNegotiated` (the id is bound in Python and stays out of
@@ -547,91 +620,172 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
     carry it too. The `planning.*` events carry none: planning's published language, in
     use since Chapter 1, has no customer field, and planning needs none. Whether the answers of
     `policy` and `servicing` repeat the id is fixed with their contracts in Chapters 8 and 9.
-  - `CustomerReplied`: `proposal_id: str | None = None` and `context_note: str | None = None`.
-  - `ProposalReady`: `trip_summary: str | None = None`. Its `proposal_reference: str` and
-    `TripCreated`'s `trip_reference: str` are not additions of this chapter: both events carry
-    them from Chapter 3 (`01_system_overview.adoc`, Identifiers), and Chapter 4 is the first
-    chapter to use them, to link a customer's reply to its proposal.
-  - `ClarificationRequested`: `proposal_id: str | None = None` and
-    `trip_summary: str | None = None`.
-  - `ItineraryProposed`: `itineraries: list[Itinerary]` relaxed to `min_length=0` alongside
-    `unavailable_reason: str | None = None` for zero-inventory searches.
+  - `ProposalReady` and `ClarificationRequested` gain no field: `FrontDesk` tells them as
+    `BookingAgent` publishes them and reads anything more about the trip from `TripsView`.
+    `ProposalReady`'s `proposal_reference: str` and `TripCreated`'s `trip_reference: str` are
+    not additions of this chapter: both events carry them from Chapter 3
+    (`01_system_overview.adoc`, Identifiers), and Chapter 4 is the first chapter to show them
+    to a customer, who names a proposal by its reference.
+  - A supplier offering nothing needs no addition either: `planning.PlanProposed` carries no
+    alternative and an `unavailable_reason` from Chapter 3, and `BookingAgent` asks the
+    customer with the cause `nothing found`.
 
 == `FrontDesk` Tool Contracts and Grounding Validator
 
-=== Conversational Tools (`6` in Chapter 4, `+1` in Chapter 7)
+=== Conversational Tools (`12` in Chapter 4, `+1` in Chapter 7)
 
 None of `FrontDesk`'s tools exposes `customer_id`, `conversation_id`, `ticket_id`, or `trip_id`
-to the LLM. A trip is named to the model, and by the model, through its trip reference
-(`01_system_overview.adoc`, Identifiers). The tools' Python converts a reference to its `trip_id`
-with `travel_agency.reference.trip_id_of`, verifies that the trip belongs to this customer
-before any use, and converts back with `trip_reference` in every tool result. A string that is
-no reference, or the reference of no trip of this customer, returns an actionable tool message.
-A small integer invented by a model can be another customer's trip; an invented reference
-almost never exists.
+to the LLM. A trip is named to the model, and by the model, through its trip reference, and a
+proposal through its proposal reference (`01_system_overview.adoc`, Identifiers). The tools'
+Python converts a reference to its `trip_id` with `travel_agency.reference.trip_id_of` (and a
+proposal reference to the trip and the proposal's number), verifies that the trip belongs to
+this customer before any use, and converts back with `trip_reference` in every tool result. A
+string that is no reference, or the reference of no trip of this customer, returns an
+actionable tool message. A small integer invented by a model can be another customer's trip;
+an invented reference almost never exists.
+
+Every tool takes typed arguments, and Python composes each request: it fills the customer,
+reads the trip's `requirements_revision` from `TripsView`, and composes whole requirements from typed deltas
+with `travel_agency.requirements.revised`, so the model never writes a trip's requirements
+again to change one value. A Pydantic `ValidationError` is caught inside the turn and returned
+as an actionable tool message. Requests are staged and published after the commit, each with an
+id generated in Python from the turn's anchor event (`anchor_event_id`, the inbound event id
+anchoring the turn's derived ids).
 
 1. `lookup_agency_faq(question: str) -> str` (ch 4): Deterministic in-memory retail FAQ lookup
    (commission, cancellation fees, baggage, booking rules).
-2. `get_trip_status(trip_reference: str | None = None) -> dict` (ch 4): Calls `TripsView` `/mcp`
-   (`get_trip(customer_id, trip_id)` or `list_customer_trips(customer_id)`) and, when a trip is
-   named, includes `MessageView.tail(customer_id, ref=f"trip:{trip_id}")` decision rows so
-   pre-compaction approvals remain verifiable; catches `/mcp` timeouts as structured tool
+2. `list_customer_trips() -> dict` (ch 4): Calls `TripsView` `/mcp`
+   `list_customer_trips(customer_id)`, and catches `/mcp` timeouts as structured tool
    observations rather than `PortFailure` crashes.
-3. `request_inspiration(origin: str, preferences: str, budget_usd: int) -> dict` (ch 4): Rejects
+3. `get_trip(trip_reference: str, include_plans: bool = False) -> dict` (ch 4): Calls
+   `TripsView` `/mcp` `get_trip(customer_id, trip_id, include_plans)`: the trip's items,
+   revision, proposals with their references and options, offer validity, and open
+   clarification. Timeouts are handled as in `list_customer_trips`.
+4. `request_inspiration(origin: str, preferences: str, budget_usd: int) -> dict` (ch 4): Rejects
    placeholder origins or `budget_usd <= 0` in tool validation; stages
    `destination.InspirationRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
    "conversation", ordinal), customer_id=customer_id, ...)`.
-4. `request_support(summary: str, details: str, trip_reference: str | None = None) -> dict` (ch 4):
+5. `request_support(summary: str, details: str, trip_reference: str | None = None) -> dict` (ch 4):
    Generates `ticket_id = "sup-" + derived_id("FrontDesk", anchor_event_id, "support.ticket",
-   ordinal)` in Python (`anchor_event_id` is the inbound event id anchoring the turn's other
-   derived ids) and stages `support.SupportRequested`. The id holds no `customer_id`, because
-   the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its calls.
-5. `open_trip_request(...) -> dict` (ch 4): Validates `TripRequirements` fields (catching Pydantic
-   `ValidationError` inside the turn as an actionable tool message) and stages
-   `booking.TripRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
-   "conversation", ordinal), customer_id=customer_id, ...)`.
-6. `reply_to_trip(trip_reference: str, proposal_reference: str | None = None, context_note: str | None = None) -> dict`
-   (ch 4): Verifies `trip:{trip_id}` in `MessageLog` (or `TripsView`), resolves the proposal
-   (Which Proposal a Reply Names, below), fills `answering` from any open
-   `ClarificationRequested`, and sets `words` to the customer's message text verbatim in Python.
-7. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
-   `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
-   `customer.PreferencesUpdated`.
+   ordinal)` in Python and stages `support.SupportRequested`. The id holds no `customer_id`,
+   because the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its
+   calls.
+6. `open_trip_request(parties, items, budgets, preferences) -> dict` (ch 4): Takes the parties
+   (each by name, with its adults and children), the items (each with its kind, what is
+   wanted, the names of its parties, and its own preferences where it has any), the budgets,
+   and the travellers' free text. Python numbers the parties and the items from 1, builds
+   `TripRequirements`, and stages `booking.TripRequested(conversation_id=derived_id("FrontDesk",
+   anchor_event_id, "conversation", ordinal), customer_id=customer_id, ...)`. The model never
+   numbers a party or an item.
+7. `change_trip(trip_reference: str, reason: str, deltas) -> dict` (ch 4): Takes the deltas of
+   a trade-off: a budget's new limit, a shift in days of an item, a number of rooms of stay
+   items, a new preferences text, and a wider date window. Python reads the requirements in
+   force and their `requirements_revision` from `TripsView`, composes the whole revised requirements with
+   `travel_agency.requirements.revised`, and stages `booking.TripChangeRequested(trip_id,
+   customer_id, requirements, requirements_revision, reason)`. Adding or removing an item or a party
+   through chat is left for later; the portal and scripts can send any requirements.
+8. `take_tradeoff(trip_reference: str, option: int) -> dict` (ch 4): Takes one option of the
+   trip's open clarification, read from `TripsView`. The option carries its whole
+   requirements, computed by `BookingAgent`'s code, and Python stages
+   `booking.TripChangeRequested` with those requirements, the clarification's `requirements_revision`, and
+   the option's label as the reason.
+9. `reject_proposal(proposal_reference: str, reason: str) -> dict` (ch 4): Stages
+   `booking.ProposalRejected(trip_id, customer_id, proposal, reason)`.
+10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Records the
+    selection as pending on the `Customer` and makes the turn's reply the restatement of the
+    selection, written by code (Confirming a Selection, below). It sends nothing.
+11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelected`
+    for the pending selection when the four conditions of the confirmation hold, and
+    otherwise stages nothing and tells the model to restate.
+12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored messages before the earliest
+    message already shown to the turn (`FrontDesk`, What a model turn answers and reads).
+13. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
+    `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
+    `customer.PreferencesUpdated`.
+
+A change, a rejection, and a trade-off alter no commitment, so their tools send the request
+directly. `OptionSelected` is the only booking request under the rule of two messages.
 
 An `@agent.output_validator` inspects the final prose reply against `deps.staged_requests` and
-raises `ModelRetry` whenever the reply claims a trip request, reply, inspiration request, support
-ticket, or preference update was submitted or saved without the matching staged event, or claims a
-reservation is already confirmed on receipt alone.
+raises `ModelRetry` whenever the reply claims a trip request, change, rejection, selection,
+inspiration request, support ticket, or preference update was submitted or saved without the
+matching staged event, or claims a reservation is already confirmed on receipt alone.
 
 === Which Proposal a Reply Names
 
-A trip accumulates proposals, and the customer may choose from any unexpired one, so a reply
-must not be bound to a proposal other than the customer's choice (a newer proposal delivered seconds
-before "book option 2" is handled, or an answer written on purpose to an earlier proposal).
-Every message delivering a proposal shows the proposal reference (Outbound Channel Routing
-Matrix), and `reply_to_trip` resolves `CustomerReplied.proposal_id` in Python, in this order,
-and never guesses:
+A trip accumulates proposals, and the customer may choose from any unexpired one, so a
+selection or a rejection must not be bound to a proposal other than the customer's choice (a
+newer proposal delivered seconds before "book option 2" is handled, or an answer written on
+purpose to an earlier proposal). Every message delivering a proposal shows the proposal
+reference (Outbound Channel Routing Matrix), and `propose_selection` and `reject_proposal` take
+it as a required argument. Python never guesses one:
 
-1. *A reference named by the model.* A `proposal_reference` passed to the tool (taken from the
-   customer's words or from the message being answered) is looked up among the proposals
-   delivered for that trip (`MessageView.tail(customer_id, ref=f"proposal_reference:{proposal_reference}")`).
-   A reference of no delivered proposal of that trip returns a tool message and stages nothing.
-2. *The subject of an email.* On an `EmailCustomerSent` turn with no reference passed, a proposal
-   reference found in the mail's `subject` is looked up the same way. A reply keeps its subject,
-   and the subject of every proposal mail holds the reference.
-3. *The one live proposal.* With none named, a trip with exactly one live proposal (delivered
-   and not expired by `TripsView`'s `is_expired`) uses it. When `TripsView` does not answer in
-   time, this step is skipped.
-4. *Otherwise none.* With several live proposals and none named, the reply carries
-   `proposal_id = None`. The former default to the latest delivered proposal is removed.
+1. *The reference in the customer's words or in the conversation.* The model takes it from the
+   customer's message, or from the message delivering the proposal. On email, a reference found
+   in the mail's `subject` serves as well: a reply keeps its subject, and the subject of every
+   proposal mail holds the reference.
+2. *Looked up, never inferred.* Python looks the reference up among the proposals of the
+   customer's trips in `TripsView`. A reference of no proposal of this customer returns a tool
+   message and stages nothing.
+3. *Otherwise a question.* With several live proposals and no reference in the customer's words,
+   the prompt instructs the model to ask which one is meant. That is an instruction and not a
+   guarantee, and the confirmation closes the case for a selection: the restatement, written by
+   code, names the proposal reference and the option, and only the customer's next message can
+   confirm it.
 
-The parameter stays optional, because a reply may be a change request or an answer to a
-clarification, and a reply is accepted before any proposal exists. An approval is different:
-`Trip.approve(proposal_id, rank)` requires the id, so no approval happens without one, and with
-several live proposals and none named the customer is asked which one is meant
-(`reply.v2.md`, below). One case is not closed by code: on chat and SMS, with several live
-proposals and no reference in the customer's words, the prompt instructs the model not to pick
-one. That is an instruction and not a guarantee. On email the subject closes the case.
+=== Confirming a Selection
+
+A selection read from a conversation takes two of the customer's messages, and the rule is
+enforced in code. Whether the customer's message is a confirmation is the model's reading;
+four conditions in code bound that reading to the selection restated to the customer just
+before.
+
+* **`propose_selection`** records on the `Customer` the pending selection (`trip_id`,
+  `proposal`, `rank`) and the `seq` of the restatement. The turn's reply is the restatement as
+  code wrote it from `TripsView` (the proposal reference, the option's picks and total, and the
+  wishes given up), not the model's words.
+* **`confirm_selection`** stages `booking.OptionSelected` only when all four hold:
+  1. the `Customer` loaded at the start of this turn held a pending selection;
+  2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
+     customer;
+  3. this turn called no `propose_selection`;
+  4. the customer's message answered by this turn was sent after the restatement was saved:
+     the `time` of the event that carried it, stamped by its channel when the message arrived,
+     is later than the restatement's `created_at`. The condition is the same on chat, email,
+     and SMS.
++
+Both times of the fourth condition are pinned. An inbound message's `created_at` is the `time`
+of the event that carried it, copied when the message is stored, not the moment of storing. On
+every channel that time is the channel's time of receipt, so a mail or a text written before
+the restatement and delivered after it passes the condition: this is part of what the
+condition leaves open.
+The restatement's `created_at` is taken when the turn's reply is staged for the commit, after
+the turn's last model request, and taken again on a rerun; it is not taken inside
+`propose_selection`, after which PydanticAI makes one more model request. So no "yes" sent
+before the restating turn ended confirms. The order of storing does not show this, because a
+"yes" typed while an earlier turn's model is still working is stored after that turn's
+restatement. When a condition fails, `confirm_selection` sends nothing and tells the model to
+restate.
+* **The cases:**
+  - Any message sent by the Front Desk to the customer after the restatement (a fact told by a
+    notification, another turn's reply) makes the second condition false, so a "yes" following
+    it confirms nothing.
+  - The confirming turn clears the pending selection, so a second "yes" sends nothing.
+  - The event's id is generated from the customer's message, so a redelivery or a rerun sends
+    it once.
+  - Both tools called in one turn, `propose_selection` first, send nothing (the third
+    condition).
+  - A turn confirming a held selection and then proposing another sends the first and shows
+    the second's restatement; the first's approval, told as a notification, then voids the
+    second (the second condition).
+  - "take option 2" and "yes" stored before the Front Desk handles the first: the turn of
+    "take option 2" restates, and the turn of "yes" confirms nothing, because the "yes" was
+    sent before the restatement was saved (the fourth condition).
+* **What the check leaves:** The fourth condition is best effort. A "yes" sent in the moment
+  between the restatement being saved and being shown to the customer still confirms, and the
+  two times come from two clocks (the chat channel's and the Front Desk's). The exact variants
+  (the page reporting the messages shown to the customer, a code in the restatement, a button)
+  are not built.
 
 === Shared `_handlers_for(event_type)` Poll Filtering
 
@@ -645,84 +799,81 @@ one. That is an instruction and not a guarantee. On email the subject closes the
   `watermark.finished(partition, record.offset)` runs immediately without `lanes.submit`, while
   raw-byte decode `PoisonPill`s still submit `_handle` for standard parking.
 
-== Chapter 4+ `BookingAgent` Guards, `reply.v2.md`, and Non-Tool Clock Seam
+== Chapter 4 and `BookingAgent`: the Trip's Refusals
 
-All Chapter 4+ `BookingAgent` and `Trip` extensions stay gated behind
-`CUSTOMER_RELATIONS_ENABLED=1` (off by default in Chapter 3 so Chapter 3's seven operations, nine
-`booking.*` events, `reply.v1.md`, and `ch03_trip_aggregate` / `ch03_practical_implementation`
-behavior stay untouched; enabled in `chapters/ch04/compose.yaml` alongside `PROMPT_VERSION=v2`
-selecting `prompts/reply.v2.md`). The required `customer_id` is the one extension outside the
-flag, because a required field cannot be switched off: `Trip` stores it from `TripRequested` and
-`BookingAgent` stamps it on every event with the flag on or off. The gated extensions:
+Chapter 4 adds no flag, no prompt, and no operation to `BookingAgent`. Every request about a
+trip sent by Customer Relations (`OptionSelected`, `ProposalRejected`, and
+`TripChangeRequested`) is checked by the `Trip` itself, as it is from Chapter 3
+(`05_data_consistency_and_state_model.adoc`, The Trip's Operations), and every refusal reaches
+the requester as an event. What Customer Relations relies on:
 
-1. **Pre-LLM and pre-dispatch guards:** Ownership mismatch (`trip.customer_id != request.customer_id`)
-   or closed status (`trip.status in ("approved", "awaiting policy approval", "reserving",
-   "reserved", "confirmed", "cancelled")`) on `CustomerReplied` or `OptionSelected` immediately
-   answers `TripActionRefused(trip_id=trip.trip_id, customer_id=request.customer_id,
-   proposal_id=request.proposal_id, reason=...)` with zero LLM tokens. The list is complete for
-   the statuses through Chapter 6. A later chapter adding a status places it: Chapter 7's
-   `negotiating` joins the mid-planning statuses of item 4, and the status of a trip waiting on
-   the customer stays out of the list. Two such moments are already fixed. After
-   `booking.ReservationFailed` with no backup (Chapter 7), the Trip moves from `reserving` to a
-   status open to `CustomerReplied`, so the customer can steer the partial re-plan. After
-   `booking.RebookingProposed` (Chapter 9), the Trip moves from `confirmed` to a status open to the
-   customer's accept or decline. Both statuses are named in their chapters. The guard refuses a
-   reply to a trip with nothing awaiting the customer, never a reply requested by the workflow.
-2. **Accumulated-proposal `reply_prompt` (`reply.v2.md`):** Renders all accumulated
-   `trip.proposals` in request order, each with its proposal reference and its `proposal_id`,
-   earliest `Offer.valid_until` and
-   `[VALID]` / `[EXPIRED]` tag against `_now()`, and numbered itineraries (or `"none"` when
-   `trip.proposals == []`), plus `reply.proposal_id`, `reply.answering`, and `reply.context_note`,
-   allowing the ADK `LlmAgent` to approve any unexpired accumulated proposal. When the reply asks
-   for an approval, `reply.proposal_id` is absent, and more than one proposal is unexpired, the
-   prompt instructs the model to call `Trip.request_clarification` and to choose none, so the
-   customer is asked which proposal is meant. A question written for the customer names
-   proposals by their references and never by `proposal_id`.
-3. **`OptionSelected` refusal translation (ch 5):** When `OptionSelected` calls
-   `trip.approve(request.proposal_id, request.rank)` and `Trip.approve` raises `eda.Refused`
-   (including `trip.status in ("requested", "planning")` when a concurrent change superseded the
-   proposal, unknown `proposal_id`, or invalid `rank`), `BookingAgent` answers `TripActionRefused`
-   rather than `eda.Nothing` so `WebPortal` always resolves its `"pending"` spinner; internal
-   `ItineraryProposed` refusals continue to answer `eda.Nothing`.
-4. **Mid-planning `CustomerReplied` (`trip.status in ("requested", "planning")`):** Exposes
-   `[StateOperations(Trip.change, Trip.request_clarification)]`. Calling
-   `Trip.request_clarification(proposal_id=None, ...)` while `self.status in ("requested", "planning")`
-   increments `general_questions_asked` (capped at `CLARIFICATION_CAP`) and preserves
-   `self.status` (`"requested"` or `"planning"`) so an in-flight `ItineraryProposed` from
-   `ItineraryPlannerAgent` still passes `self._allowed_in("planning")` in `record_proposal`.
-5. **Non-tool UTC clock seam on `Trip.approve`:** `Trip.approve(self, proposal_id: ProposalId,
-   rank: Annotated[int, ...]) -> ItineraryApproved | TripActionRefused` keeps only `(proposal_id,
-   rank)` on its signature (`StateOperations` passes every method parameter to the LLM tool schema),
-   reads UTC time via module-level `ContextVar` `_now()`, and returns `TripActionRefused` directly
-   whenever `any(item.offer is not None and item.offer.valid_until <= _now() for item in chosen.items)`
-   across any chosen proposal in `self.proposals`. `Trip.change(..., preferences: str | None = None)`,
-   `Trip.reject(proposal_id: str | None = None, reason: str)`, and
-   `Trip.request_clarification(proposal_id: str | None = None, ...)` remain valid on expired and
-   zero-proposal trips.
+1. **The guards, before anything else:** `approve`, `reject`, and `change` each refuse with
+   `TripActionRefused` when the request's `customer_id` is not the trip's, and then when the
+   trip is approved (a change after approval arrives with reservations, in Chapter 7). The
+   customer is checked first, so another customer's refusal says nothing about the trip, and
+   the refusal carries the requester's `customer_id`, so it reaches the one who asked and
+   tells the trip's owner nothing. A refusal is returned as the event, never raised, so the
+   events published with it are not lost. Each guard has a test on the `Trip`, apart from any
+   check made by `FrontDesk`.
+2. **A stale change:** `change` refuses a `requirements_revision` other than the one in force, and requirements
+   failing `open`'s checks, with `TripActionRefused` and the reason; `FrontDesk` tells the
+   customer.
+3. **A selection:** `approve` checks the proposal, the rank, and that no offer of the option has
+   expired. A valid option of a past proposal is approved and puts that proposal's
+   requirements back in force. A selection of an option with an expired offer is refused with
+   `TripActionRefused`, and, on a current proposal with no plan request awaited, the items whose
+   offers expired are planned again in the same activation and a fresh proposal follows. The
+   time is read through the `Trip`'s clock seam, set by the tests, and never through an
+   argument of the operation.
+4. **A rejection:** `reject` refuses an unknown proposal, a past proposal, and a rejection while
+   plan requests are awaited; otherwise `ItineraryRejected` follows, and then a new proposal or
+   a question.
+5. **A trip that does not exist:** a request naming one is parked by the activator, and its
+   caller hears nothing (`05_data_consistency_and_state_model.adoc`).
+
+Two later moments reopen an approved trip to the customer's requests, and each is named in its
+chapter. After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
+customer's requests again, so the customer can steer the partial re-plan: an item kept is one
+whose reservation stands, and only the other items are planned again. After
+`booking.RebookingProposed` (Chapter 9), the Trip accepts the customer's accept or decline. The
+guard refuses a request about a trip with nothing awaiting the customer, never a request asked
+for by the workflow.
 
 == Outbound Channel Routing Matrix
 
-`FrontDesk` resolves the originating channel in `MessageLog` by `correlation_id`, falling back to
-the customer's most recent inbound `MessageEntry` referencing `f"trip:{trip_id}"` (for example,
-for a second workflow on the trip under a correlation id of its own, such as Chapter 8's
-duty-of-care alert),
-and finally to the customer's latest inbound `MessageEntry`. Notification names in the matrix
-are the mirrored `customer.*` types written by `intake`.
+A fact is told on the channel of the customer's own message that started its workflow. The
+Front Desk does not search events for this: each inbound message stored as a state carries the
+correlation id of its event, a fact carries the correlation id of its workflow, and the Front
+Desk reads its own stored messages,
+`StateView(table="messages").find(customer_id=..., correlation_id=..., direction="inbound", last=1)`.
+This is the correlation identifier of a requester matching a reply to its request: the
+requester keeps the identifier with its record of the request. The event of the customer's
+message is not kept anywhere searchable (the broker is read in order, never by an attribute,
+and the audit log is a file for people), so the stored message is the Front Desk's only record
+of that event, and it keeps three of the event's attributes: its content, its `time`, and its
+correlation id. A message of the Front Desk holds the correlation id of the fact that caused
+it, for tracing; the lookup reads inbound messages only. With no such message (a
+trip opened by a script, or a request sent by `WebPortal`), the Front Desk answers nothing: the
+seeded customers exist, so the `Customer` loads, and the activation ends with `eda.Nothing`. A
+fact naming a customer that does not exist is parked by the activator. The facts of items 3 and
+4 below have channels of their own and are told without the lookup. Notification names in the
+matrix are the facts as their owning contexts publish them.
 
 * **References in outbound messages:** A message about a trip names the trip by its trip
   reference (`K7M2QX`), never by `trip_id`. A message delivering a proposal (`ProposalReady`,
   and Chapter 9's `RebookingProposed`) shows the proposal reference (`K7M2QX-2`) in its text on
   every channel, and an `EmailFrontDeskSent` delivering one also holds it in `subject`, in
-  square brackets (`[K7M2QX-2]`). `FrontDesk` copies both references from the mirrored event
-  and counts nothing: `BookingAgent`, the `Trip`'s single writer, numbers the proposals.
-  `WebPortal` shows the same references on its pages and in its page addresses; its click
-  event and its calls to `TripsView` keep `trip_id` and `proposal_id`, sent by a button or by
-  code and typed by no person.
+  square brackets (`[K7M2QX-2]`). `FrontDesk` copies both references from the fact and counts
+  nothing: `BookingAgent`, the `Trip`'s single writer, numbers the proposals. `WebPortal` shows
+  the same references on its pages and in its page addresses; its request and its calls to
+  `TripsView` keep `trip_id` and the proposal's number, sent by a button or by code and typed by
+  no person.
 
 * **When originating channel is `"chat"`, `"email"`, or `"sms"`:**
-  1. *Originating channel only:* conversational turn replies, `SuggestionPackReady`,
-     `ClarificationRequested`, `ItineraryApproved`, `TripActionRefused`, `TripRequestRejected`, and
-     Chapter 7 `ReservationFailed` and `CarRentalUnavailable`.
+  1. *Originating channel only:* conversational turn replies (a restatement included),
+     `TripCreated`, `SuggestionPackReady`, `ClarificationRequested`, `ItineraryApproved`,
+     `TripActionRefused`, `TripRequestRejected`, and Chapter 7 `ReservationFailed` and
+     `CarRentalUnavailable`.
   2. *Originating channel plus `EmailFrontDeskSent` (when `EMAIL_OUTREACH_ENABLED=1` in ch 5+ and
      originating channel != `"email"`):* `ProposalReady`, Chapter 7 `HotelReserved` and
      `CarReserved`, Chapter 8 `ApprovalRequested`, `HandoffRequested`, `TripConfirmed`, and
@@ -731,13 +882,10 @@ are the mirrored `customer.*` types written by `intake`.
   4. *Dual urgent disruption outreach (`SmsFrontDeskSent` + `EmailFrontDeskSent`):* Chapter 8
      `DisruptionAlerted` and Chapter 9 `RebookingProposed` (`BookingAgent` emits `RebookingProposed`
      alone for a `servicing.HotelSoldOut` disruption, never firing both on one disruption).
-* **When originating channel is `"portal"` (`PortalFrontDeskSent.status_kind` mapping):**
-  `PortalActionClicked` -> `"pending"`; `ItineraryApproved` -> `"approved"`; `ProposalReady`,
-  `ClarificationRequested`, `ApprovalRequested`, `HandoffRequested`, `HotelReserved`, and
-  `CarReserved` -> `"updated"`; `TripRequestRejected`, `TripActionRefused`, `ReservationFailed`,
-  and `CarRentalUnavailable` -> `"refused"`; `TripConfirmed` -> `"confirmed"`; and `TripCancelled`
-  -> `"cancelled"` (paired with `EmailFrontDeskSent` on durable records when
-  `EMAIL_OUTREACH_ENABLED=1`, and SMS/Email on reminders and disruptions).
+* **A workflow started by no stored message:** Nothing is told through a portal channel. A
+  request sent by `WebPortal` has no stored message under its correlation id, so its outcome
+  is told on no channel, and the portal page shows it by reading the trip from `TripsView`
+  (`WebPortal`, above).
 
 == Progressive Feature Flags and Twelve Scenario Invariants
 
@@ -747,21 +895,17 @@ are the mirrored `customer.*` types written by `intake`.
 |===
 | Environment Variable | Enabled From | Behavior Switched On
 
-| `CUSTOMER_RELATIONS_ENABLED`
-| ch 4
-| `BookingAgent` pre-LLM ownership/closed-status guards, `Offer.valid_until > _now()` `TripActionRefused`, mid-planning `[Trip.change, Trip.request_clarification]`, `Trip.change(..., preferences)`, and empty-offer `ClarificationRequested` (`PROMPT_VERSION=v2` selects `reply.v2.md`).
-
 | `EMAIL_OUTREACH_ENABLED`
 | ch 5
-| `FrontDesk` durable-record `EmailFrontDeskSent` mirror alongside non-email originating channels.
+| `FrontDesk` durable-record `EmailFrontDeskSent` copy alongside non-email originating channels.
 
 | `HYDRATION_ADAPTER=semantic_view`
 | ch 6
-| `FrontDesk` (`/customers/{customer_id}/narrative` `Summary(1..S)` + `seq > S`) and `ItineraryPlannerAgent` (`/trips/{trip_id}/...`) read projections written by `Observer`.
+| `FrontDesk` (`/customers/{customer_id}/narrative` `Summary(1..S)` + `seq > S`) and `PlannerAgent` (`/trips/{trip_id}/...`) read projections written by `Observer`.
 
 | `INTERRUPTING_ENABLED`
 | ch 7
-| `ItineraryPlannerAgent` mid-activation `LaneInbox` superseding.
+| `PlannerAgent` mid-activation `LaneInbox` superseding of a run by a newer request for the same item (`PlanRequestSuperseded`).
 
 | `PREFERENCES_ENABLED`
 | ch 7
@@ -794,61 +938,74 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `web_account_id = "anna"`) receives out-of-scope pizza refusal with zero tool calls, gathers
    missing origin and budget across turns, answers commission FAQ via `lookup_agency_faq` while
    delegating ideation via `destination.InspirationRequested` -> `SuggestionPackDraft` ->
-   `SuggestionPackReady`, opens `Trip` via `TripRequested` -> `TripCreated` (`MessageLog.link_trip`),
-   refines preferences via `reply_to_trip` -> `Trip.change(..., preferences=...)`, verifies quote
-   validity via `get_trip_status` (`TripsView` `/mcp`), approves any unexpired accumulated proposal
-   (`ItineraryApproved`: `"selection is recorded"`), and reaches `status = "confirmed"` on
-   `TripConfirmed` in Chapter 8+ (or `TripActionRefused` when returning after `Offer.valid_until`
-   in Variation 1a, or zero-LLM `PortalActionClicked` -> `OptionSelected` in Variation 1b). Its trip part, up to the approval, is walked in `07_scenarios.adoc`, Walk 1.
-2. **Scenario 2 (Three interleaved trips on one customer lane):** One message opens three
+   `SuggestionPackReady`, opens `Trip` via `open_trip_request` -> `TripRequested` ->
+   `TripCreated` (told on chat, found by the correlation id of her stored message), refines
+   preferences via `change_trip` -> `TripChangeRequested` (a new preferences text, scoped
+   again by `BookingAgent`), verifies quote validity via `get_trip` (`TripsView` `/mcp`),
+   selects an option of any unexpired accumulated proposal via `propose_selection` and confirms
+   it in her next message via `confirm_selection` -> `OptionSelected` -> `ItineraryApproved`,
+   and reaches `status = "confirmed"` on `TripConfirmed` in Chapter 8+ (or `TripActionRefused`
+   when returning after `Offer.valid_until` in Variation 1a, or a `WebPortal` click publishing
+   `OptionSelected` in Variation 1b). Every message is stored before its turn runs. Its trip
+   part, up to the approval, is walked in `07_scenarios.adoc`, Walk 1.
+2. **Scenario 2 (Three interleaved trips of one customer):** One message opens three
    `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
-   with open proposals on two trips stages zero events: `reply_to_trip` needs a trip, so the
-   model asks which trip is meant, and `@agent.output_validator` stops a reply claiming a
-   submission. A
-   `ProposalReady` published while that turn runs reaches `FrontDesk` as `customer.ProposalReady`
-   in Anna's lane and is handled after the turn commits, so the reply and the proposal are logged
-   in lane order with no `StaleVersion` and no discarded inference; split instructions emit two
-   `CustomerReplied` events resolved independently on each trip's `BookingAgent` lane.
+   with open proposals on two trips stages zero events: `propose_selection` needs a proposal
+   reference, so the model asks which trip is meant, and `@agent.output_validator` stops a
+   reply claiming a submission. A `ProposalReady` published while that turn runs arrives under
+   its trip's key, is handled beside the turn, and commits first: the turn's commit is refused,
+   the turn runs again and reads the notification, and the stored order is the message, the
+   notification, the reply (two model requests, no message lost). Split instructions stage two
+   `TripChangeRequested` events, one per trip, handled independently on each trip's lane.
 3. **Scenario 3 (Cross-channel continuity, 160-character SMS splitting, and single disruption alert):**
    Anna opens a trip in Web Chat (`anna`), closes her browser, receives `ProposalReady` on Email
    (`anna.morales@example.com`), shifts dates by SMS (`+14155550101` -> direct `SmsCustomerSent`,
-   outbound `> 160`-char reply split on word boundaries into `1/2` and `2/2` by `SmsChannel`),
-   approves by Email (the quoted proposal removed by `EmailChannel`'s splitter, and the proposal
-   resolved from the reference in the subject), and on `servicing.HotelSoldOut` in
+   `change_trip` with a shift in days, outbound `> 160`-char reply split on word boundaries into
+   `1/2` and `2/2` by `SmsChannel`), selects by Email (the quoted proposal removed by
+   `EmailChannel`'s splitter, and the proposal named by the reference in the subject) and
+   confirms in her next mail, and on `servicing.HotelSoldOut` in
    Chapter 9 receives one dual SMS + Email alert via `RebookingProposed` (never double-firing
    `DisruptionAlerted`), reaching `status = "confirmed"` on replacement confirmation. Its part up to the approval is walked in `07_scenarios.adoc`, Walk 2; its disruption is the saga of Walk 4.
 4. **Scenario 4 (Return weeks later on a new channel after compaction):** After `Observer` compacts
    earlier turns into `/customers/1/narrative` (`compacted_through_seq = S`), a fresh Email `"book
    the Tokyo one"` calls `TripsView` `list_customer_trips(customer_id=1)`, detects two matching
    expired Tokyo inquiries, stages zero events, and names both trips on Email.
-5. **Scenario 5 (Concurrent two-channel race on one trip):** Concurrent `WebPortal`
-   `PortalActionClicked` (`OptionSelected`) and `Email` `CustomerReplied` serialize on
-   `BookingAgent`'s `trip_id` lane: when `OptionSelected` wins first (`status = "approved"`),
-   `CustomerReplied` hits `BookingAgent`'s pre-LLM closed-status guard and emits `TripActionRefused`
-   to Email; when `CustomerReplied` wins first (`status = "planning"`, Variation 5b),
-   `OptionSelected` catches `Refused` from `Trip.approve` and emits `TripActionRefused` ->
-   `PortalFrontDeskSent(status_kind="refused")`, clearing `WebPortal`'s pending spinner.
+5. **Scenario 5 (Concurrent two-channel race on one trip):** A `WebPortal` click
+   (`OptionSelected`) and an Email change (`TripChangeRequested`) serialize on the trip's
+   lane. When `OptionSelected` wins first, the trip is approved, and the change is refused by
+   the `Trip`'s approved guard with `TripActionRefused`, told on Email. When the change wins
+   first (Variation 5b), the selected proposal becomes a past proposal, and the selection of
+   its valid option is approved, putting that proposal's requirements back in force; late
+   answers to the change's plan requests publish nothing. The portal page shows either outcome
+   by reading `TripsView`.
 6. **Scenario 6 (Rapid messages, one turn each):** Three rapid SMS texts (`"yes"`, `"wait"`,
-   `"no, the second one"`) wait in Anna's lane and run as three turns in arrival order, each
-   committed and answered before the next is read. Nothing is merged and nothing is reordered:
-   the first text is acted on as it stands, and the later two are read against the state left
-   by it. Merging such messages is a production refinement outside the book's application.
+   `"no, the second one"`) are stored in arrival order and get three turns, in that order. Each
+   turn answers and acts on its own message only and is not shown the later texts, and none is
+   answered or acted on twice: the first text is acted on as it stands, and the later two are
+   read against the state left by it. A text arriving while a turn runs is stored when that turn
+   ends. Nothing is merged and nothing is reordered. Merging such messages is a production
+   refinement outside the book's application.
 7. **Scenario 7 (Zero-inventory, `PlanningTimedOut`, invalid input, and closed trips):** Empty
-   supplier offers return `ItineraryProposed(itineraries=[], unavailable_reason=...)` ->
-   `ClarificationRequested(proposal_id=None, ...)` with `proposals = []`; stalled planning triggers
-   `PlanningTimedOut` -> `ClarificationRequested(proposal_id=None, ...)`; `adults = 0` fails inside
-   `open_trip_request`; replies to a `"confirmed"` trip return pre-LLM `TripActionRefused`.
+   supplier offers return `PlanProposed(alternatives=[], unavailable_reason=...)` ->
+   `ClarificationRequested` with the cause `nothing found`; stalled planning triggers
+   `PlanningTimedOut` -> `ClarificationRequested`, also with the cause `nothing found`, its
+   `items` naming the items whose request was not answered and its question giving the reason
+   "the planner did not answer in time", where an answered item with no alternative carries
+   planning's `unavailable_reason`; `adults = 0` fails inside
+   `open_trip_request`; a request about an approved trip returns `TripActionRefused` from the
+   `Trip`'s guard.
 8. **Scenario 8 (Edge duplicates, non-raising DLQ safety, multi-replica outbox, and live relay):**
    Principal-scoped `derived_id("ChatChannel", "1:cmsg-1", ...)` vs `"2:cmsg-1"` isolates Anna (`1`)
-   from David (`2`); `"FrontDesk:customers"` deduplicates webhook retries;
+   from David (`2`); the handled-event note under `"FrontDesk:customers"` drops a repeated
+   message, and a redelivered `ChatCustomerSent` stores nothing twice;
    Chapter 8's advisory-locked `OutboxRelay` preserves per-key order across `replicas: 2`; and
    `PostgresLiveRelay` fans out replies across `ChatChannel` replicas behind `nginx:alpine`.
-9. **Scenario 9 (Mid-planning SMS with support + preference + trip update):** One SMS stages
+9. **Scenario 9 (Mid-planning SMS with support + preference + trip update):** One SMS turn stages
    `SupportRequested`, `PreferencesUpdated` (the turn's one commit raises `Customer.version` by one),
-   `CustomerReplied(proposal_id=None, ...)`, and `SmsFrontDeskSent` in one `"FrontDesk:customers"`
-   `Journal` transaction without `UniqueViolation`; `BookingAgent` runs mid-planning
-   `[Trip.change, Trip.request_clarification]`, and Chapter 7 `ItineraryPlannerAgent` supersedes the
-   in-flight run via `ItineraryRequestSuperseded`.
+   `TripChangeRequested`, and `SmsFrontDeskSent`, committing the `Customer` and the reply's
+   message state in one `Journal` transaction without `UniqueViolation`; the `Trip` accepts a
+   change while plan requests are awaited, and from Chapter 7 `PlannerAgent` supersedes the
+   in-flight run of an item planned again via `PlanRequestSuperseded`.
 10. **Scenario 10 (Spam defense, automatic mail, a customer's mail worded as a supplier notice, and Anna/David isolation):** Unknown email
     is refused at `EmailChannel`'s webhook with zero events and zero LLM tokens, and a vacation
     notice from Anna's address carrying `Auto-Submitted: auto-replied` is dropped there as well;
@@ -856,12 +1013,13 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
     is published as `EmailCustomerSent(customer_id=2, ...)`, a customer's message whatever
     its wording; unknown SMS returns fixed HTTP refusal at `SmsChannel`; and David querying or
     acting on Anna's trip 43 gets `404` at `TripsView`/`WebPortal`, a tool message at
-    `FrontDesk` when he names its reference, and pre-LLM `TripActionRefused` at `BookingAgent`. Its mail and SMS refusals are walked in `07_scenarios.adoc`, Walk 2.
+    `FrontDesk` when he names its reference, and `TripActionRefused` from the `Trip`'s customer
+    guard, carrying his own `customer_id`. Its mail and SMS refusals are walked in `07_scenarios.adoc`, Walk 2.
 11. **Scenario 11 (`30m` reminder and pre-compaction dispute proof):** `BookingAgent` schedules
     `CustomerFollowUpDue` -> emits `FollowUpRequested` -> `FrontDesk` sends `SmsFrontDeskSent`;
-    weeks later (`S > decision_seq`), `get_trip_status`, called with the reference of trip 92,
-    retrieves the exact approval `MessageEntry` via `MessageView.tail(1, ref="trip:92")`
-    alongside `/data/audit.log`.
+    weeks later (`S > decision_seq`), `get_trip`, called with the reference of trip 92, shows
+    the approval held by the `Trip`, and `read_earlier_messages` reaches the stored messages of
+    the selection and its confirmation, alongside `/data/audit.log`.
 12. **Scenario 12 (Corporate policy HITL and `TripsView` fault isolation):** After
     `policy.PolicyViolationDetected` -> `ApprovalRequested`, a manager decision in `approval-console`
     publishes `policy.ApprovalGranted` with the `correlationid` copied from the answered

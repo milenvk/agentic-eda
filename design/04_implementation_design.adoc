@@ -23,12 +23,12 @@ what any agentic event-driven application needs and what only a travel agency ne
   other), the `@event` machinery (`contracts.py`: `EventContract`, `Nothing`, `data_of`,
   `key_of`, `meanings_of`), `publishing` (`publish_fact`, `derived_id`), the `StateStore`
   port (`state.py`, with `StaleVersion` and `Refused`, the exception a state's operation
-  refuses with) and its PostgreSQL and in-memory adapters, the hydration port with its
+  refuses with) and its PostgreSQL and in-memory adapters, the `Journal` and `StateView`
+  ports with states created with an aggregate (the Booking agent's plans), the hydration port with its
   adapter loading nothing, the agent activator with its LangGraph, ADK, and plain-function
   adapters, the ADK face (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
   the `eda` face imported by a developer, and the `console` event renderer. Added in their
-  chapters: the PydanticAI and CrewAI adapters alongside the `Journal`, `StateView`,
-  `MessageLog`, `MessageView`, and `LiveRelay` ports (ch 4), the LlamaIndex adapter,
+  chapters: the PydanticAI and CrewAI adapters alongside the `LiveRelay` port (ch 4), the LlamaIndex adapter,
   `SemanticViewStore`, and `BlobStore` (ch 6), the bound
   publish tools and the transactional `LaneInbox` with its interrupting lane drains (ch 7), the scheduler, the outbox,
   and the remaining stores (ch 7 to 10), the replay module (ch 7), the supplier client's
@@ -193,7 +193,8 @@ both surfaces, because the factory owns it.
 
 Drafted 2026-10-16 and settled with the author the same day. `StateStore` persists an aggregate's
 state for its one writer; the Trip (ch 3) and the Customer (ch 4) are its first occupants, joined
-in chapter 8 by ApprovalRequest, and the code that calls it is the activator on behalf of the
+in chapter 8 by ApprovalRequest, beside the states created with an aggregate (the Trip's plans
+from ch 3, the Customer's messages from ch 4; below), and the code that calls it is the activator on behalf of the
 agent declaring its state, never the aggregate itself and never the agent
 (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). It is a `typing.Protocol`
 like every port, with four methods and no others:
@@ -206,9 +207,11 @@ like every port, with four methods and no others:
   version 1 at `expected_version=0`. The activator calls `create` *before* the
   activation (amended 2026-10-24, when the code was built): the Trip must know its id to say
   `booking.TripCreated`, and the id comes from the row, so the row comes first and the
-  activation's commit fills it.
+  activation's commit fills it. A state created with an aggregate is inserted the same way,
+  under an id generated from the activation's event id and the state's position among the
+  states staged by the activation (below), not under an event's own id.
 * `load(id) -> (state, version)`: the current state and its version, or nothing.
-* `handled(id, event_id) -> bool`: whether this event has already changed this aggregate.
+* `handled(id, event_id) -> bool`: whether this event has already changed this state.
 * `commit(id, state, expected_version, event_id)`: writes the state, bumps the version, and
   records the event id as handled, all in one transaction; from chapter 8 the same
   transaction writes the outbox rows. A stale `expected_version` is refused (the fence,
@@ -219,7 +222,7 @@ like every port, with four methods and no others:
 There is no update, because `commit` is the only write after creation and it insists on the
 version and the cause; no delete, because nothing in the business deletes a trip (a cancelled
 trip is a trip with a status and a history); and no query on `StateStore` itself, because
-read-only lookups belong to `StateView` (ch 4, below) and cross-context projections belong to a
+read-only lookups belong to `StateView` (ch 3, below) and cross-context projections belong to a
 read model (`SemanticViewStore`, ch 6). The state is opaque to the port, which
 neither reads nor interprets it; that is what lets chapter 15 move it to a managed document
 store without touching an agent, and it carries its own `schema_version` field. Two adapters from
@@ -231,8 +234,12 @@ creates it on first use inside `STATE_STORE_SCHEMA` (defaulting to `"public"`, q
 the library is generic and names no business), with `id` serial, `request_event_id` unique,
 `version`, the `state` document as JSONB, and `status` as a generated column copied out of the
 document; and `handled_events(namespace, scope_id, event_id)` (`PRIMARY KEY (namespace,
-scope_id, event_id)`, inserted with `ON CONFLICT DO NOTHING` so multi-port
-commits share one idempotency table without duplicate-key failures). Creation on first use is
+scope_id, event_id)`, inserted with `ON CONFLICT DO NOTHING` so the stores of one commit
+share one idempotency table without duplicate-key failures), its first column holding a
+label naming the table of the note's state (the `Journal`, below). A second table of the same schema
+(`plans` for `BookingAgent`, `messages` for `FrontDesk`) holds the states created with the
+aggregate, in the same shape, through a second store on the same `Journal`, the table being a
+parameter of each store. Creation on first use is
 safe for one process only: two processes creating one missing table at once fail one of them.
 From ch 4 the first use is therefore a one-shot preparation step of the owning component
 (`<component>-prepare` in the chapter's compose file, `06_customer_relations.adoc`), complete
@@ -245,51 +252,66 @@ the state class are allowed. Which events create is declared, never inferred:
 `eda.state(Trip, key="trip_id", created_by=[TripRequested])`, and a consumed event that neither
 creates nor carries the key is refused at startup (2026-10-26).
 
-Chapter 4 adds five companion ports in `agentic_eda` so `FrontDesk`, `TripsView`, and the
-channels stay 100% free of raw SQL (`06_customer_relations.adoc` fixes their contracts and the signatures of `MessageView.tail` and
-`MessageLog.link_trip`; the remaining signatures are fixed when the ports are built in ch 4 and
-recorded there):
+Three companion ports in `agentic_eda` keep the agents, `TripsView`, and the channels 100%
+free of raw SQL: the `Journal` and `StateView` from ch 3, where the Booking agent keeps its
+plans as states created with the Trip, and `LiveRelay` from ch 4 (`06_customer_relations.adoc`
+fixes their use in Customer Relations; the remaining signatures are fixed when the ports
+are built and recorded here). There is no log port (decided 2026-12-05): a message is a state
+of its own in the same `StateStore`, created and committed with the `Customer`.
 
 * **`Journal`:** coordinates atomic multi-table commits inside one database schema
   (`async with journal.transaction():`) without widening `StateStore`'s four-method Protocol.
-  `FrontDesk` pairs `StateStore(table="customers", client_name="FrontDesk")` and
-  `MessageLog(table="messages", client_name="FrontDesk", state_table="customers")` over one
-  `PostgresJournal`, sharing the single `handled_events` namespace `"FrontDesk:customers"`
-  (`scope_id = str(customer_id)`). The `Journal` composes that namespace once, from
-  `client_name` and the state table, and both ports take it from the `Journal`: two ports each
-  composing it could disagree, and a mismatch reads as "not handled" with no error.
-* **`StateView`:** read-only query port over committed `StateStore` rows. The library filters
+  The activator opens one whenever an agent declares a writable state, and a state created
+  with its aggregate shares it: `BookingAgent` pairs a `StateStore` on `trips` with one on `plans`, and `FrontDesk` one on
+  `customers` with one on `messages`, each pair over one `PostgresJournal`. The `Journal` also
+  records the handled-event notes of every store on it, and each note is recorded under a
+  label naming the table of its state (author, 2026-12-07): `handled(table,
+  scope_id, event_id)` and `record_handled(table, scope_id, event_id)` take the store's own
+  table, and the `Journal` composes the label `"<client_name>:<table>"` in one function, so
+  a customer's note is under `"FrontDesk:customers"` (`scope_id = str(customer_id)`) and a
+  message's under `"FrontDesk:messages"` (`scope_id` the message's id). A created state's note
+  therefore stands under its own table's label and never under its aggregate's: under one
+  label for both tables, a message with the same id as another customer would make
+  `handled` answer true for a customer never reached by the event. The label is composed in one
+  place because two stores each composing it could disagree, and a mismatch reads as "not
+  handled" with no error.
+* **`StateView`:** read-only query port over committed `StateStore` rows, of one table. The library filters
   `version > 0`, hiding uncommitted `version = 0` stubs, and nothing else: it knows no status
   and names no business. A rule about which committed rows count is the reading component's,
-  in its own code. `TripsView` has one: a `Trip` at status `new` is the blank row of a rejected
-  request (committed, holding no requirements), so `TripsView` leaves it out
-  of every list and answers `404` for it. `CustomerDirectory` has none. Powers `TripsView` (`STATE_STORE_SCHEMA=booking`) and the channels'
-  `CustomerDirectory` (`STATE_STORE_SCHEMA=customer`) with zero broker subscriptions and zero
+  in its own code. `TripsView` has one: a `Trip` at status `new` (holding no requirements) is
+  the blank row of a rejected request (committed), so `TripsView` leaves it out
+  of every list and answers `404` for it. `CustomerDirectory` has none. `find(*, last=None,
+  **values)` returns the states holding the values given in their documents, in creation order;
+  with `last`, only the newest `last` of them, still in creation order, so a reader asks for
+  the end of a long list without a range (`find(customer_id=..., last=20)`, the Front Desk's
+  latest messages; `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
+  the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
+  committed plans only, so a plan staged by the reading activation is handed to it
+  directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
+  messages, and the channels'
+  `CustomerDirectory` (`STATE_STORE_SCHEMA=customer`), the last two with zero broker subscriptions and zero
   writes.
-* **`MessageLog` and `MessageView`:** per-customer communication log, append-only (an entry is
-  never changed; the message that opened a trip is linked to it by a row of its own,
-  `MessageLog.link_trip` in `06_customer_relations.adoc`),
-  keyed by
-  `(customer_id, seq)` with a GIN index on `refs` (`"trip:{trip_id}"`, `"proposal:{proposal_id}"`,
-  `"proposal_reference:{proposal_reference}"`, `"ticket:{ticket_id}"`, `"inspiration:{conversation_id}"`). Entries are appended inside
-  the `Journal` transaction committing the `customers` row with its expected version, numbered
-  from `loaded_max_seq + 1`. The version check is the only fence and no row lock is taken,
-  because `FrontDesk`'s `intake` stage puts every input of one customer on one lane
-  (`06_customer_relations.adoc`). `MessageView.tail(customer_id,
-  after_seq=0, limit=50, ref=None)` filters by `refs @> ARRAY[ref]` when `ref` is supplied so
-  pre-compaction decision entries remain directly retrievable regardless of conversation length.
 * **`LiveRelay`:** ephemeral fan-out port (`publish(channel_key, payload)` and `stream(channel_key)`)
-  delivering live WebSocket frames across `ChatChannel` and `WebPortal` replicas (PostgreSQL
+  delivering live WebSocket frames across `ChatChannel` replicas (PostgreSQL
   `LISTEN`/`NOTIFY` locally; Redis pub/sub or a managed service in ch 15). It never replaces
-  `EventBroker` or `MessageView` catch-up. A payload is a signal and never content: an entry's
+  `EventBroker` or `StateView` catch-up. A payload is a signal and never content: a message's
   `seq` and short fixed fields, with no message text. The replica holding the socket reads the
-  text by `seq` from `MessageView` (`06_customer_relations.adoc`), so a payload fits every
+  message by `seq` through `StateView` on the `messages` table (`06_customer_relations.adoc`), so a payload fits every
   backend (PostgreSQL `NOTIFY` allows under 8,000 bytes) whatever a message's length, and the
   port needs no size rule.
 
+A message is a state of the `messages` table (`06_customer_relations.adoc`, Data Models):
+`customer_id`, `seq`, `created_at`, `channel`, `direction`, `content`, `correlation_id`. The
+`Customer` counts its messages and so gives each its `seq`, and the `Customer`'s version
+check is the only fence, with no row lock taken: two activations of one customer staging a
+message under the same `seq` cannot both commit. A message is written once, by the
+activation creating it, and read through `StateView` alone.
+
 The declaration is narrow on purpose: one aggregate per component, one activation changing one
 aggregate, which is the aggregate rule of `05_data_consistency_and_state_model.adoc` (Why Not
-Atomic Transactions?). Work that needs more is composed from what exists: a change to two
+Atomic Transactions?). A state created with the aggregate does not widen it: the state is
+inserted by the activation's commit and never changed afterwards, so the activation still
+changes one aggregate. Work that needs more is composed from what exists: a change to two
 aggregates is two activations linked by an event, with a compensation where the second fails
 (chapter 9); another aggregate's state reaches an activation on the event, from a read model
 (chapter 6), or through a `created_by=()` declaration; a projection owns its own table through
@@ -324,9 +346,9 @@ little is passed:
 * `datacontenttype`: `application/json` unless supplied in `attributes`.
 * `specversion`: declared on `ContextAttributes` as `Literal["1.0"]` with that default, so no
   caller sets it, and an event of another spec version is rejected when it is decoded.
-* `partitionkey` is never generated from nothing and never written by hand. It is the value of
-  the field the event's class declares with `order_per` (The Agent Activator, below), read
-  from the event's own data by `contracts.key_of`; a key unique per event would be no order
+* `partitionkey` is never generated from nothing and never written by hand. It is rendered
+  from the field or fields named by the class's `order_per` (The Agent Activator, below), read
+  from the event's own data by `contracts.key_of`, the rendering's only implementation; a key unique per event would be no order
   at all. The declaration is optional: a class declaring no `order_per` is published with a
   null key, as ch 1's events are. `publishing.publish_fact(broker, source, fact, attributes, id=None)`
   is the one function deriving an event's type and key, and every publisher of an event
@@ -346,8 +368,10 @@ in order of introduction:
 * `causationid` (ch 2): the id of the event that directly caused this one.
 * `partitionkey` (the ch 2 practical; ordering is taught in ch 5, `ch05_order_per_key`): the
   standard CloudEvents partitioning extension, on every event of a class declaring `order_per`;
-  the id of the subject ordered within that lane: `trip_id` on booking (once a trip exists),
-  planning, policy, and servicing facts, and on the platform's `system.LivelockDetected`;
+  the identity of the subject ordered within that lane: `trip_id` on booking (once a trip exists),
+  policy, and servicing facts, and on the platform's `system.LivelockDetected`; the trip and
+  the item on planning facts (`order_per=("trip_id", "item")`, rendered `[42,1]`), since a
+  plan is asked for and answered per item and the items of one trip are planned side by side;
   `customer_id` on customer facts and on
   `booking.TripRequested` and `booking.TripRequestRejected` (`booking.TripCreated` is the first
   event keyed by `trip_id`);
@@ -395,8 +419,8 @@ binding the same way.
   `source` attribute; the Single Writer Principle assigns one owning context per type, a
   producer stands in that context, and a relay publishing for an owner (the `EventScheduler`,
   the outbox relay) sets `source` to that owner. A context's requests (its open-host published
-  language: `booking.TripRequested`, `booking.CustomerReplied`, `booking.OptionSelected`,
-  `planning.ItineraryRequested`, `policy.EntitlementRequested`,
+  language: `booking.TripRequested`, `booking.TripChangeRequested`, `booking.OptionSelected`,
+  `booking.ProposalRejected`, `planning.PlanRequested`, `policy.EntitlementRequested`,
   `servicing.CompensationRequested`, `support.SupportRequested`,
   `destination.InspirationRequested`) and edge observations (`booking.RateNegotiated`, `booking.CarRentalReserved`, `booking.CarRentalUnavailable`,
   `booking.PaymentAuthorized`, `booking.PaymentRefunded`) are written by their edge callers or
@@ -478,8 +502,8 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   counted per record in memory (`Attempts`, beside `Lanes` and `Watermark`), and only the
   activation's own failures count: a `PortFailure`, raised by the activator around every call
   on its ports and by a store as `StaleVersion`, retries without a cap, because the event is
-  sound (a `StaleVersion` reaches the adapter only after the activator's three immediate
-  reruns, The Agent Activator, below, so one conflict on one key no longer pauses the
+  sound (a `StaleVersion` reaches the adapter only after the activator's five reruns, each
+  after a random wait of up to 100 ms, The Agent Activator, below, so one conflict on one key no longer pauses the
   replica); a `PoisonPill`, raised by the activator for an event that can never be handled, is
   parked at once, or acknowledged where no cap is set. A record the adapter cannot decode
   as a CloudEvent is a `PoisonPill` too, raised by the adapter itself, since the same bytes
@@ -512,7 +536,7 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   the process at once with exit code 1. A graceful stop is not attempted, for two reasons:
   nothing awaits the task once the app has started, and a server stopped by a signal exits
   with code 0, after which `restart: on-failure` leaves it down. In a host with two
-  activators (`FrontDesk`) the other activator's activation in flight is cut where it stands,
+  activators the other activator's activation in flight is cut where it stands,
   which is the same crash case, with the gap between a commit and its publish registered in
   `05_data_consistency_and_state_model.adoc` (The Activation Protocol) until ch 8's outbox.
 * `event_broker(client_name, start=...)` chooses where a component reads from the first
@@ -569,7 +593,12 @@ both). The Kafka adapter keeps the promise as follows.
   taught in ch 5): one queue per record key drained by one task, so events sharing a key are
   handled one at a time in offset order, and keys are handled concurrently. A record with no
   key gets a lane of its own. Per-key order, one at a time, to one consumer follows from those
-  two facts. Every turn of the delivery loop does three things, and none waits for another:
+  two facts. The lane key is the record key alone, whatever the topic, so a replica holding
+  one key's partitions on two topics runs that key's events of both topics in one lane, one
+  at a time. Two subjects with keys rendering alike share a lane too, which only serializes
+  them: a trip with the same id as its customer shares that customer's lane in the Front
+  Desk, while a key of several fields, a JSON array such as `[42,1]`, never renders like a key
+  of one field. Every turn of the delivery loop does three things, and none waits for another:
   fetch a batch, hand each record to its lane, commit what has finished. The commit is the
   watermark, per partition: the first offset still in flight, or one past the last fetched
   when none is, so a record is confirmed only once its handlers have returned and everything
@@ -599,7 +628,10 @@ both). The Kafka adapter keeps the promise as follows.
   store is the fence: the `StateStore` refuses a write whose expected aggregate version is
   stale, with `StaleVersion`. The same check resolves the ordinary conflict on an aggregate
   with inputs on two topics, when the two partitions belong to two replicas, as the Trip's may
-  (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of the Same Writer). The
+  (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of the Same Writer). It also
+  settles, from ch 3, the answers for several items of one trip: each `planning.PlanProposed`
+  carries its item's key, so the answers of one trip run at once inside one replica, each
+  recorded on the Trip, and the one committing second is refused. The
   activator handles the refusal by running the activation again on the committed state (The
   Agent Activator, below). Ch 5 teaches the check as one of two patterns for a conflict, beside
   the ordering key, and its demonstration shows a conflict on a trip and the rerun; the
@@ -659,9 +691,11 @@ model an adapter concern. The activator owns five things.
   for pre-seeded rows such as `FrontDesk`'s `eda.state(Customer, key="customer_id",
   read_only=False)`, while `_load` rejects a `None` key value as a `PoisonPill`),
   and one `attach` line on the app that hosts the agent; the activator does the rest. A
-  component may attach a second activator to the same app, as `FrontDesk` does for its stateless
-  `intake` stage (`06_customer_relations.adoc`): each activator has its own subscriptions, and
-  both share the component's name and consumer group. An agent
+  component may attach a second activator to the same app: each activator has its own
+  subscriptions, and both share the component's name and consumer group. No component of the
+  book needs one: `FrontDesk` attaches one activator, which consumes the customer's messages,
+  the facts told to the customer, and `customer.ChatCustomerReceived`, an event of its
+  own (`06_customer_relations.adoc`). An agent
   never meets the store any more than it meets the broker: the activator loads the declared
   aggregate by the event's key before the activation and commits it after (One activation,
   below). The two
@@ -673,7 +707,7 @@ model an adapter concern. The activator owns five things.
   OpenAI-family strict subset requires an object at the root and refuses a root-level `anyOf`.
   `produces` may be passed directly to an LLM's typed-output parameter only when every declared
   `@event` class carries zero principal, routing, or header fields; whenever an
-  `@event` carries any such field (`starter/review_triage/agent.py`, `ItineraryPlannerAgent`,
+  `@event` carries any such field (`starter/review_triage/agent.py`, `PlannerAgent`,
   `DestinationInspirationAgent` with `SuggestionPackDraft`), the LLM receives a narrow
   content-only Pydantic
   model and deterministic Python stamps the verified principal, routing, or header fields
@@ -683,20 +717,27 @@ model an adapter concern. The activator owns five things.
   as a positive answer and the activator logs and never publishes, so silence stays a failure
   for every agent (An activation that answers nothing, below). `produces()` with no classes
   declares a pure consumer, whose return value is ignored. Options are keyword arguments
-  after the classes and name the classes they apply to (`consumes(ItineraryRequested,
-  ItineraryApproved, interrupting=[ItineraryRequested])`, the helper checking at
+  after the classes and name the classes they apply to (`consumes(PlanRequested,
+  interrupting=[PlanRequested])`, the helper checking at
   import that the named classes are among the declared ones; `interrupting` is acted on from
   ch 7 through `LaneInbox`). No option exists on
   `produces` until a chapter needs one. `attach` takes further keyword arguments:
-  `state`, the declaration above (`journal` and `message_log` joining it in ch 4 where a
-  component pairs `StateStore` with `MessageLog`); `source`, the component's name where
+  `state`, the declaration above, with a second declaration beside it for a state created
+  with the aggregate (States created with an aggregate, below); `source`, the component's name where
   `COMPONENT_NAME` is not set; and `adapter`, for an agent of a framework unknown to the library.
 ** *The catalog as code.* One Pydantic model per event payload in `travel_agency.events`,
    one module per context mirroring the catalog in `02_workflows_and_events.adoc`, each bound
-   once to its type constant and, where its events have an order to keep, to the field that
-   order is kept within: `@event(ITINERARY_PROPOSED, order_per="trip_id")`, events sharing
+   once to its type constant and, where its events have an order to keep, to the field or
+   fields keeping it: `@event(PROPOSAL_READY, order_per="trip_id")`, events sharing
    that field's value delivered in publish order, one at a time, and nothing promised across
-   values. The field is required and never null, checked when the class is bound, because
+   values. `order_per` names one field or a tuple of two or more different fields:
+   `@event(PLAN_PROPOSED, order_per=("trip_id", "item"))` orders planning's events within one
+   item of one trip. The key of one field is its value's text, as from ch 2; the key of
+   several fields is the JSON array of their values, rendered by
+   `json.dumps(values, separators=(",", ":"), ensure_ascii=False)` (such as `[42,1]`), so no
+   value can be mistaken for a separator and every process renders the same bytes for the
+   same item; `contracts.key_of` is the one implementation of both. Each field named is
+   required and never null, checked when the class is bound, because
    events without a value there would share one key. `order_per` defaults to `None`, since
    the key is optional in CloudEvents and on every supported broker: such an event
    (`system.DutyOfCareSweepDue`) is published with a null key and handled in a lane of its
@@ -704,7 +745,7 @@ model an adapter concern. The activator owns five things.
    order without a symptom, and ch 5 says so where ordering is taught. An event written
    before its subject exists (`booking.TripRequested`, before the trip has an id) is ordered
    within the customer (`customer_id`), whose id its data names. The function form,
-   `event(TripRequest, ITINERARY_REQUESTED, order_per="trip_id")`, binds a class the
+   `event(PlanRequest, PLAN_REQUESTED, order_per=("trip_id", "item"))`, binds a class the
    developer does not own, so an existing agent's own models become the contract with no
    edit to the agent: it returns a subclass of that class with `EventContract` mixed in, and
    the agent still receives an instance of its own class. `contracts.data_of(fact)` is the one
@@ -721,6 +762,12 @@ model an adapter concern. The activator owns five things.
    on the object), and a comment is absent from it. A field with a name that settles its
    meaning has no description. The classes nested in an event class are described the same
    way.
+   An amount of money is a `Decimal` of at most two places and never a `float`: `Money(amount,
+   currency)` in `travel_agency` writes the amount as text on the wire (`"412.30"`), reads
+   text or a JSON number, and refuses a third decimal place, so code adds prices and compares
+   a total with a budget exactly. A supplier's price given as a number is converted once,
+   where the search reads it, from the number's shortest decimal text. A tool parameter
+   filled by a model takes an amount as a plain number and passes it through the same class.
    Every `@event` class subclasses `EventContract`, whose one field,
    `attributes_: SkipJsonSchema[ContextAttributes | None] = None`, carries the event's
    attributes in the same `ContextAttributes` class as the envelope's. The activator fills it
@@ -749,12 +796,14 @@ model an adapter concern. The activator owns five things.
    activator is built, so a stateful agent subscribed to an event about no state fails at
    startup instead of creating a stray row; it makes the aggregate available to the agent as `eda.activation().state`, beside
    the typed request as `eda.activation().request`; after the activation it commits
-   the aggregate with the version it loaded and the event's id, in the same step that from
+   the aggregate with the version it loaded and the event's id, with the states created with
+   it (below), in the same step that from
    chapter 8 writes the outbox row; it hands the event
    instance to the framework adapter with the activation's thread or session id (the
    state's id where the agent declared a state, so a creating event, keyed by `customer_id`,
    already runs in its trip's session; else the event's key; else the event's id),
-   validates and reduces the returned or `Activation.answer(*facts)`-staged items into instances
+   validates and reduces the returned items, or the facts staged by `answer(*facts)` and
+   `conclude(fact)` (One event in, several facts out, below), into instances
    of classes in `produces`, or `Nothing` (an
    instance, a dict that validates as one, or JSON text parsed against `produces`, the
    wrapper unwrapped; a list is reduced item by item), rejects anything else at the boundary, and publishes each with its
@@ -773,42 +822,86 @@ model an adapter concern. The activator owns five things.
    carries into every task a framework spawns and into a worker thread, and that is how
    anything publishing from inside the activation, a publish tool or code, finds the inbound
    event, the source, and `produces` without being handed them.
-** *A refused commit* (author, 2026-12-02). When the store refuses the commit with
+** *States created with an aggregate* (author, 2026-12-05; built in ch 3). An activation may
+   create states of a second class beside its aggregate, each a state of its own in a table
+   of its own: the Booking agent's plans, one per answer of the Planner, created with the
+   Trip (ch 3), and the Front Desk's messages, created with the `Customer` (ch 4). A
+   declaration beside `eda.state` names the second class and its table, and a call on
+   `eda.activation()` stages a new state of that class; the names of both are fixed when the
+   library builds them and recorded here. Nothing widens `StateStore`, which keeps its four
+   methods: at the commit, inside one `Journal` transaction, the activator commits the
+   aggregate, and each staged state goes through the second table's `create`, under an id
+   generated from the activation's event id and the state's position among the staged states,
+   and then its `commit` at version 0. The aggregate and its created states are committed
+   together or not at all: a refused commit leaves neither, on PostgreSQL and in memory alike,
+   so a rerun creates its states once. A redelivery creates nothing twice, by two parts
+   together. The aggregate's handled check skips a redelivered event before any activation,
+   and the generated id makes a second insert impossible in the database: a second `create`
+   under the same id returns the existing row, and a commit of that row at version 0 is
+   refused. Should two deliveries pass the check together, the later commit is refused (by
+   the aggregate's version or by the created state's), the whole transaction rolls back, and
+   its rerun finds the event handled. A created state's serial id is taken by the `create` call, and a PostgreSQL
+   sequence is not rolled back, so ids skip after a refused commit (observed 2026-12-06):
+   creation order by id still holds, and it agrees with one aggregate's own order because the
+   aggregate's version check serializes that aggregate's commits. A created state is never
+   changed afterwards, and readers reach it through `StateView` alone.
+** *A refused commit* (author, 2026-12-02; five reruns with a wait from 2026-12-05). When the store refuses the commit with
    `StaleVersion`, another activation of the same aggregate committed first. The activator
-   discards the refused run with its staged answers, loads the state again, and runs the
-   activation again at once, in the same lane, as a new `Activation` on the committed state.
+   discards the refused run with its staged answers and created states, waits a random time
+   of up to 100 ms (`random.uniform(0, 0.1)` seconds through `asyncio.sleep`, so the lane
+   waits and the event loop does not), loads the state again, and runs the
+   activation again, in the same lane, as a new `Activation` on the committed state.
    No other key is affected and the key's own order is kept. The handled check comes first on
    every run, so when another replica has already handled this event the rerun ends there,
    without a model call. A framework with a durable checkpoint keyed by the state's id must
    reason over the reloaded state on a rerun and must not resume the refused run's checkpoint.
    Facts published mid-turn are published again under the same derived ids, as on any
-   redelivery. The reruns are bounded at three (four runs in all). After the fourth refusal
+   redelivery. The reruns are bounded at five (`RERUNS_AFTER_A_REFUSED_COMMIT`, six runs in
+   all), each after its own random wait. After the sixth refusal
    the activator raises the `StaleVersion` to the adapter, which delivers the event again
    after its pause and never counts it toward `max_attempts` (Subscription Mechanics, above),
    so a conflict never drops an event and the worst case is the redelivery of a port failure.
    The bound exists for two reasons. Each refusal means that another event of the same
    aggregate committed first, and an aggregate has few events, so repeated conflicts end by
    themselves; a conflict without end indicates a defect, such as a store refusing every
-   commit, and an unbounded immediate loop would then call the model without pause. And on a
-   push route a request must return inside the broker's acknowledgement deadline. Because the
+   commit, and an unbounded loop would then call the model without end. And on a
+   push route a request must return inside the broker's acknowledgement deadline. The wait,
+   and not the count, keeps conflicting activations from meeting again: the answers for
+   several items of one trip run at once inside one replica, and reruns without a wait
+   collide again. Measured on 2026-12-06 with 500 KB plans, five reruns with the random wait left no
+   answer to redelivery in any run (three of 1,000 activations used all five), where three
+   reruns without a wait left six of each trip's ten answers to redelivery. Because the
    handling is in the activator, it is the same on every broker.
-** *One event in, one activation's facts out, relaxed as each pattern arrives* (settled 2026-10-16,
-   refined for Customer Relations v3). The activator runs one activation per delivery unit and
-   publishes what the activation answers after the `Journal` or `StateStore` commit succeeds.
-   Through chapter 3 the unit is one event and the answer is one event or `Nothing`, with an agent
-   that has more to do reaching its next step by consuming its own event, as `BookingAgent` does
-   from `booking.TripCreated`. From chapter 4 `Activation.answer(*facts)` accepts multiple
-   post-commit events in order so `FrontDesk` commits `Customer`, `MessageLog`, and
-   `handled_events` atomically before publishing a staged cross-context open-host request alongside
-   its outbound channel event(s). Several events enter one activation only through a mid-activation interrupt (`interrupting`,
-   ch 7, on `ItineraryPlannerAgent`); mid-activation streaming facts leave through
+** *One event in, several facts out, relaxed as each pattern arrives* (settled 2026-10-16,
+   restated 2026-12-07). The activator runs one activation per delivery unit and
+   publishes the activation's facts after the `Journal` or `StateStore` commit succeeds.
+   The unit is one event. From chapter 3 an activation may state several facts, gathered in
+   two ways and published in this order. Code calls `eda.activation().answer(*facts)` once,
+   with code's facts in their order. An operation's tool calls
+   `eda.activation().conclude(fact)` once, with the one event of the model's accepted call,
+   and that event is added after code's: the facts answered by code before a model turn
+   stand, and the turn adds its one event after them. A second `conclude` raises, and the
+   tool refuses a further call before running its operation, so a refused second call changes
+   no state. An operation's tool may also end its turn and conclude nothing, when its
+   operation returns no event (the Booking agent's `Trip.scope`, which records state only),
+   and the activation's code then goes on: one activation may hold a scoping turn, events
+   answered by code, and a proposing turn, its accepted call adding its one event last. With
+   no facts from code, an activation concluded by a tool behaves as before. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
+   or `booking.ItineraryRejected` together with the `planning.PlanRequested` events caused by it, from
+   the one activation committing the Trip, and consumes none of its own facts, so no request
+   reaches the Trip between a fact and its planning (`05_data_consistency_and_state_model.adoc`,
+   The Trip's Operations). From chapter 4 `FrontDesk` commits the `Customer`, the messages
+   created with it, and `handled_events` atomically before publishing a staged cross-context
+   open-host request alongside its outbound channel event(s). Several events enter one
+   activation only through a mid-activation interrupt (`interrupting`, ch 7, on
+   `PlannerAgent`, a newer request for the same item); mid-activation streaming facts leave through
    bound `publish_tool` and `eda.publish` (ch 7, the reservation step; ch 9, the compensation
    step; the Duty-of-Care Monitor's sweep), with the at-least-once cost taught in ch 8. A
    scheduled event is a port side effect, not an activation answer. Decided for chapter 7
    (author, 2026-12-02): one proposal becomes one Negotiator activation per distinct stay
    through one published event per stay. The Booking agent publishes one
    `booking.RateNegotiationRequested` per stay after recording the proposal, and the Negotiator
-   consumes that request and no longer `planning.ItineraryProposed`; no per-subscription "one
+   consumes that request and no longer `planning.PlanProposed`; no per-subscription "one
    activation per item" declaration is added.
 ** *An activation that answers nothing.* Because that one path is the only way out, the
    activator knows what an activation published, and silence is the failure an event-driven
@@ -869,27 +962,36 @@ model an adapter concern. The activator owns five things.
   new_message=request as the user message)`, iterated; one `Runner` per agent object, on an
   in-memory session service of its own, the request's data as JSON text without its
   attributes
-| what the agent handed to `eda.activation().answer(*facts)`, the one way code that cannot
-  return hands over its events (`BookingAgent`'s tools and custom-agent code paths; under
-  `CUSTOMER_RELATIONS_ENABLED=1`, a refusal on external `booking.OptionSelected` answers
-  `booking.TripActionRefused`, whereas an internal `planning.ItineraryProposed` refusal answers
-  `Nothing` with the refusal's reason), else the text of the
-  event whose `is_final_response()` is true, parsed against `produces`; the tools are the
-  Trip's reply operations themselves, with nothing written around them in the component:
+| the facts handed to `eda.activation().answer(*facts)` by code, called once (the one way
+  code that cannot return hands over its events: `BookingAgent`'s custom-agent code paths),
+  followed by the one event handed to `eda.activation().conclude(fact)` by an operation's
+  tool; else the text of the
+  event whose `is_final_response()` is true, parsed against `produces`, read only after the
+  concluded event; the tools are the
+  Trip's operations themselves, with nothing written around them in the component:
   the library's `StateOperations` (`agentic_eda.adk`, the ADK face of the library, installed
   by the `adk` extra and imported only by components on ADK) binds the operations the
   agent names to the state under activation (`eda.activation().state`) for every LLM call,
   and Pydantic's `validate_call` makes the LLM's JSON arguments the operation's types (ADK's
   own argument coercion is an experimental flag, off by default; 2026-10-27). Each tool
-  hands the event an operation returns to `answer` and sets ADK's `skip_summarization`,
+  hands its operation's returned event to `conclude` and sets ADK's `skip_summarization`,
   which ends the LLM's turn without another call, since nothing it could say after the
-  decision is read, and returns the library's `Refused` or a validation error to the LLM as
-  the tool's result. The activator commits the Trip once, after the activation;
-  `Activation.answer(*facts)` accepts one or more produced instances staged in order for
-  post-commit publishing (`BookingAgent`'s reply tools still call it once per turn); and the
-  adapter runs every activation under a `RunConfig` capping the LLM calls at ten, where ADK's
+  decision is read; the tool of an operation returning no event (`Trip.scope`) sets it too,
+  ending its turn and concluding nothing (without it ADK calls the model again); once the
+  activation has concluded, a tool refuses a further call before running its operation; and
+  a tool returns the library's `Refused` or a validation error to the LLM as
+  the tool's result. An operation called on a request (`approve`, `reject`, `change`)
+  returns `booking.TripActionRefused` for every refusal of its own, never raising, so the
+  events published with it are not lost; a `planning.PlanProposed` with nothing to publish
+  (an answer to no awaited request, or one while others are still awaited) answers
+  `Nothing`. The activator commits the Trip once, after the activation, with the plans
+  created with it, and publishes code's facts and then the concluded event; and the
+  adapter runs every activation under a `RunConfig` capping its LLM calls, shared by all its
+  turns, at ten, where ADK's
   default is five hundred, so an LLM that keeps calling tools fails its activation and the event
-  is redelivered (found 2026-10-24, when `llama3.2` did exactly that)
+  is redelivered (found 2026-10-24, when `llama3.2` did exactly that), with nothing committed
+  or published, code's facts included. The Booking agent's dispatch stops a turn at its third
+  refused response, without an error, so its two turns stay within six calls
 
 | PydanticAI
 | `await agent.run(prompt, deps=deps, message_history=...)` on `Agent(..., output_type=str)`
@@ -898,7 +1000,8 @@ model an adapter concern. The activator owns five things.
   turns (`FrontDesk`, ch 4)
 | the events handed to `eda.activation().answer(*facts)` (staged cross-context open-host requests
   plus outbound `*FrontDeskSent` or `PreferencesUpdated` events after `@agent.output_validator`
-  verifies grounding), else `result.output` validated against `produces`
+  verifies grounding), else `result.output` validated against `produces`; a PydanticAI tool
+  calling `answer` once in its activation stays valid
 
 | CrewAI
 | `await crew.akickoff(inputs=...)` (or `await asyncio.to_thread(crew.kickoff, inputs=...)`,
@@ -978,10 +1081,11 @@ promised.
    compiled graph invoked in-process and the activator's lanes governing concurrency. That
    is the shape most teams run LangGraph in production, the library inside their own
    service, with ch 8 swapping `InMemorySaver` for `PostgresSaver`. Until then the checkpoints are in
-   each replica's memory, keyed by `trip_id`. At ch 5's two replicas that shows in one case:
-   after a rebalance or a restart, a trip's next request reaches a replica with no checkpoint
-   for it and is planned from the request alone. Each `planning.ItineraryRequested` is
-   complete for planning, so the proposal is unaffected; `PostgresSaver` is for ch 8's
+   each replica's memory, keyed by the item (the thread id of a stateless consumer is the
+   event's key, such as `[42,1]`). At ch 5's two replicas that shows in one case:
+   after a rebalance or a restart, an item's next request reaches a replica with no checkpoint
+   for it and is planned from the request alone. Each `planning.PlanRequested` is
+   complete for planning, so the plan is unaffected; `PostgresSaver` is for ch 8's
    pause across activations, not for ch 5's correctness. LangGraph Server, the
    commercial platform, takes the identical `attach` block in its custom app
    (`langgraph.json`'s `http.app`), verified: under `langgraph dev` it starts with no
@@ -992,13 +1096,33 @@ promised.
    and runs go through the server's own queue, which takes concurrency out of the
    activator's hands. 2.6 says in one sentence that a team on the platform puts the same
    block in that app and what it trades.
-** *Framework sessions* (decided 2026-10-06). An agent's framework session is its private
+** *Framework sessions* (decided 2026-10-06; what the models are sent, restated 2026-12-07).
+   An agent's framework session is its private
    working memory and the activation's trace, never an aggregate's state. The Booking agent's
    ADK session, keyed by the trip like every activation's, accumulates each activation's events
-   as the trip's reasoning trace; its `LlmAgent` sub-agent re-sends none of it
-   (`include_contents="none"`), and its instruction is rendered for every activation from
-   the Trip the activator loaded and the reply under activation, which is ch 6's stateless
-   rule applied to a framework that would otherwise re-send the history. Under the in-memory session service the trace is forgotten at restart, under a
+   as the trip's reasoning trace. Its two `LlmAgent` sub-agents, `scope` (the tool
+   `Trip.scope`) and `propose` (the tools `Trip.present` and `Trip.request_clarification`),
+   are each sent a text built for every activation from the Trip loaded by the activator,
+   which is ch 6's stateless rule applied to a
+   framework that would otherwise re-send the history. Whatever event activated the agent, a
+   request of either model holds the text built for it and no event's payload, and
+   `include_contents="none"` alone does not give that: it drops earlier turns only, and ADK
+   still sends the current input, set by the adapter to the activating event's whole
+   JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the two agents
+   has a `before_model_callback` replacing, in the request, only the content of the
+   activating event with the text built by one function of the component,
+   `scope_request(requirements)` or `propose_request(trip, plans, cause)` (Prompts as
+   Configuration, below). ADK runs the callback before every model call of the turn, and from
+   the second call on the request also holds the model's earlier calls of the turn and their
+   results: these stay, in order, so a refusal and its reason reach the model. Each turn runs
+   on an ADK branch of its own: without one, ADK builds a proposing request following a
+   scoping turn from the scope agent's last event, the activating event is absent, and the
+   callback replaces nothing (observed 2026-12-07; with a branch, a 204,944-byte activating
+   event gave requests of 1,315, 2,125 and 2,521 bytes holding no payload).
+   The session itself still grows: under the in-memory session service it keeps every event
+   of the process's life in memory, the activating event's whole JSON included and added again
+   on every rerun, so a trip of ten answers of 500 KB each held 12 to 15 MB (measured
+   2026-12-06). Under the in-memory session service the trace is forgotten at restart, under a
    database session service it is a table of traces, and in neither is it the Trip. The
    Negotiator's session is the exception that proves the rule: one negotiation's working
    memory across turns, and ch 8's checkpoint.
@@ -1006,7 +1130,8 @@ promised.
    returns a plain async function named and documented from the class, binding principal and
    routing or identity fields (`trip_id=lambda act: act.request.trip_id`, stay identity) in
    Python, rejecting any unknown `**bound` key absent from `EventClass.model_fields`, raising
-   `TypeError` at construction whenever `binding_of(EventClass).order_per` or `"customer_id"`
+   `TypeError` at construction whenever a field named by `binding_of(EventClass).order_per`
+   (each of them, where it names several) or `"customer_id"`
    (when present on `EventClass`) is left unbound, and exposing only the remaining non-principal
    content fields as flattened parameters on the LLM tool signature (the form read natively by
    LangChain's `@tool`, ADK's automatic `FunctionTool`, PydanticAI's toolset, CrewAI's `@tool`,
@@ -1025,7 +1150,7 @@ promised.
    loop with `trip_id`, `negotiation_id`, `customer_id`, and stay identity bound in Python from its request (ch 7, the book's first publish tool);
    the Recovery agent states `servicing.CompensationDrafted` with `trip_id` bound the same way
    (ch 9). Both a generic publish tool (free `type`, `source`, or attributes) and an unbound
-   `order_per` or `customer_id` field are ruled out at construction so neither a confused LLM
+   field of `order_per` or `customer_id` are ruled out at construction so neither a confused LLM
    nor an untrusted A2A peer can redirect an event across trips or customers.
 ** *`eda.publish(fact)`*, the code twin of the publish tool: callable from anywhere inside an
    activation, through the activation's context variable, and the same path (the class is
@@ -1052,8 +1177,9 @@ deduplicating by id drops them; the side effect behind the fact (a second hold o
 supplier) is repeated all the same. A durable agent resumes from its checkpoint past the fact (ch 8);
 until then the design's agents state their facts at the end of the activation (the Planner's
 typed answer, `FrontDesk`'s staged request and channel reply, the Negotiator's one `RateNegotiated` at the end
-of its loop, made durable in ch 8), and the Booking agent's step returns the one event its
-operation produced after committing the Trip's document with the inbound event's id, so a
+of its loop, made durable in ch 8), and the Booking agent's activation publishes code's facts
+and its tool's one event only after committing the Trip's document, with the plans created
+with it, under the inbound event's id, so a
 rerun after a mid-activation death finds the event already handled and answers nothing (ch 3's
 dedup by event id, applied to every activation). The one exception before ch 8 is the
 ch 7 reservation step: it publishes each reservation's fact before it places the next hold,
@@ -1070,7 +1196,9 @@ service, so the activator runs its own `Runner` on its own session service insid
 lifespan, and the host's dev UI keeps sessions of its own; a custom `BaseAgent` reads the typed
 request from the user message (JSON text) and dispatches on its class, with no LLM call on the
 bookkeeping path; an `LlmAgent` with `include_contents="none"` sends the current invocation's
-turns only, so a per-trip session accumulates the trace without being re-sent; a tool reads
+turns only, so a per-trip session accumulates the trace without being re-sent (the current
+input, the activating event's whole JSON, is still sent, and the session still grows in
+memory: Framework sessions, above, states both, as found in December 2026); a tool reads
 the loaded aggregate from the activation's context variable; and LiteLLM's mock cannot script
 a tool call followed by a final answer (its static mock loops to ADK's call limit), so the test
 fixture is a scripted `BaseLlm` subclass, one answer per call. One consequence, found when the
@@ -1098,10 +1226,12 @@ items).
   `Activator.activate`), `inbox.rollback()` prepends `reversed(inbox._staged)` back onto the
   front of `self._queues[key]` and clears `inbox._staged`, preventing dropped items or a
   wedged `Watermark` across both retry seeks and non-raising `PoisonPill` or `max_attempts` DLQ
-  exits. One declaration uses `LaneInbox`, `interrupting=[...]` (ch 7): `ItineraryPlannerAgent`
-  declares `interrupting=[ItineraryRequested]`, abandoning the stale run with
-  `planning.ItineraryRequestSuperseded` and starting again from a clean state with the newer
-  requirements. No component merges several inbound events into one activation: `FrontDesk`
+  exits. One declaration uses `LaneInbox`, `interrupting=[...]` (ch 7): `PlannerAgent`
+  declares `interrupting=[PlanRequested]`, abandoning the stale run with
+  `planning.PlanRequestSuperseded` and starting again from a clean state with the newer
+  request. The lane is the item's (`order_per=("trip_id", "item")`), so only a newer request
+  for the same item supersedes a run, and the other items of the trip go on being planned.
+  No component merges several inbound events into one activation: `FrontDesk`
   runs one customer message per turn, in the lane's order (author, 2026-12-01; a `coalesce`
   declaration for rapid customer messages was designed and removed as a production refinement
   outside the book's application).
@@ -1168,14 +1298,17 @@ A prompt is the part of an agent most likely to change, so prompts are configura
 code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
-files are the Planner's `brief`, `flights`, `hotels`, and `rank`, and the Booking agent's
-`reply`, each at `v1` (joined in ch 4 by `BookingAgent`'s `reply.v2.md` under
-`PROMPT_VERSION=v2` and `CUSTOMER_RELATIONS_ENABLED=1`, rendering all accumulated `trip.proposals`
-with `Offer.valid_until` expiry status alongside `FrontDesk`'s and
-`DestinationInspirationAgent`'s versioned prompt files). The code that
-writes the agent's state as the LLM reads it is in that module too, beside the prompt file
-(the Booking agent's journeys numbered in travel order, and each itinerary by what a
-customer would describe it by), so the agent module passes its state and the request and
+files are the Planner's, for its two model steps (the brief and the order), and
+the Booking agent's three, each at `v1`: `scope.v1.md` for the scoping turn,
+`propose.v1.md` for the proposing turn, and `item_wishes.v1.md`, the template holding the two
+headings of an item's preferences text (the wishes applying to this item, numbered, or the
+sentence that none applies; then the wishes judged across the whole trip, numbered), so that
+no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
+`DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
+as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
+`requests.py` holds `scope_request`, `propose_request`, the composition of an item's
+preferences text, and the catalogue, each alternative under a code `<item>-<two digits>`, so
+the agent module passes its state and the request and
 formats nothing. The Planner's module also holds `ask`, its one call of the LiteLLM SDK: a
 prompt's name and a typed answer's class in, an instance out. The files are
 therefore installed with the package and found the same way from the source tree and from
@@ -1204,26 +1337,139 @@ its destination knowledge tool is `RESEARCH_AGENT_URL` (the Research agent's MCP
 server, unset by default, meaning off; added and switched on in ch 6), each read at start,
 switched on by the
 compose file of the chapter that teaches it, and mentioned by no earlier chapter's compose
-file, configuration file, or prose. The Booking agent's one setting through ch 3 is
-`CLARIFICATION_CAP` (three by default).
+file, configuration file, or prose. The Booking agent has no setting of its own through
+ch 3 beyond its model (What an Agent Requires of Its Model, below).
 
 A prompt file puts its fixed text first, the role and the rules, and its variable text
 last, so that every provider's prefix cache matches the longest unchanged run of tokens.
-Inside the variable text, the data the decision is computed from goes last, nearest the
-reply: the reply prompt ends on the trip's requirements, since a reply such as "a day
-later" is counted from the journeys' dates, and the date, the proposal, and the question
-being answered come before them. The default LLM reads the same words differently under another
-order, so a reordering is measured by the component's eval like any other new version. A
-measurement is a same-day A/B at the eval's twenty readings, the baseline commit against the
-change: the local LLM's reading of a borderline case drifts from day to day on an unchanged
+Inside the variable text, the data of the decision goes last, nearest the
+answer: the proposing prompt ends on the catalogue, since every option is composed from its
+alternatives and their dates, and the parties, the budgets, the items, the travellers'
+wishes as they wrote them, and the wishes as scoped come before it. A model reads the same words differently under another
+order, so a reordering is measured by the component's eval (the Booking agent's
+`evals/coordinator_eval.py`) like any other new version. A
+measurement is a same-day A/B on the eval's cases, the baseline commit against the
+change: a local model's reading of a borderline case drifts from day to day on an unchanged
 build, model, and flags, so a count quoted from another day proves nothing.
 
 The prompt file is the whole prompt: every sentence the LLM reads is in the file, and the
-code passes values only. In the Booking agent's renderer a line whose variables all render
-empty is left out, which is how
-a sentence about something the reply may not carry, the question being answered, is written in
-the file and still absent from the prompt when there is none. The Planner's renderer is a
+code passes values only. The worked example is the Booking agent's `propose.v1.md`, rendered
+by `propose_request(trip, plans, cause)`: the rule of lining up the dates, stated for a
+window, and every instruction are words of the file, while the number of items, the
+budgets, and the lines of items, wishes, and alternatives are values formatted by code. In
+that renderer a line with every variable rendering empty is left out, which is how
+a sentence about something absent from many requests, the options already rejected with the
+customer's reason, is written in the file and still absent from the prompt when there are none.
+No tool's description names a count. The Planner's renderer is a
 plain format of the file.
+
+== What an Agent Requires of Its Model
+
+The model of each agent is configuration, set in `.env` and never fixed by code or by a
+design (author, 2026-12-07): no design names a model as the one to use. This section states
+what each agent requires of a model, and which models were measured on which step.
+
+* **The variables.** The Booking agent reads `BOOKING_MODEL`, the Planner (and ch 1's
+  minimal Planner) `PLANNER_MODEL`, and `FrontDesk` `FRONT_DESK_MODEL`, each optional and
+  falling back to `LLM_MODEL`, so a reader sets one model for all or one per agent, any model
+  LiteLLM reaches, a local one included. Each agent may also name a fallback model:
+  `BOOKING_FALLBACK_MODEL`, `PLANNER_FALLBACK_MODEL`, and `FRONT_DESK_FALLBACK_MODEL`, each
+  optional and falling back to `LLM_FALLBACK_MODEL`, passed to LiteLLM as its list of
+  fallbacks. All four fallback variables are unset in `.env.example`, which shows one
+  commented example of a local model and says that a local fallback also needs
+  `OLLAMA_ENABLED` or `OLLAMA_API_BASE`. The provider's key is read by LiteLLM from `.env`.
+  A gate never reads a key: every gate runs on the scripted LLM simulator
+  (`components/scripted_llm_sim`).
+* **What every call sends.** Two retries, set by each agent (`num_retries=2`; LiteLLM
+  retries nothing unless told); `drop_params=True`; `max_tokens` at 16,000, the value of
+  the measurements below (LiteLLM's default for Claude, 4,096, is less than the proposing
+  turn's reasoning alone used); no temperature unless the optional `LLM_TEMPERATURE` is set,
+  since Claude's current models refuse one; reasoning at the model's default, as every
+  measurement below ran with the model's reasoning on (reasoning is billed as output); and
+  the fallback list where one is configured. The Booking agent's two turns also set
+  `parallel_tool_calls=False`, sent by LiteLLM to Claude as `disable_parallel_tool_use`,
+  so that the order of two calls in one response does not rest on ADK running synchronous
+  operations one after another. A unit test in each component asserts its call's arguments.
+* **The start check.** Because `drop_params` leaves out, in silence, any argument not taken
+  by a route, each agent checks at start whether its route lists every argument relied on by
+  the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
+  a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
+  tell, and starts. The Planner refuses to start on a route without `response_format`.
+* **A model call that raises** (a provider down, a rate limit, a model not found) is tried
+  again twice, then sent to the agent's fallback model where one is set. When that fails
+  too, or none is set, the Booking agent and the Planner answer by their rule and say in the
+  answer that the wishes were not weighed: the scoping turn records the whole text as one
+  wish judged across the trip; the proposing turn presents the combinations computed by
+  code, their rationale saying that they were chosen by price and travel time; the Planner
+  writes no search limit, orders by price, and says so in `PlanProposed.note`. A rule cannot
+  read free text, so this answer keeps the trip moving and is honest about itself. `FrontDesk`
+  has no rule: its activation fails and the event is delivered again, which on Kafka holds
+  the replica's new work until the event succeeds or, with `max_attempts` set, is parked
+  (Subscription Mechanics, above).
+* **Tool schemas are not strict on the shipped path.** ADK's tool declaration has no
+  `strict`, and LiteLLM's mapping for Anthropic drops it. ADK sends the Pydantic schema of an
+  operation's typed arguments: a call with a wrong type, shape, or value, or with a required
+  argument missing, returns Pydantic's error to the model and the turn goes on; an argument
+  unknown to the schema is dropped in silence at the top level, and refused inside a nested
+  object declaring `extra="forbid"`, as the Trip's argument models do.
+
+What each agent asks of its model, and its largest request:
+
+[cols="1,3,3", options="header"]
+|===
+| Agent | What it asks | Its largest request
+
+| Booking agent (ADK)
+| Two turns, each ended by one tool call with arguments holding lists of objects: the
+  scoping turn's `scope` (each wish with its items; the tool ends its turn and concludes
+  nothing), and the proposing turn's `present` (up
+  to ten options, each naming one alternative per item, with what it gives up) or
+  `request_clarification` (typed trade-offs). A turn ends at its first accepted call; a
+  response holding no tool call, or a third refused one, ends it with the rule's answer.
+| The proposing request: about 15,400 input tokens for 82 alternatives (the request holds at
+  most 80), with room for an answer of 16,000 tokens. A scoping request is about 1,300
+  input tokens.
+
+| Planner (LangGraph)
+| Two steps per item, the brief and the order, each a structured answer through
+  `response_format`, naming no tool.
+| The order request, up to 100 whole tickets: 32 tickets were about 5,800 input tokens, and
+  64 tickets 29,812 bytes of text.
+
+| `FrontDesk` (PydanticAI)
+| Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
+| The latest 20 messages of the customer and the turn's tools.
+|===
+
+*Which models were measured on which step* (2026-12-06, on the trip of Anna and David,
+five items, with the answers fixed in code before any run):
+
+* *Choosing one whole-trip option from a list* of 8 or 16: Claude Haiku 5.5 and Claude
+  Sonnet 5.5 right in 80 of 80 runs on each list, and `gemini/gemini-4-hydrogen` in 60 of 60 on 16. On
+  a list of 8, local models were near chance: `qwen3.5:4b` 13 of 50, `qwen3.5:9b` 23 of 50,
+  `qwen3:4b-instruct` 11 of 50, against 10 of 50 for a random choice. Grading each option, or
+  comparing pairs, lifted `qwen3.5:9b` and `qwen4:35b-a3b` to 5 or 6 of 6 cases and not
+  `qwen3.5:4b`; it is a measured finding and not the shipped method.
+* *Scoping, the Planner's order, and proposing*: Claude Haiku 5.5 alone. The scope was
+  right by the strict judge in 21 of 24 base runs. With every offer in a proposing request of 82
+  alternatives, the first option was right in 35 of 36 runs when the turn was also shown
+  the scope, and in 32 of 36 when shown the travellers' text without it. A scoping request took about 5
+  seconds, a proposing request about 24, and a Planner request of 32 offers about 7.
+* `.env.example`'s uncommented block names `gemini/gemini-4-hydrogen` (author, 2026-12-07),
+  measured on choosing from a list only, not on scoping, ordering, or proposing.
+* *Local models on scoping, ordering, and proposing* (`qwen3.5:9b` and `qwen4:35b-a3b`, with
+  the time of a trip): the measurement is running.
++
+NOTE: TO BE COMPLETED. The numbers of the local measurement follow here once it is in.
+
+*The context length of a local model.* `compose/ollama.yaml`'s service pulls and
+health-checks every local model named by the eight model variables, and sets the context
+length of the agents' largest request (`OLLAMA_CONTEXT_LENGTH`, 32768 by default, the
+value of the local measurement), which holds the measured proposing request of about 15,400
+input tokens and an answer of 16,000. A proposing request of 80 alternatives of tickets with
+three or four journeys is about twice as long and needs the variable raised; the root
+README says so, and says the same for an Ollama on the host. Without it a local model is
+sent no context size, and a proposing request is cut with no error.
 
 == Repository Layout Conventions
 
@@ -1234,7 +1480,7 @@ plain format of the file.
   ./lib/travel_agency`), and `travel-agency` declares its dependency on `agentic-eda` at the
   exact version in the tree; a simulator installs `supplier_world` alone.
 * `components/<book_component_name>/`: one self-contained directory per component, named
-  after the book's component (e.g. `itinerary_planner_minimal`, `audit_consumer`,
+  after the book's component (e.g. `planner`, `planner_minimal`, `audit_consumer`,
   `airline_reservation_system_sim`): sources, Dockerfile, pyproject with **pinned exact
   versions**, unit tests, and the component's own model where it has one (its aggregate,
   prompts, graph, tools, clients, store schema), which no other component imports (Three
@@ -1380,15 +1626,18 @@ plain format of the file.
   internet connection; every reader command is `docker compose ...` from the chapter
   directory, identical on Mac, Windows, and Linux. Host Python is a contributor
   convenience, never a requirement.
-* **Model access:** LiteLLM; the general-case model, used by most agents, is the
-  `LLM_MODEL` string in `.env`, one of four reader choices: Gemini (default), OpenAI,
+* **Model access:** LiteLLM; the general-case model is the
+  `LLM_MODEL` string in `.env`, read by every agent with no model variable of its own set
+  (What an Agent Requires of Its Model, above), one of four reader choices: Gemini (the
+  block uncommented in `.env.example`), OpenAI,
   Claude, or Ollama. Each choice is one block to uncomment, key included; the Ollama
   block needs no key and carries `OLLAMA_ENABLED=1`, which replicas-gates the service.
-  The service pulls its own models on first start, and consumers attach with
+  The service pulls its own models on first start, every local model named by the model
+  variables, and consumers attach with
   `depends_on ... required: false`; no compose flags and no manual pulls exist anywhere.
   The four blocks are curated defaults, not a boundary: no compose file or component
   enumerates providers (containers receive the whole `.env`, agents read only
-  `LLM_MODEL`), so any of LiteLLM's 100+ providers is two `.env` lines, its key
+  the model variables), so any of LiteLLM's 100+ providers is two `.env` lines, its key
   variable plus the model string, and providers unknown to LiteLLM are still reachable when
   OpenAI-compatible, via `openai/<model>` + `OPENAI_API_BASE`.
   Ollama placement: `compose/ollama.yaml` defines two flavors of one service off a
