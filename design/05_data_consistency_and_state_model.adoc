@@ -103,8 +103,8 @@ principle, not violations of it:
   Booking agent's request `booking.RateNegotiationRequested`, ch 7), the Rental Car
   agent's `booking.CarRentalReserved` and `booking.CarRentalUnavailable`, the payment provider
   adapter's `booking.PaymentAuthorized` and `booking.PaymentRefunded` are observations published by components at booking's edge. They are
-  inputs to the Booking agent, which records each with a fact of its own (`booking.ProposalReady`
-  after the barrier, `booking.CarReserved`, `booking.TripConfirmed`), causation set to the
+  inputs to the Booking agent, which records each with a fact of its own (`booking.HotelReserved`
+  at the rate reserved after the barrier, `booking.CarReserved`, `booking.TripConfirmed`), causation set to the
   observation. The aggregate still has one writer.
 
 This principle does not prevent reads. The Audit Consumer reads all events. The Booking agent
@@ -657,8 +657,9 @@ owner, so an effect cannot reach the aggregate before its cause, whatever the to
 workflows are shaped by it:
 
 * **Ch 7, the rates.** The Hotel Negotiator acts on the Booking agent's
-  `booking.RateNegotiationRequested`, published after the Trip has recorded the plan, and
-  not on `planning.PlanProposed`. A rate cannot reach the Trip before its plan.
+  `booking.RateNegotiationRequested`, published at the reservation step after the Trip has
+  recorded the approval of the accepted option, and not on `planning.PlanProposed`. A rate
+  cannot reach the Trip before its request.
 * **Ch 9, the entitlement and the draft.** The Policy Gate acts on the Booking agent's
   `policy.EntitlementRequested` and the Recovery agent on its `servicing.CompensationRequested`,
   and neither acts on `servicing.HotelSoldOut`. The entitlement cannot precede the sold-out
@@ -692,13 +693,14 @@ moving the system keeps the guarantee by construction.
   asks, keyed by `customer_id`, the subject until a trip exists; the ch 3 demo script states `customer_id=1`) under an id
   assigned by the store, announced by `booking.TripCreated`, the first event keyed by the trip id;
   changed or answered by `booking.TripRequestRejected`, `booking.TripActionRefused`,
-  `booking.ProposalReady` (recording a proposal, and from ch 7 the negotiated rates, asked for
-  with one `booking.RateNegotiationRequested` per distinct stay across the proposal's options),
+  `booking.ProposalReady` (recording a proposal, at the list prices of its offers),
   `booking.ClarificationRequested` (a question with typed trade-offs),
   `booking.TripChanged` (the customer's change, put in force), `booking.ItineraryApproved` and
   `booking.ItineraryRejected` (the customer's decision on a proposal, the approval naming the
   proposal's number and the chosen option's rank), `booking.FlightReserved`,
-  `booking.HotelReserved`, `booking.ReservationFailed`, and `booking.CarReserved` (recording the
+  `booking.HotelReserved` (at the rate reserved; from ch 7 the rates are asked for with one
+  `booking.RateNegotiationRequested` per stay item of the accepted option),
+  `booking.ReservationFailed`, and `booking.CarReserved` (recording the
   Rental Car agent's observation), `booking.ApprovalRequested`, `booking.HandoffRequested`,
   `booking.PlanningTimedOut`, `booking.FollowUpRequested`, `booking.DisruptionAlerted`, and
   `booking.ApprovalTimedOut`
@@ -715,7 +717,7 @@ moving the system keeps the guarantee by construction.
   is a function of the trip's id (`01_system_overview.adoc`, Identifiers). Later chapters add
   the Traveler entities, the Reservation entities (one per item: status pending, hold,
   confirmed, or cancelled, hold expiry, supplier reference, the negotiated rate), the statuses
-  of later chapters, following these five (negotiating, awaiting policy approval, reserving, reserved, confirmed,
+  of later chapters, following these five (awaiting policy approval, reserving, reserved, confirmed,
   cancelled, and the two open to the customer named in ch 7 and ch 9), from ch 8 the
   workflow's macro-state (`StateStore`) as part of this aggregate, and from ch 10 the Payment
   entity. The Trip as built through ch 3 holds the fields ch 3 uses (The state and its
@@ -1472,8 +1474,8 @@ selection refused for expired offers never changes the requirements in force.
 
 A trip accumulates proposals and the customer may choose from any of them. The statuses of
 later chapters follow these five. Chapter 8 adds
-`awaiting policy approval` and the workflow's macro-state; chapter 7 adds `negotiating`
-between `planning` and `proposed`, and `reserving` and `reserved` after `approved`.
+`awaiting policy approval` and the workflow's macro-state; chapter 7 adds `reserving` and
+`reserved` after `approved`, and the rates are asked for while the trip is `reserving`.
 Chapters 7 and 9 each add one more status, open to the customer's request: after a
 reservation fails with no backup, and after a rebooking is proposed.
 

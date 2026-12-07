@@ -111,27 +111,9 @@ ch 5 (`06_customer_relations.adoc`).
    inventory. The Planner keeps no record of its plans: the Booking agent records each answer
    on the Trip and stores the plan as a state of its own, and the Trip collects the answers
    until none is awaited.
-4. **Booking asks for the rates, and the Negotiator argues them** [7]. The Booking agent
-   records the proposal composed in step 5 on the Trip and, in that activation, publishes one
-   `booking.RateNegotiationRequested` per distinct stay across the proposal's options (the
-   alternative picked for each stay item): a
-   `negotiation_id` of its own generation as the key, the trip id, and the Negotiator's whole
-   brief (the stay with its dates, the hotel, the room, the list rate, and the limits of the
-   negotiation). The request carries `customer_id` too, as every `booking.*` fact of the Booking
-   agent does (author, 2026-12-02); Python keeps the id out of the brief handed to the model and
-   out of the dialogue with the hotel's agent. The Hotel Negotiator consumes that request, its one
-   inbound request type, and no planning event: one request is one activation over
-   A2A with that hotel's agent, several turns each. The requests of one trip are keyed apart,
-   by `negotiation_id` and not by `trip_id`, so its negotiations run side by side and not one
-   after another. Each ends in `booking.RateNegotiated` (the `negotiation_id` of
-   its request, the stay, the hotel, the list rate, the negotiated rate, the terms, the validity), keyed by
-   `trip_id`. The Trip has committed the proposal before any request exists, so no rate can
-   reach the Trip before its proposal: the pair is a request and its answer, as
-   `planning.PlanRequested` and `planning.PlanProposed` are
-   (`05_data_consistency_and_state_model.adoc`, Across Topics). The barrier counts the Booking agent's published requests
-   and matches each answer by `negotiation_id`; a proposal
-   with no stay publishes none and is ready at once. In ch 7 no hotel's
-   agent stalls, so every negotiation ends within its own turns, and from ch 8 the `EventScheduler` times out the stragglers.
+4. **No rate is negotiated before the customer chooses** [7]. The proposal is published at
+   once, at the list prices of its offers (step 5). The rates are asked for at the reservation
+   step (step 9), for the stay items of the accepted option alone.
 5. **Booking composes the options and declares the proposal ready** [3]. When no answer is
    awaited, the Booking agent combines, in the activation of the last answer. An item whose
    plan holds a lapsed offer (expired, or expiring within 5 minutes) is planned again first,
@@ -152,14 +134,14 @@ ch 5 (`06_customer_relations.adoc`).
    the trip, the proposal reference (the trip reference and that number), the revision
    answered, and the options as the
    customer should see them (each a trip itinerary: the alternative picked for every item, the
-   total added up by code, and `gives_up`), at once on recording the proposal until ch 7 and, from ch 7, when
-   the barrier
-   releases, each stay at its negotiated rate. Or it publishes
+   total added up by code, and `gives_up`), at once on recording the proposal, each option at
+   the list prices of its offers. Or it publishes
    `booking.ClarificationRequested`: the revision, a `cause` filled by code (`over a budget`,
    `nothing found`, `dates do not meet`, or `nothing further found`), the items concerned,
    the question, and typed trade-off options, each carrying the requirements computed for it.
    `ProposalReady` exists so `FrontDesk` never joins two types. A trip accumulates
-   proposals; none is "current", and the customer may choose from any of them.
+   proposals, and the customer may choose from any of them, whichever requirements it
+   answers.
 6. **The customer sees the options** [4]. `FrontDesk` stores its outbound message as a state
    and delivers the options with their offers' validity, what each gives up, and the proposal
    reference on the channel of the customer's message that started the workflow
@@ -207,7 +189,11 @@ ch 5 (`06_customer_relations.adoc`).
      A rejection plans nothing again but the items whose offers lapsed: the same activation
      runs a new proposing turn, told the options already rejected and the reason, and no
      rejected option may be presented. When nothing is left to propose, the answer is a
-     question with the cause `nothing further found`.
+     question with the cause `nothing further found`. The reason outlasts a change: every
+     later proposing turn of the trip is shown every reason given with a rejection. It
+     reaches no plan request, so `FrontDesk` sends a "no" stating a lasting wish ("these
+     flights depart too early") as a change of the preferences text, not as a rejection
+     (`06_customer_relations.adoc`).
    - `TripChangeRequested`: refused when composed against a revision other than the one in
      force; otherwise `booking.TripChanged` (the requirements, the revision, the reason)
      together with a `planning.PlanRequested` for every item whose brief changed, in the same
@@ -219,11 +205,38 @@ ch 5 (`06_customer_relations.adoc`).
    which opens W4. The reservation step runs on the pass or on the manager's decision: two
    independent keys, neither of them the agent's own reasoning. Before ch 8 no Gate runs and the
    Booking agent's configuration lets the step proceed on `ItineraryApproved` alone.
-9. **Reservation step** [7]. The Booking agent's deterministic reservation step reserves
-   every item of the accepted option, from the alternatives copied into the Trip on approval,
+9. **Reservation step: the rates, then the holds** [7]. The step runs on
+   `booking.ItineraryApproved` (from ch 8 on the pass or the manager's decision, step 8) and
+   begins, in the activation that starts it, by asking for the rates. The Booking agent
+   publishes one `booking.RateNegotiationRequested` per stay item of the accepted option, from
+   the alternatives copied into the Trip on approval, with a
+   `negotiation_id` of its own generation as the key, the trip id, and the Negotiator's whole
+   brief (the stay with its dates, the hotel, the room, the list rate, and the limits of the
+   negotiation). The request carries `customer_id` too, as every `booking.*` fact of the Booking
+   agent does (author, 2026-12-02); Python keeps the id out of the brief handed to the model and
+   out of the dialogue with the hotel's agent. The Hotel Negotiator consumes that request, its one
+   inbound request type, and no planning event: one request is one activation over
+   A2A with that hotel's agent, several turns each. The requests of one trip are keyed apart,
+   by `negotiation_id` and not by `trip_id`, so its negotiations run side by side and not one
+   after another. Each ends in `booking.RateNegotiated` (the `negotiation_id` of
+   its request, the stay, the hotel, the list rate, the negotiated rate, the terms, the validity), keyed by
+   `trip_id`. The Trip has committed the approval before any request exists, so no rate can
+   reach the Trip before its request: the pair is a request and its answer, as
+   `planning.PlanRequested` and `planning.PlanProposed` are
+   (`05_data_consistency_and_state_model.adoc`, Across Topics). The barrier counts the Booking agent's published requests
+   and matches each answer by `negotiation_id`; an accepted option
+   with no stay publishes none, and its holds are placed at once. In ch 7 no hotel's
+   agent stalls, so every negotiation ends within its own turns, and from ch 8 the `EventScheduler` times out the stragglers.
+   A negotiated rate is taken only when it is lower than the list rate of the accepted offer;
+   with no agreement, a rate not lower, a negotiation recorded as abandoned (ch 9's livelock,
+   W5), or from ch 8 a straggler timed out, the stay is reserved at the list rate. The total of
+   an accepted option therefore never rises, and budgets are not checked again after a
+   negotiation. When the barrier releases, the deterministic reservation step reserves
+   every item of the accepted option
    on the Airline and Hotel Reservation System sims, one reservation per item, each hold
    committed as its own fact before the next: `booking.FlightReserved` for a flights item (its
-   one ticket) and `booking.HotelReserved` for a stay item (at the negotiated rate), holds with
+   one ticket) and `booking.HotelReserved` for a stay item (at the rate reserved: the
+   negotiated rate where one was taken, otherwise the list rate), holds with
    an expiry, each naming its item. A reservation no
    longer granted by the supplier is `booking.ReservationFailed`, naming the item; `FrontDesk` tells the customer of
    every `booking.ReservationFailed` (author, 2026-12-02). In the same activation the step falls back to the stay
@@ -258,16 +271,16 @@ customer's: steps 2, 5, and 7, with the scoping turn before the plan requests an
 proposing turn after the answers), ch 4 (`ChatChannel` and `FrontDesk` become the
 customer channel, with `TripsView` as booking's read view: steps 1 and 6 for chat), ch 5 (`WebPortal`, `EmailChannel`, `SmsChannel`,
 and two-replica scaling), ch 6 (the Research agent's tool in step 3, plus
-`Observer` and `SemanticViewStore`), ch 7 (steps 4 and 9 and
+`Observer` and `SemanticViewStore`), ch 7 (step 9 with its rate requests, and
 the partial re-plan: the demonstration ends with the trip reserved, both holds in place), ch 8
 (steps 8 and 11, the follow-up nudge), ch 10 (step 10, idempotent).
 
 ==== W1 at a glance
 
 The end-state flow as one table: each step's event, who publishes it and from which context,
-who consumes it, its partition key, and the chapter where the step first runs. From step 11
-the flow loops until the customer approves: a change goes through step 12 back to step 5,
-and a rejection back to step 7, a new proposing turn on the plans already collected. The
+who consumes it, its partition key, and the chapter where the step first runs. From step 10
+the flow loops until the customer approves: a change goes through step 11 back to step 5,
+and a rejection back to step 6, a new proposing turn on the plans already collected. The
 Booking agent never reads a `customer.*` type, and the Planner reads none of booking's facts.
 
 [cols="1,3,3,3,1,1", options="header"]
@@ -341,26 +354,10 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip and item
 | 1
 
-| 5'. Booking asks for the rates
-| `booking.RateNegotiationRequested` (one per distinct stay, carrying the Negotiator's brief
-  and `customer_id`)
-| Booking agent, in the activation that composes the proposal, after recording it
-| Hotel Negotiator, audit
-| negotiation
-| 7
-
-| 6. Rates negotiated
-| `booking.RateNegotiated` (one per request, repeating its `negotiation_id`, an edge
-  observation)
-| Hotel Negotiator (booking's edge), over A2A with each hotel's agent
-| Booking agent's barrier, audit
-| trip
-| 7
-
-| 7. Booking composes the options and declares the proposal ready, or asks
+| 6. Booking composes the options and declares the proposal ready, or asks
 | `booking.ProposalReady` (the proposal's number and reference, the revision, up to ten
-  options as the customer should see them, each with what it gives up; at once until ch 7,
-  after the barrier from ch 7), or `booking.ClarificationRequested` (the cause, the items,
+  options as the customer should see them, each with what it gives up; at once, at the list
+  prices of the offers), or `booking.ClarificationRequested` (the cause, the items,
   the question, typed trade-off options)
 | Booking agent: code combines; the proposing turn's model names the options or words the
   question, and code verifies; code alone when every item has one alternative or the turn
@@ -370,29 +367,29 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 3
 
-| 8. The customer sees the options
+| 7. The customer sees the options
 | `customer.ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`
 | `FrontDesk` (`customer`)
 | `ChatChannel`, `EmailChannel`, or `SmsChannel`; audit, Observer
 | customer
 | 4, 5
 
-| 8'. No reply in time
+| 7'. No reply in time
 | `booking.CustomerFollowUpDue`, then `booking.FollowUpRequested`
 | `EventScheduler` (scheduled when `ProposalReady` is published); Booking agent
 | Booking agent; `FrontDesk` (`SmsFrontDeskSent`)
 | trip
 | 8
 
-| 9. The customer replies
+| 8. The customer replies
 | `customer.ChatCustomerSent`, `EmailCustomerSent`, or `SmsCustomerSent`; or a click in
-  `WebPortal`, which publishes step 10 itself
+  `WebPortal`, which publishes step 9 itself
 | `ChatChannel`, `EmailChannel`, or `SmsChannel` (`customer`)
 | `FrontDesk`, audit, Observer
 | customer
 | 4, 5
 
-| 10. The customer's typed request
+| 9. The customer's typed request
 | `booking.OptionSelected` (`proposal`, `rank`; after the customer confirms the restated
   selection), `booking.ProposalRejected` (`proposal`, reason), or
   `booking.TripChangeRequested` (the whole revised requirements, the revision, reason)
@@ -402,7 +399,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 3
 
-| 11. Booking checks the guards and commits
+| 10. Booking checks the guards and commits
 | `booking.ItineraryApproved` (the proposal's number and reference, rank, revision),
   `booking.ItineraryRejected` (the proposal's number, reason), `booking.TripChanged` (the
   requirements, revision, reason), or `booking.TripActionRefused` (the requester's
@@ -413,7 +410,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 3
 
-| 12. After a change, a selection of expired offers, or lapsed offers
+| 11. After a change, a selection of expired offers, or lapsed offers
 | `planning.PlanRequested` again, only for each item whose brief changed or whose offers
   lapsed (a rejection adds none; from ch 7 an item whose reservation stands is kept);
   `planning.PlanRequestSuperseded` when a newer request for the same item interrupts a run
@@ -424,7 +421,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip and item
 | 3, 7
 
-| 13. Policy
+| 12. Policy
 | `policy.PolicyCheckPassed` or `policy.PolicyViolationDetected`, the latter opening W4
   (`booking.ApprovalRequested` through the outbox, the manager's decision, the 48-hour timeout)
 | Policy Gate (policy); Booking agent
@@ -432,17 +429,35 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 8
 
-| 14. Reservation, one per item
-| `booking.FlightReserved` (a flights item's ticket), `booking.HotelReserved` (a stay item;
-  holds with an expiry), or `booking.ReservationFailed` (the item)
-| Booking agent's reservation step, on the Airline and Hotel sims; a failed hold falls back
+| 13. The reservation step asks for the rates
+| `booking.RateNegotiationRequested` (one per stay item of the accepted option, carrying the
+  Negotiator's brief and `customer_id`)
+| Booking agent, in the activation that starts the reservation step (on the approval, from
+  ch 8 on the pass or the manager's decision)
+| Hotel Negotiator, audit
+| negotiation
+| 7
+
+| 14. Rates negotiated
+| `booking.RateNegotiated` (one per request, repeating its `negotiation_id`, an edge
+  observation)
+| Hotel Negotiator (booking's edge), over A2A with each hotel's agent
+| Booking agent's barrier, audit
+| trip
+| 7
+
+| 15. Reservation, one per item
+| `booking.FlightReserved` (a flights item's ticket), `booking.HotelReserved` (a stay item, at
+  the rate reserved; holds with an expiry), or `booking.ReservationFailed` (the item)
+| Booking agent's reservation step, when the rate barrier releases, on the Airline and
+  Hotel sims; a failed hold falls back
   to the stay item's backup in the same activation
 | `FlightReserved`: Rental Car agent, Observer; `HotelReserved` and `ReservationFailed`:
   `FrontDesk`, Observer
 | trip
 | 7
 
-| 15. The car, by choreography
+| 16. The car, by choreography
 | `booking.CarRentalReserved` or `booking.CarRentalUnavailable` (edge observations), then
   `booking.CarReserved`
 | Rental Car agent; Booking agent
@@ -451,14 +466,14 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 7
 
-| 16. Payment
+| 17. Payment
 | `booking.PaymentRequested` (amount, idempotency key), then `booking.PaymentAuthorized`
 | Booking agent; payment provider adapter
 | payment provider adapter; Booking agent, Observer
 | trip
 | 10
 
-| 17. Confirmation
+| 18. Confirmation
 | `booking.TripConfirmed` (repeating the trip reference), then `customer.*FrontDeskSent`
 | Booking agent; `FrontDesk`
 | `FrontDesk`, `ChatChannel` / `EmailChannel` / `SmsChannel`, Observer; `WebPortal` reads
@@ -493,14 +508,15 @@ sequenceDiagram
     PL->>BA: planning.PlanProposed (one per item)
     deactivate PL
     BA->>BA: collect, combine, then the proposing turn
-    BA->>NG: booking.RateNegotiationRequested (one per stay)
-    activate NG
-    NG->>BA: booking.RateNegotiated (one per stay)
-    deactivate NG
-    BA->>FD: booking.ProposalReady
+    BA->>FD: booking.ProposalReady (at list prices)
     FD->>BA: booking.OptionSelected (after the customer confirms)
     BA->>PG: booking.ItineraryApproved
     PG->>BA: policy.PolicyCheckPassed
+    BA->>NG: booking.RateNegotiationRequested (one per stay item of the accepted option)
+    activate NG
+    NG->>BA: booking.RateNegotiated (one per request)
+    deactivate NG
+    BA->>BA: the barrier, then each rate taken only when lower
     BA->>SUP: reserve each item (holds)
     BA->>FD: booking.HotelReserved
     BA->>PA: booking.PaymentRequested
@@ -659,11 +675,13 @@ through the Observer's view and drafts
 `servicing.CompensationDrafted`, the customer's message and a compensation plan computed from
 the entitlement, which does not depend on which replacement is chosen. The barrier counts the
 Booking agent's two published requests. The replacement proposal counts as answered when it
-is ready as any proposal is: the stay item's plan collected on the Trip, its options composed
-in a proposing turn beside the items kept, and its replacement stay negotiated through the
-request and the rate barrier of W1 step 4. After the barrier the
+is ready as any proposal is: the stay item's plan collected on the Trip and its options
+composed in a proposing turn beside the items kept, at the list prices of their offers (W1
+step 5). After the barrier the
 Booking agent assembles both answers into `booking.RebookingProposed`, and the customer accepts
-(approval, reservation, confirmation) or declines. On a decline, or when no replacement exists,
+(approval, reservation, confirmation) or declines. The replacement stay's rate is negotiated
+when it is reserved, after the customer accepts the rebooking, through the request and the
+rate barrier of W1 step 9. On a decline, or when no replacement exists,
 the Booking agent's deterministic compensation step executes the mutations, cancelling the
 reservations still standing on the trip's other items (each flights item's ticket on the
 Airline Reservation System sim, `booking.FlightReservationCancelled`) and, from
@@ -704,7 +722,7 @@ flowchart LR
     PL --> IP[planning.PlanProposed]
     CR --> RA[Recovery agent - ADK]
     RA --> CD[servicing.CompensationDrafted]
-    IP -- proposed and rate negotiated as in W1 steps 4 and 5 --> BAR[barrier]
+    IP -- proposed at list prices as in W1 step 5 --> BAR[barrier]
     CD --> BAR
     BAR --> RP[booking.RebookingProposed]
     RP -- declined --> EX[compensation step]
@@ -952,16 +970,16 @@ Conventions:
 | OptionSelected | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4, only after the customer confirms the restated selection), `WebPortal` (ch 5, with zero LLM calls); `trip_id`, `customer_id`, `proposal` (the proposal's number within the trip), and `rank` | Booking agent (`Trip.approve` -> `ItineraryApproved` or `TripActionRefused`) | ch 3
 | ProposalRejected | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4), `WebPortal` (ch 5); `trip_id`, `customer_id`, `proposal`, and the customer's `reason` | Booking agent (`Trip.reject` -> `ItineraryRejected` and a new proposing turn, or `TripActionRefused`) | ch 3
 | TripChangeRequested | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4, composing whole requirements from typed deltas), `WebPortal` (ch 5); `trip_id`, `customer_id`, the whole revised `requirements`, the `requirements_revision` read when they were composed, and the `reason` | Booking agent (`Trip.change` -> `TripChanged` with its plan requests, or `TripActionRefused`) | ch 3
-| ProposalReady | Booking agent, on recording a proposal (at once until ch 7, after the barrier from ch 7): `trip_id`, `customer_id`, `proposal` (its number within the trip, numbered by the Booking agent), the `proposal_reference` (the trip reference and that number), the `requirements_revision` answered, and `itineraries`: up to ten options, best first, each a trip itinerary with a `rank`, a `label`, a `rationale`, one pick per item (the alternative copied as planned), a `total` added up by code, and `gives_up` (each wish not met, in a few words; empty when every wish is met) | Front Desk, audit, Observer; the demo script in ch 3 | ch 3
+| ProposalReady | Booking agent, at once on recording a proposal, each option at the list prices of its offers: `trip_id`, `customer_id`, `proposal` (its number within the trip, numbered by the Booking agent), the `proposal_reference` (the trip reference and that number), the `requirements_revision` answered, and `itineraries`: up to ten options, best first, each a trip itinerary with a `rank`, a `label`, a `rationale`, one pick per item (the alternative copied as planned), a `total` added up by code, and `gives_up` (each wish not met, in a few words; empty when every wish is met) | Front Desk, audit, Observer; the demo script in ch 3 | ch 3
 | ItineraryApproved | Booking agent, naming the proposal by `proposal` and `proposal_reference` and the chosen option by `rank`, with the `requirements_revision` now in force (choosing a past proposal puts its requirements back in force) | Front Desk, Policy Gate (from ch 8), the reservation step (from ch 7), Observer | ch 3
 | ItineraryRejected | Booking agent, naming the `proposal`, with the customer's `reason`; published for others to read, in the activation that goes on to a new proposing turn | Observer, audit | ch 3
 | TripChanged | Booking agent, with the `requirements` as they now stand, their `requirements_revision`, and the customer's `reason`; published together with the plan requests caused by the change, their sibling | Observer, audit | ch 3
 | ClarificationRequested | Booking agent, when no combination is valid, when the proposing turn asks instead of proposing after a rejection, when nothing further is left to propose, or on `PlanningTimedOut` (ch 8, with the cause `nothing found`, naming in `items` the items whose request was not answered, and the reason "the planner did not answer in time" in the question, where an answered item with no alternative carries planning's `unavailable_reason`): the `requirements_revision`, a `cause` filled by code (one of `over a budget`, `nothing found`, `dates do not meet`, `nothing further found`), the `items` concerned by number, the `question`, and `options`, typed trade-offs each carrying the requirements computed for it (a list of none is allowed); no cap on questions | Front Desk (delivers on originating channel), audit | ch 3
 | TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force or failing the checks; carrying the requester's `customer_id` and the `reason` | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
-| RateNegotiationRequested | Booking agent, in the activation that composes a proposal, after recording it: one per distinct stay across its options, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
+| RateNegotiationRequested | Booking agent, in the activation that starts the reservation step: one per stay item of the accepted option, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
 | RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
 | FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per flights item, its one ticket; a hold with an expiry | Rental Car agent, Observer | ch 7
-| HotelReserved | Booking agent (reservation step, via the Hotel Reservation System sim, at the negotiated rate), one per stay item | Front Desk, Observer | ch 7
+| HotelReserved | Booking agent (reservation step, via the Hotel Reservation System sim, after the rate barrier), one per stay item, stating the rate reserved: the negotiated rate where one was taken, otherwise the list rate | Front Desk, Observer | ch 7
 | ReservationFailed | Booking agent (reservation step; the supplier no longer grants the item, named by its number); the step falls back to the stay item's backup in the same activation | Front Desk, Observer | ch 7
 | CarRentalReserved | Rental Car agent, an edge observation | Booking agent, Observer | ch 7
 | CarRentalUnavailable | Rental Car agent, an edge observation | Booking agent, Front Desk, Observer | ch 7
