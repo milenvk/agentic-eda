@@ -651,9 +651,9 @@ actionable tool message. A small integer invented by a model can be another cust
 an invented reference almost never exists.
 
 Every tool takes typed arguments, and Python composes each request: it fills the customer,
-reads the trip's `requirements_revision` from `TripsView`, and composes whole requirements from typed deltas
-with `travel_agency.requirements.revised`, so the model never writes a trip's requirements
-again to change one value. A Pydantic `ValidationError` is caught inside the turn and returned
+reads the trip's requirements and their `requirements_revision` from `TripsView`, and composes
+the whole new requirements with the Front Desk's own code, sharing no function with the
+Booking agent, so the model never writes a trip's requirements again to change one value. A Pydantic `ValidationError` is caught inside the turn and returned
 as an actionable tool message. Requests are staged and published after the commit, each with an
 id generated in Python from the turn's anchor event (`anchor_event_id`, the inbound event id
 anchoring the turn's derived ids).
@@ -676,32 +676,54 @@ anchoring the turn's derived ids).
    ordinal)` in Python and stages `support.SupportRequested`. The id holds no `customer_id`,
    because the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its
    calls.
-6. `open_trip_request(parties, items, budgets, preferences) -> dict` (ch 4): Takes the parties
-   (each by name, with its adults and children), the items (each with its kind, what is
-   wanted, the names of its parties, and its own preferences where it has any), the budgets,
-   and the travellers' free text. Python numbers the parties and the items from 1, builds
-   `TripRequirements`, and stages `booking.TripRequested(conversation_id=derived_id("FrontDesk",
-   anchor_event_id, "conversation", ordinal), customer_id=customer_id, ...)`. The model never
-   numbers a party or an item.
-7. `change_trip(trip_reference: str, reason: str, deltas) -> dict` (ch 4): Takes typed
-   deltas. Five alter what the trip already holds: a budget's new limit, a shift in days of an
-   item, a number of rooms of stay items, a new preferences text, and a wider date window.
-   Four alter the trip's shape: an item added (its kind, what is wanted, the names of its
-   parties, and its own preferences where it has any, as in `open_trip_request`), an item
-   removed (by its number), a party added (its name, its adults and children, and the items
-   joined by it, each optionally with dates of its own), and a party removed (by its name,
-   from every item). Python reads the requirements in force and their `requirements_revision`
-   from `TripsView`, composes the whole revised requirements with
-   `travel_agency.requirements.revised`, and stages `booking.TripChangeRequested(trip_id,
-   customer_id, requirements, requirements_revision, reason)`. A new item or party takes the
-   next number never used in the trip, read from `TripsView` and never counted from the
-   requirements in force, since an item dropped by an earlier change keeps its number; the
-   number is given by Python and never by the model. A delta leaving
-   an item with no party, or failing any check of the `Trip`'s `open`, stages nothing and
-   returns a tool message. The `Trip` scopes the wishes again where the parties or the items
-   changed, and plans only the items whose brief changed or whose offers lapsed, so an item
-   added to a trip with offers still valid is planned alone and proposed beside the plans
-   already held
+6. `request_trip(parties, flights, stays, budgets, wishes) -> dict` (ch 4): States a whole
+   new trip in one call, once the conversation holds everything needed. `parties`: each a
+   name, its adults, and its children's ages. `flights`: each a ticket, with the names of
+   its parties and its journeys (origin, destination, date). `stays`: each with the names of
+   its parties, the city, the check-in and check-out dates, and optionally the rooms.
+   `budgets`: each a limit and a currency for everything, for the flights, or for the stays.
+   `wishes`: the travellers' own words. The tool holds one list for each kind of item and no
+   list mixing them, so the model fills no union (`04_implementation_design.adoc`, One tool,
+   one shape). Python numbers the parties and the items from 1, the flights first, builds
+   `TripRequirements`, validates them against the contract, and stages
+   `booking.TripRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
+   "conversation", ordinal), customer_id=customer_id, ...)`, or returns the contract's error
+   to the model. The rules of the `Trip` are the Booking agent's alone: a request breaking
+   one is answered with `booking.TripRequestRejected`, told to the customer. The model never numbers a party or an item and never writes the event: the tool's
+   code builds it.
+7. `change_trip(trip, reason, ...) -> dict` (ch 4): States every change the customer asked
+   for in one message, in one call, for the trip named by its trip reference; `reason` is the
+   customer's words. Each kind of change is a parameter of its own, a list empty when nothing
+   of that kind is asked: `remove_parties` (names), `remove_items` (numbers), `add_parties`
+   (each a name, its adults and children's ages, and the items joined by it), `add_flights`
+   and `add_stays` (each shaped as in `request_trip`), `move_items` (each an item and a
+   number of days), `widen_dates` (each an item and a number
+   of days), `set_rooms` (each an item and its rooms), and `set_budgets` (each a limit and a
+   currency for everything, for the flights, or for the stays); and `wishes`, the whole text
+   as it should now read, left out when unchanged. The parameters do not depend on each
+   other: any of them may be filled, and no parameter chooses which of the others apply, so
+   the tool keeps one shape (`04_implementation_design.adoc`, One tool, one shape). Python
+   reads the requirements in force and their `requirements_revision` from `TripsView`,
+   applies the changes in a fixed order (the removals, the parties added, the items added,
+   then the moves, the windows, the rooms, the budgets, and the wishes), as literal edits of
+   the requirements read (an item moved is that item alone, so the model names every item to
+   move), validates the result against the contract, and stages one
+   `booking.TripChangeRequested(trip_id, customer_id, requirements, requirements_revision,
+   reason)`. A change naming an item or a party absent from the trip stages nothing and
+   returns what is wrong: the changes of a call are taken together or not at all. The rules
+   of the `Trip` are checked by the Booking agent alone, which answers a change breaking one
+   with `booking.TripActionRefused`, told to the customer. So two changes asked
+   for in one message are one request by construction. A second call for the same trip in
+   one turn starts from the requirements staged by the first and replaces its request, since
+   two requests composed against one revision would have the second refused as stale.
+   Nothing is stored between turns. A new item or party takes the next number never used in the trip, read from
+   `TripsView` and never counted from the requirements in force, since an item dropped by an
+   earlier change keeps its number; the number is given by Python and never by the model. A
+   budget on single items is not offered in a
+   conversation: the portal, a script, or a trade-off taken states one. The `Trip` scopes the
+   wishes again where the parties or the items changed, and plans only the items whose brief
+   changed or whose offers lapsed, so an item added to a trip with offers still valid is
+   planned alone and proposed beside the plans already held
    (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). A change on an approved
    trip is accepted like any other and reopens the trip: the customer chooses again (Chapter 4
    and `BookingAgent`, below). The tool's result says when the trip was approved, and the
@@ -715,7 +737,7 @@ anchoring the turn's derived ids).
    `booking.ProposalRejectionRequested(trip_id, customer_id, proposal, reason)`. It is the tool for a
    "no" about these options alone ("show me others"). Where the customer's "no" states a wish
    meant to last ("these flights depart too early", "too many stops"), the prompt tells the
-   model to call `change_trip` with a new preferences text, the text in force with the wish
+   model to call `change_trip` with `wishes`, the text in force with the wish
    added, in place of a rejection: the wish is then scoped, reaches the Planner, and stays
    with the trip. A wrong choice between the two loses nothing said by the customer, because
    `BookingAgent` shows the reason of every rejection to every later proposing turn of the
@@ -731,6 +753,17 @@ anchoring the turn's derived ids).
 13. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
     `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
     `customer.PreferencesUpdated`.
+
+*No lost update.* A change request holds the whole requirements and the revision they were
+composed from, both taken in one read of the trip's committed row, so the Booking agent
+recognises a request composed from an outdated trip and refuses it: no change overwrites
+another. Four cases follow. Another change of the same trip handled between the read and the
+request, a second message sent before the Booking agent has handled the first one's change
+included: refused as stale with `booking.TripActionRefused`, told to the customer, who asks
+again. Two `change_trip` calls for one trip in one turn: one request, the second call
+starting from the first's requirements. A turn run again after a refused commit: it reads the
+trip again and composes again, and the first run's requests were never published. A
+redelivered message: its request is sent once, under its generated id.
 
 A change, a rejection, and a trade-off alter no commitment, so their tools send the request
 directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
@@ -974,7 +1007,7 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `web_account_id = "anna"`) receives out-of-scope pizza refusal with zero tool calls, gathers
    missing origin and budget across turns, answers commission FAQ via `lookup_agency_faq` while
    delegating ideation via `destination.InspirationRequested` -> `SuggestionPackDraft` ->
-   `SuggestionPackReady`, opens `Trip` via `open_trip_request` -> `TripRequested` ->
+   `SuggestionPackReady`, opens `Trip` via `request_trip` -> `TripRequested` ->
    `TripCreated` (told on chat, found by the correlation id of her stored message), refines
    preferences via `change_trip` -> `TripChangeRequested` (a new preferences text, scoped
    again by `BookingAgent`), verifies quote validity via `get_trip` (`TripsView` `/mcp`),
@@ -1030,7 +1063,7 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `items` naming the items whose request was not answered and its question giving the reason
    "the planner did not answer in time", where an answered item with no alternative carries
    planning's `unavailable_reason`; `adults = 0` fails inside
-   `open_trip_request`; a selection or a rejection on an approved trip returns
+   `request_trip`; a selection or a rejection on an approved trip returns
    `TripActionRefused` from the `Trip`.
 8. **Scenario 8 (Edge duplicates, non-raising DLQ safety, multi-replica outbox, and live relay):**
    Principal-scoped `derived_id("ChatChannel", "1:cmsg-1", ...)` vs `"2:cmsg-1"` isolates Anna (`1`)

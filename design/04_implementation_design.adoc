@@ -876,10 +876,11 @@ model an adapter concern. The activator owns five things.
    any number of times, by code and by an operation's tool alike, and the activator publishes
    the list in the order handed over, after the commit (through the outbox from chapter 8).
    Nothing distinguishes a fact of code from the event of a model's accepted call but its
-   place in that order. Two rules of a model turn belong to the tools and not to the verb. A
-   tool whose operation returned an event ends its turn, and a tool refuses a further call in
-   that turn before running its operation, so a refused second call changes no state. And an
-   operation's tool may end its turn with no event, when its operation returns none (the
+   place in that order. The library sets no limit on the calls of a turn: whether an operation
+   may run is the operation's own rule, and a model may call several in one response. An
+   operation is declared final or not: the tool of a final one ends its turn after the calls
+   of that response have run. A final operation's tool may also end its turn with no event,
+   when its operation returns none (the
    Booking agent's `Trip.scope`, which records state only), after which the activation's code
    goes on: one activation may hold a scoping turn, facts answered by code, and a proposing
    turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
@@ -972,9 +973,8 @@ model an adapter concern. The activator owns five things.
   hands its operation's returned event to `answer` and sets ADK's `skip_summarization`,
   which ends the LLM's turn without another call, since nothing it could say after the
   decision is read; the tool of an operation returning no event (`Trip.scope`) sets it too,
-  ending its turn with no event (without it ADK calls the model again); once a tool's
-  operation has returned an event, a tool refuses a further call in that turn before running
-  its operation; and
+  ending its turn with no event (without it ADK calls the model again); a second call in
+  one response runs too, and is accepted or refused by its operation's own rule; and
   a tool returns the library's `Refused` or a validation error to the LLM as
   the tool's result. An operation called on a request (`approve`, `reject`, `change`)
   returns `booking.TripActionRefused` for every refusal of its own, never raising, so the
@@ -1383,17 +1383,16 @@ what each agent requires of a model, and which models were measured on which ste
   build is closed, and the default is lowered if that run is worse. `.env.example`'s example
   of a local model sets the cap to 80 beside the context length of the local measurement.
 * **Each agent sets its own call.** The settings of a model call (the output limit, a
-  temperature, reasoning, retries, one tool call at a time, the fallback list) are set by
+  temperature, reasoning, retries, the fallback list) are set by
   each agent in its own set-up code, where it builds its model, and no value is shared by
   rule: the agents ask different things of a model. Two settings are the same in all three
   only because LiteLLM needs them told: `num_retries=2` (LiteLLM retries nothing unless
   told) and `drop_params=True`. The Booking agent sets an output limit of 16,000 tokens,
   the value of its measurements below (LiteLLM's default for Claude, 4,096, is less than
   the proposing turn's reasoning alone used), leaves reasoning at the model's default, as
-  its measurements ran (reasoning is billed as output), and sets `parallel_tool_calls=False`
-  on its two turns, sent by LiteLLM to Claude as `disable_parallel_tool_use`, so that the
-  order of two calls in one response does not rest on ADK running synchronous operations
-  one after another. The Planner and `FrontDesk` set the limits of their own steps in their
+  its measurements ran (reasoning is billed as output). No agent asks a provider for one tool
+  call at a time: the setting reaches two routes of four, and nothing rests on it, since the
+  Trip's own rules refuse a second proposal or a question after a proposal. The Planner and `FrontDesk` set the limits of their own steps in their
   own set-up code, stated in their components. A temperature depends on the model more than
   on the agent (Claude's current models refuse one), so an agent sends none unless the
   optional `LLM_TEMPERATURE` is set. A unit test in each component asserts its call's
@@ -1403,8 +1402,8 @@ what each agent requires of a model, and which models were measured on which ste
   the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
   tell, and starts. The Planner refuses to start on a route without `response_format`. The
-  check is a lookup and not an observation: on the `gemini/` route it lists
-  `parallel_tool_calls`, which LiteLLM then leaves out with no error.
+  check is a lookup and not an observation: an argument listed for a route may still be
+  left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
   each provider, and on a local Ollama). The retries need the package `tenacity`: without
   it LiteLLM retries nothing and still reports two retries, so every component setting
@@ -1416,9 +1415,8 @@ what each agent requires of a model, and which models were measured on which ste
   and never passed as an argument, since a fallback named by a string inherits an address
   passed that way. `max_tokens` arrives on every route under the route's own name. No
   temperature is sent where none is set, except on `gemini/`, where LiteLLM adds one.
-  `parallel_tool_calls=False` arrives on `openai/` and `anthropic/`, is left out on
-  `ollama_chat/` by `drop_params`, and is left out on `gemini/` in silence, so on those two
-  routes one call a turn rests on the tool refusing a second call. The Planner's
+  A request for one tool call at a time arrives on `openai/` and `anthropic/` alone, which
+  is why no agent sends it. The Planner's
   `response_format` arrives on all four routes, each in its own form; on `anthropic/` it
   becomes a forced tool call.
 * **A model call that raises** (a provider down, a rate limit, a model not found) is tried
@@ -1444,14 +1442,21 @@ what each agent requires of a model, and which models were measured on which ste
   argument missing, returns Pydantic's error to the model and the turn goes on; an argument
   unknown to the schema is dropped in silence at the top level, and refused inside a nested
   object declaring `extra="forbid"`, as the Trip's argument models do.
-* **A tool parameter filled by a model is flat.** A union of two classes told apart by
-  `kind`, as an item's `wanted` is in the contracts, does not survive every route as a tool
-  parameter: on `gemini/` LiteLLM sends the field with no schema at all. So a tool's
-  parameters are a class of the tool's own, flat, with the `kind` tag and the fields of both
-  cases optional, and code builds the contract's class from it and returns Pydantic's error
-  to the model where the fields do not fit the tag. The contracts keep their unions. A
-  component handing a tool schema to LiteLLM hands it a copy each call, since LiteLLM
-  changes the object on the `gemini/` route and PydanticAI would send the changed one again.
+* **One tool, one shape.** A tool filled by a model has one fixed shape: every parameter is
+  required or a plain optional value, and no parameter chooses which of the others apply. A
+  model fills no union: on `gemini/` LiteLLM sends a union in a tool parameter with no
+  schema at all, and every provider's guidance asks for plain arguments. Where a call lists
+  things of different kinds, each kind has a parameter of its own (`request_trip` takes a
+  list of flights and a list of stays, never one list holding either, and `change_trip`
+  takes one list for each kind of change, any of them empty), so two tools state a trip and
+  change one. Values of one shape share a parameter with an enum (a budget for everything,
+  for the flights, or for the stays). The contracts keep their unions, built by code. Where
+  a model must pick among things listed by code, it names them by their codes, as the
+  proposing turn names alternatives and trade-offs. A tool's code builds the event and hands
+  it to the activation; the model never writes an event. The active set of an agent stays
+  under twenty tools, the providers' guidance. A component handing a tool schema to LiteLLM
+  hands it a copy each call, since LiteLLM changes the object on the `gemini/` route and
+  PydanticAI would send the changed one again.
 
 What each agent asks of its model, and its largest request:
 
@@ -1464,7 +1469,7 @@ What each agent asks of its model, and its largest request:
   scoping turn's `scope` (each wish with its items; the tool ends its turn and adds no
   event), and the proposing turn's `present` (up
   to ten options, each naming one alternative per item, with what it gives up) or
-  `request_clarification` (typed trade-offs). A turn ends at its first accepted call; a
+  `request_clarification` (a question, and trade-offs named by the codes shown for them). A turn ends at its first accepted call; a
   response holding no tool call, or a third refused one, ends it with the rule's answer.
 | The proposing request: about 15,400 input tokens for the 82 alternatives measured; at its
   cap of 150, about 28,000 by the same rate, not yet measured; with room for an answer of

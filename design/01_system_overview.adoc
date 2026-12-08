@@ -305,10 +305,11 @@ an IATA code. The value objects are defined beside the event classes using them
 (`travel_agency.events.planning`, imported by booking's module); booking's own Party
 (a number within the trip, a name as a label, the adults, the children) is defined in
 booking's module, and a traveller's name joins them with the Traveler entity.
-The shared kernel is otherwise the identities, the catalog of event types, and the pure
-functions of booking's published language (`travel_agency.requirements` and
-`travel_agency.timeline`, used by the Booking agent and `FrontDesk` alike), as code in
-`lib/travel_agency`. The event envelope is not in it: the envelope is the
+The shared kernel is otherwise the identities and the catalog of event types, as code in
+`lib/travel_agency`: the contracts and the trip reference, and no rule of any context. The
+rules of the Trip (its checks, the lining up of dates, the requirements of a trade-off) are
+the Booking agent's own code, and a caller composing requirements does so with code of its
+own, so that the agents stay independent. The event envelope is not in it: the envelope is the
 library's (`lib/agentic_eda`), which no context owns and any business could use. Every cross-context reference is by id; no context holds a copy of another's aggregate.
 
 ==== The Trip of Items
@@ -356,8 +357,6 @@ classDiagram
     class Budget {
         limit
         covers
-        kinds
-        items
     }
     class Wish {
         text
@@ -1151,8 +1150,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   price, and publishes `ProposalReady` at once with the proposal's number and reference, at the
   list prices of the offers; where every
   item has one alternative, the proposal is published without the model. When no combination
-  is valid, the turn asks instead (`ClarificationRequested`, with typed trade-offs and the
-  cause filled by code), and the number of questions has no cap. On `OptionSelectionRequested` it
+  is valid, the turn asks instead (`ClarificationRequested`, the cause and the typed
+  trade-offs computed by code, the question worded and the trade-offs picked by the model),
+  and the number of questions has no cap. On `OptionSelectionRequested` it
   approves (`ItineraryApproved`), putting the proposal's requirements in force and copying the
   option's alternatives into the Trip, or refuses an option holding an expired offer with
   `TripActionRefused` and plans the expired items again for a fresh proposal. On
@@ -1221,7 +1221,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `read_earlier_messages` reads further back. Inside the turn it answers greetings,
   out-of-scope refusals, slot gathering, and the agency's FAQ (`lookup_agency_faq`), reads trips from `TripsView`'s `/mcp`
   (`list_customer_trips`, `get_trip`), and sends open-host requests through typed tools
-  (`open_trip_request`, `change_trip`, `take_tradeoff`, `reject_proposal`, `propose_selection`,
+  (`request_trip`, `change_trip`, `take_tradeoff`, `reject_proposal`, `propose_selection`,
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
   typed deltas; a grounding `@agent.output_validator` checks the reply against what was sent,

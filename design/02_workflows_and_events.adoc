@@ -126,8 +126,8 @@ ch 5 (`06_customer_relations.adoc`).
    one alternative per item, with a label, a rationale, and what it gives up. Code
    verifies every option named (the dates line up, every budget holds, no option rejected by
    the customer) and adds up its total; a call naming a failing option is refused with the
-   reason, which returns to the model. When no combination is valid, the model words a
-   question with typed trade-offs instead, and code fills its cause. A turn ending with no
+   reason, which returns to the model. When no combination is valid, code fills the cause and lists the trade-offs open to the
+   customer, and the model words a question and picks among them by their codes. A turn ending with no
    accepted call falls back to code's combinations or code's question, and a trip whose every
    item has exactly one alternative is proposed by code with no model turn. The Booking agent
    publishes `booking.ProposalReady`: the trip id, `customer_id`, the proposal's number within
