@@ -169,7 +169,7 @@ an approval is walked in Walks 3 and 4.
   wrote it: the reference, the option's picks and total, and the wishes given up. Nothing is sent
   to booking (`06`, Confirming a Selection).
 . *Anna confirms.* Her next message ("yes") gets a turn of its own, and `confirm_selection`
-  stages `booking.OptionSelected` (key: trip 1; proposal 1, rank 2), with an id generated from
+  stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id generated from
   her message, because the four conditions hold: a pending selection, the restatement as the
   last message sent to Anna, no `propose_selection` in this turn, and her message sent after
   the restatement was saved (`06`, Confirming a Selection). The Booking agent's guards pass.
@@ -181,7 +181,7 @@ an approval is walked in Walks 3 and 4.
 *What a test checks:* one `booking.TripRequested`; one `booking.TripCreated`, published with
 one `planning.PlanRequested` per item, each caused by the `booking.TripRequested`; each of
 Anna's messages stored before its turn runs; two proposals numbered 1 and 2; no
-`booking.OptionSelected` before Anna's confirming message; and one `booking.ItineraryApproved`
+`booking.OptionSelectionRequested` before Anna's confirming message; and one `booking.ItineraryApproved`
 naming proposal 1 and rank 2, with revision 1 in force. Covers the trip part of design 06's
 Scenario 1, up to the approval; its refusal of an off-topic request and its inspiration
 request are not walked.
@@ -218,11 +218,11 @@ once (`05`, Multiple Replicas of the Same Writer).
   `customer.EmailCustomerSent` (key: customer 1) with her own words (`06`, `EmailChannel`).
   `FrontDesk`'s `propose_selection` takes the proposal from the reference in the subject, and
   the restatement goes back by email. Anna confirms in her next mail, and `confirm_selection`
-  stages `booking.OptionSelected` (key: trip 2; proposal 1, rank 2) (`06`, Which Proposal a
+  stages `booking.OptionSelectionRequested` (key: trip 2; proposal 1, rank 2) (`06`, Which Proposal a
   Reply Names; Confirming a Selection).
 . *The selection arrives during the proposing turn.* The Planner's answers for trip 2 arrive
   on the `planning` topic, and the activation recording the last of them runs the proposing
-  turn, the Trip's slow activation, at the moment `booking.OptionSelected` arrives on the
+  turn, the Trip's slow activation, at the moment `booking.OptionSelectionRequested` arrives on the
   `booking` topic. The two records carry different keys (trip 2 and an item, and trip 2) on
   different topics, so they run at once, inside one replica or on two, and both activate
   trip 2. No rebalance is involved (`05`, Multiple Replicas of the Same Writer).
@@ -241,13 +241,13 @@ once (`05`, Multiple Replicas of the Same Writer).
 *Variations:* a vacation notice from Anna's address with `Auto-Submitted: auto-replied` is
 dropped at `EmailChannel`'s webhook, with no event and no model call; mail from an address of
 no customer is refused there in the same way, and both show as lines of the channel's log; a
-click in `WebPortal` selects instead of the email: the portal publishes `booking.OptionSelected`
+click in `WebPortal` selects instead of the email: the portal publishes `booking.OptionSelectionRequested`
 itself, with no `FrontDesk` between and no model call, the button being the confirmation; the
 Booking agent answers with `booking.ItineraryApproved`, told on no channel, and the page shows
 it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Routing Matrix).
 
 *What a test checks:* the SMS reply in two segments; no event for the refused and dropped
-mail; one `booking.OptionSelected`, sent only after Anna's confirming mail and naming the
+mail; one `booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the
 proposal of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with
 revision 1 in force; and no event lost or duplicated, whether or not the two activations met.
 `SGS8YK-2` is published only when the proposing turn commits before the approval. The refusal
@@ -276,7 +276,7 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
   each option at the list prices of its offers; Anna sees the options with their validity
   (`02`, W1 steps 4 and 5).
 . *Anna chooses the 8th after twenty-five minutes.* She selects an option and confirms it in
-  her next message: `booking.OptionSelected`, then `booking.ItineraryApproved` (`02`, W1 step
+  her next message: `booking.OptionSelectionRequested`, then `booking.ItineraryApproved` (`02`, W1 step
   7; as in Walk 1, steps 13 and 14).
 . *The reservation step asks for the rates.* In the activation that starts the step, the
   Booking agent publishes one `booking.RateNegotiationRequested` per stay
@@ -401,8 +401,9 @@ note); a stale approval arriving after the timeout is the ABA case (`02`, W4).
 *Variation, the livelock:* the replacement hotel's agent never converges. The livelock guard
 counts negotiation turns per correlation id in the `GuardStateStore` and publishes
 `system.LivelockDetected` (key: trip 5). The Booking agent records the negotiation as
-abandoned and publishes `servicing.CompensationRequested` again, with the reason; the Recovery
-agent drafts on that request, and the workflow joins the same compensation path (`02`, W5).
+abandoned, the rate barrier releases, and the replacement stay is reserved at its list rate:
+David has accepted the rebooking by then, so the trip is rebooked without the lower rate
+(`02`, W5).
 *The deadlock* is not walked here: its mechanism is an open question (`02`, W5, the deadlock
 scenario).
 

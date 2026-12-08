@@ -43,8 +43,8 @@ reconciliation of 2026-09-11:
   `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over the `Customer`
   and its messages, states of the `StateStore` (`06_customer_relations.adoc`), reading live
   `Trip` status over `TripsView`'s `/mcp` surface, writing open-host requests
-  (`booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejected`,
-  `booking.OptionSelected` once the customer has confirmed a restated selection,
+  (`booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejectionRequested`,
+  `booking.OptionSelectionRequested` once the customer has confirmed a restated selection,
   `support.SupportRequested`, `destination.InspirationRequested`), and delivering downstream
   facts across `customer.*FrontDeskSent` events. Until ch 4 the demo scripts stand in for the
   customer channel and write booking's requests directly; once the channels arrive, every demo
@@ -214,8 +214,8 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   trade-off, approval, rejection, change, negotiated rate, reservation, hold, confirmation (a
   supplier's, then the trip's), cancellation, follow-up, approval wait, handoff, payment
   request, rebooking, compensation, refund; TripRequested, TripRequestRejected, TripCreated,
-  TripChangeRequested, ProposalRejected, OptionSelected, ProposalReady,
-  ItineraryApproved, ItineraryRejected, TripChanged, ClarificationRequested, TripActionRefused,
+  TripChangeRequested, ProposalRejectionRequested, OptionSelectionRequested, ProposalReady,
+  ItineraryApproved, ProposalRejected, TripChanged, ClarificationRequested, TripActionRefused,
   RateNegotiationRequested, RateNegotiated,
   FlightReserved,
   HotelReserved, ReservationFailed, CarRentalReserved, CarRentalUnavailable, CarReserved,
@@ -510,8 +510,8 @@ book.
 | request
 | booking
 | The customer's trip request (`TripRequested`), a change of its requirements
-  (`TripChangeRequested`), the rejection of a proposal (`ProposalRejected`), and the selection
-  of an option (`OptionSelected`). All four are typed and written by whoever asks, in booking's
+  (`TripChangeRequested`), the rejection of a proposal (`ProposalRejectionRequested`), and the selection
+  of an option (`OptionSelectionRequested`). All four are typed and written by whoever asks, in booking's
   published language: the demo script from ch 3, `FrontDesk` from ch 4, and the Web Portal from
   ch 5.
 
@@ -618,8 +618,8 @@ The map's rules:
   the requests it serves as its published language, and whoever asks writes the request in
   that language, under the serving context's prefix; the serving context answers with its own
   fact and writes every later fact about the thing requested. Booking serves
-  `booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejected`, and
-  `booking.OptionSelected`, written by the demo script (ch 3), `FrontDesk` (ch 4 and ch 5),
+  `booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejectionRequested`, and
+  `booking.OptionSelectionRequested`, written by the demo script (ch 3), `FrontDesk` (ch 4 and ch 5),
   `WebPortal` (ch 5), and the partner adapter (ch 14); planning serves
   `planning.PlanRequested`, written by the Booking agent (and by the demo script in ch 1 and
   2); policy serves `policy.EntitlementRequested` and servicing
@@ -1105,7 +1105,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | 3
 | The booking context's agent, the Trip's one writer, and the coordinator of W1, event-only:
   it has no HTTP surface of its own beyond the ADK host's, and consumes booking's requests
-  (`TripRequested`, `TripChangeRequested`, `ProposalRejected`, `OptionSelected`) and
+  (`TripRequested`, `TripChangeRequested`, `ProposalRejectionRequested`, `OptionSelectionRequested`) and
   planning's answers, never its own facts. It is an ADK custom agent with a dispatch in code:
   the checks, then the scoping turn where one is due, then the plan requests, or the
   combination and the proposing turn. Two `LlmAgent` sub-agents hold the model's part, with
@@ -1145,12 +1145,12 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   list prices of the offers; where every
   item has one alternative, the proposal is published without the model. When no combination
   is valid, the turn asks instead (`ClarificationRequested`, with typed trade-offs and the
-  cause filled by code), and the number of questions has no cap. On `OptionSelected` it
+  cause filled by code), and the number of questions has no cap. On `OptionSelectionRequested` it
   approves (`ItineraryApproved`), putting the proposal's requirements in force and copying the
   option's alternatives into the Trip, or refuses an option holding an expired offer with
   `TripActionRefused` and plans the expired items again for a fresh proposal. On
-  `ProposalRejected` it records the rejected options with the customer's reason, publishes
-  `ItineraryRejected`, and runs a new proposing turn, told the rejected options; a rejection
+  `ProposalRejectionRequested` it records the rejected options with the customer's reason, publishes
+  `ProposalRejected`, and runs a new proposing turn, told the rejected options; a rejection
   plans nothing again except items holding lapsed offers. On `TripChangeRequested` it refuses a
   change composed against an older revision, puts the new requirements in force (scoped again
   where the free text, the parties, or the items change), and publishes `TripChanged` together
@@ -1167,7 +1167,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   option's total never rises), on `ReservationFailed` reserves the
   stay item's backup where one exists, by rule and with no LLM call (`FrontDesk` tells the
   customer of every failed hold; with no backup the customer steers a partial re-plan, in which
-  an item kept is one with a standing reservation, and only the other items are planned again), and records the car
+  an item kept is one with a standing reservation, and only the other items are planned again; by the same mechanism an approved or reserved trip accepts a change that only adds items), and records the car
   (`CarReserved`). From ch 8 it owns the trip's workflow: macro-state in
   the `StateStore`, the wait for `policy.PolicyCheckPassed` or the manager's decision,
   `ApprovalRequested` through the outbox with the approval brief composed by a sub-agent (the
@@ -1181,8 +1181,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   entitlement (`policy.EntitlementRequested`), then on `policy.EntitlementDetermined` the
   rebooking's plan requests and the request for the compensation draft
   (`servicing.CompensationRequested`), `RebookingProposed` after the barrier, on the
-  platform's `system.LivelockDetected` the negotiation recorded as abandoned and the draft
-  requested again, the deterministic compensation step applying
+  platform's `system.LivelockDetected` the negotiation recorded as abandoned and the stay
+  reserved at its list rate, the deterministic compensation step applying
   the Recovery agent's draft, and `TripCancelled`;
   in ch 10 the payment request (`PaymentRequested`, recorded on the adapter's
   `PaymentAuthorized`, idempotent). Each of those steps is added in its chapter, behind a
@@ -1217,7 +1217,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
   typed deltas; a grounding `@agent.output_validator` checks the reply against what was sent,
-  and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelected` is sent
+  and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
   only after a restatement of the selection, written by code, and the customer's confirmation
   in a later message, under four conditions checked in code; a change, a rejection, and a
   trade-off are sent directly. It consumes booking's facts about its customers' trips
@@ -1397,8 +1397,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | 5
 | Customer Relations' self-service trip UI: renders trip lists and detail pages from `TripsView`
   REST and publishes booking's typed requests directly (`booking.TripRequested`,
-  `booking.TripChangeRequested` with any requirements, `booking.ProposalRejected`,
-  `booking.OptionSelected` on the customer's click), with zero LLM calls and no `FrontDesk` between the page and booking.
+  `booking.TripChangeRequested` with any requirements, `booking.ProposalRejectionRequested`,
+  `booking.OptionSelectionRequested` on the customer's click), with zero LLM calls and no `FrontDesk` between the page and booking.
 
 | EmailChannel
 | 5

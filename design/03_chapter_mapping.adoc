@@ -102,8 +102,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `InMemoryBroker`, first agent mock test, the coordinator eval (`evals/coordinator_eval.py`:
   the scoping turn and the proposing turn on a live model); the demo scripts stand in for the
   customer channel and write booking's typed requests (`booking.TripRequested` with the
-  parties, the items, the budgets, and the travellers' words, then `booking.OptionSelected`,
-  `booking.ProposalRejected`, and `booking.TripChangeRequested`), in four acts, one
+  parties, the items, the budgets, and the travellers' words, then `booking.OptionSelectionRequested`,
+  `booking.ProposalRejectionRequested`, and `booking.TripChangeRequested`), in four acts, one
   script-service each, as planned before the chapter is mapped: `demo` (two parties, several
   items, wishes of both parties, one scoping turn, one plan request per item, one proposing
   turn whose options give up wishes, a selection), `demo-change` (a budget below the cheapest
@@ -120,8 +120,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   references were designed on 2026-12-02 and built on 2026-12-03; up to ten options, each with
   the wishes given up) or `ClarificationRequested` (typed trade-offs, and a cause filled by
   code); a date window on a journey planned in one round; the customer's typed requests and
-  the Trip's answers (`OptionSelected` to `ItineraryApproved`, `ProposalRejected` to
-  `ItineraryRejected` and a new proposing turn, `TripChangeRequested` to `TripChanged` with its
+  the Trip's answers (`OptionSelectionRequested` to `ItineraryApproved`, `ProposalRejectionRequested` to
+  `ProposalRejected` and a new proposing turn, `TripChangeRequested` to `TripChanged` with its
   plan requests, and `TripActionRefused` for every refusal, the guards included); the
   trip-booking workflow end to end for the first time
 | The business state and the agent: the Trip as the business's state and not the agent's memory,
@@ -203,7 +203,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   two-replica scaling behind NGINX; the lanes under a traffic spike; a version conflict on one
   trip and its rerun
 | `WebPortal` (read-only `TripsView` REST; booking's typed requests published directly,
-  `booking.OptionSelected` on a click, with zero LLM calls and no `FrontDesk` between),
+  `booking.OptionSelectionRequested` on a click, with zero LLM calls and no `FrontDesk` between),
   `EmailChannel` + Mailpit (registered-sender admission at the
   webhook, automatic mail dropped by the `Auto-Submitted` header, the quoted reply chain
   removed by a splitter in code, `customer.EmailCustomerSent` published directly onto
@@ -295,7 +295,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
   customer steers a partial re-plan; the customer is told of the failed hold in both cases);
   the partial re-plan on items (an item kept is one whose reservation stands, and only the
-  other items are planned again); planning keyed by the item: the
+  other items are planned again), and by the same mechanism a change adding items to an
+  approved or reserved trip; planning keyed by the item: the
   Planner's own request type declared interrupting for its key, the trip and the item, the
   older request answered with `planning.PlanRequestSuperseded` (through the transactional
   `LaneInbox`); `FrontDesk`'s
@@ -362,7 +363,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   beside the plan request for that stay item alone, on the entitlement, every item with a
   standing reservation kept); the Policy Gate's `EntitlementDetermined`,
   answering the first; on `system.LivelockDetected`, the negotiation recorded as abandoned and
-  the draft requested again; `RebookingProposed` after the barrier (the replacement stay's
+  the stay reserved at its list rate; `RebookingProposed` after the barrier (the replacement stay's
   options composed in a proposing turn beside the items kept, at list prices, the stay's rate
   negotiated at its reservation after the customer accepts; dual SMS + Email outreach on
   `FrontDesk`), its compensation step (`FlightReservationCancelled` for each flights item still

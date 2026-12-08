@@ -90,7 +90,7 @@ principle, not violations of it:
   publishes their schema as its published language, and whoever asks writes the request under
   the serving context's prefix. Every action on a trip is a typed request, so Booking needs
   no conversation with the requester. `booking.TripRequested` creates the Trip rather than
-  changing it, and `booking.OptionSelected`, `booking.ProposalRejected`, and
+  changing it, and `booking.OptionSelectionRequested`, `booking.ProposalRejectionRequested`, and
   `booking.TripChangeRequested` (each from ch 3) select an option, reject a proposal, or
   carry whole revised requirements composed against a stated revision, each a
   fact about the requester's request read by the Booking agent, which alone commits what it means;
@@ -112,7 +112,7 @@ consumes `planning.PlanProposed` to learn the alternatives found for an item (a 
 them as a Plan. But when the Planner answers a request, only it publishes the
 `planning.PlanProposed`. The customer's decision on a proposal is a typed request, and what it
 means for the trip is booking's fact (`booking.ItineraryApproved`,
-`booking.ItineraryRejected`, `booking.TripChanged`, or `booking.TripActionRefused`), published
+`booking.ProposalRejected`, `booking.TripChanged`, or `booking.TripActionRefused`), published
 by the Booking agent; the Planner consumes none of booking's facts, and an item is planned
 again only through a new `planning.PlanRequested` from the Booking agent (a rejection plans
 nothing again, The Trip's Operations, below). The Planner's answers and booking's facts share
@@ -246,9 +246,9 @@ attributes.
   publishes `planning.PlanProposed` with `causationid` set to that event's id. A plan
   request's `causationid` is the id of the request that activated the Booking agent: the
   customer's `booking.TripRequested`, `booking.TripChangeRequested`, or
-  `booking.ProposalRejected`, or the answer or selection that led to a re-plan (in ch 9's
+  `booking.ProposalRejectionRequested`, or the answer or selection that led to a re-plan (in ch 9's
   disruption workflow, `policy.EntitlementDetermined`). The Trip's fact published in the same
-  activation (`booking.TripCreated`, `booking.TripChanged`, `booking.ItineraryRejected`)
+  activation (`booking.TripCreated`, `booking.TripChanged`, `booking.ProposalRejected`)
   carries the same `causationid`: it is the plan request's sibling, not its cause. The read
   model can trace backward: "this plan answered this request, caused by the customer's
   change, as was the trip's `booking.TripChanged`."
@@ -459,7 +459,7 @@ force at that point and not against the finished system. The closings were decid
   length, so a chain of any depth carries no history in its ids, and its collision odds are a
   random UUID's. The first stated fact wins, which is the right rule for an LLM whose second
   answer may differ. It is always on from ch 3. The first component to rely on it is ch 4's
-  `FrontDesk`, whose `customer.ChatCustomerReceived` and confirmed `booking.OptionSelected`
+  `FrontDesk`, whose `customer.ChatCustomerReceived` and confirmed `booking.OptionSelectionRequested`
   each leave under an id derived from the customer's message's event, so a redelivery or a
   rerun publishes each once, and ch 10 teaches it; a demo script with no client idempotency key keeps a random id, whereas channel
   ingress adapters (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`) derive deterministic
@@ -664,8 +664,9 @@ workflows are shaped by it:
   `policy.EntitlementRequested` and the Recovery agent on its `servicing.CompensationRequested`,
   and neither acts on `servicing.HotelSoldOut`. The entitlement cannot precede the sold-out
   stay, and the draft cannot precede the entitlement. The platform's
-  `system.LivelockDetected` goes to the Booking agent as well, which requests the draft again,
-  so the Recovery agent has one inbound type.
+  `system.LivelockDetected` goes to the Booking agent as well, which records the negotiation
+  as abandoned and reserves the stay at its list rate, so the Recovery agent has one inbound
+  type.
 
 What remains across topics and keys is the race between unrelated events of one aggregate,
 the answers for several items of one trip among them, settled by the lanes and the version
@@ -696,7 +697,7 @@ moving the system keeps the guarantee by construction.
   `booking.ProposalReady` (recording a proposal, at the list prices of its offers),
   `booking.ClarificationRequested` (a question with typed trade-offs),
   `booking.TripChanged` (the customer's change, put in force), `booking.ItineraryApproved` and
-  `booking.ItineraryRejected` (the customer's decision on a proposal, the approval naming the
+  `booking.ProposalRejected` (the customer's decision on a proposal, the approval naming the
   proposal's number and the chosen option's rank), `booking.FlightReserved`,
   `booking.HotelReserved` (at the rate reserved; from ch 7 the rates are asked for with one
   `booking.RateNegotiationRequested` per stay item of the accepted option),
@@ -824,12 +825,11 @@ with no rejected option, while the reasons given with earlier rejections stay in
 every later proposing turn (Rejected options, below).
 
 Three times are recorded: `stated_at` on a requirements revision, `proposed_at` on a
-proposal, and `rejected_at` on a rejected option. Each is the `time` of the event handled by
-the recording activation, handed to the operation by the activation's code: the request's
-(`booking.TripRequested`, `booking.TripChangeRequested`, `booking.ProposalRejected`), and for
-a proposal the `time` of the event whose activation ran the proposing turn. The Trip reads no
-clock, so a redelivery and a rerun record the same value, and `proposed_at` is earlier than
-the proposal's publication by the length of the turn.
+proposal, and `rejected_at` on a rejected option. `stated_at` and `rejected_at` are the `time`
+of the request's event (`booking.TripRequested`, `booking.TripChangeRequested`,
+`booking.ProposalRejectionRequested`), read by the operation from the request, so a
+redelivery records the same value. `proposed_at` is read through the Trip's clock seam when
+the proposal is recorded, the seam used by `approve` for expired offers and set by the tests.
 
 An amount of money is a decimal number of at most two places in one ISO 4217 currency
 (`Money`, `04_implementation_design.adoc`), never a binary floating-point number, so a total
@@ -871,7 +871,7 @@ agent has answered, commits the Trip with the version it loaded and the event's 
 the plans staged by the activation in the same transaction, publishes,
 and acknowledges (`04_implementation_design.adoc`, The Agent Activator). An **activation** of the
 Booking agent is therefore a short run of code around the Trip's operations: on
-`booking.OptionSelected`, `trip.approve(request)`; on `planning.PlanProposed`,
+`booking.OptionSelectionRequested`, `trip.approve(request)`; on `planning.PlanProposed`,
 `trip.record_answer(answer)` and, once no answer is awaited, `combine` and the proposing turn.
 On `booking.TripRequested` there is no Trip to load: the activator creates the row under the
 request's event id first, so the Trip knows the id it will announce, hands the activation a
@@ -903,7 +903,7 @@ Four rules hold for every activation:
   declared classes computed by code, in order, or `Nothing`, and a model turn adds at most one
   event, its accepted call's, after them. A fact and the plan requests caused by it are published
   together from one activation, committed with the Trip: `booking.TripCreated`,
-  `booking.TripChanged`, or `booking.ItineraryRejected` with the plan requests of the items to
+  `booking.TripChanged`, or `booking.ProposalRejected` with the plan requests of the items to
   plan. The Booking agent does not consume the Trip's facts, so no request can arrive between
   a fact and the planning caused by it. The audit record shows each plan request caused by the
   request that activated the Booking agent, with the Trip's fact beside it as a sibling. From
@@ -1082,7 +1082,7 @@ it.
 | `awaiting clarification`, as code's own question leaves it.
 
 | `approve(request)`
-| `booking.OptionSelected`
+| `booking.OptionSelectionRequested`
 | none
 | After the guards (below), checks the proposal, the rank, and that no offer of the option has
   expired. Puts the proposal's requirements in force and copies the option's alternatives into
@@ -1092,13 +1092,13 @@ it.
   `planning` when it plans those items again, else unchanged.
 
 | `reject(request)`
-| `booking.ProposalRejected`
+| `booking.ProposalRejectionRequested`
 | none, then propose
 | After the guards: an unknown proposal, a past proposal, and a rejection while plan requests
   are awaited (status `planning`) are each refused with `booking.TripActionRefused` and the reason. Otherwise the
   Trip records the proposal's options as rejected on the revision in force, with the customer's
   reason and the request's time, and answers
-  `booking.ItineraryRejected`; the same activation then combines: items with plans holding a
+  `booking.ProposalRejected`; the same activation then combines: items with plans holding a
   lapsed offer are planned again as `combine` says, and otherwise a proposing turn follows,
   its request listing the rejected options and the reason. A rejection plans nothing again
   for any other cause (Rejected options, below). The new proposal has the next number.
@@ -1136,7 +1136,7 @@ again. A lowered budget that nothing fits leads to a question, not to planning. 
 otherwise planned again only when its brief changed or its offers lapsed.
 
 **No window between a fact and its planning.** `booking.TripCreated`, `booking.TripChanged`,
-and `booking.ItineraryRejected` are published for others to read; the Booking agent does not
+and `booking.ProposalRejected` are published for others to read; the Booking agent does not
 consume them. Because the awaited requests are committed with the change causing them, an
 answer or a request handled next already sees them. On an approved trip nothing plans and
 nothing is proposed: no request is awaited, so `record_answer` ignores every late answer. A
@@ -1148,7 +1148,7 @@ and so is a selection of a past proposal right after a change.
 
 **Guards on every request about a trip.** `approve`, `reject`, and `change` each refuse with
 `booking.TripActionRefused` when the request's `customer_id` is not the trip's, and then when
-the trip is approved, at status `approved` (a change after approval arrives with reservations, ch 7). The customer
+the trip is approved, at status `approved` (from ch 7 an approved trip accepts one kind of change, adding items: Operations added in later chapters, below). The customer
 is checked first, so another customer's refusal says nothing about the trip. The Trip's mark
 ("planned again for lapsed offers since the customer's last request") is cleared when the
 Trip accepts a change or a rejection or handles a selection of its own customer; a request
@@ -1197,7 +1197,9 @@ same functions.
   stated by participations and the stay's own range fields. `revised` with a wider window on a
   stay widens, at each end, the windows of the journeys linked to it at that end, or the
   stay's own range where that end has no link, to at least the days given and never past
-  three. A caller sending whole requirements may break a link on purpose; a delta never does.
+  three. `revised` also adds an item or a party, under the next number never used in the trip,
+  and removes one; a party removed leaves every item, and an item left with no party is
+  refused. A caller sending whole requirements may break a link on purpose; a delta never does.
 
 Only a stay and the journeys touching it are lined up. A party's other items are the
 customer's own arrangement and are not checked against each other, so a party's unlinked
@@ -1465,10 +1467,10 @@ selection refused for expired offers never changes the requirements in force.
   the parties, or the items changed; `request_planning`: `booking.TripChanged` with its plan
   requests (status `planning`), or, when it causes none and none is awaited,
   `booking.TripChanged` and then `combine` in the same activation (the status of its outcome).
-* `booking.ProposalRejected`: the guards and `reject`: `booking.ItineraryRejected`, then
+* `booking.ProposalRejectionRequested`: the guards and `reject`: `booking.ProposalRejected`, then
   `combine` in the same activation (lapsed items planned again, status `planning`; or the
   proposing turn, status `proposed` or `awaiting clarification`).
-* `booking.OptionSelected`: the guards and `approve`: `booking.ItineraryApproved`, status
+* `booking.OptionSelectionRequested`: the guards and `approve`: `booking.ItineraryApproved`, status
   `approved`, or `booking.TripActionRefused` (with plan requests for the expired items of a
   current option, status `planning`; otherwise the status unchanged).
 
@@ -1514,6 +1516,17 @@ them.
   `cancel` (ch 9), `request_payment`, `record_payment` (ch 10). When a reservation fails with no
   backup, the customer's change keeps the items with reservations standing, and only the other
   items are planned again.
+* **Adding items to an approved trip (from ch 7).** By the same mechanism of kept items, an
+  approved or reserved trip accepts a change that only adds items: its requirements hold
+  every item of the accepted option as it stands, the same parties, and the same free text,
+  and add one or more items, each with preferences of its own; the budgets may change. Every
+  accepted item is kept, with its accepted alternative and its reservation. Only the added
+  items are planned, the proposing turn composes options differing in the added items alone,
+  code verifies the budgets over the kept and the added items together, the selection is
+  approved as any other, and the reservation step reserves only the items with no standing
+  reservation. A change altering or removing an accepted item, a party, or the free text is
+  refused with `booking.TripActionRefused`: undoing a reservation is ch 9's cancellation.
+  Through ch 6 approval is final, since nothing is reserved yet.
 
 === Stores and Read Models
 
@@ -1687,7 +1700,8 @@ Told to the author on 2026-12-07, and repeated in a few sentences in the ch 3 RE
   would need the options to name a plan's alternative in place of copying it, or old
   proposals to be archived, and neither is built.
 * **Nothing after approval before ch 7.** On an approved trip every request is refused; a
-  change after approval arrives with reservations.
+  change adding items is accepted from ch 7 (Operations added in later chapters), and nothing
+  alters or removes an accepted item before ch 9's cancellation.
 
 Limits stated where they arise, above: a party's unlinked items are not checked against each
 other, and linking reads dates alone (Lining up the dates); past the build's limit, the

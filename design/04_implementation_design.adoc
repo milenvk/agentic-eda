@@ -419,8 +419,8 @@ binding the same way.
   `source` attribute; the Single Writer Principle assigns one owning context per type, a
   producer stands in that context, and a relay publishing for an owner (the `EventScheduler`,
   the outbox relay) sets `source` to that owner. A context's requests (its open-host published
-  language: `booking.TripRequested`, `booking.TripChangeRequested`, `booking.OptionSelected`,
-  `booking.ProposalRejected`, `planning.PlanRequested`, `policy.EntitlementRequested`,
+  language: `booking.TripRequested`, `booking.TripChangeRequested`, `booking.OptionSelectionRequested`,
+  `booking.ProposalRejectionRequested`, `planning.PlanRequested`, `policy.EntitlementRequested`,
   `servicing.CompensationRequested`, `support.SupportRequested`,
   `destination.InspirationRequested`) and edge observations (`booking.RateNegotiated`, `booking.CarRentalReserved`, `booking.CarRentalUnavailable`,
   `booking.PaymentAuthorized`, `booking.PaymentRefunded`) are written by their edge callers or
@@ -887,7 +887,7 @@ model an adapter concern. The activator owns five things.
    and the activation's code then goes on: one activation may hold a scoping turn, events
    answered by code, and a proposing turn, its accepted call adding its one event last. With
    no facts from code, an activation concluded by a tool behaves as before. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
-   or `booking.ItineraryRejected` together with the `planning.PlanRequested` events caused by it, from
+   or `booking.ProposalRejected` together with the `planning.PlanRequested` events caused by it, from
    the one activation committing the Trip, and consumes none of its own facts, so no request
    reaches the Trip between a fact and its planning (`05_data_consistency_and_state_model.adoc`,
    The Trip's Operations). From chapter 4 `FrontDesk` commits the `Customer`, the messages
