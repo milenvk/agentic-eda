@@ -28,7 +28,7 @@ and enables in its compose file. The environment variable behind each Customer R
 flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
 named in the catalog (02_workflows_and_events.adoc); the fixed points of the spine are the
 customer's decision in ch 3, the trip reference assigned at creation in ch 3 and repeated by
-`booking.TripConfirmed` in ch 8, and payment offstage until ch 10. Five key scenarios of the
+`booking.TripConfirmed` in ch 8, and payment offstage until ch 10. Six key scenarios of the
 complete application are walked end to end in `07_scenarios.adoc`. A walk belongs to no
 chapter: a chapter's demonstration may follow a part of one, and this table says which.
 
