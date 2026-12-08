@@ -7,12 +7,12 @@
 // mapping), 04_implementation_design.adoc (ports, activator, layout, and demo conventions),
 // 05_data_consistency_and_state_model.adoc (aggregates, views, and ordering), and
 // 06_customer_relations.adoc (Customer Relations, FrontDesk, and TripsView contracts). This
-// document walks five scenarios across all of them; it specifies nothing of its own.
+// document walks six scenarios across all of them; it specifies nothing of its own.
 
 == Purpose and Rules
 
 The other design documents specify the application one part at a time. This document follows
-the trips of its two customers through all of the parts together, in five walks, step by step, so that a reader
+the trips of its two customers through all of the parts together, in six walks, step by step, so that a reader
 and a test can check that the parts fit. Each walk is a story of the complete application.
 
 A walk restates facts specified elsewhere, so it is kept thin by three rules:
@@ -61,8 +61,9 @@ within its trip (`01`, The Trip of Items), so a party named David on Anna's trip
 customer David Chen. *Identifiers.* Trip ids
 are illustrative. Each trip reference below is the value of the reference function for that
 id (`01`, Identifiers): trip 1 is `4SZLCW`, trip 2 is `SGS8YK`, trip 3 is `QF5EL2`, trip 4 is
-`QFREML`, trip 5 is `GKVL2S`, and trip 6 is `LEFJQ6`. A proposal reference is the trip
-reference, a dash, and the proposal's number within the trip (`4SZLCW-1`).
+`QFREML`, trip 5 is `GKVL2S`, trip 6 is `LEFJQ6`, and trip 7 is `C9HXNE`. A proposal
+reference is the trip reference, a dash, and the proposal's number within the trip
+(`4SZLCW-1`).
 
 [cols="2,2,3", options="header"]
 |===
@@ -93,6 +94,11 @@ reference, a dash, and the proposal's number within the trip (`4SZLCW-1`).
 | Anna, Web Chat
 | Two parties on one trip; wishes scoped per item; a date window on one journey, planned in
   one round; an option on the dates asked for and one on a cheaper day
+
+| 6. A trip that does not fit
+| Anna, Web Chat
+| Wishes met by no option together; a budget below every combination and its question; a
+  lasting "no" sent as a change; an item added to an approved trip, the accepted items kept
 |===
 
 == Walk 1: One Trip in One Chat
@@ -304,8 +310,9 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 . *Anna chooses, and the hotel is reserved.* `booking.ItineraryApproved`, the new stay's rate
   asked for and answered as in steps 4 to 6, then `booking.HotelReserved` at the rate reserved,
   told to Anna. The Trip accepts her requests again by a status open to
-  the customer, added in ch 7 (`05`, What each event leads to in chapter 3); how its `approve`
-  approves a second time is an open question, noted in the outline. The run ends with trip 3
+  the customer, added in ch 7 (`05`, What each event leads to in chapter 3), and its `approve`
+  approves a second time under the rule of kept items: the option holds the flights item as
+  accepted (`05`, Accepted items are kept). The run ends with trip 3
   reserved, both holds in place.
   The human fixed it.
 
@@ -472,3 +479,128 @@ valid combination on the dates asked for and of the cheapest valid combination o
 one `booking.ProposalReady` holding an option on the dates asked for and one on a cheaper
 day, every option's dates lining up and its total equal to the sum of its picks. Walked on the
 Chapter 4 stack, as Walk 1 is. It covers no scenario of design 06.
+
+== Walk 6: A Trip That Does Not Fit
+
+This walk follows one trip of Anna's, for two parties, through the hard paths of the Booking
+agent: wishes met by no option together, a budget below every combination, a "no" holding a
+wish meant to last, and an item added after the approval. Walked on the Chapter 4 stack, as
+Walks 1 and 5 are.
+
+*Conflicting wishes.*
+
+. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `open_trip_request` stages
+  `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), two items for
+  both (1, a round-trip ticket from New York to Barcelona; 2, a stay in Barcelona), one budget
+  naming both items, and the travellers' words: Anna wants a hotel on the beach, David one in
+  the Gothic Quarter, and no hotel is both (`02`, W1 step 1; `06`, Conversational Tools).
+. *The wishes are scoped, and both items planned.* The checks pass, and the store assigns
+  trip 7. In the scoping turn the model applies both wishes to the stay and neither to the
+  ticket, and code records them (`05`, The scoping turn). In the same activation the Booking
+  agent publishes `booking.TripCreated`, carrying `C9HXNE`, with two `planning.PlanRequested`
+  (keys: trip 7 and items 1 and 2), the stay's preferences text holding both wishes. Neither
+  wish is stated as a must, so neither limits the search, and the Planner answers each item
+  with one `planning.PlanProposed` (`02`, W1 steps 2 and 3).
+. *The proposal gives a wish up.* The activation recording the last answer combines; a valid
+  combination exists, so the proposing turn runs, sent the travellers' words, the wishes as
+  scoped, and every item's alternatives (`05`, What the proposing turn is sent). In `present`
+  the model names options each giving one wish up: first a hotel on the beach, with David's
+  wish in its `gives_up`, then one in the Gothic Quarter, with Anna's. Code checks every option
+  (each item named once, the dates lining up, the budget holding) and adds up each total;
+  `booking.ProposalReady` carries `C9HXNE-1`, and `FrontDesk` delivers the options with the
+  wishes given up (`02`, W1 steps 5 and 6; `05`, The operations, `present`).
+
+*A budget below every combination.*
+
+. *Anna lowers the budget, and nothing is planned again.* Her turn's `change_trip` takes
+  `C9HXNE` and a new limit below the cheapest combination's total, and stages
+  `booking.TripChangeRequested` (key: trip 7) (`06`, Conversational Tools, tool 7). The guards
+  pass. A budget naming several items is part of no item's brief, and a change of budgets alone
+  keeps the recorded wishes, so no scoping turn runs and no plan request is caused; nothing is
+  awaited, so the same activation publishes `booking.TripChanged` (revision 2) and combines
+  (`05`, The operations, `request_planning` and `change`).
+. *Code finds the cause, and the model words the question.* Every combination with its dates
+  lining up is over the budget, so code fills the cause `over a budget`, and the proposing turn
+  is sent the cheapest combination's total and the budget broken by it. The model calls
+  `request_clarification` with a question and typed trade-offs, among them a new limit for the
+  budget; code computes each trade-off's requirements and refuses a limit below the cheapest
+  combination. `booking.ClarificationRequested` (key: trip 7) follows `booking.TripChanged`,
+  the Trip is `awaiting clarification`, and `FrontDesk` delivers the question on chat (`05`,
+  When no combination is valid; The operations, `request_clarification`; `02`, W1 step 5).
+. *Anna takes a trade-off.* She takes the raised limit. A trade-off alters no commitment, so
+  `take_tradeoff` sends it directly: it reads the open clarification from `TripsView` and
+  stages `booking.TripChangeRequested` with the option's whole requirements, the
+  clarification's revision, and the option's label as the reason (`06`, Conversational Tools,
+  tool 8). Again a budget alone changed: `booking.TripChanged` (revision 3), no plan request,
+  and in the same activation a proposing turn, with `booking.ProposalReady` carrying
+  `C9HXNE-2` (`05`, The operations, `change`).
+
+*A rejection with a lasting wish.*
+
+. *Anna answers `C9HXNE-2`: "no, these flights depart too early".* The Front Desk's model
+  chooses the tool. Its prompt asks for a "no" stating a lasting wish to be sent as a change,
+  so it calls `change_trip` with a new preferences text, the text in force with the wish added
+  (`06`, Conversational Tools, tool 9). The free text changed, so the scoping turn runs again
+  and applies the wish to the ticket: `booking.TripChanged` (revision 4) with a
+  `planning.PlanRequested` for item 1 (and for the stay only where the new scope words its
+  wishes differently), then `booking.ProposalReady` with `C9HXNE-3` (`05`, The scoping turn;
+  The operations, `change`; `02`, W1 step 7).
+. *Had the model sent a plain rejection.* `reject_proposal` would stage
+  `booking.ProposalRejectionRequested` (proposal 2, the reason). Proposal 2 is current and
+  nothing is awaited, so the Trip would record its options as rejected on revision 3 with the
+  reason and answer `booking.ProposalRejected`, and the same activation would plan nothing
+  again (items with lapsed offers aside) and run a proposing turn that may present no rejected
+  option, or ask with the cause `nothing further found`. The reason would reach no plan
+  request, but every later proposing turn of the trip would be shown it, whatever revision is
+  then in force (`05`, Rejected options; The operations, `reject`; `02`, W1 step 7).
+
+*An item added after approval.*
+
+. *Anna chooses.* She selects an option of `C9HXNE-3`, the selection is restated, and she
+  confirms it in her next message: `booking.OptionSelectionRequested` (key: trip 7; proposal
+  3), then `booking.ItineraryApproved` with revision 4 in force. The option's items are now
+  kept, and the Trip is `approved` (as in Walk 1, steps 13 and 14; `05`, Accepted items are
+  kept).
+. *Anna adds a day trip.* Her turn's `change_trip` takes an item added, a round-trip ticket
+  from Barcelona to Palma on one day inside the stay, for both parties; Python numbers it 3,
+  the next number never used in the trip, and stages `booking.TripChangeRequested` with
+  revision 4 (`06`, Conversational Tools, tool 7).
+. *The accepted items are kept.* On an `approved` trip the guard accepts a change only when it
+  adds items, and `change` refuses one altering a kept item; this one leaves items 1 and 2 as
+  they are. The items changed, so the scoping turn runs again; `request_planning` passes over
+  the kept items whatever their briefs say, and the activation publishes
+  `booking.TripChanged` (revision 5) with one `planning.PlanRequested`, for item 3 alone; the
+  Trip is `planning` again (`05`, Accepted items are kept; The Trip's status; `06`, Chapter 4
+  and `BookingAgent`: the Trip's Refusals).
+. *Only the added item is proposed, and the selection is approved again.* After the
+  Planner's answer, the proposing request shows each kept item's accepted alternative alone,
+  marked as accepted, and `present` refuses an option holding another: the options of
+  `C9HXNE-4` differ in item 3 alone. Anna selects and confirms one. `approve` accepts only an
+  option holding the accepted alternative of every kept item, checks expiry on item 3's offers
+  alone, and answers `booking.ItineraryApproved` naming proposal 4 with revision 5 in force;
+  the new accepted option replaces the earlier one, which it contains, and the Trip is
+  `approved` again (`05`, Accepted items are kept).
+
+The rule of kept items is built in chapter 3, and no chapter's act shows it before chapter 7,
+which adds the reservation: a kept item also holds its reservation, so the reservation step
+reserves the added item alone (`05`, Operations added in later chapters).
+
+*What the design supplies:* a budget naming several items kept out of every item's brief, so
+that lowering it plans nothing; the cause of a question found by code, its wording and
+trade-offs by the model, and each trade-off's requirements computed and checked by code; a
+trade-off taken as an ordinary change; a lasting "no" sent as a change of the preferences
+text, and every rejection's reason shown to every later proposing turn of the trip; kept items
+passed over by planning and fixed in every option.
+
+*What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, the stay's
+preferences text holding both wishes and the ticket's neither; a wish in the `gives_up` of
+`C9HXNE-1`'s first option; after the lowered budget, no `planning.PlanRequested` and one
+`booking.ClarificationRequested` with the cause `over a budget`, no trade-off's limit below the
+cheapest combination's total; no `planning.PlanRequested` between the trade-off's change and
+`C9HXNE-2`; after the lasting "no", no `booking.ProposalRejected` and a
+`planning.PlanRequested` for item 1 holding the new wish; after the added item, exactly one
+`planning.PlanRequested`, for item 3; and the second `booking.ItineraryApproved` naming
+proposal 4, an option holding the alternatives accepted with proposal 3. With the scripted
+model choosing the plain rejection: one `booking.ProposalRejected`, no `planning.PlanRequested`
+after it, and the reason stored with proposal 2's rejected options. It covers no scenario of
+design 06.

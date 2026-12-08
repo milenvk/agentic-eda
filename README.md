@@ -70,7 +70,7 @@ release per tag, so the code in your printed copy is always reachable.
 | [design/04_implementation_design.adoc](design/04_implementation_design.adoc) | The low-level design: port surfaces, event envelope, naming, the agent activator, and repository conventions |
 | [design/05_data_consistency_and_state_model.adoc](design/05_data_consistency_and_state_model.adoc) | How state stays consistent: one writer per aggregate, ordering per key, the Trip's operations, and what the activation protocol leaves open |
 | [design/06_customer_relations.adoc](design/06_customer_relations.adoc) | Customer Relations, `FrontDesk`, channel adapters, and `TripsView`: routes, event schemas, tools, and scenario invariants |
-| [design/07_scenarios.adoc](design/07_scenarios.adoc) | Five key scenarios walked step by step across every context: one trip in chat, one across channels, the Paris runs, approval then disruption, and two parties with flexible dates |
+| [design/07_scenarios.adoc](design/07_scenarios.adoc) | Six key scenarios walked step by step across every context: one trip in chat, one across channels, the Paris runs, approval then disruption, two parties with flexible dates, and a trip that does not fit |
 
 ## Requirements
 
