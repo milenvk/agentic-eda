@@ -12,7 +12,6 @@ from agentic_eda import connect, eda
 from agentic_eda.activator import Activator
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.postgres_journal import PostgresJournal
-from agentic_eda.postgres_live_relay import PostgresLiveRelay
 from agentic_eda.postgres_state_store import PostgresStateStore
 from agentic_eda.postgres_state_view import PostgresStateView
 from agentic_eda.state import StaleVersion
@@ -313,21 +312,3 @@ async def test_a_refused_commit_creates_no_state_and_its_rerun_creates_them_once
         assert [n["seq"] for n in await notes.find(customer_id=id)] == [6, 7]  # the rerun's, on the committed state
     (taken,) = broker.of_type(NOTES_TAKEN)
     assert taken.data["count"] == 7 and broker.failed == []
-
-
-async def test_a_signal_crosses_from_one_connection_to_another():
-    url, channel = os.environ["STATE_STORE_URL"], f"chat:{uuid4().hex[:6]}"
-    received = []
-    async with PostgresLiveRelay(url) as holding_the_socket, PostgresLiveRelay(url) as handling_the_reply:  # fmt: skip
-
-        async def listen() -> None:
-            async for signal in holding_the_socket.stream(channel):
-                received.append(signal)
-                return
-
-        listening = asyncio.create_task(listen())
-        await asyncio.sleep(0.3)  # the stream is listening by now
-        await handling_the_reply.publish(channel, {"seq": 12})
-        await asyncio.wait_for(listening, timeout=5)
-
-    assert received == [{"seq": 12}]

@@ -7,7 +7,7 @@ a test double, is a change to this function alone. ``state_store`` is the same
 function for the StateStore port, called by the activator for an agent only
 reading its state, and the functions after it open the ports beside
 the store: the journal of an agent that writes its state, with the stores written
-through it, and the read-only views and the live relay of the components around it.
+through it, and the read-only views of the components around it.
 
 Where the database is, and the schema and the table of a component's states, are
 deployment facts: ``STATE_STORE_URL``, ``STATE_STORE_SCHEMA`` (``public`` when
@@ -21,9 +21,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from .broker import EventBrokerConnection
 from .journal import Journal
 from .kafka_broker import KafkaEventBroker
-from .live_relay import LiveRelay
 from .postgres_journal import PostgresJournal
-from .postgres_live_relay import PostgresLiveRelay
 from .postgres_state_store import PostgresStateStore
 from .postgres_state_view import PostgresStateView
 from .state import StateStore
@@ -111,10 +109,3 @@ async def state_view(client_name: str, table: str | None = None) -> AsyncIterato
         schema=_schema(),
     ) as view:
         yield view
-
-
-@asynccontextmanager
-async def live_relay() -> AsyncIterator[LiveRelay]:
-    """Open the relay carrying live signals between the replicas of a channel."""
-    async with PostgresLiveRelay(os.environ["STATE_STORE_URL"]) as relay:
-        yield relay
