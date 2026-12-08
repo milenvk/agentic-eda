@@ -1,53 +1,74 @@
 """PostgreSQL adapter for the StateStore port.
 
-Two tables, created on first use if they are missing. The state table, named by the
-component's configuration (``trips`` for the Booking agent), holds one row per state: a
-serial ``id``, the ``request_event_id`` that created it under a unique index, the
-``version``, and the ``state`` document as JSONB, with the document's ``status`` copied
-into a column for anyone reading the table. ``handled_events`` holds one row per event that
-changed a state, which is how a redelivered event is recognised.
+The state table, named by the component's configuration (``trips`` for the Booking agent),
+holds one row per state: a serial ``id``, the ``request_event_id`` that created it under a
+unique index, the ``version``, and the ``state`` document as JSONB, with the document's
+``status`` copied into a column for anyone reading the table. The events that changed a
+state are recorded in ``handled_events``, which the Journal keeps for every store of the
+component under the label of each store's table, and that is how a redelivered event is
+recognised. A second table of the component, holding the states created with its
+aggregate, is a second store on the same Journal, the table being a parameter of each.
+
+The tables are created on first use if they are missing, inside the component's schema.
+Creation is safe for one process at a time: two processes creating one missing table at
+once fail one of them, so a component with replicas creates its tables in a step of its own
+before any replica starts.
 """
 
 from psycopg import sql
 from psycopg.types.json import Jsonb
-from psycopg_pool import AsyncConnectionPool
 
+from .postgres_journal import PostgresJournal
 from .state import StaleVersion
 
-_SCHEMA = """
+_STATES = """
 CREATE TABLE IF NOT EXISTS {table} (
     id SERIAL PRIMARY KEY,
     request_event_id TEXT NOT NULL UNIQUE,
     version INTEGER NOT NULL DEFAULT 0,
     state JSONB NOT NULL DEFAULT '{{}}',
     status TEXT GENERATED ALWAYS AS (state->>'status') STORED
-);
-CREATE TABLE IF NOT EXISTS handled_events (
-    state_id INTEGER NOT NULL REFERENCES {table}(id),
-    event_id TEXT NOT NULL,
-    PRIMARY KEY (state_id, event_id)
-);
+)
 """
 
 
 class PostgresStateStore:
-    def __init__(self, conninfo: str, table: str, client_name: str = "agentic_eda") -> None:
+    """The store of one table over a Journal: its own, or one shared with the component's other stores.
+
+    Given a database address, the store opens a Journal of its own and closes it on the way
+    out. Given a Journal, it writes through that one, and a commit made inside the Journal's
+    transaction is committed with the transaction's other writes.
+    """
+
+    def __init__(
+        self,
+        conninfo: str | None = None,
+        table: str | None = None,
+        client_name: str = "agentic_eda",
+        schema: str = "public",
+        *,
+        journal: PostgresJournal | None = None,
+    ) -> None:
+        if table is None:
+            raise TypeError("name the store's table")
+        self._owns_its_journal = journal is None
+        self._journal = journal or PostgresJournal(conninfo, client_name=client_name, schema=schema)
+        self._table_name = table
         self._table = sql.Identifier(table)
-        self._pool = AsyncConnectionPool(
-            conninfo, open=False, kwargs={"application_name": client_name}
-        )
 
     async def __aenter__(self) -> "PostgresStateStore":
-        await self._pool.open()
-        async with self._pool.connection() as connection:
-            await connection.execute(sql.SQL(_SCHEMA).format(table=self._table))
+        if self._owns_its_journal:
+            await self._journal.__aenter__()
+        async with self._journal.connection() as connection:
+            await connection.execute(sql.SQL(_STATES).format(table=self._table))
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:
-        await self._pool.close()
+        if self._owns_its_journal:
+            await self._journal.__aexit__(*exc_info)
 
     async def create(self, request_event_id: str) -> int:
-        async with self._pool.connection() as connection:
+        async with self._journal.connection() as connection:
             inserted = await connection.execute(
                 sql.SQL(
                     "INSERT INTO {table} (request_event_id) VALUES (%s) "
@@ -67,7 +88,7 @@ class PostgresStateStore:
             return row[0]
 
     async def load(self, id: int) -> tuple[dict, int] | None:
-        async with self._pool.connection() as connection:
+        async with self._journal.connection() as connection:
             selected = await connection.execute(
                 sql.SQL("SELECT state, version FROM {table} WHERE id = %s").format(
                     table=self._table
@@ -78,15 +99,10 @@ class PostgresStateStore:
             return None if row is None else (row[0], row[1])
 
     async def handled(self, id: int, event_id: str) -> bool:
-        async with self._pool.connection() as connection:
-            selected = await connection.execute(
-                "SELECT 1 FROM handled_events WHERE state_id = %s AND event_id = %s",
-                (id, event_id),
-            )
-            return await selected.fetchone() is not None
+        return await self._journal.handled(self._table_name, id, event_id)
 
     async def commit(self, id: int, state: dict, expected_version: int, event_id: str) -> None:
-        async with self._pool.connection() as connection, connection.transaction():
+        async with self._journal.transaction(), self._journal.connection() as connection:
             updated = await connection.execute(
                 sql.SQL(
                     "UPDATE {table} SET state = %s, version = version + 1 "
@@ -96,7 +112,6 @@ class PostgresStateStore:
             )
             if updated.rowcount != 1:
                 raise StaleVersion(f"state {id} is no longer at version {expected_version}")
-            await connection.execute(
-                "INSERT INTO handled_events (state_id, event_id) VALUES (%s, %s)",
-                (id, event_id),
-            )
+            if not await self._journal.record_handled(self._table_name, id, event_id):
+                # Another delivery of the event committed it after this one's handled check.
+                raise StaleVersion(f"event {event_id} was already handled for state {id}")

@@ -1,7 +1,7 @@
 """In-memory adapter for the EventBroker port, for tests in one process.
 
 Events are delivered in publish order, one at a time, to every handler subscribed to their
-type, which keeps the port's ordering promise and more. A handler that raises is recorded
+type or to their whole context, which keeps the port's ordering promise and more. A handler that raises is recorded
 in ``failed`` rather than redelivered, and one raising a ``PoisonPill`` in ``poisoned``
 rather than parked, so a test asserts either instead of looping.
 """
@@ -11,7 +11,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from .broker import EventHandler, PoisonPill, WireEvent
+from .broker import EventHandler, PoisonPill, WireEvent, handlers_for
 
 log = logging.getLogger("EventBroker")
 
@@ -50,7 +50,7 @@ class InMemoryBroker:
         while True:
             event = await self._queue.get()
             try:
-                for handler in self._handlers.get(event.type, []):
+                for handler in handlers_for(self._handlers, event.type):
                     try:
                         await handler(event)
                     except PoisonPill as poison:

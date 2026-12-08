@@ -15,9 +15,20 @@ running activation:
     )
 
     trip = eda.activation().state
+
+The states an activation creates with its state, each in a table of their own, are
+declared beside it and staged on the running activation:
+
+    eda.attach(
+        app, agent, consumes=..., produces=...,
+        state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
+        created=eda.created(Plan, table="plans"),
+    )
+
+    eda.activation().create(Plan(...))
 """
 
-from .activator import activation, attach, consumes, produces, publish, state
+from .activator import activation, attach, consumes, created, produces, publish, state
 from .contracts import EventContract, Nothing, event
 from .state import Refused
 
@@ -28,6 +39,7 @@ __all__ = [
     "activation",
     "attach",
     "consumes",
+    "created",
     "event",
     "produces",
     "publish",

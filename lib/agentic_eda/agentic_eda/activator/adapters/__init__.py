@@ -27,6 +27,7 @@ class Adapter(Protocol):
 _BY_MODULE = {
     "langgraph": "agentic_eda.activator.adapters.langgraph",
     "google.adk": "agentic_eda.activator.adapters.adk",
+    "pydantic_ai": "agentic_eda.activator.adapters.pydantic_ai",
 }
 
 

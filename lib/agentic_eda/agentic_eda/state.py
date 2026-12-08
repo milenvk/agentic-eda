@@ -3,12 +3,13 @@
 A state is one document per subject, such as a trip, written by one component. The port is
 four calls and nothing else: no update, because ``commit`` is the only write after creation
 and it insists on the version and the cause; no delete, because nothing in the business
-deletes a trip; no query, because finding states by anything but their id is a read model's
-job. The state is opaque here: a dict the activator serialises and rebuilds, which neither
-the port nor an adapter reads.
+deletes a trip; no query, because finding states by anything but their id is the job of a
+``StateView`` or a read model. The state is opaque here: a dict the activator serialises
+and rebuilds, which neither the port nor an adapter reads.
 
 The activator is the port's one caller, on behalf of the agent that declared its state with
-``eda.state(...)``; an agent never meets the store, any more than it meets the broker.
+``eda.state(...)`` and the states created with it with ``eda.created(...)``; an agent never
+meets the store, any more than it meets the broker.
 """
 
 from typing import Protocol
@@ -26,10 +27,13 @@ class Refused(Exception):
 
 class StateStore(Protocol):
     async def create(self, request_event_id: str) -> int:
-        """Insert an empty state under the event that requested it, and return its id.
+        """Insert an empty state under the id of its cause, and return the state's id.
 
-        The event's id is unique on the table, so a redelivered request finds the state it
-        already created instead of creating a second one.
+        The cause of a state is the event requesting it, or, for a state created with an
+        aggregate, an id generated from the activation's event id and the state's place
+        among the activation's staged states. The cause's id is unique on the table, so a
+        redelivered request finds the state it already created instead of creating a second
+        one.
         """
         ...
 
@@ -44,6 +48,8 @@ class StateStore(Protocol):
     async def commit(self, id: int, state: dict, expected_version: int, event_id: str) -> None:
         """Write the state, bump its version, and record the event as handled, in one transaction.
 
-        Refused with ``StaleVersion`` when the state's version is no longer ``expected_version``.
+        Refused with ``StaleVersion`` when the state's version is no longer ``expected_version``,
+        or when the event is already recorded as handled for the state: another delivery of
+        the event committed first.
         """
         ...

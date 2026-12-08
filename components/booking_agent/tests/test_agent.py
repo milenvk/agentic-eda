@@ -13,6 +13,7 @@ from conftest import CUSTOMER, FakeLlm, calls, proposal, says, trip_request
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator, NoAnswer
 from agentic_eda.memory_broker import InMemoryBroker
+from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.publishing import publish_fact
 from booking_agent.agent import build_agent
@@ -36,19 +37,19 @@ CHANNEL = "CustomerChannel"
 
 @pytest.fixture
 def system(monkeypatch) -> tuple[InMemoryBroker, InMemoryStateStore]:
-    broker, store = InMemoryBroker(), InMemoryStateStore()
+    broker, journal = InMemoryBroker(), InMemoryJournal("BookingAgent", "trips")
 
     @asynccontextmanager
     async def fake_event_broker(client_name, start="now"):
         yield broker
 
     @asynccontextmanager
-    async def fake_state_store(client_name):
-        yield store
+    async def fake_journal(client_name, created_table=None):
+        yield journal
 
     monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    monkeypatch.setattr(connect, "state_store", fake_state_store)
-    return broker, store
+    monkeypatch.setattr(connect, "journal", fake_journal)
+    return broker, journal.state_store
 
 
 def booking_agent(llm: FakeLlm) -> Activator:
@@ -213,6 +214,34 @@ async def test_a_refused_operation_returns_to_the_llm_as_an_observation(system):
     assert approved.data["rank"] == 3
     observation = llm.requests[1].contents[-1].parts[0].function_response.response
     assert "no itinerary ranked 4" in str(observation)
+
+
+async def test_one_response_makes_one_decision_and_a_second_call_in_it_is_refused(system):
+    broker, store = system
+    both = [*calls("request_clarification", proposal_id="p-1", question="Morning or evening?"), *calls("approve", proposal_id="p-1", rank=1)]  # fmt: skip
+    llm = FakeLlm(script=[both], requests=[])
+    async with booking_agent(llm).running(), planner().running():
+        await request(broker)
+        await reply(broker, "The first one, or maybe not.")
+
+    (asked,) = broker.of_type(types.CLARIFICATION_REQUESTED)
+    assert asked.data["question"] == "Morning or evening?"
+    assert broker.of_type(types.ITINERARY_APPROVED) == []  # the second decision was refused
+    assert (await store.load(1))[0]["status"] == "awaiting clarification"
+    assert broker.failed == []
+
+
+async def test_a_call_refused_by_the_trips_rules_leaves_the_decision_to_the_next_call(system):
+    broker, store = system
+    both = [*calls("approve", proposal_id="p-1", rank=4), *calls("approve", proposal_id="p-1", rank=3)]  # fmt: skip
+    llm = FakeLlm(script=[both], requests=[])
+    async with booking_agent(llm).running(), planner().running():
+        await request(broker)
+        await reply(broker, "The evening one.")
+
+    (approved,) = broker.of_type(types.ITINERARY_APPROVED)
+    assert approved.data["rank"] == 3
+    assert (await store.load(1))[0]["status"] == "approved"
 
 
 async def test_an_ambiguous_reply_earns_a_question_and_the_next_reply_settles_it(system):

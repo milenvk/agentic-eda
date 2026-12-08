@@ -1,6 +1,7 @@
 """The PostgreSQL adapter against a running database, named by STATE_STORE_URL.
 
-Skipped without one: the chapter's `compose.tests.yaml` runs this file with a database.
+Skipped without one: the chapter's `compose.tests.yaml` runs every test marked `postgres`
+in a suite with a database.
 """
 
 import asyncio
@@ -17,13 +18,16 @@ from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.postgres_state_store import PostgresStateStore
 from agentic_eda.state import StaleVersion
 
-pytestmark = pytest.mark.skipif("STATE_STORE_URL" not in os.environ, reason="no database")
+pytestmark = pytest.mark.postgres
 
 
 @pytest.fixture
-async def store():
-    # A table per test, so the suite runs against a database that keeps its rows.
-    table = f"states_{uuid4().hex[:8]}"
+def table() -> str:
+    return f"states_{uuid4().hex[:8]}"  # a table per test: the suite runs against a database that keeps its rows
+
+
+@pytest.fixture
+async def store(table):
     async with PostgresStateStore(os.environ["STATE_STORE_URL"], table, "tests") as opened:
         yield opened
 
@@ -70,7 +74,7 @@ class Page(BaseModel):
     views: int = 0
 
 
-async def test_two_replicas_on_one_state_resolve_their_conflict_by_a_rerun(store, monkeypatch):
+async def test_two_replicas_on_one_state_resolve_their_conflict_by_a_rerun(store, table, monkeypatch):
     """Each replica gets one event of the same page, as two topics of one key can reach two
     replicas. The first loads and waits; the second commits; the first's commit is refused,
     and its rerun counts on top of the committed state. No view is lost and none is stated twice."""
@@ -85,12 +89,8 @@ async def test_two_replicas_on_one_state_resolve_their_conflict_by_a_rerun(store
     async def next_broker(client_name, start="now"):
         yield next(replicas)
 
-    @asynccontextmanager
-    async def shared_store(client_name):
-        yield store
-
     monkeypatch.setattr(connect, "event_broker", next_broker)
-    monkeypatch.setattr(connect, "state_store", shared_store)
+    monkeypatch.setenv("STATE_STORE_TABLE", table)  # each replica opens the table through a journal of its own
 
     def replica(name: str) -> Activator:
         async def count(view):

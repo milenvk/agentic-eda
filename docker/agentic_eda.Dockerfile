@@ -3,5 +3,5 @@
 FROM python:3.14-slim
 WORKDIR /app
 COPY lib/agentic_eda lib/agentic_eda
-RUN pip install --no-cache-dir "./lib/agentic_eda[dev,adk]"
+RUN pip install --no-cache-dir "./lib/agentic_eda[dev,adk,pydantic_ai]"
 CMD ["pytest", "lib/agentic_eda/tests", "-q"]

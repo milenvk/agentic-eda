@@ -99,9 +99,9 @@ async def read(runner: InMemoryRunner, trip: Trip, words: str, question: str | N
         return f"error: {type(error).__name__}: {str(error)[:80]}"
     finally:
         _ACTIVATION.reset(token)
-    answered = activation.answered
-    if answered is None:
+    if not activation.answered:
         return "no decision"
+    answered = activation.answered[-1]  # the decision: the Trip accepts one per reply
     name = type(answered).__name__
     if name == "ItineraryApproved":
         return f"{name} rank {answered.rank}"

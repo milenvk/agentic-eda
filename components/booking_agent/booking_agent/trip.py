@@ -5,16 +5,17 @@ action. Each operation checks the rules, changes the Trip in memory, and returns
 that says what happened; a check that fails raises `Refused`, which says why. The Trip decides,
 the store writes (the activator loads the Trip before an activation and commits it after), and
 the activator publishes. The class depends on the event classes, the trip reference beside them
-in the application's shared code, and the library's `Refused`, and on nothing else: no store, no
-broker, no framework, no LLM.
+in the application's shared code, and the library's `Refused` and `activation`, and on nothing
+else: no store, no broker, no framework, no LLM.
 """
 
 import os
 from datetime import date, timedelta
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
+from agentic_eda.activator import activation
 from agentic_eda.state import Refused
 from travel_agency.events.booking import (
     ClarificationRequested,
@@ -65,6 +66,9 @@ class Trip(BaseModel):
     planning_requests: int = 0
     proposals: list[Proposal] = []
     approved: Choice | None = None
+    # The decision made of the reply by the LLM's tool call, if any: never stored, so each
+    # activation starts with none, and the Trip accepts one decision per reply.
+    _decision: str | None = PrivateAttr(default=None)
 
     @property
     def outstanding_request(self) -> str:
@@ -155,11 +159,13 @@ class Trip(BaseModel):
         rank: Annotated[int, Field(description="the chosen itinerary's number in the proposal's list; 1 is the first listed")],  # fmt: skip
     ) -> ItineraryApproved:
         """The customer chose one itinerary of this proposal, named by its number or described by what sets it apart: its flight's time of day, its hotel, or its price."""
+        self._undecided()
         self._allowed_in(*REPLYING)
         proposal = self._proposal(proposal_id)
         if rank not in [itinerary.rank for itinerary in proposal.itineraries]:
             raise Refused(f"proposal {proposal_id} has no itinerary ranked {rank}")
         self.approved, self.status = Choice(proposal_id=proposal_id, rank=rank), "approved"
+        self._decided("approve")
         return ItineraryApproved(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -173,9 +179,11 @@ class Trip(BaseModel):
         reason: Annotated[str, Field(description="why the customer wants none of them, in the customer's words")],  # fmt: skip
     ) -> ItineraryRejected:
         """The customer wants none of this proposal's itineraries and asks for nothing different about the trip; planning will be asked again from the same requirements."""
+        self._undecided()
         self._allowed_in(*REPLYING)
         self._proposal(proposal_id)
         self.status = "requested"
+        self._decided("reject")
         return ItineraryRejected(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -197,6 +205,7 @@ class Trip(BaseModel):
         Leaving later or earlier moves the whole trip, every journey by the same number of days, and the
         stays move with the journeys around them.
         """
+        self._undecided()
         self._allowed_in(*REPLYING)
         requirements = self.requirements
         if departure_dates is not None:
@@ -207,6 +216,7 @@ class Trip(BaseModel):
         if problems:
             raise Refused(problems)
         self.requirements, self.status = requirements, "requested"
+        self._decided("change")
         return TripChanged(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -224,6 +234,7 @@ class Trip(BaseModel):
         ] = None,
     ) -> ClarificationRequested:
         """The reply does not settle the decision; ask the customer, within the cap."""
+        self._undecided()
         self._allowed_in(*REPLYING)
         proposal = self._proposal(proposal_id)
         if proposal.questions_asked >= CLARIFICATION_CAP:
@@ -233,6 +244,7 @@ class Trip(BaseModel):
             )
         proposal.questions_asked += 1
         self.status = "awaiting clarification"
+        self._decided("request_clarification")
         return ClarificationRequested(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -242,6 +254,27 @@ class Trip(BaseModel):
         )
 
     # --- the checks
+
+    def _undecided(self) -> None:
+        """Refuse a second decision about one reply: an LLM may call several tools in one response."""
+        if self._decision is not None:
+            raise Refused(
+                f"the reply was already decided by {self._decision}: one decision per reply, "
+                f"so this call changes nothing"
+            )
+
+    def _decided(self, operation: str) -> None:
+        """Mark the reply as decided, where the LLM made the call.
+
+        Under activation the reply's operations are the LLM's tools alone; called by code
+        outside one, as in a test, each call is a decision of its own.
+        """
+        try:
+            called_by_the_llm = activation().state is self
+        except RuntimeError:  # no activation running
+            called_by_the_llm = False
+        if called_by_the_llm:
+            self._decision = operation
 
     def _allowed_in(self, *statuses: Status) -> None:
         if self.status not in statuses:

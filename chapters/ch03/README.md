@@ -254,9 +254,10 @@ handled, and states nothing: one approval is published.
 
 ## Troubleshooting
 
-- **The Booking agent fails on a trip from an earlier run.** A trip stored by an earlier
-  version of the chapter holds no customer. Discard the old database with
-  `docker compose --profile demo down --volumes` and start the stack again.
+- **The Booking agent fails on a database from an earlier run.** A trip stored by an earlier
+  version of the chapter holds no customer, and the table recording the handled events has
+  another shape. Discard the old database with `docker compose --profile demo down --volumes`
+  and start the stack again.
 - **Nothing follows the request.** Look at the `booking-agent-1` lines in the stream. A
   database it cannot reach shows up at startup, and a model's refusal to call a tool shows
   up as a failed activation, redelivered.
