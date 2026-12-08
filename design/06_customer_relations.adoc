@@ -281,8 +281,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   CloudEvents push route on `eda.attach`). Its instructions are the prompt file
   `prompts/front_desk.v1.md`.
 * **Model:** configuration, never fixed by the designs (`04_implementation_design.adoc`):
-  `FRONT_DESK_MODEL`, else `LLM_MODEL`, read from `.env`. The call sets two retries
-  (`num_retries=2`), `drop_params`, and `max_tokens` 16,000, sends no temperature unless
+  `FRONT_DESK_MODEL`, else `LLM_MODEL`, read from `.env`. The Front Desk's set-up code sets its
+  own call: two retries (`num_retries=2`), `drop_params`, and an output limit of its own,
+  chosen for a chat reply and its tool calls; it sends no temperature unless
   `LLM_TEMPERATURE` is set, and passes `FRONT_DESK_FALLBACK_MODEL`, else `LLM_FALLBACK_MODEL`,
   to LiteLLM as its list of fallbacks when one is set. The Front Desk sets the limit of model
   requests in one turn itself, at ten; a turn at the limit answers with what it has.
@@ -693,9 +694,9 @@ anchoring the turn's derived ids).
    returns a tool message. The `Trip` scopes the wishes again where the parties or the items
    changed, and plans only the items whose brief changed, so an item added to a trip is
    planned alone and proposed beside the plans already held
-   (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). Through Chapter 6 a
-   change is refused on an approved trip, as every request is; from Chapter 7 a change that
-   only adds items is accepted (Chapter 4 and `BookingAgent`, below).
+   (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). On a trip holding an
+   accepted option, the `Trip` accepts a change leaving every accepted item as it is, so an
+   approved trip takes added items and nothing else (Chapter 4 and `BookingAgent`, below).
 8. `take_tradeoff(trip_reference: str, option: int) -> dict` (ch 4): Takes one option of the
    trip's open clarification, read from `TripsView`. The option carries its whole
    requirements, computed by `BookingAgent`'s code, and Python stages
@@ -828,7 +829,9 @@ the requester as an event. What Customer Relations relies on:
 
 1. **The guards, before anything else:** `approve`, `reject`, and `change` each refuse with
    `TripActionRefused` when the request's `customer_id` is not the trip's, and then when the
-   trip is approved (a change after approval arrives with reservations, in Chapter 7). The
+   trip is approved, with one exception: a change adding items is accepted there, and the
+   accepted items are kept (`05_data_consistency_and_state_model.adoc`, Accepted items are
+   kept). The
    customer is checked first, so another customer's refusal says nothing about the trip, and
    the refusal carries the requester's `customer_id`, so it reaches the one who asked and
    tells the trip's owner nothing. A refusal is returned as the event, never raised, so the
@@ -850,11 +853,11 @@ the requester as an event. What Customer Relations relies on:
 5. **A trip that does not exist:** a request naming one is parked by the activator, and its
    caller hears nothing (`05_data_consistency_and_state_model.adoc`).
 
-Three later rules reopen an approved trip to the customer's requests, and each is named in its
-chapter. From Chapter 7, an approved or reserved trip accepts a change that only adds items
-(`change_trip` with items added and no other delta but a budget's): the accepted items are
-kept, and only the added ones are planned, proposed, and reserved
-(`05_data_consistency_and_state_model.adoc`, Operations added in later chapters). After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
+An approved trip takes one request of the customer's from Chapter 3 on: a change adding items
+(`change_trip` with items added), under which the accepted items are kept and only the added
+ones are planned and proposed. No act shows it before Chapter 7, where the added items are
+also reserved alone. Two later moments reopen an approved trip further, and each is named in
+its chapter. After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
 customer's requests again, so the customer can steer the partial re-plan: an item kept is one
 whose reservation stands, and only the other items are planned again. After
 `booking.RebookingProposed` (Chapter 9), the Trip accepts the customer's accept or decline. The
@@ -994,8 +997,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    expired Tokyo inquiries, stages zero events, and names both trips on Email.
 5. **Scenario 5 (Concurrent two-channel race on one trip):** A `WebPortal` click
    (`OptionSelectionRequested`) and an Email change (`TripChangeRequested`) serialize on the trip's
-   lane. When `OptionSelectionRequested` wins first, the trip is approved, and the change is refused by
-   the `Trip`'s approved guard with `TripActionRefused`, told on Email. When the change wins
+   lane. When `OptionSelectionRequested` wins first, the trip is approved, and the change, which alters
+   accepted items, is refused by the `Trip` with `TripActionRefused`, told on Email. When the change wins
    first (Variation 5b), the selected proposal becomes a past proposal, and the selection of
    its valid option is approved, putting that proposal's requirements back in force; late
    answers to the change's plan requests publish nothing. The portal page shows either outcome
@@ -1014,8 +1017,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `items` naming the items whose request was not answered and its question giving the reason
    "the planner did not answer in time", where an answered item with no alternative carries
    planning's `unavailable_reason`; `adults = 0` fails inside
-   `open_trip_request`; a request about an approved trip returns `TripActionRefused` from the
-   `Trip`'s guard.
+   `open_trip_request`; a selection, a rejection, or a change altering an accepted item on an
+   approved trip returns `TripActionRefused` from the `Trip`.
 8. **Scenario 8 (Edge duplicates, non-raising DLQ safety, multi-replica outbox, and live relay):**
    Principal-scoped `derived_id("ChatChannel", "1:cmsg-1", ...)` vs `"2:cmsg-1"` isolates Anna (`1`)
    from David (`2`); the handled-event note under `"FrontDesk:customers"` drops a repeated

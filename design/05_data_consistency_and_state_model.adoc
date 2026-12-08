@@ -886,9 +886,9 @@ scoping turn; `present` and `request_clarification` in the proposing turn), boun
 loaded Trip for each LLM call by the library's `StateOperations` (2026-10-27); the operation
 the LLM picks changes the Trip in memory, a refusal (the library's `Refused`) returns to the
 LLM as the tool's result, and the operation's tool hands its event to the activation with
-`conclude`, which adds it after the events answered by code (`answer`, called once by
-code). `scope` returns no event: its tool ends the turn without concluding the activation,
-and the activation's code goes on. The activator commits once, after the activation. An
+`answer`, the verb used by code too: the activation's facts are published in the order
+handed over. `scope` returns no event: its tool ends the turn, and the activation's code goes
+on. The activator commits once, after the activation. An
 operation called on a request (`approve`, `reject`, `change`) returns
 `booking.TripActionRefused` for every refusal of its own, its guards included, so the caller
 is always told; `open` returns `booking.TripRequestRejected`; `record_answer` ignores an answer
@@ -899,9 +899,9 @@ reservation step.
 
 Four rules hold for every activation:
 
-* **Code's events first, then the model's one.** An activation answers with the events of
-  declared classes computed by code, in order, or `Nothing`, and a model turn adds at most one
-  event, its accepted call's, after them. A fact and the plan requests caused by it are published
+* **One list of events, in order.** An activation answers with the events of declared
+  classes, in the order handed over by code and by a model's accepted call, or `Nothing`, and
+  a model turn adds at most one event. A fact and the plan requests caused by it are published
   together from one activation, committed with the Trip: `booking.TripCreated`,
   `booking.TripChanged`, or `booking.ProposalRejected` with the plan requests of the items to
   plan. The Booking agent does not consume the Trip's facts, so no request can arrive between
@@ -948,16 +948,18 @@ Through chapter 3 it takes five values.
 | No request is awaited, and the latest outcome for the requirements in force is a question.
 
 | `approved`
-| An option is accepted.
+| An option is accepted, and it covers every item of the requirements in force.
 |===
 
 The status always equals this function of what the Trip holds, in this order of precedence:
-`approved` when an option is accepted; else `planning` when any request is awaited; else
+`approved` when the accepted option covers every item of the requirements in force; else
+`planning` when any request is awaited; else
 `awaiting clarification` or `proposed` by the latest outcome for the requirements in force;
 else `new`. Every operation changing what the Trip holds sets the status accordingly, in the
 same commit (the column Status of the table below). The guards read what the Trip holds, and
-the status says the same more plainly: a request about an `approved` trip is refused, and so
-is a rejection while the trip is `planning`. The earlier status `requested`, for a plan
+the status says the same more plainly: a selection or a rejection on an `approved` trip is
+refused, a change there is accepted only when it adds items (Accepted items are kept, below),
+and a rejection is refused while the trip is `planning`. The earlier status `requested`, for a plan
 request owed and not yet sent, is gone: the activation recording a trip, a change, or a
 rejection publishes its fact together with the plan requests caused by it, so the Trip is
 never left owing a plan request.
@@ -1060,7 +1062,8 @@ it.
   shown for it in the request, with a label, a rationale, and `gives_up`, the wishes not met
   (empty when it meets them all). Code checks every option: each item named once, by a code
   shown for that item; the dates line up (Lining up the dates, below); every budget holds; no
-  option named twice; no option rejected on the requirements in force. Code adds up each
+  option named twice; no option rejected on the requirements in force; every kept item at its
+  accepted alternative. Code adds up each
   total. A call naming any failing option is refused with the reason for each, and so is a
   call when the Trip is not waiting for a proposal (a second call after an accepted one is a
   refusal, not an error). `booking.ProposalReady`, its itineraries in the model's order.
@@ -1109,8 +1112,9 @@ it.
 | `change(request)`
 | `booking.TripChangeRequested`
 | none
-| After the guards, refuses a revision other than the one in force, and requirements failing
-  `open`'s checks. A change may drop a party or an item; a number once used in any
+| After the guards, refuses a revision other than the one in force, requirements failing
+  `open`'s checks, and requirements altering or removing a kept item (Accepted items are
+  kept, below). A change may drop a party or an item; a number once used in any
   requirements of the trip, in force or not, is never given to another party or item, and a
   new one takes the next number never used. Adds the requirements, puts them in force, and
   publishes `booking.TripChanged` together with the plan requests caused by it, in the same
@@ -1119,13 +1123,12 @@ it.
   its plan. A change while plan requests are awaited is accepted. When the change causes no
   plan request and nothing is awaited, the same activation combines: code reads the lapse
   once, decides between planning and combining, and answers `booking.TripChanged` once with
-  any plan requests; the proposal or the question then follows through `conclude`, called by
-  code (one alternative per item, the fallback, code's question) or by the model's accepted
-  call. A change altering the free text, the parties, or the items (their kinds, routes,
+  any plan requests; the proposal or the question is then added after it, by code (one
+  alternative per item, the fallback, code's question) or by the model's accepted call. A change altering the free text, the parties, or the items (their kinds, routes,
   cities, or parties) is scoped again before `request_planning`; a change of dates, windows,
   rooms, or budgets alone keeps the recorded wishes, so it costs no scoping request and
   changes no item's preferences text.
-| Refused at `approved`. Leaves `planning` when it publishes plan requests or an answer stays
+| At `approved`, accepted only when it adds items. Leaves `planning` when it publishes plan requests or an answer stays
   awaited; otherwise the status of the outcome of the same activation's combining
   (`proposed` or `awaiting clarification`).
 |===
@@ -1146,9 +1149,40 @@ changing its brief keeps its awaited request; a selection of an option of a reje
 is approved (choosing an earlier proposal stays allowed) and nothing further is published,
 and so is a selection of a past proposal right after a change.
 
+**Accepted items are kept.** An approval is the customer's commitment to the alternatives of
+the accepted option, and the Trip never undoes it: once an option is accepted, its items are
+*kept*. One sentence states the rule, a change must leave every accepted item as it is, and
+code checks four things for it.
+
+* `change` refuses requirements altering or removing a kept item: its kind, what is wanted,
+  its parties with their travellers and dates, or its own preferences. It accepts everything
+  else: items added, items not yet accepted altered or removed, budgets, and the free text. On
+  an `approved` trip that leaves one change of use, adding items, and a change adding none is
+  refused there.
+* A kept item is never planned again. `request_planning` passes over it whatever its brief
+  says, and every combination and every option holds its accepted alternative: the proposing
+  request shows that alternative alone for the item, marked as accepted, and `present`
+  refuses an option holding another.
+* `approve` accepts only an option holding the accepted alternative of every kept item, so an
+  option of a proposal recorded before the approval is refused once the trip holds more
+  items, and the option accepted earlier may be chosen again, which puts its requirements
+  back in force. Expiry is checked on the offers of the items not kept alone: an accepted
+  alternative is not checked again. The newly accepted option replaces the earlier one, which
+  it contains.
+* A trade-off of a question is refused by code when it would alter a kept item, as a shift in
+  days reaching one through a link would.
+
+The status says where the trip stands: `approved` while the accepted option covers every item
+of the requirements in force, and `planning`, `proposed`, or `awaiting clarification` again
+after a change adding items, until the customer chooses an option holding the kept items and
+the added ones. The rule is built in chapter 3 and shown in no act before chapter 7, where a
+kept item also holds its reservation (Operations added in later chapters, below). Undoing a
+kept item is chapter 9's cancellation.
+
 **Guards on every request about a trip.** `approve`, `reject`, and `change` each refuse with
 `booking.TripActionRefused` when the request's `customer_id` is not the trip's, and then when
-the trip is approved, at status `approved` (from ch 7 an approved trip accepts one kind of change, adding items: Operations added in later chapters, below). The customer
+the trip is at status `approved`, with one exception: a change adding items is accepted
+there (Accepted items are kept, below). The customer
 is checked first, so another customer's refusal says nothing about the trip. The Trip's mark
 ("planned again for lapsed offers since the customer's last request") is cleared when the
 Trip accepts a change or a rejection or handles a selection of its own customer; a request
@@ -1318,7 +1352,7 @@ once, and the dispatch goes to the fallback. A response with a refused call (ref
 Trip, by Pydantic's validation, or because the tool was not offered) returns the reason to the
 model, and the dispatch stops the turn at the third such response, without an error, and then
 acts as if no call had been made. The scoping turn is finished when the Trip no longer waits
-for a scope, since that turn concludes nothing. Two calls in one response: the first accepted
+for a scope, since that turn adds no event. Two calls in one response: the first accepted
 one answers, and the second is refused; the agents also ask the model for one call at a time
 (`parallel_tool_calls=False`). ADK's own limit is ten model calls for one activation, shared by
 both turns; passing it raises out of the adapter, nothing is committed or published, code's
@@ -1410,7 +1444,9 @@ proposal is published from the plans at hand.
 **A selection, case by case.** A proposal is *current* when it answers the requirements in
 force, and *past* otherwise. In this table an option is *expired* when any of its offers has
 expired; an option with offers expiring within 5 minutes and not yet expired is approved. A
-selection refused for expired offers never changes the requirements in force.
+selection refused for expired offers never changes the requirements in force. On a trip
+holding an accepted option, an option not holding the accepted alternative of every kept item
+is refused, whatever its row below (Accepted items are kept, above).
 
 [cols="1,1,1,4", options="header"]
 |===
@@ -1467,6 +1503,7 @@ selection refused for expired offers never changes the requirements in force.
   the parties, or the items changed; `request_planning`: `booking.TripChanged` with its plan
   requests (status `planning`), or, when it causes none and none is awaited,
   `booking.TripChanged` and then `combine` in the same activation (the status of its outcome).
+  On a trip holding an accepted option, the change must leave every accepted item as it is.
 * `booking.ProposalRejectionRequested`: the guards and `reject`: `booking.ProposalRejected`, then
   `combine` in the same activation (lapsed items planned again, status `planning`; or the
   proposing turn, status `proposed` or `awaiting clarification`).
@@ -1474,7 +1511,8 @@ selection refused for expired offers never changes the requirements in force.
   `approved`, or `booking.TripActionRefused` (with plan requests for the expired items of a
   current option, status `planning`; otherwise the status unchanged).
 
-A trip accumulates proposals and the customer may choose from any of them. The statuses of
+A trip accumulates proposals and the customer may choose from any of them holding the kept
+items as accepted. The statuses of
 later chapters follow these five. Chapter 8 adds
 `awaiting policy approval` and the workflow's macro-state; chapter 7 adds `reserving` and
 `reserved` after `approved`, and the rates are asked for while the trip is `reserving`.
@@ -1516,17 +1554,11 @@ them.
   `cancel` (ch 9), `request_payment`, `record_payment` (ch 10). When a reservation fails with no
   backup, the customer's change keeps the items with reservations standing, and only the other
   items are planned again.
-* **Adding items to an approved trip (from ch 7).** By the same mechanism of kept items, an
-  approved or reserved trip accepts a change that only adds items: its requirements hold
-  every item of the accepted option as it stands, the same parties, and the same free text,
-  and add one or more items, each with preferences of its own; the budgets may change. Every
-  accepted item is kept, with its accepted alternative and its reservation. Only the added
-  items are planned, the proposing turn composes options differing in the added items alone,
-  code verifies the budgets over the kept and the added items together, the selection is
-  approved as any other, and the reservation step reserves only the items with no standing
-  reservation. A change altering or removing an accepted item, a party, or the free text is
-  refused with `booking.TripActionRefused`: undoing a reservation is ch 9's cancellation.
-  Through ch 6 approval is final, since nothing is reserved yet.
+* **Kept items from chapter 7.** A kept item also holds its reservation, and the reservation
+  step reserves only the items with no standing reservation, so an item added to a reserved
+  trip is planned, proposed, chosen, and reserved alone. An item whose reservation fails with
+  no backup stops being kept, which is the partial re-plan above. Chapter 9's rebooking keeps
+  items by the same rules.
 
 === Stores and Read Models
 
@@ -1699,9 +1731,10 @@ Told to the author on 2026-12-07, and repeated in a few sentences in the ch 3 RE
   record larger with every proposal. A trip changed and proposed again without end
   would need the options to name a plan's alternative in place of copying it, or old
   proposals to be archived, and neither is built.
-* **Nothing after approval before ch 7.** On an approved trip every request is refused; a
-  change adding items is accepted from ch 7 (Operations added in later chapters), and nothing
-  alters or removes an accepted item before ch 9's cancellation.
+* **After approval, items are added and nothing else.** An accepted item is kept as accepted
+  (Accepted items are kept); altering or removing one arrives with ch 9's cancellation. Before
+  ch 7 nothing is reserved, so the offer of an accepted alternative may have expired, and it
+  is not checked again.
 
 Limits stated where they arise, above: a party's unlinked items are not checked against each
 other, and linking reads dates alone (Lining up the dates); past the build's limit, the

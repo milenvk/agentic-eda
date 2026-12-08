@@ -176,7 +176,8 @@ ch 5 (`06_customer_relations.adoc`).
    `booking.HandoffRequested` (ch 8) comes from policy escalation only (W4). `FrontDesk`
    confirms `"selection is recorded"` on `ItineraryApproved`. The Trip answers each request
    in code, after two guards (the requester is the trip's customer, and the trip is not
-   approved); every refusal of its own, the guards included, is `booking.TripActionRefused`
+   approved, except for a change adding items, under which the accepted items are kept);
+   every refusal of its own, the guards included, is `booking.TripActionRefused`
    (the requester's `customer_id` and the reason):
    - `OptionSelectionRequested`: `booking.ItineraryApproved` (the proposal's number and reference, the
      chosen option's rank, and the revision now in force, since choosing a past proposal puts
@@ -243,11 +244,11 @@ ch 5 (`06_customer_relations.adoc`).
    item's backup when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
    the customer steers a partial re-plan: every item whose reservation stands is kept, and
    only the other items are planned again, one `planning.PlanRequested` each, and proposed as
-   in step 5. By the same mechanism an approved or reserved trip accepts a change that only
-   adds items: the accepted items are kept with their reservations, only the added items are
-   planned and proposed, and after the customer's selection the step reserves only the items
-   with no standing reservation; a change altering or removing an accepted item is refused
-   (`05_data_consistency_and_state_model.adoc`, Operations added in later chapters). The Rental Car agent reacts to `FlightReserved` by pure
+   in step 5. The Trip keeps the items of an accepted option from ch 3 on
+   (`05_data_consistency_and_state_model.adoc`, Accepted items are kept), so an item added to
+   an approved or reserved trip is planned and proposed alone, and after the customer's
+   selection the step reserves only the items with no standing reservation; a change altering
+   or removing an accepted item is refused. The Rental Car agent reacts to `FlightReserved` by pure
    choreography: a pay-later `booking.CarRentalReserved` in the class asked for (a car becomes
    an item kind of the requirements when ch 7 builds it) with its
    estimated total, or `booking.CarRentalUnavailable` when no class fits; the Booking agent
