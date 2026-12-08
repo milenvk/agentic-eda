@@ -160,16 +160,16 @@ ch 5 (`06_customer_relations.adoc`).
    the customer, turns a trip reference and a proposal reference into the trip and the
    proposal's number, reads the revision from `TripsView`, and composes whole requirements
    from typed deltas (`06_customer_relations.adoc`). A selection is restated first, and
-   `booking.OptionSelected` (`trip_id`, `customer_id`, `proposal`, `rank`) is sent only when the
+   `booking.OptionSelectionRequested` (`trip_id`, `customer_id`, `proposal`, `rank`) is sent only when the
    customer's next message confirms it, under conditions enforced in code. A rejection is
-   sent as `booking.ProposalRejected` (`proposal`, the customer's reason), and a change, or a
+   sent as `booking.ProposalRejectionRequested` (`proposal`, the customer's reason), and a change, or a
    trade-off option taken, as `booking.TripChangeRequested` (the whole revised requirements,
    the revision read when they were composed, and the reason). In ch 3 the demo script writes
    these requests directly, and from ch 5 `WebPortal` publishes them itself with zero LLM
    calls. Each plan request's causation is the request that activated the Booking agent (the
    customer's request, or the answer or selection that led to a re-plan); the Trip's fact
    published in the same activation is its sibling, not its cause. The Booking agent consumes
-   none of its own published facts (`TripCreated`, `TripChanged`, and `ItineraryRejected`
+   none of its own published facts (`TripCreated`, `TripChanged`, and `ProposalRejected`
    among them), and the Planner, with one inbound request type, keeps no record of
    its plans and reacts to none of booking's facts. A question has no cap:
    `booking.ClarificationRequested` is asked as often as the trip needs, and
@@ -178,14 +178,14 @@ ch 5 (`06_customer_relations.adoc`).
    in code, after two guards (the requester is the trip's customer, and the trip is not
    approved); every refusal of its own, the guards included, is `booking.TripActionRefused`
    (the requester's `customer_id` and the reason):
-   - `OptionSelected`: `booking.ItineraryApproved` (the proposal's number and reference, the
+   - `OptionSelectionRequested`: `booking.ItineraryApproved` (the proposal's number and reference, the
      chosen option's rank, and the revision now in force, since choosing a past proposal puts
      its requirements back in force), from any proposal on the trip. A selection of an option
      whose offer has expired is refused, and when its proposal answers the requirements in
      force and no plan request is awaited, the same activation also publishes a plan request
      for each item of the option
      whose offers expired, and for no other item, and a fresh proposal follows.
-   - `ProposalRejected`: `booking.ItineraryRejected` (the proposal's number and the reason).
+   - `ProposalRejectionRequested`: `booking.ProposalRejected` (the proposal's number and the reason).
      A rejection plans nothing again but the items whose offers lapsed: the same activation
      runs a new proposing turn, told the options already rejected and the reason, and no
      rejected option may be presented. When nothing is left to propose, the answer is a
@@ -240,14 +240,20 @@ ch 5 (`06_customer_relations.adoc`).
    an expiry, each naming its item. A reservation no
    longer granted by the supplier is `booking.ReservationFailed`, naming the item; `FrontDesk` tells the customer of
    every `booking.ReservationFailed` (author, 2026-12-02). In the same activation the step falls back to the stay
-   item's backup when it carries one (`booking.HotelReserved`, delivered next), and otherwise
+   item's backup when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
    the customer steers a partial re-plan: every item whose reservation stands is kept, and
    only the other items are planned again, one `planning.PlanRequested` each, and proposed as
-   in step 5. The Rental Car agent reacts to `FlightReserved` by pure
+   in step 5. By the same mechanism an approved or reserved trip accepts a change that only
+   adds items: the accepted items are kept with their reservations, only the added items are
+   planned and proposed, and after the customer's selection the step reserves only the items
+   with no standing reservation; a change altering or removing an accepted item is refused
+   (`05_data_consistency_and_state_model.adoc`, Operations added in later chapters). The Rental Car agent reacts to `FlightReserved` by pure
    choreography: a pay-later `booking.CarRentalReserved` in the class asked for (a car becomes
    an item kind of the requirements when ch 7 builds it) with its
    estimated total, or `booking.CarRentalUnavailable` when no class fits; the Booking agent
-   records the car on the trip with `booking.CarReserved`, causation set to the car event.
+   records the car on the trip with `booking.CarReserved`, causation set to the car event. A
+   car item added after the trip's flights are reserved has no `FlightReserved` to react to;
+   its trigger is settled when ch 7 is built.
    `FrontDesk` subscribes to `ReservationFailed`, `CarRentalUnavailable`, `HotelReserved`, and
    `CarReserved` (not `FlightReserved`). The trip is now reserved: every item holds a
    reservation.
@@ -390,8 +396,8 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | 4, 5
 
 | 9. The customer's typed request
-| `booking.OptionSelected` (`proposal`, `rank`; after the customer confirms the restated
-  selection), `booking.ProposalRejected` (`proposal`, reason), or
+| `booking.OptionSelectionRequested` (`proposal`, `rank`; after the customer confirms the restated
+  selection), `booking.ProposalRejectionRequested` (`proposal`, reason), or
   `booking.TripChangeRequested` (the whole revised requirements, the revision, reason)
 | `FrontDesk` (`customer`), through its tools; the demo script in ch 3; `WebPortal` in ch 5,
   with zero LLM calls
@@ -401,7 +407,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 
 | 10. Booking checks the guards and commits
 | `booking.ItineraryApproved` (the proposal's number and reference, rank, revision),
-  `booking.ItineraryRejected` (the proposal's number, reason), `booking.TripChanged` (the
+  `booking.ProposalRejected` (the proposal's number, reason), `booking.TripChanged` (the
   requirements, revision, reason), or `booking.TripActionRefused` (the requester's
   `customer_id`, reason)
 | Booking agent, the Trip's operations in code (`approve`, `reject`, `change`)
@@ -509,7 +515,7 @@ sequenceDiagram
     deactivate PL
     BA->>BA: collect, combine, then the proposing turn
     BA->>FD: booking.ProposalReady (at list prices)
-    FD->>BA: booking.OptionSelected (after the customer confirms)
+    FD->>BA: booking.OptionSelectionRequested (after the customer confirms)
     BA->>PG: booking.ItineraryApproved
     PG->>BA: policy.PolicyCheckPassed
     BA->>NG: booking.RateNegotiationRequested (one per stay item of the accepted option)
@@ -701,10 +707,11 @@ non-converging switch), the platform's livelock guard counts turns per `correlat
 in the `GuardStateStore`, the shape of ch 11's token budget guard, and publishes
 `system.LivelockDetected`, naming the trip and the negotiation and keyed by `trip_id`. The
 Booking agent consumes it (author, 2026-12-02): it records the negotiation as abandoned on the
-Trip and publishes `servicing.CompensationRequested` again, with the entitlement recorded on
-the Trip and the reason, so the Recovery agent drafts on a request, as it always does, and the
-workflow joins the same compensation path. The Recovery agent has one inbound type. The
-counter is a guard over the workflow, not state of any aggregate.
+Trip, which the rate barrier counts as an answer, and the reservation step reserves the stay
+at its list rate (W1 step 9). The customer has accepted the rebooking by then, so an abandoned
+negotiation costs the lower rate and nothing else: no compensation is requested again, and the
+Recovery agent keeps one inbound type. The counter is a guard over the workflow, not state of
+any aggregate.
 
 *Built in:* ch 9 (on ch 8's machinery; the refund step with ch 10's payment step).
 
@@ -725,13 +732,15 @@ flowchart LR
     IP -- proposed at list prices as in W1 step 5 --> BAR[barrier]
     CD --> BAR
     BAR --> RP[booking.RebookingProposed]
+    RP -- accepted --> NG[Hotel Negotiator, replacement stay]
+    NG -- booking.RateNegotiated --> RS[reservation step, the stay at the rate reserved]
     RP -- declined --> EX[compensation step]
     EX --> FC[booking.FlightReservationCancelled]
     EX --> RF[booking.RefundRequested, ch 10]
     FC --> TC[booking.TripCancelled]
-    NG[Hotel Negotiator, replacement stay] -. loops .-> LG[Livelock guard]
-    LG -- system.LivelockDetected --> BA2[Booking agent]
-    BA2 --> CR
+    NG -. loops .-> LG[Livelock guard]
+    LG -- system.LivelockDetected --> BA2[Booking agent, negotiation abandoned]
+    BA2 -- list rate --> RS
 ----
 
 ==== The ch 9 deadlock scenario
@@ -815,7 +824,7 @@ and `EmailFrontDeskSent`; a disruptive advisory can open the W5 compensation pat
 is stateless: it publishes a detection and never a trip fact. The Booking agent's planning
 timeout (`booking.PlanningTimedOut`) and follow-up nudge share the mechanism:
 `booking.CustomerFollowUpDue`, scheduled when `ProposalReady` is published, triggers
-`booking.FollowUpRequested` (`SmsFrontDeskSent`) if no `OptionSelected`, `ProposalRejected`, or
+`booking.FollowUpRequested` (`SmsFrontDeskSent`) if no `OptionSelectionRequested`, `ProposalRejectionRequested`, or
 `TripChangeRequested` has arrived. `booking.PlanningTimedOut`, scheduled when a
 `PlanRequested` is published, fires when that request receives no `PlanProposed` in time, and
 the Booking agent then asks the customer with `booking.ClarificationRequested` under the
@@ -959,7 +968,7 @@ Conventions:
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item
-| PlanRequested | *open host.* The Booking agent, one per item whose brief differs from the brief last asked for or whose plan holds a lapsed offer, in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejected`, on a refused `OptionSelected`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language: keyed by `trip_id` and `item`, a `request_id` numbered by the Trip, `wanted` (the journeys of one ticket, or a stay, with a date window where it has one, and with its `rooms`: the customer's number, or one room per party of the item where the customer stated none), `adults` and `children` counted over the item's parties, `budget` (only a budget placed on this item), `preferences` (composed by Booking: the wishes that apply to this item, then the wishes judged across the trip, as two headed lists), and an optional `reason` | Planner (its only inbound request), audit, Observer | ch 1
+| PlanRequested | *open host.* The Booking agent, one per item whose brief differs from the brief last asked for or whose plan holds a lapsed offer, in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejectionRequested`, on a refused `OptionSelectionRequested`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language: keyed by `trip_id` and `item`, a `request_id` numbered by the Trip, `wanted` (the journeys of one ticket, or a stay, with a date window where it has one, and with its `rooms`: the customer's number, or one room per party of the item where the customer stated none), `adults` and `children` counted over the item's parties, `budget` (only a budget placed on this item), `preferences` (composed by Booking: the wishes that apply to this item, then the wishes judged across the trip, as two headed lists), and an optional `reason` | Planner (its only inbound request), audit, Observer | ch 1
 | PlanProposed | Planner; every plan immutable, keyed by `trip_id` and `item`, naming the `request_id` of the request answered, carrying at most 64 alternatives in the Planner's order, each covering the whole item with its dates, offers, and price (or none, with `unavailable_reason`), and a `note` when a must of the wishes could not be met | Booking agent (records the answer and stores the plan as a state of its own), Observer; the demo script in ch 1 and 2 | ch 1
 | PlanRequestSuperseded | Planner, when a newer request for the same item interrupts the run in progress; keyed by `trip_id` and `item`; names the abandoned request, causation the newer one | Booking agent (the Trip stopped awaiting the abandoned request when it issued the newer one, so nothing changes), audit | ch 7
 
@@ -967,12 +976,12 @@ Conventions:
 | TripRequested | *open host.* Whoever asks, in booking's published language: the demo script (ch 3), Front Desk (ch 4), `WebPortal` (ch 5), the partner adapter in V2 (ch 14); keyed by `customer_id`, the subject until a trip exists; carrying `conversation_id`, `customer_id`, and the requirements: `parties` (each numbered within the trip, with a name as a label, adults, and children), `items` (each numbered within the trip: flights or a stay, the parties it is for, each optionally with dates of its own, and preferences of its own), `budgets` (each a limit on everything, on kinds, or on items), and `preferences` (the travellers' free text) | Booking agent (validates, scopes the wishes, and records the trip), audit, Observer | ch 3
 | TripCreated | Booking agent, on recording the Trip: the store-assigned `trip_id`, `customer_id`, the trip reference generated from it, `conversation_id`, the accepted `requirements`, and their `requirements_revision`; causation `TripRequested`; the first event keyed by `trip_id`; published together with the trip's plan requests, their sibling and not their cause | Front Desk (tells the customer), the demo script in ch 3, audit, Observer | ch 3
 | TripRequestRejected | Booking agent, when the request fails the Trip's business checks; `conversation_id`, `customer_id`, and the `reason` (what is missing or wrong); keyed by `customer_id`, as the request is, since no trip was opened | Front Desk (delivers on originating channel), audit | ch 3
-| OptionSelected | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4, only after the customer confirms the restated selection), `WebPortal` (ch 5, with zero LLM calls); `trip_id`, `customer_id`, `proposal` (the proposal's number within the trip), and `rank` | Booking agent (`Trip.approve` -> `ItineraryApproved` or `TripActionRefused`) | ch 3
-| ProposalRejected | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4), `WebPortal` (ch 5); `trip_id`, `customer_id`, `proposal`, and the customer's `reason` | Booking agent (`Trip.reject` -> `ItineraryRejected` and a new proposing turn, or `TripActionRefused`) | ch 3
+| OptionSelectionRequested | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4, only after the customer confirms the restated selection), `WebPortal` (ch 5, with zero LLM calls); `trip_id`, `customer_id`, `proposal` (the proposal's number within the trip), and `rank` | Booking agent (`Trip.approve` -> `ItineraryApproved` or `TripActionRefused`) | ch 3
+| ProposalRejectionRequested | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4), `WebPortal` (ch 5); `trip_id`, `customer_id`, `proposal`, and the customer's `reason` | Booking agent (`Trip.reject` -> `ProposalRejected` and a new proposing turn, or `TripActionRefused`) | ch 3
 | TripChangeRequested | *open host.* Whoever asks: the demo script (ch 3), Front Desk (ch 4, composing whole requirements from typed deltas), `WebPortal` (ch 5); `trip_id`, `customer_id`, the whole revised `requirements`, the `requirements_revision` read when they were composed, and the `reason` | Booking agent (`Trip.change` -> `TripChanged` with its plan requests, or `TripActionRefused`) | ch 3
 | ProposalReady | Booking agent, at once on recording a proposal, each option at the list prices of its offers: `trip_id`, `customer_id`, `proposal` (its number within the trip, numbered by the Booking agent), the `proposal_reference` (the trip reference and that number), the `requirements_revision` answered, and `itineraries`: up to ten options, best first, each a trip itinerary with a `rank`, a `label`, a `rationale`, one pick per item (the alternative copied as planned), a `total` added up by code, and `gives_up` (each wish not met, in a few words; empty when every wish is met) | Front Desk, audit, Observer; the demo script in ch 3 | ch 3
 | ItineraryApproved | Booking agent, naming the proposal by `proposal` and `proposal_reference` and the chosen option by `rank`, with the `requirements_revision` now in force (choosing a past proposal puts its requirements back in force) | Front Desk, Policy Gate (from ch 8), the reservation step (from ch 7), Observer | ch 3
-| ItineraryRejected | Booking agent, naming the `proposal`, with the customer's `reason`; published for others to read, in the activation that goes on to a new proposing turn | Observer, audit | ch 3
+| ProposalRejected | Booking agent, naming the `proposal`, with the customer's `reason`; published for others to read, in the activation that goes on to a new proposing turn | Observer, audit | ch 3
 | TripChanged | Booking agent, with the `requirements` as they now stand, their `requirements_revision`, and the customer's `reason`; published together with the plan requests caused by the change, their sibling | Observer, audit | ch 3
 | ClarificationRequested | Booking agent, when no combination is valid, when the proposing turn asks instead of proposing after a rejection, when nothing further is left to propose, or on `PlanningTimedOut` (ch 8, with the cause `nothing found`, naming in `items` the items whose request was not answered, and the reason "the planner did not answer in time" in the question, where an answered item with no alternative carries planning's `unavailable_reason`): the `requirements_revision`, a `cause` filled by code (one of `over a budget`, `nothing found`, `dates do not meet`, `nothing further found`), the `items` concerned by number, the `question`, and `options`, typed trade-offs each carrying the requirements computed for it (a list of none is allowed); no cap on questions | Front Desk (delivers on originating channel), audit | ch 3
 | TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force or failing the checks; carrying the requester's `customer_id` and the `reason` | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
@@ -1026,7 +1035,7 @@ Conventions:
 
 4+e| system: the platform's technical namespace, outside the domain map
 | DutyOfCareSweepDue | EventScheduler | Duty-of-Care Monitor | ch 8
-| LivelockDetected | Livelock guard, naming the trip and the negotiation; keyed by `trip_id` | Booking agent (records the negotiation as abandoned and requests the compensation draft again) | ch 9
+| LivelockDetected | Livelock guard, naming the trip and the negotiation; keyed by `trip_id` | Booking agent (records the negotiation as abandoned; the stay is reserved at its list rate) | ch 9
 | BudgetExceeded | Token budget guard (economic circuit breaker) | Model fallback, ops | ch 11
 | ModelFallbackActivated | Model access layer (LiteLLM callback) | Observer, ops | ch 11
 | EventQuarantined | Guardrail Worker | Quarantine DLQ, security review | ch 13
@@ -1043,8 +1052,8 @@ Notes:
   envelope's `causationid` still links the events. From there both keep their shape for the whole book: the ch 1
   Planner publishes one alternative for one flights item, and the ch 2 Planner fills the same
   shape.
-* The customer's requests (`OptionSelected`, `ProposalRejected`, `TripChangeRequested`) and
-  the Booking agent's answers (`ItineraryApproved`, `ItineraryRejected`, `TripChanged`,
+* The customer's requests (`OptionSelectionRequested`, `ProposalRejectionRequested`, `TripChangeRequested`) and
+  the Booking agent's answers (`ItineraryApproved`, `ProposalRejected`, `TripChanged`,
   `TripActionRefused`) debut in ch 3 with the Booking agent: acceptance is a fact whether or not
   anything reserves on it yet, and ch 6's scenario needs rejections from ch 3. `TripConfirmed`
   debuts in ch 8, repeating the trip reference assigned at creation, and until ch 10

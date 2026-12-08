@@ -147,8 +147,8 @@ message of a known customer is one conversation turn.
   option-approval buttons (`COMPONENT_NAME=WebPortal`, zero LLM calls). The portal publishes
   booking's typed requests itself, directly onto `booking`: a click is a request, sent by a
   button and typed by no person, so it needs no conversation and no translation by
-  `FrontDesk`. Its approval button sends `OptionSelected`; any other request offered by a page
-  (`TripRequested`, `ProposalRejected`, `TripChangeRequested`) is sent the same way, in
+  `FrontDesk`. Its approval button sends `OptionSelectionRequested`; any other request offered by a page
+  (`TripRequested`, `ProposalRejectionRequested`, `TripChangeRequested`) is sent the same way, in
   booking's language.
 * **Routes:**
   - `GET /customers/{web_account_id}/trips` and
@@ -161,9 +161,9 @@ message of a known customer is one conversation turn.
     action: Literal["approve"], proposal: int, rank: int}`. Before publishing, verifies
     ownership via `TripsView` `GET /customers/{customer_id}/trips/{trip_id}` (returning HTTP `404`
     when `TripsView` returns `404`; proceeding if `TripsView` times out, because the `Trip`
-    refuses another customer's request itself). Publishes `booking.OptionSelected(trip_id,
+    refuses another customer's request itself). Publishes `booking.OptionSelectionRequested(trip_id,
     customer_id, proposal, rank)` with
-    `id = derived_id("WebPortal", f"{customer_id}:{client_action_id}", "booking.OptionSelected", 0)`.
+    `id = derived_id("WebPortal", f"{customer_id}:{client_action_id}", "booking.OptionSelectionRequested", 0)`.
     The button is the confirmation: the rule of two messages (Confirming a Selection) applies to
     a selection read from a conversation, not to a click.
 * **No broker subscription:** `FrontDesk` tells a fact only on the channel of a stored customer
@@ -566,7 +566,7 @@ types and keys.
 * **`support.SupportTicketResolved`** (`order_per="ticket_id"`, ch 4): `ticket_id: str`,
   `customer_id: int`, `trip_id: int | None = None`, `resolution: str`.
 * **Booking's requests and facts from Chapter 3:** `TripRequested`, `TripChangeRequested`,
-  `ProposalRejected`, `OptionSelected`, `TripCreated`, `TripRequestRejected`, `ProposalReady`,
+  `ProposalRejectionRequested`, `OptionSelectionRequested`, `TripCreated`, `TripRequestRejected`, `ProposalReady`,
   `ClarificationRequested`, `ItineraryApproved`, and `TripActionRefused` are Booking's language
   from Chapter 3 (`02_workflows_and_events.adoc`, the catalog), with requirements of parties,
   items, and budgets, and a proposal named by its number within the trip. `FrontDesk` and
@@ -574,7 +574,7 @@ types and keys.
   field to any of them. The two used most by Customer Relations:
 * **`booking.TripActionRefused`** (`order_per="trip_id"`, ch 3): `trip_id: int`,
   `customer_id: int`, `reason: str`.
-* **`booking.OptionSelected`** (`order_per="trip_id"`, ch 3, any caller): `trip_id: int`,
+* **`booking.OptionSelectionRequested`** (`order_per="trip_id"`, ch 3, any caller): `trip_id: int`,
   `customer_id: int`, `proposal: int`, `rank: int`. Sent by `FrontDesk` only under the
   confirmation (ch 4, Confirming a Selection) and by `WebPortal` on a click (ch 5).
 * **`booking.PlanningTimedOut`** (`order_per="trip_id"`, ch 8): `trip_id: int`,
@@ -594,12 +594,12 @@ types and keys.
     expiry comparisons are timezone-aware everywhere).
   - `customer_id: int` (required) on every event built by `BookingAgent`, with no exception
     (author, 2026-12-01): each `booking.*` fact it publishes, from `TripCreated` and
-    `TripRequestRejected` to `TripCancelled`, `ItineraryRejected`, `TripChanged`, and the
+    `TripRequestRejected` to `TripCancelled`, `ProposalRejected`, `TripChanged`, and the
     rate-negotiation request (author, 2026-12-02), reservation, approval, payment-request, and
     compensation facts included; and its scheduled
     reminders (`PlanningTimedOut`, `CustomerFollowUpDue`, and `ApprovalTimedOut`), relayed by
     the `EventScheduler`. The requests written to it (`TripRequested`, `TripChangeRequested`,
-    `ProposalRejected`, and `OptionSelected`) carry it as well, and so does every `customer.*`
+    `ProposalRejectionRequested`, and `OptionSelectionRequested`) carry it as well, and so does every `customer.*`
     event, as its key. The
     `Trip` holds the customer, so `BookingAgent` stamps the field from its own state, and
     `FrontDesk` never loads `Customer` by a missing key. One refusal takes the value from the
@@ -677,20 +677,32 @@ anchoring the turn's derived ids).
    `TripRequirements`, and stages `booking.TripRequested(conversation_id=derived_id("FrontDesk",
    anchor_event_id, "conversation", ordinal), customer_id=customer_id, ...)`. The model never
    numbers a party or an item.
-7. `change_trip(trip_reference: str, reason: str, deltas) -> dict` (ch 4): Takes the deltas of
-   a trade-off: a budget's new limit, a shift in days of an item, a number of rooms of stay
-   items, a new preferences text, and a wider date window. Python reads the requirements in
-   force and their `requirements_revision` from `TripsView`, composes the whole revised requirements with
+7. `change_trip(trip_reference: str, reason: str, deltas) -> dict` (ch 4): Takes typed
+   deltas. Five alter what the trip already holds: a budget's new limit, a shift in days of an
+   item, a number of rooms of stay items, a new preferences text, and a wider date window.
+   Four alter the trip's shape: an item added (its kind, what is wanted, the names of its
+   parties, and its own preferences where it has any, as in `open_trip_request`), an item
+   removed (by its number), a party added (its name, its adults and children, and the items
+   joined by it, each optionally with dates of its own), and a party removed (by its name,
+   from every item). Python reads the requirements in force and their `requirements_revision`
+   from `TripsView`, composes the whole revised requirements with
    `travel_agency.requirements.revised`, and stages `booking.TripChangeRequested(trip_id,
-   customer_id, requirements, requirements_revision, reason)`. Adding or removing an item or a party
-   through chat is left for later; the portal and scripts can send any requirements.
+   customer_id, requirements, requirements_revision, reason)`. A new item or party takes the
+   next number never used in the trip, given by Python and never by the model. A delta leaving
+   an item with no party, or failing any check of the `Trip`'s `open`, stages nothing and
+   returns a tool message. The `Trip` scopes the wishes again where the parties or the items
+   changed, and plans only the items whose brief changed, so an item added to a trip is
+   planned alone and proposed beside the plans already held
+   (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). Through Chapter 6 a
+   change is refused on an approved trip, as every request is; from Chapter 7 a change that
+   only adds items is accepted (Chapter 4 and `BookingAgent`, below).
 8. `take_tradeoff(trip_reference: str, option: int) -> dict` (ch 4): Takes one option of the
    trip's open clarification, read from `TripsView`. The option carries its whole
    requirements, computed by `BookingAgent`'s code, and Python stages
    `booking.TripChangeRequested` with those requirements, the clarification's `requirements_revision`, and
    the option's label as the reason.
 9. `reject_proposal(proposal_reference: str, reason: str) -> dict` (ch 4): Stages
-   `booking.ProposalRejected(trip_id, customer_id, proposal, reason)`. It is the tool for a
+   `booking.ProposalRejectionRequested(trip_id, customer_id, proposal, reason)`. It is the tool for a
    "no" about these options alone ("show me others"). Where the customer's "no" states a wish
    meant to last ("these flights depart too early", "too many stops"), the prompt tells the
    model to call `change_trip` with a new preferences text, the text in force with the wish
@@ -701,7 +713,7 @@ anchoring the turn's derived ids).
 10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Records the
     selection as pending on the `Customer` and makes the turn's reply the restatement of the
     selection, written by code (Confirming a Selection, below). It sends nothing.
-11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelected`
+11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelectionRequested`
     for the pending selection when the four conditions of the confirmation hold, and
     otherwise stages nothing and tells the model to restate.
 12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored messages before the earliest
@@ -711,7 +723,7 @@ anchoring the turn's derived ids).
     `customer.PreferencesUpdated`.
 
 A change, a rejection, and a trade-off alter no commitment, so their tools send the request
-directly. `OptionSelected` is the only booking request under the rule of two messages.
+directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
 
 An `@agent.output_validator` inspects the final prose reply against `deps.staged_requests` and
 raises `ModelRetry` whenever the reply claims a trip request, change, rejection, selection,
@@ -751,7 +763,7 @@ before.
   `proposal`, `rank`) and the `seq` of the restatement. The turn's reply is the restatement as
   code wrote it from `TripsView` (the proposal reference, the option's picks and total, and the
   wishes given up), not the model's words.
-* **`confirm_selection`** stages `booking.OptionSelected` only when all four hold:
+* **`confirm_selection`** stages `booking.OptionSelectionRequested` only when all four hold:
   1. the `Customer` loaded at the start of this turn held a pending selection;
   2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
      customer;
@@ -809,7 +821,7 @@ restate.
 == Chapter 4 and `BookingAgent`: the Trip's Refusals
 
 Chapter 4 adds no flag, no prompt, and no operation to `BookingAgent`. Every request about a
-trip sent by Customer Relations (`OptionSelected`, `ProposalRejected`, and
+trip sent by Customer Relations (`OptionSelectionRequested`, `ProposalRejectionRequested`, and
 `TripChangeRequested`) is checked by the `Trip` itself, as it is from Chapter 3
 (`05_data_consistency_and_state_model.adoc`, The Trip's Operations), and every refusal reaches
 the requester as an event. What Customer Relations relies on:
@@ -833,13 +845,16 @@ the requester as an event. What Customer Relations relies on:
    time is read through the `Trip`'s clock seam, set by the tests, and never through an
    argument of the operation.
 4. **A rejection:** `reject` refuses an unknown proposal, a past proposal, and a rejection while
-   plan requests are awaited; otherwise `ItineraryRejected` follows, and then a new proposal or
+   plan requests are awaited; otherwise `ProposalRejected` follows, and then a new proposal or
    a question.
 5. **A trip that does not exist:** a request naming one is parked by the activator, and its
    caller hears nothing (`05_data_consistency_and_state_model.adoc`).
 
-Two later moments reopen an approved trip to the customer's requests, and each is named in its
-chapter. After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
+Three later rules reopen an approved trip to the customer's requests, and each is named in its
+chapter. From Chapter 7, an approved or reserved trip accepts a change that only adds items
+(`change_trip` with items added and no other delta but a budget's): the accepted items are
+kept, and only the added ones are planned, proposed, and reserved
+(`05_data_consistency_and_state_model.adoc`, Operations added in later chapters). After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
 customer's requests again, so the customer can steer the partial re-plan: an item kept is one
 whose reservation stands, and only the other items are planned again. After
 `booking.RebookingProposed` (Chapter 9), the Trip accepts the customer's accept or decline. The
@@ -950,10 +965,10 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    preferences via `change_trip` -> `TripChangeRequested` (a new preferences text, scoped
    again by `BookingAgent`), verifies quote validity via `get_trip` (`TripsView` `/mcp`),
    selects an option of any unexpired accumulated proposal via `propose_selection` and confirms
-   it in her next message via `confirm_selection` -> `OptionSelected` -> `ItineraryApproved`,
+   it in her next message via `confirm_selection` -> `OptionSelectionRequested` -> `ItineraryApproved`,
    and reaches `status = "confirmed"` on `TripConfirmed` in Chapter 8+ (or `TripActionRefused`
    when returning after `Offer.valid_until` in Variation 1a, or a `WebPortal` click publishing
-   `OptionSelected` in Variation 1b). Every message is stored before its turn runs. Its trip
+   `OptionSelectionRequested` in Variation 1b). Every message is stored before its turn runs. Its trip
    part, up to the approval, is walked in `07_scenarios.adoc`, Walk 1.
 2. **Scenario 2 (Three interleaved trips of one customer):** One message opens three
    `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
@@ -978,8 +993,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    the Tokyo one"` calls `TripsView` `list_customer_trips(customer_id=1)`, detects two matching
    expired Tokyo inquiries, stages zero events, and names both trips on Email.
 5. **Scenario 5 (Concurrent two-channel race on one trip):** A `WebPortal` click
-   (`OptionSelected`) and an Email change (`TripChangeRequested`) serialize on the trip's
-   lane. When `OptionSelected` wins first, the trip is approved, and the change is refused by
+   (`OptionSelectionRequested`) and an Email change (`TripChangeRequested`) serialize on the trip's
+   lane. When `OptionSelectionRequested` wins first, the trip is approved, and the change is refused by
    the `Trip`'s approved guard with `TripActionRefused`, told on Email. When the change wins
    first (Variation 5b), the selected proposal becomes a past proposal, and the selection of
    its valid option is approved, putting that proposal's requirements back in force; late
