@@ -4,10 +4,12 @@ A first node reads what is wanted and routes to the flights specialist or the st
 specialist. Each specialist is a planner node, a search, a validator, and a rank node. The
 planner node turns the travellers' wishes into the limits of the search, a limit only for a
 wish stated as a must. The search asks the supplier in code, on every day of a window, and
-searches again without a limit that found nothing. The validator checks three things in
-code, never with a model: that offers are still valid, that a journey departs after the one
-before it lands, and a budget placed on the item. The rank node asks the model which offers
-to put first, and code puts every other offer after them, cheapest first.
+searches again without a limit that found nothing; a window of more than three days either
+way is searched on no day, and its plan has no alternative. The validator checks two things
+in code, never with a model: that offers are still valid, and that a journey departs after
+the one before it lands. A budget placed on the item removes no offer and reorders none:
+the Booking agent judges whether an alternative is over it. The rank node asks the model
+which offers to put first, and code puts every other offer after them, cheapest first.
 
 The model judges twice, in the brief and in the order. Code fetches, checks, prices, and
 carries every fact, so a price or a flight time in a plan is never retyped by a model.
@@ -30,12 +32,14 @@ from agentic_eda.hydration import Hydration
 from travel_agency.events.planning import (
     Alternative,
     FlightItem,
+    FlightsWanted,
     Money,
     Offer,
     OriginDestination,
     PlanProposed,
     PlanRequested,
     StayItem,
+    StayWanted,
     Ticket,
 )
 
@@ -46,6 +50,7 @@ CAP = 64  # the most alternatives a plan holds
 LISTED = 100  # the most whole tickets shown to the order step; above it, each journey's offers
 FIRST = 10  # the most offers named by the order step to put first
 FIRST_PER_JOURNEY = 5  # the same, for each journey, when journeys are listed apart
+WIDEST = 3  # the most days either way of a day asked for, in a window searched by the Planner
 EVENT_BYTES = 524_288 - 4_096  # an event's data at most: 512 KB, less room for its envelope
 
 Ask = Callable[..., Awaitable[BaseModel]]
@@ -123,10 +128,12 @@ def build_graph(*, ask: Ask, airline: Airline, hotels: Hotels, hydration: Hydrat
         # The checkpoint is kept per item, so a new request starts from a clean state.
         fresh = PlannerState(request=state.request)
         fresh.context = await hydration.context_for(str(state.request.trip_id))
+        fresh.unavailable = _too_wide(state.request.wanted)
         return {name: getattr(fresh, name) for name in PlannerState.model_fields if name != "request"}  # fmt: skip
 
     def specialist(state: PlannerState) -> str:
-        return "flights_planner" if state.request.wanted.kind == "flights" else "stay_planner"
+        kind = "flights" if state.request.wanted.kind == "flights" else "stay"
+        return f"{kind}_rank" if state.unavailable else f"{kind}_planner"  # a window too wide: no search
 
     async def flights_planner(state: PlannerState) -> dict:
         brief, briefed = await _brief(ask, "brief_flights", FlightsBrief, NO_FLIGHTS_LIMIT, state)
@@ -160,7 +167,7 @@ def build_graph(*, ask: Ask, airline: Airline, hotels: Hotels, hydration: Hydrat
         .add_node("stay_validator", _validate_stays)
         .add_node("stay_rank", stay_rank)
         .add_edge(START, "route")
-        .add_conditional_edges("route", specialist, ["flights_planner", "stay_planner"])
+        .add_conditional_edges("route", specialist, ["flights_planner", "stay_planner", "flights_rank", "stay_rank"])  # fmt: skip
         .add_edge("flights_planner", "flights_search")
         .add_edge("flights_search", "flights_validator")
         .add_edge("flights_validator", "flights_rank")
@@ -253,9 +260,6 @@ async def _validate_flights(state: PlannerState) -> dict:
     if limit is not None and tickets.total(cheapest) > limit:
         notes.append(f"No ticket was found for {limit} or less, the most allowed by the wishes, so dearer tickets are planned.")  # fmt: skip
         limit = None
-    budget = request.budget
-    if budget and not _within(budget, tickets.total(cheapest)):
-        return {"unavailable": f"No ticket fits the item's budget of {budget.amount} {budget.currency}: the cheapest found costs {tickets.total(cheapest)} {budget.currency}."}  # fmt: skip
     return {"found": layers, "price_limit": limit, "notes": notes}
 
 
@@ -265,12 +269,10 @@ async def _rank_flights(ask: Ask, state: PlannerState) -> PlanProposed:
         return _plan(request, [], state.notes, state.unavailable)
     notes, by_model = list(state.notes), None
     layers = state.found
-    budget = request.budget
     search = _Search()
 
     def fits(ticket: tickets.Ticket) -> bool:
-        cost = tickets.total(ticket)
-        return (state.price_limit is None or cost <= state.price_limit) and (budget is None or _within(budget, cost))  # fmt: skip
+        return state.price_limit is None or tickets.total(ticket) <= state.price_limit
 
     asked = [[o for o in layer if o.departs.date() == day] for layer, day in zip(layers, state.asked_days, strict=True)]  # fmt: skip
     nonstop = [[o for o in layer if o.stops == 0] for layer in asked]
@@ -290,8 +292,8 @@ async def _rank_flights(ask: Ask, state: PlannerState) -> PlanProposed:
             lines = [_ticket_line(code, ticket) for code, ticket in codes.items()]
             prompt = "order" if len(listed) <= CAP else "order_cut"
             order, by_model = await _order(ask, prompt, item=item, wishes=request.preferences, count=len(listed), offers="\n".join(lines), keep=FIRST, cap=CAP)  # fmt: skip
-            for choice in order[:FIRST]:
-                if choice.code in codes and tickets.ids(codes[choice.code]) not in chosen:
+            for choice in _named(order, codes, FIRST):
+                if tickets.ids(codes[choice.code]) not in chosen:
                     chosen[tickets.ids(codes[choice.code])] = choice.reason
                     ordered.append(codes[choice.code])
         ordered += [ticket for ticket in listed if tickets.ids(ticket) not in chosen]
@@ -305,9 +307,13 @@ async def _rank_flights(ask: Ask, state: PlannerState) -> PlanProposed:
                 journey = int(choice.code[1:].split("-")[0]) - 1
                 if codes[choice.code] not in named[journey] and len(named[journey]) < FIRST_PER_JOURNEY:
                     named[journey].append(codes[choice.code])
-        for ticket in await search.take(named, CAP, tickets.price, fits):
-            chosen[tickets.ids(ticket)] = BUILT_FROM_NAMED
-            ordered.append(ticket)
+        if any(named):
+            # For a journey with no offer named, every offer of the journey is used, cheapest first.
+            built_from = [offers or layer for offers, layer in zip(named, asked, strict=True)]
+            reason = BUILT_FROM_NAMED if all(named) else BUILT_FROM_NAMED_AND_CHEAPEST
+            for ticket in await search.take(built_from, CAP, tickets.price, fits):
+                chosen[tickets.ids(ticket)] = reason
+                ordered.append(ticket)
         ordered += await search.take(asked, CAP, tickets.price, lambda t: fits(t) and tickets.ids(t) not in chosen)  # fmt: skip
 
     # Across a window: the cheapest ticket of each other combination of dates, cheapest first.
@@ -427,12 +433,6 @@ def _validate_stays(state: PlannerState) -> dict:
             offers = within
         else:
             notes.append(f"No stay was found for {limit} or less, the most allowed by the wishes, so dearer stays are planned.")  # fmt: skip
-    budget = request.budget
-    if budget:
-        cheapest = min(o.total.amount for o in offers)
-        offers = [o for o in offers if _within(budget, o.total.amount)]
-        if not offers:
-            return {"unavailable": f"No stay fits the item's budget of {budget.amount} {budget.currency}: the cheapest found costs {cheapest} {budget.currency}."}  # fmt: skip
     return {"stays": offers, "notes": notes}
 
 
@@ -459,8 +459,8 @@ async def _rank_stays(ask: Ask, state: PlannerState) -> PlanProposed:
         lines = [_stay_line(code, offer) for code, offer in codes.items()]
         prompt = "order" if len(listed) <= CAP else "order_cut"
         order, by_model = await _order(ask, prompt, item=_item_text(request), wishes=request.preferences, count=len(listed), offers="\n".join(lines), keep=FIRST, cap=CAP)  # fmt: skip
-        for choice in order[:FIRST]:
-            if choice.code in codes and codes[choice.code].offer_id not in chosen:
+        for choice in _named(order, codes, FIRST):
+            if codes[choice.code].offer_id not in chosen:
                 chosen[codes[choice.code].offer_id] = choice.reason
                 ordered.append(codes[choice.code])
     ordered += [offer for offer in listed if offer.offer_id not in chosen]
@@ -493,6 +493,15 @@ async def _order(ask: Ask, prompt: str, **variables) -> tuple[list[Choice], bool
         log.exception("the order was set by price, since the model could not be reached")
         return [], False
     return order.choices, True
+
+
+def _named(order: list[Choice], codes: dict, n: int) -> list[Choice]:
+    """The first n choices naming a listed code, each code once: a code never listed is passed over first."""  # fmt: skip
+    named: dict[str, Choice] = {}
+    for choice in order:
+        if choice.code in codes and choice.code not in named:
+            named[choice.code] = choice
+    return list(named.values())[:n]
 
 
 def _weighing(briefed: bool, by_model: bool | None, limited: bool) -> list[str]:
@@ -555,6 +564,7 @@ NO_LIMIT_SET = "The brief, written from the wishes, set no limit on the search."
 ORDER_NOT_WEIGHED = "The travellers' wishes were not weighed for the order: the model could not be reached, so the offers are ordered by price."  # fmt: skip
 ORDER_WEIGHED = "The offers named by the model for the wishes are put first, and the others follow cheapest first."  # fmt: skip
 BUILT_FROM_NAMED = "A ticket of the flights named first by the model for the travellers' wishes."
+BUILT_FROM_NAMED_AND_CHEAPEST = "A ticket of the flights named first by the model for the travellers' wishes; on a journey with no flight named, its flights are taken cheapest first."  # fmt: skip
 RATIONALE = {
     "cheapest": "The lowest total of every alternative on the dates asked for.",
     "fastest": "The least time travelling of every ticket on the dates asked for.",
@@ -742,6 +752,29 @@ def _stay_line(code: str, offer: HotelOffer) -> str:
 # Small helpers
 
 
+def _too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
+    """Why the item's window is too wide for the Planner to search, or None.
+
+    The Trip checks a window too; this guard keeps a huge window from the supplier searches.
+    Only numbers of days are compared, so no date arithmetic is done on a huge number of days.
+    """
+    said = f"The Planner does not search a window of more than {WIDEST} days either way of a day"
+    if wanted.kind == "flights":
+        for journey in wanted.journeys:
+            before, after = journey.days_before or 0, journey.days_after or 0
+            if before > WIDEST or after > WIDEST:
+                return f"{said}: the journey from {journey.origin} to {journey.destination} may depart {before} days before {journey.departure_date} and {after} days after it."  # fmt: skip
+        return None
+    ends = [
+        ("begin", wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in),  # fmt: skip
+        ("end", wanted.earliest_check_out or wanted.check_out, wanted.latest_check_out or wanted.check_out),  # fmt: skip
+    ]
+    for end, first, last in ends:
+        if (last - first).days > 2 * WIDEST:
+            return f"{said}: the stay in {wanted.city} may {end} on any of {(last - first).days + 1} days, from {first} to {last}."  # fmt: skip
+    return None
+
+
 def _window(journey: OriginDestination) -> list[date]:
     """Each possible day of departure: the day asked for, or each day of its window."""
     return _days(
@@ -770,10 +803,6 @@ def _limit(amount: float | None, notes: list[str]) -> Decimal | None:
     except ValidationError:
         notes.append(f"The price limit written from the wishes, {amount}, is no amount of money, so the plan has no price limit.")  # fmt: skip
         return None
-
-
-def _within(budget: Money, cost: Decimal) -> bool:
-    return cost <= budget.amount
 
 
 def _stay_price(offer: HotelOffer) -> Decimal:

@@ -180,6 +180,39 @@ async def test_above_100_tickets_at_most_five_offers_of_each_journey_named_by_th
             assert not flight.offer.offer_id.startswith("N2-") or flight.offer.offer_id.endswith("-FLEX")
 
 
+async def test_above_100_tickets_a_journey_with_no_offer_named_keeps_the_models_picks_for_the_others(
+    model, airline, hotels
+):
+    model.pick = lambda codes: ["J1-02", "J2-03"]  # none named for the third journey
+
+    plan = await planned(graph(model, airline, hotels), request(THREE_JOURNEYS))
+
+    first = plan.alternatives[:8]  # one ticket for each of the third journey's eight offers
+    assert {ids(a)[:2] for a in first} == {("N1-NYCMAD-1001-FLEX", "N2-MADLIS-1004-BASIC")}
+    assert [ids(a)[2] for a in first] == [
+        "C1-LISNYC-1008-BASIC", "C2-LISNYC-1008-BASIC", "C1-LISNYC-1008-FLEX", "C2-LISNYC-1008-FLEX",
+        "N1-LISNYC-1008-BASIC", "N2-LISNYC-1008-BASIC", "N1-LISNYC-1008-FLEX", "N2-LISNYC-1008-FLEX",
+    ]  # fmt: skip
+    assert {a.rationale for a in first} == {planner_graph.BUILT_FROM_NAMED_AND_CHEAPEST}
+    assert plan.alternatives[8].basis == "cheapest"  # then every other ticket, by price
+
+
+async def test_codes_never_listed_are_passed_over_before_the_first_ten_are_taken(model, airline, hotels):
+    never_listed = [f"T{n}" for n in range(100, 110)]
+    model.pick = lambda codes: never_listed + [codes[40], codes[7], codes[63]]
+
+    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+
+    assert [a.rationale for a in plan.alternatives[:3]] == ["T41 suits them", "T08 suits them", "T64 suits them"]  # fmt: skip
+
+    never_listed = [f"S{n}" for n in range(100, 110)]
+    model.pick = lambda codes: never_listed + [codes[5], codes[2], codes[7]]
+
+    plan = await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
+
+    assert [a.rationale for a in plan.alternatives[:3]] == ["S06 suits them", "S03 suits them", "S08 suits them"]  # fmt: skip
+
+
 async def test_an_offer_code_never_listed_is_passed_over(model, airline, hotels):
     model.pick = lambda codes: ["T99", "J1-01", "t03", "", codes[4]]
 
@@ -256,14 +289,53 @@ async def test_a_window_lists_one_ticket_per_other_date_combination_cheapest_fir
     assert plan.alternatives[:4] == on_asked
 
 
-async def test_a_window_of_four_days_is_searched_and_planned_like_any_other(model, airline, hotels):
-    # A window of at most three days is the Trip's check: the Planner plans the window as sent.
-    window = flights(journey("NYC", "LIS", "2026-10-05", 4, 4))
+async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search(model, airline, hotels):
+    # A window of at most three days is the Trip's check; the Planner guards its own search too.
+    window = flights(journey("NYC", "LIS", "2026-10-05", 4, 0))
 
     plan = await planned(graph(model, airline, hotels), request(window))
 
-    assert {day for *_, day, _ in airline.searches} == {date(2026, 10, 1) + timedelta(days=n) for n in range(9)}  # fmt: skip
+    assert plan.alternatives == []
+    assert "does not search a window of more than 3 days" in plan.unavailable_reason
+    assert airline.searches == []
+
+    eight_days_to_begin = stay(earliest_check_in="2026-09-27", latest_check_in="2026-10-04")
+    plan = await planned(graph(model, airline, hotels), request(eight_days_to_begin, item=2), "[1,2]")
+
+    assert plan.alternatives == []
+    assert "does not search a window of more than 3 days" in plan.unavailable_reason
+    assert hotels.asked == []
+
+
+async def test_a_window_of_three_days_either_way_is_searched(model, airline, hotels):
+    window = flights(journey("NYC", "LIS", "2026-10-05", 3, 3))
+
+    plan = await planned(graph(model, airline, hotels), request(window))
+
+    assert {day for *_, day, _ in airline.searches} == {date(2026, 10, 2) + timedelta(days=n) for n in range(7)}  # fmt: skip
     assert plan.alternatives and plan.unavailable_reason is None
+
+    # A party joining two nights later, with a window of two days: five days to begin.
+    later = stay(check_out="2026-10-08", earliest_check_in="2026-10-01", latest_check_in="2026-10-05")
+    plan = await planned(graph(model, airline, hotels), request(later, item=2), "[1,2]")
+
+    assert {q.check_in for q in hotels.asked} == {date(2026, 10, 1) + timedelta(days=n) for n in range(5)}  # fmt: skip
+    assert plan.alternatives and plan.unavailable_reason is None
+
+
+async def test_a_window_of_a_huge_number_of_days_raises_nothing(model, airline, hotels):
+    window = flights(journey("NYC", "LIS", "2026-10-05", 10**9, 10**9))
+
+    plan = await planned(graph(model, airline, hotels), request(window))
+
+    assert plan.alternatives == [] and plan.unavailable_reason
+    assert airline.searches == []
+
+    from_the_first_day = stay(earliest_check_in="0001-01-01", latest_check_out="9999-12-31")
+    plan = await planned(graph(model, airline, hotels), request(from_the_first_day, item=2), "[1,2]")
+
+    assert plan.alternatives == [] and plan.unavailable_reason
+    assert hotels.asked == []
 
 
 # Stays
@@ -494,17 +566,25 @@ async def test_a_stay_must_on_the_area_is_applied_by_code_and_dropped_when_nothi
 # The validator
 
 
-async def test_a_budget_placed_on_the_item_is_checked_by_code(model, airline, hotels):
-    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP, budget=1000))
+async def test_a_budget_below_every_offer_neither_drops_nor_reorders_an_alternative(model, airline, hotels):
+    # Whether an alternative is over the item's budget is the Booking agent's judgement.
+    model.pick = lambda codes: [codes[-1], codes[1]]
 
-    assert plan.alternatives and all(a.total.amount <= 1000 for a in plan.alternatives)
+    without = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    below = await planned(graph(model, airline, hotels), request(ROUND_TRIP, budget=500))
 
+    assert min(totals(without.alternatives)) == Decimal("800.00")
+    assert len(below.alternatives) == 64 and below.unavailable_reason is None
+    assert below.alternatives == without.alternatives  # every one, in the same order
+    assert below.note == without.note
 
-async def test_an_item_no_offer_fits_the_budget_of_has_no_alternative_and_says_why(model, airline, hotels):
-    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP, budget=500))
+    without = await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
+    below = await planned(graph(model, airline, hotels), request(stay(), item=2, budget=100), "[1,2]")
 
-    assert plan.alternatives == []
-    assert "500.00 USD" in plan.unavailable_reason and "800.00 USD" in plan.unavailable_reason
+    assert min(totals(without.alternatives)) == Decimal("210.00")
+    assert len(below.alternatives) == 8 and below.unavailable_reason is None
+    assert below.alternatives == without.alternatives
+    assert below.note == without.note
 
 
 async def test_an_expired_offer_is_never_put_forward(model, airline, hotels):
@@ -733,7 +813,9 @@ async def test_both_suppliers_are_asked_for_the_whole_party(model, airline, hote
 async def test_a_new_request_for_the_same_item_starts_from_a_clean_state(model, airline, hotels):
     compiled = graph(model, airline, hotels)
 
-    first = await planned(compiled, request(ROUND_TRIP, budget=500))
+    airline.flies_on = set()
+    first = await planned(compiled, request(ROUND_TRIP))
+    airline.flies_on = None
     from_toronto = flights(journey("YTO", "LIS", "2026-10-01"), journey("LIS", "YTO", "2026-10-04"))
     second = await planned(compiled, request(from_toronto, event_id="req-2"))
 

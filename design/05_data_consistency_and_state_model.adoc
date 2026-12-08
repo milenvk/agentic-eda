@@ -1791,6 +1791,9 @@ Repeated in a few sentences in the ch 3 README:
   alternative per item named, never a choice between two shapes of the trip.
 * **A price spanning items is not modelled.** Each alternative is priced on its own item, and
   an option's total is their sum.
+* **One currency.** A budget and an offer's price are compared as amounts, with no conversion:
+  the simulated suppliers price in one currency, and a budget stated in another is compared
+  as if it were in that one.
 * **Code verifies days and budgets,** not times of day, places, or whether a wish is met. A
   flight's landing time is not checked against a stay, and whether an option meets a wish is
   the model's reading, stated in its `gives_up`.
