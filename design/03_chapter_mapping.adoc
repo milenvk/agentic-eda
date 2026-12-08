@@ -103,7 +103,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   customer channel and write booking's typed requests (`booking.TripRequested` with the
   parties, the items, the budgets, and the travellers' words, then `booking.OptionSelectionRequested`,
   `booking.ProposalRejectionRequested`, and `booking.TripChangeRequested`), in four acts, one
-  script-service each, as planned before the chapter is mapped: `demo` (two parties, several
+  script-service each, every act on fixed dates (the application's flexible dates are named
+  in one sentence and shown by no act of this chapter): `demo` (two parties, five
   items, wishes of both parties, one scoping turn, one plan request per item, one proposing
   turn whose options give up wishes, a selection), `demo-change` (a budget below the cheapest
   combination, a question with typed trade-offs, the trade-off of one shared room taken as a
@@ -117,7 +118,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the Trip, each kept as a Plan; code's combinations and the proposing turn: `ProposalReady`
   (carrying the proposal reference, the trip reference and the proposal's number; up to ten options, each with
   the wishes given up) or `ClarificationRequested` (typed trade-offs, and a cause filled by
-  code); a date window on a journey planned in one round; the customer's typed requests and
+  code); the customer's typed requests and
   the Trip's answers (`OptionSelectionRequested` to `ItineraryApproved`, `ProposalRejectionRequested` to
   `ProposalRejected` and a new proposing turn, `TripChangeRequested` to `TripChanged` with its
   plan requests, and `TripActionRefused` for every refusal, the guards included); the
@@ -138,10 +139,21 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   through the same activator, a framework's session as working memory, the agent traits in one
   table; the open-host request (booking's requests, with ch 1 and 2's `planning.PlanRequested`
   named as the first instance); built here and taught as a pattern in ch 5: the version check
-  and its rerun, settling the answers of several items of one trip; present in the library
+  and its rerun, settling the answers of several items of one trip, named in two sentences
+  where the store is introduced, visible in the first act's output, and explained in the
+  README; present in the library
   and not taught until ch 10: outbound ids derived from the inbound event, and `max_attempts`
-  unbounded. The chapter's sections, and where they show the scoping turn
-  and a refused commit, are settled when the chapter is mapped
+  unbounded. The chapter keeps three ideas (the Trip is the business's state, changed only
+  through its operations; the model proposes and code decides; the agent acts only by
+  publishing) and five sections: the workflow; the Trip; reasoning over the Trip, where "how
+  to act" teaches the scoping turn and then the proposing turn, and "when to reason" holds
+  one measured comparison, a rule alone against the model proposing; the practical section;
+  the summary. A trip of items for parties is the example and not a lesson. Built here and
+  named only in the README's limits: how dates line up, how combinations are computed and
+  cut, the cap of the proposing request, planning again for expired offers, how a rejected
+  option is recognised, a change after approval, and the fallback of a model turn. The
+  measured cost and time of the turns are ch 11's, and the lesson that an agent advances by
+  consuming its own event is ch 4's
 
 | 4
 | Workflow
@@ -172,7 +184,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   read-only `TripsView` `/mcp` lookups answered in one turn); a message stored by one
   activation with no model and handled by a second, on the Front Desk's own
   `customer.ChatCustomerReceived`, so the message is in the store before the model runs, and a
-  turn answers its own message only; typed requests published when crossing into `booking`,
+  turn answers its own message only (an agent advancing by consuming its own event, the
+  lesson taught here); typed requests published when crossing into `booking`,
   `destination`, or `support` (the tools' Python fills the customer, converts the references,
   reads the revision, and composes whole requirements from typed deltas, so the Booking agent
   reads no conversation); a trip named to the customer and to the model by its trip
@@ -394,7 +407,9 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the shared supplier client (opened by the Airline Reservation System sim's slow-vendor mode,
   its open state an observation to the agent)
 | Token backpressure, economic circuit breaking, model fallbacks, per-dependency circuit
-  breaking with the open state as an observation
+  breaking with the open state as an observation; the measured cost and time of the Booking
+  agent's and the Planner's model turns, and the three ways of handling the travellers'
+  free-text wishes compared (a rule alone, the whole text, the wishes scoped per item)
 
 | 12
 | Layer
