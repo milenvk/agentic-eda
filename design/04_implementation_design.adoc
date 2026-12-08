@@ -1402,9 +1402,33 @@ what each agent requires of a model, and which models were measured on which ste
   by a route, each agent checks at start whether its route lists every argument relied on by
   the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
-  tell, and starts. The Planner refuses to start on a route without `response_format`.
+  tell, and starts. The Planner refuses to start on a route without `response_format`. The
+  check is a lookup and not an observation: on the `gemini/` route it lists
+  `parallel_tool_calls`, which LiteLLM then leaves out with no error.
+* **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
+  each provider, and on a local Ollama). The retries need the package `tenacity`: without
+  it LiteLLM retries nothing and still reports two retries, so every component setting
+  `num_retries` names `tenacity` among its own dependencies, and a unit test counts the
+  requests of a failing stand-in. With it, a failing call is sent three times on
+  `anthropic/`, `gemini/`, and `ollama_chat/`, and five times on `openai/`, where the
+  client's own two retries come first. A route's base address is set by its environment
+  variable (`OPENAI_API_BASE`, `ANTHROPIC_API_BASE`, `GEMINI_API_BASE`, `OLLAMA_API_BASE`)
+  and never passed as an argument, since a fallback named by a string inherits an address
+  passed that way. `max_tokens` arrives on every route under the route's own name. No
+  temperature is sent where none is set, except on `gemini/`, where LiteLLM adds one.
+  `parallel_tool_calls=False` arrives on `openai/` and `anthropic/`, is left out on
+  `ollama_chat/` by `drop_params`, and is left out on `gemini/` in silence, so on those two
+  routes one call a turn rests on the tool refusing a second call. The Planner's
+  `response_format` arrives on all four routes, each in its own form; on `anthropic/` it
+  becomes a forced tool call.
 * **A model call that raises** (a provider down, a rate limit, a model not found) is tried
-  again twice, then sent to the agent's fallback model where one is set. When that fails
+  again twice, then sent to the agent's fallback model where one is set (the fallback
+  receives the same request, in its own route's shape). When every model of the chain has
+  failed, LiteLLM raises a plain `Exception`, so the agent's handler wraps the model call
+  alone and catches `Exception`, and cannot tell a rate limit from a missing model. With a
+  fallback set, the retries run over the whole chain (fourteen requests for one model and
+  one fallback on `openai/`), and every model call of a turn starts again at the first
+  model: a dead first model costs its retries on each call, which is ch 11's subject. When that fails
   too, or none is set, the Booking agent and the Planner answer by their rule and say in the
   answer that the wishes were not weighed: the scoping turn records the whole text as one
   wish judged across the trip; the proposing turn presents the combinations computed by
@@ -1420,6 +1444,14 @@ what each agent requires of a model, and which models were measured on which ste
   argument missing, returns Pydantic's error to the model and the turn goes on; an argument
   unknown to the schema is dropped in silence at the top level, and refused inside a nested
   object declaring `extra="forbid"`, as the Trip's argument models do.
+* **A tool parameter filled by a model is flat.** A union of two classes told apart by
+  `kind`, as an item's `wanted` is in the contracts, does not survive every route as a tool
+  parameter: on `gemini/` LiteLLM sends the field with no schema at all. So a tool's
+  parameters are a class of the tool's own, flat, with the `kind` tag and the fields of both
+  cases optional, and code builds the contract's class from it and returns Pydantic's error
+  to the model where the fields do not fit the tag. The contracts keep their unions. A
+  component handing a tool schema to LiteLLM hands it a copy each call, since LiteLLM
+  changes the object on the `gemini/` route and PydanticAI would send the changed one again.
 
 What each agent asks of its model, and its largest request:
 
@@ -1467,8 +1499,9 @@ five items, with the answers fixed in code before any run):
 * `.env.example`'s uncommented block names `gemini/gemini-4-hydrogen`,
   measured on choosing from a list only, not on scoping, ordering, or proposing.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
-  runs, a proposing request of 82 alternatives; the times are upper bounds, since other work
-  ran on the machine):
+  runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
+  a laptop that was running other work and throttling itself, and are to be measured again
+  before any is quoted):
 ** `qwen4:35b-a3b` with reasoning off: the first option right in 22 of 36 runs with every
    offer in one proposing request (20 of 24 base runs, 2 of 12 tough ones), and in 27 of 36
    with the wishes scoped per item and the Planner keeping five offers an item; the scope
