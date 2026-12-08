@@ -123,8 +123,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the Trip's answers (`OptionSelectionRequested` to `ItineraryApproved`, `ProposalRejectionRequested` to
   `ProposalRejected` and a new proposing turn, `TripChangeRequested` to `TripChanged` with its
   plan requests, and `TripActionRefused` for every refusal, the guards included); the
-  Trip's rule of kept items (an approved trip takes added items and nothing else), built here
-  and shown in no act before ch 7; the
+  Trip's one record per item and its one function of open items (every item, until ch 7's
+  reservations; a change on an approved trip reopens it); the
   trip-booking workflow end to end for the first time
 | The business state and the agent: the Trip as the business's state and not the agent's memory,
   the aggregate (one identity, a consistency boundary, invariants, intent-named operations), a
@@ -295,8 +295,9 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
   customer steers a partial re-plan; the customer is told of the failed hold in both cases);
   the partial re-plan on items (an item kept is one whose reservation stands, and only the
-  other items are planned again), and an item added to an approved or reserved trip,
-  reserved alone, the first act to show ch 3's rule of kept items; planning keyed by the item: the
+  other items are planned again), and an item added to a reserved trip, reserved alone: both
+  from one rule, an item holding an active reservation is fixed and every other item is open;
+  the Reservation on the item's record; planning keyed by the item: the
   Planner's own request type declared interrupting for its key, the trip and the item, the
   older request answered with `planning.PlanRequestSuperseded` (through the transactional
   `LaneInbox`); `FrontDesk`'s

@@ -98,7 +98,7 @@ reference is the trip reference, a dash, and the proposal's number within the tr
 | 6. A trip that does not fit
 | Anna, Web Chat
 | Wishes met by no option together; a budget below every combination and its question; a
-  lasting "no" sent as a change; an item added to an approved trip, the accepted items kept
+  lasting "no" sent as a change; an item added to an approved trip, which reopens it
 |===
 
 == Walk 1: One Trip in One Chat
@@ -160,7 +160,7 @@ an approval is walked in Walks 3 and 4.
   trip 1) (`06`, Conversational Tools). The Booking agent's guards pass and the revision is the one
   in force; the free text changed, so the scoping turn runs again, and the activation
   publishes `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each
-  item whose brief changed, committed with the Trip. The Planner answers, the activation
+  item whose brief changed (or whose offers lapsed), committed with the Trip. The Planner answers, the activation
   recording the last answer runs the proposing turn, and `booking.ProposalReady` carries
   `4SZLCW-2` (`02`, W1 step 7; `05`, The operations).
 . *Anna checks whether the first offer is still valid.* `FrontDesk`'s `get_trip` reads
@@ -214,7 +214,7 @@ once (`05`, Multiple Replicas of the Same Writer).
   the turn's `change_trip` sends a shift of one day as `booking.TripChangeRequested` (key:
   trip 2). Dates alone changed, so the Booking agent runs no scoping turn: it publishes
   `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each item
-  whose brief changed, the shift moving the items linked to the one shifted (`05`, The
+  whose brief changed (or whose offers lapsed), the shift moving the items linked to the one shifted (`05`, The
   operations; Lining up the dates). The reply, longer than 160 characters, goes back by SMS as
   two segments, `1/2` and `2/2` (`06`, `FrontDesk`; `SmsChannel`).
 . *Anna selects from the first proposal by email.* While the items are planned again, she
@@ -311,8 +311,8 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
   asked for and answered as in steps 4 to 6, then `booking.HotelReserved` at the rate reserved,
   told to Anna. The Trip accepts her requests again by a status open to
   the customer, added in ch 7 (`05`, What each event leads to in chapter 3), and its `approve`
-  approves a second time under the rule of kept items: the option holds the flights item as
-  accepted (`05`, Accepted items are kept). The run ends with trip 3
+  approves a second time under the rule of reserved items: the option holds the flights item
+  as reserved (`05`, Operations added in later chapters). The run ends with trip 3
   reserved, both holds in place.
   The human fixed it.
 
@@ -558,39 +558,38 @@ Walks 1 and 5 are.
 
 . *Anna chooses.* She selects an option of `C9HXNE-3`, the selection is restated, and she
   confirms it in her next message: `booking.OptionSelectionRequested` (key: trip 7; proposal
-  3), then `booking.ItineraryApproved` with revision 4 in force. The option's items are now
-  kept, and the Trip is `approved` (as in Walk 1, steps 13 and 14; `05`, Accepted items are
-  kept).
+  3), then `booking.ItineraryApproved` with revision 4 in force. The Trip is `approved`, and
+  nothing is fixed: no item holds a reservation (as in Walk 1, steps 13 and 14; `05`, Open
+  items and reserved items).
 . *Anna adds a day trip.* Her turn's `change_trip` takes an item added, a round-trip ticket
-  from Barcelona to Palma on one day inside the stay, for both parties; Python numbers it 3,
-  the next number never used in the trip, and stages `booking.TripChangeRequested` with
-  revision 4 (`06`, Conversational Tools, tool 7).
-. *The accepted items are kept.* On an `approved` trip the guard accepts a change only when it
-  adds items, and `change` refuses one altering a kept item; this one leaves items 1 and 2 as
-  they are. The items changed, so the scoping turn runs again; `request_planning` passes over
-  the kept items whatever their briefs say, and the activation publishes
-  `booking.TripChanged` (revision 5) with one `planning.PlanRequested`, for item 3 alone; the
-  Trip is `planning` again (`05`, Accepted items are kept; The Trip's status; `06`, Chapter 4
-  and `BookingAgent`: the Trip's Refusals).
-. *Only the added item is proposed, and the selection is approved again.* After the
-  Planner's answer, the proposing request shows each kept item's accepted alternative alone,
-  marked as accepted, and `present` refuses an option holding another: the options of
-  `C9HXNE-4` differ in item 3 alone. Anna selects and confirms one. `approve` accepts only an
-  option holding the accepted alternative of every kept item, checks expiry on item 3's offers
-  alone, and answers `booking.ItineraryApproved` naming proposal 4 with revision 5 in force;
-  the new accepted option replaces the earlier one, which it contains, and the Trip is
-  `approved` again (`05`, Accepted items are kept).
+  from Barcelona to Palma on one day inside the stay, for both parties; Python gives it the
+  number 3, the next number never used in the trip, read from `TripsView`, and stages
+  `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
+. *The change reopens the trip.* A change is accepted on an `approved` trip like any other.
+  The items changed, so the scoping turn runs again, and the activation publishes
+  `booking.TripChanged` (revision 5) with a `planning.PlanRequested` for item 3, and for an
+  earlier item only where its brief changed or its offers have lapsed; the Trip is `planning`
+  again (`05`, Open items and reserved items; The Trip's status; `06`, Chapter 4 and
+  `BookingAgent`: the Trip's Refusals).
+. *A proposal of the whole trip, and the choice made again.* After the Planner's answers the
+  proposing turn runs over every item, since every item is open, and its request names the
+  option accepted before the change as Anna's earlier choice; the prompt asks the model to
+  keep those alternatives where they are still offered. `booking.ProposalReady` carries
+  `C9HXNE-4`; Anna selects and confirms an option, and `booking.ItineraryApproved` names
+  proposal 4 with revision 5 in force: the Trip is `approved` again (`05`, Open items and
+  reserved items; What the proposing turn is sent).
 
-The rule of kept items is built in chapter 3, and no chapter's act shows it before chapter 7,
-which adds the reservation: a kept item also holds its reservation, so the reservation step
-reserves the added item alone (`05`, Operations added in later chapters).
+Before chapter 7 an approval fixes nothing, so an added item reopens the whole trip. Chapter 7
+adds the reservation: an item holding an active reservation is fixed, so on a reserved trip
+the same request plans, proposes, and reserves the added item alone (`05`, Operations added in
+later chapters).
 
 *What the design supplies:* a budget naming several items kept out of every item's brief, so
 that lowering it plans nothing; the cause of a question found by code, its wording and
 trade-offs by the model, and each trade-off's requirements computed and checked by code; a
 trade-off taken as an ordinary change; a lasting "no" sent as a change of the preferences
-text, and every rejection's reason shown to every later proposing turn of the trip; kept items
-passed over by planning and fixed in every option.
+text, and every rejection's reason shown to every later proposing turn of the trip; a change
+on an approved trip handled as any other, with the earlier choice shown to the proposing turn.
 
 *What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, the stay's
 preferences text holding both wishes and the ticket's neither; a wish in the `gives_up` of
@@ -598,9 +597,11 @@ preferences text holding both wishes and the ticket's neither; a wish in the `gi
 `booking.ClarificationRequested` with the cause `over a budget`, no trade-off's limit below the
 cheapest combination's total; no `planning.PlanRequested` between the trade-off's change and
 `C9HXNE-2`; after the lasting "no", no `booking.ProposalRejected` and a
-`planning.PlanRequested` for item 1 holding the new wish; after the added item, exactly one
-`planning.PlanRequested`, for item 3; and the second `booking.ItineraryApproved` naming
-proposal 4, an option holding the alternatives accepted with proposal 3. With the scripted
+`planning.PlanRequested` for item 1 holding the new wish; after the added item, a `planning.PlanRequested` for item 3, the Trip's status `planning`,
+then `proposed`, and a second `booking.ItineraryApproved` naming proposal 4. The case of the
+accepted offers lapsed before the item is added (a `planning.PlanRequested` for items 1 and 2
+as well, and no stall) is checked on the Trip with a set clock, not on this walk's stack,
+which moves no clock. With the scripted
 model choosing the plain rejection: one `booking.ProposalRejected`, no `planning.PlanRequested`
 after it, and the reason stored with proposal 2's rejected options. It covers no scenario of
 design 06.
