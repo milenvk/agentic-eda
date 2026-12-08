@@ -231,15 +231,16 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   and the travellers' preferences in their own words), the time of the statement, the wishes
   as scoped, and the options rejected by the customer while it was in force, with the reason
   and the time; per
-  item the brief last asked for, the plan request awaited, and the last request answered; its
+  item one record (the plan request awaited with its brief, the plan recorded with the brief answered by it, and from ch 7 the item's reservations); its
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options; the accepted option and a copy of its alternatives;
   its status, stored and set by its operations (through ch 3 new, planning, proposed,
   awaiting clarification, or approved; from later chapters also awaiting policy
   approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the
-  customer named in ch 7 and ch 9); from later chapters its Traveler entities, its Reservation entities (one per
-  item of the accepted option: kind, supplier reference, status pending, hold, confirmed, or cancelled, hold
-  expiry, price, the negotiated rate where one was won), and
+  customer named in ch 7 and ch 9); from later chapters its Traveler entities, its Reservation entities (kept on the record of their item, several over time and at most one
+  active: the alternative reserved, supplier reference, status pending, hold, confirmed, cancelled, or failed, hold
+  expiry, price, the negotiated rate where one was won; an item with an active reservation is
+  reserved and fixed, and every other item is open to planning), and
   from ch 10 a Payment entity (provider reference, amount, status, never card data). Beside
   the Trip, each of planning's answers is a Plan, a state of its own (`plans` table)
   identified by its `request_id`, created with the Trip when the Booking agent records it,
@@ -410,6 +411,12 @@ classDiagram
         price
         valid_until
     }
+    class Reservation {
+        status
+        supplier_reference
+        hold_expiry
+        rate
+    }
     Trip "1" *-- "1..*" RequirementsRevision
     RequirementsRevision "1" *-- "1" Requirements
     RequirementsRevision "1" *-- "0..*" Wish
@@ -417,6 +424,8 @@ classDiagram
     Requirements "1" *-- "1..*" TripItem
     Requirements "1" *-- "0..*" Budget
     TripItem "1" *-- "1..*" Participation
+    TripItem "1" o-- "0..*" Reservation : from ch 7, at most one active
+    Reservation "1" --> "1" Alternative : the one reserved
     Trip "1" *-- "0..*" Proposal
     Proposal "0..*" --> "1" RequirementsRevision : answers
     Proposal "1" *-- "1..10" TripItinerary
@@ -1154,10 +1163,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   plans nothing again except items holding lapsed offers. On `TripChangeRequested` it refuses a
   change composed against an older revision, puts the new requirements in force (scoped again
   where the free text, the parties, or the items change), and publishes `TripChanged` together
-  with the plan requests of every item with a changed brief. Every request about a trip is
+  with the plan requests of every item with a changed brief or lapsed offers. Every request about a trip is
   refused with `TripActionRefused` when its `customer_id` is not the trip's, and then when the
-  trip is approved, except a change adding items: the items of an accepted option are kept as
-  accepted, a rule built in ch 3 and first shown in ch 7. A
+  trip is approved, except a change, which reopens the trip: every item is open to planning
+  until it holds an active reservation (ch 7). A
   `planning.PlanRequestSuperseded` answers a request no longer awaited by the Trip and changes
   nothing. It runs the reservation step from ch 7 as intent-named aggregate operations: it
   first publishes one `booking.RateNegotiationRequested` per stay item of the accepted option,
@@ -1168,7 +1177,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   option's total never rises), on `ReservationFailed` reserves the
   stay item's backup where one exists, by rule and with no LLM call (`FrontDesk` tells the
   customer of every failed hold; with no backup the customer steers a partial re-plan, in which
-  an item kept is one with a standing reservation, and only the other items are planned again; an item added to an approved trip is reserved alone, under ch 3's rule of kept items), and records the car
+  an item kept is one with a standing reservation, and only the other items are planned again; an item with an active reservation is fixed, so an item added to a reserved trip is planned, proposed, and reserved alone), and records the car
   (`CarReserved`). From ch 8 it owns the trip's workflow: macro-state in
   the `StateStore`, the wait for `policy.PolicyCheckPassed` or the manager's decision,
   `ApprovalRequested` through the outbox with the approval brief composed by a sub-agent (the

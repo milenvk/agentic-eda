@@ -405,11 +405,16 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
 * **What a trip read returns:** the trip as the `Trip` holds it, under its trip reference: its
   status (`05_data_consistency_and_state_model.adoc`, The Trip's status), its
   parties and items by number (the requirements in force, each item with its kind, what is
-  wanted, and its parties), its budgets, its `requirements_revision` (the number of the requirements in
+  wanted, its parties, and from Chapter 7 its active reservation where it holds one), the next
+  number never used for an item and for a party of the trip, counted over every requirements
+  revision, its budgets, its `requirements_revision` (the number of the requirements in
   force, named by every change), its proposals by number with their proposal references and
   options (each option's pick per item, its total, and the wishes given up), the open
   clarification (its question, cause, items, typed trade-off options, and requirements revision) when the
-  trip awaits an answer, and the accepted option once approved. Each proposal carries
+  trip awaits an answer, and the accepted option while its proposal names the requirements
+  revision in force (the status `approved`, and from Chapter 7 the statuses following it)
+  and at no other time: on a trip reopened by a change the earlier choice is not returned, so
+  no reader takes it for a choice that stands. Each proposal carries
   `quotes_valid_until: AwareDatetime | None` (the earliest `valid_until` among the offers of its
   options) and `is_expired: bool` evaluated against current UTC time. On request, the trip's
   plans are included (`include_plans`, M14): the states of the `plans` table, read through
@@ -689,14 +694,18 @@ anchoring the turn's derived ids).
    from `TripsView`, composes the whole revised requirements with
    `travel_agency.requirements.revised`, and stages `booking.TripChangeRequested(trip_id,
    customer_id, requirements, requirements_revision, reason)`. A new item or party takes the
-   next number never used in the trip, given by Python and never by the model. A delta leaving
+   next number never used in the trip, read from `TripsView` and never counted from the
+   requirements in force, since an item dropped by an earlier change keeps its number; the
+   number is given by Python and never by the model. A delta leaving
    an item with no party, or failing any check of the `Trip`'s `open`, stages nothing and
    returns a tool message. The `Trip` scopes the wishes again where the parties or the items
-   changed, and plans only the items whose brief changed, so an item added to a trip is
-   planned alone and proposed beside the plans already held
-   (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). On a trip holding an
-   accepted option, the `Trip` accepts a change leaving every accepted item as it is, so an
-   approved trip takes added items and nothing else (Chapter 4 and `BookingAgent`, below).
+   changed, and plans only the items whose brief changed or whose offers lapsed, so an item
+   added to a trip with offers still valid is planned alone and proposed beside the plans
+   already held
+   (`05_data_consistency_and_state_model.adoc`, The Trip's Operations). A change on an approved
+   trip is accepted like any other and reopens the trip: the customer chooses again (Chapter 4
+   and `BookingAgent`, below). The tool's result says when the trip was approved, and the
+   prompt asks the model to tell the customer that the choice will be made again.
 8. `take_tradeoff(trip_reference: str, option: int) -> dict` (ch 4): Takes one option of the
    trip's open clarification, read from `TripsView`. The option carries its whole
    requirements, computed by `BookingAgent`'s code, and Python stages
@@ -829,9 +838,8 @@ the requester as an event. What Customer Relations relies on:
 
 1. **The guards, before anything else:** `approve`, `reject`, and `change` each refuse with
    `TripActionRefused` when the request's `customer_id` is not the trip's, and then when the
-   trip is approved, with one exception: a change adding items is accepted there, and the
-   accepted items are kept (`05_data_consistency_and_state_model.adoc`, Accepted items are
-   kept). The
+   trip is approved, with one exception: a change is accepted there and reopens the trip
+   (`05_data_consistency_and_state_model.adoc`, Open items and reserved items). The
    customer is checked first, so another customer's refusal says nothing about the trip, and
    the refusal carries the requester's `customer_id`, so it reaches the one who asked and
    tells the trip's owner nothing. A refusal is returned as the event, never raised, so the
@@ -853,16 +861,19 @@ the requester as an event. What Customer Relations relies on:
 5. **A trip that does not exist:** a request naming one is parked by the activator, and its
    caller hears nothing (`05_data_consistency_and_state_model.adoc`).
 
-An approved trip takes one request of the customer's from Chapter 3 on: a change adding items
-(`change_trip` with items added), under which the accepted items are kept and only the added
-ones are planned and proposed. No act shows it before Chapter 7, where the added items are
-also reserved alone. Two later moments reopen an approved trip further, and each is named in
-its chapter. After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
+An approved trip takes one request of the customer's from Chapter 3 on: a change. Before
+Chapter 7 nothing is reserved, so the change reopens the whole trip: it is planned where its
+briefs changed or its offers lapsed, proposed, and chosen again, the proposing turn shown the
+option accepted before as the customer's earlier choice. From Chapter 7 an item holding an
+active reservation is fixed, a change altering one is refused, and only the open items are
+planned, proposed, and reserved (`05_data_consistency_and_state_model.adoc`, Open items and
+reserved items). Two later moments concern reserved trips, and each is named in its chapter.
+After `booking.ReservationFailed` with no backup (Chapter 7), the Trip accepts the
 customer's requests again, so the customer can steer the partial re-plan: an item kept is one
 whose reservation stands, and only the other items are planned again. After
 `booking.RebookingProposed` (Chapter 9), the Trip accepts the customer's accept or decline. The
-guard refuses a request about a trip with nothing awaiting the customer, never a request asked
-for by the workflow.
+guard refuses a selection or a rejection on a trip with nothing awaiting the customer, never a
+request asked for by the workflow, and never a change, which reopens an approved trip.
 
 == Outbound Channel Routing Matrix
 
@@ -997,8 +1008,10 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    expired Tokyo inquiries, stages zero events, and names both trips on Email.
 5. **Scenario 5 (Concurrent two-channel race on one trip):** A `WebPortal` click
    (`OptionSelectionRequested`) and an Email change (`TripChangeRequested`) serialize on the trip's
-   lane. When `OptionSelectionRequested` wins first, the trip is approved, and the change, which alters
-   accepted items, is refused by the `Trip` with `TripActionRefused`, told on Email. When the change wins
+   lane. When `OptionSelectionRequested` wins first on the current proposal, the trip is approved, and the change then reopens
+   it (a click on a past proposal moves the revision, and the change is then refused as stale and told on Email): `TripChanged`, with plan requests where the change causes any, and a new proposal, told
+   on Email, the channel of the change; the portal page shows the reopened trip on its next
+   read of `TripsView`. When the change wins
    first (Variation 5b), the selected proposal becomes a past proposal, and the selection of
    its valid option is approved, putting that proposal's requirements back in force; late
    answers to the change's plan requests publish nothing. The portal page shows either outcome
@@ -1017,8 +1030,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `items` naming the items whose request was not answered and its question giving the reason
    "the planner did not answer in time", where an answered item with no alternative carries
    planning's `unavailable_reason`; `adults = 0` fails inside
-   `open_trip_request`; a selection, a rejection, or a change altering an accepted item on an
-   approved trip returns `TripActionRefused` from the `Trip`.
+   `open_trip_request`; a selection or a rejection on an approved trip returns
+   `TripActionRefused` from the `Trip`.
 8. **Scenario 8 (Edge duplicates, non-raising DLQ safety, multi-replica outbox, and live relay):**
    Principal-scoped `derived_id("ChatChannel", "1:cmsg-1", ...)` vs `"2:cmsg-1"` isolates Anna (`1`)
    from David (`2`); the handled-event note under `"FrontDesk:customers"` drops a repeated
