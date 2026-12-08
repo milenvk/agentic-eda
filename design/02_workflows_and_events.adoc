@@ -108,7 +108,7 @@ ch 5 (`06_customer_relations.adoc`).
    above it the Planner curates, always keeping the cheapest, the fastest, and the best
    value on the dates asked for. A `note` says when a must of the wishes could not be met,
    and a plan with no alternative carries an `unavailable_reason` when the search finds no
-   inventory. The Planner keeps no record of its plans: the Booking agent records each answer
+   inventory or the item's window is wider than the Planner searches. The Planner keeps no record of its plans: the Booking agent records each answer
    on the Trip and stores the plan as a state of its own, and the Trip collects the answers
    until none is awaited.
 4. **No rate is negotiated before the customer chooses** [7]. The proposal is published at

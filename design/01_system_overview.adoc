@@ -198,7 +198,8 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   a stay a StayItem (hotel, the number of rooms and their type, the nights, rate plan,
   cancellation terms, optionally a backup, itself a StayItem with a backup of its own where
   one is known), every item carrying its Offer (supplier, offer id, price, validity); or none,
-  with an `unavailable_reason`, when the suppliers offer nothing. The Planner keeps no record of
+  with an `unavailable_reason`, when the suppliers offer nothing or the item's window is wider
+  than the Planner searches. The Planner keeps no record of
   its plans: the plans stored by booking are the only record. Activity and car are item kinds
   named by the design and added to the contract when something can plan them.
   `PlanProposed` is the one completion event, for every kind of item; the flights and stays
@@ -1065,13 +1066,17 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   nothing runs again without that limit, and the plan's note says that the must could not be
   met. The order: the rank node is sent the offers found, each with a code, and the
   preferences text, and names up to ten offers to put first, best first, each with a
-  one-sentence reason; code places the named offers first and the others after them, cheapest
+  one-sentence reason (a code never listed is passed over before the first ten are taken); code places the named offers first and the others after them, cheapest
   first. A plan holds at most 64 alternatives: under that cap every offer found is put forward
   in that order and nothing is dropped; above it the first 64 are kept, always including the
   cheapest, the fastest, and the best value on the dates asked for. A ticket may mix fare
   brands, one per journey. Above 100 whole tickets, the rank node is sent each journey's offers
   and names up to five per journey, and code builds the tickets from the named offers, then
-  from the others. With a window, a specialist searches every date of the window, and after
+  from the others; where the model names no offer for a journey, the first tickets are built
+  from the offers named for the other journeys and from every offer of that journey, cheapest
+  first. The Planner guards its own search: a journey's window of more than three days either way, or
+  a stay's range at either end of more than seven days, is searched on no day and answered
+  with a plan with no alternative and its reason. With a window, a specialist searches every date of the window, and after
   the alternatives on the dates asked for lists the cheapest ticket of each other combination of
   dates, cheapest first; a stay's hotels are taken from the whole window and ordered by their
   distance in days from the dates asked for, then by price. A plan request for a stay always
@@ -1083,8 +1088,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   the stay item. Code sets each alternative's basis (cheapest; fastest, the least total time of
   the ticket's journeys; best value, the cheapest ticket of nonstop journeys or the cheapest
   stay of at least four stars), and the validator checks the order of the journeys (a journey
-  departs after the one before it lands), a budget placed on the item, and the offers'
-  validity. So a price or a flight time in a plan is never retyped by a model. A plan
+  departs after the one before it lands) and the offers' validity. A budget placed on the item
+  removes no offer, reorders none, and is never the reason for a plan with no alternative: the
+  brief is shown it with the rest of the request, and the Booking agent judges whether an
+  alternative is over it. So a price or a flight time in a plan is never retyped by a model. A plan
   over 512 KB is cut from the end of its list, and a supplier offering nothing ends in a plan
   with no alternative and its reason. When a model call raises and no fallback model answers,
   the Planner writes no limit, orders by price, and its note says that the wishes were not
