@@ -42,10 +42,10 @@ services:
       dockerfile: components/booking_agent/Dockerfile
     command: ["pytest", "tests", "-q"]
 
-  tests-itinerary-planner:
+  tests-planner:
     build:
       context: ../..
-      dockerfile: components/itinerary_planner/Dockerfile
+      dockerfile: components/planner/Dockerfile
     command: ["pytest", "tests", "-q"]
 
   tests-airline-reservation-system:

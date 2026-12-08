@@ -13,17 +13,20 @@ from .consumer import SOURCE, record
 # One subscription per event type the system has so far; chapter 4 replaces this list
 # with a single subscribe-all.
 EVENT_TYPES = [
+    event_types.PLAN_REQUESTED,
+    event_types.PLAN_PROPOSED,
     event_types.TRIP_REQUESTED,
     event_types.TRIP_REQUEST_REJECTED,
     event_types.TRIP_CREATED,
-    event_types.ITINERARY_REQUESTED,
-    event_types.ITINERARY_PROPOSED,
+    event_types.OPTION_SELECTION_REQUESTED,
+    event_types.PROPOSAL_REJECTION_REQUESTED,
+    event_types.TRIP_CHANGE_REQUESTED,
     event_types.PROPOSAL_READY,
-    event_types.CUSTOMER_REPLIED,
     event_types.ITINERARY_APPROVED,
-    event_types.ITINERARY_REJECTED,
+    event_types.PROPOSAL_REJECTED,
     event_types.TRIP_CHANGED,
     event_types.CLARIFICATION_REQUESTED,
+    event_types.TRIP_ACTION_REFUSED,
 ]
 
 

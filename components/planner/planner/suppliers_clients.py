@@ -5,13 +5,14 @@ graph never sees a supplier's field names.
 """
 
 import os
+from decimal import Decimal
 
 import httpx
 from mcp import Client as McpClient
 
-from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination, Stay
+from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination
 
-from .suppliers import Airline, FlightOffer, HotelOffer, Hotels
+from .suppliers import Airline, FlightOffer, HotelOffer, Hotels, StayQuestion, TooFewRooms
 
 AIRLINE = "Airline Reservation System"
 HOTELS = "Hotel Reservation System"
@@ -55,7 +56,7 @@ class HotelsClient:
         self._url = url
 
     async def availability(
-        self, stay: Stay, adults: int, children: list[Child]
+        self, stay: StayQuestion, adults: int, children: list[Child]
     ) -> list[HotelOffer]:
         question = {
             "city": stay.city,
@@ -68,7 +69,8 @@ class HotelsClient:
         async with McpClient(self._url) as client:
             result = await client.call_tool("search_availability", question)
         if result.is_error:
-            raise LookupError(result.content[0].text)
+            reason = result.content[0].text
+            raise (TooFewRooms if "do not fit" in reason else LookupError)(reason)
         return [_hotel_offer(stay.city, offer) for offer in result.structured_content["offers"]]
 
 
@@ -90,9 +92,15 @@ def _flight_offer(offer: dict) -> FlightOffer:
         segments=segments,
         stops=len(segments) - 1,
         fare_conditions=", ".join(_in_words(rule) for rule in offer["fareRules"]),
-        price=Money(amount=offer["price"]["total"], currency=offer["price"]["currency"]),
+        price=_money(offer["price"]["total"], offer["price"]["currency"]),
         valid_until=offer["expiresAt"],
     )
+
+
+def _money(amount: float, currency: str) -> Money:
+    """A supplier's price, given as a number, read once into an exact amount from its shortest
+    decimal text: 814.87 is 814.87, and never 814.8699999999999."""
+    return Money(amount=Decimal(repr(amount)), currency=currency)
 
 
 def _in_words(rule: dict) -> str:
@@ -111,6 +119,7 @@ def _hotel_offer(city: str, offer: dict) -> HotelOffer:
         city=city,
         hotel=offer["hotel"],
         area=offer["area"],
+        stars=offer["stars"],
         rooms=offer["rooms"],
         room=offer["room"],
         check_in=offer["check_in"],
@@ -118,7 +127,7 @@ def _hotel_offer(city: str, offer: dict) -> HotelOffer:
         rooms_left=offer["rooms_left"],
         rate_plan=offer["rate_plan"],
         cancellation=offer["cancellation"],
-        total=Money(amount=offer["total"], currency=offer["currency"]),
+        total=_money(offer["total"], offer["currency"]),
         valid_until=offer["expires_at"],
     )
 
@@ -138,7 +147,7 @@ class _NotConnected:
         self._refuse()
 
     async def availability(
-        self, stay: Stay, adults: int, children: list[Child]
+        self, stay: StayQuestion, adults: int, children: list[Child]
     ) -> list[HotelOffer]:
         self._refuse()
 

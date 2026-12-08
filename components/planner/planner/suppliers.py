@@ -1,20 +1,22 @@
-"""What the Planner asks of its suppliers, and the offers they answer with."""
+"""The Planner's questions to its suppliers, and the offers given in answer."""
 
 from datetime import date, datetime
 from typing import Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination, Stay
+from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination
 
 
 class FlightOffer(BaseModel):
+    """One journey on the flights serving it, at one fare."""
+
     offer_id: str
     supplier: str
     segments: list[FlightSegment]  # in travel order
     stops: int
     fare_conditions: str
-    price: Money
+    price: Money  # for every traveller together
     valid_until: datetime
 
     @property
@@ -27,11 +29,14 @@ class FlightOffer(BaseModel):
 
 
 class HotelOffer(BaseModel):
+    """One hotel's rooms for one stay, on one rate plan."""
+
     offer_id: str
     supplier: str
     city: str
     hotel: str
     area: str
+    stars: int
     rooms: int
     room: str
     check_in: date
@@ -39,8 +44,21 @@ class HotelOffer(BaseModel):
     rooms_left: int
     rate_plan: str
     cancellation: str
-    total: Money
+    total: Money  # for every room and every night together
     valid_until: datetime
+
+
+class StayQuestion(BaseModel):
+    """One question to the hotels: a city, the nights, and the rooms."""
+
+    city: str
+    check_in: date
+    check_out: date
+    rooms: int = Field(ge=1)
+
+
+class TooFewRooms(LookupError):
+    """The hotels refused the number of rooms as too few for the travellers."""
 
 
 class Airline(Protocol):
@@ -51,5 +69,5 @@ class Airline(Protocol):
 
 class Hotels(Protocol):
     async def availability(
-        self, stay: Stay, adults: int, children: list[Child]
+        self, stay: StayQuestion, adults: int, children: list[Child]
     ) -> list[HotelOffer]: ...

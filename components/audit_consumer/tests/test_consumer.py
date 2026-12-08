@@ -36,3 +36,13 @@ async def test_record_appends_one_line_per_event(tmp_path):
 
     lines = open(log_path).read().splitlines()
     assert [json.loads(line)["id"] for line in lines] == ["event-1", "event-2"]
+
+
+def test_it_subscribes_to_every_event_type_the_system_has():
+    """Through chapter 3 a subscription names one type, so the list follows the catalog."""
+    from audit_consumer.__main__ import EVENT_TYPES
+    from travel_agency import event_types
+
+    declared = {value for name, value in vars(event_types).items() if name.isupper()}
+    assert sorted(EVENT_TYPES) == sorted(declared)
+    assert len(EVENT_TYPES) == len(set(EVENT_TYPES)) == 14  # two of planning, twelve of booking

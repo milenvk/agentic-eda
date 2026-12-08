@@ -139,8 +139,8 @@ def event(*args, order_per: str | tuple[str, ...] | None = None):
 
     As a decorator, on a class of your own::
 
-        @event(ITINERARY_PROPOSED, order_per="trip_id")
-        class ItineraryProposed(EventContract): ...
+        @event(PROPOSAL_READY, order_per="trip_id")
+        class ProposalReady(EventContract): ...
 
     As a function, on a class you do not own, which comes back as a subclass an agent
     still receives as an instance of its own class::

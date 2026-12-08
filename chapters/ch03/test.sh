@@ -11,7 +11,7 @@ suites=(
     tests-travel-agency
     tests-supplier-world
     tests-booking-agent
-    tests-itinerary-planner
+    tests-planner
     tests-airline-reservation-system
     tests-hotel-reservation-system
     tests-audit-consumer

@@ -1,7 +1,7 @@
 """Example events and a state for the library's own tests, so the suite needs no application.
 
-The events are a small copy of the book's running example: a request, and the proposal
-answering it. The offer is a state whose operations are a model's tools in the tests of an
+The events are a small copy of the book's running example: a request for a plan, and the
+plan answering it. The offer is a state whose operations are a model's tools in the tests of an
 activation's answer.
 """
 
@@ -10,25 +10,25 @@ from pydantic import BaseModel, Field
 from agentic_eda.contracts import EventContract, event
 from agentic_eda.state import Refused
 
-ITINERARY_REQUESTED = "planning.ItineraryRequested"
-ITINERARY_PROPOSED = "planning.ItineraryProposed"
+PLAN_REQUESTED = "planning.PlanRequested"
+PLAN_PROPOSED = "planning.PlanProposed"
 
 
-@event(ITINERARY_REQUESTED, order_per="trip_id")
-class ItineraryRequested(EventContract):
+@event(PLAN_REQUESTED, order_per="trip_id")
+class PlanRequested(EventContract):
     trip_id: str
     origin: str
     adults: int = Field(ge=1)
 
 
-@event(ITINERARY_PROPOSED, order_per="trip_id")
-class ItineraryProposed(EventContract):
+@event(PLAN_PROPOSED, order_per="trip_id")
+class PlanProposed(EventContract):
     trip_id: str
-    itineraries: list[str] = Field(min_length=1, max_length=3)
+    alternatives: list[str] = Field(min_length=1, max_length=3)
 
 
 REQUEST = {"trip_id": "trip-1", "origin": "NYC", "adults": 2}
-PROPOSAL = {"trip_id": "trip-1", "itineraries": ["by way of Madrid", "nonstop"]}
+PROPOSAL = {"trip_id": "trip-1", "alternatives": ["by way of Madrid", "nonstop"]}
 
 
 OFFER_MADE = "booking.OfferMade"

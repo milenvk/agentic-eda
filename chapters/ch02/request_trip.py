@@ -1,10 +1,12 @@
-"""The customer's seat: asks planning for itineraries, and waits for the proposal as an event.
+"""The customer's seat: asks planning for the plan of every item of a trip, and waits for each
+plan as an event.
 
-A request starts a workflow. The script generates the workflow's `correlationid`, and the Planner's
-activator copies it to everything the request causes, so a proposal is matched to its
-request by that label alone. The request's class names the trip's id as the field its
-order is kept within, so `publish_fact` sets it as the `partitionkey`: one trip's events
-stay in order, and two trips never wait for each other.
+A trip starts a workflow. The script generates the workflow's `correlationid`, and the
+Planner's activator copies it to everything caused by the requests. Each plan names the
+request answered as its `causationid`, so a plan is matched to its request by that alone.
+The request's class names the trip and the item as the fields keeping its order, so
+`publish_fact` sets both as the `partitionkey`: one item's events stay in order, and the
+items of a trip, like two trips, never wait for each other.
 """
 
 import asyncio
@@ -13,45 +15,66 @@ from datetime import date
 from uuid import uuid4
 
 from agentic_eda import console
-from agentic_eda.broker import WireEvent, EventBroker
+from agentic_eda.broker import EventBroker, WireEvent
 from agentic_eda.connect import event_broker
 from agentic_eda.publishing import publish_fact
-from travel_agency.event_types import ITINERARY_PROPOSED
+from travel_agency.event_types import PLAN_PROPOSED
 from travel_agency.events.planning import (
-    ItineraryProposed,
-    ItineraryRequested,
-    Money,
+    FlightsWanted,
     OriginDestination,
-    Stay,
+    PlanProposed,
+    PlanRequested,
+    StayWanted,
 )
 
 SOURCE = "RequestTripScript"
+SHOWN = 5  # the alternatives listed of each plan; the audit record holds every one
 
 # The demo's own output is the show; keep client libraries to real errors.
 console.quiet_client_logs()
 
 
-def lisbon_trip() -> ItineraryRequested:
-    """The running example: New York to Lisbon for two, with three days in Madrid on the way."""
+def lisbon_trip() -> list[PlanRequested]:
+    """The running example: New York to Lisbon for two, with three days in Madrid on the way.
+
+    Three items: the flights on one ticket, and a stay in each city.
+    """
     trip_id = new_trip_id()
-    return ItineraryRequested(
-        trip_id=trip_id,
-        request_id=f"{trip_id}-1",  # the trip's first request; from chapter 3 the Trip numbers them
-        origin_destinations=[
+    flights = FlightsWanted(
+        kind="flights",
+        journeys=[
             journey("NYC", "MAD", date(2027, 5, 10)),
             journey("MAD", "LIS", date(2027, 5, 13)),
             journey("LIS", "NYC", date(2027, 5, 17)),
         ],
-        stays=[
-            Stay(city="MAD", check_in=date(2027, 5, 10), check_out=date(2027, 5, 13), rooms=1),
-            Stay(city="LIS", check_in=date(2027, 5, 13), check_out=date(2027, 5, 17), rooms=1),
-        ],
-        adults=2,
-        children=[],
-        budget=Money(amount=3500, currency="USD"),
-        preferences="Quiet, walkable neighbourhoods. We would take a stop to save real money.",
-        car_class=None,
     )
+    madrid = StayWanted(kind="stay", city="MAD", check_in=date(2027, 5, 10), check_out=date(2027, 5, 13), rooms=1)  # fmt: skip
+    lisbon = StayWanted(kind="stay", city="LIS", check_in=date(2027, 5, 13), check_out=date(2027, 5, 17), rooms=1)  # fmt: skip
+    return [
+        plan_request(trip_id, 1, flights, 2, wishes("We would take a stop to save real money."), []),  # fmt: skip
+        plan_request(trip_id, 2, madrid, 2, wishes("Quiet, walkable neighbourhoods."), []),
+        plan_request(trip_id, 3, lisbon, 2, wishes("Quiet, walkable neighbourhoods."), []),
+    ]
+
+
+def plan_request(trip_id, item, wanted, adults, preferences, children, budget=None) -> PlanRequested:
+    return PlanRequested(
+        trip_id=trip_id,
+        item=item,
+        request_id=f"{trip_id}-{item}",  # the item's first request; from chapter 3 the Trip numbers them
+        wanted=wanted,
+        adults=adults,
+        children=children,
+        budget=budget,
+        preferences=preferences,
+    )
+
+
+def wishes(*for_the_item: str) -> str:
+    """The preferences text, composed as booking composes it from chapter 3: the wishes that
+    apply to this item, then the wishes judged across the whole trip."""
+    numbered = "\n".join(f"{n}. {wish}" for n, wish in enumerate(for_the_item, start=1))
+    return f"Wishes for this item:\n{numbered}\n\nWishes for the whole trip:\nNone."
 
 
 def journey(
@@ -72,42 +95,46 @@ def new_trip_id() -> int:
     return time.time_ns()
 
 
-async def request_itineraries(
-    broker: EventBroker, trip: ItineraryRequested
-) -> WireEvent:
-    """Publish one request as the first event of a new workflow."""
-    request = await publish_fact(
-        broker, SOURCE, trip, attributes={"correlationid": str(uuid4())}
-    )
-    console.show("PUBLISHED", request)
-    return request
+async def request_plans(broker: EventBroker, trip: list[PlanRequested]) -> list[WireEvent]:
+    """Publish a trip's plan requests as the first events of one new workflow."""
+    workflow = {"correlationid": str(uuid4())}
+    requests = []
+    for request in trip:
+        published = await publish_fact(broker, SOURCE, request, attributes=workflow)
+        console.show("PUBLISHED", published)
+        requests.append(published)
+    return requests
 
 
 def answers(request: WireEvent, event: WireEvent) -> bool:
-    """A proposal answers a request when both carry the same workflow's label."""
-    return getattr(event, "correlationid", None) == request.correlationid
+    """A plan answers the request named as its cause."""
+    return getattr(event, "causationid", None) == request.id
 
 
-async def show_proposals(broker: EventBroker, requests: list[WireEvent], patience: float | None = None):
-    """Show each request's proposal as it arrives, until all are answered or patience ends."""
+async def show_plans(broker: EventBroker, requests: list[WireEvent], patience: float | None = None):
+    """Show each request's plan as it arrives, until all are answered or patience ends."""
     unanswered = list(requests)
     all_answered = asyncio.Event()
 
     async def show(event: WireEvent) -> None:
         request = next((r for r in unanswered if answers(r, event)), None)
         if request is None:
-            return  # another workflow's proposal
+            return  # another workflow's plan
         unanswered.remove(request)
         print(flush=True)
         console.show("RECEIVED", event)
-        for itinerary in ItineraryProposed.model_validate(event.data).itineraries:
-            total = itinerary.total
-            print(f"  {itinerary.rank}. {itinerary.label}: {total.amount:,.0f} {total.currency}")
-        console.success(f"the proposal for {request.data['trip_id']} arrived in its request's workflow.")
+        plan = PlanProposed.model_validate(event.data)
+        print(f"  item {plan.item}: {len(plan.alternatives)} alternatives", flush=True)
+        for alternative in plan.alternatives[:SHOWN]:
+            total = alternative.total
+            print(f"    {alternative.label}: {total.amount:,} {total.currency}", flush=True)
+        if plan.unavailable_reason:
+            print(f"    none: {plan.unavailable_reason}", flush=True)
+        console.success(f"the plan of item {plan.item} arrived in its request's workflow.")
         if not unanswered:
             all_answered.set()
 
-    await broker.subscribe(ITINERARY_PROPOSED, show)
+    await broker.subscribe(PLAN_PROPOSED, show)
     consuming = asyncio.create_task(broker.run())
     waited = 0
     while not all_answered.is_set() and (patience is None or waited < patience):
@@ -115,16 +142,16 @@ async def show_proposals(broker: EventBroker, requests: list[WireEvent], patienc
             await asyncio.wait_for(all_answered.wait(), timeout=15)
         except TimeoutError:
             waited += 15
-            print(f"Still waiting for {len(unanswered)} proposal(s)...", flush=True)
+            print(f"Still waiting for {len(unanswered)} plan(s)...", flush=True)
     consuming.cancel()
     return unanswered
 
 
 async def main() -> None:
     async with event_broker(SOURCE) as broker:
-        request = await request_itineraries(broker, lisbon_trip())
-        print("\nNothing is blocked; waiting for the proposal...\n", flush=True)
-        await show_proposals(broker, [request])
+        requests = await request_plans(broker, lisbon_trip())
+        print("\nNothing is blocked; waiting for the plans...\n", flush=True)
+        await show_plans(broker, requests)
 
 
 if __name__ == "__main__":

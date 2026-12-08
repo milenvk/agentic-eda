@@ -1,9 +1,13 @@
 """The booking context's events: a trip from the customer's request to the approved itinerary.
 
-Whoever asks writes `TripRequested` and `CustomerReplied` in booking's language; the Booking
-Agent writes every other event here, as the one writer of the Trip. Every event names the
+Whoever asks writes booking's requests (`TripRequested`, `TripChangeRequested`,
+`OptionSelectionRequested`, `ProposalRejectionRequested`) in booking's language; the Booking
+agent writes every other event here, as the one writer of the Trip. Every event names the
 customer the trip belongs to, so a consumer never looks the customer up by the trip.
 """
+
+from datetime import date
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -11,38 +15,35 @@ from agentic_eda.contracts import EventContract, event
 
 from ..event_types import (
     CLARIFICATION_REQUESTED,
-    CUSTOMER_REPLIED,
     ITINERARY_APPROVED,
-    ITINERARY_REJECTED,
+    OPTION_SELECTION_REQUESTED,
     PROPOSAL_READY,
+    PROPOSAL_REJECTED,
+    PROPOSAL_REJECTION_REQUESTED,
+    TRIP_ACTION_REFUSED,
+    TRIP_CHANGE_REQUESTED,
     TRIP_CHANGED,
     TRIP_CREATED,
     TRIP_REQUEST_REJECTED,
     TRIP_REQUESTED,
 )
-from .planning import Child, Itinerary, Money, OriginDestination, Stay
+from .planning import Alternative, Child, Money, Wanted
 
 TRIP_ID = Field(description="Identifies the trip across all of its events. Assigned by the store.")
 CUSTOMER_ID = Field(description="The customer the trip belongs to.")
-PROPOSAL_ID = Field(description="The proposal's id, as planning published it.")
+PROPOSAL = Field(description="The proposal's number within the trip, counted from 1.")
+REQUIREMENTS_REVISION = Field(
+    description="The number of the requirements revision in force: a pointer, not a counter."
+)
 
 
-class TripRequirements(BaseModel):
-    """What a trip request states, in the same terms planning is asked in."""
+class Party(BaseModel):
+    """Travellers who always move together, numbered within the trip."""
 
-    origin_destinations: list[OriginDestination] = Field(
-        min_length=1, description="The journeys wanted, in travel order."
-    )
-    stays: list[Stay] = Field(description="The hotel stays wanted. Empty when none is wanted.")
+    party: int = Field(ge=1, description="The party's number within the trip.")
+    name: str = Field(description="A label for people to read, such as Anna.")
     adults: int = Field(ge=1, description="Travellers of 18 or older.")
     children: list[Child] = Field(description="Every traveller under 18. Empty when there is none.")
-    budget: Money | None = Field(
-        description="Upper limit for the whole trip and all travellers. Null means no limit."
-    )
-    preferences: str = Field(description="Free text in the customer's own words.")
-    car_class: str | None = Field(
-        description="The class of rental car wanted. Null means no car is wanted."
-    )
 
     @model_validator(mode="after")
     def _every_held_infant_has_an_adult(self):
@@ -50,6 +51,95 @@ class TripRequirements(BaseModel):
         if held > self.adults:
             raise ValueError("an adult holds one infant at most")
         return self
+
+
+class Participation(BaseModel):
+    """A party's part in an item, with dates of its own where it has them."""
+
+    party: int = Field(description="The party's number.")
+    from_date: date | None = Field(
+        default=None, description="Inside the item's dates. Null means the item's own first day."
+    )
+    to_date: date | None = Field(
+        default=None, description="Inside the item's dates. Null means the item's own last day."
+    )
+
+
+class TripItem(BaseModel):
+    """One thing booked as one unit from one supplier, numbered within the trip."""
+
+    item: int = Field(ge=1, description="The item's number within the trip.")
+    wanted: Wanted = Field(description="The flights or the stay wanted, told apart by `kind`.")
+    parties: list[Participation] = Field(min_length=1, description="The parties it is for.")
+    preferences: str | None = Field(
+        default=None, description="Wishes about this item alone. Null means none."
+    )
+
+
+class Everything(BaseModel):
+    """A budget covering every item of the trip."""
+
+    kind: Literal["everything"]
+
+
+class Kinds(BaseModel):
+    """A budget covering every item of one or more kinds."""
+
+    kind: Literal["kinds"]
+    kinds: list[Literal["flights", "stay"]] = Field(min_length=1)
+
+
+class Items(BaseModel):
+    """A budget covering one or more items, by number."""
+
+    kind: Literal["items"]
+    items: list[int] = Field(min_length=1)
+
+
+class Budget(BaseModel):
+    """A limit on everything, on one or more kinds, or on one or more items. Never per party."""
+
+    limit: Money = Field(description="For all travellers of the items covered, together.")
+    covers: Annotated[Everything | Kinds | Items, Field(discriminator="kind")] = Field(
+        description="What the limit covers, told apart by `kind`."
+    )
+
+
+class TripRequirements(BaseModel):
+    """The requirements of a trip: parties, items, budgets, and the travellers' wishes."""
+
+    parties: list[Party] = Field(min_length=1)
+    items: list[TripItem] = Field(min_length=1)
+    budgets: list[Budget] = Field(description="Empty when no budget is set.")
+    preferences: str = Field(description="The travellers' wishes as one free text, in their own words.")
+
+
+class Pick(BaseModel):
+    """The alternative picked for one item, copied as planned."""
+
+    item: int = Field(description="The item's number.")
+    alternative: Alternative
+
+
+class TripItinerary(BaseModel):
+    """One option of a proposal: one alternative per item, and its total."""
+
+    rank: int = Field(ge=1, description="Position in the proposal. 1 is the recommended one.")
+    label: str
+    rationale: str = Field(description="What this option trades against the others.")
+    picks: list[Pick] = Field(min_length=1, description="One per item of the requirements.")
+    total: Money = Field(description="The prices of the picks, added up by code.")
+    gives_up: list[str] = Field(
+        description="Each wish not met by this option, in a few words. Empty when it meets every wish."
+    )
+
+
+class TradeoffOption(BaseModel):
+    """A trade-off offered to the customer, with the requirements computed for it."""
+
+    label: str
+    summary: str
+    requirements: TripRequirements = Field(description="The requirements as they would be, computed by code.")
 
 
 @event(TRIP_REQUESTED, order_per="customer_id")
@@ -84,76 +174,113 @@ class TripCreated(EventContract):
         description="The trip's id in the notation shown to people, such as 4SZLCW."
     )
     conversation_id: str
-    requirements: TripRequirements = Field(description="The accepted request.")
+    requirements: TripRequirements = Field(description="The accepted requirements.")
+    requirements_revision: int = REQUIREMENTS_REVISION
+
+
+@event(OPTION_SELECTION_REQUESTED, order_per="trip_id")
+class OptionSelectionRequested(EventContract):
+    """A request to accept one option of a proposal, written by whoever asks."""
+
+    trip_id: int = TRIP_ID
+    customer_id: int = Field(description="The customer asking.")
+    proposal: int = PROPOSAL
+    rank: int = Field(ge=1, description="The chosen option's rank in the proposal.")
+
+
+@event(PROPOSAL_REJECTION_REQUESTED, order_per="trip_id")
+class ProposalRejectionRequested(EventContract):
+    """A request to reject every option of a proposal, written by whoever asks."""
+
+    trip_id: int = TRIP_ID
+    customer_id: int = Field(description="The customer asking.")
+    proposal: int = PROPOSAL
+    reason: str = Field(description="Why, in the customer's words.")
+
+
+@event(TRIP_CHANGE_REQUESTED, order_per="trip_id")
+class TripChangeRequested(EventContract):
+    """A request to change what the travellers want, written by whoever asks."""
+
+    trip_id: int = TRIP_ID
+    customer_id: int = Field(description="The customer asking.")
+    requirements: TripRequirements = Field(description="The whole revised requirements.")
+    requirements_revision: int = Field(
+        description="The requirements revision read when these requirements were composed."
+    )
+    reason: str = Field(description="What changed and why, in the customer's words.")
 
 
 @event(PROPOSAL_READY, order_per="trip_id")
 class ProposalReady(EventContract):
-    """Itineraries for the customer to choose from."""
+    """Options for the customer to choose from, at the list prices of their offers."""
 
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
-    proposal_id: str = PROPOSAL_ID
+    proposal: int = PROPOSAL
     proposal_reference: str = Field(
         description="The proposal as shown to people: the trip reference, a dash, and the "
         "proposal's number within the trip, such as 4SZLCW-2."
     )
-    itineraries: list[Itinerary] = Field(min_length=1, description="Best first.")
-
-
-@event(CUSTOMER_REPLIED, order_per="trip_id")
-class CustomerReplied(EventContract):
-    """What the customer said about a proposal, in their own words. Booking reads it."""
-
-    trip_id: int = TRIP_ID
-    customer_id: int = Field(description="The customer replying.")
-    proposal_id: str = Field(description="The proposal the customer is replying to.")
-    words: str = Field(description="The reply as the customer wrote it.")
-    answering: str | None = Field(
-        default=None,
-        description="The question these words answer, as the channel showed it to the customer. "
-        "Null when the reply is to the proposal itself.",
-    )
+    requirements_revision: int = Field(description="The requirements revision answered by this proposal.")
+    itineraries: list[TripItinerary] = Field(min_length=1, max_length=10, description="Best first.")
 
 
 @event(ITINERARY_APPROVED, order_per="trip_id")
 class ItineraryApproved(EventContract):
-    """The customer chose one itinerary."""
+    """The customer accepted one option of a proposal."""
 
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
-    proposal_id: str = PROPOSAL_ID
-    rank: int = Field(ge=1, description="The chosen itinerary's rank in the proposal.")
+    proposal: int = PROPOSAL
+    proposal_reference: str = Field(description="The proposal as shown to people, such as 4SZLCW-2.")
+    rank: int = Field(ge=1, description="The chosen option's rank in the proposal.")
+    requirements_revision: int = Field(
+        description="The requirements revision now in force: choosing a past proposal puts "
+        "its requirements back in force."
+    )
 
 
-@event(ITINERARY_REJECTED, order_per="trip_id")
-class ItineraryRejected(EventContract):
-    """The customer wants none of the proposal's itineraries; planning is asked again."""
+@event(PROPOSAL_REJECTED, order_per="trip_id")
+class ProposalRejected(EventContract):
+    """The customer wants none of a proposal's options."""
 
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
-    proposal_id: str = PROPOSAL_ID
+    proposal: int = PROPOSAL
     reason: str = Field(description="Why, in the customer's words.")
 
 
 @event(TRIP_CHANGED, order_per="trip_id")
 class TripChanged(EventContract):
-    """The customer changed what they want; planning is asked again."""
+    """The customer's change is in force."""
 
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
     requirements: TripRequirements = Field(description="The requirements as they now stand.")
+    requirements_revision: int = REQUIREMENTS_REVISION
     reason: str = Field(description="What changed and why, in the customer's words.")
 
 
 @event(CLARIFICATION_REQUESTED, order_per="trip_id")
 class ClarificationRequested(EventContract):
-    """The reply did not settle the decision; a question goes back to the customer."""
+    """Nothing can be proposed as the requirements stand; a question goes to the customer."""
 
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
-    proposal_id: str = PROPOSAL_ID
+    requirements_revision: int = REQUIREMENTS_REVISION
+    cause: Literal["over a budget", "nothing found", "dates do not meet", "nothing further found"]
+    items: list[int] = Field(description="The items concerned, by number.")
     question: str = Field(description="What booking needs to know, for the customer to read.")
-    options: list[str] | None = Field(
-        description="The answers that would settle it, when there are a few. Null otherwise."
+    options: list[TradeoffOption] = Field(
+        description="The trade-offs offered, each with its requirements. Empty when there is none."
     )
+
+
+@event(TRIP_ACTION_REFUSED, order_per="trip_id")
+class TripActionRefused(EventContract):
+    """The Trip refused a request about it."""
+
+    trip_id: int = TRIP_ID
+    customer_id: int = Field(description="The customer who asked.")
+    reason: str = Field(description="Why, for the customer to read.")

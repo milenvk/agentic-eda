@@ -77,8 +77,9 @@ release per tag, so the code in your printed copy is always reachable.
 - git
 - Docker with Docker Compose
 - An internet connection
-- An API key in `.env` for one of Gemini (free tier available), OpenAI, or Claude, or no
-  key at all, choosing free local models via Ollama (see
+- An API key in `.env` for a model provider: the book's default model is Claude Haiku 5.5,
+  whose key is paid, and a key for Gemini, OpenAI, or any provider supported by LiteLLM
+  works too; or no key at all, choosing a free local model via Ollama (see
   [Local models with Ollama](#local-models-with-ollama))
 
 That is the whole list: every component, demo, and test runs in containers, identically on
