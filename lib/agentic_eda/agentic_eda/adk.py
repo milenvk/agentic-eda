@@ -3,10 +3,14 @@
 An agent that owns business state lets the LLM act on it only through the state's own
 operations. ``StateOperations`` binds the operations named at construction to the state
 under activation, afresh for every LLM call, and each tool does what any caller of an
-operation does: the event the operation returns is the activation's answer, and a refusal
-is the LLM's observation. Only a component that runs ADK imports this module, so the
-library does not depend on ADK; ``agentic-eda[adk]`` installs it for the library's own
-tests.
+operation does: the operation's returned event is handed to the activation's ``answer``,
+after whatever was handed over before it, and a refusal is the LLM's observation. The
+library sets no limit on the calls of a turn: an LLM may call several tools in one
+response, and each runs, accepted or refused by its operation's own rule. Every accepted
+call ends the LLM's turn once the calls of that response have run, the call of an
+operation returning no event included, and the activation's code goes on. Only a component
+that runs ADK imports this module, so the library does not depend on ADK;
+``agentic-eda[adk]`` installs it for the library's own tests.
 """
 
 import logging
@@ -39,7 +43,11 @@ class StateOperations(BaseToolset):
 
 
 class OperationTool(FunctionTool):
-    """One operation as a tool: its event answers the activation, its refusal is the LLM's observation."""
+    """One operation as a tool: its event is added to the activation's answer, its refusal is the LLM's observation.
+
+    An accepted call ends the LLM's turn, whether its operation returned an event or none:
+    the LLM's words after it would go unread.
+    """
 
     async def run_async(self, *, args: dict[str, Any], tool_context: ToolContext) -> Any:
         try:
@@ -47,6 +55,12 @@ class OperationTool(FunctionTool):
         except (Refused, ValidationError) as error:
             log.info("the LLM's call of %s was refused: %s", self.name, error)
             return {"error": str(error)}
+        if result is None:
+            # An operation recording state alone: the turn ends with no event, and the
+            # activation's code goes on. Without it ADK would call the LLM again.
+            tool_context.actions.skip_summarization = True
+            log.info("the LLM's call of %s was accepted, with no event", self.name)
+            return {"result": "done"}
         if not isinstance(result, EventContract):
             return result  # ADK's own answer to a malformed call stays as it is
         activation().answer(result)

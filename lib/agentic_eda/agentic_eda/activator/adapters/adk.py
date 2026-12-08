@@ -3,7 +3,8 @@
 One Runner per agent object, on an in-memory session service of its own, since ADK's host
 app exposes none of its own. The session is the activation's key, so one trip's activations
 accumulate in one session as its trace; the typed request travels as the user message, and
-an agent's answer is whatever it handed to ``eda.activation().answer(...)``, or else the
+an agent's answer is the facts handed to ``eda.activation().answer(...)`` by its code and
+by its operations' tools, in the order handed over, or, where none was handed over, the
 text of its final response, parsed against ``produces`` by the activator.
 """
 

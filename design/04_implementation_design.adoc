@@ -234,9 +234,12 @@ creates it on first use inside `STATE_STORE_SCHEMA` (defaulting to `"public"`, q
 the library is generic and names no business), with `id` serial, `request_event_id` unique,
 `version`, the `state` document as JSONB, and `status` as a generated column copied out of the
 document; and `handled_events(namespace, scope_id, event_id)` (`PRIMARY KEY (namespace,
-scope_id, event_id)`, inserted with `ON CONFLICT DO NOTHING` so the stores of one commit
-share one idempotency table without duplicate-key failures), its first column holding a
-label naming the table of the note's state (the `Journal`, below). A second table of the same schema
+scope_id, event_id)`), its first column holding a label naming the table of the note's
+state, so the notes of one commit's stores never collide in one idempotency table (the
+`Journal`, below). A commit inserts its note with `ON CONFLICT DO NOTHING RETURNING 1`, and
+when the insert returns no row, the commit is refused with `StaleVersion`, as a stale one
+is: another delivery of the same event committed it to that state after this delivery's
+handled check. A second table of the same schema
 (`plans` for `BookingAgent`, `messages` for `FrontDesk`) holds the states created with the
 aggregate, in the same shape, through a second store on the same `Journal`, the table being a
 parameter of each store. Creation on first use is
@@ -258,6 +261,12 @@ plans as states created with the Trip, and `LiveRelay` from ch 4 (`06_customer_r
 fixes their use in Customer Relations; the remaining signatures are fixed when the ports
 are built and recorded here). There is no log port: a message is a state
 of its own in the same `StateStore`, created and committed with the `Customer`.
+Each port is a module naming no database (`journal.py`, `state_view.py`, and `live_relay.py`,
+as `state.py` and `broker.py` are), and each adapter is a module of its own
+(`postgres_journal.py` and `memory_journal.py`, and likewise for the other two ports). SQL
+is PostgreSQL's dialect here, and it is found in the `postgres_*` modules alone, so another
+database is another adapter and changes no port, no agent, and no test of the in-memory
+adapters.
 
 * **`Journal`:** coordinates atomic multi-table commits inside one database schema
   (`async with journal.transaction():`) without widening `StateStore`'s four-method Protocol.
@@ -281,7 +290,10 @@ of its own in the same `StateStore`, created and committed with the `Customer`.
   in its own code. `TripsView` has one: a `Trip` at status `new` (holding no requirements) is
   the blank row of a rejected request (committed), so `TripsView` leaves it out
   of every list and answers `404` for it. `CustomerDirectory` has none. `find(*, last=None,
-  **values)` returns the states holding the values given in their documents, in creation order;
+  **values)` takes JSON scalars as its values (a string, a number, or a boolean; `None`, a
+  list, or a dict is refused with a `TypeError` before any query) and returns the states
+  holding each value under its key, with the same JSON type, at the top of their documents,
+  in creation order;
   with `last`, only the newest `last` of them, still in creation order, so a reader asks for
   the end of a long list without a range (`find(customer_id=..., last=20)`, the Front Desk's
   latest messages; `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
@@ -823,10 +835,11 @@ model an adapter concern. The activator owns five things.
    create states of a second class beside its aggregate, each a state of its own in a table
    of its own: the Booking agent's plans, one per answer of the Planner, created with the
    Trip (ch 3), and the Front Desk's messages, created with the `Customer` (ch 4). A
-   declaration beside `eda.state` names the second class and its table, and a call on
-   `eda.activation()` stages a new state of that class; the names of both are fixed when the
-   library builds them and recorded here. Nothing widens `StateStore`, which keeps its four
-   methods: at the commit, inside one `Journal` transaction, the activator commits the
+   declaration beside `eda.state` names the second class and its table,
+   `created=eda.created(Plan, table="plans")` on `attach`, and a call on `eda.activation()`
+   stages a new state of that class, `eda.activation().create(plan)`, the activation's
+   `staged` list holding its staged states, in order. Nothing widens `StateStore`, which
+   keeps its four methods: at the commit, inside one `Journal` transaction, the activator commits the
    aggregate, and each staged state goes through the second table's `create`, under an id
    generated from the activation's event id and the state's position among the staged states,
    and then its `commit` at version 0. The aggregate and its created states are committed
@@ -836,8 +849,8 @@ model an adapter concern. The activator owns five things.
    and the generated id makes a second insert impossible in the database: a second `create`
    under the same id returns the existing row, and a commit of that row at version 0 is
    refused. Should two deliveries pass the check together, the later commit is refused (by
-   the aggregate's version or by the created state's), the whole transaction rolls back, and
-   its rerun finds the event handled. A created state's serial id is taken by the `create` call, and a PostgreSQL
+   the aggregate's version, by its handled note already recorded, or by the created state's
+   version), the whole transaction rolls back, and its rerun finds the event handled. A created state's serial id is taken by the `create` call, and a PostgreSQL
    sequence is not rolled back, so ids skip after a refused commit:
    creation order by id still holds, and it agrees with one aggregate's own order because the
    aggregate's version check serializes that aggregate's commits. A created state is never

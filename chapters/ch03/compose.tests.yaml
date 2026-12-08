@@ -1,5 +1,9 @@
 # Chapter 3 test runners, deliberately separate from compose.yaml: tests need
 # no Kafka, no model, and no `.env`. `./test.sh` loops over these.
+# A Compose project of its own, so a test run neither adopts nor removes the demo
+# stack's containers.
+name: ch03-tests
+
 services:
   tests-agentic-eda:
     build:
@@ -7,14 +11,15 @@ services:
       dockerfile: docker/agentic_eda.Dockerfile
     command: ["pytest", "lib/agentic_eda/tests", "-q"]
 
-  # The library's PostgreSQL adapter against a running database.
+  # The library's PostgreSQL adapters against a running database: every test marked
+  # `postgres`, and a run in which one of them is skipped fails.
   tests-agentic-eda-postgres:
     build:
       context: ../..
       dockerfile: docker/agentic_eda.Dockerfile
     environment:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
-    command: ["pytest", "lib/agentic_eda/tests/test_postgres_state_store.py", "-q"]
+    command: ["pytest", "lib/agentic_eda/tests", "-m", "postgres", "-q"]
     depends_on:
       postgres:
         condition: service_healthy

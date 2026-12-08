@@ -512,6 +512,58 @@ async def test_other_types_on_the_topic_are_acknowledged_untouched(fake_kafka):
     assert fake_kafka.last.commits == [{BOOKING: 1}]
 
 
+async def test_a_type_nobody_handles_is_finished_at_once_and_waits_in_no_lane(fake_kafka, monkeypatch):  # fmt: skip
+    """A component's own facts share their key with the events it handles: a customer's
+    reply and the request it answers. Passing them by before the lanes keeps them from
+    queueing behind a slow activation of the same key."""
+    submitted = []
+    submit = kafka_broker.Lanes.submit
+
+    def recording(self, key, work):
+        submitted.append(key)
+        return submit(self, key, work)
+
+    monkeypatch.setattr(kafka_broker.Lanes, "submit", recording)
+    broker = KafkaEventBroker("kafka:9092", client_name="FrontDesk")
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.type)
+
+    await broker.subscribe("customer.ChatCustomerSent", handler)
+    fake_kafka.prepared.append(
+        {
+            BOOKING: [
+                record(0, make_event(id="sent", type="customer.ChatFrontDeskSent"), key=b"1"),
+                record(1, make_event(id="said", type="customer.ChatCustomerSent"), key=b"1"),
+            ]
+        }
+    )
+    await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert handled == ["customer.ChatCustomerSent"]
+    assert submitted == [b"1"]  # one lane item: the event with a handler
+    assert fake_kafka.last.commits[-1] == {BOOKING: 2}  # both are confirmed
+
+
+async def test_a_context_subscription_reads_the_contexts_topic_and_every_type_on_it(fake_kafka):
+    broker = KafkaEventBroker("kafka:9092", client_name="AuditConsumer")
+    recorded = []
+
+    async def audit(event: WireEvent) -> None:
+        recorded.append(event.type)
+
+    await broker.subscribe("booking.*", audit)
+    await broker.subscribe("planning.*", audit)
+    fake_kafka.prepared.append(
+        {BOOKING: [record(0, make_event(type="booking.TripCreated")), record(1, make_event(type="booking.TripChanged"))]}  # fmt: skip
+    )
+    await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert fake_kafka.last.topics == ("booking", "planning")  # a prefix is its context's topic
+    assert recorded == ["booking.TripCreated", "booking.TripChanged"]
+
+
 async def test_both_sides_of_the_conversation_are_logged(fake_kafka, caplog):
     caplog.set_level(logging.INFO, logger="EventBroker")
     broker = KafkaEventBroker("kafka:9092", client_name="test")

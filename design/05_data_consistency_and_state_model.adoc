@@ -914,8 +914,9 @@ reservation step.
 Four rules hold for every activation:
 
 * **One list of events, in order.** An activation answers with the events of declared
-  classes, in the order handed over by code and by a model's accepted call, or `Nothing`, and
-  a model turn adds at most one event. A fact and the plan requests caused by it are published
+  classes, in the order handed over by code and by a model's accepted calls, or `Nothing`. The
+  library sets no limit on a turn's calls; the Trip's own rules accept one a turn, so a
+  model turn of the Booking agent adds one event. A fact and the plan requests caused by it are published
   together from one activation, committed with the Trip: `booking.TripCreated`,
   `booking.TripChanged`, or `booking.ProposalRejected` with the plan requests of the items to
   plan. The Booking agent does not consume the Trip's facts, so no request can arrive between

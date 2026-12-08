@@ -18,7 +18,7 @@ from aiokafka.structs import ConsumerRecord, TopicPartition
 from cloudevents.core.bindings import kafka
 from cloudevents.core.v1.event import CloudEvent
 
-from .broker import EventHandler, PoisonPill, PortFailure, WireEvent
+from .broker import EventHandler, PoisonPill, PortFailure, WireEvent, handlers_for
 from .console import format_event
 from .lanes import Attempts, Lanes, Watermark
 
@@ -207,6 +207,9 @@ class KafkaEventBroker:
     async def subscribe(self, event_type: str, handler: EventHandler) -> None:
         self._handlers.setdefault(event_type, []).append(handler)
 
+    def _handlers_for(self, event_type: str) -> list[EventHandler]:
+        return handlers_for(self._handlers, event_type)
+
     async def run(self) -> None:
         """Consume the subscribed topics until cancelled.
 
@@ -267,12 +270,19 @@ class KafkaEventBroker:
                 for partition, records in batches.items():
                     for record in records:
                         watermark.fetched(partition, record.offset)
-                        if lanes.failure is None:  # after a failure, nothing new starts
-                            # No key means no order: the record gets a lane of its own.
-                            lanes.submit(
-                                record.key or (partition, record.offset),
-                                partial(self._handle, watermark, attempts, partition, record),
-                            )
+                        if lanes.failure is not None:
+                            continue  # after a failure, nothing new starts
+                        if self._passes_by(record):
+                            # A topic carries its whole context. A type nobody here handles
+                            # is finished at once and waits in no lane: a component's own
+                            # facts share their key with the events it does handle.
+                            watermark.finished(partition, record.offset)
+                            continue
+                        # No key means no order: the record gets a lane of its own.
+                        lanes.submit(
+                            record.key or (partition, record.offset),
+                            partial(self._handle, watermark, attempts, partition, record),
+                        )
                 await commit()
                 await self._commit_starts(consumer, watermark, newly_assigned)
                 if lanes.failure is not None and lanes.in_flight == 0:
@@ -286,6 +296,17 @@ class KafkaEventBroker:
             await lanes.close()
             await consumer.stop()
 
+    def _passes_by(self, record: ConsumerRecord) -> bool:
+        """Whether the record is an event of a type nobody here subscribed to.
+
+        A record that is no CloudEvent does not pass by: it goes to a lane, where it is
+        parked like any other event that can never be handled.
+        """
+        try:
+            return not self._handlers_for(decode(record).type)
+        except Exception:
+            return False
+
     async def _handle(
         self,
         watermark: Watermark,
@@ -295,7 +316,7 @@ class KafkaEventBroker:
     ) -> None:
         try:
             event = _decoded(record)
-            handlers = self._handlers.get(event.type, [])
+            handlers = self._handlers_for(event.type)
             if handlers:  # a topic carries its whole context; other types pass by untouched
                 log.info("\n%s", format_event("RECEIVED", event))
                 for handler in handlers:

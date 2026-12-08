@@ -1,5 +1,9 @@
 # Chapter 2 test runners, deliberately separate from compose.yaml: tests need
 # no Kafka, no model, and no `.env`. `./test.sh` loops over these.
+# A Compose project of its own, so a test run neither adopts nor removes the demo
+# stack's containers.
+name: ch02-tests
+
 services:
   tests-agentic-eda:
     build:

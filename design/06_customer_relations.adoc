@@ -496,8 +496,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   a label naming the table of the state concerned, composed in one function from the client's
   name and that table: `"FrontDesk:customers"` for the `Customer` (`scope_id =
   str(customer_id)`), and `"FrontDesk:messages"` for a message created with it (the scope is
-  the message's own id). Each note is inserted with `ON CONFLICT DO NOTHING`, so a commit
-  recording several notes raises no `UniqueViolation`. `Activator._load` calling
+  the message's own id). Each note is inserted with `ON CONFLICT DO NOTHING RETURNING 1`. The
+  labels keep the notes of one commit apart, so a commit recording several notes raises no
+  `UniqueViolation`; and a commit with a note returning no row, already recorded by another
+  delivery of the same event, is refused as a stale commit is
+  (`04_implementation_design.adoc`). `Activator._load` calling
   `self._store.handled(customer_id, event.id)` therefore catches redeliveries across
   preference mutations, message-only turns, and `Nothing` turns alike, and a `Customer` whose
   id equals a message's id is never taken for handled by that message's note.

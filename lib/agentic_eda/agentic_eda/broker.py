@@ -82,3 +82,19 @@ class EventBrokerConnection(EventBroker, Protocol):
     async def run(self) -> None:
         """Deliver subscribed events until cancelled."""
         ...
+
+
+def handlers_for(subscriptions: dict[str, list[EventHandler]], event_type: str) -> list[EventHandler]:  # fmt: skip
+    """The handlers an event of this type reaches: one definition for every adapter.
+
+    A subscription names an event type exactly, or a whole context as ``"<context>.*"``,
+    which is every type of that context, those added later included. Nothing else is a
+    pattern. A handler subscribed both ways is called once, and handlers are called in the
+    order they subscribed.
+    """
+    context, _, _ = event_type.partition(".")
+    matched: list[EventHandler] = []
+    for subscribed, handlers in subscriptions.items():
+        if subscribed in (event_type, f"{context}.*"):
+            matched.extend(handler for handler in handlers if handler not in matched)
+    return matched

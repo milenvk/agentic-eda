@@ -1,5 +1,7 @@
 """Unit tests for the @event binding: a class, its type on the wire, and its ordering."""
 
+from datetime import date
+
 import pytest
 from examples import (
     ITINERARY_PROPOSED,
@@ -8,7 +10,7 @@ from examples import (
     ItineraryProposed,
     ItineraryRequested,
 )
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from pydantic import Field
 
@@ -76,6 +78,63 @@ def test_an_event_declaring_no_order_has_no_key():
         pass
 
     assert key_of(SweepDue()) is None
+
+
+def test_a_key_of_two_fields_is_the_json_array_of_their_values_byte_for_byte():
+    @event("planning.PlanRequested", order_per=("trip_id", "item"))
+    class PlanRequested(EventContract):
+        item: int
+        trip_id: int
+
+    assert binding_of(PlanRequested).order_per == ("trip_id", "item")
+    assert key_of(PlanRequested(trip_id=42, item=1)).encode() == b"[42,1]"  # in the order named
+    assert key_of(PlanRequested(trip_id=4, item=21)) != key_of(PlanRequested(trip_id=42, item=1))
+
+
+def test_no_value_of_a_key_of_several_fields_passes_for_a_separator():
+    @event("planning.Noted", order_per=("trip_id", "note"))
+    class Noted(EventContract):
+        trip_id: str
+        note: str
+
+    assert key_of(Noted(trip_id="a:b", note="")) == '["a:b",""]'
+    assert key_of(Noted(trip_id="a", note="b:")) == '["a","b:"]'
+    assert key_of(Noted(trip_id="Å", note="x")) == '["Å","x"]'  # the same bytes in every process
+
+
+def test_a_key_of_two_fields_with_an_excluded_field():
+    @event("planning.Excluded", order_per=("trip_id", "item"))
+    class Excluded(EventContract):
+        trip_id: int
+        item: str = Field(exclude=True)  # left out of the data, and still part of the key
+
+    assert key_of(Excluded(trip_id=1, item="hotel")) == '[1,"hotel"]'
+
+
+def test_a_key_of_two_fields_with_a_field_serialized_under_an_alias():
+    @event("planning.Aliased", order_per=("trip_id", "day"))
+    class Aliased(EventContract):
+        model_config = ConfigDict(serialize_by_alias=True)
+        trip_id: int = Field(alias="tripId")
+        day: date
+
+    assert key_of(Aliased(tripId=1, day=date(2027, 5, 10))) == '[1,"2027-05-10"]'  # a JSON value each
+
+
+def test_a_key_of_several_fields_names_two_or_more_different_fields_each_with_a_value():
+    for order_per in (("trip_id",), ("trip_id", "trip_id")):
+        with pytest.raises(TypeError, match="one field, or a tuple of two or more different fields"):
+
+            @event("planning.Something", order_per=order_per)
+            class Something(EventContract):
+                trip_id: int
+
+    with pytest.raises(TypeError, match="Something.item may be missing or null"):
+
+        @event("planning.Something", order_per=("trip_id", "item"))
+        class Something(EventContract):
+            trip_id: int
+            item: int | None
 
 
 def test_the_function_form_binds_a_class_you_do_not_own():
