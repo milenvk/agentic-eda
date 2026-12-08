@@ -788,8 +788,9 @@ The Trip's parts:
 | Budget
 | position
 | Requirements
-| a limit; its coverage, named by `covers`: `everything`, `kinds` (with one or more kinds),
-  or `items` (with one or more items), never a party
+| a limit; its coverage, the one field `covers`, holding one of three small classes told
+  apart by `kind`: everything, kinds (with one or more kinds), or items (with one or more
+  items); never a party
 
 | Item record
 | the item's number
@@ -866,8 +867,8 @@ never in `travel_agency`, which holds only what components share), a Pydantic mo
 whose methods are its operations, one per business action, each guarded by the checks that
 keep the trip consistent (the invariants) and each returning its events. The
 class depends on the event classes, the trip reference beside them in `travel_agency`, the
-pure functions of `travel_agency.requirements` and `travel_agency.timeline`, the component's
-own `combinations.py`, and the
+pure functions of the component's own `requirements.py`, `timeline.py`, and
+`combinations.py`, and the
 library's `Refused`, and on nothing else: it never meets the store, the broker,
 the framework, or the LLM, which is what makes it testable as plain Python and what lets its
 operations be handed to an LLM as tools. The word aggregate names this pattern once, for readers
@@ -1092,19 +1093,18 @@ it.
   refusal, not an error). `booking.ProposalReady`, its itineraries in the model's order.
 | `proposed`, as code's own proposal leaves it.
 
-| `request_clarification(question, tradeoffs)`
+| `request_clarification(question, offers)`
 | the model
 | propose
 | Permitted when no combination is valid, and after a rejection of the requirements in force
-  (the model may ask instead of proposing again). Each trade-off is a typed delta (a budget's
-  new limit, a shift in days of an item, a number of rooms for the stay items named, a new
-  preferences text, a wider date window); a list of none is allowed. Code computes the
-  requirements of each trade-off (`travel_agency.requirements.revised`), checks them, and
-  refuses a limit below the cheapest combination, a trade-off changing no item's brief and
-  leaving no combination valid, and a call when the Trip is not waiting for a proposal. The
-  second of these needs no model call: a trade-off altering the free text counts as changing a
-  brief, because taking it means scoping again, and every other delta is judged against the
-  recorded scope. `booking.ClarificationRequested`, which also names the cause found by code.
+  (the model may ask instead of proposing again). Code lists the trade-offs open to the
+  customer, each with a code, and the proposing request shows them (When no combination is
+  valid, below). `offers` names up to five of them by their codes, each with a label in the
+  model's words; a list of none is allowed. Every offer has the same shape, and code has
+  computed and checked the requirements of each trade-off before listing it
+  (the component's `revised`), so the call is refused only for a code not shown,
+  and when the Trip is not waiting for a proposal. The model invents no trade-off.
+  `booking.ClarificationRequested`, which also names the cause found by code.
 | `awaiting clarification`, as code's own question leaves it.
 
 | `approve(request)`
@@ -1214,7 +1214,7 @@ requester and tells the trip's owner nothing. A request naming a trip absent fro
 is a poison pill to the activator, parked where a cap is set and acknowledged where none is
 (The Activation Protocol, above), and its caller hears nothing.
 
-**Lining up the dates: one rule, one function.** `travel_agency/timeline.py` holds it, and
+**Lining up the dates: one rule, one function.** The component's `timeline.py` holds it, and
 `open`, `revised`, `request_planning`, `combinations.py`, `present`, and every test call the
 same functions.
 
@@ -1252,9 +1252,9 @@ same functions.
   stated by participations and the stay's own range fields. `revised` with a wider window on a
   stay widens, at each end, the windows of the journeys linked to it at that end, or the
   stay's own range where that end has no link, to at least the days given and never past
-  three. `revised` also adds an item or a party, under the next number never used in the trip,
-  and removes one; a party removed leaves every item, and an item left with no party is
-  refused. A caller sending whole requirements may break a link on purpose; a delta never does.
+  three. `revised` serves the trade-offs listed by code and nothing else. A caller composes its
+  whole requirements with code of its own, as literal edits, and may so break a link: the
+  Front Desk moves the items named by the customer and no other.
 
 Only a stay and the journeys touching it are lined up. A party's other items are the
 customer's own arrangement and are not checked against each other, so a party's unlinked
@@ -1365,7 +1365,19 @@ event's `cause` and `items` itself: an item with no alternative (`nothing found`
 planning's `unavailable_reason` in the question); no dates lining up (`dates do not meet`);
 or every valid combination over a budget (`over a budget`). When two causes hold at once, the
 cause stated is the first of: nothing found, dates do not meet, over a budget, nothing
-further found. The model is given the cause and may word the question and add trade-offs.
+further found. The model is given the cause and words the question.
+
+Code also lists the trade-offs, each with a code (`T1`, `T2`, ...), at most twelve, in this
+order: for each budget broken by the cheapest combination with dates lining up, that budget
+raised to the amount needed by it; for each stay of more than one room, one room fewer; for
+each item, its dates moved a day earlier and a day later, with the items linked to it; for
+each journey or unlinked stay end under three days of window, the window a day wider; for
+each scoped wish, the free text without it. A trade-off is listed only when its requirements
+pass the Trip's checks, and one changing no item's brief only when it leaves a combination
+valid: a trade-off altering the free text counts as changing a brief, because taking it means
+scoping again, and every other one is judged against the recorded scope. The model picks
+among them and words each; code's own question, where the model's turn ends unanswered,
+offers the first listed.
 
 **A proposing turn always ends in exactly one event of its own,** published after any fact
 answered by code earlier in the same activation (`booking.TripChanged` on a change planning
@@ -1377,9 +1389,10 @@ once, and the dispatch goes to the fallback. A response with a refused call (ref
 Trip, by Pydantic's validation, or because the tool was not offered) returns the reason to the
 model, and the dispatch stops the turn at the third such response, without an error, and then
 acts as if no call had been made. The scoping turn is finished when the Trip no longer waits
-for a scope, since that turn adds no event. Two calls in one response: the first accepted
-one answers, and the second is refused; the agents also ask the model for one call at a time
-(`parallel_tool_calls=False`). ADK's own limit is ten model calls for one activation, shared by
+for a scope, since that turn adds no event. Two calls in one response both run, and the
+Trip's own rule answers the second: once a proposal or a question is recorded, the Trip is
+not waiting for a proposal, and a further `present` or `request_clarification` is refused.
+ADK's own limit is ten model calls for one activation, shared by
 both turns; passing it raises out of the adapter, nothing is committed or published, code's
 events included, and the event is delivered again. Three responses a turn keep an activation
 at six.
@@ -1409,19 +1422,18 @@ What ends a proposing turn, case by case:
   empty and a rationale saying that the options were chosen by rule: `booking.ProposalReady`
 
 | Over a budget
-| `request_clarification`: its question and trade-offs
-| code's question, with one option: every budget broken by the cheapest combination, raised to
-  the total of that combination
+| `request_clarification`: its question and the trade-offs picked
+| code's question, with the first trade-off listed: a budget broken by the cheapest
+  combination, raised to the amount needed by it
 
 | Nothing found for one or more items
-| `request_clarification`: its question and trade-offs
-| code's question naming each such item and its reason, with one option when the dates of an
-  item or of the journeys linked to it can still be widened within three days each way
-  (widened by a day), otherwise none
+| `request_clarification`: its question and the trade-offs picked
+| code's question naming each such item and its reason, with the first trade-off listed where
+  one is (the dates moved or widened by a day), otherwise none
 
 | Dates do not meet
-| `request_clarification`: its question and trade-offs
-| code's question naming the items, with no option
+| `request_clarification`: its question and the trade-offs picked
+| code's question naming the items, with the first trade-off listed where one is
 
 | On requirements holding rejected options (after a rejection, and in any later proposing turn
   on them), with valid combinations
@@ -1660,8 +1672,8 @@ stay linked to both journeys. The Trip awaits plan requests `R1` (item 1, key `[
 
 1. **T1:** the customer's channel publishes `booking.TripChangeRequested(trip_id=42,
    requirements_revision=1, requirements=..., reason="one day later")`, key `42`, correlation id `CID-A`:
-   whole revised requirements, composed with `revised` from a shift of one day on item 1,
-   which also moves the stay linked to it.
+   whole revised requirements, composed by the caller: item 1 and the stay linked to it each
+   moved by one day.
 2. **The Booking agent:** the guards pass; revision 1 is the one in force; the requirements
    pass `open`'s checks and become the second requirements, in force (revision 2). Dates alone changed, so there is
    no scoping request and the recorded wishes stand. Both briefs changed, so the activation

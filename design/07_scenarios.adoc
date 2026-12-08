@@ -116,7 +116,7 @@ an approval is walked in Walks 3 and 4.
   dates, the budget). The reply is stored with the next `seq` and published as
   `customer.ChatFrontDeskSent`, delivered by `ChatChannel`. Each of Anna's messages takes the
   same two activations (`06`, `FrontDesk`; Conversational Tools).
-. *The requirements are complete.* In that turn `open_trip_request` takes the parties, the
+. *The requirements are complete.* In that turn `request_trip` takes the parties, the
   items, the budgets, and Anna's own words; Python numbers the parties and the items and
   stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
   party, Anna, and two items, a round-trip ticket (item 1) and a stay at her destination
@@ -429,7 +429,7 @@ they share a stay in Lisbon, and each flies home alone. David's journey to Lisbo
 a day either way, where a day is cheaper. The walk ends at the proposal: the selection and
 the approval run as in Walk 1, steps 13 and 14.
 
-. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `open_trip_request` stages
+. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), three items
   (1, Anna's round-trip ticket; 2, David's round-trip ticket, its journey to Lisbon with a
   window of one day either way; 3, the stay in Lisbon, for both parties), a budget, and the
@@ -489,7 +489,7 @@ Walks 1 and 5 are.
 
 *Conflicting wishes.*
 
-. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `open_trip_request` stages
+. *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), two items for
   both (1, a round-trip ticket from New York to Barcelona; 2, a stay in Barcelona), one budget
   naming both items, and the travellers' words: Anna wants a hotel on the beach, David one in
@@ -521,10 +521,10 @@ Walks 1 and 5 are.
   (`05`, The operations, `request_planning` and `change`).
 . *Code finds the cause, and the model words the question.* Every combination with its dates
   lining up is over the budget, so code fills the cause `over a budget`, and the proposing turn
-  is sent the cheapest combination's total and the budget broken by it. The model calls
-  `request_clarification` with a question and typed trade-offs, among them a new limit for the
-  budget; code computes each trade-off's requirements and refuses a limit below the cheapest
-  combination. `booking.ClarificationRequested` (key: trip 7) follows `booking.TripChanged`,
+  is sent the cheapest combination's total, the budget broken by it, and the trade-offs listed
+  by code, each with a code and its requirements already computed and checked, among them the
+  budget raised to the amount needed. The model calls `request_clarification` with a question
+  and the trade-offs picked by their codes, each with a label in its own words. `booking.ClarificationRequested` (key: trip 7) follows `booking.TripChanged`,
   the Trip is `awaiting clarification`, and `FrontDesk` delivers the question on chat (`05`,
   When no combination is valid; The operations, `request_clarification`; `02`, W1 step 5).
 . *Anna takes a trade-off.* She takes the raised limit. A trade-off alters no commitment, so
@@ -561,7 +561,7 @@ Walks 1 and 5 are.
   3), then `booking.ItineraryApproved` with revision 4 in force. The Trip is `approved`, and
   nothing is fixed: no item holds a reservation (as in Walk 1, steps 13 and 14; `05`, Open
   items and reserved items).
-. *Anna adds a day trip.* Her turn's `change_trip` takes an item added, a round-trip ticket
+. *Anna adds a day trip.* Her turn's `change_trip` takes a flights item added, a round-trip ticket
   from Barcelona to Palma on one day inside the stay, for both parties; Python gives it the
   number 3, the next number never used in the trip, read from `TripsView`, and stages
   `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
