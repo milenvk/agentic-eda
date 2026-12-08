@@ -3,13 +3,14 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [project]
-name = "itinerary-planner-minimal"
+name = "planner-minimal"
 version = "0.1.0"
-description = "The Itinerary Planner agent in its chapter 1 form: a loop that calls an LLM, with no framework."
+description = "The Planner agent in its chapter 1 form: a loop that calls an LLM, with no framework."
 requires-python = ">=3.13"
 # The two libraries in lib/ are installed alongside this package; see Dockerfile.
 dependencies = [
     "litellm==1.97.0",
+    "tenacity==9.2.1",
 ]
 
 [project.optional-dependencies]
@@ -19,7 +20,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["itinerary_planner_minimal"]
+packages = ["planner_minimal"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

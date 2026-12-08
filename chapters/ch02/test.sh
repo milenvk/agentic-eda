@@ -9,7 +9,7 @@ suites=(
     tests-agentic-eda
     tests-travel-agency
     tests-supplier-world
-    tests-itinerary-planner
+    tests-planner
     tests-airline-reservation-system
     tests-hotel-reservation-system
     tests-audit-consumer

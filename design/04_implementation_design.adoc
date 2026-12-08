@@ -1554,7 +1554,7 @@ five items, with the answers fixed in code before any run):
    (the twentieth an empty call, refused by `present`).
    On the same four cases with that sentence, the local `qwen4:35b-a3b` with reasoning off
    was right in 11 of 12 runs (the twelfth an option over the budget, refused by code) and in
-   3 of 3 of the hardest case; `qwen3.5:9b` in 4 of 12, and in none of 9 where a pick had to
+   3 of 3 of the hardest case; `qwen3.5:9b` in 4 of 12, and in 1 of 9 where a pick had to
    be given up.
 ** *What the pick was*: shown the facts of a pick no longer offered, the model chose the same
    hotel on its other rate in 5 of 5 runs; told only that the pick was gone, in 0 of 5.

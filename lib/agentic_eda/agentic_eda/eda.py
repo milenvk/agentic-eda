@@ -2,8 +2,8 @@
 
     from agentic_eda import eda
 
-    consumes = eda.consumes(ItineraryRequested)
-    produces = eda.produces(ItineraryProposed)
+    consumes = eda.consumes(PlanRequested)
+    produces = eda.produces(PlanProposed)
     eda.attach(app, agent, consumes=consumes, produces=produces)
 
 An agent that owns business state declares it beside its events, and reads it from the

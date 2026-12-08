@@ -1,15 +1,16 @@
 # Chapter 2: Core Messaging Mechanics
 
-Chapter 1's round trip, on a real agent. The plain Itinerary Planner is replaced by a
-LangGraph graph. Nothing outside it changes: the same two events, the same broker,
-the same audit consumer. The new Planner knows nothing about events. An activator, attached
-to the app hosting it with one line, validates each `planning.ItineraryRequested` against
-its contract, hands the agent a typed request, validates the agent's answer, and publishes
-it as `planning.ItineraryProposed` with the request's `correlationid`, its `causationid`,
-and the trip's `partitionkey`.
+Chapter 1's round trip, on a real agent. The plain Planner is replaced by a LangGraph
+graph. Nothing outside it changes: the same two events, the same broker, the same audit
+consumer. The new Planner knows nothing about events. An activator, attached to the app
+hosting it with one line, validates each `planning.PlanRequested` against its contract,
+hands the agent a typed request, validates the agent's answer, and publishes it as
+`planning.PlanProposed` with the request's `correlationid`, its `causationid`, and a
+`partitionkey` of two fields, the trip and the item: a plan is asked for and answered per
+item, and the items of one trip are planned side by side.
 
-Components in play: Kafka, the Itinerary Planner agent
-([components/itinerary_planner](../../components/itinerary_planner)), its two suppliers,
+Components in play: Kafka, the Planner agent
+([components/planner](../../components/planner)), its two suppliers,
 the Airline Reservation System simulator
 ([components/airline_reservation_system_sim](../../components/airline_reservation_system_sim),
 REST) and the Hotel Reservation System simulator
@@ -20,24 +21,30 @@ chapter 3.
 
 Where to read the code, in the order the chapter teaches it:
 
-- [agent.py](../../components/itinerary_planner/itinerary_planner/agent.py): the LangGraph
+- [agent.py](../../components/planner/planner/agent.py): the LangGraph
   graph, knowing nothing of events; and
-  [app.py](../../components/itinerary_planner/itinerary_planner/app.py): the app hosting it,
+  [app.py](../../components/planner/planner/app.py): the app hosting it,
   with the one block declaring what the agent consumes and produces and attaching the
   activator.
 - [events/planning.py](../../lib/travel_agency/travel_agency/events/planning.py): the two contracts, as code.
-- [graph.py](../../components/itinerary_planner/itinerary_planner/graph.py): the agent
+- [graph.py](../../components/planner/planner/graph.py): the agent
   itself, with no event, broker, or attribute anywhere in it.
-- [request_trip.py](request_trip.py): a request published with its workflow's label and its
-  trip's key.
+- [request_trip.py](request_trip.py): a trip's requests published with their workflow's
+  label, each with its item's key.
 
 ## Setup
 
 The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, follow
 [its Setup section](../ch01/README.md#setup) first.
 
-The Planner asks its model for a typed answer several times per request. The smallest
-model in `.env.example`, `qwen3:4b-instruct` on Ollama, is enough for it.
+The Planner asks its model for a typed answer at most twice per request: the limits of the search,
+and the offers to put first. Its model is the one named in `.env`: `PLANNER_MODEL`, or
+`LLM_MODEL` where it is not set. The book's measurements of the Planner's order step were
+made on Claude Haiku 5.5; each agent's requirements of its model, and the models measured
+on each step, are in
+[design/04_implementation_design.adoc](../../design/04_implementation_design.adoc), under
+"What an Agent Requires of Its Model". A route unable to give a typed answer stops the
+Planner at start, with the reason in its log.
 
 ## The demo, in two terminals
 
@@ -72,10 +79,10 @@ anything:
 
 ```sh
 docker compose --profile demo logs -f demo demo-malformed demo-overlapping \
-    itinerary-planner audit-consumer
+    planner audit-consumer
 ```
 
-Wait for `ItineraryPlannerAgent is subscribed and waiting for events` and the same line
+Wait for `PlannerAgent is subscribed and waiting for events` and the same line
 from `AuditConsumer` before the first act. Kafka's routine fresh-start reports, explained
 in chapter 1's README, may precede them.
 
@@ -86,8 +93,10 @@ prices on every run, on any machine.
 
 ## Act 1: the same round trip, on a real agent
 
-In the second terminal, send the running example's request: New York to Lisbon for two,
-with three days in Madrid on the way, on a budget of 3,500 US dollars:
+In the second terminal, send the running example's requests: New York to Lisbon for two,
+with three days in Madrid on the way. The trip is three items, each planned on its own
+request: the flights on one ticket of three journeys, a stay in Madrid, and a stay in
+Lisbon:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo
@@ -95,34 +104,37 @@ docker compose --profile demo up -d --build --force-recreate demo
 
 Observe in the watch terminal, in order:
 
-1. `demo-1` prints a PUBLISHED card for `planning.ItineraryRequested`. Two attributes are
-   new since chapter 1: a `correlationid`, generated by the script as the label of this
-   workflow, and a `partitionkey`, the trip's id, read from the request's `trip_id` field.
+1. `demo-1` prints three PUBLISHED cards for `planning.PlanRequested`, one per item. Two
+   attributes are new since chapter 1: a `correlationid`, generated by the script as the
+   label of this workflow and the same on all three, and a `partitionkey`, read from the
+   request's `trip_id` and `item` fields together, such as `[1764000000000000000,2]`.
    Chapter 5 explains what the `partitionkey` is for.
-2. `itinerary-planner-1` prints a RECEIVED card with the same event id. Between this card
-   and the next, the graph runs: the planner node briefs two searches, each search
-   queries its simulator and asks the LLM which offers it favours, a join builds the
-   candidates (the cheapest and the fastest by arithmetic over every offer, the best value
-   from the searches' picks), a validator checks the budget in code, and the planner ranks
-   what survived.
-3. `itinerary-planner-1` prints a PUBLISHED card for `planning.ItineraryProposed`. Its
+2. `planner-1` prints a RECEIVED card for each, with the same event ids. Between a request's
+   card and its plan's, the graph runs: a first node reads the item's kind and routes to
+   the flights specialist or the stays specialist; the specialist's planner node asks the
+   LLM for the limits of the search (a limit only for a wish stated as a must), the search
+   queries the simulator, a validator checks in code that each journey departs after the
+   one before it lands and that every offer is still valid, and the rank node asks the LLM
+   which offers to put first. The ticket of three journeys has more whole tickets on its
+   dates than the 100 shown to an LLM at once, so the LLM is shown each journey's offers
+   apart and code builds the tickets.
+3. `planner-1` prints a PUBLISHED card for `planning.PlanProposed` for each item. Its
    `correlationid` is the request's, its `causationid` is the request's event id, and its
-   `partitionkey` is the trip's id. The agent set none of them: the activator did. The
-   card's `itineraries` row shows how many itineraries the proposal holds and the start of
-   the first one, since a row is clipped to one line.
-4. `demo-1` receives the proposal, matched by `correlationid`, lists every ranked
-   itinerary it holds with its total, and prints a green ✔. Rank 1 is the Planner's first
-   choice, which is not always the cheapest. The cheapest and the fastest totals are the
-   same on every run; the best value pick, the ranking, and the rationales are the LLM's
-   judgement and can differ from one LLM to another.
+   `partitionkey` is the request's, the trip and the item. The agent set none of them: the
+   activator did. The card's `alternatives` row shows how many alternatives the plan holds
+   and the start of the first one, since a row is clipped to one line.
+4. `demo-1` receives each plan, matched to its request by `causationid`, lists the first
+   five alternatives with their totals, and prints a green ✔. The plan puts first the
+   offers named by the LLM for the travellers' wishes, then every other offer, cheapest first,
+   up to 64; the cheapest, the fastest, and the best value on the dates asked for are always
+   among them. Which offers come first, and the reasons given, are the LLM's judgement and
+   can differ from one LLM to another; the offers and their prices are the same on every run.
 
-While the Planner works, `demo-1` prints `Still waiting for 1 proposal(s)...` every 15
-seconds. With `qwen3:4b-instruct` on an Apple GPU the proposal arrives in about half a minute, and a
-CPU takes longer.
+While the Planner works, `demo-1` prints `Still waiting for 3 plan(s)...` every 15 seconds.
 
 Chapter 1's script matched its reply by a `request_id` field inside the data. That
-convention is gone: the workflow's label now travels in the envelope, where every
-component can read it without knowing any event's data.
+convention is gone: the workflow's label and the event's cause now travel in the envelope,
+where every component can read them without knowing any event's data.
 
 ## Act 2: a malformed request stops at the boundary
 
@@ -138,20 +150,21 @@ Observe in the watch terminal:
 1. `demo-malformed-1` prints a PUBLISHED card. The broker takes the event: a broker moves
    bytes, and no contract is checked there. The card has no `partitionkey`, because this
    script writes a plain dictionary through the port and no contract class supplies a key.
-2. `itinerary-planner-1` prints a RECEIVED card, then
-   `ItineraryPlannerAgent rejected planning.ItineraryRequested ...` with three validation
+2. `planner-1` prints a RECEIVED card, then
+   `PlannerAgent rejected planning.PlanRequested ...` with three validation
    errors, one per broken field. The graph never ran and the model was never called.
 3. `audit-consumer-1` records the event all the same. The audit record keeps what was
    published, valid or not.
-4. After 30 seconds without a proposal, `demo-malformed-1` prints a green ✔.
+4. After 30 seconds without a plan, `demo-malformed-1` prints a green ✔.
 
 The activator acknowledged the malformed event: an event that fails its contract fails it
 on every redelivery, so redelivering it would help nobody.
 
 ## Act 3: two workflows at once, one record
 
-Send two requests back to back, from two customers on the far side of the world from the
-running example: São Paulo to Nairobi, and a family flying Tokyo to Sydney and Auckland:
+Send two trips back to back, from two customers on the far side of the world from the
+running example: São Paulo to Nairobi, flights and a stay, and a family flying Tokyo to
+Sydney and Auckland, flights and two stays:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo-overlapping
@@ -159,19 +172,19 @@ docker compose --profile demo up -d --build --force-recreate demo-overlapping
 
 Observe in the watch terminal:
 
-1. `demo-overlapping-1` prints two PUBLISHED cards, each with a `correlationid` and a
-   `partitionkey` of its own.
-2. `itinerary-planner-1` prints both RECEIVED cards before either PUBLISHED card. The two
-   trips have different partition keys, so neither waits for the other.
-3. Both proposals arrive, in whichever order the planning finished, each is matched
-   to its own request, and `demo-overlapping-1` prints a `grep` command for each workflow.
+1. `demo-overlapping-1` prints five PUBLISHED cards: each trip's requests share a
+   `correlationid`, and each request has a `partitionkey` of its own.
+2. `planner-1` prints the RECEIVED cards before the PUBLISHED cards. Every item has a
+   partition key of its own, so no item waits for another, of the same trip or not.
+3. The plans arrive as each item's planning finishes, each is matched to its own
+   request, and `demo-overlapping-1` prints a `grep` command for each workflow.
 
 The audit record now holds the two workflows interleaved. Pull one of them out by copying
 the command printed for it by `demo-overlapping-1` (a `grep` for the workflow's
 `correlationid` in `data/audit.log`) into the second terminal.
 
-The two lines returned are one request and the proposal answering it, and the proposal's
-`causationid` is the request's `id`. Each line is one event as JSON and can
+The lines returned are the trip's requests and the plans answering them, and each plan's
+`causationid` is its request's `id`. Each line is one event as JSON and can
 run to a few thousand characters, with `correlationid` and `causationid` at its end. A longer workflow is read the same way:
 `correlationid` says which workflow an event belongs to, and `causationid` says what caused
 what within it.
@@ -203,7 +216,7 @@ and then the whole graph with a scripted model, against both running simulators.
 
 ## Troubleshooting
 
-- **No proposal arrives in Act 1.** Look at the `itinerary-planner-1` lines in the
+- **No plan arrives in Act 1.** Look at the `planner-1` lines in the
   stream. An invalid or missing API key shows up there, and so does a model's answer
   that failed validation.
 - **The same request is planned again and again.** An activation that fails is

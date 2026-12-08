@@ -1,15 +1,17 @@
-"""Chapter-level tests: what the three demo scripts publish, and how a reply is matched."""
+"""Chapter-level tests: what the three demo scripts publish, and how a plan is matched."""
+
+import json
 
 import pytest
-from malformed_request import NOT_A_TRIP
+from malformed_request import NOT_A_PLAN_REQUEST
 from overlapping_requests import nairobi_trip, sydney_trip
 from pydantic import ValidationError
-from request_trip import answers, lisbon_trip, request_itineraries
+from request_trip import answers, lisbon_trip, request_plans
 
 from agentic_eda.broker import WireEvent
-from travel_agency.event_types import ITINERARY_PROPOSED, ITINERARY_REQUESTED
-from travel_agency.events.planning import ItineraryRequested
 from supplier_world import world
+from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
+from travel_agency.events.planning import PlanRequested
 
 
 class RecordingBroker:
@@ -17,66 +19,72 @@ class RecordingBroker:
         self.published: list[WireEvent] = []
 
     async def publish(self, event_type, source, data, id=None, attributes=None) -> WireEvent:
-        event = WireEvent(id=id or "e-1", type=event_type, source=source, data=data, **attributes)
+        event = WireEvent(id=id or f"e-{len(self.published)}", type=event_type, source=source, data=data, **attributes)  # fmt: skip
         self.published.append(event)
         return event
 
 
-def proposal(**attributes) -> WireEvent:
-    return WireEvent(id="p-1", type=ITINERARY_PROPOSED, source="Planner", data={}, **attributes)
+def plan(**attributes) -> WireEvent:
+    return WireEvent(id="p-1", type=PLAN_PROPOSED, source="PlannerAgent", data={}, **attributes)
 
 
-def test_the_running_example_is_the_trip_chapter_1_opens_with():
-    trip = lisbon_trip()
-    flown = [(j.origin, j.destination) for j in trip.origin_destinations]
-    assert flown == [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "NYC")]
-    assert [stay.city for stay in trip.stays] == ["MAD", "LIS"]
-    assert (trip.stays[0].check_out - trip.stays[0].check_in).days == 3  # three days in Madrid
-    assert (trip.adults, trip.children) == (2, [])
-    assert all(j.days_before is None and j.days_after is None for j in trip.origin_destinations)
+def test_the_running_example_is_the_trip_chapter_1_opens_with_one_request_per_item():
+    flights, madrid, lisbon = lisbon_trip()
+    flown = [(j.origin, j.destination) for j in flights.wanted.journeys]
+    assert flown == [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "NYC")]  # one ticket
+    assert [stay.wanted.city for stay in (madrid, lisbon)] == ["MAD", "LIS"]
+    assert (madrid.wanted.check_out - madrid.wanted.check_in).days == 3  # three days in Madrid
+    assert [request.item for request in (flights, madrid, lisbon)] == [1, 2, 3]
+    assert len({request.trip_id for request in (flights, madrid, lisbon)}) == 1
+    assert all((r.adults, r.children, r.budget) == (2, [], None) for r in (flights, madrid, lisbon))
+    assert all(j.days_before is None and j.days_after is None for j in flights.wanted.journeys)
 
 
-async def test_a_request_starts_a_workflow_and_is_ordered_within_its_trip():
+async def test_a_trips_requests_are_one_workflow_each_ordered_within_its_item():
     broker = RecordingBroker()
     trip = lisbon_trip()
 
-    request = await request_itineraries(broker, trip)
+    requests = await request_plans(broker, trip)
 
-    assert request.type == ITINERARY_REQUESTED
-    assert request.partitionkey == str(trip.trip_id)
-    assert request.correlationid not in (request.id, str(trip.trip_id))  # a label of its own
-    assert ItineraryRequested.model_validate(request.data) == trip.model_copy(
-        update={"attributes_": None}
-    )
-    assert "days_before" not in request.data["origin_destinations"][0]  # unset, so left out
-    assert request.data["car_class"] is None  # required, so there, null included
+    assert [r.type for r in requests] == [PLAN_REQUESTED] * 3
+    assert [json.loads(r.partitionkey) for r in requests] == [[trip[0].trip_id, n] for n in (1, 2, 3)]
+    assert len({r.correlationid for r in requests}) == 1  # one workflow
+    assert requests[0].correlationid not in (requests[0].id, str(trip[0].trip_id))  # a label of its own
+    assert PlanRequested.model_validate(requests[0].data) == trip[0].model_copy(update={"attributes_": None})
+    assert "days_before" not in requests[0].data["wanted"]["journeys"][0]  # unset, so left out
+    assert requests[0].data["budget"] is None  # required, so there, null included
 
 
-async def test_every_request_is_a_workflow_of_its_own():
+async def test_every_trip_is_a_workflow_of_its_own():
     broker = RecordingBroker()
-    first = await request_itineraries(broker, nairobi_trip())
-    second = await request_itineraries(broker, sydney_trip())
-    assert first.correlationid != second.correlationid
-    assert first.partitionkey != second.partitionkey
+    first = await request_plans(broker, nairobi_trip())
+    second = await request_plans(broker, sydney_trip())
+    assert first[0].correlationid != second[0].correlationid
+    assert {r.partitionkey for r in first}.isdisjoint(r.partitionkey for r in second)
 
 
-async def test_a_proposal_answers_the_request_sharing_its_correlation_id():
-    request = await request_itineraries(RecordingBroker(), lisbon_trip())
+async def test_a_plan_answers_the_request_it_names_as_its_cause():
+    first, second, _ = await request_plans(RecordingBroker(), lisbon_trip())
 
-    assert answers(request, proposal(correlationid=request.correlationid))
-    assert not answers(request, proposal(correlationid="another-workflow"))
-    assert not answers(request, proposal())  # an event outside any workflow
+    assert answers(first, plan(causationid=first.id, correlationid=first.correlationid))
+    assert not answers(first, plan(causationid=second.id, correlationid=first.correlationid))  # another item  # fmt: skip
+    assert not answers(first, plan())  # an event outside any workflow
 
 
 def test_the_malformed_request_breaks_the_contract_in_three_places():
     with pytest.raises(ValidationError) as rejected:
-        ItineraryRequested.model_validate(NOT_A_TRIP)
+        PlanRequested.model_validate(NOT_A_PLAN_REQUEST)
     broken = {error["loc"][0] for error in rejected.value.errors()}
-    assert broken == {"origin_destinations", "adults", "budget"}
+    assert broken == {"wanted", "adults", "budget"}
 
 
 @pytest.mark.parametrize("trip", [lisbon_trip(), nairobi_trip(), sydney_trip()])
 def test_every_city_a_demo_names_is_one_the_suppliers_know(trip):
-    flown = [code for j in trip.origin_destinations for code in (j.origin, j.destination)]
-    for code in [*flown, *(stay.city for stay in trip.stays)]:
-        assert code in world.CITIES, code
+    for request in trip:
+        wanted = request.wanted
+        if wanted.kind == "flights":
+            codes = [code for j in wanted.journeys for code in (j.origin, j.destination)]
+        else:
+            codes = [wanted.city]
+        for code in codes:
+            assert code in world.CITIES, code

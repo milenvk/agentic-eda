@@ -191,7 +191,7 @@ async def run_until(broker: KafkaEventBroker, condition: Callable[[], object]) -
 
 def test_the_topic_is_the_event_types_context():
     assert topic_for("booking.TripRequested") == "booking"
-    assert topic_for("planning.ItineraryProposed") == "planning"
+    assert topic_for("planning.PlanProposed") == "planning"
 
 
 def test_encode_decode_round_trip():
@@ -282,7 +282,7 @@ async def test_a_component_subscribes_to_the_topics_of_its_events_contexts(fake_
 
     await broker.subscribe("booking.TripRequested", handler)
     await broker.subscribe("booking.TripChanged", handler)
-    await broker.subscribe("planning.ItineraryProposed", handler)
+    await broker.subscribe("planning.PlanProposed", handler)
     await run_until(broker, lambda: fake_kafka.last and "start" in fake_kafka.last.calls)
 
     consumer = fake_kafka.last

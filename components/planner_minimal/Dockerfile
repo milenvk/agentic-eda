@@ -2,6 +2,6 @@
 FROM python:3.14-slim
 WORKDIR /app
 COPY lib lib
-COPY components/itinerary_planner_minimal component
+COPY components/planner_minimal component
 RUN pip install --no-cache-dir ./lib/agentic_eda ./lib/travel_agency "./component[dev]"
-CMD ["python", "-m", "itinerary_planner_minimal"]
+CMD ["python", "-m", "planner_minimal"]

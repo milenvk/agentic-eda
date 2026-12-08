@@ -23,10 +23,10 @@ services:
       dockerfile: docker/python.Dockerfile
     command: ["pytest", "lib/supplier_world/tests", "-q"]
 
-  tests-itinerary-planner:
+  tests-planner:
     build:
       context: ../..
-      dockerfile: components/itinerary_planner/Dockerfile
+      dockerfile: components/planner/Dockerfile
     command: ["pytest", "tests", "-q"]
 
   tests-airline-reservation-system:
@@ -60,7 +60,7 @@ services:
   tests-planner-with-suppliers:
     build:
       context: ../..
-      dockerfile: components/itinerary_planner/Dockerfile
+      dockerfile: components/planner/Dockerfile
     environment:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp

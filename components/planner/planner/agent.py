@@ -1,6 +1,6 @@
-"""The Itinerary Planner agent: a LangGraph graph, as its developer built it.
+"""The Planner agent: a LangGraph graph, as its developer built it.
 
-Nothing here knows about events or a broker. What the graph consumes and produces is
+Nothing here names an event or a broker. The events consumed and produced by the graph are
 declared where it is hosted, in `app.py`.
 """
 

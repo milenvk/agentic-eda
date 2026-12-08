@@ -60,13 +60,13 @@ services:
         required: false
 
   # Chapter 2's Planner, unchanged: it now answers the Booking agent instead of a script.
-  itinerary-planner:
+  planner:
     <<: *llm
     restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
-      dockerfile: components/itinerary_planner/Dockerfile
+      dockerfile: components/planner/Dockerfile
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       AIRLINE_URL: http://airline-reservation-system:8000

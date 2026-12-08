@@ -17,10 +17,10 @@ services:
       dockerfile: docker/python.Dockerfile
     command: ["pytest", "lib/travel_agency/tests", "-q"]
 
-  tests-itinerary-planner:
+  tests-planner:
     build:
       context: ../..
-      dockerfile: components/itinerary_planner_minimal/Dockerfile
+      dockerfile: components/planner_minimal/Dockerfile
     command: ["pytest", "component/tests", "-q"]
 
   tests-audit-consumer:

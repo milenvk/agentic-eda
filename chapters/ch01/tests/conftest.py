@@ -1,5 +1,5 @@
 import sys
 from pathlib import Path
 
-# The demo script lives in the chapter directory, not in a package.
+# The demo script is located in the chapter directory, not in a package.
 sys.path.insert(0, str(Path(__file__).parent.parent))

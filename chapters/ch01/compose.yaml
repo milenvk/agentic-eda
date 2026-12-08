@@ -1,5 +1,5 @@
-# Chapter 1 — the decoupled booking workflow.
-# Kafka, the Itinerary Planner agent, and (per demo act) the audit consumer.
+# Chapter 1: the decoupled booking workflow.
+# Kafka, the Planner agent, and (per demo act) the audit consumer.
 # See README.md for the walkthrough.
 
 include:
@@ -9,12 +9,12 @@ include:
     env_file: ../../.env
 
 services:
-  itinerary-planner:
+  planner:
     restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
-      dockerfile: components/itinerary_planner_minimal/Dockerfile
+      dockerfile: components/planner_minimal/Dockerfile
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`

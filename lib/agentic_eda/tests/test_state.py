@@ -25,7 +25,7 @@ from agentic_eda.state import Refused, StaleVersion
 
 TRIP_REQUESTED = "booking.TripRequested"
 TRIP_CREATED = "booking.TripCreated"
-ITINERARY_REQUESTED = "planning.ItineraryRequested"
+PLAN_REQUESTED = "planning.PlanRequested"
 
 
 @eda.event(TRIP_REQUESTED, order_per="conversation_id")
@@ -40,8 +40,8 @@ class TripCreated(eda.EventContract):
     origin: str
 
 
-@eda.event(ITINERARY_REQUESTED, order_per="trip_id")
-class ItineraryRequested(eda.EventContract):
+@eda.event(PLAN_REQUESTED, order_per="trip_id")
+class PlanRequested(eda.EventContract):
     trip_id: int
     origin: str
 
@@ -56,9 +56,9 @@ class Trip(BaseModel):
         self.status, self.origin = "requested", request.origin
         return TripCreated(trip_id=self.trip_id, origin=self.origin)
 
-    def request_planning(self) -> ItineraryRequested:
+    def request_planning(self) -> PlanRequested:
         self.status, self.planned = "planning", self.planned + 1
-        return ItineraryRequested(trip_id=self.trip_id, origin=self.origin)
+        return PlanRequested(trip_id=self.trip_id, origin=self.origin)
 
 
 async def booking_agent(request):
@@ -106,7 +106,7 @@ def activator(agent=booking_agent, source="BookingAgent", **options) -> Activato
     return Activator(
         agent,
         consumes=eda.consumes(TripRequested, TripCreated),
-        produces=eda.produces(TripCreated, ItineraryRequested),
+        produces=eda.produces(TripCreated, PlanRequested),
         state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
         source=source,
         **options,
@@ -169,7 +169,7 @@ async def test_a_request_creates_the_state_and_the_agent_reaches_its_next_step_t
         await request(broker)
         await broker.settled()
 
-    created, planning = broker.of_type(TRIP_CREATED) + broker.of_type(ITINERARY_REQUESTED)
+    created, planning = broker.of_type(TRIP_CREATED) + broker.of_type(PLAN_REQUESTED)
     assert created.data == {"trip_id": 1, "origin": "NYC"}  # the store assigned the id
     assert created.partitionkey == "1" and created.correlationid == "conv-1"
     assert planning.causationid == created.id  # the planning request, caused by the trip's own event
@@ -196,7 +196,7 @@ async def test_an_event_about_a_state_the_store_never_had_is_a_poison_pill(syste
         await broker.publish(TRIP_CREATED, "Elsewhere", {"trip_id": 99, "origin": "NYC"})
         await broker.settled()
 
-    assert broker.of_type(ITINERARY_REQUESTED) == []
+    assert broker.of_type(PLAN_REQUESTED) == []
     assert broker.failed == []  # never retried: nothing creates the trip later
     ((poisoned, poison),) = broker.poisoned
     assert poisoned.type == TRIP_CREATED and "has no Trip 99" in str(poison)
@@ -257,7 +257,7 @@ async def test_an_activation_that_answers_nothing_commits_nothing_so_its_redeliv
         await broker.publish(failed.type, failed.source, failed.data, id=failed.id, attributes={"partitionkey": "1", "correlationid": "conv-1"})  # fmt: skip
         await broker.settled()
 
-    assert len(broker.of_type(ITINERARY_REQUESTED)) == 1  # the redelivery ran the agent again
+    assert len(broker.of_type(PLAN_REQUESTED)) == 1  # the redelivery ran the agent again
     assert (await store.load(1))[0]["status"] == "planning"
 
 
@@ -302,7 +302,7 @@ def requester(agent) -> Activator:
     return Activator(
         agent,
         consumes=eda.consumes(TripRequested),
-        produces=eda.produces(TripCreated, ItineraryRequested),
+        produces=eda.produces(TripCreated, PlanRequested),
         state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
         created=eda.created(Plan, table="plans"),
         source="BookingAgent",
@@ -331,9 +331,9 @@ async def test_one_activation_answers_with_several_events_published_in_the_order
         await broker.settled()
 
     inbound, *published = broker.published
-    assert [event.type for event in published] == [TRIP_CREATED, ITINERARY_REQUESTED, ITINERARY_REQUESTED]  # fmt: skip
+    assert [event.type for event in published] == [TRIP_CREATED, PLAN_REQUESTED, PLAN_REQUESTED]  # fmt: skip
     assert versions_at_publish == [1, 1, 1]  # one commit, and every fact after it
-    assert published[2].id == derived_id("BookingAgent", inbound.id, ITINERARY_REQUESTED, 1)
+    assert published[2].id == derived_id("BookingAgent", inbound.id, PLAN_REQUESTED, 1)
 
 
 async def test_a_code_answer_and_a_returned_answer_are_not_mixed(system):
@@ -424,7 +424,7 @@ async def test_the_states_created_with_the_aggregate_are_committed_with_it(syste
     assert (await store.load(1))[0]["planned"] == 2
     assert [plans.rows[id]["request_event_id"] for id in plans.rows] == ["req-1:0", "req-1:1"]
     assert [(await plans.load(id)) for id in plans.rows] == [({"trip_id": 1, "origin": "NYC"}, 1)] * 2
-    assert len(broker.of_type(ITINERARY_REQUESTED)) == 2
+    assert len(broker.of_type(PLAN_REQUESTED)) == 2
 
 
 async def test_a_redelivered_event_creates_nothing_twice(system, journal):
@@ -435,7 +435,7 @@ async def test_a_redelivered_event_creates_nothing_twice(system, journal):
         await broker.settled()
 
     assert len(journal.created_store.rows) == 2
-    assert len(broker.of_type(ITINERARY_REQUESTED)) == 2
+    assert len(broker.of_type(PLAN_REQUESTED)) == 2
 
 
 async def test_a_refused_commit_creates_no_state_and_its_rerun_creates_them_once(system, journal, monkeypatch):  # fmt: skip
@@ -557,8 +557,8 @@ async def test_a_refused_commit_runs_the_activation_again_on_the_committed_state
         await broker.settled()
 
     assert seen == [0, 5]  # the second run reasons over what the other replica committed
-    (planning,) = broker.of_type(ITINERARY_REQUESTED)  # the refused run published nothing
-    assert planning.id == derived_id("BookingAgent", event.id, ITINERARY_REQUESTED, 0)
+    (planning,) = broker.of_type(PLAN_REQUESTED)  # the refused run published nothing
+    assert planning.id == derived_id("BookingAgent", event.id, PLAN_REQUESTED, 0)
     document, version = await store.load(trip_id)
     assert document["planned"] == 6 and version == 3  # the seed, the other replica, this one
     assert broker.failed == []  # the adapter never heard of the conflict
@@ -593,7 +593,7 @@ async def test_a_commit_refused_every_time_reaches_the_adapter_after_five_reruns
     assert timeline == ["run", *([*wait, "run"] * 5)]  # the first run and five reruns, a wait before each
     ((_, error),) = broker.failed  # then it is the adapter's: delivered again after its pause
     assert isinstance(error, StaleVersion) and isinstance(error, PortFailure)
-    assert broker.of_type(ITINERARY_REQUESTED) == []
+    assert broker.of_type(PLAN_REQUESTED) == []
 
 
 async def test_a_rerun_ends_at_the_handled_check_when_another_replica_handled_the_event(system, journal, monkeypatch):  # fmt: skip
@@ -614,7 +614,7 @@ async def test_a_rerun_ends_at_the_handled_check_when_another_replica_handled_th
         await broker.settled()
 
     assert len(runs) == 1  # no second run of the agent, so no second model call
-    assert broker.of_type(ITINERARY_REQUESTED) == [] and broker.failed == []
+    assert broker.of_type(PLAN_REQUESTED) == [] and broker.failed == []
     assert (await store.load(trip_id))[1] == 2  # this replica committed nothing
 
 
@@ -667,7 +667,7 @@ async def test_one_event_delivered_to_two_replicas_is_applied_once(journal, monk
 
     document, version = await store.load(trip_id)
     assert (document["planned"], version) == (1, 2)  # the seed, then one commit
-    assert [len(broker.of_type(ITINERARY_REQUESTED)) for broker in brokers] == [1, 0]  # one fact
+    assert [len(broker.of_type(PLAN_REQUESTED)) for broker in brokers] == [1, 0]  # one fact
     assert len(journal.created_store.rows) == plans
     assert answers == [False, False, True]  # the second replica's rerun ended at the check
     assert brokers[0].failed == [] and brokers[1].failed == []
@@ -685,7 +685,7 @@ async def test_a_fact_stated_mid_activation_is_stated_again_under_the_same_id_on
         await created(broker, trip_id)
         await broker.settled()
 
-    first, second = broker.of_type(ITINERARY_REQUESTED)
+    first, second = broker.of_type(PLAN_REQUESTED)
     assert first.id == second.id  # a consumer deduplicating by id drops the repeat
     assert broker.failed == []
 

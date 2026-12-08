@@ -10,12 +10,12 @@ from contextlib import asynccontextmanager
 
 import pytest
 from examples import (
-    ITINERARY_PROPOSED,
-    ITINERARY_REQUESTED,
+    PLAN_PROPOSED,
+    PLAN_REQUESTED,
     PROPOSAL,
     REQUEST,
-    ItineraryProposed,
-    ItineraryRequested,
+    PlanProposed,
+    PlanRequested,
 )
 from pydantic import BaseModel, ValidationError
 from starlette.applications import Starlette
@@ -64,7 +64,7 @@ def broker(monkeypatch) -> StubBroker:
 
 def requested(**attributes) -> WireEvent:
     return WireEvent(
-        id="req-1", type=ITINERARY_REQUESTED, source="RequestTripScript", data=REQUEST,
+        id="req-1", type=PLAN_REQUESTED, source="RequestTripScript", data=REQUEST,
         **attributes,
     )  # fmt: skip
 
@@ -72,12 +72,12 @@ def requested(**attributes) -> WireEvent:
 async def activate(agent, broker, event=None, produces=None) -> list[WireEvent]:
     activator = Activator(
         agent,
-        consumes=eda.consumes(ItineraryRequested),
-        produces=eda.produces(ItineraryProposed) if produces is None else produces,
-        source="ItineraryPlannerAgent",
+        consumes=eda.consumes(PlanRequested),
+        produces=eda.produces(PlanProposed) if produces is None else produces,
+        source="PlannerAgent",
     )
     async with activator.running():
-        await broker.handlers[ITINERARY_REQUESTED](event or requested())
+        await broker.handlers[PLAN_REQUESTED](event or requested())
     return broker.published
 
 
@@ -93,22 +93,22 @@ def test_consumes_refuses_a_class_that_is_not_an_event():
 
 
 def test_an_option_about_particular_classes_names_declared_ones():
-    eda.consumes(ItineraryRequested, interrupting=[ItineraryRequested])
+    eda.consumes(PlanRequested, interrupting=[PlanRequested])
     with pytest.raises(TypeError, match="not among the consumed ones"):
-        eda.consumes(ItineraryRequested, interrupting=[ItineraryProposed])
+        eda.consumes(PlanRequested, interrupting=[PlanProposed])
 
 
 def test_produces_with_one_class_is_that_class():
-    assert eda.produces(ItineraryProposed) is ItineraryProposed
+    assert eda.produces(PlanProposed) is PlanProposed
 
 
 def test_produces_with_a_choice_wraps_the_union_under_an_object_root():
-    answer = eda.produces(ItineraryProposed, eda.Nothing)
+    answer = eda.produces(PlanProposed, eda.Nothing)
     schema = answer.model_json_schema()
 
     assert schema["type"] == "object" and "anyOf" not in schema  # what a strict schema wants
     assert list(schema["properties"]) == ["fact"]
-    assert produced_classes(answer) == (ItineraryProposed, eda.Nothing)
+    assert produced_classes(answer) == (PlanProposed, eda.Nothing)
 
 
 def test_produces_with_no_classes_declares_a_pure_consumer():
@@ -132,7 +132,7 @@ def test_a_component_has_to_be_named(monkeypatch):
         return None
 
     with pytest.raises(RuntimeError, match="name the component"):
-        Activator(agent, consumes=eda.consumes(ItineraryRequested), produces=eda.produces(), source=None)  # fmt: skip
+        Activator(agent, consumes=eda.consumes(PlanRequested), produces=eda.produces(), source=None)  # fmt: skip
 
 
 # --- one activation
@@ -141,27 +141,27 @@ def test_a_component_has_to_be_named(monkeypatch):
 async def test_the_agent_receives_its_own_class_and_the_activator_publishes_its_answer(broker):
     seen = []
 
-    async def plan(request: ItineraryRequested) -> ItineraryProposed:
+    async def plan(request: PlanRequested) -> PlanProposed:
         seen.append(request)
-        return ItineraryProposed.model_validate(PROPOSAL)
+        return PlanProposed.model_validate(PROPOSAL)
 
     (published,) = await activate(plan, broker, requested(correlationid="conv-7", partitionkey="trip-1"))  # fmt: skip
 
     (request,) = seen
-    assert isinstance(request, ItineraryRequested)
+    assert isinstance(request, PlanRequested)
     assert request.attributes_.source == "RequestTripScript"  # the attributes beside the data
-    assert published.type == ITINERARY_PROPOSED
-    assert published.source == "ItineraryPlannerAgent"
+    assert published.type == PLAN_PROPOSED
+    assert published.source == "PlannerAgent"
     assert published.correlationid == "conv-7"  # the workflow's label, carried on
     assert published.causationid == "req-1"  # the event it answers
     assert published.partitionkey == "trip-1"  # from order_per
     assert "event_type" not in published.data and "attributes_" not in published.data
-    assert len(published.data["itineraries"]) == 2
+    assert len(published.data["alternatives"]) == 2
 
 
 async def test_a_workflow_starts_at_the_event_that_carries_no_correlation(broker):
     async def plan(request):
-        return ItineraryProposed.model_validate(PROPOSAL)
+        return PlanProposed.model_validate(PROPOSAL)
 
     (published,) = await activate(plan, broker)
     assert published.correlationid == "req-1"
@@ -172,7 +172,7 @@ async def test_a_credential_never_reaches_the_agent(broker):
 
     async def plan(request):
         seen.append(request.attributes_)
-        return ItineraryProposed.model_validate(PROPOSAL)
+        return PlanProposed.model_validate(PROPOSAL)
 
     await activate(plan, broker, requested(identitytoken="signed.token"))
     assert not hasattr(seen[0], "identitytoken")
@@ -184,7 +184,7 @@ async def test_a_malformed_event_is_rejected_before_the_agent_as_a_poison_pill(b
     async def plan(request):
         called.append(request)
 
-    malformed = WireEvent(id="req-2", type=ITINERARY_REQUESTED, source="s", data={"trip_id": "t"})
+    malformed = WireEvent(id="req-2", type=PLAN_REQUESTED, source="s", data={"trip_id": "t"})
     with pytest.raises(PoisonPill):  # the adapter parks or acknowledges it, and never retries
         await activate(plan, broker, malformed)
     assert called == [] and broker.published == []
@@ -192,7 +192,7 @@ async def test_a_malformed_event_is_rejected_before_the_agent_as_a_poison_pill(b
 
 async def test_a_rerun_states_the_same_fact_under_the_same_id(broker):
     async def plan(request):
-        return ItineraryProposed.model_validate(PROPOSAL)
+        return PlanProposed.model_validate(PROPOSAL)
 
     await activate(plan, broker)
     first, second = await activate(plan, broker)  # the same inbound event, delivered again
@@ -214,7 +214,7 @@ async def test_an_agent_may_say_it_has_nothing_to_say(broker, caplog):
         return eda.Nothing(reason="no route fits the budget")
 
     caplog.set_level("INFO")
-    published = await activate(plan, broker, produces=eda.produces(ItineraryProposed, eda.Nothing))
+    published = await activate(plan, broker, produces=eda.produces(PlanProposed, eda.Nothing))
     assert published == []
     assert "no route fits the budget" in caplog.text
 
@@ -223,7 +223,7 @@ async def test_where_code_answers_no_answer_is_nothing_if_declared(broker):
     async def plan(request):
         return None
 
-    assert await activate(plan, broker, produces=eda.produces(ItineraryProposed, eda.Nothing)) == []
+    assert await activate(plan, broker, produces=eda.produces(PlanProposed, eda.Nothing)) == []
 
 
 async def test_a_pure_consumer_answers_with_nothing_and_that_is_fine(broker):
@@ -235,7 +235,7 @@ async def test_a_pure_consumer_answers_with_nothing_and_that_is_fine(broker):
 
 @pytest.mark.parametrize(
     "answer",
-    [PROPOSAL, json.dumps(PROPOSAL), {"fact": {**PROPOSAL, "event_type": ITINERARY_PROPOSED}}],
+    [PROPOSAL, json.dumps(PROPOSAL), {"fact": {**PROPOSAL, "event_type": PLAN_PROPOSED}}],
     ids=["a dict", "json text", "the wrapper's shape"],
 )
 async def test_an_answer_is_reduced_to_a_declared_class(broker, answer):
@@ -243,9 +243,9 @@ async def test_an_answer_is_reduced_to_a_declared_class(broker, answer):
         return answer
 
     (published,) = await activate(
-        plan, broker, produces=eda.produces(ItineraryProposed, eda.Nothing)
+        plan, broker, produces=eda.produces(PlanProposed, eda.Nothing)
     )
-    assert published.type == ITINERARY_PROPOSED
+    assert published.type == PLAN_PROPOSED
 
 
 async def test_an_answer_of_an_undeclared_class_is_rejected(broker):
@@ -258,7 +258,7 @@ async def test_an_answer_of_an_undeclared_class_is_rejected(broker):
 
 async def test_an_answer_is_validated_on_the_way_out_whatever_built_it(broker):
     async def plan(request):
-        return ItineraryProposed.model_construct(trip_id="trip-1", itineraries=[])
+        return PlanProposed.model_construct(trip_id="trip-1", alternatives=[])
 
     with pytest.raises(ValidationError):
         await activate(plan, broker)
@@ -267,16 +267,16 @@ async def test_an_answer_is_validated_on_the_way_out_whatever_built_it(broker):
 
 async def test_code_may_publish_mid_activation_and_that_counts_as_its_answer(broker):
     async def plan(request):
-        first = await eda.publish(ItineraryProposed.model_validate(PROPOSAL))
+        first = await eda.publish(PlanProposed.model_validate(PROPOSAL))
         assert first.causationid == "req-1"
 
     (published,) = await activate(plan, broker)
-    assert published.type == ITINERARY_PROPOSED
+    assert published.type == PLAN_PROPOSED
 
 
 async def test_publish_is_only_available_inside_an_activation():
     with pytest.raises(RuntimeError, match="inside an activation"):
-        await eda.publish(ItineraryProposed.model_validate(PROPOSAL))
+        await eda.publish(PlanProposed.model_validate(PROPOSAL))
 
 
 async def test_an_event_declaring_no_order_carries_no_key(broker):
@@ -298,7 +298,7 @@ class FakeGraph:
     """Stands in for a compiled graph: the adapter is chosen by the class's module."""
 
     class Input(BaseModel):
-        request: ItineraryRequested
+        request: PlanRequested
         flights: list[str] = []
 
     def __init__(self) -> None:
@@ -309,7 +309,7 @@ class FakeGraph:
 
     async def ainvoke(self, state, config=None):
         self.calls.append((state, config))
-        return {**state, "proposal": ItineraryProposed.model_validate(PROPOSAL)}
+        return {**state, "proposal": PlanProposed.model_validate(PROPOSAL)}
 
 
 FakeGraph.__module__ = "langgraph.graph.state"
@@ -321,9 +321,9 @@ async def test_a_graph_gets_the_request_by_type_and_its_answer_is_found_by_type(
     (published,) = await activate(graph, broker, requested(partitionkey="trip-1"))
 
     ((state, config),) = graph.calls
-    assert isinstance(state["request"], ItineraryRequested)
+    assert isinstance(state["request"], PlanRequested)
     assert config == {"configurable": {"thread_id": "trip-1"}}  # the key is the thread
-    assert published.type == ITINERARY_PROPOSED
+    assert published.type == PLAN_PROPOSED
 
 
 def test_an_agent_of_an_unknown_framework_names_its_adapter():
@@ -332,15 +332,15 @@ def test_an_agent_of_an_unknown_framework_names_its_adapter():
 
 
 def test_a_function_whose_return_type_disagrees_with_produces_fails_at_startup():
-    async def plan(request: ItineraryRequested) -> ItineraryRequested:
+    async def plan(request: PlanRequested) -> PlanRequested:
         return request
 
     with pytest.raises(TypeError, match="does not declare"):
         Activator(
             plan,
-            consumes=eda.consumes(ItineraryRequested),
-            produces=eda.produces(ItineraryProposed),
-            source="ItineraryPlannerAgent",
+            consumes=eda.consumes(PlanRequested),
+            produces=eda.produces(PlanProposed),
+            source="PlannerAgent",
         )
 
 
@@ -357,18 +357,18 @@ async def test_the_activator_starts_and_stops_with_the_app_that_hosts_the_agent(
         hosted.append("stopped")
 
     async def plan(request):
-        return ItineraryProposed.model_validate(PROPOSAL)
+        return PlanProposed.model_validate(PROPOSAL)
 
     app = Starlette(lifespan=lifespan)
     eda.attach(
         app,
         plan,
-        consumes=eda.consumes(ItineraryRequested),
-        produces=eda.produces(ItineraryProposed),
-        source="ItineraryPlannerAgent",
+        consumes=eda.consumes(PlanRequested),
+        produces=eda.produces(PlanProposed),
+        source="PlannerAgent",
     )
 
     async with app.router.lifespan_context(app):
         assert hosted == ["started"]  # the app's own lifespan still runs
-        assert list(broker.handlers) == [ITINERARY_REQUESTED]  # subscribed, by the event's type
+        assert list(broker.handlers) == [PLAN_REQUESTED]  # subscribed, by the event's type
     assert hosted == ["started", "stopped"]

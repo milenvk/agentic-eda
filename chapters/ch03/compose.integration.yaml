@@ -44,12 +44,12 @@ services:
       scripted-llm:
         condition: service_healthy
 
-  itinerary-planner:
+  planner:
     restart: on-failure  # a process that ends with a failure is started again
     stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
     build:
       context: ../..
-      dockerfile: components/itinerary_planner/Dockerfile
+      dockerfile: components/planner/Dockerfile
     environment:
       <<: *scripted-llm
       LLM_MODEL: openai/itinerary-planner

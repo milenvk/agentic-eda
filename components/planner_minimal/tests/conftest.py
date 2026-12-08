@@ -1,6 +1,6 @@
 """A stub of the EventBroker port for unit tests.
 
-A deliberate few-line test double — not chapter 2's InMemoryBroker adapter.
+A deliberate few-line test double, not chapter 2's InMemoryBroker adapter.
 """
 
 import pytest

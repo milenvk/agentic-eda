@@ -120,10 +120,10 @@ def test_a_subscription_names_a_type_or_a_whole_context_and_nothing_else_is_a_pa
     async def audit(event): ...
     async def planner(event): ...
 
-    subscriptions = {"planning.ItineraryRequested": [planner, audit], "planning.*": [audit], "booking.*": [audit], "*": [planner]}  # fmt: skip
+    subscriptions = {"planning.PlanRequested": [planner, audit], "planning.*": [audit], "booking.*": [audit], "*": [planner]}  # fmt: skip
 
-    assert handlers_for(subscriptions, "planning.ItineraryRequested") == [planner, audit]  # once each, in order
-    assert handlers_for(subscriptions, "planning.ItineraryProposed") == [audit]
+    assert handlers_for(subscriptions, "planning.PlanRequested") == [planner, audit]  # once each, in order
+    assert handlers_for(subscriptions, "planning.PlanProposed") == [audit]
     assert handlers_for(subscriptions, "booking.TripCreated") == [audit]
     assert handlers_for(subscriptions, "customer.ChatCustomerSent") == []  # "*" subscribes to nothing
 
@@ -137,7 +137,7 @@ async def test_the_in_memory_broker_delivers_a_context_subscription():
     await broker.subscribe("booking.*", record)
     delivering = asyncio.create_task(broker.run())
     await broker.publish("booking.TripCreated", "s", {})
-    await broker.publish("planning.ItineraryRequested", "s", {})
+    await broker.publish("planning.PlanRequested", "s", {})
     await broker.publish("booking.TripChanged", "s", {})
     await broker.settled()
     delivering.cancel()

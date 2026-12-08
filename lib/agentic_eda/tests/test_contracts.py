@@ -4,11 +4,11 @@ from datetime import date
 
 import pytest
 from examples import (
-    ITINERARY_PROPOSED,
-    ITINERARY_REQUESTED,
+    PLAN_PROPOSED,
+    PLAN_REQUESTED,
     REQUEST,
-    ItineraryProposed,
-    ItineraryRequested,
+    PlanProposed,
+    PlanRequested,
 )
 from pydantic import BaseModel, ConfigDict
 
@@ -25,23 +25,23 @@ from agentic_eda.contracts import (
 )
 
 def test_the_decorator_binds_a_class_to_its_type_and_its_ordering():
-    binding = binding_of(ItineraryProposed)
-    assert binding.type == ITINERARY_PROPOSED
+    binding = binding_of(PlanProposed)
+    assert binding.type == PLAN_PROPOSED
     assert binding.order_per == "trip_id"
-    assert binding_of(ItineraryRequested).type == ITINERARY_REQUESTED
+    assert binding_of(PlanRequested).type == PLAN_REQUESTED
 
 
 def test_an_instance_carries_its_class_binding():
-    assert binding_of(ItineraryRequested.model_validate(REQUEST)).order_per == "trip_id"
+    assert binding_of(PlanRequested.model_validate(REQUEST)).order_per == "trip_id"
 
 
 def test_the_binding_adds_the_discriminator_a_union_needs():
-    assert ItineraryProposed.model_fields["event_type"].default == ITINERARY_PROPOSED
+    assert PlanProposed.model_fields["event_type"].default == PLAN_PROPOSED
 
 
 def test_a_model_is_never_asked_to_fill_the_attributes():
-    assert "attributes_" not in ItineraryProposed.model_json_schema()["properties"]
-    assert ItineraryRequested.model_validate(REQUEST).attributes_ is None
+    assert "attributes_" not in PlanProposed.model_json_schema()["properties"]
+    assert PlanRequested.model_validate(REQUEST).attributes_ is None
 
 
 def test_an_event_declaring_no_order_keeps_none():
@@ -69,7 +69,7 @@ def test_order_per_names_a_field_every_event_has_a_value_for():
 
 
 def test_the_key_is_read_from_the_events_own_data():
-    assert key_of(ItineraryRequested.model_validate(REQUEST)) == "trip-1"
+    assert key_of(PlanRequested.model_validate(REQUEST)) == "trip-1"
 
 
 def test_an_event_declaring_no_order_has_no_key():
@@ -141,12 +141,12 @@ def test_the_function_form_binds_a_class_you_do_not_own():
     class TheirRequest(BaseModel):
         trip_id: str
 
-    bound = event(TheirRequest, "planning.ItineraryRequested", order_per="trip_id")
+    bound = event(TheirRequest, "planning.PlanRequested", order_per="trip_id")
     request = bound(trip_id="trip-1")
 
     assert isinstance(request, TheirRequest)  # the agent still receives its own class
     assert isinstance(request, EventContract)
-    assert binding_of(bound).type == "planning.ItineraryRequested"
+    assert binding_of(bound).type == "planning.PlanRequested"
     assert binding_of(TheirRequest) is None  # the original is left as it was
 
 

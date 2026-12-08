@@ -4,18 +4,21 @@ Components import these constants and never retype the strings. The catalog in
 design/02_workflows_and_events.adoc is the authority on names and ownership.
 """
 
-# booking — a customer's request and replies, written by whoever asks, and the Booking
-# Agent's events about the trip
+# booking: the requests of booking's published language, written by whoever asks, and the
+# Booking agent's events about the trip
 TRIP_REQUESTED = "booking.TripRequested"
 TRIP_REQUEST_REJECTED = "booking.TripRequestRejected"
 TRIP_CREATED = "booking.TripCreated"
+OPTION_SELECTION_REQUESTED = "booking.OptionSelectionRequested"
+PROPOSAL_REJECTION_REQUESTED = "booking.ProposalRejectionRequested"
+TRIP_CHANGE_REQUESTED = "booking.TripChangeRequested"
 PROPOSAL_READY = "booking.ProposalReady"
-CUSTOMER_REPLIED = "booking.CustomerReplied"
 ITINERARY_APPROVED = "booking.ItineraryApproved"
-ITINERARY_REJECTED = "booking.ItineraryRejected"
+PROPOSAL_REJECTED = "booking.ProposalRejected"
 TRIP_CHANGED = "booking.TripChanged"
 CLARIFICATION_REQUESTED = "booking.ClarificationRequested"
+TRIP_ACTION_REFUSED = "booking.TripActionRefused"
 
-# planning — the request planning serves, written by whoever asks, and its answer
-ITINERARY_REQUESTED = "planning.ItineraryRequested"
-ITINERARY_PROPOSED = "planning.ItineraryProposed"
+# planning: the request for a plan of one item, written by whoever asks, and its answer
+PLAN_REQUESTED = "planning.PlanRequested"
+PLAN_PROPOSED = "planning.PlanProposed"

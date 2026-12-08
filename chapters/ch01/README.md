@@ -1,15 +1,16 @@
 # Chapter 1: The Case for Agentic Event-Driven Architecture
 
-The booking workflow the chapter watched fail, rebuilt decoupled behind the
-`EventBroker` interface. A demo script publishes `planning.ItineraryRequested`;
-the Itinerary Planner agent (a plain asyncio loop that calls an LLM, no
-framework) consumes it on its own schedule and answers with
-`planning.ItineraryProposed`, one itinerary in the shape every later
-chapter keeps; the script receives the reply by subscribing. Nothing waits on
-anything.
+The booking workflow seen failing in the chapter, rebuilt decoupled behind the
+`EventBroker` interface. A demo script publishes `planning.PlanRequested`, a
+request for the plan of one item of the trip, its flights (its `kind`, the
+field naming an item's kind in every later chapter); the Planner agent (a
+plain asyncio loop that calls an LLM, no framework) consumes it on its own
+schedule and answers with `planning.PlanProposed`, a plan of one ticket in the
+shape kept by every later chapter; the script receives the reply by subscribing.
+Nothing waits on anything.
 
-Components in play: Kafka (single KRaft container), the Itinerary Planner agent
-([components/itinerary_planner_minimal](../../components/itinerary_planner_minimal)),
+Components in play: Kafka (single KRaft container), the Planner agent
+([components/planner_minimal](../../components/planner_minimal)),
 and the audit consumer ([components/audit_consumer](../../components/audit_consumer)).
 The demo script stands in for the Booking agent, planning's caller, until it
 arrives in chapter 3.
@@ -24,22 +25,19 @@ Requirements: git, Docker with Compose, an internet connection.
    cp .env.example .env
    ```
 
-2. Set up an API key. If you already have one (OpenAI, Claude, Gemini, or any
-   of the [providers LiteLLM supports](https://docs.litellm.ai/docs/providers)),
-   use it: pick that provider's block in `.env`, uncomment it, comment out the
-   default, and paste your key. The pattern is always the provider's key
+2. Set up an API key. The book's default model is Claude Haiku 5.5
+   (`anthropic/claude-haiku-5-5`), the one model measured on every step of the
+   agents. Its key is not free: create one in the Anthropic Console, uncomment
+   the Claude block in `.env`, comment out any other block, and paste the key
+   after `ANTHROPIC_API_KEY=`. A key for another provider (OpenAI, Gemini,
+   or any of the
+   [providers supported by LiteLLM](https://docs.litellm.ai/docs/providers)) works
+   the same way: pick that provider's block in `.env`, uncomment it, comment out
+   the others, and paste your key. The pattern is always the provider's key
    variable plus its model string, as the comments in `.env.example` show.
 
-3. No API key? Get one from Gemini for free, no billing required:
-
-   - Open [Google AI Studio](https://aistudio.google.com/apikey) and sign in
-     with any Google account.
-   - Click **Create API key** and copy the key.
-   - Paste it into `.env` after `GEMINI_API_KEY=`. That is the whole setup:
-     the Gemini block is active by default.
-
-4. Prefer no key at all? Choose Ollama, free local models: uncomment its
-   block in `.env`, and the model server starts with the stack, downloading
+3. Prefer no key at all? The free path is a local model on Ollama: uncomment
+   its block in `.env`, and the model server starts with the stack, downloading
    its model on first start (about 2 GB, one time; the planner waits until it
    is ready). To run Ollama natively and use your GPU instead (recommended on
    Apple Silicon), install it from
@@ -54,14 +52,14 @@ it follows the whole conversation for the entire demo, and you never type in
 it again. The **second terminal acts**: every command in the acts below runs
 there, from sending requests to killing processes and starting new consumers.
 In the watch stream, every line is prefixed with the component it came from
-(`demo-1` is the customer's script, `itinerary-planner-1` is the agent), and
+(`demo-1` is the customer's script, `planner-1` is the agent), and
 every event appears as a card (its attributes and its data, with long values
 truncated) because the events moving between components are
-the show, not the itinerary text.
+the show, not the plan's text.
 
 ### Terminal 1: start the system and watch
 
-Build and start the stack (Kafka and the Itinerary Planner agent) in the
+Build and start the stack (Kafka and the Planner agent) in the
 background. The first run builds the images and can take several minutes;
 later runs reuse the build cache and start in seconds. `--build` keeps the
 images in sync with the source, so if you edit the code, the next start
@@ -77,7 +75,7 @@ moment they start. Ctrl-C detaches without stopping anything:
 
 ```sh
 docker compose --profile demo --profile audit \
-  logs -f demo itinerary-planner audit-consumer
+  logs -f demo planner audit-consumer
 ```
 
 On a fresh broker, the first start may log a few alarming-looking client
@@ -99,16 +97,16 @@ docker compose --profile demo up -d --build --force-recreate demo
 
 Observe in the watch terminal, in order:
 
-1. `demo-1` prints a PUBLISHED card for `planning.ItineraryRequested`, then
+1. `demo-1` prints a PUBLISHED card for `planning.PlanRequested`, then
    "waiting for the reply event...". The script is free the moment it has
    published.
-2. `itinerary-planner-1` prints a RECEIVED card with the same event id, then
+2. `planner-1` prints a RECEIVED card with the same event id, then
    `planning trip ...`. Every request takes 45 seconds, the chapter's
    inference time; a faster model is held to the same mark so the demo's pace
    never depends on your hardware or choice of model (`demo-1` prints a
    heartbeat meanwhile).
-3. `itinerary-planner-1` prints a PUBLISHED card for
-   `planning.ItineraryProposed`; its `request_id` is the request's event id.
+3. `planner-1` prints a PUBLISHED card for
+   `planning.PlanProposed`; its `request_id` is the request's event id.
 4. `demo-1` receives that same reply as a RECEIVED card, matched by
    `request_id`, and prints a green ✔ SUCCESS.
 
@@ -132,8 +130,8 @@ When the watch terminal shows `planning trip ...`, kill the planner
 mid-inference, then bring it back:
 
 ```sh
-docker compose kill itinerary-planner
-docker compose start itinerary-planner
+docker compose kill planner
+docker compose start planner
 ```
 
 Observe, in the watch terminal: the restarted planner prints a RECEIVED
@@ -202,11 +200,11 @@ no Kafka, no network, no API key, and no `.env`:
 ```
 
 The same suites can be run one at a time:
-`docker compose -f compose.tests.yaml run --build --rm tests-itinerary-planner`, etc.
+`docker compose -f compose.tests.yaml run --build --rm tests-planner`, etc.
 
 ## Troubleshooting
 
-- **The demo hangs forever in Act 1.** Look at the `itinerary-planner-1`
+- **The demo hangs forever in Act 1.** Look at the `planner-1`
   lines in the stream: an invalid or missing API key shows up there, not in
   the demo.
 - **A component starts again and again.** Every long-running service runs under
