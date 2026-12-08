@@ -1466,10 +1466,24 @@ five items, with the answers fixed in code before any run):
   seconds, a proposing request about 24, and a Planner request of 32 offers about 7.
 * `.env.example`'s uncommented block names `gemini/gemini-4-hydrogen`,
   measured on choosing from a list only, not on scoping, ordering, or proposing.
-* *Local models on scoping, ordering, and proposing* (`qwen3.5:9b` and `qwen4:35b-a3b`, with
-  the time of a trip): the measurement is running.
+* *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
+  runs, a proposing request of 82 alternatives; the times are upper bounds, since other work
+  ran on the machine):
+** `qwen4:35b-a3b` with reasoning off: the first option right in 22 of 36 runs with every
+   offer in one proposing request (20 of 24 base runs, 2 of 12 tough ones), and in 27 of 36
+   with the wishes scoped per item and the Planner keeping five offers an item; the scope
+   right in 18 of 24 base runs; up to 6 of 36 final answers unusable; a trip took about 22
+   seconds as one proposing request, and about 46 with planning per item.
+** `qwen3.5:9b` with reasoning off: the first option right in 6 of 36 runs with every offer,
+   in at most 12 of 36 in any arrangement, and in no tough run; up to 13 of 36 final answers
+   unusable; a trip took 41 to 68 seconds.
+** `qwen4:35b-a3b` with reasoning on, stopped after 10 base runs: the first option right in 9
+   or 10 of 10, at about 65 seconds a trip. No tough run was made, so this is an indication
+   and not a result.
 +
-NOTE: TO BE COMPLETED. The numbers of the local measurement follow here once it is in.
+So a local model of this size runs the agents, and its answers are weaker than a cloud
+model's: reasoning helps more than any arrangement of the requests, at about three times the
+time, and the smaller model is not enough for the proposing turn.
 
 *The context length of a local model.* `compose/ollama.yaml`'s service pulls and
 health-checks every local model named by the eight model variables, and sets the context
