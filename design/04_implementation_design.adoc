@@ -802,8 +802,8 @@ model an adapter concern. The activator owns five things.
    instance to the framework adapter with the activation's thread or session id (the
    state's id where the agent declared a state, so a creating event, keyed by `customer_id`,
    already runs in its trip's session; else the event's key; else the event's id),
-   validates and reduces the returned items, or the facts staged by `answer(*facts)` and
-   `conclude(fact)` (One event in, several facts out, below), into instances
+   validates and reduces the returned items, or the facts handed to `answer(*facts)`
+   (One event in, several facts out, below), into instances
    of classes in `produces`, or `Nothing` (an
    instance, a dict that validates as one, or JSON text parsed against `produces`, the
    wrapper unwrapped; a list is reduced item by item), rejects anything else at the boundary, and publishes each with its
@@ -875,18 +875,18 @@ model an adapter concern. The activator owns five things.
 ** *One event in, several facts out, relaxed as each pattern arrives* (settled 2026-10-16,
    restated 2026-12-07). The activator runs one activation per delivery unit and
    publishes the activation's facts after the `Journal` or `StateStore` commit succeeds.
-   The unit is one event. From chapter 3 an activation may state several facts, gathered in
-   two ways and published in this order. Code calls `eda.activation().answer(*facts)` once,
-   with code's facts in their order. An operation's tool calls
-   `eda.activation().conclude(fact)` once, with the one event of the model's accepted call,
-   and that event is added after code's: the facts answered by code before a model turn
-   stand, and the turn adds its one event after them. A second `conclude` raises, and the
-   tool refuses a further call before running its operation, so a refused second call changes
-   no state. An operation's tool may also end its turn and conclude nothing, when its
-   operation returns no event (the Booking agent's `Trip.scope`, which records state only),
-   and the activation's code then goes on: one activation may hold a scoping turn, events
-   answered by code, and a proposing turn, its accepted call adding its one event last. With
-   no facts from code, an activation concluded by a tool behaves as before. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
+   The unit is one event. From chapter 3 an activation may state several facts through one
+   verb: `eda.activation().answer(*facts)` adds facts to the activation's list, may be called
+   any number of times, by code and by an operation's tool alike, and the activator publishes
+   the list in the order handed over, after the commit (through the outbox from chapter 8).
+   Nothing distinguishes a fact of code from the event of a model's accepted call but its
+   place in that order. Two rules of a model turn belong to the tools and not to the verb. A
+   tool whose operation returned an event ends its turn, and a tool refuses a further call in
+   that turn before running its operation, so a refused second call changes no state. And an
+   operation's tool may end its turn with no event, when its operation returns none (the
+   Booking agent's `Trip.scope`, which records state only), after which the activation's code
+   goes on: one activation may hold a scoping turn, facts answered by code, and a proposing
+   turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
    or `booking.ProposalRejected` together with the `planning.PlanRequested` events caused by it, from
    the one activation committing the Trip, and consumes none of its own facts, so no request
    reaches the Trip between a fact and its planning (`05_data_consistency_and_state_model.adoc`,
@@ -962,30 +962,30 @@ model an adapter concern. The activator owns five things.
   new_message=request as the user message)`, iterated; one `Runner` per agent object, on an
   in-memory session service of its own, the request's data as JSON text without its
   attributes
-| the facts handed to `eda.activation().answer(*facts)` by code, called once (the one way
-  code that cannot return hands over its events: `BookingAgent`'s custom-agent code paths),
-  followed by the one event handed to `eda.activation().conclude(fact)` by an operation's
-  tool; else the text of the
-  event whose `is_final_response()` is true, parsed against `produces`, read only after the
-  concluded event; the tools are the
+| the facts handed to `eda.activation().answer(*facts)`, by code (the one way code that
+  cannot return hands over its events: `BookingAgent`'s custom-agent code paths) and by an
+  operation's tool, in the order handed over; else the text of the
+  event whose `is_final_response()` is true, parsed against `produces`, read only when no
+  fact was handed over; the tools are the
   Trip's operations themselves, with nothing written around them in the component:
   the library's `StateOperations` (`agentic_eda.adk`, the ADK face of the library, installed
   by the `adk` extra and imported only by components on ADK) binds the operations the
   agent names to the state under activation (`eda.activation().state`) for every LLM call,
   and Pydantic's `validate_call` makes the LLM's JSON arguments the operation's types (ADK's
   own argument coercion is an experimental flag, off by default; 2026-10-27). Each tool
-  hands its operation's returned event to `conclude` and sets ADK's `skip_summarization`,
+  hands its operation's returned event to `answer` and sets ADK's `skip_summarization`,
   which ends the LLM's turn without another call, since nothing it could say after the
   decision is read; the tool of an operation returning no event (`Trip.scope`) sets it too,
-  ending its turn and concluding nothing (without it ADK calls the model again); once the
-  activation has concluded, a tool refuses a further call before running its operation; and
+  ending its turn with no event (without it ADK calls the model again); once a tool's
+  operation has returned an event, a tool refuses a further call in that turn before running
+  its operation; and
   a tool returns the library's `Refused` or a validation error to the LLM as
   the tool's result. An operation called on a request (`approve`, `reject`, `change`)
   returns `booking.TripActionRefused` for every refusal of its own, never raising, so the
   events published with it are not lost; a `planning.PlanProposed` with nothing to publish
   (an answer to no awaited request, or one while others are still awaited) answers
   `Nothing`. The activator commits the Trip once, after the activation, with the plans
-  created with it, and publishes code's facts and then the concluded event; and the
+  created with it, and publishes the activation's facts in the order handed over; and the
   adapter runs every activation under a `RunConfig` capping its LLM calls, shared by all its
   turns, at ten, where ADK's
   default is five hundred, so an LLM that keeps calling tools fails its activation and the event
@@ -1380,16 +1380,22 @@ what each agent requires of a model, and which models were measured on which ste
   `OLLAMA_ENABLED` or `OLLAMA_API_BASE`. The provider's key is read by LiteLLM from `.env`.
   A gate never reads a key: every gate runs on the scripted LLM simulator
   (`components/scripted_llm_sim`).
-* **What every call sends.** Two retries, set by each agent (`num_retries=2`; LiteLLM
-  retries nothing unless told); `drop_params=True`; `max_tokens` at 16,000, the value of
-  the measurements below (LiteLLM's default for Claude, 4,096, is less than the proposing
-  turn's reasoning alone used); no temperature unless the optional `LLM_TEMPERATURE` is set,
-  since Claude's current models refuse one; reasoning at the model's default, as every
-  measurement below ran with the model's reasoning on (reasoning is billed as output); and
-  the fallback list where one is configured. The Booking agent's two turns also set
-  `parallel_tool_calls=False`, sent by LiteLLM to Claude as `disable_parallel_tool_use`,
-  so that the order of two calls in one response does not rest on ADK running synchronous
-  operations one after another. A unit test in each component asserts its call's arguments.
+* **Each agent sets its own call.** The settings of a model call (the output limit, a
+  temperature, reasoning, retries, one tool call at a time, the fallback list) are set by
+  each agent in its own set-up code, where it builds its model, and no value is shared by
+  rule: the agents ask different things of a model. Two settings are the same in all three
+  only because LiteLLM needs them told: `num_retries=2` (LiteLLM retries nothing unless
+  told) and `drop_params=True`. The Booking agent sets an output limit of 16,000 tokens,
+  the value of its measurements below (LiteLLM's default for Claude, 4,096, is less than
+  the proposing turn's reasoning alone used), leaves reasoning at the model's default, as
+  its measurements ran (reasoning is billed as output), and sets `parallel_tool_calls=False`
+  on its two turns, sent by LiteLLM to Claude as `disable_parallel_tool_use`, so that the
+  order of two calls in one response does not rest on ADK running synchronous operations
+  one after another. The Planner and `FrontDesk` set the limits of their own steps in their
+  own set-up code, stated in their components. A temperature depends on the model more than
+  on the agent (Claude's current models refuse one), so an agent sends none unless the
+  optional `LLM_TEMPERATURE` is set. A unit test in each component asserts its call's
+  arguments.
 * **The start check.** Because `drop_params` leaves out, in silence, any argument not taken
   by a route, each agent checks at start whether its route lists every argument relied on by
   the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
@@ -1421,8 +1427,8 @@ What each agent asks of its model, and its largest request:
 
 | Booking agent (ADK)
 | Two turns, each ended by one tool call with arguments holding lists of objects: the
-  scoping turn's `scope` (each wish with its items; the tool ends its turn and concludes
-  nothing), and the proposing turn's `present` (up
+  scoping turn's `scope` (each wish with its items; the tool ends its turn and adds no
+  event), and the proposing turn's `present` (up
   to ten options, each naming one alternative per item, with what it gives up) or
   `request_clarification` (typed trade-offs). A turn ends at its first accepted call; a
   response holding no tool call, or a third refused one, ends it with the rule's answer.
