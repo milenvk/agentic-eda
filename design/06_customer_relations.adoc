@@ -238,7 +238,7 @@ SMS does, and the chapter's README explains those lines.
 
 === The Semantic Router (not in Customer Relations)
 
-No semantic router stands on the email path or in front of `FrontDesk` (author, 2026-12-02).
+No semantic router stands on the email path or in front of `FrontDesk`.
 The book's semantic router routes support tickets by meaning in the `support` context,
 tentatively from Chapter 8 (`03_chapter_mapping.adoc`); its design is written when that chapter
 is planned. The component name `SemanticRouter` is kept for it.
@@ -362,7 +362,7 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   the stored messages again, the notification included, so its answer may take account of
   the notification. The stored order is then the customer's message, the notification, the
   reply, and the turn costs two model requests. This is the version check's cost, taught in
-  Chapter 5; no lock is taken. Observed on Kafka with PostgreSQL (2026-12-07):
+  Chapter 5; no lock is taken. Observed on Kafka with PostgreSQL:
   - A notification arriving in the same instant as the storing activation leaves either order
     and loses nothing. When the notification commits first, the storing activation is refused
     once, with no model involved, and the turn is never refused: one model request, stored
@@ -452,7 +452,7 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   the ids deterministic: on a new database Anna is `1` and David is `2`. A rerun finds both rows
   and writes nothing. The step exits with an error when either id differs, and the replicas do
   not start. A replica never seeds and never creates a table, for two reasons, both measured
-  against PostgreSQL on 2026-12-01. An `INSERT` losing the conflict on `request_event_id` still
+  against PostgreSQL. An `INSERT` losing the conflict on `request_event_id` still
   consumes a serial value, so two replicas seeding at once gave David the id `3` in 40 of 40
   trials. Two processes creating one missing table at once fail one of them with a
   duplicate-key error on the system catalog. `StateView` filters `version > 0` and nothing else, so
@@ -598,10 +598,10 @@ types and keys.
 * **Additive fields on existing `booking.*` and `planning.*` contracts (from ch 4 onward):**
   - `Offer.valid_until: AwareDatetime` in `travel_agency.events.planning` (ch 2/3 backport so
     expiry comparisons are timezone-aware everywhere).
-  - `customer_id: int` (required) on every event built by `BookingAgent`, with no exception
-    (author, 2026-12-01): each `booking.*` fact it publishes, from `TripCreated` and
+  - `customer_id: int` (required) on every event built by `BookingAgent`, with no exception:
+    each `booking.*` fact it publishes, from `TripCreated` and
     `TripRequestRejected` to `TripCancelled`, `ProposalRejected`, `TripChanged`, and the
-    rate-negotiation request (author, 2026-12-02), reservation, approval, payment-request, and
+    rate-negotiation request, reservation, approval, payment-request, and
     compensation facts included; and its scheduled
     reminders (`PlanningTimedOut`, `CustomerFollowUpDue`, and `ApprovalTimedOut`), relayed by
     the `EventScheduler`. The requests written to it (`TripRequested`, `TripChangeRequested`,

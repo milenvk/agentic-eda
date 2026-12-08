@@ -85,8 +85,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | 3
 | Component
 | W1 slice 2: booking takes planning's end, one plan per item, and composes the trip of items;
-  the customer's decision as typed requests (restructured 2026-10-07: one theme, the business
-  state and the agent)
+  the customer's decision as typed requests (one theme, the business state and the agent)
 | Booking agent (ADK custom agent inside ADK's own app, the first attachment inside a
   framework's own app: a dispatch in code around the Trip's operations, with two `LlmAgent`
   sub-agents holding the model's part, `scope` for the scoping turn and `propose` for the
@@ -116,8 +115,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   generated from the trip's id) together with one `planning.PlanRequested` per item, each
   carrying its item's wishes and the wishes judged across the trip; the answers collected on
   the Trip, each kept as a Plan; code's combinations and the proposing turn: `ProposalReady`
-  (carrying the proposal reference, the trip reference and the proposal's number; both
-  references were designed on 2026-12-02 and built on 2026-12-03; up to ten options, each with
+  (carrying the proposal reference, the trip reference and the proposal's number; up to ten options, each with
   the wishes given up) or `ClarificationRequested` (typed trade-offs, and a cause filled by
   code); a date window on a journey planned in one round; the customer's typed requests and
   the Trip's answers (`OptionSelectionRequested` to `ItineraryApproved`, `ProposalRejectionRequested` to
@@ -142,7 +140,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   named as the first instance); built here and taught as a pattern in ch 5: the version check
   and its rerun, settling the answers of several items of one trip; present in the library
   and not taught until ch 10: outbound ids derived from the inbound event, and `max_attempts`
-  unbounded (decided 2026-11-03). The chapter's sections, and where they show the scoping turn
+  unbounded. The chapter's sections, and where they show the scoping turn
   and a refused commit, are settled when the chapter is mapped
 
 | 4
@@ -189,8 +187,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   and LangGraph, shared `_handlers_for` matching exact types and `"<context>.*"` on
   `EventBroker`, three-part external boundary rule: (1) synchronous-query rule for perishable
   single-caller reads (`TripsView` `/mcp` and REST, Hotel `/mcp`, legacy Airline REST), (2) pull
-  loops vs infrastructure HTTP push with an invariant activator handler (author,
-  2026-12-01: push with scale to zero is taught and built locally in a chapter before ch 15,
+  loops vs infrastructure HTTP push with an invariant activator handler (push with scale to zero is taught and built locally in a chapter before ch 15,
   probably not this one, and the chapter is open; the local bridge is Kafka Connect with an
   HTTP sink if size and licensing allow, or another relay from Kafka to HTTP with retries;
   a Pub/Sub push subscription in ch 15), and (3) vendor
@@ -215,7 +212,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   of plan requests into one Planner replica, every inference in flight, order kept per item, a
   kill mid-spike replayed from the watermark), the conflict demonstration (a customer's
   request sent during the proposing turn, the refused commit and the rerun in the logs). No
-  semantic router and no local model in this chapter (author, 2026-12-02)
+  semantic router and no local model in this chapter
 | `EMAIL_OUTREACH_ENABLED=1` (the durable `EmailFrontDeskSent` copy beside a non-email
   originating channel), `FrontDesk`'s two activations for an email or SMS message (its
   announcing event fixed with this chapter's contracts), booking's typed requests from
@@ -243,7 +240,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 
 | 6
 | Component
-| W3's ingestion; S1 in both variants with hydration (unified 2026-11-18); S1's context
+| W3's ingestion; S1 in both variants with hydration; S1's context
   paths and lessons follow in ch 7
 | `BlobStore` (MinIO), claim-check ingestion (`destination.BrochureUploaded`,
   `destination.DocumentAvailable`), Destination Research agent (LlamaIndex, an MCP tool server
@@ -261,14 +258,12 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   + MinIO) paired with LlamaIndex MCP retrieval and graceful degradation, Agentic CQRS (evolving
   ch 4's point-to-point `TripsView` MCP read into cross-context materialized semantic views),
   summarizing vs experiential memory (`sb_ch06_memory_debate`), idempotent projections, Tier 1+2
-  stateless hydration; the three kinds of state named (working memory, the record, the log; moved
-  from ch 3 on 2026-10-16)
+  stateless hydration; the three kinds of state named (working memory, the record, the log)
 
 | 7
 | Workflow
 | W1 slice 3: the accepted option negotiated and reserved, ending with the trip reserved and both holds
-  in place; the two Paris runs; the newer-request interrupt (consolidated to 6 sections on
-  2026-11-18)
+  in place; the two Paris runs; the newer-request interrupt
 | Hotel Negotiator (ADK, A2A client; one activation per stay item of the accepted option, on
   the Booking agent's
   `booking.RateNegotiationRequested`, answered with `booking.RateNegotiated`
@@ -283,8 +278,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the `InboxStore` table (the Agentic Inbox staging an event arriving on one topic before its
   prerequisite on another; the example is a view's, a projection receiving
   `planning.PlanProposed` before `booking.TripCreated` and holding it until that fact of the
-  same trip is read, since the Trip itself no longer supplies an out-of-order case, author
-  2026-12-02)
+  same trip is read, since the Trip itself no longer supplies an out-of-order case)
 | `ProposalReady` at once, at the list prices of the offers; the Booking agent's reservation
   step on items, beginning with its request for each rate (`booking.RateNegotiationRequested`,
   one per stay item of the accepted option, keyed by `negotiation_id`) and its wait at the
@@ -328,7 +322,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   surfaced on `:8004` through `compose/proxy.yaml`, the writer of the ApprovalRequest),
   Duty-of-Care Monitor (proactive, stateless, in servicing, with the Travel Advisory Feed sim),
   the hotel sim's slow-counter switch (a deterministic mode of its agent face); tentatively
-  (author, 2026-12-02) the `SemanticRouter` (py + a local embedding model, in `support`), the
+  the `SemanticRouter` (py + a local embedding model, in `support`), the
   book's semantic router: support tickets routed by meaning, by their nearest example phrases,
   to several destinations. Its chapter (this one or ch 9), its destinations, its events on
   the broker, and its keys are decided when this chapter is planned (the outline's note in
@@ -385,7 +379,6 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   Payment entity on the trip, the DLQ replay tool, a faulty prompt version for the Planner;
   `max_attempts` set on the Kafka adapter, which dead-letters at the cap, and the activator's
   two silent acknowledgments (a malformed event, a state missing from the store) dead-lettered
-  (decided 2026-11-03)
 | The payment step; `eda.idempotent_step` guarding SMTP delivery on `EmailChannel` and SMS
   delivery on `SmsChannel`; `promptversion` and `modelversion` stamped by the activator;
   dead-letter routing on contract failure
@@ -448,13 +441,13 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   pushing straight to Cloud Run; AWS secondary: SNS FIFO into SQS FIFO, with the Lambda event
   source mapping for scale to zero; Azure repo: Service Bus sessions on the standard or
   premium tier, one session's messages handled one at a time), Terraform, load + chaos test;
-  share groups as a sidebar candidate. Out (author, 2026-12-02): Eventarc and EventBridge,
-  which keep no order per key on the documentation read that day (Eventarc is checked again
+  share groups as a sidebar candidate. Out: Eventarc and EventBridge,
+  which keep no order per key by their documentation (Eventarc is checked again
   when this chapter is planned), Redis Streams, and the EventBridge Custom Event Bus
 | The same components on other brokers and stores; LLM swap to Vertex/Bedrock via LiteLLM
   config
 | Ports pay off: zero agent-code changes; the 12-row broker capability intersection matrix
-  (`tbl_ch15_capability_intersection`, moved from ch 4 on 2026-11-18); serverless scale-to-zero;
+  (`tbl_ch15_capability_intersection`); serverless scale-to-zero;
   per-key order kept by construction on every supported broker, the lanes the broker's where it
   serializes per key and the adapter's own where it hands out partitions;
   `interrupting` never firing where the adapter keeps no lanes, so every activation there takes

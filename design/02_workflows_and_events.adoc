@@ -121,7 +121,7 @@ ch 5 (`06_customer_relations.adoc`).
    combination of one alternative per item is valid (the dates line up and every budget
    holds, `05_data_consistency_and_state_model.adoc`), and the cheapest, the fastest, and the
    best-value combination; it lists no combination for the model. In the proposing turn
-   Booking's model is shown every item's alternatives (at most 80 in one request), the
+   Booking's model is shown every item's alternatives (at most 150 in one request, the cap a setting of the Booking agent), the
    travellers' text, and the wishes as scoped, and names up to ten options, best first: each
    one alternative per item, with a label, a rationale, and what it gives up. Code
    verifies every option named (the dates line up, every budget holds, no option rejected by
@@ -214,7 +214,7 @@ ch 5 (`06_customer_relations.adoc`).
    `negotiation_id` of its own generation as the key, the trip id, and the Negotiator's whole
    brief (the stay with its dates, the hotel, the room, the list rate, and the limits of the
    negotiation). The request carries `customer_id` too, as every `booking.*` fact of the Booking
-   agent does (author, 2026-12-02); Python keeps the id out of the brief handed to the model and
+   agent does; Python keeps the id out of the brief handed to the model and
    out of the dialogue with the hotel's agent. The Hotel Negotiator consumes that request, its one
    inbound request type, and no planning event: one request is one activation over
    A2A with that hotel's agent, several turns each. The requests of one trip are keyed apart,
@@ -240,7 +240,7 @@ ch 5 (`06_customer_relations.adoc`).
    negotiated rate where one was taken, otherwise the list rate), holds with
    an expiry, each naming its item. A reservation no
    longer granted by the supplier is `booking.ReservationFailed`, naming the item; `FrontDesk` tells the customer of
-   every `booking.ReservationFailed` (author, 2026-12-02). In the same activation the step falls back to the stay
+   every `booking.ReservationFailed`. In the same activation the step falls back to the stay
    item's backup when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
    the customer steers a partial re-plan: every item whose reservation stands is kept, and
    only the other items are planned again, one `planning.PlanRequested` each, and proposed as
@@ -561,7 +561,7 @@ one-key-at-a-time rule, deferral is the default for every type not declared. One
 declares `interrupting` in ch 7: the Planner, for `planning.PlanRequested`, whose key is the
 trip and the item. `FrontDesk`
 declares none: a customer's message is one turn, which answers that message alone
-(author, 2026-12-01: merging or superseding a customer's rapid messages is a production
+(merging or superseding a customer's rapid messages is a production
 refinement, outside the book's application). On the Planner, the delivery loop never stops fetching, so
 a newer request for the item under activation waits in the lane's queue; the running activation
 takes it from there between reasoning steps, abandons the run, answers the older request with
@@ -599,7 +599,7 @@ refuses an unknown sender at the webhook, with zero events. It drops automatic m
 own. The customer's own words are then published directly as `customer.EmailCustomerSent`,
 keyed by `customer_id`, and `FrontDesk` runs them as one conversation turn, as it does a chat
 message or an SMS. No model, no perimeter topic, and no router take part: the `inbox` topic
-and the `SemanticRouter` formerly on this path are removed (author, 2026-12-02). Every message
+and the `SemanticRouter` formerly on this path are removed. Every message
 of a known customer goes to `FrontDesk`'s conversation turn. The book's semantic router routes
 support tickets (S3).
 
@@ -670,7 +670,7 @@ System sim's scripted `servicing.HotelSoldOut` arrives through the sim's callbac
 business event from the environment. Entitlements gate the re-plan and the customer's message
 needs the re-plan, so only part of the work runs in parallel. The Booking agent orchestrates
 the workflow, and every other party acts on a request of the Booking agent, never on the
-sold-out event itself (author, 2026-12-02). The Booking agent, the one consumer of
+sold-out event itself. The Booking agent, the one consumer of
 `servicing.HotelSoldOut`, records on the Trip that the stay item's reservation is lost and
 asks the Policy Gate what
 the customer is owed (`policy.EntitlementRequested`, in policy's language). The Policy Gate
@@ -709,7 +709,7 @@ If a replacement stay must be argued with a hotel whose agent never converges (t
 non-converging switch), the platform's livelock guard counts turns per `correlationid`
 in the `GuardStateStore`, the shape of ch 11's token budget guard, and publishes
 `system.LivelockDetected`, naming the trip and the negotiation and keyed by `trip_id`. The
-Booking agent consumes it (author, 2026-12-02): it records the negotiation as abandoned on the
+Booking agent consumes it: it records the negotiation as abandoned on the
 Trip, which the rate barrier counts as an answer, and the reservation step reserves the stay
 at its list rate (W1 step 9). The customer has accepted the rebooking by then, so an abandoned
 negotiation costs the lower rate and nothing else: no compensation is requested again, and the
@@ -849,7 +849,7 @@ consumes that fact from the `support` topic and delivers the
 resolution on the originating channel. No trip fact is written: support is a context of its
 own.
 
-Tentatively from ch 8 (author, 2026-12-02), a semantic router in the support context reads
+Tentatively from ch 8, a semantic router in the support context reads
 each ticket and routes it by meaning, by its nearest example phrases, to one of several
 destinations, with the vendor as one of them. This is the book's semantic router. Its
 destinations, its events, and its keys are designed when that chapter is planned
@@ -893,7 +893,7 @@ Not workflows but behaviors applied across W1 to W6:
   `booking.TripRequested` V2 (traveller documents, a loyalty programme) and the Translator
   serving V1 to the Booking agent, unchanged, through a deprecation window.
   `planning.PlanProposed` keeps one shape for the whole book (a rail item as a second
-  case was dropped, author 2026-12-01).
+  case was dropped).
 * **Cloud (ch 15):** every Port re-implemented against managed services that order per key; the
   same workflows under load and chaos.
 

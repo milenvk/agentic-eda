@@ -137,7 +137,7 @@ replica from ch 3, and so does a customer's request arriving while an answer is 
 Across replicas the contract promises nothing either (Across Topics, below): the partition
 holding a trip on `booking` and the one holding an item of it on `planning` may belong to two
 replicas. No rebalance is needed for any of this. It is part of normal running, and the
-design accepts it (author, 2026-12-02). A plan request and its answer never overlap, since
+design accepts it. A plan request and its answer never overlap, since
 the answer follows the commit of the activation that requested it (Across Topics, below).
 
 The store's version check resolves the conflict. The second commit carries a stale expected
@@ -149,7 +149,7 @@ handled the same event, the rerun finds it in the handled list and ends without 
 The answers of one trip's items are the common case from ch 3: each is a short activation
 with no model call that records a plan, the version check and its rerun settle them one
 after another, and the activation recording the last answer awaited goes on to combine. The
-wait, not the count of reruns, keeps them from colliding again: measured on 2026-12-06 with
+wait, not the count of reruns, keeps them from colliding again: measured with
 five and ten answers of one trip delivered at once, no answer of 4,500 activations was left
 to a redelivery, and with answers of 500 KB three of 1,000 activations used all five reruns;
 without a wait the reruns move in lockstep, and the earlier rule of three, with none, left six
@@ -189,7 +189,7 @@ The book looks for the pattern common to every covered broker, so no property of
 broker's partition assignment carries the Trip's protection. The local stack shows the
 conflict and does not hide it: `KAFKA_NUM_PARTITIONS` defaults to three, and with three
 partitions and two replicas the topics of one trip can reach different replicas, as they can
-on the cloud brokers (computed from the client's assignor classes on 2026-12-01; a live observation
+on the cloud brokers (computed from the client's assignor classes; a live observation
 is owed when the ch 5 demonstration is built); inside one replica the items of one trip
 already run at once. The ch 5 demonstration sends a customer's request during the proposing
 turn and shows the conflict and the rerun in the logs. Under push delivery (ch 15)
@@ -223,7 +223,7 @@ is then the customer's message, the notification, the reply. When the notificati
 before the storing activation, the storing activation is refused once, with no model, and the
 turn is not refused; when the storing activation commits first, the notification is refused
 once and then the turn once, so the turn costs two model requests (observed on Kafka with
-PostgreSQL on 2026-12-07). The in-memory broker hands over one event at a time, so it shows
+PostgreSQL). The in-memory broker hands over one event at a time, so it shows
 no conflict: the notification is told after the turn. A trip with the same id as its
 customer shares that customer's lane (`06_customer_relations.adoc`).
 
@@ -422,15 +422,14 @@ Clients must accept these trade-offs:
 
 The activator's protocol for a stateful agent (`04_implementation_design.adoc`, The Agent
 Activator) is: validate, create or load, invoke, check the answer, commit the state and the
-handled event id in one transaction, publish, acknowledge. Reviewed against the chapter 3 code
-on 2026-11-02, it guarantees four things on every supported broker: no state is committed
+handled event id in one transaction, publish, acknowledge. Reviewed against the chapter 3 code,
+it guarantees four things on every supported broker: no state is committed
 unless the activation produced a valid answer; no committed state is lost; no event changes
 one aggregate twice; and no two activations commit on the same version of an aggregate: the
 broker serializes a key on one topic, and the version check refuses the second commit
 everywhere else. What it does not guarantee is listed here, each gap with the mechanism
 and the chapter that closes it, so each chapter's demo is read against the guarantee in
-force at that point and not against the finished system. The closings were decided on
-2026-11-03.
+force at that point and not against the finished system.
 
 * **A fact lost between the commit and the publish** (closed by the Agentic Outbox, ch 8).
   The commit and each publish are separate calls, and the shield around them holds against
@@ -599,10 +598,10 @@ underneath, and the guarantee is the same on every supported one.
   EventBridge, alone or in front of a FIFO SQS queue (the classic bus delivers to its targets
   in arbitrary order, and the queue then keeps that order of arrival, not the order of
   publication); Azure Event Grid; RabbitMQ classic queues (per-queue order exists but not per
-  key, and one queue per aggregate does not scale). Vendor documentation read on 2026-12-02.
-* **Not covered:** Redis Streams and the EventBridge Custom Event Bus (author, 2026-12-02).
+  key, and one queue per aggregate does not scale). Source: the vendors' documentation.
+* **Not covered:** Redis Streams and the EventBridge Custom Event Bus.
   The book builds no adapter for either and makes no claim about them.
-* **To verify at ch 15 planning:** Google Eventarc again (author, 2026-12-02: it may order by
+* **To verify at ch 15 planning:** Google Eventarc again (it may order by
   then; until it does, the Google path is a Pub/Sub subscription with message ordering,
   pushing straight to Cloud Run); the shape of a Pub/Sub push request and what the CloudEvents
   push route of `eda.attach` must accept; and whether a filtered ordered Pub/Sub subscription
@@ -650,7 +649,7 @@ notion at all. In the Travel Agency system **the solution is causation and stagi
 
 This tolerates the out-of-order arrival of events from different topics without a global order.
 
-Items 1 to 3 are one rule, stated in ch 5 and applied in ch 7 and ch 9 (author, 2026-12-02):
+Items 1 to 3 are one rule, stated in ch 5 and applied in ch 7 and ch 9:
 **a component that changes an aggregate acts on that aggregate owner's facts and requests, not
 on a third party's event about the same subject.** Every answer then follows a commit by the
 owner, so an effect cannot reach the aggregate before its cause, whatever the topics. Two
@@ -671,7 +670,7 @@ workflows are shaped by it:
 What remains across topics and keys is the race between unrelated events of one aggregate,
 the answers for several items of one trip among them, settled by the lanes and the version
 check (Multiple Replicas of the Same Writer, above). Of the Trip's
-300 pairs of input types counted on 2026-12-02, before the two requests above existed, 119
+300 pairs of input types counted before the two requests above existed, 119
 shared a topic, 53 were already request and answer, 125 were unrelated races, and 3 were
 relayed pairs, the ones turned into request and answer by those requests. Components that
 only read (views, the audit consumer) may listen to anything, and they stage what arrives
@@ -858,8 +857,7 @@ their case.
 
 === The Trip's Operations
 
-Drafted 2026-10-16 and settled with the author the same day; restated on the trip of items on
-2026-12-07. The aggregate above says what the
+The aggregate above says what the
 Trip holds; this says how it changes and who does what. Three parties, one verb each: **the Trip
 decides**, **the store writes**, **the activator publishes**.
 
@@ -876,7 +874,7 @@ operations be handed to an LLM as tools. The word aggregate names this pattern o
 who know Domain-Driven Design; the book otherwise says the Trip, the Trip's operations, the
 Trip's rules.
 
-The plumbing around the class is the activator's, not the agent's (settled 2026-10-20). The
+The plumbing around the class is the activator's, not the agent's. The
 Booking agent declares its state beside its events,
 `state = eda.state(Trip, key="trip_id", created_by=[TripRequested])`,
 and the Plan beside it as a state created with the Trip, in the table `plans`. For every
@@ -891,14 +889,14 @@ Booking agent is therefore a short run of code around the Trip's operations: on
 On `booking.TripRequested` there is no Trip to load: the activator creates the row under the
 request's event id first, so the Trip knows the id it will announce, hands the activation a
 blank Trip with that id and nothing else, and the activation's `trip.open(request)` records
-the request on it (amended 2026-10-24, when the code was built). A request that fails the
+the request on it. A request that fails the
 checks leaves the blank row in place, status `new` and holding no requirements, with the request's event id recorded
 against it, which is what lets a redelivered rejected request be recognised too; no trip
 exists in the business sense, since nothing is ever planned for a `new` row.
 
 In the two model turns the LLM's tools are the Trip's operations themselves (`scope` in the
 scoping turn; `present` and `request_clarification` in the proposing turn), bound to the
-loaded Trip for each LLM call by the library's `StateOperations` (2026-10-27); the operation
+loaded Trip for each LLM call by the library's `StateOperations`; the operation
 the LLM picks changes the Trip in memory, a refusal (the library's `Refused`) returns to the
 LLM as the tool's result, and the operation's tool hands its event to the activation with
 `answer`, the verb used by code too: the activation's facts are published in the order
@@ -1294,7 +1292,7 @@ consumer keeps its session (measured in one process: five items of 50 alternativ
 exact dates and 0.6 s with three days either way; thirteen items of 50 alternatives, 15.8 s
 with three days either way; with the items in an order leaving many links open, or with a
 budget on every item and no early drop, more than a minute). Past either limit, code computes
-on the alternatives of the proposing request alone (at most 80), which is bounded, and its log
+on the alternatives of the proposing request alone (at most its cap), which is bounded, and its log
 says so. Two things no longer hold past the limit, and this is a limit of the design: the
 request's alternatives are then cut by equal share, keeping only the alternatives of the
 customer's earlier choice beside it, since the combinations to keep cannot be computed first; and "no combination is valid" is then true only of the alternatives
@@ -1344,7 +1342,8 @@ lists, for every item, its alternatives in the Planner's order, each with a code
 (`<item>-<two digits>`, numbered in the order shown), its facts (flights with times, stops,
 and fare terms; or hotel, stars, area, and rate terms), its dates, its price beside the
 item's price range, and the Planner's reason. No combination is listed. The catalogue holds at
-most 80 alternatives in total. When the plans hold more, every item gets an equal share, an
+most 150 alternatives in total, a setting of the Booking agent (`BOOKING_PROPOSING_CAP`,
+`04_implementation_design.adoc`). When the plans hold more, every item gets an equal share, an
 item with fewer alternatives than its share passes the remainder on, and an item's list is
 cut from the end of the Planner's order; the alternatives of the cheapest combination, of the
 cheapest on the dates asked for, of the fastest, and of the best-value one are always kept,
@@ -1432,7 +1431,7 @@ What ends a proposing turn, case by case:
   left, code's question with the cause `nothing further found` and no option
 |===
 
-**Rejected options.** A rejection plans nothing again (2026-12-07). The Trip records the
+**Rejected options.** A rejection plans nothing again. The Trip records the
 proposal's options as rejected, with the customer's reason, and runs a new proposing turn
 told the options already rejected and the reason; it may not present a rejected option. A
 rejected option is known by the supplier offer ids of its alternative for every item, which
@@ -1733,7 +1732,7 @@ under a version check, state-carrying inputs resolve by highest sequence, and de
 stage gaps. It is portable to any broker, and it is four mechanisms for the reader to hold at once.
 Mandating brokers that order per key costs one condition on the topic mapping, one on the
 consumer, and one version check in the store, and the brokers of the supported list qualify.
-A broker that keeps no order per key is left out of the book (author, 2026-12-02).
+A broker that keeps no order per key is left out of the book.
 
 === Why Not a Payment Aggregate?
 
@@ -1744,7 +1743,7 @@ lifecycle to a fact already owned by the trip.
 
 == What the Design Does Not Do
 
-Told to the author on 2026-12-07, and repeated in a few sentences in the ch 3 README:
+Repeated in a few sentences in the ch 3 README:
 
 * **The trip's shape is given by the caller.** The requirements name the items, so a package
   is not weighed against its parts and nothing is either-or: the Booking agent composes one
@@ -1755,12 +1754,14 @@ Told to the author on 2026-12-07, and repeated in a few sentences in the ch 3 RE
   flight's landing time is not checked against a stay, and whether an option meets a wish is
   the model's reading, stated in its `gives_up`.
 * **Windows of three days** each way at most.
-* **One proposing request of 80 alternatives.** Plans holding more are cut to it, by equal
-  share from the end of the Planner's order (The Trip's Operations, above).
+* **One proposing request of at most 150 alternatives.** Plans holding more are cut to it, by
+  equal share from the end of the Planner's order (The Trip's Operations, above). The cap is
+  a setting, and a request of 150 is not yet measured: the measured request held 82
+  (`04_implementation_design.adoc`, What an Agent Requires of Its Model).
 * **No budget per party.** A budget covers everything, kinds, or items.
 * **The proposing request's cap can be passed on a very large trip.** The alternatives always
   kept (those of code's four combinations and of the earlier choice) are up to five per item,
-  so from 17 items they can pass 80, and the request is then longer. And the effect of the
+  so from 31 items they can pass 150 (from 17 where the cap is set to 80), and the request is then longer. And the effect of the
   line naming the earlier choice on a real model is not measured.
 * **A rejection's reason does not reach the Planner.** It is shown to every later proposing
   turn of the trip and is weighed among the alternatives already planned. A reason meant as a
