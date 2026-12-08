@@ -145,7 +145,7 @@ async def trip_row(where: str, value) -> tuple | None:
     """A trip's row in PostgreSQL: its id, its status, and its version."""
     async with await psycopg.AsyncConnection.connect(os.environ["STATE_STORE_URL"]) as connection:
         found = await connection.execute(
-            f"SELECT id, status, version FROM trips WHERE {where} = %s", (value,)
+            f"SELECT id, state->>'status', version FROM trips WHERE {where} = %s", (value,)
         )
         return await found.fetchone()
 

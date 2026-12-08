@@ -15,7 +15,7 @@ class PostgresStateView:
         self._table = sql.Identifier(table)
 
     async def __aenter__(self) -> "PostgresStateView":
-        await self._journal._pool.open()  # a reader creates nothing: no schema, no table
+        await self._journal.open()  # a reader creates nothing: no schema, no table
         return self
 
     async def __aexit__(self, *exc_info: object) -> None:

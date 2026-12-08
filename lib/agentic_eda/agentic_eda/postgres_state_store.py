@@ -2,8 +2,9 @@
 
 The state table, named by the component's configuration (``trips`` for the Booking agent),
 holds one row per state: a serial ``id``, the ``request_event_id`` that created it under a
-unique index, the ``version``, and the ``state`` document as JSONB, with the document's
-``status`` copied into a column for anyone reading the table. The events that changed a
+unique index, the ``version``, and the ``state`` document as JSONB. The store knows no field
+of the document: a reader of the table asks the document for one (``state->>'status'``).
+The events that changed a
 state are recorded in ``handled_events``, which the Journal keeps for every store of the
 component under the label of each store's table, and that is how a redelivered event is
 recognised. A second table of the component, holding the states created with its
@@ -26,8 +27,7 @@ CREATE TABLE IF NOT EXISTS {table} (
     id SERIAL PRIMARY KEY,
     request_event_id TEXT NOT NULL UNIQUE,
     version INTEGER NOT NULL DEFAULT 0,
-    state JSONB NOT NULL DEFAULT '{{}}',
-    status TEXT GENERATED ALWAYS AS (state->>'status') STORED
+    state JSONB NOT NULL DEFAULT '{{}}'
 )
 """
 

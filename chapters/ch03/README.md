@@ -125,7 +125,7 @@ last committed it:
 
 ```sh
 docker compose exec postgres psql -U agency \
-    -c "select id, status, version from trips where id = <trip_id>"
+    -c "select id, state->>'status' as status, version from trips where id = <trip_id>"
 ```
 
 A different model may read the reply differently, and ask which itinerary instead of
@@ -184,7 +184,7 @@ that changed it:
 
 ```sh
 docker compose exec postgres psql -U agency \
-    -c "select id, status, version from trips where id = <trip_id>"
+    -c "select id, state->>'status' as status, version from trips where id = <trip_id>"
 ```
 
 ## Act 4: a request the Trip refuses

@@ -941,8 +941,9 @@ Four rules hold for every activation:
 
 ==== The Trip's status
 
-The Trip's status is a stored field of the Trip, copied by the store into its `status` column
-(`04_implementation_design.adoc`) and read by `TripsView`, by the logs, and by later chapters.
+The Trip's status is a stored field of the Trip, kept in its document like every other field
+(the store knows none of them, `04_implementation_design.adoc`), and read by `TripsView`, by
+the logs, and by later chapters.
 Through chapter 3 it takes five values.
 
 [cols="1,4", options="header"]
@@ -1086,8 +1087,8 @@ it.
 | `options`: one to ten, best first. Each names one alternative for every item, by the code
   shown for it in the request, with a label, a rationale, and `gives_up`, the wishes not met
   (empty when it meets them all). Code checks every option: each item named once, by a code
-  shown for that item; the dates line up (Lining up the dates, below); every budget holds; no
-  option named twice; no option rejected on the requirements in force; from ch 7, every
+  shown for that item; the dates line up (Lining up the dates, below); every budget holds; no option named twice; no option rejected on the requirements in force; on a reopened trip, the first option holding every held pick (Open items and reserved items,
+  above); from ch 7, every
   reserved item at its reserved alternative. Code adds up each
   total. A call naming any failing option is refused with the reason for each, and so is a
   call when the Trip is not waiting for a proposal (a second call after an accepted one is a
@@ -1183,16 +1184,43 @@ requirements in force.
 A change on an `approved` trip is therefore a change like any other. The Trip puts the new
 requirements in force and leaves `approved`; the items with a changed brief and the items
 with lapsed offers are planned again, as after any change; a proposal follows, and the
-customer chooses again. Every proposing request of a trip holding an accepted option and not
-`approved` names that option as the customer's earlier choice: for each item in force held
+customer chooses again. A trip is *reopened* while it holds an accepted option whose
+proposal does not name the requirements revision in force. Every proposing request of a
+reopened trip names that option as the customer's earlier choice: for each item in force held
 by that option, the alternative of the catalogue with the supplier offer ids of the earlier
 pick (the first in the Planner's order), by its code, or the words that it is no longer
 offered; an item added since has no line. The line and the catalogue are built from the same
 list, after lapsed alternatives are left out, so the line names no code absent from the
-catalogue. Such an alternative is always kept in the catalogue, whatever the cut. The prompt asks the model to keep the earlier picks; no code
-holds the model to it, an earlier choice rejected on the requirements in force stays refused
-by `present`, and the fallback of a turn ended unanswered presents code's combinations and
-not the earlier choice. An option of an earlier proposal may still be chosen, which puts its requirements
+catalogue. Such an alternative is always kept in the catalogue, whatever the cut.
+
+The first option of the new proposal is held to the earlier choice, for the items untouched
+by the change. An earlier pick is *untouched* when it is still in the catalogue and its
+item's brief in force equals the item's brief under the requirements revision named by the
+accepted option's proposal. Both briefs are composed by the Trip's one brief function from
+the revisions on record, so no brief is stored for the comparison. The untouched picks are
+*held* while the requirements in force hold no rejected option and some valid combination
+holds every one of them (code computes the cheapest such combination, What code computes,
+below); otherwise no pick is held. `combine` decides it once for the turn, with its other
+answers and off the event loop, and the request, `present`'s check, and the fallback read
+that one answer; it is computed again on every turn and never stored. A pick is known by its
+supplier offer ids, as a reserved item's alternative is, so an option holds a held pick when
+its alternative for that item has those ids. While picks are held, `present` refuses a call whose first
+option does not hold every held pick, and the fallback of a turn ended unanswered presents
+first the cheapest valid combination holding them. The model chooses the alternatives of the
+other items by the wishes, and every option after the first is free. So nothing is held for
+an item with a changed brief, since the customer changed something about it; nothing is
+held after a rejection on the requirements in force, since the customer refused a proposal
+holding the picks; and nothing is held when no valid combination holds the untouched picks
+(a budget lowered below them). The hold is all or nothing: one untouched pick priced out, or
+one whose dates no longer meet the others', lifts it for every item. And the hold follows
+the requirements in force, as the rejected options do: after a rejection and a later
+change, the new requirements hold no rejected option, so the untouched picks are held
+again, in the first option alone, and the proposing turn is shown the reason given with the
+rejection. The request says which picks are held and states the rule of the first option. For the picks not held, the prompt asks the model to keep them where they
+suit, and no code holds the model to that; an earlier choice rejected on the requirements in
+force stays refused by `present`.
+
+An option of an earlier proposal may still be chosen, which puts its requirements
 back in force (A selection, case by case, below). A selection or a rejection on an `approved`
 trip is refused, since nothing awaits the customer there.
 
@@ -1273,7 +1301,8 @@ valid combination exists (the dates line up and every budget holds); the cheapes
 combination; the cheapest valid combination with every alternative on the dates asked for;
 the fastest (least total travel time, then price); the combination of each item's
 best-value alternative, when it is valid (absent when an item has no best-value
-alternative); and, for a question, the cheapest combination with dates lining up, budgets
+alternative); on a reopened trip, the cheapest valid combination holding every
+untouched earlier pick (Open items and reserved items, above); and, for a question, the cheapest combination with dates lining up, budgets
 ignored. These serve the fallback of a model turn, the cause of a question, and the check of a
 trade-off. They are not a filter: the model is shown every alternative, up to the cap of the
 proposing request, whatever these answers are. A date combination with no alternative for
@@ -1283,9 +1312,15 @@ turn is skipped only when every item has one alternative. Code orders the items 
 stay right after the journeys linked to it), not by their numbers, since the build's cost
 depends on how many links are open at once. A partial over a budget is dropped at once and
 only budgets still open are compared; the answer with the budgets ignored comes from a build
-of its own. Of two partials equal on every measure, the one with the lower alternatives'
+of its own, and so does the answer for the held picks, each item of an untouched pick cut to
+the alternatives with that pick's supplier offer ids, since the pruning of the full build may
+drop a partial holding a pick for one no worse without it. That build is under the same
+limits, and past them it is decided on the alternatives of the proposing request, as the
+others are; the request, `present`, and the fallback still read its one answer. Of two partials equal on every measure, the one with the lower alternatives'
 positions stays, so a tie gives the same combination on every run. The answers matched a
-brute-force listing on 6,000 generated trips of two to six items, with and without windows.
+brute-force listing on 6,000 generated trips of two to six items, with and without windows;
+the answer for the held picks is checked the same way, with the untouched picks drawn at
+random, by the Booking agent's tests.
 
 The build has a limit of 200,000 partials kept and of two seconds, and it runs off the event
 loop, as do the builds inside `request_clarification`'s checks and code's question, so that the
@@ -1294,9 +1329,11 @@ exact dates and 0.6 s with three days either way; thirteen items of 50 alternati
 with three days either way; with the items in an order leaving many links open, or with a
 budget on every item and no early drop, more than a minute). Past either limit, code computes
 on the alternatives of the proposing request alone (at most its cap), which is bounded, and its log
-says so. Two things no longer hold past the limit, and this is a limit of the design: the
+says so. Three things no longer hold past the limit, and this is a limit of the design: the
 request's alternatives are then cut by equal share, keeping only the alternatives of the
-customer's earlier choice beside it, since the combinations to keep cannot be computed first; and "no combination is valid" is then true only of the alternatives
+customer's earlier choice beside it, since the combinations to keep cannot be computed first; the
+earlier picks are then held only where a valid combination of the alternatives examined
+holds them; and "no combination is valid" is then true only of the alternatives
 examined, so code's question says that the trip was too large to examine in full and states
 its cause as found among them.
 
@@ -1332,9 +1369,9 @@ Two residues of scoping are stated. A wrong scope changes the outcome with no er
 measurement, a wish scoped to one ticket too many made the proposing turn answer correctly
 for the wrong reading); the scoping eval is the guard, the proposing turn also reads the
 travellers' own text, and each `planning.PlanRequested.preferences` in the audit record shows
-what was scoped to its item. And a change scoped again may word an unchanged wish
+what was scoped to its item. And a change scoped again may word or order an unchanged wish
 differently, in which case its items are planned again: an item's brief holds the recorded
-wording.
+wording, in the recorded order.
 
 **What the proposing turn is sent.** `propose_request(trip, plans, cause)` builds the text:
 the parties, the budgets, and the items; the travellers' wishes as written; the wishes as
@@ -1348,15 +1385,17 @@ most 150 alternatives in total, a setting of the Booking agent (`BOOKING_PROPOSI
 item with fewer alternatives than its share passes the remainder on, and an item's list is
 cut from the end of the Planner's order; the alternatives of the cheapest combination, of the
 cheapest on the dates asked for, of the fastest, and of the best-value one are always kept,
-and so are the alternatives of the customer's earlier choice (below).
+and so are, on a reopened trip, the alternatives of the customer's earlier choice and of the
+cheapest combination holding the held picks, so that a call obeying the rule of the first
+option can always be made from the catalogue (below).
 With a date window, not every choice of alternatives lines up: each alternative's line
 carries its dates, the prompt states the rule of "Lining up the dates" in words, and `present`
 refuses an option with dates not lining up, with the reason. When no combination is valid,
 `cause` carries the facts of the case: for "over a budget", the cheapest combination's total and
 each budget broken by it; for "nothing found", every item with no alternative and planning's
 reason for each; for "dates do not meet", the items and their days. On requirements holding
-rejected options, the request lists them. While the trip holds an accepted option and is not
-`approved`, the request names the earlier picks of the items in force (Open items and
+rejected options, the request lists them. On a reopened trip, the request names the earlier picks of the items in force, says which of them are
+held, and states the rule of the first option (Open items and
 reserved items, above). And the request always lists every reason given
 with a rejection of this trip, with its time, whatever requirements were in force then
 (Rejected options, below).
@@ -1403,7 +1442,8 @@ exist raises after two retries, and the call then goes to the agent's fallback m
 one is configured (`04_implementation_design.adoc`). When that raises too, or none is set,
 the dispatch treats the turn as one ended unanswered: the scoping turn records the whole text
 as one trip-wide wish; the proposing turn presents the combinations computed by code, with a
-rationale saying that they were chosen by price and travel time and that the wishes were not
+rationale saying that they were chosen by price and travel time (the one holding the earlier
+picks, that it keeps the earlier choice) and that the wishes were not
 weighed; the Planner writes no limit, orders by price, and says the same in
 `planning.PlanProposed.note`. A rule cannot read free text, so this answer keeps the trip
 moving and is honest about its nature. The cost of a redelivery falls elsewhere: the Front
@@ -1419,7 +1459,12 @@ What ends a proposing turn, case by case:
 | A valid combination exists, and some item has more than one alternative
 | `present`: `booking.ProposalReady`
 | code presents up to three combinations, each under a label true of it (the cheapest, the
-  fastest, the one of best-value alternatives), leaving out any coinciding, with `gives_up`
+  fastest, the one of best-value alternatives), and before them, where earlier picks are held,
+  the cheapest combination holding them, under the label of the earlier choice kept. The
+  options are distinct by their supplier offer ids, in the order of the earlier choice kept,
+  the cheapest, the fastest, and the best-value one: a combination coinciding with one before
+  it in that order is left out, so a cheapest combination holding the picks is presented
+  once, as the earlier choice kept. Each has `gives_up`
   empty and a rationale saying that the options were chosen by rule: `booking.ProposalReady`
 
 | Over a budget
@@ -1773,9 +1818,18 @@ Repeated in a few sentences in the ch 3 README:
   (`04_implementation_design.adoc`, What an Agent Requires of Its Model).
 * **No budget per party.** A budget covers everything, kinds, or items.
 * **The proposing request's cap can be passed on a very large trip.** The alternatives always
-  kept (those of code's four combinations and of the earlier choice) are up to five per item,
-  so from 31 items they can pass 150 (from 17 where the cap is set to 80), and the request is then longer. And the effect of the
-  line naming the earlier choice on a real model is not measured.
+  kept (those of code's four combinations and, on a reopened trip, of the earlier choice and
+  of the combination holding the held picks) are up to six per item, so from 26 items they
+  can pass 150 (from 14 where the cap is set to 80), and the request is then longer.
+* **The earlier choice is held in the first option alone, and for untouched items alone.** A
+  change scoped again may word or order an unchanged wish differently; that item's brief then
+  differs, the item is planned again, and its earlier pick is not held, though the request
+  still names it and the prompt asks the model to keep it. The hold is all or nothing: one
+  untouched pick fitting no valid combination lifts it for every item. It follows the
+  requirements in force: lifted by a rejection, it returns with the next change. A model
+  failing the rule of the first option three times ends its turn in code's fallback, with
+  the wishes not weighed. Whether a real model keeps a pick not held, and how often its
+  first call obeys the rule, is not measured.
 * **A rejection's reason does not reach the Planner.** It is shown to every later proposing
   turn of the trip and is weighed among the alternatives already planned. A reason meant as a
   lasting wish is sent as a change of the preferences text; the Front Desk chooses between
@@ -1802,6 +1856,7 @@ Repeated in a few sentences in the ch 3 README:
 Limits stated where they arise, above: a party's unlinked items are not checked against each
 other, and linking reads dates alone (Lining up the dates); past the build's limit, the
 request is cut by equal share, keeping the earlier choice's alternatives alone beside it,
+the earlier picks are held only where the alternatives examined allow it,
 and "no combination is valid" holds only of the alternatives examined (What code computes); the two residues of scoping, and an item's brief
 holding the recorded wording (The scoping turn); another option may hold the same flights at
 another fare or the same hotel on another rate plan, and rejected options do not carry

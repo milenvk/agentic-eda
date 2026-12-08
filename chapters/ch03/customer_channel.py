@@ -195,7 +195,7 @@ async def hang_up(listening: asyncio.Task) -> None:
 
 
 def row_command(trip_id: int) -> str:
-    return f'docker compose exec postgres psql -U agency -c "select id, status, version from trips where id = {trip_id}"'  # fmt: skip
+    return f"docker compose exec postgres psql -U agency -c \"select id, state->>'status' as status, version from trips where id = {trip_id}\""  # fmt: skip
 
 
 async def main() -> None:

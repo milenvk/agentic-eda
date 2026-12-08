@@ -49,8 +49,12 @@ class PostgresJournal:
         await connection.execute(sql.SQL("SET search_path TO {}").format(self._schema))
         await connection.set_autocommit(False)
 
-    async def __aenter__(self) -> "PostgresJournal":
+    async def open(self) -> None:
+        """Open the connections and create nothing: all a reader of the schema needs."""
         await self._pool.open()
+
+    async def __aenter__(self) -> "PostgresJournal":
+        await self.open()
         async with self.connection() as connection:
             await connection.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(self._schema))
             await connection.execute(_HANDLED_EVENTS)
