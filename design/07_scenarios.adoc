@@ -573,9 +573,9 @@ Walks 1 and 5 are.
   `BookingAgent`: the Trip's Refusals).
 . *A proposal of the whole trip, and the choice made again.* After the Planner's answers the
   proposing turn runs over every item, since every item is open, and its request names the
-  option accepted before the change as Anna's earlier choice. Items 1 and 2 are untouched by
-  the change (their briefs are the same), so their earlier picks are held: `present` accepts
-  only a call whose first option holds both, and the model chooses the day trip's ticket. `booking.ProposalReady` carries
+  option accepted before the change as Anna's earlier choice, with her words for the change;
+  the prompt asks the model to keep those alternatives in its first option, since nothing she
+  said speaks against them, and the model chooses the day trip's ticket. `booking.ProposalReady` carries
   `C9HXNE-4`; Anna selects and confirms an option, and `booking.ItineraryApproved` names
   proposal 4 with revision 5 in force: the Trip is `approved` again (`05`, Open items and
   reserved items; What the proposing turn is sent).
@@ -590,8 +590,8 @@ that lowering it plans nothing; the cause of a question found by code, its wordi
 trade-offs by the model, and each trade-off's requirements computed and checked by code; a
 trade-off taken as an ordinary change; a lasting "no" sent as a change of the preferences
 text, and every rejection's reason shown to every later proposing turn of the trip; a change
-on an approved trip handled as any other, with the first option of the new proposal held to
-the earlier picks of the items untouched by the change.
+on an approved trip handled as any other, with the earlier choice and the customer's words for
+the change shown to the proposing turn.
 
 *What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, the stay's
 preferences text holding both wishes and the ticket's neither; a wish in the `gives_up` of
@@ -600,9 +600,7 @@ preferences text holding both wishes and the ticket's neither; a wish in the `gi
 cheapest combination's total; no `planning.PlanRequested` between the trade-off's change and
 `C9HXNE-2`; after the lasting "no", no `booking.ProposalRejected` and a
 `planning.PlanRequested` for item 1 holding the new wish; after the added item, a `planning.PlanRequested` for item 3, the Trip's status `planning`,
-then `proposed`, the first option of `C9HXNE-4` holding the alternatives of items 1 and 2
-accepted with proposal 3 in a proposal made by the model's own call (its rationale is not
-the one of options chosen by rule), and a second `booking.ItineraryApproved` naming proposal 4. The case of the
+then `proposed`, and a second `booking.ItineraryApproved` naming proposal 4. The case of the
 accepted offers lapsed before the item is added (a `planning.PlanRequested` for items 1 and 2
 as well, and no stall) is checked on the Trip with a set clock, not on this walk's stack,
 which moves no clock. With the scripted
