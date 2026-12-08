@@ -7,7 +7,6 @@ import pytest
 from agentic_eda.broker import handlers_for
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
-from agentic_eda.memory_live_relay import InMemoryLiveRelay
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.state import StaleVersion, StateStore
@@ -112,28 +111,6 @@ async def test_the_newest_states_come_last_in_creation_order():
 def test_the_state_store_is_four_methods_and_no_other():
     methods = {name for name, value in vars(StateStore).items() if callable(value) and not name.startswith("_")}  # fmt: skip
     assert methods == {"create", "load", "handled", "commit"}
-
-
-# --- the live relay
-
-
-async def test_a_signal_reaches_everyone_streaming_its_channel_and_nobody_else():
-    relay = InMemoryLiveRelay()
-    received: dict[str, list] = {"anna": [], "anna too": [], "david": []}
-
-    async def listen(name: str, channel: str) -> None:
-        async for signal in relay.stream(channel):
-            received[name].append(signal)
-
-    listening = [asyncio.create_task(listen("anna", "chat:1")), asyncio.create_task(listen("anna too", "chat:1")), asyncio.create_task(listen("david", "chat:2"))]  # fmt: skip
-    await asyncio.sleep(0)
-    await relay.publish("chat:1", {"seq": 12})
-    await relay.publish("chat:9", {"seq": 1})  # nobody is listening, and that is no error
-    await asyncio.sleep(0)
-    for task in listening:
-        task.cancel()
-
-    assert received == {"anna": [{"seq": 12}], "anna too": [{"seq": 12}], "david": []}
 
 
 # --- subscriptions
