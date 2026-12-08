@@ -125,7 +125,9 @@ ch 5 (`06_customer_relations.adoc`).
    travellers' text, and the wishes as scoped, and names up to ten options, best first: each
    one alternative per item, with a label, a rationale, and what it gives up. Code
    verifies every option named (the dates line up, every budget holds, no option rejected by
-   the customer) and adds up its total; a call naming a failing option is refused with the
+   the customer, and on a trip reopened after an approval the first option keeping the
+   earlier picks of the items untouched by the change, while those picks still fit together
+   and the customer has rejected no proposal of the requirements in force) and adds up its total; a call naming a failing option is refused with the
    reason, which returns to the model. When no combination is valid, code fills the cause and lists the trade-offs open to the
    customer, and the model words a question and picks among them by their codes. A turn ending with no
    accepted call falls back to code's combinations or code's question, and a trip whose every

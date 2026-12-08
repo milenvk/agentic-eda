@@ -28,7 +28,7 @@ what any agentic event-driven application needs and what only a travel agency ne
   adapter loading nothing, the agent activator with its LangGraph, ADK, and plain-function
   adapters, the ADK face (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
   the `eda` face imported by a developer, and the `console` event renderer. Added in their
-  chapters: the PydanticAI and CrewAI adapters alongside the `LiveRelay` port (ch 4), the LlamaIndex adapter,
+  chapters: the PydanticAI and CrewAI adapters (ch 4), the LlamaIndex adapter,
   `SemanticViewStore`, and `BlobStore` (ch 6), the bound
   publish tools and the transactional `LaneInbox` with its interrupting lane drains (ch 7), the scheduler, the outbox,
   and the remaining stores (ch 7 to 10), the replay module (ch 7), the supplier client's
@@ -232,8 +232,8 @@ creates it on first use inside `STATE_STORE_SCHEMA` (defaulting to `"public"`, q
 `search_path` on `AsyncConnectionPool`): the state table, named by `STATE_STORE_TABLE`
 (`trips` in schema `booking` for `BookingAgent`, `customers` in schema `customer` for `FrontDesk`;
 the library is generic and names no business), with `id` serial, `request_event_id` unique,
-`version`, the `state` document as JSONB, and `status` as a generated column copied out of the
-document; and `handled_events(namespace, scope_id, event_id)` (`PRIMARY KEY (namespace,
+`version`, and the `state` document as JSONB, of which the store knows no field (a reader of
+the table asks the document, `state->>'status'`); and `handled_events(namespace, scope_id, event_id)` (`PRIMARY KEY (namespace,
 scope_id, event_id)`), its first column holding a label naming the table of the note's
 state, so the notes of one commit's stores never collide in one idempotency table (the
 `Journal`, below). A commit inserts its note with `ON CONFLICT DO NOTHING RETURNING 1`, and
@@ -255,18 +255,26 @@ the state class are allowed. Which events create is declared, never inferred:
 `eda.state(Trip, key="trip_id", created_by=[TripRequested])`, and a consumed event that neither
 creates nor carries the key is refused at startup.
 
-Three companion ports in `agentic_eda` keep the agents, `TripsView`, and the channels 100%
-free of raw SQL: the `Journal` and `StateView` from ch 3, where the Booking agent keeps its
-plans as states created with the Trip, and `LiveRelay` from ch 4 (`06_customer_relations.adoc`
+Two companion ports in `agentic_eda` keep the agents, `TripsView`, and the channels' reads
+free of raw SQL: the `Journal` and `StateView`, both from ch 3, where the Booking agent keeps its
+plans as states created with the Trip (`06_customer_relations.adoc`
 fixes their use in Customer Relations; the remaining signatures are fixed when the ports
 are built and recorded here). There is no log port: a message is a state
 of its own in the same `StateStore`, created and committed with the `Customer`.
-Each port is a module naming no database (`journal.py`, `state_view.py`, and `live_relay.py`,
+Each port is a module naming no database (`journal.py` and `state_view.py`,
 as `state.py` and `broker.py` are), and each adapter is a module of its own
-(`postgres_journal.py` and `memory_journal.py`, and likewise for the other two ports). SQL
+(`postgres_journal.py` and `memory_journal.py`, and likewise for the view). SQL
 is PostgreSQL's dialect here, and it is found in the `postgres_*` modules alone, so another
 database is another adapter and changes no port, no agent, and no test of the in-memory
 adapters.
+
+A port is in the library only when it serves event-driven agents in general: an agent of any
+application would use it, and its contract names nothing of a business. The signal between the
+replicas of the chat channel fails that test, since it serves a component holding live
+sockets and carries neither an event nor an agent's state. `LiveRelay` is therefore the `ChatChannel`
+component's own port, with its PostgreSQL adapter beside it
+(`06_customer_relations.adoc`), and those two statements (`pg_notify` and `LISTEN`) are the
+only SQL written in a component.
 
 * **`Journal`:** coordinates atomic multi-table commits inside one database schema
   (`async with journal.transaction():`) without widening `StateStore`'s four-method Protocol.
@@ -303,14 +311,6 @@ adapters.
   messages, and the channels'
   `CustomerDirectory` (`STATE_STORE_SCHEMA=customer`), the last two with zero broker subscriptions and zero
   writes.
-* **`LiveRelay`:** ephemeral fan-out port (`publish(channel_key, payload)` and `stream(channel_key)`)
-  delivering live WebSocket frames across `ChatChannel` replicas (PostgreSQL
-  `LISTEN`/`NOTIFY` locally; Redis pub/sub or a managed service in ch 15). It never replaces
-  `EventBroker` or `StateView` catch-up. A payload is a signal and never content: a message's
-  `seq` and short fixed fields, with no message text. The replica holding the socket reads the
-  message by `seq` through `StateView` on the `messages` table (`06_customer_relations.adoc`), so a payload fits every
-  backend (PostgreSQL `NOTIFY` allows under 8,000 bytes) whatever a message's length, and the
-  port needs no size rule.
 
 A message is a state of the `messages` table (`06_customer_relations.adoc`, Data Models):
 `customer_id`, `seq`, `created_at`, `channel`, `direction`, `content`, `correlation_id`. The

@@ -120,6 +120,15 @@ message of a known customer is one conversation turn.
 
 * **Responsibility:** Terminates browser Web Chat HTTP and WebSocket traffic (`COMPONENT_NAME=ChatChannel`)
   with zero LLM calls and zero `Trip` dependencies.
+* **`LiveRelay`, the component's own port** (`chat_channel/live_relay.py`, with
+  `postgres_live_relay.py` and an in-memory adapter for tests): `publish(channel_key, payload)`
+  and `stream(channel_key)`, a signal from the replica handling a reply to the replicas holding
+  that customer's sockets (PostgreSQL `LISTEN`/`NOTIFY` locally; Redis in ch 15). It is no part
+  of `agentic_eda`, since no other component uses it and it carries no event. It never replaces
+  `EventBroker` or `StateView` catch-up: a signal with nobody listening is lost, and a browser
+  connecting again reads the stored messages. A payload is a signal and never content: a
+  message's `seq` and short fixed fields, with no message text, so it fits every backend
+  (PostgreSQL `NOTIFY` allows under 8,000 bytes) whatever a message's length.
 * **Routes:**
   - `GET /`: Serves the plain-text Web Chat + Live Event View HTML shell.
   - `GET /customers/{web_account_id}/messages?last=50`: Resolves `web_account_id` via
@@ -899,8 +908,9 @@ the requester as an event. What Customer Relations relies on:
 
 An approved trip takes one request of the customer's from Chapter 3 on: a change. Before
 Chapter 7 nothing is reserved, so the change reopens the whole trip: it is planned where its
-briefs changed or its offers lapsed, proposed, and chosen again, the proposing turn shown the
-option accepted before as the customer's earlier choice. From Chapter 7 an item holding an
+briefs changed or its offers lapsed, proposed, and chosen again, the first option of the new
+proposal held to the earlier picks of the items untouched by the change
+(`05_data_consistency_and_state_model.adoc`, Open items and reserved items). From Chapter 7 an item holding an
 active reservation is fixed, a change altering one is refused, and only the open items are
 planned, proposed, and reserved (`05_data_consistency_and_state_model.adoc`, Open items and
 reserved items). Two later moments concern reserved trips, and each is named in its chapter.

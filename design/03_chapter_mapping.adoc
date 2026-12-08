@@ -451,7 +451,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | Layer
 | all workflows on cloud adapters, under load
 | Broker, scheduler, and store cloud adapters (`StateStore`, `StateView`, `Journal`,
-  `LiveRelay`, `BlobStore`, and `SemanticViewStore`), each against a
+  `BlobStore`, and `SemanticViewStore`, and the `ChatChannel`'s own `LiveRelay`), each against a
   broker that orders by key (GCP primary: a Pub/Sub subscription with message ordering,
   pushing straight to Cloud Run; AWS secondary: SNS FIFO into SQS FIFO, with the Lambda event
   source mapping for scale to zero; Azure repo: Service Bus sessions on the standard or

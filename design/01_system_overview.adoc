@@ -1146,7 +1146,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   best-value one; then the proposing turn is shown every item's alternatives in the Planner's
   order (at most 150 in all, the cap a setting of the Booking agent), the wishes as scoped, and the travellers' own text, and names up
   to ten options, one alternative per item each, best first, each saying which wishes it gives
-  up. Code verifies every option named (the dates line up, every budget holds), adds up its
+  up. Code verifies every option named (the dates line up, every budget holds, and on a trip
+  reopened after an approval the first option keeps the earlier picks of the items untouched
+  by the change, while those picks still fit together and no proposal of the requirements in
+  force was rejected), adds up its
   price, and publishes `ProposalReady` at once with the proposal's number and reference, at the
   list prices of the offers; where every
   item has one alternative, the proposal is published without the model. When no combination
@@ -1567,7 +1570,7 @@ outbound email capture.
 === Ports and infrastructure
 
 Ports in `lib/agentic_eda`: `EventBroker`, `EventScheduler`, `StateStore` (with states
-created beside an aggregate and committed with it), `StateView`, `Journal`, `LiveRelay`, `Hydration` (the Planner's port at
+created beside an aggregate and committed with it), `StateView`, `Journal`, `Hydration` (the Planner's port at
 wake-up, loading nothing until ch 6), `SemanticViewStore`, `BlobStore`,
 `InboxStore`, `BarrierStore`, `IdempotencyStore`, and the platform's `GuardStateStore`. The
 low-level design (exact port
