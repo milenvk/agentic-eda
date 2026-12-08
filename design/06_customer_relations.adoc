@@ -908,9 +908,9 @@ the requester as an event. What Customer Relations relies on:
 
 An approved trip takes one request of the customer's from Chapter 3 on: a change. Before
 Chapter 7 nothing is reserved, so the change reopens the whole trip: it is planned where its
-briefs changed or its offers lapsed, proposed, and chosen again, the first option of the new
-proposal held to the earlier picks of the items untouched by the change
-(`05_data_consistency_and_state_model.adoc`, Open items and reserved items). From Chapter 7 an item holding an
+briefs changed or its offers lapsed, proposed, and chosen again, the proposing turn shown the
+option accepted before as the customer's earlier choice, with the customer's words for the
+change (`05_data_consistency_and_state_model.adoc`, Open items and reserved items). From Chapter 7 an item holding an
 active reservation is fixed, a change altering one is refused, and only the open items are
 planned, proposed, and reserved (`05_data_consistency_and_state_model.adoc`, Open items and
 reserved items). Two later moments concern reserved trips, and each is named in its chapter.

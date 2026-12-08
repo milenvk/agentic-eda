@@ -1513,8 +1513,51 @@ five items, with the answers fixed in code before any run):
   alternatives, the first option was right in 35 of 36 runs when the turn was also shown
   the scope, and in 32 of 36 when shown the travellers' text without it. A scoping request took about 5
   seconds, a proposing request about 24, and a Planner request of 32 offers about 7.
-* `.env.example`'s uncommented block names `gemini/gemini-4-hydrogen`,
-  measured on choosing from a list only, not on scoping, ordering, or proposing.
+* `.env.example`'s uncommented block names `anthropic/claude-haiku-5-5`, the one model
+  measured on every step (scoping, the Planner's order, proposing, and the reopened trip
+  below), at the lowest price of the models that were right. Its key is not free; the free
+  path is a local model on Ollama. `gemini/gemini-4-hydrogen` is a commented block: measured
+  on choosing from a list and on the reopened trip, not on scoping or ordering.
+* *The earlier choice on a trip reopened after an approval* (2026-12-08; one proposing
+  request of 82 alternatives, the first option judged by code; nothing but the prompt asked
+  the model to keep the earlier picks, and the earlier choice was not the option ranked first
+  by the wishes alone). Six cases: an item added; a wish against one pick; the budget raised;
+  the budget lowered below the earlier choice; a rejection naming two picks, then another
+  change; the same wish in other words.
+** Claude Haiku 5.5: the first option kept and replaced the right picks in 30 of 30 runs,
+   about 28 seconds and 0.4 cents a request.
+** `gemini/gemini-4-hydrogen`: 14 of 14 runs, about 32 seconds and 8 cents a request (about
+   7,400 reasoning tokens a request, billed as output).
+** `gemini/gemini-3.5-flash-lite`: 17 of 18 runs, about one second a request with no
+   reasoning; the miss was a first option over the budget, refused by code; and in 5 of 18 runs
+   a replaced ticket had a stop although the travellers asked for nonstop flights and one was
+   offered.
+** `gemini/gemini-3.8-flash`: not measured; its first request took 80 seconds and its second
+   passed five minutes with no answer.
+** Every model replaced a flexible fare by a cheaper basic one until the prompt asked for the
+   alternative closest to the pick replaced; with that clause Claude Haiku 5.5 chose the
+   flexible ticket in 10 of 10 runs.
+** Local models on Ollama, with reasoning off unless said: `qwen4:35b-a3b` 16 of 18 (one
+   option over the budget, one pick changed with nothing said against it), and 8 of 12 with
+   reasoning on, four answers cut off or empty; `qwen3.5:9b` 10 of 18 and `qwen3.5:4b` 8 of
+   12, both keeping the earlier picks where the customer had spoken against them or the
+   budget no longer allowed them. The smaller models follow "keep" and miss the exceptions.
+** With no earlier choice in the request at all, Claude Haiku 5.5 kept it in none of 25 runs
+   of the five cases where keeping matters, and `qwen4:35b-a3b` in none of 5: the request is
+   the model's only memory.
+** *Several changes at once* (Claude Haiku 5.5; four cases, each with one or two earlier
+   picks no longer offered beside a change of the requirements, everything in one request):
+   the first option was right in 16 of 20 runs, and in 2 of 5 of the hardest case (two picks
+   gone, an item added, an earlier rejection), where three runs put the cheapest option first
+   and their rationale said nothing of the earlier choice. With one sentence putting the
+   earlier choice before the prompt's rule on price: 19 of 20, and 5 of 5 on the hardest case
+   (the twentieth an empty call, refused by `present`).
+   On the same four cases with that sentence, the local `qwen4:35b-a3b` with reasoning off
+   was right in 11 of 12 runs (the twelfth an option over the budget, refused by code) and in
+   3 of 3 of the hardest case; `qwen3.5:9b` in 4 of 12, and in none of 9 where a pick had to
+   be given up.
+** *What the pick was*: shown the facts of a pick no longer offered, the model chose the same
+   hotel on its other rate in 5 of 5 runs; told only that the pick was gone, in 0 of 5.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -1701,9 +1744,9 @@ sent no context size, and a proposing request is cut with no error.
   convenience, never a requirement.
 * **Model access:** LiteLLM; the general-case model is the
   `LLM_MODEL` string in `.env`, read by every agent with no model variable of its own set
-  (What an Agent Requires of Its Model, above), one of four reader choices: Gemini (the
-  block uncommented in `.env.example`), OpenAI,
-  Claude, or Ollama. Each choice is one block to uncomment, key included; the Ollama
+  (What an Agent Requires of Its Model, above), one of four reader choices: Claude (the
+  block uncommented in `.env.example`), Gemini, OpenAI,
+  or Ollama. Each choice is one block to uncomment, key included; the Ollama
   block needs no key and carries `OLLAMA_ENABLED=1`, which replicas-gates the service.
   The service pulls its own models on first start, every local model named by the model
   variables, and consumers attach with
