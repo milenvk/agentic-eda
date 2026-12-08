@@ -878,9 +878,8 @@ model an adapter concern. The activator owns five things.
    Nothing distinguishes a fact of code from the event of a model's accepted call but its
    place in that order. The library sets no limit on the calls of a turn: whether an operation
    may run is the operation's own rule, and a model may call several in one response. An
-   operation is declared final or not: the tool of a final one ends its turn after the calls
-   of that response have run. A final operation's tool may also end its turn with no event,
-   when its operation returns none (the
+   operation's tool ends its turn after the calls of that response have run, also with no
+   event, when its operation returns none (the
    Booking agent's `Trip.scope`, which records state only), after which the activation's code
    goes on: one activation may hold a scoping turn, facts answered by code, and a proposing
    turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
