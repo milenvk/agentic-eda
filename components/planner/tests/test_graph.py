@@ -1,20 +1,33 @@
 """Unit tests for the Planner's graph, and for the agent as the activator hosts it."""
 
 import asyncio
+import importlib
 import json
+import sys
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
-from conftest import ROUND_TRIP, flights, journey, ranked, request, stay
+from conftest import (
+    ROUND_TRIP,
+    flights,
+    graph,
+    journey,
+    journeys_of,
+    planned,
+    ranked,
+    request,
+    stay,
+    totals,
+)
 
-from agentic_eda import connect, eda
+from agentic_eda import connect, console, eda
 from agentic_eda.activator import Activator
 from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
-from agentic_eda.hydration import NoHydration
 from planner import plan as planner_plan
+from planner import prompts
 from planner.graph import build_graph
 from planner.plan import CAP
 from planner.prompts import render
@@ -23,29 +36,12 @@ from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
-def graph(model, airline, hotels):
-    return build_graph(ask=model, airline=airline, hotels=hotels, hydration=NoHydration())
-
-
-async def planned(compiled, asked: PlanRequested, thread: str = "[1,1]") -> PlanProposed:
-    state = await compiled.ainvoke({"request": asked}, config={"configurable": {"thread_id": thread}})
-    return state["plan"]
-
 
 def ids(alternative) -> tuple[str, ...]:
     offered = alternative.offered
     if offered.kind == "stay":
         return (offered.offer.offer_id,)
     return tuple(ticket.offer.offer_id for ticket in offered.tickets)
-
-
-def totals(alternatives) -> list[Decimal]:
-    return [alternative.total.amount for alternative in alternatives]
-
-
-def journeys_of(alternative) -> list:
-    covered = [j for ticket in alternative.offered.tickets for j in ticket.journeys]
-    return sorted(covered, key=lambda j: j.journey)
 
 
 def departures(alternative) -> tuple[date, ...]:
@@ -75,7 +71,9 @@ async def test_a_stay_is_planned_by_the_stays_specialist_alone(model, airline, h
 # Across a window
 
 
-async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search(model, airline, hotels):
+async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search(
+    model, airline, hotels
+):
     # A window of at most three days is the Trip's check; the Planner guards its own search too.
     window = flights(journey("NYC", "LIS", "2026-10-05", 4, 0))
 
@@ -85,8 +83,18 @@ async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search
     assert "does not search a window of more than 3 days" in plan.unavailable_reason
     assert airline.searches == [] and airline.return_searches == []
 
+    later = flights(journey("NYC", "LIS", "2026-10-05", 0, 4))
+    plan = await planned(graph(model, airline, hotels), request(later, event_id="req-2"))
+    assert plan.alternatives == [] and plan.unavailable_reason == (
+        "The Planner does not search a window of more than 3 days either way of a day: the "
+        "journey from NYC to LIS may depart 0 days before 2026-10-05 and 4 days after it."
+    )
+    assert airline.searches == [] and airline.return_searches == []
+
     eight_days_to_begin = stay(earliest_check_in="2026-09-27", latest_check_in="2026-10-04")
-    plan = await planned(graph(model, airline, hotels), request(eight_days_to_begin, item=2), "[1,2]")
+    plan = await planned(
+        graph(model, airline, hotels), request(eight_days_to_begin, item=2), "[1,2]"
+    )
 
     assert plan.alternatives == []
     assert "does not search a window of more than 3 days" in plan.unavailable_reason
@@ -98,14 +106,20 @@ async def test_a_window_of_three_days_either_way_is_searched(model, airline, hot
 
     plan = await planned(graph(model, airline, hotels), request(window))
 
-    assert {day for *_, day in airline.searches} == {date(2026, 10, 2) + timedelta(days=n) for n in range(7)}  # fmt: skip
+    assert {day for *_, day in airline.searches} == {
+        date(2026, 10, 2) + timedelta(days=n) for n in range(7)
+    }
     assert plan.alternatives and plan.unavailable_reason is None
 
     # A party joining two nights later, with a window of two days: five days to begin.
-    later = stay(check_out="2026-10-08", earliest_check_in="2026-10-01", latest_check_in="2026-10-05")
+    later = stay(
+        check_out="2026-10-08", earliest_check_in="2026-10-01", latest_check_in="2026-10-05"
+    )
     plan = await planned(graph(model, airline, hotels), request(later, item=2), "[1,2]")
 
-    assert {q.check_in for q in hotels.asked} == {date(2026, 10, 1) + timedelta(days=n) for n in range(5)}  # fmt: skip
+    assert {q.check_in for q in hotels.asked} == {
+        date(2026, 10, 1) + timedelta(days=n) for n in range(5)
+    }
     assert plan.alternatives and plan.unavailable_reason is None
 
 
@@ -118,7 +132,9 @@ async def test_a_window_of_a_huge_number_of_days_raises_nothing(model, airline, 
     assert airline.searches == []
 
     from_the_first_day = stay(earliest_check_in="0001-01-01", latest_check_out="9999-12-31")
-    plan = await planned(graph(model, airline, hotels), request(from_the_first_day, item=2), "[1,2]")
+    plan = await planned(
+        graph(model, airline, hotels), request(from_the_first_day, item=2), "[1,2]"
+    )
 
     assert plan.alternatives == [] and plan.unavailable_reason
     assert hotels.asked == []
@@ -127,7 +143,9 @@ async def test_a_window_of_a_huge_number_of_days_raises_nothing(model, airline, 
 # The budget
 
 
-async def test_a_budget_below_every_offer_neither_drops_nor_reorders_an_alternative(model, airline, hotels):
+async def test_a_budget_below_every_offer_neither_drops_nor_reorders_an_alternative(
+    model, airline, hotels
+):
     # Whether an alternative is over the item's budget is the Booking agent's judgement.
     model.rank = lambda lines: [ranked("R16"), ranked("R02", "FLEX")]
 
@@ -141,7 +159,9 @@ async def test_a_budget_below_every_offer_neither_drops_nor_reorders_an_alternat
     assert "budget on this item: 500.00 USD" in model.asked[-2][1]["item"]  # shown, never applied
 
     without = await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
-    below = await planned(graph(model, airline, hotels), request(stay(), item=2, budget=100), "[1,2]")
+    below = await planned(
+        graph(model, airline, hotels), request(stay(), item=2, budget=100), "[1,2]"
+    )
 
     assert min(totals(without.alternatives)) == Decimal("210.00")
     assert len(below.alternatives) == 4 and below.unavailable_reason is None  # one a row
@@ -159,7 +179,12 @@ LOOP = [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "LON"), ("LON", "NYC")]
 def every_other_day(n: int, window: int | None = None) -> dict:
     """Flights of `n` journeys round the loop, one every other day from 2026-10-01."""
     start = date(2026, 10, 1)
-    return flights(*[journey(*LOOP[k % 4], str(start + timedelta(days=2 * k)), window, window) for k in range(n)])  # fmt: skip
+    return flights(
+        *[
+            journey(*LOOP[k % 4], str(start + timedelta(days=2 * k)), window, window)
+            for k in range(n)
+        ]
+    )
 
 
 async def test_an_item_of_eight_journeys_is_planned(model, airline, hotels):
@@ -177,20 +202,29 @@ async def test_an_item_of_nine_journeys_is_searched_on_no_day_and_says_why(model
     plan = await planned(graph(model, airline, hotels), request(every_other_day(9)))
 
     assert plan.alternatives == []
-    assert plan.unavailable_reason == "The Planner does not plan more than 8 journeys in one item: this item has 9."  # fmt: skip
+    assert (
+        plan.unavailable_reason
+        == "The Planner does not plan more than 8 journeys in one item: this item has 9."
+    )
     assert airline.searches == [] and airline.return_searches == [] and model.prompts() == []
 
 
-async def test_an_item_of_forty_journeys_is_refused_for_its_journeys_before_its_searches_are_counted(model, airline, hotels):  # fmt: skip
+async def test_an_item_of_forty_journeys_is_refused_for_its_journeys_before_its_searches_are_counted(
+    model, airline, hotels
+):
     plan = await planned(graph(model, airline, hotels), request(every_other_day(40, window=1)))
 
-    assert plan.alternatives == [] and "more than 8 journeys in one item: this item has 40" in plan.unavailable_reason  # fmt: skip
+    assert (
+        plan.alternatives == []
+        and "more than 8 journeys in one item: this item has 40" in plan.unavailable_reason
+    )
     assert airline.searches == [] and airline.return_searches == []
 
 
 async def test_a_plan_of_six_journeys_stays_under_the_size_of_an_event(model, airline, hotels):
     six = every_other_day(6)
-    airline.slots = [("N1", "WW", 0, 6, 7, 600), ("L1", "LC", 0, 20, 7, 450)]  # four offers a journey
+    # four offers a journey
+    airline.slots = [("N1", "WW", 0, 6, 7, 600), ("L1", "LC", 0, 20, 7, 450)]
 
     plan = await planned(graph(model, airline, hotels), request(six))
 
@@ -210,17 +244,61 @@ async def test_alternatives_are_dropped_from_the_end_until_the_plan_fits_keeping
     assert 3 <= len(plan.alternatives) < 16
     assert len(json.dumps(data_of(plan)).encode()) <= 12_000
     assert {"cheapest", "fastest", "best value"} <= {a.basis for a in plan.alternatives}
-    assert f"The plan holds {len(plan.alternatives)} alternatives, the most fitting in the size of an event." in plan.note  # fmt: skip
+    assert (
+        f"The plan holds {len(plan.alternatives)} alternatives, "
+        "the most fitting in the size of an event."
+    ) in plan.note
 
 
-async def test_a_plan_cut_at_its_places_says_how_many_choices_were_open(model, airline, hotels, monkeypatch):  # fmt: skip
+async def test_a_plan_cut_at_its_places_says_how_many_choices_were_open(
+    model, airline, hotels, monkeypatch
+):
     monkeypatch.setattr(planner_plan, "CAP", 10)
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert len(plan.alternatives) == 10
-    assert "The plan holds 10 alternatives, the most a plan holds, of 16 choices of flights open." in plan.note  # fmt: skip
+    assert (
+        "The plan holds 10 alternatives, the most a plan holds, of 16 choices of flights open."
+        in plan.note
+    )
     assert "size of an event" not in plan.note
+
+
+async def test_a_plan_cut_at_its_places_counts_the_alternatives_open_where_more_than_the_rows(
+    model, airline, hotels, monkeypatch
+):
+    """Two rows ranked in fares other than those of the cheapest and the best value: 16 rows
+    and those two bases make 18 alternatives."""
+    monkeypatch.setattr(planner_plan, "CAP", 17)
+    model.rank = lambda lines: [ranked("R16", "FLEX"), ranked("R06", "BASIC out, FLEX back")]
+
+    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+
+    assert len(plan.alternatives) == 17
+    assert (
+        "The plan holds 17 alternatives, the most a plan holds, of 18 choices of flights open."
+        in plan.note
+    )
+
+
+def test_fewer_places_than_bases_keep_the_first_bases_listed_and_no_other_alternative():
+    # `kept` reads only whether an entry is a basis: a name stands in for each alternative.
+    names = ["other 1", "basis 1", "other 2", "basis 2", "basis 3"]
+    entries = [planner_plan.Entry(name, name.startswith("basis")) for name in names]
+
+    def kept(n: int) -> list[str]:
+        return [entry.alternative for entry in planner_plan.kept(entries, n)]
+
+    assert kept(2) == ["basis 1", "basis 2"]
+    assert kept(4) == ["other 1", "basis 1", "basis 2", "basis 3"]
+
+
+def test_a_plan_given_no_alternative_and_no_reason_says_that_nothing_was_found():
+    plan = planner_plan.plan(request(ROUND_TRIP), [], [])
+
+    assert plan.alternatives == []
+    assert plan.unavailable_reason == "Nothing was found for this item."
 
 
 async def test_an_alternative_too_large_for_an_event_alone_is_no_alternative_with_that_reason(
@@ -270,11 +348,59 @@ async def test_a_new_request_for_the_same_item_starts_from_a_clean_state(model, 
     assert journeys_of(second.alternatives[0])[0].segments[0].origin == "YTO"  # on the same thread
 
 
+async def test_what_is_known_of_the_trip_reaches_the_translation_as_its_context(
+    model, airline, hotels
+):
+    class Known:
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        async def context_for(self, key: str) -> str:
+            self.asked.append(key)
+            return "prefers aisle seats"
+
+    known = Known()
+    compiled = build_graph(ask=model, airline=airline, hotels=hotels, hydration=known)
+
+    await planned(compiled, request(ROUND_TRIP))
+
+    assert known.asked == ["1"]  # by the trip's id
+    assert model.variables("translate_flights")["context"] == "prefers aisle seats"
+
+
 def test_the_agent_module_knows_nothing_of_events():
     from planner import agent
 
     assert hasattr(agent.agent, "ainvoke")  # a compiled graph, as its developer built it
     assert not hasattr(agent, "eda")  # its events consumed and produced are declared in app.py
+
+
+def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(monkeypatch):
+    attached = {}
+    attach = eda.attach
+
+    def recorded(app, agent, **declared):
+        attached.update(app=app, agent=agent, **declared)
+        return attach(app, agent, **declared)
+
+    monkeypatch.setattr(eda, "attach", recorded)
+    monkeypatch.setattr(console, "configure_logging", lambda: None)  # the tests' logging kept
+    monkeypatch.setattr(
+        prompts.litellm,
+        "get_supported_openai_params",
+        lambda **_: ["response_format", "max_tokens"],
+    )
+    monkeypatch.setenv("PLANNER_MODEL", "some/model")
+    monkeypatch.setenv("COMPONENT_NAME", "PlannerAgent")
+    monkeypatch.delitem(sys.modules, "planner.app", raising=False)
+
+    hosting = importlib.import_module("planner.app")
+
+    from planner import agent
+
+    assert attached["app"] is hosting.app and attached["agent"] is agent.agent
+    assert attached["consumes"].classes == (PlanRequested,)
+    assert attached["produces"] is PlanProposed
 
 
 async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
@@ -285,7 +411,9 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
 
     class StubBroker:
         async def publish(self, event_type, source, data, id=None, attributes=None) -> WireEvent:
-            event = WireEvent(id=id or "p-1", type=event_type, source=source, data=data, **attributes)
+            event = WireEvent(
+                id=id or "p-1", type=event_type, source=source, data=data, **attributes
+            )
             published.append(event)
             return event
 
@@ -353,7 +481,9 @@ async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_ne
         source="PlannerAgent",
     )
     data = {**data_of(request(ROUND_TRIP)), "budget": {"amount": "1e30", "currency": "USD"}}
-    asked = WireEvent(id="req-1", type=PLAN_REQUESTED, source="RequestTripScript", data=data, partitionkey="[1,1]")  # fmt: skip
+    asked = WireEvent(
+        id="req-1", type=PLAN_REQUESTED, source="RequestTripScript", data=data, partitionkey="[1,1]"
+    )
 
     async with activator.running():
         with pytest.raises(PoisonPill):  # parked or acknowledged, never delivered again

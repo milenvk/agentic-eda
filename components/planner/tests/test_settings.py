@@ -7,8 +7,12 @@ import pytest
 from planner.settings import rank_rows
 
 
-@pytest.mark.parametrize("written, read", [(None, 60), ("", 60), ("30", 30), (" 100 ", 100), ("1", 1)])  # fmt: skip
-def test_the_rows_ranked_are_a_whole_number_of_at_least_one_60_by_default(monkeypatch, written, read):  # fmt: skip
+@pytest.mark.parametrize(
+    "written, read", [(None, 60), ("", 60), ("30", 30), (" 100 ", 100), ("1", 1)]
+)
+def test_the_rows_ranked_are_a_whole_number_of_at_least_one_60_by_default(
+    monkeypatch, written, read
+):
     if written is None:
         monkeypatch.delenv("PLANNER_RANK_ROWS", raising=False)
     else:
@@ -20,7 +24,9 @@ def test_the_rows_ranked_are_a_whole_number_of_at_least_one_60_by_default(monkey
 def test_any_other_value_stops_the_planner_at_start_with_a_clear_message(monkeypatch, written):
     monkeypatch.setenv("PLANNER_RANK_ROWS", written)
 
-    with pytest.raises(RuntimeError, match="PLANNER_RANK_ROWS must be a whole number of at least 1"):  # fmt: skip
+    with pytest.raises(
+        RuntimeError, match="PLANNER_RANK_ROWS must be a whole number of at least 1"
+    ):
         rank_rows()
 
     import planner.agent

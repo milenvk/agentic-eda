@@ -40,12 +40,16 @@ services:
     build:
       context: ../..
       dockerfile: components/booking_agent/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
     command: ["pytest", "tests", "-q"]
 
   tests-planner:
     build:
       context: ../..
       dockerfile: components/planner/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
     command: ["pytest", "tests", "-q"]
 
   tests-airline-reservation-system:

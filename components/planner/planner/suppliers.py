@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 
 from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination
 
+AT_ONCE = 8  # the most requests to a supplier in flight at once
+
 
 class Itinerary(BaseModel):
     """One journey's flights within an offer, in travel order."""

@@ -56,8 +56,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | W1 hardening: the ch 1 round trip on a real Planner, contracted, correlated, and keyed
 | The LangGraph Planner in place of the plain one (the book's one replacement: same events,
   new inside; a routing node reading the item's kind, then the flights or the stays
-  specialist, each a planner node translating the item's preferences
-  text into filters for code, a search, a validator node, and a rank node ordering the rows left; a private
+  specialist, each a search, a validator node, a planner node translating the item's preferences
+  text into filters and orderings, the code running them, and a rank node ordering the rows left; a private
   checkpoint, an empty hydration port), the Airline Reservation System sim
   (REST) and the Hotel Reservation System sim (inventory over MCP), CloudEvents + Pydantic
   contract models as the event catalog in code (`@event`), the activator attached to the

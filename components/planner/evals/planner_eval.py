@@ -66,22 +66,36 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from agentic_eda.hydration import NoHydration
-from planner import prompts, stays, suppliers_clients
-from planner.graph import build_graph, flights_funnel, stays_funnel
-from planner.narrowing import Row
+from planner import prompts, settings, stays, suppliers_clients
+from planner.facts import Row
+from planner.funnel import flights_funnel, stays_funnel
+from planner.graph import build_graph
 from planner.ranking import RANKED_AT_MOST, Ranking, read_ranking
-from planner.settings import rank_rows as rank_rows_setting
 from planner.stays import Stays
 from planner.suppliers import FlightOffer, HotelOffer
 from planner.wishes import Translation
-from planner_cases import CASES, GEMS, ITEMS, Case, Flown, Item, Way, candidate_ids, flown, preferences, stay_ids, total  # fmt: skip
+from planner_cases import (
+    CASES,
+    GEMS,
+    ITEMS,
+    Case,
+    Flown,
+    Item,
+    Way,
+    candidate_ids,
+    flown,
+    preferences,
+    stay_ids,
+    total,
+)
 from travel_agency.events.planning import OriginDestination, PlanRequested
 
 MOST_RIGHT_SHARE = 0.02  # a case is rejected with right answers above this share of its candidates
 MOST_RIGHT_AT_LEAST = 8  # ... and above this number, so that a small item keeps a few
 RUNS = Path(__file__).with_name("runs")  # where the records are written by default
 STEPS = ("hard filter", "price check", "cut", "ranking unusable", "ranking order")
-STOPOVER = timedelta(hours=3)  # the least time from a journey's landing to the next journey's departure
+# the least time from a journey's landing to the next journey's departure
+STOPOVER = timedelta(hours=3)
 AT_ONCE = 8  # the most searches of the airline in flight at once
 SETS = {"cases": CASES, "gems": GEMS, "all": CASES + GEMS}  # the sets of cases open to `--set`
 
@@ -143,7 +157,10 @@ def request_of(case: Case) -> PlanRequested:
 
 def window(journey: OriginDestination) -> list[date]:
     first = journey.departure_date - timedelta(days=journey.days_before or 0)
-    return [first + timedelta(days=n) for n in range((journey.days_before or 0) + (journey.days_after or 0) + 1)]  # fmt: skip
+    return [
+        first + timedelta(days=n)
+        for n in range((journey.days_before or 0) + (journey.days_after or 0) + 1)
+    ]
 
 
 def partitions(journeys: int) -> list[tuple[tuple[int, ...], ...]]:
@@ -151,11 +168,20 @@ def partitions(journeys: int) -> list[tuple[tuple[int, ...], ...]]:
     groups in order of their first journey."""
     found: list[tuple[tuple[int, ...], ...]] = [()]
     for k in range(journeys):
-        found = [grown for split in found for grown in [*(split[:g] + (split[g] + (k,),) + split[g + 1 :] for g in range(len(split))), split + ((k,),)]]  # fmt: skip
+        found = [
+            grown
+            for split in found
+            for grown in [
+                *(split[:g] + (split[g] + (k,),) + split[g + 1 :] for g in range(len(split))),
+                split + ((k,),),
+            ]
+        ]
     return found
 
 
-async def offers_of(request: PlanRequested, groups: list[tuple[int, ...]]) -> dict[tuple[int, ...], list[FlightOffer]]:  # fmt: skip
+async def offers_of(
+    request: PlanRequested, groups: list[tuple[int, ...]]
+) -> dict[tuple[int, ...], list[FlightOffer]]:
     """Every offer of each group still valid, as the airline's client returns it: a journey's
     one-way offers on each day of its window, and a group's offers covering exactly its
     journeys on each combination of their days in travel order."""
@@ -165,7 +191,9 @@ async def offers_of(request: PlanRequested, groups: list[tuple[int, ...]]) -> di
     at_once = asyncio.Semaphore(AT_ONCE)
 
     def on(journey: OriginDestination, day: date) -> OriginDestination:
-        return OriginDestination(origin=journey.origin, destination=journey.destination, departure_date=day)  # fmt: skip
+        return OriginDestination(
+            origin=journey.origin, destination=journey.destination, departure_date=day
+        )
 
     async def asked(question):
         async with at_once:
@@ -173,13 +201,33 @@ async def offers_of(request: PlanRequested, groups: list[tuple[int, ...]]) -> di
 
     def questions(group: tuple[int, ...]) -> list:
         if len(group) == 1:
-            return [airline.search(on(journeys[group[0]], day), *party) for day in window(journeys[group[0]])]  # fmt: skip
-        days = [c for c in itertools.product(*(window(journeys[k]) for k in group)) if list(c) == sorted(c)]  # fmt: skip
-        return [airline.search_return([on(journeys[k], day) for k, day in zip(group, c)], *party) for c in days]  # fmt: skip
+            return [
+                airline.search(on(journeys[group[0]], day), *party)
+                for day in window(journeys[group[0]])
+            ]
+        days = [
+            c
+            for c in itertools.product(*(window(journeys[k]) for k in group))
+            if list(c) == sorted(c)
+        ]
+        return [
+            airline.search_return([on(journeys[k], day) for k, day in zip(group, c)], *party)
+            for c in days
+        ]
 
-    answers = await asyncio.gather(*(asyncio.gather(*(asked(q) for q in questions(group))) for group in groups))  # fmt: skip
+    answers = await asyncio.gather(
+        *(asyncio.gather(*(asked(q) for q in questions(group))) for group in groups)
+    )
     now = datetime.now(UTC)
-    return {group: [o for found in answer for o in found if len(o.itineraries) == len(group) and o.valid_until > now] for group, answer in zip(groups, answers)}  # fmt: skip
+    return {
+        group: [
+            o
+            for found in answer
+            for o in found
+            if len(o.itineraries) == len(group) and o.valid_until > now
+        ]
+        for group, answer in zip(groups, answers)
+    }
 
 
 def apart(earlier: Flown, later: Flown) -> bool:
@@ -190,14 +238,27 @@ def apart(earlier: Flown, later: Flown) -> bool:
 def ways(journeys: int, offers: dict[tuple[int, ...], list[FlightOffer]]) -> list[Way]:
     """Every way of flying the journeys: for every way of dividing them into groups, every
     choice of one offer a group, each journey three hours or more after the one before."""
-    read = {group: [tuple(flown(k, offer, itinerary) for k, itinerary in zip(group, offer.itineraries)) for offer in found] for group, found in offers.items()}  # fmt: skip
+    read = {
+        group: [
+            tuple(flown(k, offer, itinerary) for k, itinerary in zip(group, offer.itineraries))
+            for offer in found
+        ]
+        for group, found in offers.items()
+    }
     found: list[Way] = []
     for split in partitions(journeys):
 
         def choose(g: int, taken: dict[int, Flown], bought: tuple):
             if g == len(split):
                 legs = tuple(taken[k] for k in range(journeys))
-                found.append(Way(legs, tuple(o for o in bought), split, sum(int(o.price.amount * 100) for o in bought)))  # fmt: skip
+                found.append(
+                    Way(
+                        legs,
+                        tuple(o for o in bought),
+                        split,
+                        sum(int(o.price.amount * 100) for o in bought),
+                    )
+                )
                 return
             for legs in read.get(split[g], []):
                 placed = dict(taken)
@@ -228,7 +289,8 @@ async def candidates(item: Item, request: PlanRequested) -> list:
 
 
 def ids_of(candidate) -> tuple[str, ...]:
-    """A way of flying (the judges' or the Planner's own candidate) or a stay, by its offers' ids."""
+    """A way of flying (the judges' or the Planner's own candidate) or a stay, by its offers'
+    ids."""
     return stay_ids(candidate) if isinstance(candidate, HotelOffer) else candidate_ids(candidate)
 
 
@@ -246,9 +308,18 @@ def signature(item: Item, candidate, codes: dict[str, str]) -> Signature:
     """A right answer as a ranking's row shows it: for flights, each journey's day, flight
     numbers, airport, and time of takeoff; for a stay, its dates and its hotel's code."""
     if isinstance(candidate, Way):
-        row = tuple(f"{leg.day.isoformat()} {'+'.join(s.carrier + s.number for s in leg.itinerary.segments)} {leg.itinerary.segments[0].origin} {leg.departs:%H:%M}" for leg in candidate.legs)  # fmt: skip
+        row = tuple(
+            (
+                f"{leg.day.isoformat()} "
+                f"{'+'.join(s.carrier + s.number for s in leg.itinerary.segments)} "
+                f"{leg.itinerary.segments[0].origin} {leg.departs:%H:%M}"
+            )
+            for leg in candidate.legs
+        )
         tickets = candidate.tickets if len(candidate.legs) > 1 else None
-        return Signature(row, label(tuple(leg.fare for leg in candidate.legs)), candidate.total, tickets)  # fmt: skip
+        return Signature(
+            row, label(tuple(leg.fare for leg in candidate.legs)), candidate.total, tickets
+        )
     row = (candidate.check_in.isoformat(), candidate.check_out.isoformat(), codes[candidate.hotel])
     return Signature(row, candidate.rate_plan, total(candidate), None)
 
@@ -263,16 +334,28 @@ async def fix(cases: list[Case]) -> tuple[dict[str, Fixed], dict[str, str]]:
         if case.item not in found:
             found[case.item] = await candidates(item, request)
         every = found[case.item]
-        asked = (request.wanted.check_in, request.wanted.check_out) if item.kind == "stays" else tuple(j.departure_date for j in request.wanted.journeys)  # fmt: skip
+        asked = (
+            (request.wanted.check_in, request.wanted.check_out)
+            if item.kind == "stays"
+            else tuple(j.departure_date for j in request.wanted.journeys)
+        )
         right = sorted(case.judge(every, asked), key=lambda c: (total(c), ids_of(c)))
         if not right:
             rejected[case.id] = "no right answer among the candidates"
             continue
         if len(right) > most_right(len(every)):
-            rejected[case.id] = f"{len(right)} right answers of {len(every)} candidates, more than {most_right(len(every))}"  # fmt: skip
+            rejected[case.id] = (
+                f"{len(right)} right answers of {len(every)} candidates, "
+                f"more than {most_right(len(every))}"
+            )
             continue
         codes = Stays(request, every).codes if item.kind == "stays" else {}
-        fixed[case.id] = Fixed({ids_of(c) for c in right}, len(every), [signature(item, c, codes) for c in right], codes)  # fmt: skip
+        fixed[case.id] = Fixed(
+            {ids_of(c) for c in right},
+            len(every),
+            [signature(item, c, codes) for c in right],
+            codes,
+        )
     return fixed, rejected
 
 
@@ -307,7 +390,13 @@ def recording(ask: Callable) -> Callable:
 
     async def recorded(name: str, answer: type, **variables):
         calls = _calls.get()
-        call = {"prompt": name, "input_tokens": 0, "output_tokens": 0, "answer": None, "failed": None}  # fmt: skip
+        call = {
+            "prompt": name,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "answer": None,
+            "failed": None,
+        }
         calls.append(call)
         started = time.perf_counter()
         try:
@@ -327,8 +416,12 @@ def recording(ask: Callable) -> Callable:
 
 
 DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
-FLOWN = re.compile(r"(?:out |back |journey \d+ )?(\S+) (\S+) (\d\d:\d\d) > .*")  # a journey's flight numbers, airport, and time of takeoff
-CHOICE = re.compile(r"(\S+) (.+?)(?: \(\d+ .+? rooms?, \d+ left\))? ([\d,]+\.\d\d)(?:, (one ticket|\d+ tickets))?")  # a choice's code, label, total, and tickets  # fmt: skip
+# a journey's flight numbers, airport, and time of takeoff
+FLOWN = re.compile(r"(?:out |back |journey \d+ )?(\S+) (\S+) (\d\d:\d\d) > .*")
+# a choice's code, label, total, and tickets
+CHOICE = re.compile(
+    r"(\S+) (.+?)(?: \(\d+ .+? rooms?, \d+ left\))? ([\d,]+\.\d\d)(?:, (one ticket|\d+ tickets))?"
+)
 
 
 def _parts(pattern: re.Pattern, text: str) -> tuple:
@@ -346,15 +439,26 @@ def read_line(kind: str, line: str) -> list[tuple[str, Signature]]:
     parts = line.split(" | ")
     days = DAY.findall(parts[1])
     if kind == "flights":
-        row = tuple(f"{day} {' '.join(_parts(FLOWN, flown))}" for day, flown in zip(days, parts[2 : 2 + len(days)], strict=True))  # fmt: skip
+        row = tuple(
+            f"{day} {' '.join(_parts(FLOWN, flown))}"
+            for day, flown in zip(days, parts[2 : 2 + len(days)], strict=True)
+        )
         choices = parts[2 + len(days)]
     else:
         row, choices = (*days, parts[2].split(" ")[0]), parts[4]
     found = []
     for text in choices.split("; "):
         code, label, total, tickets = _parts(CHOICE, text)
-        bought = None if tickets is None else 1 if tickets == "one ticket" else int(tickets.split(" ")[0])  # fmt: skip
-        found.append((code, Signature(row, label, int(total.replace(",", "").replace(".", "")), bought)))  # fmt: skip
+        bought = (
+            None
+            if tickets is None
+            else 1
+            if tickets == "one ticket"
+            else int(tickets.split(" ")[0])
+        )
+        found.append(
+            (code, Signature(row, label, int(total.replace(",", "").replace(".", "")), bought))
+        )
     return found
 
 
@@ -370,12 +474,18 @@ class PerfectModel:
         if name.startswith("translate"):
             return self.case.perfect(self.fixed.codes)
         kind = "flights" if name.startswith("rank_flights") else "stays"
-        shown = [choice for line in variables["lines"].splitlines() for choice in read_line(kind, line)]  # fmt: skip
+        shown = [
+            choice for line in variables["lines"].splitlines() for choice in read_line(kind, line)
+        ]
         for wanted in self.fixed.signatures:
             for code, choice in shown:
                 # A stay's rate plan open for a second kind of room is named with the room after it.
                 named = choice.label == wanted.label or choice.label.startswith(wanted.label + " (")
-                if named and (choice.row, choice.cents, choice.tickets) == (wanted.row, wanted.cents, wanted.tickets):  # fmt: skip
+                if named and (choice.row, choice.cents, choice.tickets) == (
+                    wanted.row,
+                    wanted.cents,
+                    wanted.tickets,
+                ):
                     return answer.model_validate({"order": [{"code": code, "gives_up": ""}]})
         return answer(order=[])
 
@@ -415,7 +525,7 @@ def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> str:
         return "hard filter"
     if not holds(funnel.remaining):
         return "price check"
-    if not holds(choice for row in funnel.narrowed.rows for choice in row.candidates()):
+    if not holds(choice for row in funnel.narrowed.rows for choice in row.choices()):
         return "cut"
     ranking = next((c for c in calls if c["prompt"].startswith("rank")), None)
     if ranking is not None:
@@ -427,24 +537,40 @@ def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> str:
     return "ranking order"
 
 
-async def run_case(case: Case, fixed: Fixed, ask: Callable, limit: int, run: int, model: str) -> dict:  # fmt: skip
+async def run_case(
+    case: Case, fixed: Fixed, ask: Callable, limit: int, run: int, model: str
+) -> dict:
     """One run of one case: the Planner's graph on the simulators, and its record."""
     _record_usage()
     calls: list[dict] = []
     token = _calls.set(calls)
     try:
-        graph = build_graph(ask=recording(ask), airline=suppliers_clients.airline(), hotels=suppliers_clients.hotels(), hydration=NoHydration(), rank_rows=limit)  # fmt: skip
+        graph = build_graph(
+            ask=recording(ask),
+            airline=suppliers_clients.airline(),
+            hotels=suppliers_clients.hotels(),
+            hydration=NoHydration(),
+            rank_rows=limit,
+        )
         started = time.perf_counter()
-        state = await graph.ainvoke({"request": request_of(case)}, config={"configurable": {"thread_id": f"{case.id}-{run}"}})  # fmt: skip
+        state = await graph.ainvoke(
+            {"request": request_of(case)},
+            config={"configurable": {"thread_id": f"{case.id}-{run}"}},
+        )
         seconds = time.perf_counter() - started
     finally:
         _calls.reset(token)
     plan = state["plan"]
-    place = next((n for n, a in enumerate(plan.alternatives, start=1) if _alternative_ids(a) in fixed.right), None)  # fmt: skip
+    place = next(
+        (n for n, a in enumerate(plan.alternatives, start=1) if _alternative_ids(a) in fixed.right),
+        None,
+    )
     translation: Translation | None = state.get("translation")
     shortlist = state.get("shortlist")
     ranked = [c for c in calls if c["prompt"].startswith("rank") and c["answer"]]
-    said = [entry.get("gives_up", "") for c in ranked for entry in c["answer"]["order"][:RANKED_AT_MOST]]  # fmt: skip
+    said = [
+        entry.get("gives_up", "") for c in ranked for entry in c["answer"]["order"][:RANKED_AT_MOST]
+    ]
     funnel = funnel_of(case, state, limit)
     wishes = funnel.wishes if funnel else None
     return {
@@ -484,11 +610,16 @@ async def run_case(case: Case, fixed: Fixed, ask: Callable, limit: int, run: int
 
 async def dry_run(cases: list[Case], limit: int | None = None) -> list[dict]:
     """Every case once, with the scripted perfect model; no network but the simulators."""
-    limit = limit or rank_rows_setting()
+    limit = limit or settings.rank_rows()
     fixed, rejected = await fix(cases)
     if rejected:
         raise RuntimeError(f"cases rejected: {rejected}")
-    return [await run_case(case, fixed[case.id], PerfectModel(case, fixed[case.id]), limit, 1, "dry run") for case in cases]  # fmt: skip
+    return [
+        await run_case(
+            case, fixed[case.id], PerfectModel(case, fixed[case.id]), limit, 1, "dry run"
+        )
+        for case in cases
+    ]
 
 
 def records_file(model: str) -> Path:
@@ -500,33 +631,79 @@ def records_in(path: Path) -> list[dict]:
     """Every record already written."""
     if not path.exists():
         return []
-    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]  # fmt: skip
+    return [
+        json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
+    ]
+
+
+COLUMNS = (
+    "case",
+    "runs",
+    "first",
+    "first ten",
+    "in plan",
+    "lost at",
+    "invalid",
+    "words with a figure",
+    "calls",
+    "input tokens",
+    "output tokens",
+    "seconds",
+)
 
 
 def summary(records: list[dict]) -> str:
     """A table: per case, the runs with the right answer first, in the first ten, and in the
     plan; where it was lost; and the means of the calls, the tokens, and the seconds."""
-
-    def share(n: int, of: int) -> str:
-        return f"{n}/{of}" if of else "-"
-
-    lines = ["| case | runs | first | first ten | in plan | lost at | invalid | words with a figure | calls | input tokens | output tokens | seconds |", "|---|---|---|---|---|---|---|---|---|---|---|---|"]  # fmt: skip
+    lines = [_table_row(COLUMNS), "|" + "|".join("---" for _ in COLUMNS) + "|"]
     by_case: dict[str, list[dict]] = {}
     for record in records:
         by_case.setdefault(record["case"], []).append(record)
-    groups = list(by_case.items()) + [("all flights", [r for r in records if ITEMS[_case(r["case"]).item].kind == "flights"]), ("all stays", [r for r in records if ITEMS[_case(r["case"]).item].kind == "stays"]), ("all", records)]  # fmt: skip
+    flights_runs = [r for r in records if ITEMS[_case(r["case"]).item].kind == "flights"]
+    stays_runs = [r for r in records if ITEMS[_case(r["case"]).item].kind == "stays"]
+    groups = [
+        *by_case.items(),
+        ("all flights", flights_runs),
+        ("all stays", stays_runs),
+        ("all", records),
+    ]
     for name, runs in groups:
-        n = len(runs)
-        if not n:
-            continue
-        lost = Counter(_step(r["lost_at"]) for r in runs if r["lost_at"])
-        mean = lambda key: sum(r[key] for r in runs) / n  # noqa: E731
-        lines.append(
-            f"| {name} | {n} | {share(sum(r['first'] for r in runs), n)} | {share(sum(r['in_first_ten'] for r in runs), n)} | {share(sum(r['in_plan'] for r in runs), n)} | "  # fmt: skip
-            f"{', '.join(f'{k} {v}' for k, v in sorted(lost.items())) or '-'} | {sum(r['invalid'] for r in runs)} | {sum(r['gives_up_with_a_figure'] for r in runs)} of {sum(r['gives_up_said'] for r in runs)} | "  # fmt: skip
-            f"{mean('calls'):.1f} | {mean('input_tokens'):,.0f} | {mean('output_tokens'):,.0f} | {mean('seconds'):.1f} |"  # fmt: skip
-        )
+        if runs:
+            lines.append(_table_row(_summary_cells(name, runs)))
     return "\n".join(lines)
+
+
+def _summary_cells(name: str, runs: list[dict]) -> list[str]:
+    """One line of the summary: a case's runs, or a group of cases' runs."""
+    n = len(runs)
+
+    def share(key: str) -> str:
+        return f"{sum(r[key] for r in runs)}/{n}"
+
+    def mean(key: str) -> float:
+        return sum(r[key] for r in runs) / n
+
+    lost = Counter(_step(r["lost_at"]) for r in runs if r["lost_at"])
+    said = sum(r["gives_up_said"] for r in runs)
+    with_a_figure = sum(r["gives_up_with_a_figure"] for r in runs)
+    return [
+        name,
+        str(n),
+        share("first"),
+        share("in_first_ten"),
+        share("in_plan"),
+        ", ".join(f"{k} {v}" for k, v in sorted(lost.items())) or "-",
+        str(sum(r["invalid"] for r in runs)),
+        f"{with_a_figure} of {said}",
+        f"{mean('calls'):.1f}",
+        f"{mean('input_tokens'):,.0f}",
+        f"{mean('output_tokens'):,.0f}",
+        f"{mean('seconds'):.1f}",
+    ]
+
+
+def _table_row(cells) -> str:
+    return "| " + " | ".join(cells) + " |"
 
 
 def _case(case_id: str) -> Case:
@@ -538,19 +715,37 @@ def _step(lost: str) -> str:
 
 
 async def main(argv: list[str]) -> int:
-    parser = argparse.ArgumentParser(description="The Planner's evaluation on the simulators and a model.")  # fmt: skip
+    parser = argparse.ArgumentParser(
+        description="The Planner's evaluation on the simulators and a model."
+    )
     parser.add_argument("--runs", type=int, default=1, help="runs a case (default 1)")
-    parser.add_argument("--set", dest="chosen_set", choices=tuple(SETS), default="cases", help="the set of cases: the cases (default), the gem cases, or all of them")  # fmt: skip
-    parser.add_argument("--cases", default="", help="the ids of the cases to run, separated by commas (default every case of the set)")  # fmt: skip
-    parser.add_argument("--dry-run", action="store_true", help="a scripted perfect model, no model asked")  # fmt: skip
-    parser.add_argument("--out", type=Path, help="the JSON lines file of the records (default runs/<model>.jsonl beside this script)")  # fmt: skip
+    parser.add_argument(
+        "--set",
+        dest="chosen_set",
+        choices=tuple(SETS),
+        default="cases",
+        help="the set of cases: the cases (default), the gem cases, or all of them",
+    )
+    parser.add_argument(
+        "--cases",
+        default="",
+        help="the ids of the cases to run, separated by commas (default every case of the set)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="a scripted perfect model, no model asked"
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        help="the JSON lines file of the records (default runs/<model>.jsonl beside this script)",
+    )
     arguments = parser.parse_args(argv)
     wanted = [word.strip() for word in arguments.cases.split(",") if word.strip()]
     try:
         cases = chosen(arguments.chosen_set, wanted)
     except LookupError as unknown:
         parser.error(str(unknown))
-    limit = rank_rows_setting()
+    limit = settings.rank_rows()
     if arguments.dry_run:
         model = "dry run"
     else:
@@ -559,7 +754,9 @@ async def main(argv: list[str]) -> int:
     out = arguments.out or records_file(model)
     out.parent.mkdir(parents=True, exist_ok=True)
 
-    print(f"Fixing the right answers of {len(cases)} cases on the simulators' offers ...", flush=True)  # fmt: skip
+    print(
+        f"Fixing the right answers of {len(cases)} cases on the simulators' offers ...", flush=True
+    )
     fixed, rejected = await fix(cases)
     for case_id, why in rejected.items():
         print(f"  rejected {case_id}: {why}", flush=True)
@@ -575,7 +772,11 @@ async def main(argv: list[str]) -> int:
                 written.write(json.dumps(record, ensure_ascii=False) + "\n")
                 written.flush()
                 records.append(record)
-                where = "first" if record["first"] else f"place {record['place']}, lost at {record['lost_at']}"  # fmt: skip
+                where = (
+                    "first"
+                    if record["first"]
+                    else f"place {record['place']}, lost at {record['lost_at']}"
+                )
                 print(f"  {case.id} run {run}: {where} ({record['seconds']:.1f} s)", flush=True)
     print(f"\n{model}, PLANNER_RANK_ROWS {limit}, records in {out}\n")
     print(summary([r for r in records if r["case"] in {c.id for c in cases}]))

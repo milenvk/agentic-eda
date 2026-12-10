@@ -18,17 +18,21 @@ day; the time is shown as the clock shows it.
 """
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any
+
+from travel_agency.events.planning import Money
 
 OPS = ("==", "!=", "<", "<=", ">", ">=", "in", "not_in")
 EQUALITY = ("==", "!=", "in", "not_in")  # the only operators of a field of codes
-KINDS = ("integer", "minutes", "money", "time", "day", "code")
 DAY_STARTS = 4 * 60  # the travel day's first minute: 04:00
-TRAVEL_DAY = "times of day run from 04:00 to 03:59 the next morning: a landing at 01:30 is late at night, never early in the morning"  # fmt: skip
+TRAVEL_DAY = (
+    "times of day run from 04:00 to 03:59 the next morning: "
+    "a landing at 01:30 is late at night, never early in the morning"
+)
 TYPE_WORDS = {
     "integer": "a whole number",
     "minutes": "a number of minutes",
@@ -45,7 +49,7 @@ class Field:
 
     level: str  # "journey" or "item"
     name: str
-    kind: str  # one of KINDS
+    kind: str  # a key of TYPE_WORDS
     about: str  # what the field is, in words
     get: Callable[[Any], Any]  # its value on a leg (a journey field) or a candidate (an item field)
     labels: dict[str, str] | None = None  # a field of codes: each code's facts, listed beside it
@@ -62,7 +66,9 @@ class Schema:
     of journeys of the item: 0 for a stay, which has no journey.
     """
 
-    def __init__(self, fields: list[Field], journeys: int, values: dict[tuple[str, int | None], set]) -> None:  # fmt: skip
+    def __init__(
+        self, fields: list[Field], journeys: int, values: dict[tuple[str, int | None], set]
+    ) -> None:
         self.fields = {(field.level, field.name): field for field in fields}
         self.journeys = journeys
         self.values = values
@@ -74,19 +80,26 @@ class Schema:
         """Every code taken by a field of codes, on any journey; None for another field."""
         if field.kind != "code":
             return None
-        return set().union(*(found for (name, _), found in self.values.items() if name == field.name))  # fmt: skip
+        return set().union(
+            *(found for (name, _), found in self.values.items() if name == field.name)
+        )
 
     def text(self, currency: str) -> str:
         lines = []
         for field in self.fields.values():
             kind = TYPE_WORDS[field.kind].format(currency=currency)
-            lines.append(f"- {field.name} (level {field.level}; {kind}; ops {' '.join(field.ops())}): {field.about}. Values: {self._values_text(field)}.")  # fmt: skip
+            ops = " ".join(field.ops())
+            values = self._values_text(field)
+            lines.append(
+                f"- {field.name} (level {field.level}; {kind}; ops {ops}): {field.about}. Values: "
+                f"{values}."
+            )
         return "\n".join(lines)
 
     def _values_text(self, field: Field) -> str:
-        if field.level == "item" or self.journeys == 0:
+        if field.level == "item":  # every field of a stay, which has no journey
             return _shown(field, self.values.get((field.name, None), set()))
-        per = [_shown(field, self.values.get((field.name, k), set())) for k in range(self.journeys)]  # fmt: skip
+        per = [_shown(field, self.values.get((field.name, k), set())) for k in range(self.journeys)]
         if len(set(per)) == 1:
             return per[0]
         return "; ".join(f"journey {k}: {shown}" for k, shown in enumerate(per, start=1))
@@ -94,7 +107,8 @@ class Schema:
 
 def parse(field: Field, text: str, codes: set | None = None) -> Any:
     """A value written as text, in code's terms by the field's type; None when it is not of
-    that type. A code must be one of `codes`, written exactly as listed."""
+    that type. A code must be one of `codes` (the field's own, by `Schema.codes`), written
+    exactly as listed."""
     text = str(text).strip()
     match field.kind:
         case "integer" | "minutes":
@@ -109,12 +123,13 @@ def parse(field: Field, text: str, codes: set | None = None) -> Any:
             return travel_day(minutes) if int(found[2]) < 60 and minutes <= 1440 else None
         case "day":
             try:
-                return date.fromisoformat(text) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else None  # fmt: skip
+                return (
+                    date.fromisoformat(text) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else None
+                )
             except ValueError:
                 return None
         case "code":
-            return text if codes is not None and text in codes else None
-    return None
+            return text if text in codes else None
 
 
 def show(field: Field, value: Any) -> str:
@@ -149,13 +164,41 @@ def money(cents: int) -> str:
     return f"{Decimal(cents) / 100:,.2f}"
 
 
+# The notation shared by both specialists' text for the model
+
+
+def with_weekday(day: date) -> str:
+    """A day led by its weekday, such as "Thu 2026-10-01"."""
+    return f"{day:%a} {day.isoformat()}"
+
+
+def budget_line(budget: Money | None) -> str:
+    """The budget placed on the item, as the item's text lists it."""
+    return f"budget on this item: {f'{budget.amount:,.2f} {budget.currency}' if budget else 'none'}"
+
+
+def terms_text(offered: Iterable[tuple[str, str, str]]) -> str:
+    """Each name with its terms, and the sellers offering it where its terms differ: from each
+    offer's name, terms, and seller, such as a fare, its conditions, and the airline."""
+    terms: dict[str, dict[str, set[str]]] = {}
+    for name, conditions, seller in offered:
+        terms.setdefault(name, {}).setdefault(conditions, set()).add(seller)
+    lines = []
+    for name in sorted(terms):
+        if len(terms[name]) == 1:
+            lines.append(f"- {name}: {next(iter(terms[name]))}")
+        else:
+            for conditions, sellers in sorted(terms[name].items()):
+                lines.append(f"- {name} ({', '.join(sorted(sellers))}): {conditions}")
+    return "\n".join(lines)
+
+
 def _cents(text: str) -> int | None:
+    """An amount in cents; None where the text is no amount. Every text matching the pattern
+    (digits, commas between thousands, at most two decimals) is read by `Decimal`."""
     if not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?|\d+(\.\d{1,2})?", text):
         return None
-    try:
-        return int(Decimal(text.replace(",", "")) * 100)
-    except InvalidOperation:
-        return None
+    return int(Decimal(text.replace(",", "")) * 100)
 
 
 def _shown(field: Field, values: set) -> str:
@@ -169,6 +212,6 @@ def _shown(field: Field, values: set) -> str:
             return f"{show(field, found[0])} to {show(field, found[-1])}"
         case "integer":
             return ", ".join(map(str, found)) if len(found) <= 6 else f"{found[0]} to {found[-1]}"
-    if field.labels:
-        return "; ".join(f"{code} ({field.labels[code]})" if code in field.labels else code for code in found)  # fmt: skip
+    if field.labels:  # a label for every code, both from the same offers
+        return "; ".join(f"{code} ({field.labels[code]})" for code in found)
     return ", ".join(found)

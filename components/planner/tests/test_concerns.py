@@ -11,9 +11,9 @@ from datetime import date
 
 import pytest
 
-from planner.concerns import Concern, Measures, _at_most, cut, measured, miss, unbeaten
+from planner.concerns import Measures, _at_most, cut, measured, miss, unbeaten
+from planner.facts import Concern, Row
 from planner.fields import Field
-from planner.narrowing import Row
 from planner.wishes import OrderKey, Predicate, Soft, Wishes
 
 # The miss of a soft predicate
@@ -21,13 +21,38 @@ from planner.wishes import OrderKey, Predicate, Soft, Wishes
 
 def predicate(kind: str, op: str, value, level: str = "item") -> Predicate:
     """A predicate on a field of one kind, read as the value itself."""
-    return Predicate(Field(level, "field", kind, "a field", lambda value: value), None, op, value, "")  # fmt: skip
+    return Predicate(
+        Field(level, "field", kind, "a field", lambda value: value), None, op, value, ""
+    )
 
 
-NUMBER_TESTS = [("==", 5), ("!=", 5), ("<", 5), ("<=", 5), (">", 5), (">=", 5), ("in", frozenset({3, 4, 8})), ("not_in", frozenset({3, 4, 5, 8}))]  # fmt: skip
+NUMBER_TESTS = [
+    ("==", 5),
+    ("!=", 5),
+    ("<", 5),
+    ("<=", 5),
+    (">", 5),
+    (">=", 5),
+    ("in", frozenset({3, 4, 8})),
+    ("not_in", frozenset({3, 4, 5, 8})),
+]
 DAYS = [date(2027, 5, day) for day in range(1, 13)]
-DAY_TESTS = [("==", DAYS[5]), ("!=", DAYS[5]), ("<", DAYS[5]), ("<=", DAYS[5]), (">", DAYS[5]), (">=", DAYS[5]), ("in", frozenset({DAYS[3], DAYS[8]})), ("not_in", frozenset(DAYS[3:6]))]  # fmt: skip
-CODE_TESTS = [("==", "LHR"), ("!=", "LHR"), ("in", frozenset({"LHR", "LGW"})), ("not_in", frozenset({"LHR", "LGW"}))]  # fmt: skip
+DAY_TESTS = [
+    ("==", DAYS[5]),
+    ("!=", DAYS[5]),
+    ("<", DAYS[5]),
+    ("<=", DAYS[5]),
+    (">", DAYS[5]),
+    (">=", DAYS[5]),
+    ("in", frozenset({DAYS[3], DAYS[8]})),
+    ("not_in", frozenset(DAYS[3:6])),
+]
+CODE_TESTS = [
+    ("==", "LHR"),
+    ("!=", "LHR"),
+    ("in", frozenset({"LHR", "LGW"})),
+    ("not_in", frozenset({"LHR", "LGW"})),
+]
 
 
 @pytest.mark.parametrize("kind", ["integer", "minutes", "money", "time"])
@@ -35,7 +60,9 @@ CODE_TESTS = [("==", "LHR"), ("!=", "LHR"), ("in", frozenset({"LHR", "LGW"})), (
 def test_the_miss_of_a_number_is_0_exactly_when_the_predicate_passes(kind, op, value):
     tested = predicate(kind, op, value)
 
-    assert [miss(tested, [actual]) == 0 for actual in range(12)] == [tested.holds(actual) for actual in range(12)]  # fmt: skip
+    assert [miss(tested, [actual]) == 0 for actual in range(12)] == [
+        tested.holds(actual) for actual in range(12)
+    ]
 
 
 @pytest.mark.parametrize("op, value", DAY_TESTS)
@@ -49,7 +76,9 @@ def test_the_miss_of_a_day_is_0_exactly_when_the_predicate_passes(op, value):
 def test_the_miss_of_a_code_is_0_exactly_when_the_predicate_passes(op, value):
     tested = predicate("code", op, value)
 
-    assert [miss(tested, [code]) for code in ("LHR", "LGW", "STN")] == [0 if tested.holds(code) else 1 for code in ("LHR", "LGW", "STN")]  # fmt: skip
+    assert [miss(tested, [code]) for code in ("LHR", "LGW", "STN")] == [
+        0 if tested.holds(code) else 1 for code in ("LHR", "LGW", "STN")
+    ]
 
 
 @pytest.mark.parametrize("kind", ["integer", "minutes", "money", "time", "day", "code"])
@@ -75,13 +104,21 @@ def test_a_field_with_no_value_misses_nothing(kind):
         ("not_in", frozenset({4, 5, 6, 7}), 5, 2),
     ],
 )
-def test_the_miss_is_counted_in_the_fields_units_to_the_nearest_value_passing(op, value, actual, units):  # fmt: skip
+def test_the_miss_is_counted_in_the_fields_units_to_the_nearest_value_passing(
+    op, value, actual, units
+):
     assert miss(predicate("minutes", op, value), [actual]) == units
 
 
 def test_the_miss_of_a_day_is_counted_in_days():
     assert miss(predicate("day", "<=", date(2027, 5, 14)), [date(2027, 5, 16)]) == 2
-    assert miss(predicate("day", "in", frozenset({date(2027, 5, 10), date(2027, 5, 20)})), [date(2027, 5, 13)]) == 3  # fmt: skip
+    assert (
+        miss(
+            predicate("day", "in", frozenset({date(2027, 5, 10), date(2027, 5, 20)})),
+            [date(2027, 5, 13)],
+        )
+        == 3
+    )
 
 
 def test_a_predicate_on_every_journey_sums_the_misses_of_its_journeys():
@@ -100,13 +137,32 @@ def test_a_code_counts_1_on_however_many_journeys_it_is_missed():
 def test_money_counts_the_miss_as_a_percentage_of_the_predicates_value():
     assert miss(predicate("money", "<=", 50_000), [60_000]) == 20.0
     assert miss(predicate("money", "<", 50_000), [50_000]) == 0.002  # a cent, of 500.00
-    assert miss(predicate("money", "in", frozenset({10_000, 40_000})), [30_000]) == 25.0  # of the nearest value listed  # fmt: skip
+    # of the nearest value listed
+    assert miss(predicate("money", "in", frozenset({10_000, 40_000})), [30_000]) == 25.0
     assert miss(predicate("money", "<=", 0), [700]) == 100.0  # of no amount: the whole
 
 
+def test_money_midway_between_two_values_listed_counts_the_miss_against_the_lower():
+    # 100.00 from both, as a percentage of 100.00, never of 300.00
+    assert miss(predicate("money", "in", frozenset({10_000, 30_000})), [20_000]) == 100.0
+
+
+def test_money_missed_on_several_values_counts_the_steps_against_the_last_values_whole():
+    # Money is a field of the whole item in both specialists, so it is tested on one value; a
+    # field of every journey would sum the steps, 100.00 and 50.00, against 400.00, the last.
+    on_every_journey = predicate("money", "in", frozenset({10_000, 40_000}), level="journey")
+
+    assert miss(on_every_journey, [20_000, 35_000]) == 37.5
+
+
 def test_money_to_avoid_counts_the_miss_as_a_percentage_of_the_failing_value_itself():
-    assert miss(predicate("money", "not_in", frozenset({10_000, 40_000})), [40_000]) == 0.0025  # a cent, of 400.00  # fmt: skip
-    assert miss(predicate("money", "not_in", frozenset({29_999, 30_000, 30_001, 30_002})), [30_000]) == 0.006667  # two cents down to the nearest value not listed, of 300.00  # fmt: skip
+    # a cent, of 400.00
+    assert miss(predicate("money", "not_in", frozenset({10_000, 40_000})), [40_000]) == 0.0025
+    # two cents down to the nearest value not listed, of 300.00
+    assert (
+        miss(predicate("money", "not_in", frozenset({29_999, 30_000, 30_001, 30_002})), [30_000])
+        == 0.006667
+    )
 
 
 # Every open choice measured on every concern
@@ -131,7 +187,9 @@ class Toy:
         return lambda t: [predicate.field.get(t)]
 
     def repeats(self, key):
-        return {("total", "lower"): "price", ("minutes", "lower"): "minutes"}.get((key.field.name, key.direction))  # fmt: skip
+        return {("total", "lower"): "price", ("minutes", "lower"): "minutes"}.get(
+            (key.field.name, key.direction)
+        )
 
     def key_value(self, key, t):
         return key.field.get(t)
@@ -166,7 +224,11 @@ def test_each_soft_predicate_is_a_concern_of_its_own_measured_by_its_miss():
     short = Soft("short", "low", Predicate(MINUTES, None, "<=", 60, "at most an hour"))
     cheap = Soft("cheap", "high", Predicate(PRICE, None, "<=", 100, "at most 1.00"))
     quiet = Soft("quiet", "normal", None)  # no field expresses it: no concern
-    rows = [Row("A", {"BASIC": choice(100, 60)}), Row("B", {"BASIC": choice(90, 80)}), Row("C", {"BASIC": choice(120, 45)})]  # fmt: skip
+    rows = [
+        Row("A", {"BASIC": choice(100, 60)}),
+        Row("B", {"BASIC": choice(90, 80)}),
+        Row("C", {"BASIC": choice(120, 45)}),
+    ]
 
     found = measured(rows, Wishes(soft=[short, cheap, quiet]), Toy())
 
@@ -175,8 +237,12 @@ def test_each_soft_predicate_is_a_concern_of_its_own_measured_by_its_miss():
 
 
 def test_an_order_key_repeating_a_concern_adds_none_and_another_adds_one():
-    rows = [Row("A", {"BASIC": choice(100, 60, change=30)}), Row("B", {"BASIC": choice(90, 80, change=50)})]  # fmt: skip
-    wishes = Wishes(keys=[key(PRICE), key(CHANGE), key(MINUTES), key(CHANGE)])  # the same key twice adds one  # fmt: skip
+    rows = [
+        Row("A", {"BASIC": choice(100, 60, change=30)}),
+        Row("B", {"BASIC": choice(90, 80, change=50)}),
+    ]
+    # the same key twice adds one
+    wishes = Wishes(keys=[key(PRICE), key(CHANGE), key(MINUTES), key(CHANGE)])
 
     found = measured(rows, wishes, Toy())
 
@@ -191,18 +257,27 @@ def test_an_order_key_repeating_a_concern_dismissed_or_preferring_its_higher_val
     found = measured(rows, wishes, Toy())
 
     assert found.concerns == ["price", ORDERING, ORDERING]
-    assert found.vectors == [(100, 60, -100), (90, 80, -90)]  # the higher the better: the value negated  # fmt: skip
+    # the higher the better: the value negated
+    assert found.vectors == [(100, 60, -100), (90, 80, -90)]
 
 
 def test_a_day_is_measured_by_its_number_and_an_absent_value_counts_as_the_best():
     later = date(2027, 5, 12)
-    rows = [Row("A", {"BASIC": choice(100, 60, change=30)}), Row("B", {"BASIC": choice(90, 80, day=later)}), Row("C", {"BASIC": choice(95, 70, change=90)})]  # fmt: skip
+    rows = [
+        Row("A", {"BASIC": choice(100, 60, change=30)}),
+        Row("B", {"BASIC": choice(90, 80, day=later)}),
+        Row("C", {"BASIC": choice(95, 70, change=90)}),
+    ]
 
     shortest = measured(rows, Wishes(keys=[key(CHANGE), key(DAY)]), Toy())
     longest = measured(rows, Wishes(keys=[key(CHANGE, "higher")]), Toy())
     none = measured(rows[1:2], Wishes(keys=[key(CHANGE)]), Toy())
 
-    assert [vector[2:] for vector in shortest.vectors] == [(30, date(2027, 5, 10).toordinal()), (30, later.toordinal()), (90, date(2027, 5, 10).toordinal())]  # fmt: skip
+    assert [vector[2:] for vector in shortest.vectors] == [
+        (30, date(2027, 5, 10).toordinal()),
+        (30, later.toordinal()),
+        (90, date(2027, 5, 10).toordinal()),
+    ]
     assert [vector[2] for vector in longest.vectors] == [-30, -90, -90]
     assert none.vectors == [(90, 80, 0)]  # no choice has a value
 
@@ -270,7 +345,9 @@ def test_a_concern_following_another_is_left_out_of_the_whole_numbers(monkeypatc
     """The miss of a liking on the price never falls as the price rises, and the last concern
     is equal to the price: whole numbers are built for neither."""
     compared = []
-    monkeypatch.setattr("planner.concerns._at_most", lambda values: compared.append(values) or _at_most(values))  # fmt: skip
+    monkeypatch.setattr(
+        "planner.concerns._at_most", lambda values: compared.append(values) or _at_most(values)
+    )
     points = [(300, 50, 60, 300), (100, 0, 90, 100), (400, 150, 45, 400), (200, 0, 60, 200)]
 
     assert sorted(unbeaten(points)) == [1, 2, 3]  # the first is beaten by the last, at 200
@@ -282,11 +359,14 @@ def test_a_concern_following_another_is_left_out_of_the_whole_numbers(monkeypatc
 
 def measures(vectors: list[tuple], rows: list[int] | None = None) -> Measures:
     """Choices measured as given, each a row of its own where no rows are given."""
-    return Measures([f"concern {n}" for n in range(len(vectors[0]))], rows or list(range(len(vectors))), vectors)  # fmt: skip
+    return Measures(
+        [f"concern {n}" for n in range(len(vectors[0]))], rows or list(range(len(vectors))), vectors
+    )
 
 
 def test_at_most_the_limit_of_rows_beaten_by_no_other_are_all_kept():
-    found = measures([(1, 9), (5, 5), (9, 1), (6, 6), (9, 9)])  # the last two are beaten by the second  # fmt: skip
+    # the last two are beaten by the second
+    found = measures([(1, 9), (5, 5), (9, 1), (6, 6), (9, 9)])
 
     assert cut(found, 3) == ([0, 1, 2], 3)
     assert cut(found, 60) == ([0, 1, 2], 3)
@@ -301,7 +381,8 @@ def test_a_row_is_kept_for_one_choice_beaten_by_no_other():
 def test_above_the_limit_the_best_row_on_each_concern_is_kept_first_then_the_most_balanced():
     """Six rows beaten by no other, each concern from 1 to 10: the balance of a choice is the
     sum of its measures, each scaled from 0 at the best to 1 at the worst."""
-    found = measures([(1, 10), (2, 8), (3, 6.5), (4, 5), (5, 4), (10, 1), (6, 6)])  # the last is beaten  # fmt: skip
+    # the last is beaten
+    found = measures([(1, 10), (2, 8), (3, 6.5), (4, 5), (5, 4), (10, 1), (6, 6)])
 
     # The best on the first concern, the best on the second, then by balance: 7/9 and 7/9 (a
     # tie, the row listed first before the other), 7.5/9, 8/9.
@@ -313,10 +394,13 @@ def test_above_the_limit_the_best_row_on_each_concern_is_kept_first_then_the_mos
 def test_a_tie_on_a_concern_falls_to_the_lower_price_the_first_concern():
     found = measures([(3, 1, 9), (2, 1, 10), (1, 5, 0)])
 
-    assert cut(found, 2) == ([2, 1], 3)  # the cheapest, then of the two best on the second the cheaper  # fmt: skip
+    # the cheapest, then of the two best on the second the cheaper
+    assert cut(found, 2) == ([2, 1], 3)
+    # the same, where the dearer of the two is the more balanced
+    assert cut(measures([(3, 1, 0), (2, 1, 10), (1, 5, 5)]), 2) == ([2, 1], 3)
 
 
-def test_a_tie_on_a_concern_and_on_the_price_falls_to_the_more_balanced_then_to_the_row_listed_first():  # fmt: skip
+def test_a_tie_on_a_concern_and_on_the_price_falls_to_the_more_balanced_then_to_the_row_listed_first():
     balanced = measures([(1, 0, 10, 0), (1, 0, 0, 2), (0, 5, 20, 8)])  # balances 1.5, 1.25, and 3
     identical = measures([(1, 5), (1, 5), (5, 1), (3, 3)])
 

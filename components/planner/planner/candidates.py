@@ -12,14 +12,15 @@ MOST_JOURNEYS_SPLIT journeys, 2 for two journeys, 5 for three, 15 for four, 52 f
 that, the splits grow past any use, and only the two plain ways are tried: one ticket for
 every journey, and a one-way ticket for each.
 
-An offer is cut into legs, one a journey covered. A candidate is one leg a journey, each
-journey departing SHORTEST_STOPOVER minutes or more after the one before it lands, on one
-ticket or on two, bought as one offer a group of its split. Every candidate is built first;
-the price check comes after the hard filter on the candidates, so that a way of buying wanted
-as a must is never lost to a cheaper one. Of two candidates of the same flights in the same
-fares, the cheaper is kept, and at an equal price the one of fewer tickets; where a wish of
-the travellers names the number of tickets, each number of tickets keeps its cheapest, and is
-a row of its own. The prices are compared: no way of buying is assumed to be the cheaper.
+An offer is cut into legs, one for each journey covered. A candidate is one leg for each
+journey, each journey departing SHORTEST_STOPOVER minutes or more after the one before it
+lands, on one ticket or on two, bought as one offer for each group of its split. Every
+candidate is built first; the price check comes after the hard filter on the candidates, so
+that a way of buying wanted as a must is never lost to a cheaper one. Of two candidates of
+the same flights in the same fares, the cheaper is kept, and at an equal price the one of
+fewer tickets; where a wish of the travellers names the number of tickets, each number of
+tickets keeps its cheapest, and is a row of its own. The prices are compared: no way of
+buying is assumed to be the cheaper.
 """
 
 import bisect
@@ -29,15 +30,19 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
-from .narrowing import Row
+from .facts import Row
 from .suppliers import FlightOffer, Itinerary
 
 Group = tuple[int, ...]  # the indexes of the journeys bought as one ticket, in travel order
 Split = tuple[Group, ...]  # the groups of one way of buying, in order of their first journey
 Offers = dict[Group, list[tuple["Leg", ...]]]  # per group, each offer as its legs
-MOST_CANDIDATES = 250_000  # the most candidates built for one item; above it, offers are reduced first
+# One group's offers, as its legs, in the order of the best first
+BestFirst = Callable[[Group, list[tuple["Leg", ...]]], list[tuple["Leg", ...]]]
+# the most candidates built for one item; above it, offers are reduced first
+MOST_CANDIDATES = 250_000
 SHARE_STEPS = 20  # the halvings of the search for the share of offers kept under the bound
-SHORTEST_STOPOVER = 180  # the fewest minutes from a journey's landing to the next journey's departure
+# the fewest minutes from a journey's landing to the next journey's departure
+SHORTEST_STOPOVER = 180
 MOST_JOURNEYS_SPLIT = 5  # the most journeys split every way; past it, the two plain ways only
 STOPOVER = timedelta(minutes=SHORTEST_STOPOVER)
 
@@ -49,14 +54,15 @@ class Leg:
     journey: int  # its index in the item, 0 for the first
     offer: FlightOffer
     itinerary: Itinerary
-    flights: tuple[str, ...]  # each flight's number and takeoff: the same flights, whoever sells them
+    # each flight's number and takeoff: the same flights, whoever sells them
+    flights: tuple[str, ...]
     fare: str
     airline: str
     day: date
     departs: datetime
     arrives: datetime
-    departure: int  # the time of day of the takeoff, in minutes
-    arrival: int  # the time of day of the landing, in minutes
+    departure_minute: int  # the time of day of the takeoff, in minutes after midnight
+    arrival_minute: int  # the time of day of the landing, in minutes after midnight
     days_later: int  # the days between the takeoff's day and the landing's
     stops: int
     minutes: int  # from the first takeoff to the last landing
@@ -80,16 +86,17 @@ def splits(journeys: int) -> list[Split]:
                 grown.append([*partition[:n], [*partition[n], k], *partition[n + 1 :]])
             grown.append([*partition, [k]])
         found = grown
-    return sorted((tuple(tuple(group) for group in partition) for partition in found), key=lambda split: (len(split), split))  # fmt: skip
+    every = [tuple(tuple(group) for group in partition) for partition in found]
+    return sorted(every, key=lambda split: (len(split), split))
 
 
-def groups(of: list[Split]) -> list[Group]:
+def groups(splits: list[Split]) -> list[Group]:
     """Every group of the splits, each once."""
-    return list(dict.fromkeys(group for split in of for group in split))
+    return list(dict.fromkeys(group for split in splits for group in split))
 
 
 def legs_of(offer: FlightOffer, group: Group = (0,)) -> tuple[Leg, ...]:
-    """The offer's legs, one a journey of its group."""
+    """The offer's legs, one for each journey of its group."""
     found = []
     for journey, itinerary in zip(group, offer.itineraries, strict=True):
         departs, arrives = itinerary.departs, itinerary.arrives
@@ -99,14 +106,16 @@ def legs_of(offer: FlightOffer, group: Group = (0,)) -> tuple[Leg, ...]:
                 journey=journey,
                 offer=offer,
                 itinerary=itinerary,
-                flights=tuple(f"{s.carrier}{s.number} {s.departs:%Y-%m-%dT%H:%M}" for s in itinerary.segments),  # fmt: skip
+                flights=tuple(
+                    f"{s.carrier}{s.number} {s.departs:%Y-%m-%dT%H:%M}" for s in itinerary.segments
+                ),
                 fare=offer.fare,
                 airline=offer.airline,
                 day=departs.date(),
                 departs=departs,
                 arrives=arrives,
-                departure=departs.hour * 60 + departs.minute,
-                arrival=arrives.hour * 60 + arrives.minute,
+                departure_minute=departs.hour * 60 + departs.minute,
+                arrival_minute=arrives.hour * 60 + arrives.minute,
                 days_later=(arrives.date() - departs.date()).days,
                 stops=itinerary.stops,
                 minutes=itinerary.minutes,
@@ -120,10 +129,10 @@ def legs_of(offer: FlightOffer, group: Group = (0,)) -> tuple[Leg, ...]:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class Candidate:
-    """One way of flying the item: a leg a journey, bought as one or more tickets."""
+    """One way of flying the item: a leg for each journey, bought as one or more tickets."""
 
-    legs: tuple[Leg, ...]  # one a journey, in travel order
-    offers: tuple[FlightOffer, ...]  # one a ticket, a ticket a group of its split
+    legs: tuple[Leg, ...]  # one for each journey, in travel order
+    offers: tuple[FlightOffer, ...]  # one for each ticket, a ticket for each group of its split
     split: Split
     total: int  # in cents, every ticket together
 
@@ -131,6 +140,16 @@ class Candidate:
     def tickets(self) -> int:
         """How many tickets buy it."""
         return len(self.offers)
+
+    @property
+    def minutes(self) -> int:
+        """The travel minutes of every journey together."""
+        return sum(leg.minutes for leg in self.legs)
+
+    @property
+    def nights(self) -> int:
+        """The nights between the first journey's day and the last journey's."""
+        return (self.legs[-1].day - self.legs[0].day).days
 
     @property
     def flights(self) -> tuple[tuple[str, ...], ...]:
@@ -155,7 +174,8 @@ class Built:
 class Bounded:
     offers: Offers  # the offers kept
     before: int | None  # the candidates made by every offer, where above the bound; else None
-    groups_reduced: bool = False  # the tickets of several journeys reduced too, after the one-way tickets
+    # the tickets of several journeys reduced too, after the one-way tickets
+    groups_reduced: bool = False
 
 
 def valid(offers: list[FlightOffer]) -> list[FlightOffer]:
@@ -166,21 +186,27 @@ def valid(offers: list[FlightOffer]) -> list[FlightOffer]:
 
 def lines_up(legs) -> bool:
     """Each journey departs SHORTEST_STOPOVER minutes or more after the one before it lands."""
-    return all(later.departs >= earlier.arrives + STOPOVER for earlier, later in zip(legs, legs[1:]))  # fmt: skip
+    return all(
+        later.departs >= earlier.arrives + STOPOVER for earlier, later in zip(legs, legs[1:])
+    )
 
 
 def cents(offer: FlightOffer) -> int:
     return int(offer.price.amount * 100)
 
 
-def build(of: list[Split], offers: Offers) -> list[Candidate]:
-    """Every candidate of every split, one offer a group, each way of buying the same flights
-    kept: the price check comes later, by `cheaper`."""
+def build(splits: list[Split], offers: Offers) -> list[Candidate]:
+    """Every candidate of every split, one offer for each group, each way of buying the same
+    flights kept: the price check comes later, by `cheaper`."""
     built = []
-    for split in of:
+    for split in splits:
         for bought in _combinations(split, offers):
-            legs = tuple(sorted((leg for legs in bought for leg in legs), key=lambda leg: leg.journey))  # fmt: skip
-            built.append(Candidate(legs, tuple(legs[0].offer for legs in bought), split, sum(cents(legs[0].offer) for legs in bought)))  # fmt: skip
+            tickets = tuple(legs[0].offer for legs in bought)
+            every_leg = sorted(
+                (leg for legs in bought for leg in legs), key=lambda leg: leg.journey
+            )
+            total = sum(cents(offer) for offer in tickets)
+            built.append(Candidate(tuple(every_leg), tickets, split, total))
     return built
 
 
@@ -198,7 +224,7 @@ def cheaper(candidates: list[Candidate], by_tickets: bool = False) -> Built:
             continue
         winner = min(other, candidate, key=lambda c: (c.total, c.tickets))
         outcome = "equal" if other.total == candidate.total else "cheaper"
-        checked[f"{outcome}: {winner.tickets} ticket{'s' if winner.tickets > 1 else ''}"] += 1  # fmt: skip
+        checked[f"{outcome}: {winner.tickets} ticket{'s' if winner.tickets > 1 else ''}"] += 1
         kept[same] = winner
     return Built(list(kept.values()), checked)
 
@@ -211,19 +237,22 @@ def count(split: Split, offers: Offers) -> int:
     the states of one landing and no group open are counted together. A journey lines up
     SHORTEST_STOPOVER minutes or more after the landing before it.
     """
-    layers = [sorted((legs for legs in offers.get(group, []) if lines_up(legs)), key=lambda legs: legs[0].departs) for group in split]  # fmt: skip
+    layers = [_layer(offers, group) for group in split]
     if not all(layers):
         return 0
     departures = [[legs[0].departs for legs in layer] for layer in layers]
     owner = {k: (g, at) for g, group in enumerate(split) for at, k in enumerate(group)}
-    states: Counter = Counter({((), None): 1})  # (each open group with its offer, the last landing): candidates
+    # (each open group with its offer, the last landing): candidates
+    states: Counter = Counter({((), None): 1})
     for k in range(len(owner)):
         g, at = owner[k]
         closes = at == len(split[g]) - 1
         grown: Counter = Counter()
         for (chosen, landed), ways in states.items():
             if at == 0:  # the group's offer is chosen at its first journey
-                start = 0 if landed is None else bisect.bisect_left(departures[g], landed + STOPOVER)  # fmt: skip
+                start = (
+                    0 if landed is None else bisect.bisect_left(departures[g], landed + STOPOVER)
+                )
                 for n in range(start, len(layers[g])):
                     opened = chosen if closes else tuple(sorted((*chosen, (g, n))))
                     grown[(opened, layers[g][n][0].arrives)] += ways
@@ -240,53 +269,51 @@ def count(split: Split, offers: Offers) -> int:
     return sum(states.values())
 
 
-def bound(
-    of: list[Split],
-    offers: Offers,
-    best_first: Callable[[Group, list[tuple[Leg, ...]]], list[tuple[Leg, ...]]],
-    most: int | None = None,
-) -> Bounded:
+def bound(splits: list[Split], offers: Offers, best_first: BestFirst) -> Bounded:
     """The offers, reduced where the candidates of every split together would number more than
     MOST_CANDIDATES: first the one-way tickets of each journey, to the best by `best_first`,
     as many kept as fit; and where one each still makes too many, then the tickets of each
     group of several journeys, the same way. Only the groups of a split of several groups are
-    reduced: a split of one group makes one candidate an offer."""
-    most = MOST_CANDIDATES if most is None else most
+    reduced: a split of one group makes one candidate for each offer."""
 
-    def made(found: Offers) -> int:
-        return sum(count(split, found) for split in of)
+    def made(some: Offers) -> int:
+        return sum(count(split, some) for split in splits)
 
     before = made(offers)
-    if before <= most:
+    if before <= MOST_CANDIDATES:
         return Bounded(offers, None)
-    reducible = groups([split for split in of if len(split) > 1])
+    reducible = groups([split for split in splits if len(split) > 1])
     ordered = {group: best_first(group, offers.get(group, [])) for group in reducible}
     one_way = [group for group in reducible if len(group) == 1]
     several = [group for group in reducible if len(group) > 1]
 
     def kept(base: Offers, among: list[Group], share: float) -> Offers:
-        return {**base, **{g: ordered[g][: max(1, math.ceil(share * len(ordered[g])))] for g in among}}  # fmt: skip
+        return {
+            **base,
+            **{g: ordered[g][: max(1, math.ceil(share * len(ordered[g])))] for g in among},
+        }
 
     def as_many_as_fit(base: Offers, among: list[Group]) -> Offers:
         low, high = 0.0, 1.0  # the share kept: `low` fits, `high` does not
         for _ in range(SHARE_STEPS):
             middle = (low + high) / 2
-            low, high = (middle, high) if made(kept(base, among, middle)) <= most else (low, middle)
+            if made(kept(base, among, middle)) <= MOST_CANDIDATES:
+                low = middle
+            else:
+                high = middle
         return kept(base, among, low)
 
     fewest = kept(offers, one_way, 0.0)
-    if made(fewest) <= most:
+    if made(fewest) <= MOST_CANDIDATES:
         return Bounded(as_many_as_fit(offers, one_way), before)
     return Bounded(as_many_as_fit(fewest, several), before, groups_reduced=True)
 
 
 def _combinations(split: Split, offers: Offers):
-    """Every choice of one offer a group lining up, as the offers' legs in the split's order."""
+    """Every choice of one offer for each group lining up, as the offers' legs in the split's
+    order."""
     ordered = sorted(split)
-    layers = [
-        sorted((legs for legs in offers.get(group, []) if lines_up(legs)), key=lambda legs: legs[0].departs)  # fmt: skip
-        for group in ordered
-    ]
+    layers = [_layer(offers, group) for group in ordered]
     if not all(layers):
         return
     departures = [[legs[0].departs for legs in layer] for layer in layers]
@@ -321,6 +348,13 @@ def _combinations(split: Split, offers: Offers):
     yield from extend(0, ())
 
 
+def _layer(offers: Offers, group: Group) -> list[tuple[Leg, ...]]:
+    """A group's offers lining up within themselves, by their first takeoff."""
+    return sorted(
+        (legs for legs in offers.get(group, []) if lines_up(legs)), key=lambda legs: legs[0].departs
+    )
+
+
 def label(fares: tuple[str, ...]) -> str:
     """A variant's name: one fare for every journey, or each journey's fare."""
     if len(set(fares)) == 1:
@@ -330,13 +364,15 @@ def label(fares: tuple[str, ...]) -> str:
     return ", ".join(f"journey {n} {fare}" for n, fare in enumerate(fares, start=1))
 
 
-def rows(candidates: list[Candidate], by_tickets: bool = False) -> list[Row]:
+def rows_of(candidates: list[Candidate], by_tickets: bool = False) -> list[Row]:
     """The candidates grouped by their flights, each fare open a variant, cheapest first; the
     rows listed by day. `by_tickets`, where a wish names the number of tickets: the same
     flights on another number of tickets are another row."""
     by: dict[tuple, list[Candidate]] = {}
     for candidate in candidates:
-        by.setdefault((candidate.flights, candidate.tickets if by_tickets else None), []).append(candidate)  # fmt: skip
+        by.setdefault((candidate.flights, candidate.tickets if by_tickets else None), []).append(
+            candidate
+        )
     found = []
     for key, same in by.items():
         same.sort(key=lambda c: (c.total, c.fares))

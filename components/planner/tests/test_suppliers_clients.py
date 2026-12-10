@@ -23,7 +23,9 @@ from travel_agency.events.planning import Child, OriginDestination
 
 TO_LISBON = OriginDestination(origin="NYC", destination="LIS", departure_date=date(2026, 10, 1))
 BACK_HOME = OriginDestination(origin="LIS", destination="NYC", departure_date=date(2026, 10, 5))
-IN_LISBON = StayQuestion(city="LIS", check_in=date(2026, 10, 1), check_out=date(2026, 10, 4), rooms=1)
+IN_LISBON = StayQuestion(
+    city="LIS", check_in=date(2026, 10, 1), check_out=date(2026, 10, 4), rooms=1
+)
 
 
 def segment(carrier, number, origin, departs, destination, arrives) -> dict:
@@ -59,8 +61,16 @@ RETURN_OFFER = {
     "type": "flight-offer",
     "id": "KZ41-20261001_KZ42-20261005-FLEX-2ADT0CHD0INF",
     "itineraries": [
-        {"segments": [segment("KZ", "41", "JFK", "2026-10-01T20:00:00Z", "LIS", "2026-10-02T03:00:00Z")]},
-        {"segments": [segment("KZ", "42", "LIS", "2026-10-05T10:00:00Z", "JFK", "2026-10-05T18:00:00Z")]},
+        {
+            "segments": [
+                segment("KZ", "41", "JFK", "2026-10-01T20:00:00Z", "LIS", "2026-10-02T03:00:00Z")
+            ]
+        },
+        {
+            "segments": [
+                segment("KZ", "42", "LIS", "2026-10-05T10:00:00Z", "JFK", "2026-10-05T18:00:00Z")
+            ]
+        },
     ],
     "price": {"currency": "USD", "total": 1203.1},
     "brandedFare": "FLEX",
@@ -135,13 +145,20 @@ async def test_return_offers_are_asked_for_every_journey_at_once_in_the_airlines
     sent = json.loads(asked[-1].content)
     assert (asked[-1].method, asked[-1].url.path) == ("POST", "/v2/shopping/flight-offers")
     assert [
-        (j["id"], j["originLocationCode"], j["destinationLocationCode"], j["departureDateTimeRange"]["date"])
+        (
+            j["id"],
+            j["originLocationCode"],
+            j["destinationLocationCode"],
+            j["departureDateTimeRange"]["date"],
+        )
         for j in sent["originDestinations"]
     ] == [("1", "NYC", "LIS", "2026-10-01"), ("2", "LIS", "NYC", "2026-10-05")]
     kinds = [t["travelerType"] for t in sent["travelers"]]
     assert sorted(kinds) == ["ADULT", "ADULT", "ADULT", "CHILD", "CHILD", "HELD_INFANT"]
     infant = next(t for t in sent["travelers"] if t["travelerType"] == "HELD_INFANT")
-    assert infant["associatedAdultId"] in {t["id"] for t in sent["travelers"] if t["travelerType"] == "ADULT"}  # fmt: skip
+    assert infant["associatedAdultId"] in {
+        t["id"] for t in sent["travelers"] if t["travelerType"] == "ADULT"
+    }
     assert "searchCriteria" not in sent  # every offer: no stop is ruled out by the question
 
     out, back = offer.itineraries  # one offer, one itinerary a journey, one price, one fare
@@ -160,14 +177,30 @@ async def test_the_airlines_refusal_is_an_error_carrying_its_reason():
 
 def airline_refusing(status: int, **body) -> AirlineClient:
     client = AirlineClient("http://airline")
-    client._http = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(status, **body)), base_url="http://airline")  # fmt: skip
+    client._http = httpx.AsyncClient(
+        transport=httpx.MockTransport(lambda request: httpx.Response(status, **body)),
+        base_url="http://airline",
+    )
     return client
 
 
 @pytest.mark.parametrize(
     "status, body, reason",
     [
-        (422, {"json": {"detail": [{"loc": ["query", "adults"], "msg": "Input should be less than or equal to 9"}]}}, "adults: Input should be less than or equal to 9"),  # fmt: skip
+        (
+            422,
+            {
+                "json": {
+                    "detail": [
+                        {
+                            "loc": ["query", "adults"],
+                            "msg": "Input should be less than or equal to 9",
+                        }
+                    ]
+                }
+            },
+            "adults: Input should be less than or equal to 9",
+        ),
         (404, {"text": "Not Found"}, "Not Found"),
         (409, {"json": {"detail": "the search is busy"}}, "the search is busy"),
         (400, {}, "the airline answered 400"),
@@ -175,7 +208,10 @@ def airline_refusing(status: int, **body) -> AirlineClient:
     ids=["a check of its fields", "a path it does not know", "another refusal", "no reason given"],
 )
 async def test_every_4xx_answer_of_the_airline_is_its_refusal_with_its_reason(status, body, reason):
-    for asking in (lambda c: c.search(TO_LISBON, 10, []), lambda c: c.search_return([TO_LISBON, BACK_HOME], 10, [])):  # fmt: skip
+    for asking in (
+        lambda c: c.search(TO_LISBON, 10, []),
+        lambda c: c.search_return([TO_LISBON, BACK_HOME], 10, []),
+    ):
         with pytest.raises(LookupError) as refused:
             await asking(airline_refusing(status, **body))
         assert str(refused.value) == reason
@@ -243,7 +279,9 @@ async def test_the_hotels_refusal_is_an_error_carrying_their_reason():
 
 
 @pytest.mark.parametrize("code", [INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS])
-async def test_an_mcp_error_of_the_question_is_the_hotels_refusal_with_its_reason(code, monkeypatch):
+async def test_an_mcp_error_of_the_question_is_the_hotels_refusal_with_its_reason(
+    code, monkeypatch
+):
     class Refusing:
         def __init__(self, url):
             pass

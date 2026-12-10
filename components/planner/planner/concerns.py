@@ -8,7 +8,7 @@ by no other, where a choice is beaten when another is as good on every concern a
 one. The choices left are known as the skyline, or the Pareto front.
 
 The concerns, each measured so that lower is better: the specialist's own, the price first
-(`Candidates.concerns`, without the terms dismissed by the travellers); one for each soft
+(`Facts.concerns`, without the terms dismissed by the travellers); one for each soft
 predicate, measured by its miss, how far a choice is from passing it; and one for each order
 key of the travellers not repeating a concern of the specialist.
 
@@ -19,27 +19,16 @@ each scaled from 0 at the best to 1 at the worst among the choices beaten by no 
 """
 
 import math
-from collections.abc import Callable
 from dataclasses import dataclass
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
+from .facts import Facts, Row
 from .fields import ordinal
 from .wishes import OrderKey, Predicate, Wishes
 
-if TYPE_CHECKING:
-    from .narrowing import Candidates, Row
-
 MISSED = "how far each soft requirement is missed"  # the name of each soft predicate's concern
 ORDERING = "the travellers' own ordering"  # the name of each order key's concern
-
-
-@dataclass(frozen=True)
-class Concern:
-    """One concern of a specialist, such as the travel time."""
-
-    name: str  # as the plan's note names it
-    measure: Callable[[Any], Any]  # a candidate's measure on it, lower being better
 
 
 @dataclass
@@ -48,28 +37,28 @@ class Measures:
 
     concerns: list[str]  # each concern's name: MISSED for a soft predicate, ORDERING for a key
     row_of: list[int]  # each choice's row, by its place among the open rows
-    vectors: list[tuple]  # each choice's measures, one a concern
+    vectors: list[tuple]  # each choice's measures, one for each concern
 
 
-def measured(rows: list["Row"], wishes: Wishes, candidates: "Candidates") -> Measures:
+def measured(rows: list[Row], wishes: Wishes, facts: Facts) -> Measures:
     """Every variant of the rows, measured on the specialist's concerns, on each soft predicate,
     and on each order key not repeating a concern of the specialist. A key's value counts as
     it is where the lower is preferred and negated where the higher is; an absent value counts
     as the best."""
-    own = candidates.concerns(wishes.dismissed)
+    own = facts.concerns(wishes.dismissed)
     names = [concern.name for concern in own]
     keys: dict[str, OrderKey] = {}
     for key in wishes.keys:
-        if candidates.repeats(key) not in names:
+        if facts.repeats(key) not in names:
             keys.setdefault(key.expression(), key)
-    choices = [choice for row in rows for choice in row.candidates()]
+    choices = [choice for row in rows for choice in row.choices()]
     columns = [[concern.measure(choice) for choice in choices] for concern in own]
     for predicate in wishes.soft_predicates():
-        tested = candidates.tested(predicate)
+        tested = facts.tested(predicate)
         columns.append([miss(predicate, tested(choice)) for choice in choices])
     for key in keys.values():
         sign = -1 if key.direction == "higher" else 1
-        values = [ordinal(candidates.key_value(key, choice)) for choice in choices]
+        values = [ordinal(facts.key_value(key, choice)) for choice in choices]
         best = min((sign * value for value in values if value is not None), default=0)
         columns.append([best if value is None else sign * value for value in values])
     names += [MISSED] * len(wishes.soft_predicates()) + [ORDERING] * len(keys)
@@ -98,9 +87,12 @@ def miss(predicate: Predicate, values: list) -> float:
 def _steps(predicate: Predicate, actual: Any) -> tuple[int, Any]:
     """(steps, against): the steps from a failing value to the nearest value passing, and the
     value taken as the whole for a percentage of money: the predicate's value, the nearest
-    value of a list, or, for a list of values to avoid, the failing value itself."""
+    value of a list (the lower of two as near), or, for a list of values to avoid, the failing
+    value itself."""
     if predicate.op == "in":
-        nearest = min(map(ordinal, predicate.value), key=lambda listed: (abs(actual - listed), listed))  # fmt: skip
+        nearest = min(
+            map(ordinal, predicate.value), key=lambda listed: (abs(actual - listed), listed)
+        )
         return abs(actual - nearest), nearest
     if predicate.op == "not_in":
         avoided = set(map(ordinal, predicate.value))
@@ -109,7 +101,14 @@ def _steps(predicate: Predicate, actual: Any) -> tuple[int, Any]:
             steps += 1
         return steps, actual
     wanted = ordinal(predicate.value)
-    steps = {"==": abs(actual - wanted), "!=": 1, "<": actual - wanted + 1, "<=": actual - wanted, ">": wanted - actual + 1, ">=": wanted - actual}  # fmt: skip
+    steps = {
+        "==": abs(actual - wanted),
+        "!=": 1,
+        "<": actual - wanted + 1,
+        "<=": actual - wanted,
+        ">": wanted - actual + 1,
+        ">=": wanted - actual,
+    }
     return steps[predicate.op], wanted
 
 
@@ -121,7 +120,7 @@ def unbeaten(points: list[tuple]) -> list[int]:
     another stands before it and before the points identical to it. For each other coordinate
     and each of its values, a whole number holds as its bits the points at most that value. A
     point is beaten where a point before its identical ones is among the points at most its
-    value on every other coordinate: one AND a coordinate, in place of a comparison of every
+    value on every other coordinate: one AND for each coordinate, in place of a comparison of every
     pair of points.
 
     The cost is memory: each whole number holds a bit for each point, and one whole number is
@@ -133,14 +132,16 @@ def unbeaten(points: list[tuple]) -> list[int]:
     a point as low as another on the coordinate kept is as low on the coordinate left out, and
     a point lower on the coordinate left out is lower on the coordinate kept."""
     distinct = [len(set(column)) for column in zip(*points)]
-    varying = sorted((j for j, values in enumerate(distinct) if values > 1), key=lambda j: -distinct[j])  # fmt: skip
+    varying = [j for j, values in enumerate(distinct) if values > 1]
+    varying.sort(key=lambda j: -distinct[j])
     kept: list[int] = []  # the coordinates following none before them
     for j in varying:
         if not any(_follows(points, j, other) for other in kept):
             kept.append(j)
     if not kept:
         return list(range(len(points)))
-    ordered = sorted((tuple(point[j] for j in kept), place) for place, point in enumerate(points))  # fmt: skip
+    vectors = [tuple(point[j] for j in kept) for point in points]
+    ordered = sorted((vector, place) for place, vector in enumerate(vectors))
     at_most = [_at_most([vector[k] for vector, _ in ordered]) for k in range(1, len(kept))]
     found, first = [], 0  # `first`: where the points identical to the one read begin
     for at, (vector, place) in enumerate(ordered):
@@ -201,7 +202,14 @@ def cut(measures: Measures, limit: int) -> tuple[list[int], int]:
     if len(holding) <= limit:
         return holding, len(holding)
     balance = dict(zip(front, balances([vectors[n] for n in front]), strict=True))
-    best = [row_of[min(front, key=lambda n: (vectors[n][j], vectors[n][0], balance[n], row_of[n], n))] for j in range(len(measures.concerns))]  # fmt: skip
+
+    def best_on(j: int) -> int:
+        """The row of the best choice on concern `j`."""
+        return row_of[
+            min(front, key=lambda n: (vectors[n][j], vectors[n][0], balance[n], row_of[n], n))
+        ]
+
+    best = [best_on(j) for j in range(len(measures.concerns))]
     of_row: dict[int, float] = {}
     for n in front:
         of_row[row_of[n]] = min(of_row.get(row_of[n], math.inf), balance[n])

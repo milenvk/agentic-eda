@@ -14,6 +14,7 @@ def rank_rows() -> int:
         return RANK_ROWS
     if not re.fullmatch(r"\d+", written) or int(written) < 1:
         raise RuntimeError(
-            f"PLANNER_RANK_ROWS must be a whole number of at least 1, such as {RANK_ROWS}; it is {written!r}"  # fmt: skip
+            f"PLANNER_RANK_ROWS must be a whole number of at least 1, such as {RANK_ROWS}; "
+            f"it is {written!r}"
         )
     return int(written)

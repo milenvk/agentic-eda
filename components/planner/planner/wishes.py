@@ -17,9 +17,6 @@ from .fields import OPS, Field, Schema, parse, show
 
 IMPORTANCE = ("high", "normal", "low")
 DIRECTIONS = ("lower", "higher")
-MONEY_BAND = 1.02  # money compared in bands of 2 percent
-MINUTES_BAND = 10  # a number of minutes, in bands of 10
-TIME_BAND = 15  # a time of day, in bands of 15 minutes
 
 
 class PredicateText(BaseModel):
@@ -27,14 +24,17 @@ class PredicateText(BaseModel):
 
     level: str = Described(description='"journey" or "item", as the schema places the field.')
     journey: int | None = Described(
-        description="The journey's number, 1 for the first, for a journey field tested on one "
-        "journey; null for every journey, and always null for an item field."
+        description=(
+            "The journey's number, 1 for the first, for a journey field tested on one "
+            "journey; null for every journey, and always null for an item field."
+        )
     )
     field: str = Described(description="A field's name exactly as in the schema.")
     op: str = Described(description="One of == != < <= > >= in not_in.")
     values: list[str] = Described(
-        description="The value as text, of the field's type: one value, or one or more for in "
-        "and not_in."
+        description=(
+            "The value as text, of the field's type: one value, or one or more for in and not_in."
+        )
     )
     reading: str = Described(description="The requirement in plain words, as read.")
 
@@ -55,8 +55,10 @@ class KeyText(BaseModel):
     field: str = Described(description="A field's name exactly as in the schema; never a code.")
     direction: str = Described(description='"lower" or "higher": the value preferred.')
     journey: int | None = Described(
-        description="The journey's number, 1 for the first, for a journey field on one journey; "
-        "null for every journey, and always null for an item field."
+        description=(
+            "The journey's number, 1 for the first, for a journey field on one journey; "
+            "null for every journey, and always null for an item field."
+        )
     )
     reading: str = Described(description="The wish in plain words, as read.")
 
@@ -79,7 +81,6 @@ class Predicate:
     op: str
     value: Any  # in code's terms; a frozenset for in and not_in
     reading: str
-    journeys: int = 1  # the item's journeys; 0 for a stay, which has no journey
 
     def holds(self, actual: Any) -> bool:
         """A field with no value passes every test: a nonstop flight has no change to test."""
@@ -107,7 +108,7 @@ class Predicate:
         where = ""
         if self.journey is not None:
             where = f"journey {self.journey + 1} "
-        elif self.field.level == "journey" and self.journeys:
+        elif self.field.level == "journey":
             where = "every journey "
         if isinstance(self.value, frozenset):
             value = "[" + ", ".join(show(self.field, v) for v in sorted(self.value)) + "]"
@@ -144,17 +145,6 @@ class OrderKey:
     def words(self) -> str:
         return f"{self.reading or self.field.name} ({self.expression()})"
 
-    def band(self) -> str:
-        """How near two values must be to count as a tie, in words."""
-        match self.field.kind:
-            case "money":
-                return "2 percent"
-            case "minutes":
-                return f"{MINUTES_BAND} minutes"
-            case "time":
-                return f"{TIME_BAND} minutes"
-        return "exactly"
-
 
 @dataclass
 class Wishes:
@@ -169,10 +159,11 @@ class Wishes:
     @property
     def invalid(self) -> int:
         """The predicates and order keys dropped for not fitting the schema, and the words of
-        what does not matter dropped for being outside the vocabulary."""
-        reasons = ("hard ", "soft ", "order ", "does_not_matter ")
-        kept = ("soft unknown_importance", "soft empty")
-        return sum(n for why, n in self.dropped.items() if why.startswith(reasons) and why not in kept)  # fmt: skip
+        what does not matter dropped for being outside the vocabulary: every count of
+        `dropped` but two, a soft requirement of unknown importance (kept, as normal) and an
+        empty soft requirement (nothing written to fit or not)."""
+        not_invalid = ("soft unknown_importance", "soft empty")
+        return sum(n for why, n in self.dropped.items() if why not in not_invalid)
 
     def soft_predicates(self) -> list[Predicate]:
         return [soft.predicate for soft in self.soft if soft.predicate is not None]
@@ -204,7 +195,9 @@ def read(translation: Translation | None, schema: Schema, vocabulary: tuple[str,
     return wishes
 
 
-def _predicate(written: PredicateText, schema: Schema, dropped: Counter, where: str) -> Predicate | None:  # fmt: skip
+def _predicate(
+    written: PredicateText, schema: Schema, dropped: Counter, where: str
+) -> Predicate | None:
     def drop(why: str) -> None:
         dropped[f"{where} {why}"] += 1
 
@@ -213,8 +206,7 @@ def _predicate(written: PredicateText, schema: Schema, dropped: Counter, where: 
     if found is None:
         drop("wrong_level" if schema.named(name) else "unknown_field")
         return None
-    journey = _journey(written.journey, found, schema)
-    if journey is False:
+    if not _journey_fits(written.journey, found, schema):
         drop("bad_journey")
         return None
     op = written.op.strip()
@@ -236,7 +228,8 @@ def _predicate(written: PredicateText, schema: Schema, dropped: Counter, where: 
     else:
         drop("bad_value")
         return None
-    return Predicate(found, journey, op, value, written.reading.strip(), schema.journeys)
+    journey = _journey(written.journey)
+    return Predicate(found, journey, op, value, written.reading.strip())
 
 
 def _soft(written: SoftText, schema: Schema, dropped: Counter) -> Soft | None:
@@ -267,19 +260,23 @@ def _key(written: KeyText, schema: Schema, dropped: Counter) -> OrderKey | None:
     if direction not in DIRECTIONS:
         dropped["order bad_direction"] += 1
         return None
-    journey = _journey(written.journey, found, schema)
-    if journey is False:
+    if not _journey_fits(written.journey, found, schema):
         dropped["order bad_journey"] += 1
         return None
-    return OrderKey(found, direction, journey, written.reading.strip())
+    return OrderKey(found, direction, _journey(written.journey), written.reading.strip())
 
 
-def _journey(written: int | None, found: Field, schema: Schema) -> int | None | bool:
-    """The journey's index, None for every journey, or False when the journey does not fit."""
+def _journey_fits(written: int | None, found: Field, schema: Schema) -> bool:
+    """Whether the journey's number fits the field and the item: none (every journey) always
+    fits; a number fits a journey field of an item of that many journeys or more. A stay has
+    no journey, and every field of a stay is an item field."""
     if written is None:
-        return None
-    if found.level == "item" or schema.journeys == 0:
+        return True
+    if found.level == "item":
         return False
-    if not 1 <= written <= schema.journeys:
-        return False
-    return written - 1
+    return 1 <= written <= schema.journeys
+
+
+def _journey(written: int | None) -> int | None:
+    """The journey's index, 0 for the first, from its number; None for every journey."""
+    return None if written is None else written - 1

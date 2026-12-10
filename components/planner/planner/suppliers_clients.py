@@ -27,7 +27,8 @@ from .suppliers import (
     TooFewRooms,
 )
 
-QUESTION_ERRORS = (INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS)  # an MCP error of the question asked
+# an MCP error of the question asked
+QUESTION_ERRORS = (INVALID_REQUEST, METHOD_NOT_FOUND, INVALID_PARAMS)
 AIRLINE = "Airline Reservation System"
 HOTELS = "Hotel Reservation System"
 
@@ -62,9 +63,13 @@ class AirlineClient:
     ) -> list[FlightOffer]:
         adult, child, infant = _passengers(adults, children)
         travelers = [{"id": str(n), "travelerType": "ADULT"} for n in range(1, adult + 1)]
-        travelers += [{"id": str(adult + n), "travelerType": "CHILD"} for n in range(1, child + 1)]  # fmt: skip
+        travelers += [{"id": str(adult + n), "travelerType": "CHILD"} for n in range(1, child + 1)]
         travelers += [
-            {"id": str(adult + child + n), "travelerType": "HELD_INFANT", "associatedAdultId": str(n)}  # fmt: skip
+            {
+                "id": str(adult + child + n),
+                "travelerType": "HELD_INFANT",
+                "associatedAdultId": str(n),
+            }
             for n in range(1, infant + 1)
         ]
         body = {
@@ -103,7 +108,10 @@ def _reason(response: httpx.Response) -> str:
     if isinstance(detail, str) and detail:
         return detail
     if isinstance(detail, list) and detail:
-        return "; ".join(f"{_field(check)}{check.get('msg', check)}" if isinstance(check, dict) else str(check) for check in detail)  # fmt: skip
+        return "; ".join(
+            f"{_field(check)}{check.get('msg', check)}" if isinstance(check, dict) else str(check)
+            for check in detail
+        )
     return response.text.strip() or f"the airline answered {response.status_code}"
 
 

@@ -10,37 +10,52 @@ from datetime import date
 import pytest
 
 from planner.fields import Field, Schema, parse
+from planner.narrowing import band_words
 from planner.wishes import KeyText, PredicateText, SoftText, Translation, read
 
 DISMISSABLE = ("day", "nights", "hour", "stops", "travel_time")
 
+# fmt: off
 STOPS = Field("journey", "stops", "integer", "the stops on the way", lambda part: part["stops"])
-LAYOVER = Field("journey", "shortest_layover_minutes", "minutes", "the shortest change", lambda part: part["layover"])  # fmt: skip
-DEPARTS = Field("journey", "departure_time", "time", "the time of day it departs", lambda part: part["departs"])  # fmt: skip
+LAYOVER = Field("journey", "shortest_layover_minutes", "minutes", "the shortest change", lambda part: part["layover"])
+DEPARTS = Field("journey", "departure_time", "time", "the time of day it departs", lambda part: part["departs"])
 DAY = Field("journey", "day", "day", "the day it departs", lambda part: part["day"])
 AIRLINE = Field("journey", "airline", "code", "the airline", lambda part: part["airline"])
 TOTAL = Field("item", "total", "money", "the price of every ticket together", lambda candidate: candidate["total"])
 NIGHTS = Field("item", "nights", "integer", "the nights away", lambda candidate: candidate["nights"])
+# fmt: on
 
 
 def schema() -> Schema:
     values = {
-        ("stops", 0): {0, 1}, ("stops", 1): {0, 1},
-        ("shortest_layover_minutes", 0): {50, 90}, ("shortest_layover_minutes", 1): {75},
-        ("departure_time", 0): {360, 840}, ("departure_time", 1): {420, 1200},
-        ("day", 0): {date(2027, 5, 9), date(2027, 5, 10)}, ("day", 1): {date(2027, 5, 17)},
-        ("airline", 0): {"KZ", "RL"}, ("airline", 1): {"KZ", "NV"},
-        ("total", None): {45_000, 190_000}, ("nights", None): {7, 8},
-    }  # fmt: skip
+        ("stops", 0): {0, 1},
+        ("stops", 1): {0, 1},
+        ("shortest_layover_minutes", 0): {50, 90},
+        ("shortest_layover_minutes", 1): {75},
+        ("departure_time", 0): {360, 840},
+        ("departure_time", 1): {420, 1200},
+        ("day", 0): {date(2027, 5, 9), date(2027, 5, 10)},
+        ("day", 1): {date(2027, 5, 17)},
+        ("airline", 0): {"KZ", "RL"},
+        ("airline", 1): {"KZ", "NV"},
+        ("total", None): {45_000, 190_000},
+        ("nights", None): {7, 8},
+    }
     return Schema([STOPS, LAYOVER, DEPARTS, DAY, AIRLINE, TOTAL, NIGHTS], journeys=2, values=values)
 
 
-def predicate(field, op="==", values=("0",), level="journey", journey=None, reading="") -> PredicateText:
-    return PredicateText(level=level, journey=journey, field=field, op=op, values=list(values), reading=reading)  # fmt: skip
+def predicate(
+    field, op="==", values=("0",), level="journey", journey=None, reading=""
+) -> PredicateText:
+    return PredicateText(
+        level=level, journey=journey, field=field, op=op, values=list(values), reading=reading
+    )
 
 
 def translation(hard=(), soft=(), order=(), does_not_matter=()) -> Translation:
-    return Translation(hard=list(hard), soft=list(soft), order=list(order), does_not_matter=list(does_not_matter))  # fmt: skip
+    return Translation(
+        hard=list(hard), soft=list(soft), order=list(order), does_not_matter=list(does_not_matter)
+    )
 
 
 def hard(*predicates):
@@ -58,7 +73,8 @@ def hard(*predicates):
         (LAYOVER, "60", 60),
         (DEPARTS, "07:30", 450),
         (DEPARTS, "24:00", 1440),
-        (DEPARTS, "03:59", 1440 + 239),  # the travel day starts at 04:00: before it, the night before's
+        # the travel day starts at 04:00: before it, the night before's
+        (DEPARTS, "03:59", 1440 + 239),
         (DEPARTS, "00:00", 1440),
         (DEPARTS, "04:00", 240),
         (DAY, "2027-05-10", date(2027, 5, 10)),
@@ -79,6 +95,8 @@ def test_a_value_is_parsed_from_text_by_the_fields_type(field, text, value):
         (STOPS, "-1"),
         (LAYOVER, "an hour"),
         (DEPARTS, "25:00"),
+        (DEPARTS, "25:10"),  # past 24:00
+        (DEPARTS, "07:60"),
         (DEPARTS, "7.30"),
         (DAY, "2027-02-30"),
         (DAY, "10 May"),
@@ -144,7 +162,9 @@ def test_a_predicate_not_fitting_the_schema_is_dropped_and_counted_never_repaire
 
 
 def test_a_value_is_never_repaired():
-    wishes = hard(predicate("departure_time", ">=", ["10"]), predicate("total", "<=", ["$900"], level="item"))  # fmt: skip
+    wishes = hard(
+        predicate("departure_time", ">=", ["10"]), predicate("total", "<=", ["$900"], level="item")
+    )
 
     assert wishes.hard == []
     assert wishes.dropped == {"hard bad_value": 2}
@@ -164,9 +184,19 @@ def test_a_soft_requirement_keeps_its_text_and_importance_and_its_predicate_wher
     wishes = read(
         translation(
             soft=[
-                SoftText(text="no tight connections", importance="high", predicate=predicate("shortest_layover_minutes", ">=", ["60"], reading="an hour to change")),  # fmt: skip
+                SoftText(
+                    text="no tight connections",
+                    importance="high",
+                    predicate=predicate(
+                        "shortest_layover_minutes", ">=", ["60"], reading="an hour to change"
+                    ),
+                ),
                 SoftText(text="a cheap ticket", importance="Normal", predicate=None),
-                SoftText(text="not too late", importance="urgent", predicate=predicate("arrival", "<=", ["22:00"])),  # fmt: skip
+                SoftText(
+                    text="not too late",
+                    importance="urgent",
+                    predicate=predicate("arrival", "<=", ["22:00"]),
+                ),
                 SoftText(text="", importance="low", predicate=None),
             ]
         ),
@@ -175,12 +205,42 @@ def test_a_soft_requirement_keeps_its_text_and_importance_and_its_predicate_wher
     )
 
     layover, cheap, late = wishes.soft
-    assert (layover.text, layover.importance, layover.predicate.value) == ("no tight connections", "high", 60)  # fmt: skip
+    assert (layover.text, layover.importance, layover.predicate.value) == (
+        "no tight connections",
+        "high",
+        60,
+    )
     assert (cheap.importance, cheap.predicate) == ("normal", None)
     # An importance not among high, normal, and low is read as normal; an invalid predicate
     # leaves the requirement as text alone; an empty requirement is dropped. Each is counted.
     assert (late.importance, late.predicate) == ("normal", None)
-    assert wishes.dropped == {"soft unknown_importance": 1, "soft unknown_field": 1, "soft empty": 1}
+    assert wishes.dropped == {
+        "soft unknown_importance": 1,
+        "soft unknown_field": 1,
+        "soft empty": 1,
+    }
+    # Of the three, only the predicate not fitting the schema is invalid.
+    assert wishes.invalid == 1
+
+
+def test_a_soft_requirement_with_no_text_takes_its_predicates_reading():
+    wishes = read(
+        translation(
+            soft=[
+                SoftText(
+                    text="",
+                    importance="low",
+                    predicate=predicate("stops", "==", ["0"], reading="nonstop"),
+                )
+            ]
+        ),
+        schema(),
+        DISMISSABLE,
+    )
+
+    (nonstop,) = wishes.soft
+    assert (nonstop.text, nonstop.importance, nonstop.predicate.value) == ("nonstop", "low", 0)
+    assert not wishes.dropped
 
 
 # Order keys
@@ -190,9 +250,21 @@ def test_a_valid_order_key_is_kept_with_its_band():
     wishes = read(
         translation(
             order=[
-                KeyText(field="total", direction="lower", journey=None, reading="the cheaper the better"),
-                KeyText(field="departure_time", direction="Higher", journey=2, reading="a late flight home"),  # fmt: skip
-                KeyText(field="shortest_layover_minutes", direction="higher", journey=None, reading="room to change"),  # fmt: skip
+                KeyText(
+                    field="total", direction="lower", journey=None, reading="the cheaper the better"
+                ),
+                KeyText(
+                    field="departure_time",
+                    direction="Higher",
+                    journey=2,
+                    reading="a late flight home",
+                ),
+                KeyText(
+                    field="shortest_layover_minutes",
+                    direction="higher",
+                    journey=None,
+                    reading="room to change",
+                ),
                 KeyText(field="day", direction="lower", journey=1, reading="as early as can be"),
             ]
         ),
@@ -201,10 +273,15 @@ def test_a_valid_order_key_is_kept_with_its_band():
     )
 
     total, late, room, early = wishes.keys
-    assert (total.field, total.direction, total.journey, total.band()) == (TOTAL, "lower", None, "2 percent")  # fmt: skip
-    assert (late.direction, late.journey, late.band()) == ("higher", 1, "15 minutes")
-    assert room.band() == "10 minutes"
-    assert early.band() == "exactly"
+    assert (total.field, total.direction, total.journey, band_words(total)) == (
+        TOTAL,
+        "lower",
+        None,
+        "2 percent",
+    )
+    assert (late.direction, late.journey, band_words(late)) == ("higher", 1, "15 minutes")
+    assert band_words(room) == "10 minutes"
+    assert band_words(early) == "exactly"
     assert total.words() == "the cheaper the better (total, lower first)"
     assert late.words() == "a late flight home (journey 2 departure_time, higher first)"
 
@@ -230,7 +307,9 @@ def test_an_order_key_not_fitting_the_schema_is_dropped_and_counted(written, why
 
 
 def test_what_does_not_matter_is_read_from_the_vocabulary_alone_each_word_once():
-    wishes = read(translation(does_not_matter=["Day", "travel time", "day", "comfort"]), schema(), DISMISSABLE)  # fmt: skip
+    wishes = read(
+        translation(does_not_matter=["Day", "travel time", "day", "comfort"]), schema(), DISMISSABLE
+    )
 
     assert wishes.dismissed == ["day", "travel_time"]
     assert wishes.dropped == {"does_not_matter outside_the_vocabulary": 1}
@@ -250,9 +329,22 @@ def test_no_translation_is_no_filter_no_key_and_nothing_dismissed():
 def test_the_schema_is_shown_with_each_fields_type_operators_and_values_by_journey():
     text = schema().text("USD")
 
-    assert "- stops (level journey; a whole number; ops == != < <= > >= in not_in): the stops on the way. Values: 0, 1." in text  # fmt: skip
-    assert "- departure_time (level journey; a time of day HH:MM, UTC; ops == != < <= > >= in not_in): the time of day it departs. Values: journey 1: 06:00 to 14:00; journey 2: 07:00 to 20:00." in text  # fmt: skip
-    assert "Values: journey 1: 2027-05-09 (Sun), 2027-05-10 (Mon); journey 2: 2027-05-17 (Mon)." in text  # fmt: skip
+    assert (
+        "- stops (level journey; a whole number; ops == != < <= > >= in not_in): "
+        "the stops on the way. Values: 0, 1."
+    ) in text
+    assert (
+        "- departure_time (level journey; a time of day HH:MM, UTC; "
+        "ops == != < <= > >= in not_in): the time of day it departs. Values: journey 1: "
+        "06:00 to 14:00; journey 2: 07:00 to 20:00."
+    ) in text
+    assert (
+        "Values: journey 1: 2027-05-09 (Sun), 2027-05-10 (Mon); journey 2: 2027-05-17 (Mon)."
+        in text
+    )
     assert "- airline (level journey; a code; ops == != in not_in)" in text
-    assert "- total (level item; an amount in USD; ops == != < <= > >= in not_in): the price of every ticket together. Values: 450.00 to 1,900.00." in text  # fmt: skip
+    assert (
+        "- total (level item; an amount in USD; ops == != < <= > >= in not_in): "
+        "the price of every ticket together. Values: 450.00 to 1,900.00."
+    ) in text
     assert "- shortest_layover_minutes (level journey; a number of minutes;" in text

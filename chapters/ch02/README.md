@@ -104,7 +104,7 @@ The airline simulator's API is browsable while the stack runs, at
 <http://localhost:8001/docs>. Every flight and every room is generated from one seeded
 world of cities on six continents, so the same search finds the same offers at the same
 prices on every run, on any machine. Several invented airlines fly each route, full-service
-and low-cost, each at its own price level on each day, so an item's alternatives can mix
+and, on the shorter routes, low-cost, each at its own price level on each day, so an item's alternatives can mix
 airlines from one journey to the next.
 
 ## Act 1: the same round trip, on a real agent
@@ -276,8 +276,13 @@ is in [its README](../../components/planner/evals/README.md).
 ## Troubleshooting
 
 - **No plan arrives in Act 1.** Look at the `planner-1` lines in the
-  stream. An invalid or missing API key shows up there, and so does a model's answer
-  that failed validation.
+  stream. A Planner that did not start says why there (no model named, a model route with no
+  typed answers, a `PLANNER_RANK_ROWS` that is no positive number), and so does a supplier
+  that failed.
+- **The plans arrive, and the first alternatives are not chosen for the wishes.** An invalid
+  API key, or a model's answer that cannot be read, stops no plan: the Planner answers with
+  code's own order, logs the failed call on its `planner-1` lines, and says in the plan's
+  `note` that the wishes were not weighed.
 - **The same request is planned again and again.** An activation that fails is
   redelivered, which is the broker doing its job. Stop the Planner, fix the cause named
   in its log, and start it again.

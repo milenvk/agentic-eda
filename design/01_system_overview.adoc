@@ -183,7 +183,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 
 | Trip Planning (core)
 | `planning`
-| plan request, item, flights, journey (origin-destination), stay, window, brief, limit,
+| plan request, item, flights, journey (origin-destination), stay, window, brief,
   alternative, basis (cheapest, fastest, best value), plan, segment, rate plan, offer,
   validity, fare conditions, backup; PlanRequested, PlanProposed, PlanRequestSuperseded; no
   aggregate. Planning plans one item of a trip per request. A plan request names the trip and
@@ -438,8 +438,8 @@ classDiagram
     Alternative "1" *-- "0..*" Ticket : covering every journey once
     Ticket "1" *-- "1..*" JourneyFlights
     Alternative "1" *-- "0..1" StayItem
-    Ticket "1" --> "1" Offer
-    StayItem "1" --> "1" Offer
+    Ticket "1" --> "0..1" Offer
+    StayItem "1" --> "0..1" Offer
     StayItem "1" --> "0..1" StayItem : backup
 ----
 
@@ -513,8 +513,9 @@ booking's requirements, and in planning's plans.
   single ticket say so, and it is a requirement like any other.
 
 | fare
-| The terms of sale of a seat. Each airline sells two branded fares, the cheaper with
-  penalties for a change or a refund and the dearer flexible, and a fare's rules travel with
+| The terms of sale of a seat. Each airline sells two branded fares, the cheaper with a
+  charge for a change and no refund, the dearer changed free of charge and refunded for a
+  charge, and a fare's rules travel with
   its offer in words (`fare_conditions`).
 
 | stay
@@ -1131,7 +1132,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   covering all of them. The division of labour inside is fixed by one rule: code
   does what is exact and exhaustive, and the model does what needs reading
   (`04_implementation_design.adoc`, Code and Model in One Agent). A specialist calls its
-  model twice for an item, whatever the number of offers.
+  model at most twice for an item, whatever the number of offers: no ranking is asked for a
+  single row.
   *The translation.* The planner node reads the request's preferences text once (the item's
   wishes and the wishes judged across the trip, composed by booking) and writes four things
   for code to run against the fields of the supplier's offers, shown to it as a schema: a
@@ -1197,7 +1199,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   Code's order is used for the bound above, for the listing of the rows, and for the fare of
   a row placed in the plan by code: the travellers' own keys, compared in bands so that a
   near tie falls to the next key, then a general value weighing the price against the hours
-  of travel, the stops, a bad hour of departure or landing, and the days moved from the days
+  of travel, the stops, a bad hour of departure or landing, the nights more or fewer than asked for, and the days moved from the days
   asked for, without the terms dismissed by the travellers.
   *The ranking.* The rank node is sent the rows, each marked by code with the soft predicates
   broken by it, and every requirement. The rows are listed in the travellers' own order where
@@ -1232,7 +1234,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   nothing), so a dearer hotel of more stars is never lost to the many dates of a cheaper
   one. The rows added to its plan for variety are one for each hotel and each pair of dates
   not yet in the plan, then the most balanced rows left.
-  A plan holds at most 64 alternatives, always including the cheapest, the fastest, and the
+  A plan holds at most 64 alternatives, including, where there is one on the dates asked for, the cheapest, the fastest, and the
   best value. The Planner guards its own search: a journey's window of more than three days either way,
   a stay's range at either end of more than seven days, or an item needing more than 600
   searches of a supplier (`MOST_SEARCHES`; four journeys with a window of three days on each
@@ -1791,7 +1793,7 @@ abstracting an abstraction. Concretely:
   point their OpenAI-compatible client at a LiteLLM endpoint (CrewAI's own LLM class is built
   on LiteLLM), so either way the model choice stays in config. A graph's nodes are plain
   functions, so the LangGraph Planner calls the LiteLLM SDK from its nodes directly, with the
-  narrow judgement Pydantic class of each step (the brief, the order) as `response_format`, as the ch 1
+  narrow judgement Pydantic class of each step (the translation, the ranking) as `response_format`, as the ch 1
   Planner calls it in JSON mode: LangGraph
   orchestrates, and no LangChain model or agent wrapper sits between a node and the model,
   which keeps the judgements reliable on a small local model.
