@@ -37,7 +37,7 @@ console.quiet_client_logs()
 def lisbon_trip() -> list[PlanRequested]:
     """The running example: New York to Lisbon for two, with three days in Madrid on the way.
 
-    Three items: the flights on one ticket, and a stay in each city.
+    Three items: the flights of three journeys, and a stay in each city.
     """
     trip_id = new_trip_id()
     flights = FlightsWanted(

@@ -47,14 +47,19 @@ REQUIREMENTS = {
     ],
     "preferences": "quiet and walkable",
 }
-TICKET = {
+FLIGHTS_OFFERED = {
     "kind": "flights",
-    "flights": [
+    "tickets": [
         {
-            "segments": [
+            "journeys": [
                 {
-                    "carrier": "WW", "number": "421", "origin": "JFK", "destination": "LIS",
-                    "departs": "2027-05-10T08:30:00Z", "arrives": "2027-05-10T15:40:00Z",
+                    "journey": 1,
+                    "segments": [
+                        {
+                            "carrier": "WW", "number": "421", "origin": "JFK", "destination": "LIS",
+                            "departs": "2027-05-10T08:30:00Z", "arrives": "2027-05-10T15:40:00Z",
+                        }
+                    ],
                 }
             ],
             "fare_conditions": "no refund",
@@ -73,7 +78,7 @@ ITINERARY = {
                 "basis": "best value",
                 "label": "Best value",
                 "rationale": "nonstop",
-                "offered": TICKET,
+                "offered": FLIGHTS_OFFERED,
                 "total": {"amount": "1200.00", "currency": "USD"},
             },
         }

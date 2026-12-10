@@ -2,17 +2,25 @@
 
 import logging
 import threading
+from importlib import resources
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
 
 from planner import prompts
-from planner.graph import FlightsBrief
+from planner.ranking import Ranking
+from planner.wishes import Translation
 from planner.prompts import ask, check_route
 
-VARIABLES = {"request": "{}", "meanings": "", "context": "", "preferences": "nonstop only"}
-ANSWER = '{"max_stops": 0, "max_price": null, "departure_dates": []}'
+VARIABLES = {
+    "vocabulary": "day", "currency": "USD", "context": "", "item": "", "fares": "", "schema": "",
+    "wishes": "nonstop only",
+}  # fmt: skip
+ANSWER = '{"hard": [{"level": "offer", "journey": null, "field": "stops", "op": "==", "values": ["0"], "reading": "nonstop"}], "soft": [], "order": [], "does_not_matter": []}'
+
+
+RANK_VARIABLES = ("keep", "currency", "item", "fares", "wishes", "hard", "set_aside", "soft", "applied", "order", "dismissed", "open", "cut", "count", "listing", "lines")  # fmt: skip
 
 
 @pytest.fixture
@@ -26,44 +34,56 @@ def calls(monkeypatch):
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
     monkeypatch.setattr(prompts.litellm, "acompletion", acompletion)
-    for setting in ("PLANNER_MODEL", "LLM_MODEL", "PLANNER_FALLBACK_MODEL", "LLM_FALLBACK_MODEL", "LLM_TEMPERATURE"):  # fmt: skip
+    for setting in ("PLANNER_MODEL", "LLM_MODEL", "PLANNER_FALLBACK_MODEL", "LLM_FALLBACK_MODEL", "LLM_TEMPERATURE", "LLM_REASONING_EFFORT"):  # fmt: skip
         monkeypatch.delenv(setting, raising=False)
     monkeypatch.setenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
     return made
 
 
 async def test_a_call_asks_for_a_typed_answer_and_reads_it(calls):
-    brief = await ask("brief_flights", FlightsBrief, **VARIABLES)
+    translation = await ask("translate_flights", Translation, **VARIABLES)
 
-    assert brief.max_stops == 0
+    assert translation.hard[0].values == ["0"]
     (call,) = calls
-    assert call["response_format"] is FlightsBrief
+    assert call["response_format"] is Translation
+    assert call["messages"] == [{"role": "user", "content": prompts.render("translate_flights", **VARIABLES)}]  # fmt: skip
     assert "nonstop only" in call["messages"][0]["content"]
 
 
 async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unless_one_is_set(
     calls, monkeypatch
 ):
-    await ask("brief_flights", FlightsBrief, **VARIABLES)
+    await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("LLM_TEMPERATURE", "0.2")
-    await ask("order", FlightsBrief, item="", wishes="", count=0, offers="", keep=10)
+    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
 
     first, second = calls
     assert first["model"] == "anthropic/claude-haiku-5-5"  # LLM_MODEL, with no PLANNER_MODEL set
     assert (first["num_retries"], first["drop_params"]) == (2, True)  # LiteLLM must be told both
-    assert first["max_tokens"] == prompts.OUTPUT_TOKENS["brief_flights"]
-    assert second["max_tokens"] == prompts.OUTPUT_TOKENS["order"]
+    assert first["max_tokens"] == prompts.OUTPUT_TOKENS["translate_flights"] == 8_000
+    assert second["max_tokens"] == prompts.OUTPUT_TOKENS["rank_flights"] == 16_000
     assert "temperature" not in first  # Claude's current models refuse one
     assert second["temperature"] == 0.2
     assert "api_base" not in first and "fallbacks" not in first  # an address is the route's setting
 
 
+async def test_a_call_sends_a_reasoning_effort_only_when_one_is_set(calls, monkeypatch):
+    await ask("translate_flights", Translation, **VARIABLES)
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")  # a local model on Ollama: no reasoning
+    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
+
+    unset, set_ = calls
+    assert "reasoning_effort" not in unset  # the model's own default
+    assert set_["reasoning_effort"] == "none"
+    assert (set_["num_retries"], set_["drop_params"], set_["max_tokens"]) == (2, True, 16_000)
+
+
 async def test_the_planners_own_model_and_fallback_come_before_the_general_ones(calls, monkeypatch):
     monkeypatch.setenv("PLANNER_MODEL", "ollama_chat/qwen4:35b-a3b")
     monkeypatch.setenv("LLM_FALLBACK_MODEL", "openai/gpt-5-mini")
-    await ask("brief_flights", FlightsBrief, **VARIABLES)
+    await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("PLANNER_FALLBACK_MODEL", "ollama_chat/qwen3.5:9b")
-    await ask("brief_flights", FlightsBrief, **VARIABLES)
+    await ask("translate_flights", Translation, **VARIABLES)
 
     first, second = calls
     assert first["model"] == "ollama_chat/qwen4:35b-a3b"
@@ -101,7 +121,7 @@ async def test_a_failing_call_is_tried_again_and_raises_a_plain_exception(monkey
     monkeypatch.setenv("OPENAI_API_KEY", "a-placeholder")
     try:
         with pytest.raises(Exception):
-            await ask("brief_flights", FlightsBrief, **VARIABLES)
+            await ask("translate_flights", Translation, **VARIABLES)
     finally:
         server.shutdown()
 
@@ -132,6 +152,22 @@ def test_an_argument_missing_from_the_route_is_logged(monkeypatch, caplog):
     assert "max_tokens" in caplog.text
 
 
+def test_the_start_check_relies_on_a_reasoning_effort_only_when_one_is_set(monkeypatch, caplog):
+    monkeypatch.setenv("LLM_MODEL", "some/model")
+    monkeypatch.delenv("PLANNER_MODEL", raising=False)
+    monkeypatch.delenv("LLM_REASONING_EFFORT", raising=False)
+    monkeypatch.setattr(prompts.litellm, "get_supported_openai_params", lambda **_: ["response_format", "max_tokens"])  # fmt: skip
+
+    with caplog.at_level(logging.WARNING):
+        check_route()
+    assert "reasoning_effort" not in caplog.text
+
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "none")
+    with caplog.at_level(logging.WARNING):
+        check_route()
+    assert "leaves out reasoning_effort" in caplog.text
+
+
 def test_a_provider_unknown_to_litellm_is_logged_and_the_planner_starts(monkeypatch, caplog):
     monkeypatch.setenv("LLM_MODEL", "some/model")
     monkeypatch.delenv("PLANNER_MODEL", raising=False)
@@ -149,3 +185,43 @@ def test_a_planner_with_no_model_set_refuses_to_start(monkeypatch):
 
     with pytest.raises(RuntimeError, match="PLANNER_MODEL"):
         check_route()
+
+
+# The prompts' own words, read from the files
+
+
+def prompt(name: str) -> str:
+    return resources.files(prompts.__name__).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
+
+
+def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_stay_is_said_not_to_matter():  # fmt: skip
+    text = prompt("translate_stays")
+
+    assert "nights: the LENGTH of the stay, written ONLY where the travellers say that the number of nights does not matter or matters less" in text  # fmt: skip
+    assert 'A fixed number of nights on free days ("five nights, any five in the range") is not nights: the nights are a predicate (nights == 5), and the days are free (day).' in text  # fmt: skip
+    assert '- "Five nights, any five in the range; as cheap as it gets." -> hard: nights == 5, reading "five nights". order: total, lower, reading "as cheap as it gets". does_not_matter: day.' in text  # fmt: skip
+    assert "Five examples:" in text
+
+
+@pytest.mark.parametrize(
+    "name, sentence",
+    [
+        ("rank_flights", '- Unless the travellers say that the days do not matter ("day" among what they say does not matter, below), the days asked for are the better days where nothing in the wishes speaks for other days. Where they say so, a choice on other days is as good as one on the days asked for.'),  # fmt: skip
+        ("rank_stays", '- Unless the travellers say that the dates do not matter ("day" among what they say does not matter, below), the dates asked for are the better dates where nothing in the wishes speaks for other dates. Where they say so, a stay on other dates is as good as one on the dates asked for.'),  # fmt: skip
+    ],
+)
+def test_each_ranking_prefers_the_days_asked_for_only_where_the_travellers_have_not_dismissed_them(name, sentence):  # fmt: skip
+    text = prompt(name)
+
+    assert sentence in text
+    assert "the days asked for are the better days." not in text and "the dates asked for are the better dates." not in text  # fmt: skip
+    assert "\n{listing}\n" in text  # how the lines are listed, in a sentence filled by code
+
+
+@pytest.mark.parametrize("name, chosen", [("rank_flights", "the fare you choose for it"), ("rank_stays", "the rate plan you choose for it")])  # fmt: skip
+def test_each_ranking_asks_for_a_choice_by_its_code_never_by_copied_text(name, chosen):
+    text = prompt(name)
+
+    assert f"{chosen}, named by its code exactly as listed, such as `R01b` (one code a row at most)," in text  # fmt: skip
+    assert "Answer with the codes exactly as listed." in text
+    assert "written exactly as listed" not in text and "fares exactly as listed" not in text and "rate plans exactly as listed" not in text  # fmt: skip

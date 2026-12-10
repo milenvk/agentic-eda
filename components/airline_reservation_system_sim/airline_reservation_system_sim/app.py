@@ -1,12 +1,15 @@
 """The Airline Reservation System simulator: a REST flight supplier on the Amadeus shape.
 
 A caller finds a city's code, searches offers, confirms an offer's price, holds seats with
-an order, retrieves the order, and cancels it. The airline honours only the offers it made,
+an order, retrieves the order, and cancels it. A search for one journey finds one-way
+offers; a search for several, posted as a body, finds return offers, each one airline's
+flights in one fare for every journey at one price. The airline honours only the offers it made,
 at the price it quoted, until they expire. An order is a hold: it lapses unless ticketed.
 """
 
 import asyncio
 import os
+import threading
 from datetime import UTC, date, datetime, timedelta
 from itertools import count
 from typing import Annotated
@@ -16,8 +19,16 @@ from fastapi import FastAPI, HTTPException, Query
 from supplier_world import world
 
 from . import flights
-from .flights import Place
-from .wire import FlightOffer, FlightOrder, Location, Pricing, Reply, TicketingAgreement
+from .flights import Party, Place
+from .wire import (
+    FlightOffer,
+    FlightOffersSearch,
+    FlightOrder,
+    Location,
+    Pricing,
+    Reply,
+    TicketingAgreement,
+)
 
 HOLD_MINUTES = int(os.environ.get("HOLD_MINUTES", "15"))
 MOST_SEATS = 9
@@ -27,6 +38,8 @@ RESPONSE_DELAY_SECONDS = float(os.environ.get("RESPONSE_DELAY_SECONDS", "0"))
 app = FastAPI(title="Airline Reservation System (simulator)")
 
 offers: dict[str, FlightOffer] = {}
+# FastAPI runs these endpoints in a pool of threads, so two searches may change the offers at once.
+keeping = threading.Lock()
 orders: dict[str, FlightOrder] = {}
 order_numbers = count(1)
 
@@ -48,20 +61,42 @@ def search_flight_offers(
     origin: Annotated[str, Query(alias="originLocationCode")],
     destination: Annotated[str, Query(alias="destinationLocationCode")],
     on: Annotated[date, Query(alias="departureDate")],
-    adults: Annotated[int, Query(ge=1, le=9)] = 1,
+    adults: int = 1,
     children: Annotated[int, Query(ge=0)] = 0,
     infants: Annotated[int, Query(ge=0)] = 0,
     non_stop: Annotated[bool, Query(alias="nonStop")] = False,
 ) -> Reply[list[FlightOffer]]:
-    """Adults are 12 or older, children have a seat, and infants are held by an adult."""
-    if adults + children > MOST_SEATS:
-        raise HTTPException(400, f"one search seats {MOST_SEATS} travellers at most")
-    if infants > adults:
-        raise HTTPException(400, "an adult holds one infant at most")
-    found = flights.search(
-        _place(origin), _place(destination), on, adults, children, infants, non_stop
-    )
-    offers.update({offer.id: offer for offer in found})
+    """Adults are 12 or older, children have a seat, and infants are held by an adult. The
+    party is checked as a search posted is, and refused with the airline's reason."""
+    party = _party(adults, children, infants)
+    found = flights.search(_place(origin), _place(destination), on, party, non_stop)
+    _keep(found)
+    return Reply(data=found)
+
+
+@app.post("/v2/shopping/flight-offers")
+def search_journeys(body: FlightOffersSearch) -> Reply[list[FlightOffer]]:
+    """One journey finds one-way offers, several journeys return offers, in travel order."""
+    kinds = [traveler.traveler_type for traveler in body.travelers]
+    adults = {t.id for t in body.travelers if t.traveler_type == "ADULT"}
+    holding = [t.associated_adult_id for t in body.travelers if t.traveler_type == "HELD_INFANT"]
+    if any(adult not in adults for adult in holding) or len(holding) != len(set(holding)):
+        raise HTTPException(400, "each held infant names its adult, and an adult holds one infant at most")  # fmt: skip
+    party = _party(kinds.count("ADULT"), kinds.count("CHILD"), len(holding))
+    criteria = body.search_criteria
+    filters = criteria.flight_filters if criteria else None
+    restriction = filters.connection_restriction if filters else None
+    non_stop = restriction is not None and restriction.max_number_of_connections == 0
+    journeys = [
+        (
+            _place(journey.origin_location_code),
+            _place(journey.destination_location_code),
+            journey.departure_date_time_range.departure_date,
+        )
+        for journey in body.origin_destinations
+    ]
+    found = flights.search_journeys(journeys, party, non_stop)
+    _keep(found)
     return Reply(data=found)
 
 
@@ -73,9 +108,13 @@ def confirm_price(body: Reply[Pricing]) -> Reply[Pricing]:
 
 @app.post("/v1/booking/flight-orders", status_code=201)
 def create_order(body: Reply[FlightOrder]) -> Reply[FlightOrder]:
+    held = [_still_offered(offer.id) for offer in body.data.flight_offers]
+    if not held:
+        raise HTTPException(400, "an order holds one offer at least")
+    airline = held[0].itineraries[0].segments[0].carrier_code  # the order is the airline's
     order = FlightOrder(
-        id=f"{flights.CARRIER}{next(order_numbers):06d}",
-        flight_offers=[_still_offered(offer.id) for offer in body.data.flight_offers],
+        id=f"{airline}{next(order_numbers):06d}",
+        flight_offers=held,
         travelers=body.data.travelers,
         ticketing_agreement=TicketingAgreement(
             date_time=datetime.now(UTC) + timedelta(minutes=HOLD_MINUTES)
@@ -93,6 +132,25 @@ def retrieve_order(order_id: str) -> Reply[FlightOrder]:
 @app.delete("/v1/booking/flight-orders/{order_id}", status_code=204)
 def cancel_order(order_id: str) -> None:
     del orders[_held(order_id).id]
+
+
+def _keep(found: list[FlightOffer]) -> None:
+    """The offers made by a search, kept to be honoured; the offers past their expiry dropped."""
+    now = datetime.now(UTC)
+    with keeping:
+        for offer_id in [offer_id for offer_id, offer in offers.items() if offer.expires_at <= now]:
+            del offers[offer_id]
+        offers.update({offer.id: offer for offer in found})
+
+
+def _party(adults: int, children: int, infants: int) -> Party:
+    if adults < 1:
+        raise HTTPException(400, "a search has one adult at least")
+    if adults + children > MOST_SEATS:
+        raise HTTPException(400, f"one search seats {MOST_SEATS} travellers at most")
+    if infants > adults:
+        raise HTTPException(400, "an adult holds one infant at most")
+    return Party(adults, children, infants)
 
 
 def _place(code: str) -> Place:

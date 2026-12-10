@@ -1,8 +1,10 @@
 """The planning context's events: a request for a plan of one item of a trip, and the plan.
 
-An item is one thing booked as one unit from one supplier: a ticket of one or more flights,
-or a hotel stay. Planning plans one item per request, so both events are ordered within one
-item of one trip, and the items of one trip are planned side by side.
+An item is one part of a trip planned, chosen, and reserved as one unit: flights (one or more
+journeys, bought as one ticket or as several) or a hotel stay. A ticket is the unit of sale of
+flights: one airline's seats on one journey or more, in one fare, at one price. Planning plans
+one item per request, so both events are ordered within one item of one trip, and the items of
+one trip are planned side by side.
 """
 
 from datetime import date, datetime
@@ -55,11 +57,11 @@ class OriginDestination(BaseModel):
 
 
 class FlightsWanted(BaseModel):
-    """Flights on one ticket: one or more journeys, in travel order."""
+    """Flights: one or more journeys, in travel order, bought as one ticket or as several."""
 
     kind: Literal["flights"]
     journeys: list[OriginDestination] = Field(
-        min_length=1, description="The journeys of the one ticket, in travel order."
+        min_length=1, description="The journeys wanted, in travel order."
     )
 
 
@@ -163,23 +165,74 @@ class FlightSegment(BaseModel):
     arrives: datetime
 
 
-class FlightItem(BaseModel):
-    """One journey of a ticket, as the flights serving it."""
+class JourneyFlights(BaseModel):
+    """The flights of one journey of the item, as a ticket covers it."""
 
+    journey: int = Field(
+        ge=1,
+        description="The number of the item's journey covered, 1 for the first, in the order of "
+        "the journeys wanted.",
+    )
     segments: list[FlightSegment] = Field(
-        min_length=1, description="In travel order. More than one means a connection."
+        min_length=1,
+        description="One per flight number, in travel order. More than one means a connection.",
+    )
+
+
+class Ticket(BaseModel):
+    """One ticket: one airline's seats on one journey or more, in one fare, at one price."""
+
+    journeys: list[JourneyFlights] = Field(
+        min_length=1,
+        description="The journeys covered by the ticket, in travel order: one for a one-way "
+        "ticket, two for a return ticket, three or more for a multi-city ticket. The journeys "
+        "of a ticket need not follow each other in the item: a return ticket may cover the "
+        "first and the last journey, with another ticket between them.",
     )
     fare_conditions: str = Field(
         description="The fare's rules in words, such as 'exchange for 150, no refund'."
     )
-    offer: Offer | None = Field(description="Null when the journey was planned without a quote.")
+    offer: Offer | None = Field(
+        description="The ticket's one quote, for every journey it covers and every traveller. "
+        "Null when the ticket was planned without a quote."
+    )
+
+    @model_validator(mode="after")
+    def _its_journeys_in_travel_order(self):
+        numbers = [covered.journey for covered in self.journeys]
+        if any(later <= earlier for earlier, later in zip(numbers, numbers[1:])):
+            raise ValueError(f"a ticket's journeys are in travel order, never {numbers}")
+        return self
 
 
-class Ticket(BaseModel):
-    """The flights of one ticket, one entry per journey, in travel order."""
+class Flights(BaseModel):
+    """The flights of a whole item: one ticket or several, covering every journey once."""
 
     kind: Literal["flights"]
-    flights: list[FlightItem] = Field(min_length=1, description="One per journey, in travel order.")
+    tickets: list[Ticket] = Field(
+        min_length=1,
+        description="One or more tickets, in the order of their first journeys, together "
+        "covering every journey of the item exactly once: one return ticket for a round trip, "
+        "or two one-way tickets, or a return ticket with a one-way ticket between its two "
+        "journeys. Each ticket has an offer of its own: two tickets never share one.",
+    )
+
+    @model_validator(mode="after")
+    def _every_journey_once(self):
+        covered = [j.journey for ticket in self.tickets for j in ticket.journeys]
+        for number in range(1, max(covered) + 1):
+            times = covered.count(number)
+            if times == 0:
+                raise ValueError(f"journey {number} is covered by no ticket")
+            if times > 1:
+                raise ValueError(f"journey {number} is covered twice")
+        firsts = [ticket.journeys[0].journey for ticket in self.tickets]
+        if firsts != sorted(firsts):
+            raise ValueError(f"the tickets are in the order of their first journeys, never {firsts}")
+        quoted = [ticket.offer.offer_id for ticket in self.tickets if ticket.offer is not None]
+        if len(quoted) != len(set(quoted)):
+            raise ValueError("one offer is one ticket: two tickets never share an offer")
+        return self
 
 
 class StayItem(BaseModel):
@@ -209,10 +262,13 @@ class Alternative(BaseModel):
     )
     label: str
     rationale: str = Field(description="Why this alternative is in the plan, in one sentence.")
-    offered: Annotated[Ticket | StayItem, Field(discriminator="kind")] = Field(
-        description="A ticket or a stay, told apart by `kind`."
+    offered: Annotated[Flights | StayItem, Field(discriminator="kind")] = Field(
+        description="The flights or the stay offered, told apart by `kind`."
     )
-    total: Money = Field(description="The price of the whole item, for all its travellers.")
+    total: Money = Field(
+        description="The price of the whole item, for all its travellers: for flights, the "
+        "price of all its tickets together."
+    )
 
 
 @event(PLAN_PROPOSED, order_per=("trip_id", "item"))

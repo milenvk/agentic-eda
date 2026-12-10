@@ -187,17 +187,18 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   alternative, basis (cheapest, fastest, best value), plan, segment, rate plan, offer,
   validity, fare conditions, backup; PlanRequested, PlanProposed, PlanRequestSuperseded; no
   aggregate. Planning plans one item of a trip per request. A plan request names the trip and
-  the item, and carries what is wanted (flights: one or more journeys on one ticket, each an
+  the item, and carries what is wanted (flights: one or more journeys, each an
   origin-destination with an optional window; or a stay: a city, its check-in and check-out
   with an optional range of days at each end, and the rooms), the travellers counted over the
   item's parties, a budget only where one is placed on that item alone, and one preferences
   text composed by booking from the item's wishes and the wishes judged across the trip.
   Planning's answer, the plan, names the `request_id` of its request and holds at
-  most 64 alternatives, each covering the whole item with its dates and price: for flights a
-  FlightItem per journey (its segments, one per flight number, and the fare conditions), for
+  most 64 alternatives, each covering the whole item with its dates and price: for flights one
+  or more tickets covering every journey once (a ticket: the flights of its journeys, one
+  segment per flight number, its fare conditions, and its one offer), for
   a stay a StayItem (hotel, the number of rooms and their type, the nights, rate plan,
   cancellation terms, optionally a backup, itself a StayItem with a backup of its own where
-  one is known), every item carrying its Offer (supplier, offer id, price, validity); or none,
+  one is known), every ticket and stay carrying its Offer (supplier, offer id, price, validity); or none,
   with an `unavailable_reason`, when the suppliers offer nothing or the item's window is wider
   than the Planner searches. The Planner keeps no record of
   its plans: the plans stored by booking are the only record. Activity and car are item kinds
@@ -295,10 +296,10 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 Value objects every context shares: Money (a decimal amount of at most two places, written
 as text on the wire and never a binary floating-point number, and an ISO 4217 currency), OriginDestination
 (one journey: two IATA city or airport codes, a date, and an optional window of up to three
-days each way), what an item wants (FlightsWanted: one or more journeys on one ticket;
+days each way), what an item wants (FlightsWanted: one or more journeys in travel order;
 StayWanted: a city, its check-in and check-out dates with an optional range of days at each
 end, and the rooms wanted, or none stated, for which booking asks one room per party), the
-item's alternatives (each naming what it offers by a `kind`: a ticket of FlightItems or a StayItem),
+item's alternatives (each naming what it offers by a `kind`: the flights as one or more Tickets, or a StayItem),
 and the travellers (the adults as a count, and a Child for every traveller under 18, with an
 age at the end of the trip and whether they have a seat of their own, since an infant under
 2 is held by an adult or seated, and nothing is assumed). A place is a plain string holding
@@ -316,8 +317,8 @@ library's (`lib/agentic_eda`), which no context owns and any business could use.
 ==== The Trip of Items
 
 Booking's aggregate and the plans beside it, drawn because they are the shape every later
-chapter keys off. A trip is a set of items, each booked as one unit from one supplier and
-each for some of the trip's parties, so one shape serves a solo traveller and several parties
+chapter keys off. A trip is a set of items, each planned, chosen, and reserved as one unit
+(the flights of some journeys, or a stay) and each for some of the trip's parties, so one shape serves a solo traveller and several parties
 who gather, travel together, and disperse. Planning plans one item per request; booking keeps
 each answer as a Plan, composes whole-trip options from the plans, and the customer chooses one
 option from any proposal of the trip.
@@ -390,9 +391,12 @@ classDiagram
         total
         offered
     }
-    class FlightItem {
-        segments
+    class Ticket {
         fare_conditions
+    }
+    class JourneyFlights {
+        journey
+        segments
     }
     class StayItem {
         city
@@ -431,9 +435,10 @@ classDiagram
     Proposal "1" ..> "1..*" Plan : draws on
     TripItinerary "1" --> "1..*" Alternative : one per item
     Plan "1" *-- "0..64" Alternative
-    Alternative "1" *-- "0..*" FlightItem
+    Alternative "1" *-- "0..*" Ticket : covering every journey once
+    Ticket "1" *-- "1..*" JourneyFlights
     Alternative "1" *-- "0..1" StayItem
-    FlightItem "1" --> "1" Offer
+    Ticket "1" --> "1" Offer
     StayItem "1" --> "1" Offer
     StayItem "1" --> "0..1" StayItem : backup
 ----
@@ -466,6 +471,71 @@ Reservation, never written back into the plan.
 
 ==== Glossary
 
+The travel words first, then each context's own. The travel words are the customer's, and
+they have one meaning everywhere: in a customer's message, in the Front Desk's replies, in
+booking's requirements, and in planning's plans.
+
+[cols="1,5", options="header"]
+|===
+| Travel word | Meaning
+
+| traveller
+| A person on the trip: an adult (18 or older) or a child (under 18, with an age; an infant
+  under 2 is held by an adult or has a seat). Travellers always moving together are a party.
+
+| journey
+| One movement of travellers from one place to another on one day, such as New York to Lisbon
+  on 10 May: two IATA city or airport codes and a date (OriginDestination). Flown on one
+  flight, or on two with a connection. A flights item is one or more journeys in travel order.
+
+| flight
+| One flight under one flight number of one airline, from one airport to another, with its
+  times of departure and arrival (FlightSegment; the industry's segment).
+
+| connection
+| A journey flown on two flights of one airline, changing planes at that airline's hub. The
+  change is the journey's stop, and the time on the ground between the landing and the next
+  departure is the layover. A journey with no stop is nonstop.
+
+| round trip, one-way, open jaw
+| The shapes of the journeys wanted in a flights item. A one-way is one journey; a round trip
+  is two, out and back between the same two cities; an open jaw is a round trip leaving from
+  or coming back to another city; three journeys or more are a multi-city trip. The words
+  describe the travel wanted, not the way it is sold.
+
+| ticket
+| The unit of sale of flights: one airline's seats on one journey or more, in one fare, at one
+  price. A one-way ticket covers one journey, a return ticket the two journeys of a round trip
+  or of an open jaw, and a multi-city ticket three or more. A ticket is one offer before the
+  sale and one order with its airline after it (Ticket). The flights of an item are bought as
+  one ticket or as several: two one-way tickets of two airlines for a round trip, or a return
+  ticket with a one-way ticket between its two journeys. Travellers wanting everything on a
+  single ticket say so, and it is a requirement like any other.
+
+| fare
+| The terms of sale of a seat. Each airline sells two branded fares, the cheaper with
+  penalties for a change or a refund and the dearer flexible, and a fare's rules travel with
+  its offer in words (`fare_conditions`).
+
+| stay
+| One hotel in one city from a check-in day to a check-out day, for a number of rooms. Its
+  length is counted in nights.
+
+| room, rate plan
+| A hotel sells a type of room on a rate plan: a price with its terms of cancellation. One
+  hotel on the same dates is offered on several rate plans (StayItem's `room`, `rate_plan`,
+  and `cancellation`).
+
+| window
+| The days either side of a date stated by a flexible customer: up to three days before and
+  after a journey's date, and for a stay a range of days at its check-in, at its check-out,
+  or at both, of up to seven days.
+
+| supplier
+| An airline or a hotel (from ch 7 a car rental company as well): the maker of offers and the
+  granter of reservations.
+|===
+
 Each context's words, and their meaning there. The same word legitimately means
 different things in different contexts; "trip", "request", and "confirmation" are the three cases shown in the
 book.
@@ -477,7 +547,7 @@ book.
 | trip request
 | booking
 | What the customer asked for, in the travel industry's terms, as the trip's first
-  requirements: the parties, the items (flights of one or more journeys on one ticket, each
+  requirements: the parties, the items (flights of one or more journeys, each
   journey from one place to another with its date and, where the customer is flexible, an
   optional window of up to three days before and after it; or a stay in a city, with its
   nights and, where the customer states them, the rooms wanted), each item for some of the parties, the budgets (none means no
@@ -498,9 +568,9 @@ book.
 
 | reservation
 | booking
-| A commitment obtained from one supplier for one item of the trip, carrying the supplier's
-  reference (an order id or record locator for a flight, a confirmation number for a hotel or
-  a car). An entity inside the Trip, with the schema.org statuses pending, hold, confirmed, and
+| The commitment obtained for one item of the trip: from the hotel for a stay, and for flights
+  from the airline of each of its tickets, each with the supplier's reference (an order id or
+  record locator for a ticket, a confirmation number for a hotel or a car). An entity inside the Trip, with the schema.org statuses pending, hold, confirmed, and
   cancelled. Booking is the agency's work; a reservation is what a supplier grants at the end
   of it.
 
@@ -537,9 +607,9 @@ book.
 
 | item
 | booking
-| One thing booked as one unit from one supplier, numbered within the trip, for some of the
-  trip's parties, each party optionally with dates of its own inside the item's: flights (one or
-  more journeys on one ticket) or a stay. Activity and car are kinds named by the design and
+| One part of the trip planned, chosen, and reserved as one unit, numbered within the trip,
+  for some of the trip's parties, each party optionally with dates of its own inside the
+  item's: flights (one or more journeys, bought as one ticket or as several) or a stay. Activity and car are kinds named by the design and
   added when something can plan them. Planning plans one item per request.
 
 | budget
@@ -580,8 +650,8 @@ book.
 
 | alternative
 | planning
-| One way to provide a whole item, with its dates and price: for flights, a ticket of one
-  FlightItem per journey; for a stay, one StayItem, which may carry a backup. Each carries its
+| One way to provide a whole item, with its dates and price: for flights, one or more tickets
+  covering every journey once; for a stay, one StayItem, which may carry a backup. Each carries its
   offers and a basis (cheapest, fastest, best value, or other).
 
 | offer
@@ -973,8 +1043,8 @@ unstructured or the decision is open-ended. That is conversational dialogue and 
 delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's scoping of the travellers' free-text
 wishes to the trip's items and its composition of whole-trip options from every item's
 alternatives, weighing several parties' wishes against each other, and later its approval
-brief, the Planner's briefing of an item's search from the item's wishes and its ordering of
-the offers found, the Negotiator's argument with a hotel's agent, the crew's
+brief, the Planner's translation of an item's wishes into filters and its ranking of
+the rows left, the Negotiator's argument with a hotel's agent, the crew's
 inspiration, the Recovery agent's compensation plan, the Monitor's impact judgement, and the
 Rental Car agent joining a flow with no orchestrator behind it. Everything else is deterministic
 code or a simulated vendor, and the same test applies step by step inside an agent: the
@@ -1054,48 +1124,137 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | The planning context's agent: it plans one item of a trip per request and keeps no record of
   its plans. Consumes `planning.PlanRequested`, its only inbound request, and nothing else.
   Inside one LangGraph graph, a first node reads the request's `wanted.kind` and routes to the
-  flights specialist or the stays specialist; each specialist is a planner node, a search, a
-  deterministic validator, and a rank node, and the flights specialist plans every journey of
-  the item and returns whole tickets. The division of labour inside is fixed: code fetches and
-  code carries the facts, and the model only judges, in two steps. The brief: the planner node
-  reads the request's preferences text (the item's wishes and the wishes judged across the
-  trip, composed by booking) and writes the limits of the search (the stops allowed, a price
-  limit, an area hint, the date within a window), a limit only for a wish stated as a must and
-  never for a liking, because a limit removes offers needed for a trade-off. Each search
-  queries its supplier in code and applies the limits in code; a limited search that finds
-  nothing runs again without that limit, and the plan's note says that the must could not be
-  met. The order: the rank node is sent the offers found, each with a code, and the
-  preferences text, and names up to ten offers to put first, best first, each with a
-  one-sentence reason (a code never listed is passed over before the first ten are taken); code places the named offers first and the others after them, cheapest
-  first. A plan holds at most 64 alternatives: under that cap every offer found is put forward
-  in that order and nothing is dropped; above it the first 64 are kept, always including the
-  cheapest, the fastest, and the best value on the dates asked for. A ticket may mix fare
-  brands, one per journey. Above 100 whole tickets, the rank node is sent each journey's offers
-  and names up to five per journey, and code builds the tickets from the named offers, then
-  from the others; where the model names no offer for a journey, the first tickets are built
-  from the offers named for the other journeys and from every offer of that journey, cheapest
-  first. The Planner guards its own search: a journey's window of more than three days either way, or
-  a stay's range at either end of more than seven days, is searched on no day and answered
-  with a plan with no alternative and its reason. With a window, a specialist searches every date of the window, and after
-  the alternatives on the dates asked for lists the cheapest ticket of each other combination of
-  dates, cheapest first; a stay's hotels are taken from the whole window and ordered by their
-  distance in days from the dates asked for, then by price. A plan request for a stay always
+  flights specialist or the stays specialist; each specialist is a search, a deterministic
+  validator, a planner node (the translation, written after the search because its schema
+  lists the values found among the offers), the code between the two model steps, and a rank
+  node, and the flights specialist plans every journey of the item and returns alternatives
+  covering all of them. The division of labour inside is fixed by one rule: code
+  does what is exact and exhaustive, and the model does what needs reading
+  (`04_implementation_design.adoc`, Code and Model in One Agent). A specialist calls its
+  model twice for an item, whatever the number of offers.
+  *The translation.* The planner node reads the request's preferences text once (the item's
+  wishes and the wishes judged across the trip, composed by booking) and writes four things
+  for code to run against the fields of the supplier's offers, shown to it as a schema: a
+  hard filter, predicates for the requirements stated as firm and read with certainty, each
+  with its reading in words ("no early flights" read as a departure at 10:00 or later), a
+  liking never among them; soft predicates for every other wish expressible by a field, each
+  with a chosen threshold, its reading, and its importance ("anxious on tight connections"
+  read as a connection of at least an hour); the travellers' ordering wishes as keys, the most
+  important first ("the cheaper the better"); and the things dismissed by the travellers as
+  not mattering ("the price matters more than the day"). A predicate is a field, a
+  comparison, and values written as text, and code checks it against the schema before
+  running it: one not fitting the schema is dropped and counted, never repaired.
+  *Code, in between.* The search fetches every offer of every day of the window (for each
+  journey its one-way tickets, and for each group of two journeys or more the tickets
+  covering the group, on each combination of days in travel order), applies the hard filter to
+  the offers, and builds every candidate. A candidate is one way of covering every journey of
+  the item once with tickets: code takes each way of splitting the journeys into tickets (two
+  ways for two journeys, five for three, fifteen for four: a return, two one-way tickets, a
+  return with a one-way ticket between its journeys, two returns one inside the other) with
+  each choice of offers for it. Code applies the hard filter to the candidates, keeps of the
+  candidates left the cheapest way to buy the same flights in the same fares (at an equal
+  price the one of fewest tickets; the prices are compared, and no way of buying is assumed to
+  be the cheaper; the filter comes first, so that a single ticket wanted as a must is never
+  lost to its own cheaper one-way tickets), and groups them into rows: a row is one choice of
+  flights with each of its fares, so a row loses nothing. Where a wish of the travellers names
+  the number of tickets at all (a soft predicate or an order key on it), the same flights on
+  another number of tickets are another row, and the price check keeps the cheapest of each
+  number, so that a single ticket liked by the travellers is still there to be ranked.
+  Two journeys line up only with three hours or more between the landing of one and the
+  departure of the next (`SHORTEST_STOPOVER`), on one ticket or on two. A time of day is
+  compared on the travel day, which starts at 04:00: a landing at 01:30 is late at night,
+  later than 23:59, and never early in the morning, so "land by 22:00" removes it and "land
+  in the morning" does not keep it. An item of more than five journeys is covered in the two
+  plain ways only (one ticket for every journey, or one ticket a journey), since the ways of
+  splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
+  dropped, and the plan's note says that the must could not be met. The candidates built are
+  bounded by a constant in code (`MOST_CANDIDATES`, 250,000, reached by an item of four
+  journeys, or of three with a window on each): above it, code first keeps each journey's best
+  one-way tickets by the order described below, as many as fit, then where still needed the
+  best tickets of the groups, and the plan's note says so. Code then decides by the
+  number of rows against `PLANNER_RANK_ROWS` (60 by default,
+  `04_implementation_design.adoc`), the number of rows ranked well by the model. At most that
+  many: every row goes to the ranking, the ones breaking a soft predicate among them. More:
+  code keeps every choice beaten by no other, and applies no soft predicate as a cutoff and
+  no single ordering. A choice is beaten when another is as good on every concern of the
+  travellers and better on one. The concerns of a choice of flights are its price, its time
+  travelling, its stops, its early or late hours (graded: a departure between 08:00 and
+  20:00 and a landing between 07:00 and 22:00 count nothing, and the count rises to one at
+  05:00 and at midnight for a departure, and at 05:00 and at 02:00 for a landing), the days
+  moved from the days asked for, the nights more or fewer than asked for, and the
+  flexibility of its fares (a fare changed free of charge counts nothing). To these are
+  added one concern for each soft predicate, measured by how far the choice is from passing
+  it in the field's own units (minutes, days, a percentage of an amount of money), and one
+  for each ordering key of the travellers not already among them. A concern dismissed by the
+  travellers is left out; flexibility is always among them. So a flight half an hour outside
+  a liking at a much lower price stays, since no other choice beats it on the price, and so
+  does the choice good on everything and best on nothing: a liking applied as a cutoff loses
+  the first, and the best by one ordering loses the second. A row is kept whole where one of
+  its fares is beaten by no other, and ten to thirty rows are usually left. Where more than
+  `PLANNER_RANK_ROWS` are left, code keeps the row of the best choice on each concern in
+  turn, then the most balanced rows (each concern scaled from the best to the worst among
+  the choices left, and summed, with no weights), and the plan's note says what was kept.
+  Code's order is used for the bound above, for the listing of the rows, and for the fare of
+  a row placed in the plan by code: the travellers' own keys, compared in bands so that a
+  near tie falls to the next key, then a general value weighing the price against the hours
+  of travel, the stops, a bad hour of departure or landing, and the days moved from the days
+  asked for, without the terms dismissed by the travellers.
+  *The ranking.* The rank node is sent the rows, each marked by code with the soft predicates
+  broken by it, and every requirement. The rows are listed in the travellers' own order where
+  they stated one, so that the model is never asked to find the lowest of sixty totals, and by
+  day otherwise. The model orders the rows best first, naming each by the code of the fare
+  chosen (every fare of every row has a code of its own, and the answer's schema allows those
+  codes only, so that the model never copies a fare's text) and saying what it gives up. Those words are the model's and are kept as the alternative's rationale;
+  every fact of an alternative (its flights, times, prices, and offers) is code's. A row never
+  listed is passed over. The plan holds the
+  ranked rows in the model's order, then the rows shown and not ranked, in code's order,
+  then, up to its 64 places, rows added by code for variety. The Booking agent composes a
+  whole trip from the plans of its items, so a plan gives it a real choice in place of
+  near copies of its first row: one row for each departure time of day (in bands of three
+  hours, for each journey), each airline, each airport, and each pair of days not yet in the
+  plan, these taking turns, each the most balanced open row holding it; then the most
+  balanced rows left that are no near copy of a row already in the plan (the same airlines
+  and days, every departure within an hour, the price within 2 percent). The balance is the
+  one above, scaled over every open choice. The plan's note
+  says so, and says when the model's answer named no row usable, how many entries of it were
+  dropped, and when the plan was cut at its 64 places or for its size.
+  An alternative's flights are one ticket or several, each ticket one airline's offer in one
+  fare for one journey or more, and the schema's `tickets` field is their number, so "one
+  ticket only" is a predicate like any other. The schema's fields are of two levels: a
+  journey's (its day, times, stops, airline, fare) and the whole item's (the total, the whole
+  travel time, the nights away, the tickets). The stays
+  specialist follows the same steps over the hotels' offers on every pair of dates of the
+  range, a row being one hotel on one pair of dates with each of its rate plans. Three
+  things are a stay's own. The price weighed by the general value is the price a night times
+  the nights asked for, so that a shorter stay is not taken for a cheaper one. A stay's
+  concerns are its price, the hotel's stars, the dates moved from the dates asked for, the
+  nights more or fewer, and the flexibility of its rate plan (a free cancellation counts
+  nothing), so a dearer hotel of more stars is never lost to the many dates of a cheaper
+  one. The rows added to its plan for variety are one for each hotel and each pair of dates
+  not yet in the plan, then the most balanced rows left.
+  A plan holds at most 64 alternatives, always including the cheapest, the fastest, and the
+  best value. The Planner guards its own search: a journey's window of more than three days either way,
+  a stay's range at either end of more than seven days, or an item needing more than 600
+  searches of a supplier (`MOST_SEARCHES`; four journeys with a window of three days on each
+  need about 4,100, and three such journeys about 510), or an item of more than eight journeys
+  (`MOST_JOURNEYS`), is searched on no day and answered
+  with a plan with no alternative and its reason. A plan request for a stay always
   states its rooms (the customer's number, or one room per party, set by booking). Where the
   supplier refuses that number as too few for the travellers, the stays specialist searches in
   code the next number up, never more rooms than adults, and the plan's note says so; a plan
   holds stays of one number of rooms. The stays specialist weighs the
   sim's rooms-left field, and from ch 7 flags an offer as the last room and carries a backup on
   the stay item. Code sets each alternative's basis (cheapest; fastest, the least total time of
-  the ticket's journeys; best value, the cheapest ticket of nonstop journeys or the cheapest
-  stay of at least four stars), and the validator checks the order of the journeys (a journey
-  departs after the one before it lands) and the offers' validity. A budget placed on the item
+  the journeys; best value, the cheapest flights of nonstop journeys or the cheapest
+  stay of at least four stars), the validator drops the offers no longer valid, and the builder
+  of candidates keeps the journeys in order (above). A budget placed on the item
   removes no offer, reorders none, and is never the reason for a plan with no alternative: the
-  brief is shown it with the rest of the request, and the Booking agent judges whether an
+  translation is shown it with the rest of the request, and the Booking agent judges whether an
   alternative is over it. So a price or a flight time in a plan is never retyped by a model. A plan
   over 512 KB is cut from the end of its list, and a supplier offering nothing ends in a plan
-  with no alternative and its reason. When a model call raises and no fallback model answers,
-  the Planner writes no limit, orders by price, and its note says that the wishes were not
-  weighed. It consults the Destination Research agent's tool (ch 6), and
+  with no alternative and its reason. When the translation's call raises and no fallback model answers, the Planner writes no
+  filter and no key and still asks for the ranking; when the ranking's call raises, the rows
+  stay in code's order; either way its note says that the wishes were not weighed. It consults the Destination Research agent's tool (ch 6), and
   the flight search reaches the Airline Reservation System sim over REST. It publishes
   `planning.PlanProposed`, each plan immutable and keyed by the trip and the item, and places no
   holds; the activator publishes the typed answer found in the graph's final state, the one
@@ -1512,7 +1671,17 @@ code a flight search takes, so nearby airports (JFK and Newark) appear in one se
   paths and camelCase field names: find a city's code (`/v1/reference-data/locations`);
   offer search (`/v2/shopping/flight-offers`) from a city or an airport code, for adults,
   children, and held infants priced by passenger type, with seeded prices, two branded fares
-  with their fare rules (change and refund penalties), and an expiry; confirm an offer's price
+  with their fare rules (change and refund penalties), and an expiry. Several invented
+  airlines answer, as on real routes: a long-haul route is flown by five or six (by four on the few
+  remote routes within reach of no more), each one to three times a day, a few nonstop and
+  most through a hub of their own; a continental route
+  by several, each several times a day, the low-cost ones at the worse hours (early
+  departures, late landings); each airline has its own price level a day, so the cheapest
+  changes from day to day. A search for one journey returns one-way offers; a search for
+  several journeys returns return offers, each one airline's offer in one fare for every
+  journey at one price, set by the airline (a full-service airline below the sum of its
+  one-way prices, lowest with a Saturday night away; a low-cost airline at the sum; and
+  sometimes dearer than its two one-way offers, as during a one-way sale); confirm an offer's price
   (`/v1/shopping/flight-offers/pricing`); create an order as a time-limited hold
   (`/v1/booking/flight-orders`, `HOLD_MINUTES`); retrieve; cancel. The airline honours only
   the offers it made, at the price it quoted, until they expire. Slow-vendor mode

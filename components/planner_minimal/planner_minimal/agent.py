@@ -19,19 +19,24 @@ from travel_agency.event_types import PLAN_PROPOSED
 SOURCE = "PlannerAgent"
 
 # The plan keeps the shape of every later chapter: alternatives for one item of the trip,
-# each covering the whole item. This Planner plans the flights, and proposes one ticket.
+# each covering the whole item. This Planner plans the flights, and proposes one ticket
+# covering every journey.
 PROMPT = """\
-You plan the flights of a trip for a travel agency. Propose one ticket for the request
-below. Answer with a JSON object of the form
+You plan the flights of a trip for a travel agency. Propose one ticket covering every journey
+of the request below: one airline's flights in one fare at one price. Answer with a JSON
+object of the form
 {{"alternatives": [{{"basis": "other", "label": "...", "rationale": "...",
-"offered": {{"kind": "flights", "flights": [...]}},
+"offered": {{"kind": "flights", "tickets": [{{"journeys": [...], "fare_conditions": "...",
+"offer": null}}]}},
 "total": {{"amount": "...", "currency": "USD"}}}}]}}
 holding exactly one alternative: a short "label" for what it optimises, a short
-"rationale" for your choices, "flights" with one entry per journey in travel order, each
-{{"segments": [{{"carrier": "...", "number": "...", "origin": "...", "destination": "...",
-"departs": "...", "arrives": "..."}}], "fare_conditions": "...", "offer": null}},
-and "total", your estimate of the ticket's price for all travellers, as text such as
-"1840.00". A journey has one segment per flight number. Airports and cities are IATA codes.
+"rationale" for your choices, "tickets" holding the one ticket, its "journeys" with one entry
+per journey in travel order, each
+{{"journey": 1, "segments": [{{"carrier": "...", "number": "...", "origin": "...",
+"destination": "...", "departs": "...", "arrives": "..."}}]}}
+numbered from 1 in the order of the request's journeys, and "total", your estimate of the
+ticket's price for all travellers, as text such as "1840.00". A journey has one segment per
+flight number. Airports and cities are IATA codes.
 
 {request}
 """

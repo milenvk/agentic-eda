@@ -1,755 +1,744 @@
 """The Planner's graph: one item of a trip per request, planned by the specialist for its kind.
 
 A first node reads what is wanted and routes to the flights specialist or the stays
-specialist. Each specialist is a planner node, a search, a validator, and a rank node. The
-planner node turns the travellers' wishes into the limits of the search, a limit only for a
-wish stated as a must. The search asks the supplier in code, on every day of a window, and
-searches again without a limit that found nothing; a window of more than three days either
-way is searched on no day, and its plan has no alternative. The validator checks two things
-in code, never with a model: that offers are still valid, and that a journey departs after
-the one before it lands. A budget placed on the item removes no offer and reorders none:
-the Booking agent judges whether an alternative is over it. The rank node asks the model
-which offers to put first, and code puts every other offer after them, cheapest first.
+specialist. A journey's window of more than three days either way, a stay's range at either
+end of more than seven days, flights of more than MOST_JOURNEYS journeys, or flights needing
+more than MOST_SEARCHES searches of the airline, is searched on no day, and its plan has no
+alternative.
 
-The model judges twice, in the brief and in the order. Code fetches, checks, prices, and
-carries every fact, so a price or a flight time in a plan is never retyped by a model.
+Both specialists run the same pipeline. Code does what is exact and exhaustive, and the model
+is called twice for an item, whatever the number of offers:
+
+1. The search fetches every offer of every day: for flights, every day of the window for
+   each group of journeys of every way of dividing them into tickets (a one-way ticket for
+   one journey, one ticket covering several); for a stay, every pair of dates of the range.
+2. The validator drops every offer no longer valid.
+3. The planner node asks the model for the translation: the wishes as hard predicates, soft
+   requirements, order keys, and what does not matter, against a schema of the offers' fields.
+4. Code, in between. For flights: the hard filter on the offers, the bound on candidates,
+   every candidate built (one ticket or several, covering every journey once), the hard
+   filter on the candidates, then the price check. For a stay: the hard filter on the offers.
+   Then for both: the rows, the fork on PLANNER_RANK_ROWS, and above it the cut, keeping the
+   rows of every choice beaten by no other on all of the travellers' concerns at once.
+5. The rank node asks the model to rank the rows, listed in the travellers' own order where
+   they gave one and by day otherwise, and code assembles the plan: the ranked rows in the
+   model's order, each with what the model says it gives up as its rationale, then the other
+   rows shown in code's order, then the places left filled for variety from the other open
+   rows (`variety.py`), with the bases (the cheapest, the fastest, and the best value of the
+   flights on the dates asked for; the cheapest and the best value of the stays on the dates
+   asked for).
+
+A budget placed on the item removes no offer and reorders none: the Booking agent judges
+whether an alternative is over it. No price, time, flight number, or hotel of a plan is typed
+by a model: a rationale's words are the model's, and the facts of an alternative are code's.
+When the model gives no usable answer (its call fails, or its answer cannot be read, or its
+ranking names no row usable), code writes no filter or keeps its own order, and the plan's
+note says that the wishes were not weighed. The note also names each cut made by code: the
+rows kept by the cut, an item of more than MOST_JOURNEYS_SPLIT journeys covered in two ways
+only, and the alternatives past the plan's places or its size; and it says how the places
+after the rows shown were filled.
 """
 
 import asyncio
-import json
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
+from datetime import UTC, datetime
+from typing import Any
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel
 
-from agentic_eda.contracts import data_of, meanings_of
 from agentic_eda.hydration import Hydration
 from travel_agency.events.planning import (
     Alternative,
-    FlightItem,
     FlightsWanted,
-    Money,
-    Offer,
-    OriginDestination,
     PlanProposed,
     PlanRequested,
-    StayItem,
     StayWanted,
-    Ticket,
 )
 
-from . import tickets
-from .suppliers import Airline, FlightOffer, HotelOffer, Hotels, StayQuestion, TooFewRooms
+from . import candidates, flights, plan, stays, variety
+from .flights import Flights
+from .narrowing import Narrowed, Row, hard_filter, narrow
+from .narrowing import Order as CodesOrder
+from .narrowing import variant_codes
+from .ranking import DROPPED, RANKED_AT_MOST, gives_up, listing, marks, ranking_for, read_ranking  # fmt: skip
+from .settings import rank_rows as rank_rows_setting
+from .stays import Stays
+from .suppliers import Airline, FlightOffer, HotelOffer, Hotels
+from .wishes import Predicate, Translation, Wishes, read
 
-CAP = 64  # the most alternatives a plan holds
-LISTED = 100  # the most whole tickets shown to the order step; above it, each journey's offers
-FIRST = 10  # the most offers named by the order step to put first
-FIRST_PER_JOURNEY = 5  # the same, for each journey, when journeys are listed apart
 WIDEST = 3  # the most days either way of a day asked for, in a window searched by the Planner
-EVENT_BYTES = 524_288 - 4_096  # an event's data at most: 512 KB, less room for its envelope
 
 Ask = Callable[..., Awaitable[BaseModel]]
 
 log = logging.getLogger("PlannerAgent")
 
 
-class FlightsBrief(BaseModel):
-    """The limits of the flight search, each one written only for a wish stated as a must."""
+class GroupOffers(BaseModel):
+    """The offers found for one group of journeys, each covering every journey of the group."""
 
-    max_stops: int | None = Field(
-        ge=0, description="The most stops a journey may have: 0 for nonstop flights only. Null means no limit."  # fmt: skip
-    )
-    max_price: float | None = Field(
-        description="The most the whole ticket may cost, all travellers together. Null means no limit."  # fmt: skip
-    )
-    departure_dates: list[date | None] = Field(
-        description="Per journey in travel order, the one day allowed by a must within the "
-        "journey's window, or null where any day will do. Empty when no must names a day."
-    )
+    group: list[int]  # the journeys' indexes, 0 for the first
+    offers: list[FlightOffer]
 
 
-class StayBrief(BaseModel):
-    """The limits of the hotel search, each one written only for a wish stated as a must."""
+class Bought(BaseModel):
+    """One offer of an alternative (a ticket, or a stay), and the journeys covered by it (none
+    for a stay)."""
 
-    max_price: float | None = Field(
-        description="The most the whole stay may cost, every room and night together. Null means no limit."  # fmt: skip
-    )
-    area: str | None = Field(
-        description="A word required in the hotel's area, such as Alfama. Null means no limit."
-    )
-    check_in: date | None = Field(
-        description="The one day allowed by a must for the stay to begin, within its range. Null means any."
-    )
-    check_out: date | None = Field(
-        description="The one day allowed by a must for the stay to end, within its range. Null means any."
-    )
+    offer_id: str
+    group: list[int]
 
 
-NO_FLIGHTS_LIMIT = FlightsBrief(max_stops=None, max_price=None, departure_dates=[])
-NO_STAY_LIMIT = StayBrief(max_price=None, area=None, check_in=None, check_out=None)
+class ShownRow(BaseModel):
+    """A row as shown to the ranking: its code, and each variant open with the offers buying it."""
+
+    code: str
+    fares: dict[str, list[Bought]]
 
 
-class Choice(BaseModel):
-    """One offer to put first."""
+class Shortlist(BaseModel):
+    """The values passed by code from its steps to the rank node."""
 
-    code: str = Field(description="The offer's code, copied exactly as listed.")
-    reason: str = Field(description="One sentence on why this offer is put where it is.")
-
-
-class Order(BaseModel):
-    """The offers to put first, best first."""
-
-    choices: list[Choice]
+    rows: list[ShownRow]  # as listed to the ranking
+    request: dict[str, str | int]  # the ranking request's values
+    after: list[tuple[str | None, list[Bought]]]  # the rows shown, in code's order, each with its code; then the rows added for variety, with none
+    bases: dict[str, list[Bought]]  # the bases on the dates asked for
 
 
 class PlannerState(BaseModel):
     request: PlanRequested
     context: str = ""
-    briefed: bool = True  # false when the brief's model call failed, so no limit was written
     notes: list[str] = []  # sentences for the plan's note
     unavailable: str | None = None  # why the plan holds no alternative
-    flights_brief: FlightsBrief | None = None
-    stay_brief: StayBrief | None = None
-    asked_days: list[date] = []  # per journey, the day of the dates asked for
-    found: list[list[FlightOffer]] = []  # per journey, every offer found over its days
-    asked_stay: tuple[date, date] | None = None  # the nights asked for
-    stays: list[HotelOffer] = []  # every offer found over the stay's days
-    price_limit: Decimal | None = None  # a must on the price, while something meets it
     plan: PlanProposed | None = None
+    requests: int = 0  # the requests made to the supplier
+    translation: Translation | None = None  # None where the model gave no usable answer
+    shortlist: Shortlist | None = None
+    offers: list[GroupOffers] = []  # the flights specialist: every offer found, by group of journeys
+    stays: list[HotelOffer] = []  # the stays specialist: every offer found over the range
 
 
-def build_graph(*, ask: Ask, airline: Airline, hotels: Hotels, hydration: Hydration):
+def build_graph(*, ask: Ask, airline: Airline, hotels: Hotels, hydration: Hydration, rank_rows: int | None = None):  # fmt: skip
+    """The graph; `rank_rows` is PLANNER_RANK_ROWS, read from the environment where not given."""
+    limit = rank_rows_setting() if rank_rows is None else rank_rows
+
     async def route(state: PlannerState) -> dict:
         # The checkpoint is kept per item, so a new request starts from a clean state.
         fresh = PlannerState(request=state.request)
         fresh.context = await hydration.context_for(str(state.request.trip_id))
-        fresh.unavailable = _too_wide(state.request.wanted)
+        fresh.unavailable = _too_wide(state.request.wanted) or _too_many_journeys(state.request.wanted) or _too_many_searches(state.request)  # fmt: skip
         return {name: getattr(fresh, name) for name in PlannerState.model_fields if name != "request"}  # fmt: skip
 
     def specialist(state: PlannerState) -> str:
-        kind = "flights" if state.request.wanted.kind == "flights" else "stay"
-        return f"{kind}_rank" if state.unavailable else f"{kind}_planner"  # a window too wide: no search
-
-    async def flights_planner(state: PlannerState) -> dict:
-        brief, briefed = await _brief(ask, "brief_flights", FlightsBrief, NO_FLIGHTS_LIMIT, state)
-        return {"flights_brief": brief, "briefed": briefed}
-
-    async def stay_planner(state: PlannerState) -> dict:
-        brief, briefed = await _brief(ask, "brief_stay", StayBrief, NO_STAY_LIMIT, state)
-        return {"stay_brief": brief, "briefed": briefed}
+        kind = "flights" if state.request.wanted.kind == "flights" else "stays"
+        return f"{kind}_rank" if state.unavailable else f"{kind}_search"  # a window too wide: no search
 
     async def flights_search(state: PlannerState) -> dict:
         return await _search_flights(airline, state)
 
-    async def stay_search(state: PlannerState) -> dict:
-        return await _search_stays(hotels, state)
+    async def flights_planner(state: PlannerState) -> dict:
+        return await _translate(ask, state, FLIGHTS)
+
+    async def flights_candidates(state: PlannerState) -> dict:
+        # Seconds of work over many candidates, off the event loop: the activator's other lanes
+        # and the broker's heartbeats go on meanwhile.
+        return await asyncio.to_thread(_between, state, limit, FLIGHTS)
 
     async def flights_rank(state: PlannerState) -> dict:
-        return {"plan": await _rank_flights(ask, state)}
+        return {"plan": await _rank(ask, state, FLIGHTS)}
 
-    async def stay_rank(state: PlannerState) -> dict:
-        return {"plan": await _rank_stays(ask, state)}
+    async def stays_search(state: PlannerState) -> dict:
+        return await _search_stays(hotels, state)
+
+    async def stays_planner(state: PlannerState) -> dict:
+        return await _translate(ask, state, STAYS)
+
+    async def stays_rows(state: PlannerState) -> dict:
+        return await asyncio.to_thread(_between, state, limit, STAYS)
+
+    async def stays_rank(state: PlannerState) -> dict:
+        return {"plan": await _rank(ask, state, STAYS)}
 
     return (
         StateGraph(PlannerState)
         .add_node("route", route)
-        .add_node("flights_planner", flights_planner)
         .add_node("flights_search", flights_search)
         .add_node("flights_validator", _validate_flights)
+        .add_node("flights_planner", flights_planner)
+        .add_node("flights_candidates", flights_candidates)
         .add_node("flights_rank", flights_rank)
-        .add_node("stay_planner", stay_planner)
-        .add_node("stay_search", stay_search)
-        .add_node("stay_validator", _validate_stays)
-        .add_node("stay_rank", stay_rank)
+        .add_node("stays_search", stays_search)
+        .add_node("stays_validator", _validate_stays)
+        .add_node("stays_planner", stays_planner)
+        .add_node("stays_rows", stays_rows)
+        .add_node("stays_rank", stays_rank)
         .add_edge(START, "route")
-        .add_conditional_edges("route", specialist, ["flights_planner", "stay_planner", "flights_rank", "stay_rank"])  # fmt: skip
-        .add_edge("flights_planner", "flights_search")
+        .add_conditional_edges("route", specialist, ["flights_search", "stays_search", "flights_rank", "stays_rank"])  # fmt: skip
         .add_edge("flights_search", "flights_validator")
-        .add_edge("flights_validator", "flights_rank")
+        .add_conditional_edges("flights_validator", _found("flights_planner", "flights_rank"), ["flights_planner", "flights_rank"])  # fmt: skip
+        .add_edge("flights_planner", "flights_candidates")
+        .add_edge("flights_candidates", "flights_rank")
         .add_edge("flights_rank", END)
-        .add_edge("stay_planner", "stay_search")
-        .add_edge("stay_search", "stay_validator")
-        .add_edge("stay_validator", "stay_rank")
-        .add_edge("stay_rank", END)
+        .add_edge("stays_search", "stays_validator")
+        .add_conditional_edges("stays_validator", _found("stays_planner", "stays_rank"), ["stays_planner", "stays_rank"])  # fmt: skip
+        .add_edge("stays_planner", "stays_rows")
+        .add_edge("stays_rows", "stays_rank")
+        .add_edge("stays_rank", END)
         .compile(checkpointer=InMemorySaver())
     )
 
 
-# The planner nodes
+def _found(planner: str, rank: str) -> Callable[[PlannerState], str]:
+    """Nothing to plan: straight to the plan with no alternative and its reason."""
+    return lambda state: rank if state.unavailable else planner
 
 
-async def _brief(ask: Ask, prompt: str, answer: type, no_limit, state: PlannerState):
-    """The limits of the search from the wishes, or none where the model cannot be reached."""
-    request = state.request
-    try:
-        brief = await ask(
-            prompt,
-            answer,
-            request=json.dumps(data_of(request)),
-            meanings=meanings_of(PlanRequested),
-            context=state.context or "nothing",
-            preferences=request.preferences,
-        )
-    except Exception:  # every model of the chain failed: LiteLLM raises a plain Exception
-        log.exception("the brief of item %s of trip %s was written by rule", request.item, request.trip_id)  # fmt: skip
-        return no_limit, False
-    return brief, True
-
-
-# The flights specialist
+# 1, the search, and 2, the validator
 
 
 async def _search_flights(airline: Airline, state: PlannerState) -> dict:
-    request, brief = state.request, state.flights_brief
-    stops = 1 if brief.max_stops is None else brief.max_stops
-    party = (request.adults, request.children)
-    notes, found, asked_days = list(state.notes), [], []
-
-    async def search(journey: OriginDestination, days: list[date], max_stops: int) -> list[FlightOffer]:
-        offers = []
-        for day in days:
-            on_the_day = journey.model_copy(update={"departure_date": day, "days_before": None, "days_after": None})  # fmt: skip
-            offers += [o for o in await airline.search(on_the_day, *party, max_stops) if o.stops <= max_stops]  # fmt: skip
-        return offers
-
-    for number, journey in enumerate(request.wanted.journeys):
-        route = f"{journey.origin} to {journey.destination}"
-        days = _window(journey)
-        must = _at(brief.departure_dates, number)
-        searched = [must] if must in days else days
-        try:
-            offers = await search(journey, searched, stops)
-            if not offers and searched != days:
-                notes.append(f"No flight from {route} was found on {must}, the day asked for in the wishes, so every day of the window is planned.")  # fmt: skip
-                searched = days
-                offers = await search(journey, searched, stops)
-            if not offers and stops == 0:
-                notes.append(f"No nonstop flight from {route} was found, so the plan holds flights with a stop.")  # fmt: skip
-                offers = await search(journey, searched, 1)
-        except LookupError as refused:  # the airline's own reason for refusing the question
-            return {"unavailable": f"The airline refused to search {route}: {refused}", "notes": notes}  # fmt: skip
-        if not offers:
-            on = ", ".join(str(day) for day in searched)
-            return {"unavailable": f"The airline offered no flight from {route} on {on}.", "notes": notes}  # fmt: skip
-        found.append(offers)
-        asked_days.append(searched[0] if len(searched) == 1 else journey.departure_date)
-    return {"found": found, "asked_days": asked_days, "notes": notes}
+    request = state.request
+    journeys = request.wanted.journeys
+    try:
+        found = await flights.search(airline, request, candidates.splits(len(journeys)))
+    except LookupError as refused:  # the airline's own reason for refusing the question
+        route = " and ".join(f"{j.origin} to {j.destination}" for j in journeys)
+        return {"unavailable": f"The airline refused to search {route}: {refused}"}
+    offers = [GroupOffers(group=list(group), offers=found) for group, found in found.offers.items()]
+    notes = list(state.notes)
+    if len(journeys) > candidates.MOST_JOURNEYS_SPLIT:
+        notes.append(f"The item's {len(journeys)} journeys are covered in two ways only, one ticket for every journey or a one-way ticket for each, since the ways of dividing more than {candidates.MOST_JOURNEYS_SPLIT} journeys into tickets grow past any use.")  # fmt: skip
+    for k, journey in enumerate(journeys):
+        if not any(k in g.group and g.offers for g in offers):
+            on = ", ".join(str(day) for day in flights.window(journey))
+            return {"unavailable": f"The airline offered no flight from {journey.origin} to {journey.destination} on {on}.", "requests": found.requests, "notes": notes}  # fmt: skip
+    return {"offers": offers, "requests": found.requests, "notes": notes}
 
 
-async def _validate_flights(state: PlannerState) -> dict:
+def _validate_flights(state: PlannerState) -> dict:
     if state.unavailable:
         return {}
-    request, notes = state.request, list(state.notes)
-    now = datetime.now(UTC)
-    layers = [[offer for offer in offers if offer.valid_until > now] for offers in state.found]
-    for journey, layer in zip(request.wanted.journeys, layers, strict=True):
-        if not layer:
+    offers = [GroupOffers(group=g.group, offers=candidates.valid(g.offers)) for g in state.offers]
+    for k, journey in enumerate(state.request.wanted.journeys):
+        if not any(k in g.group and g.offers for g in offers):
             return {"unavailable": f"Every offer found from {journey.origin} to {journey.destination} has expired."}  # fmt: skip
-    search = _Search()
-    cheapest = await search.first(layers)
-    if cheapest is None and search.cut:
-        return {"unavailable": f"{search.note()} No ticket was found before the cut.", "notes": notes}  # fmt: skip
-    if cheapest is None:
-        return {"unavailable": "No ticket lines up: no flight found departs after the one before it lands."}  # fmt: skip
-    limit = _limit(state.flights_brief.max_price, notes)
-    if limit is not None and tickets.total(cheapest) > limit:
-        notes.append(f"No ticket was found for {limit} or less, the most allowed by the wishes, so dearer tickets are planned.")  # fmt: skip
-        limit = None
-    return {"found": layers, "price_limit": limit, "notes": notes}
-
-
-async def _rank_flights(ask: Ask, state: PlannerState) -> PlanProposed:
-    request = state.request
-    if state.unavailable:
-        return _plan(request, [], state.notes, state.unavailable)
-    notes, by_model = list(state.notes), None
-    layers = state.found
-    search = _Search()
-
-    def fits(ticket: tickets.Ticket) -> bool:
-        return state.price_limit is None or tickets.total(ticket) <= state.price_limit
-
-    asked = [[o for o in layer if o.departs.date() == day] for layer, day in zip(layers, state.asked_days, strict=True)]  # fmt: skip
-    nonstop = [[o for o in layer if o.stops == 0] for layer in asked]
-    musts = {
-        "cheapest": await search.first(asked, tickets.price, fits),
-        "fastest": await search.first(asked, tickets.minutes, fits),
-        "best value": await search.first(nonstop, tickets.price, fits),
-    }
-    item = _item_text(request)
-    whole = tickets.count(asked)
-    chosen: dict[tuple[str, ...], str] = {}  # per ticket put first, the model's reason
-    ordered: list[tickets.Ticket] = []
-    if 0 < whole <= LISTED:
-        listed = await search.take(asked, LISTED, tickets.price, fits)
-        codes = {f"T{n:02d}": ticket for n, ticket in enumerate(listed, start=1)}
-        if len(listed) > 1:
-            lines = [_ticket_line(code, ticket) for code, ticket in codes.items()]
-            prompt = "order" if len(listed) <= CAP else "order_cut"
-            order, by_model = await _order(ask, prompt, item=item, wishes=request.preferences, count=len(listed), offers="\n".join(lines), keep=FIRST, cap=CAP)  # fmt: skip
-            for choice in _named(order, codes, FIRST):
-                if tickets.ids(codes[choice.code]) not in chosen:
-                    chosen[tickets.ids(codes[choice.code])] = choice.reason
-                    ordered.append(codes[choice.code])
-        ordered += [ticket for ticket in listed if tickets.ids(ticket) not in chosen]
-    elif whole > LISTED:
-        codes = {f"J{j}-{n:02d}": offer for j, layer in enumerate(asked, start=1) for n, offer in enumerate(layer, start=1)}  # fmt: skip
-        lines = [_journey_line(code, offer) for code, offer in codes.items()]
-        order, by_model = await _order(ask, "order_journeys", item=item, wishes=request.preferences, journeys=len(asked), count=whole, offers="\n".join(lines), keep=FIRST_PER_JOURNEY)  # fmt: skip
-        named: list[list[FlightOffer]] = [[] for _ in asked]
-        for choice in order:
-            if choice.code in codes:
-                journey = int(choice.code[1:].split("-")[0]) - 1
-                if codes[choice.code] not in named[journey] and len(named[journey]) < FIRST_PER_JOURNEY:
-                    named[journey].append(codes[choice.code])
-        if any(named):
-            # For a journey with no offer named, every offer of the journey is used, cheapest first.
-            built_from = [offers or layer for offers, layer in zip(named, asked, strict=True)]
-            reason = BUILT_FROM_NAMED if all(named) else BUILT_FROM_NAMED_AND_CHEAPEST
-            for ticket in await search.take(built_from, CAP, tickets.price, fits):
-                chosen[tickets.ids(ticket)] = reason
-                ordered.append(ticket)
-        ordered += await search.take(asked, CAP, tickets.price, lambda t: fits(t) and tickets.ids(t) not in chosen)  # fmt: skip
-
-    # Across a window: the cheapest ticket of each other combination of dates, cheapest first.
-    on_other_days: list[tickets.Ticket] = []
-    if any(len(_window(journey)) > 1 for journey in request.wanted.journeys):
-        seen = {tuple(state.asked_days)}
-
-        def another_combination(ticket: tickets.Ticket) -> bool:
-            days = tuple(offer.departs.date() for offer in ticket)
-            if days in seen or not fits(ticket):
-                return False
-            seen.add(days)
-            return True
-
-        on_other_days = await search.take(layers, CAP, tickets.price, another_combination)
-
-    basis = {}
-    for name, ticket in musts.items():
-        if ticket is not None:
-            basis.setdefault(tickets.ids(ticket), name)
-    notes += _weighing(state.briefed, by_model, _writes_a_limit(state.flights_brief))
-    if search.cut:
-        notes.append(search.note())
-    sequence = ordered + on_other_days
-    present = {tickets.ids(ticket) for ticket in sequence}
-    sequence += [t for t in musts.values() if t is not None and tickets.ids(t) not in present]
-    on_the_dates = {tickets.ids(ticket) for ticket in ordered} | set(basis)
-    entries, placed = [], set()
-    for ticket in sequence:
-        key = tickets.ids(ticket)
-        if key in placed:
-            continue
-        placed.add(key)
-        on_asked = key in on_the_dates
-        alternative = _ticket_alternative(ticket, basis.get(key), chosen.get(key), on_asked)
-        entries.append(_Entry(alternative, key in basis))
-    return _plan(request, entries, notes)
-
-
-# The stays specialist
+    return {"offers": offers}
 
 
 async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
-    request, brief = state.request, state.stay_brief
+    request = state.request
     wanted = request.wanted
     notes = list(state.notes)
-    asked_rooms = rooms = wanted.rooms or 1
-    party = (request.adults, request.children)
-    ins = _days(wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)  # fmt: skip
-    outs = _days(wanted.earliest_check_out or wanted.check_out, wanted.latest_check_out or wanted.check_out)  # fmt: skip
-    if brief.check_in in ins or brief.check_out in outs:
-        limited_in = [brief.check_in] if brief.check_in in ins else ins
-        limited_out = [brief.check_out] if brief.check_out in outs else outs
-    else:
-        limited_in, limited_out = ins, outs
-
-    async def search(check_in: date, check_out: date) -> list[HotelOffer]:
-        nonlocal rooms
-        while True:
-            question = StayQuestion(city=wanted.city, check_in=check_in, check_out=check_out, rooms=rooms)
-            try:
-                return await hotels.availability(question, *party)
-            except TooFewRooms:
-                if rooms >= request.adults:
-                    raise
-                rooms += 1
-
-    nights = 0  # the pairs of days searched, each of one night or more
-
-    async def search_all(starts: list[date], ends: list[date], asked: tuple[date, date]) -> list[HotelOffer]:
-        nonlocal nights
-        pairs = [asked] + [(i, o) for i in starts for o in ends if o > i and (i, o) != asked]
-        offers = []
-        for check_in, check_out in pairs:
-            if check_out > check_in:
-                nights += 1
-                offers += await search(check_in, check_out)
-        return offers
-
-    asked = (_one(limited_in, wanted.check_in), _one(limited_out, wanted.check_out))
+    if wanted.check_out <= wanted.check_in or not stays.pairs(wanted):
+        return {"unavailable": f"The stay in {wanted.city} has no night: it ends on {wanted.check_out}, not after it begins on {wanted.check_in}."}  # fmt: skip
     try:
-        offers = await search_all(limited_in, limited_out, asked)
-        if not offers and (limited_in, limited_out) != (ins, outs):
-            notes.append(f"No room in {wanted.city} was found on the days asked for in the wishes, so every day of the stay's range is planned.")  # fmt: skip
-            asked = (wanted.check_in, wanted.check_out)
-            offers = await search_all(ins, outs, asked)
+        found = await stays.search(hotels, request)
     except LookupError as refused:  # the hotels' own reason, rooms too few included
-        return {"unavailable": f"The hotels refused to search {wanted.city}: {refused}", "notes": notes}  # fmt: skip
-    if rooms != asked_rooms:
-        notes.append(f"The stay is planned with {rooms} rooms: the hotels refused {asked_rooms} as too few for the travellers.")  # fmt: skip
-    if not nights:
-        return {"unavailable": f"The stay in {wanted.city} has no night: it ends on {wanted.check_out}, not after it begins on {wanted.check_in}.", "notes": notes}  # fmt: skip
-    if not offers:
-        first, last = min([*ins, wanted.check_in]), max([*outs, wanted.check_out])
-        return {"unavailable": f"The hotels offered no room in {wanted.city} from {first} to {last}.", "notes": notes}  # fmt: skip
-    return {"stays": offers, "asked_stay": asked, "notes": notes}
+        return {"unavailable": f"The hotels refused to search {wanted.city}: {refused}"}
+    asked_rooms = wanted.rooms or 1
+    if found.rooms != asked_rooms:
+        notes.append(f"The stay is planned with {found.rooms} rooms: the hotels refused {asked_rooms} as too few for the travellers.")  # fmt: skip
+    if not found.offers:
+        starts = stays.days(wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)  # fmt: skip
+        ends = stays.days(wanted.earliest_check_out or wanted.check_out, wanted.latest_check_out or wanted.check_out)  # fmt: skip
+        first, last = min([*starts, wanted.check_in]), max([*ends, wanted.check_out])
+        return {"unavailable": f"The hotels offered no room in {wanted.city} from {first} to {last}.", "notes": notes, "requests": found.requests}  # fmt: skip
+    return {"stays": found.offers, "notes": notes, "requests": found.requests}
 
 
 def _validate_stays(state: PlannerState) -> dict:
     if state.unavailable:
         return {}
-    request, brief, notes = state.request, state.stay_brief, list(state.notes)
     now = datetime.now(UTC)
     offers = [offer for offer in state.stays if offer.valid_until > now]
     if not offers:
-        return {"unavailable": f"Every offer found in {request.wanted.city} has expired."}
-    if brief.area:
-        in_area = [o for o in offers if brief.area.casefold() in f"{o.area} {o.hotel}".casefold()]
-        if in_area:
-            offers = in_area
-        else:
-            notes.append(f"No hotel was found in {brief.area}, as the wishes asked, so hotels in every area are planned.")  # fmt: skip
-    limit = _limit(brief.max_price, notes)
-    if limit is not None:
-        within = [o for o in offers if o.total.amount <= limit]
-        if within:
-            offers = within
-        else:
-            notes.append(f"No stay was found for {limit} or less, the most allowed by the wishes, so dearer stays are planned.")  # fmt: skip
-    return {"stays": offers, "notes": notes}
+        return {"unavailable": f"Every offer found in {state.request.wanted.city} has expired."}
+    return {"stays": offers}
 
 
-async def _rank_stays(ask: Ask, state: PlannerState) -> PlanProposed:
+# 3, the translation
+
+
+async def _translate(ask: Ask, state: PlannerState, specialist: "Specialist") -> dict:
+    """The wishes as four lists for code, or none where the model gives no usable answer."""
     request = state.request
-    if state.unavailable:
-        return _plan(request, [], state.notes, state.unavailable)
-    notes, by_model = list(state.notes), None
-    check_in, check_out = state.asked_stay
-
-    def on_the_dates(offer: HotelOffer) -> bool:
-        return (offer.check_in, offer.check_out) == (check_in, check_out)
-
-    listed = sorted((o for o in state.stays if on_the_dates(o)), key=_stay_price)
-    four_stars = [o for o in listed if o.stars >= 4]
-    musts = {
-        "cheapest": listed[0] if listed else None,
-        "best value": min(four_stars, key=_stay_price) if four_stars else None,
-    }
-    chosen: dict[str, str] = {}
-    ordered: list[HotelOffer] = []
-    if len(listed) > 1:
-        codes = {f"S{n:02d}": offer for n, offer in enumerate(listed, start=1)}
-        lines = [_stay_line(code, offer) for code, offer in codes.items()]
-        prompt = "order" if len(listed) <= CAP else "order_cut"
-        order, by_model = await _order(ask, prompt, item=_item_text(request), wishes=request.preferences, count=len(listed), offers="\n".join(lines), keep=FIRST, cap=CAP)  # fmt: skip
-        for choice in _named(order, codes, FIRST):
-            if codes[choice.code].offer_id not in chosen:
-                chosen[codes[choice.code].offer_id] = choice.reason
-                ordered.append(codes[choice.code])
-    ordered += [offer for offer in listed if offer.offer_id not in chosen]
-    notes += _weighing(state.briefed, by_model, _writes_a_limit(state.stay_brief))
-
-    def distance(offer: HotelOffer) -> int:
-        return abs((offer.check_in - check_in).days) + abs((offer.check_out - check_out).days)
-
-    # Across the range of days: every hotel, nearest the dates asked for first, then by price.
-    on_other_days = sorted((o for o in state.stays if not on_the_dates(o)), key=lambda o: (distance(o), o.total.amount))  # fmt: skip
-    basis = {}
-    for name, offer in musts.items():
-        if offer is not None:
-            basis.setdefault(offer.offer_id, name)
-    entries = []
-    for offer in ordered + on_other_days:
-        alternative = _stay_alternative(offer, basis.get(offer.offer_id), chosen.get(offer.offer_id), on_the_dates(offer))  # fmt: skip
-        entries.append(_Entry(alternative, offer.offer_id in basis))
-    return _plan(request, entries, notes)
-
-
-# The order step
-
-
-async def _order(ask: Ask, prompt: str, **variables) -> tuple[list[Choice], bool]:
-    """The offers named by the model to put first, and true; none, and false, where it cannot be reached."""
     try:
-        order = await ask(prompt, Order, **variables)
-    except Exception:  # every model of the chain failed: LiteLLM raises a plain Exception
-        log.exception("the order was set by price, since the model could not be reached")
-        return [], False
-    return order.choices, True
+        translation = await ask(
+            specialist.translate,
+            Translation,
+            context=state.context or "nothing",
+            wishes=request.preferences,
+            **specialist.translation_variables(state),
+        )
+    except Exception:  # every model of the chain failed (LiteLLM raises a plain Exception), or its answer could not be read
+        log.exception("the wishes of item %s of trip %s were not translated", request.item, request.trip_id)  # fmt: skip
+        return {"translation": None, "notes": [*state.notes, NOT_TRANSLATED]}
+    return {"translation": translation}
 
 
-def _named(order: list[Choice], codes: dict, n: int) -> list[Choice]:
-    """The first n choices naming a listed code, each code once: a code never listed is passed over first."""  # fmt: skip
-    named: dict[str, Choice] = {}
-    for choice in order:
-        if choice.code in codes and choice.code not in named:
-            named[choice.code] = choice
-    return list(named.values())[:n]
+def _flights_translation(state: PlannerState) -> dict:
+    request = state.request
+    every = [offer for g in state.offers for offer in g.offers]
+    of = candidates.splits(len(request.wanted.journeys))
+    return {
+        "vocabulary": ", ".join(flights.VOCABULARY),
+        "currency": every[0].price.currency,
+        "item": flights.item_text(request),
+        "fares": flights.fares_text(every),
+        "schema": flights.schema(request, of, _by_group(state.offers)).text(every[0].price.currency),
+    }
 
 
-def _weighing(briefed: bool, by_model: bool | None, limited: bool) -> list[str]:
-    """The note's sentences on the two model steps, said only when one of them failed.
+def _stays_translation(state: PlannerState) -> dict:
+    offers = state.stays
+    currency = offers[0].total.currency
+    return {
+        "vocabulary": ", ".join(stays.VOCABULARY),
+        "currency": currency,
+        "item": stays.item_text(state.request, offers[0].rooms),
+        "rate_plans": stays.rate_plans_text(offers),
+        "schema": Stays(state.request, offers).schema(offers).text(currency),
+    }
 
-    `by_model` is None where the order step was not asked, with one offer or none to order.
+
+# 4, code, in between
+
+
+@dataclass
+class Funnel:
+    """What code did between the two model steps for one item, step by step.
+
+    The rank node is built from it, and the Planner's evaluation reads it to find the step
+    losing a right answer.
     """
-    if briefed and by_model is not False:
-        return []
-    if not briefed:
-        said = [BRIEF_NOT_WEIGHED]
-    else:
-        said = [LIMITS_APPLIED if limited else NO_LIMIT_SET]
-    if by_model is False:
-        said.append(ORDER_NOT_WEIGHED)
-    elif by_model:
-        said.append(ORDER_WEIGHED)
+
+    wishes: Wishes
+    candidates: Any  # the specialist's candidates (`narrowing.Candidates`)
+    passed: list = None  # the candidates or stays left by the hard filter
+    remaining: list = None  # the same after the price check (for a stay, the same list)
+    applied: list[Predicate] = None
+    set_aside: list[Predicate] = None
+    rows: list[Row] = None  # every row of the remaining candidates or stays, listed by day
+    narrowed: Narrowed = None
+    before: int | None = None  # flights: the candidates made by the offers, where above MOST_CANDIDATES
+    groups_reduced: bool = False  # flights: the tickets of several journeys reduced too, under the bound
+    price_check: Counter | None = None
+    unavailable: str | None = None
+
+
+def flights_funnel(request: PlanRequested, offers: list[GroupOffers], translation: Translation | None, limit: int) -> Funnel:  # fmt: skip
+    """The flights specialist's code between the two model calls, in order."""
+    journeys = len(request.wanted.journeys)
+    of = candidates.splits(journeys)
+    found = _by_group(offers)
+    wishes = read(translation, flights.schema(request, of, found), flights.VOCABULARY)
+    # A wish naming the number of tickets: each number of tickets keeps its cheapest, a row of its own.
+    by_tickets = any(p.field.name == "tickets" for p in wishes.soft_predicates()) or any(k.field.name == "tickets" for k in wishes.keys)  # fmt: skip
+    specialist = Flights(request, by_tickets)
+    funnel = Funnel(wishes, specialist)
+
+    # The hard filter on the offers: a predicate leaving no candidate is set aside.
+    def offers_passing(offers, predicate):
+        test = specialist.leg_passes(predicate)
+        return {group: [legs for legs in bought if all(map(test, legs))] for group, bought in offers.items()}  # fmt: skip
+
+    def no_candidate(offers) -> bool:
+        return not any(candidates.count(split, offers) for split in of)
+
+    on_journeys = [p for p in wishes.hard if p.field.level == "journey"]
+    found, applied, set_aside = hard_filter(found, on_journeys, offers_passing, no_candidate)
+    funnel.applied, funnel.set_aside = applied, set_aside
+    lines_up = f"No choice of flights lines up: no flight found departs {_hours(candidates.SHORTEST_STOPOVER)} or more after the one before it lands."  # fmt: skip
+    if no_candidate(found):
+        funnel.unavailable = lines_up
+        return funnel
+
+    # The bound on candidates, then every candidate, each way of buying the same flights kept.
+    bounded = candidates.bound(of, found, specialist.best_first(wishes))
+    found, funnel.before, funnel.groups_reduced = bounded.offers, bounded.before, bounded.groups_reduced  # fmt: skip
+    every = candidates.build(of, found)
+    if not every:
+        funnel.unavailable = lines_up
+        return funnel
+
+    # The hard filter on the candidates, then the price check among the candidates left: a
+    # way of buying wanted as a must is never lost to a cheaper one.
+    def candidates_passing(open_candidates, predicate):
+        test = specialist.passes(predicate)
+        return [c for c in open_candidates if test(c)]
+
+    on_item = [p for p in wishes.hard if p.field.level == "item"]
+    funnel.passed, applied_too, set_aside_too = hard_filter(every, on_item, candidates_passing, lambda c: not c)  # fmt: skip
+    funnel.applied += applied_too
+    funnel.set_aside += set_aside_too
+    built = candidates.cheaper(funnel.passed, by_tickets)
+    funnel.remaining, funnel.price_check = built.candidates, built.price_check
+
+    # The rows, the fork, and the cut.
+    funnel.rows = specialist.rows(funnel.remaining)
+    funnel.narrowed = narrow(funnel.rows, limit, wishes, specialist)
+    return funnel
+
+
+def stays_funnel(request: PlanRequested, offers: list[HotelOffer], translation: Translation | None, limit: int) -> Funnel:  # fmt: skip
+    """The stays specialist's code between the two model calls, in order."""
+    specialist = Stays(request, offers)
+    funnel = Funnel(read(translation, specialist.schema(offers), stays.VOCABULARY), specialist)
+
+    def passing(found, predicate):
+        test = specialist.passes(predicate)
+        return [offer for offer in found if test(offer)]
+
+    funnel.passed, funnel.applied, funnel.set_aside = hard_filter(offers, funnel.wishes.hard, passing, lambda kept: not kept)  # fmt: skip
+    funnel.remaining = funnel.passed
+    funnel.rows = specialist.rows(funnel.remaining)
+    funnel.narrowed = narrow(funnel.rows, limit, funnel.wishes, specialist)
+    return funnel
+
+
+def _between(state: PlannerState, limit: int, specialist: "Specialist") -> dict:
+    """Every step of code between the two model calls, in order, and the ranking's request."""
+    request = state.request
+    funnel = specialist.funnel(state, limit)
+    notes = list(state.notes)
+    if funnel.unavailable:
+        return {"unavailable": funnel.unavailable, "notes": notes}
+    wishes, narrowed, specialist_candidates = funnel.wishes, funnel.narrowed, funnel.candidates
+
+    width = max(2, len(str(len(narrowed.rows))))
+    shown = {f"R{n:0{width}d}": row for n, row in enumerate(narrowed.rows, start=1)}
+    predicates = wishes.soft_predicates()
+    lines = [specialist.line(state, specialist_candidates, code, row, marks(row, predicates, specialist_candidates.passes)) for code, row in shown.items()]  # fmt: skip
+
+    # Code's order of the rows shown, each in its best variant.
+    in_shown = CodesOrder(narrowed.rows, wishes, specialist_candidates)
+    after = [(code, in_shown.best(row)) for code, row in sorted(shown.items(), key=lambda kv: in_shown.row(kv[1]))]  # fmt: skip
+    notes += _code_notes(wishes, funnel, specialist.words)
+
+    # Above the limit, the plan's places left, filled for variety from the open rows not shown.
+    if narrowed.measures is not None:
+        listed = {id(row) for row in narrowed.rows}
+        others = [row for row in variety.balanced(funnel.rows, narrowed.measures) if id(row) not in listed]  # fmt: skip
+        in_others = CodesOrder(others, wishes, specialist_candidates)
+        added, covered = variety.fill([v for _, v in after], [in_others.best(row) for row in others], plan.CAP, specialist_candidates)  # fmt: skip
+        after += [(None, v) for v in added]
+        if added:
+            notes.append(_fill_noted(specialist.words.filled, covered))
+
+    log.info(
+        "item %s of trip %s: %d requests, %d %s after the hard filter (price check %s), %d rows, %d ranked",  # fmt: skip
+        request.item, request.trip_id, state.requests, len(funnel.passed), specialist.words.many, dict(funnel.price_check or {}), len(funnel.rows), len(shown),  # fmt: skip
+    )
+    bought = specialist.bought
+    return {
+        "notes": notes,
+        "shortlist": Shortlist(
+            rows=[ShownRow(code=code, fares={label: bought(v) for label, v in row.variants.items()}) for code, row in shown.items()],  # fmt: skip
+            request={
+                "keep": RANKED_AT_MOST,
+                **specialist.ranking_variables(state),
+                "wishes": request.preferences,
+                "hard": "; ".join(p.words() for p in funnel.applied) or "none",
+                "set_aside": "; ".join(p.words() for p in funnel.set_aside) or "none",
+                "soft": "\n".join(f"- {soft.words()}" for soft in wishes.soft) or "- none stated",
+                "applied": "none",  # no soft predicate is applied as a filter
+                "order": "; ".join(f"{n}. {key.words()}" for n, key in enumerate(wishes.keys, start=1)) or "none stated",  # fmt: skip
+                "dismissed": ", ".join(wishes.dismissed) or "none stated",
+                "open": narrowed.open,
+                "cut": _cut_told(narrowed, specialist.words.rows),
+                "count": len(shown),
+                "listing": listing(wishes.keys),
+                "lines": "\n".join(lines),
+            },
+            after=[(code, bought(v)) for code, v in after],
+            bases={basis: bought(v) for basis, v in specialist.bases(funnel.remaining, specialist_candidates.asked).items()},  # fmt: skip
+        ),
+    }
+
+
+BEST_FIRST = "the best on each of these first, then the most balanced"  # the cut, above the limit
+
+
+def _unbeaten_words(narrowed: Narrowed) -> str:
+    """The words for the choices kept by the cut, with its concerns, each named once."""
+    names = list(dict.fromkeys(narrowed.measures.concerns))
+    return f"beaten by no other choice on {', '.join(names[:-1])} and {names[-1]} together"
+
+
+def _cut_told(narrowed: Narrowed, rows: str) -> str:
+    """The ranking request's `cut` value: none where every open row is listed; where the cut
+    was made, still none kept by code's order, and the rows kept by the cut instead."""
+    if narrowed.measures is None:
+        return "none"
+    kept = len(narrowed.rows)
+    if kept < narrowed.unbeaten_rows:
+        return f"none; instead, code kept {kept} of the {narrowed.unbeaten_rows:,} {rows} {_unbeaten_words(narrowed)}: {BEST_FIRST}"  # fmt: skip
+    return f"none; instead, code kept the {kept} {rows} {_unbeaten_words(narrowed)}"
+
+
+def _cut_noted(narrowed: Narrowed, rows: str) -> str:
+    """The note's sentence on the cut, where it was made."""
+    kept = len(narrowed.rows)
+    if kept < narrowed.unbeaten_rows:
+        return f"Of {narrowed.open:,} {rows} open, {narrowed.unbeaten_rows:,} were {_unbeaten_words(narrowed)}; code kept {kept} of them for the model to rank: {BEST_FIRST}."  # fmt: skip
+    return f"Of {narrowed.open:,} {rows} open, code kept the {kept} {_unbeaten_words(narrowed)}, for the model to rank."  # fmt: skip
+
+
+def _fill_noted(sentence: str, covered: bool) -> str:
+    """The note's sentence on the places filled for variety, in the specialist's words: with
+    "as many as fit" where a value of an axis found no place in the plan."""
+    return sentence.format(places=plan.CAP, fit="" if covered else ", as many as fit")
+
+
+def _code_notes(wishes: Wishes, funnel: Funnel, words: "Words") -> list[str]:
+    """The note's sentences on what code did."""
+    narrowed = funnel.narrowed
+    said = [f"No {words.one} met this must of the wishes, so it was set aside: {p.words()}." for p in funnel.set_aside]  # fmt: skip
+    if wishes.invalid:
+        n = wishes.invalid
+        said.append(f"{n} of the filters, orderings, and terms said not to matter, as written from the wishes, did not fit the offers' fields or the terms open to dismissal and {'was' if n == 1 else 'were'} dropped.")  # fmt: skip
+    if narrowed.measures is not None:
+        said.append(_cut_noted(narrowed, words.rows))
+    if funnel.before is not None:
+        made = f"The offers found make {funnel.before:,} candidates, more than the {candidates.MOST_CANDIDATES:,} built for one item, so code kept"  # fmt: skip
+        if funnel.groups_reduced:
+            said.append(f"{made} the best one-way ticket of each journey by code's order, then the best tickets of each group of journeys, as many as fit.")  # fmt: skip
+        else:
+            said.append(f"{made} the best one-way tickets of each journey by code's order, as many as fit.")  # fmt: skip
     return said
 
 
-def _writes_a_limit(brief: FlightsBrief | StayBrief) -> bool:
-    values = brief.model_dump().values()
-    return any(any(v is not None for v in value) if isinstance(value, list) else value is not None for value in values)  # fmt: skip
+# 5, the ranking, and the plan
 
 
-class _Search:
-    """The ticket searches of one node, each run off the event loop, and whether one was cut.
+async def _rank(ask: Ask, state: PlannerState, specialist: "Specialist") -> PlanProposed:
+    request, words = state.request, specialist.words
+    if state.unavailable:
+        return plan.plan(request, [], state.notes, state.unavailable)
+    notes, shortlist = list(state.notes), state.shortlist
+    rows = {row.code: Row(row.code, {fare: bought for fare, bought in row.fares.items()}) for row in shortlist.rows}  # fmt: skip
+    ranking = None
+    if len(rows) > 1:
+        try:
+            codes = [variant for row in rows.values() for variant in variant_codes(row.key, row).values()]  # fmt: skip
+            ranking = await ask(specialist.rank, ranking_for(codes), **shortlist.request)
+        except Exception:  # every model of the chain failed (LiteLLM raises a plain Exception), or its answer could not be read
+            log.exception("the rows of item %s of trip %s were not ranked", request.item, request.trip_id)  # fmt: skip
+            notes.append(words.not_ranked)
+    entries, dropped = read_ranking(ranking, rows)
+    if dropped:
+        log.warning("item %s of trip %s: entries of the ranking dropped: %s", request.item, request.trip_id, dict(dropped))  # fmt: skip
+    if ranking is not None and not entries:  # the model answered, and named no row usable
+        notes += [words.not_ranked, _unusable(dropped)]
 
-    A search of many journeys over a window may take seconds; on a worker thread it leaves
-    the event loop free for the activator's other lanes and the broker's heartbeats.
-    `asyncio.to_thread` copies the activation's context into the thread.
-    """
+    item = specialist.item(state)
+    basis: dict[tuple[str, ...], str] = {}
+    for name, bought in shortlist.bases.items():  # one alternative may be the cheapest and the fastest
+        basis.setdefault(_ids(bought), name)
+    placed: list[plan.Entry] = []
+    seen: set[tuple[str, ...]] = set()
 
-    def __init__(self) -> None:
-        self.cut = False
+    def add(bought: list[Bought], label: str, rationale: str) -> None:
+        ids = _ids(bought)
+        if ids in seen:
+            return
+        seen.add(ids)
+        offered, total = item(bought)
+        name = basis.get(ids)
+        alternative = Alternative(
+            basis=name or "other",
+            label=LABEL[name] if name else label,
+            rationale=rationale if label == RANKED_LABEL or not name else words.rationale[name],
+            offered=offered,
+            total=total,
+        )
+        placed.append(plan.Entry(alternative, name is not None))
 
-    def _stopped(self) -> None:
-        self.cut = True
-
-    async def first(self, layers, cost: tickets.Cost = tickets.price, accept=lambda t: True) -> tickets.Ticket | None:  # fmt: skip
-        return await asyncio.to_thread(tickets.first, layers, cost, accept, self._stopped)
-
-    async def take(self, layers, n: int, cost: tickets.Cost, accept) -> list[tickets.Ticket]:
-        def taken() -> list[tickets.Ticket]:
-            return tickets.take(tickets.cheapest_first(layers, cost, accept, self._stopped), n)
-
-        return await asyncio.to_thread(taken)
-
-    @staticmethod
-    def note() -> str:
-        return f"The search for tickets was cut after {tickets.MOST_STEPS:,} steps, so tickets built from the offers found may be missing from the plan."  # fmt: skip
+    for n, entry in enumerate(entries, start=1):
+        add(entry.candidate, RANKED_LABEL, _ranked_rationale(n, len(rows), entry.gives_up))
+    named = {entry.code for entry in entries}
+    for code, bought in shortlist.after:
+        if code is None or code not in named:
+            add(bought, words.another, words.in_codes_order)
+    for bought in shortlist.bases.values():
+        add(bought, words.another, words.in_codes_order)
+    return plan.plan(request, placed, notes, open_rows=(shortlist.request["open"], words.rows))
 
 
-# Alternatives, and the plan
+REASONS = {
+    "unknown_code": "naming a code not shown",
+    "repeated": "naming a row already named",
+    "past_limit": f"past the first {RANKED_AT_MOST}",
+}
 
 
-BRIEF_NOT_WEIGHED = "The travellers' wishes were not weighed for the search: the model could not be reached, so no limit was written."  # fmt: skip
-LIMITS_APPLIED = "The search's limits were written from the wishes and applied."
-NO_LIMIT_SET = "The brief, written from the wishes, set no limit on the search."
-ORDER_NOT_WEIGHED = "The travellers' wishes were not weighed for the order: the model could not be reached, so the offers are ordered by price."  # fmt: skip
-ORDER_WEIGHED = "The offers named by the model for the wishes are put first, and the others follow cheapest first."  # fmt: skip
-BUILT_FROM_NAMED = "A ticket of the flights named first by the model for the travellers' wishes."
-BUILT_FROM_NAMED_AND_CHEAPEST = "A ticket of the flights named first by the model for the travellers' wishes; on a journey with no flight named, its flights are taken cheapest first."  # fmt: skip
+def _unusable(dropped: Counter) -> str:
+    """The note's sentence on a ranking naming no row usable: how many of its entries were
+    dropped, and why, by the counts kept when it was read."""
+    n = sum(dropped[reason] for reason in DROPPED)
+    if not n:
+        return "The model's ranking named no row."
+    why = [f"{dropped[reason]} {REASONS[reason]}" for reason in DROPPED if dropped[reason]]
+    listed = why[0] if len(why) == 1 else f"{', '.join(why[:-1])} and {why[-1]}"
+    return f"The model's ranking named no row usable: {n} {'entry' if n == 1 else 'entries'} of it {'was' if n == 1 else 'were'} dropped, {listed}."  # fmt: skip
+
+
+def _ranked_rationale(n: int, shown: int, said: str) -> str:
+    """The model's place for the row, and what it gives up in the model's words, a figure
+    included: the words are the model's, and every fact of the alternative is code's."""
+    rationale = f"Ranked {n} of {shown} by the model for the travellers' wishes."
+    if said.strip():
+        rationale += f" It gives up: {gives_up(said)}"
+    return rationale
+
+
+def _by_group(offers: list[GroupOffers]) -> candidates.Offers:
+    return {tuple(g.group): [candidates.legs_of(offer, tuple(g.group)) for offer in g.offers] for g in offers}  # fmt: skip
+
+
+def _candidate_bought(candidate: candidates.Candidate) -> list[Bought]:
+    return [Bought(offer_id=offer.offer_id, group=list(group)) for offer, group in zip(candidate.offers, candidate.split, strict=True)]  # fmt: skip
+
+
+def _stay_bought(offer: HotelOffer) -> list[Bought]:
+    return [Bought(offer_id=offer.offer_id, group=[])]
+
+
+def _ids(bought: list[Bought]) -> tuple[tuple[tuple[int, ...], str], ...]:
+    """An alternative by its offers, each by its group and its id."""
+    return tuple((tuple(b.group), b.offer_id) for b in bought)
+
+
+def _flights_of(state: PlannerState):
+    """Each offer found by its group and its id: an id alone may name offers of two groups."""
+    index = {(tuple(g.group), offer.offer_id): offer for g in state.offers for offer in g.offers}
+    return lambda bought: flights.flights_item([(index[(tuple(b.group), b.offer_id)], tuple(b.group)) for b in bought])  # fmt: skip
+
+
+def _stay_of(state: PlannerState):
+    index = {offer.offer_id: offer for offer in state.stays}
+    return lambda bought: stays.stay_item(index[bought[0].offer_id])
+
+
+# The words of each specialist's plan, and the specialists
+
+
+NOT_TRANSLATED = "The travellers' wishes were not weighed for the filters: the model gave no usable answer, so code wrote no filter and no ordering of theirs."  # fmt: skip
+NOT_RANKED = "The travellers' wishes were not weighed in the ranking: the model gave no usable answer, so the choices of flights are in code's order, the travellers' own ordering first, then price against convenience."  # fmt: skip
+STAYS_NOT_RANKED = "The travellers' wishes were not weighed in the ranking: the model gave no usable answer, so the stays are in code's order, the travellers' own ordering first, then price against convenience."  # fmt: skip
+RANKED_LABEL = "Put first for the wishes"
+IN_CODES_ORDER = "Another choice of flights, in code's order: the travellers' own ordering first, then price against convenience."  # fmt: skip
+STAYS_IN_CODES_ORDER = "Another stay, in code's order: the travellers' own ordering first, then price against convenience."  # fmt: skip
+# The note's sentence on the plan's variety, with {places} and {fit} left open
+FILLED = "Then, for Booking, up to the plan's {places} alternatives: one choice for each departure time of day (in three-hour bands, each journey), airline, airport and pair of days not yet among those above, these taking turns in that order{fit}, then the next choices that are not near-copies of one above (the same airlines and days, every departure within an hour, the price within 2 percent); each the most balanced of those left on price, convenience and the soft wishes together, every measure scaled and summed, with no weights."  # fmt: skip
+STAYS_FILLED = "Then, for Booking, up to the plan's {places} alternatives: one stay for each hotel and pair of dates not yet among those above, the two taking turns{fit}, then the next stays; each the most balanced of those left on price, stars, dates, nights, terms and the soft wishes together, every measure scaled and summed, with no weights."  # fmt: skip
 RATIONALE = {
     "cheapest": "The lowest total of every alternative on the dates asked for.",
-    "fastest": "The least time travelling of every ticket on the dates asked for.",
-    "best value": "The cheapest ticket on the dates asked for with every journey nonstop.",
-    "rest": "Another offer found, after the ones put first, cheapest first.",
-    "other days": "The cheapest ticket for these days of the window.",
+    "fastest": "The least time travelling of every choice of flights on the dates asked for.",
+    "best value": "The cheapest flights on the dates asked for with every journey nonstop.",
 }
-STAY_RATIONALE = {
-    **RATIONALE,
+STAYS_RATIONALE = {
+    "cheapest": "The lowest total of every stay on the dates asked for.",
     "best value": "The cheapest stay of four stars or more on the dates asked for.",
-    "other days": "An offer for other days of the stay's range, nearest the dates asked for first.",
 }
 LABEL = {"cheapest": "Cheapest", "fastest": "Fastest", "best value": "Best value"}
 
 
-@dataclass
-class _Entry:
-    alternative: Alternative
-    must: bool  # the cheapest, the fastest, or the best value on the dates asked for
+@dataclass(frozen=True)
+class Words:
+    one: str  # one alternative, such as "stay"
+    many: str  # the candidates, as the log names them
+    rows: str  # the rows, as the note names them
+    another: str  # the label of an alternative neither ranked nor a basis
+    in_codes_order: str
+    filled: str  # the note's sentence on the places filled for variety
+    not_ranked: str
+    rationale: dict[str, str]
 
 
-def _ticket_alternative(ticket, basis: str | None, reason: str | None, on_asked: bool) -> Alternative:
-    days = " and ".join(str(offer.departs.date()) for offer in ticket)
-    if basis:
-        label = LABEL[basis]
-    elif reason:
-        label = "Put first for the wishes"
-    else:
-        label = "Another offer" if on_asked else f"Cheapest departing {days}"
-    rationale = reason or RATIONALE[basis or ("rest" if on_asked else "other days")]
-    flights = [
-        FlightItem(segments=offer.segments, fare_conditions=offer.fare_conditions, offer=_offer(offer, offer.price))  # fmt: skip
-        for offer in ticket
-    ]
-    currency = ticket[0].price.currency
-    return Alternative(
-        basis=basis or "other",
-        label=label,
-        rationale=rationale,
-        offered=Ticket(kind="flights", flights=flights),
-        total=Money(amount=tickets.total(ticket), currency=currency),
-    )
+@dataclass(frozen=True)
+class Specialist:
+    """What differs between the two specialists, around the shared pipeline."""
+
+    translate: str  # the translation's prompt
+    rank: str  # the ranking's prompt; its typed answer is built for each call (`ranking_for`)
+    words: Words
+    translation_variables: Callable[[PlannerState], dict]
+    funnel: Callable[[PlannerState, int], Funnel]
+    line: Callable[[PlannerState, Any, str, Row, str], str]  # the state, the candidates, a code, a row, its marks
+    ranking_variables: Callable[[PlannerState], dict]
+    bases: Callable[[list, Any], dict]  # the candidates or stays left, and the dates asked for
+    bought: Callable[[Any], list[Bought]]
+    item: Callable[[PlannerState], Callable[[list[Bought]], tuple]]
 
 
-def _stay_alternative(offer: HotelOffer, basis: str | None, reason: str | None, on_asked: bool) -> Alternative:  # fmt: skip
-    if basis:
-        label = LABEL[basis]
-    elif reason:
-        label = "Put first for the wishes"
-    else:
-        label = "Another offer" if on_asked else f"From {offer.check_in} to {offer.check_out}"
-    stay = StayItem(
-        kind="stay",
-        city=offer.city,
-        hotel=offer.hotel,
-        rooms=offer.rooms,
-        room=offer.room,
-        check_in=offer.check_in,
-        check_out=offer.check_out,
-        rate_plan=offer.rate_plan,
-        cancellation=offer.cancellation,
-        offer=_offer(offer, offer.total),
-        backup=None,
-    )
-    return Alternative(
-        basis=basis or "other",
-        label=label,
-        rationale=reason or STAY_RATIONALE[basis or ("rest" if on_asked else "other days")],
-        offered=stay,
-        total=offer.total,
-    )
+def _flights_ranking(state: PlannerState) -> dict:
+    every = [offer for g in state.offers for offer in g.offers]
+    return {"currency": every[0].price.currency, "item": flights.item_text(state.request), "fares": flights.fares_text(every)}  # fmt: skip
 
 
-def _plan(request: PlanRequested, entries: list[_Entry], notes: list[str], unavailable: str | None = None) -> PlanProposed:  # fmt: skip
-    """The plan: at most CAP alternatives, and no larger than an event.
-
-    Past either limit, alternatives are dropped from the end of the list, and the cheapest,
-    the fastest, and the best value on the dates asked for are kept wherever they stand.
-    """
-    note = " ".join(dict.fromkeys(notes)) or None
-
-    def plan_of(kept: list[_Entry], reason: str | None = None) -> PlanProposed:
-        return PlanProposed(
-            trip_id=request.trip_id,
-            item=request.item,
-            request_id=request.request_id,
-            alternatives=[entry.alternative for entry in kept],
-            unavailable_reason=reason,
-            note=note,
-        )
-
-    if unavailable or not entries:
-        return plan_of([], unavailable or "Nothing was found for this item.")
-    n = min(CAP, len(entries))
-    if not _fits(plan_of(_kept(entries, n))):
-        largest, smallest = n, 0  # the plan of `smallest` fits, the plan of `largest` does not
-        while largest - smallest > 1:
-            middle = (largest + smallest) // 2
-            largest, smallest = (largest, middle) if _fits(plan_of(_kept(entries, middle))) else (middle, smallest)  # fmt: skip
-        log.warning(
-            "item %s of trip %s: %d alternatives dropped from the end, so the plan fits in an event",
-            request.item, request.trip_id, n - smallest,
-        )  # fmt: skip
-        n = smallest
-    if n == 0:
-        return plan_of([], "A single alternative of this item is larger than the size an event may have.")  # fmt: skip
-    return plan_of(_kept(entries, n))
+def _stays_ranking(state: PlannerState) -> dict:
+    offers = state.stays
+    return {"currency": offers[0].total.currency, "item": stays.item_text(state.request, offers[0].rooms), "rate_plans": stays.rate_plans_text(offers)}  # fmt: skip
 
 
-def _kept(entries: list[_Entry], n: int) -> list[_Entry]:
-    """The first n entries of the list, the three on the dates asked for kept first."""
-    musts = [entry for entry in entries if entry.must][:n]
-    others = [entry for entry in entries if not entry.must][: n - len(musts)]
-    kept = {id(entry) for entry in musts + others}
-    return [entry for entry in entries if id(entry) in kept]
+FLIGHTS = Specialist(
+    translate="translate_flights",
+    rank="rank_flights",
+    words=Words("choice of flights", "candidates", "choices of flights", "Another choice of flights", IN_CODES_ORDER, FILLED, NOT_RANKED, RATIONALE),  # fmt: skip
+    translation_variables=_flights_translation,
+    funnel=lambda state, limit: flights_funnel(state.request, state.offers, state.translation, limit),  # fmt: skip
+    line=lambda state, candidates, code, row, marked: flights.row_line(code, row, candidates.journeys, marked),  # fmt: skip
+    ranking_variables=_flights_ranking,
+    bases=flights.bases,
+    bought=_candidate_bought,
+    item=_flights_of,
+)
 
-
-def _fits(plan: PlanProposed) -> bool:
-    return len(json.dumps(data_of(plan)).encode()) <= EVENT_BYTES
-
-
-# The offers and the item, as text for the model
-
-
-def _item_text(request: PlanRequested) -> str:
-    """The item as the order step reads it: what is wanted, and for whom."""
-    return json.dumps(
-        {
-            "wanted": request.wanted.model_dump(mode="json", exclude_defaults=True),
-            "adults": request.adults,
-            "children": [child.model_dump(mode="json") for child in request.children],
-        }
-    )
-
-
-def _ticket_line(code: str, ticket) -> str:
-    return json.dumps(
-        {
-            "code": code,
-            "total": str(tickets.total(ticket)),
-            "minutes": sum(tickets.minutes(offer) for offer in ticket),
-            "journeys": [_flights(offer) for offer in ticket],
-        },
-        ensure_ascii=False,
-    )
-
-
-def _journey_line(code: str, offer: FlightOffer) -> str:
-    return json.dumps({"code": code, **_flights(offer)}, ensure_ascii=False)
-
-
-def _flights(offer: FlightOffer) -> dict:
-    return {
-        "flights": [
-            f"{s.carrier}{s.number} {s.origin} {s.departs:%Y-%m-%d %H:%M} to {s.destination} {s.arrives:%Y-%m-%d %H:%M}"  # fmt: skip
-            for s in offer.segments
-        ],
-        "stops": offer.stops,
-        "minutes": tickets.minutes(offer),
-        "fare": offer.fare_conditions,
-        "price": str(offer.price.amount),
-    }
-
-
-def _stay_line(code: str, offer: HotelOffer) -> str:
-    return json.dumps(
-        {
-            "code": code,
-            "hotel": offer.hotel,
-            "area": offer.area,
-            "stars": offer.stars,
-            "rooms": offer.rooms,
-            "room": offer.room,
-            "rooms_left": offer.rooms_left,
-            "rate_plan": offer.rate_plan,
-            "cancellation": offer.cancellation,
-            "check_in": str(offer.check_in),
-            "check_out": str(offer.check_out),
-            "total": str(offer.total.amount),
-        },
-        ensure_ascii=False,
-    )
+STAYS = Specialist(
+    translate="translate_stays",
+    rank="rank_stays",
+    words=Words("stay", "stays", "choices of a hotel and dates", "Another stay", STAYS_IN_CODES_ORDER, STAYS_FILLED, STAYS_NOT_RANKED, STAYS_RATIONALE),  # fmt: skip
+    translation_variables=_stays_translation,
+    funnel=lambda state, limit: stays_funnel(state.request, state.stays, state.translation, limit),  # fmt: skip
+    line=lambda state, candidates, code, row, marked: stays.row_line(code, row, candidates.codes[row.key[0]], marked),  # fmt: skip
+    ranking_variables=_stays_ranking,
+    bases=stays.bases,
+    bought=_stay_bought,
+    item=_stay_of,
+)
 
 
 # Small helpers
+
+
+def _hours(minutes: int) -> str:
+    """A number of minutes in whole hours, in words, such as "three hours"."""
+    words = {1: "one hour", 2: "two hours", 3: "three hours", 4: "four hours"}
+    return words.get(minutes // 60, f"{minutes // 60} hours") if minutes % 60 == 0 else f"{minutes} minutes"  # fmt: skip
+
+
+def _too_many_journeys(wanted: FlightsWanted | StayWanted) -> str | None:
+    """Why the flights have more journeys than MOST_JOURNEYS, or None."""
+    if wanted.kind != "flights" or len(wanted.journeys) <= flights.MOST_JOURNEYS:
+        return None
+    return f"The Planner does not plan more than {flights.MOST_JOURNEYS} journeys in one item: this item has {len(wanted.journeys)}."  # fmt: skip
+
+
+def _too_many_searches(request: PlanRequested) -> str | None:
+    """Why the flights need more searches of the airline than MOST_SEARCHES, or None.
+
+    The searches are counted before any is made, and the count stops once above the most."""
+    wanted = request.wanted
+    if wanted.kind != "flights" or flights.searches(request) <= flights.MOST_SEARCHES:
+        return None
+    routes = [f"{j.origin} to {j.destination}" for j in wanted.journeys]
+    listed = routes[0] if len(routes) == 1 else f"{', '.join(routes[:-1])}{',' if len(routes) > 2 else ''} and {routes[-1]}"  # fmt: skip
+    return f"The Planner does not search more than {flights.MOST_SEARCHES} times for one item: the journeys {listed} need more than {flights.MOST_SEARCHES} searches of the airline, one for each journey and for each group of journeys sold as one ticket, on each day or combination of days of their windows."  # fmt: skip
 
 
 def _too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
@@ -773,45 +762,3 @@ def _too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
         if (last - first).days > 2 * WIDEST:
             return f"{said}: the stay in {wanted.city} may {end} on any of {(last - first).days + 1} days, from {first} to {last}."  # fmt: skip
     return None
-
-
-def _window(journey: OriginDestination) -> list[date]:
-    """Each possible day of departure: the day asked for, or each day of its window."""
-    return _days(
-        journey.departure_date - timedelta(days=journey.days_before or 0),
-        journey.departure_date + timedelta(days=journey.days_after or 0),
-    )
-
-
-def _days(first: date, last: date) -> list[date]:
-    return [first + timedelta(days=n) for n in range((last - first).days + 1)]
-
-
-def _one(days: list[date], asked: date) -> date:
-    return days[0] if len(days) == 1 else asked
-
-
-def _limit(amount: float | None, notes: list[str]) -> Decimal | None:
-    """A limit written by the model as a plain number, read as an exact amount of money.
-
-    A number too large for an amount of money, such as 1e30, is no limit, and the note says so.
-    """
-    if amount is None:
-        return None
-    try:
-        return Money(amount=Decimal(repr(round(amount, 2))), currency="USD").amount
-    except ValidationError:
-        notes.append(f"The price limit written from the wishes, {amount}, is no amount of money, so the plan has no price limit.")  # fmt: skip
-        return None
-
-
-def _stay_price(offer: HotelOffer) -> Decimal:
-    return offer.total.amount
-
-
-def _offer(supplied, price: Money) -> Offer:
-    return Offer(supplier=supplied.supplier, offer_id=supplied.offer_id, price=price, valid_until=supplied.valid_until)  # fmt: skip
-
-
-def _at(items: list, number: int):
-    return items[number] if number < len(items) else None

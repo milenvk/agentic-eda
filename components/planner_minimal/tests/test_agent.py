@@ -18,16 +18,21 @@ FAKE_ALTERNATIVES = [
         "rationale": "Nonstop to Madrid, three days there, then on to Lisbon and home.",
         "offered": {
             "kind": "flights",
-            "flights": [
+            "tickets": [
                 {
-                    "segments": [
+                    "journeys": [
                         {
-                            "carrier": "WW",
-                            "number": "421",
-                            "origin": "JFK",
-                            "destination": "MAD",
-                            "departs": "2027-05-10T08:30:00Z",
-                            "arrives": "2027-05-10T15:40:00Z",
+                            "journey": 1,
+                            "segments": [
+                                {
+                                    "carrier": "WW",
+                                    "number": "421",
+                                    "origin": "JFK",
+                                    "destination": "MAD",
+                                    "departs": "2027-05-10T08:30:00Z",
+                                    "arrives": "2027-05-10T15:40:00Z",
+                                }
+                            ],
                         }
                     ],
                     "fare_conditions": "exchange for 150, no refund",
@@ -82,7 +87,11 @@ def test_the_plan_has_the_shape_of_every_later_chapter():
 
     (alternative,) = [Alternative.model_validate(a) for a in FAKE_ALTERNATIVES]
     assert alternative.offered.kind == "flights"
-    assert "offered" in agent.PROMPT and '"kind": "flights"' in agent.PROMPT.format(request="")
+    asked = agent.PROMPT.format(request="")
+    assert "offered" in asked and '"kind": "flights"' in asked
+    assert '"tickets": [' in asked and '"journeys": [' in asked and '"journey": 1' in asked  # the contract's shape
+    assert "one ticket covering every journey" in asked
+    assert "booking" not in asked.lower()
 
 
 async def test_reasons_over_the_request_with_the_configured_model(broker, llm):

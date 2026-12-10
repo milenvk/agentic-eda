@@ -707,8 +707,8 @@ moving the system keeps the guarantee by construction.
   (ch 8), `booking.RebookingProposed` (ch 9), `booking.PaymentRequested` with the recording of
   `booking.PaymentAuthorized` (ch 10), and finalized by `booking.TripConfirmed`, or by
   `booking.TripCancelled` after `booking.FlightReservationCancelled` and a refund. A trip is a
-  set of items: an item is one thing booked as one unit from one supplier (flights, one or
-  more journeys on one ticket, or a stay; an activity and a car are named here and added to
+  set of items: an item is one part of the trip planned, chosen, and reserved as one unit
+  (flights of one or more journeys, bought as one ticket or as several, or a stay; an activity and a car are named here and added to
   the contract when something can plan them), each for some of the trip's parties. The same
   model serves a solo traveller and several parties who gather, travel together, and
   disperse. The Trip holds the parts below and a status, set by its operations: through ch 3
@@ -726,7 +726,7 @@ moving the system keeps the guarantee by construction.
   agent and created with the Trip in its commit when an answer is recorded (Aggregate
   Boundaries, above). Identified by its `request_id`; it holds the trip, the item, the brief
   asked for, and the alternatives of `planning.PlanProposed` (up to 64, each covering the
-  whole item with its dates and price, in the Planner's order), or none with planning's
+  whole item with its dates and price, the flights of an alternative being one ticket or several, in the Planner's order), or none with planning's
   reason. Immutable once created.
 * **Not aggregates of the spine:** the ApprovalRequest (policy, written by the approval
   console), the `Customer` aggregate (`customer`, written by `FrontDesk`: the customer's
@@ -805,9 +805,11 @@ The Trip's parts:
 | Reservation (from ch 7)
 | position on its item's record
 | its item's record
-| the alternative reserved; the supplier's reference; its status (`pending`, `hold` with an
+| the thing reserved (one ticket of the alternative reserved, or its stay); the supplier's reference (for a ticket, the airline's order); its status (`pending`, `hold` with an
   expiry, `confirmed`, `cancelled`, or `failed`); the rate reserved. An item may hold several
-  over time and at most one active (`hold` or `confirmed`)
+  over time. Of the active ones (`hold` or `confirmed`) a stay item holds at most one, and a
+  flights item at most one for each ticket of the alternative reserved: a ticket is one
+  airline's order, held and cancelled on its own
 
 | Proposal
 | number within the trip (shown as `4SZLCW-2`)
@@ -851,8 +853,9 @@ An amount of money is a decimal number of at most two places in one ISO 4217 cur
 (`Money`, `04_implementation_design.adoc`), never a binary floating-point number, so a total
 added up by code equals the sum of its prices to the cent.
 
-An alternative names what it offers in one field, `offered`, holding a ticket (`kind`
-`flights`: one FlightItem per journey) or a StayItem (`kind` `stay`), as an item names what
+An alternative names what it offers in one field, `offered`, holding the flights (`kind`
+`flights`: one or more tickets, each with the flights of its journeys, its fare conditions,
+and its offer) or a StayItem (`kind` `stay`), as an item names what
 is wanted. No field of the Trip's parts chooses between two cases by being empty: a budget's
 `covers`, a wish's `scope`, and the `kind` of what is wanted and of what is offered each name
 their case.
@@ -1277,7 +1280,7 @@ same functions.
   end.
 * *Typed deltas keep links.* `revised` with a shift in days of an item shifts, by the same
   number of days, the item and every item reachable from it through links (the closure:
-  one party's ticket, the shared stays, the other party's ticket), with the dates of their own
+  one party's flights, the shared stays, the other party's flights), with the dates of their own
   stated by participations and the stay's own range fields. `revised` with a wider window on a
   stay widens, at each end, the windows of the journeys linked to it at that end, or the
   stay's own range where that end has no link, to at least the days given and never past
@@ -1351,13 +1354,13 @@ is not scoped: code adds it to that item's wishes as written. Code then composes
 preferences text from `item_wishes.v1.md`: the wishes applying to this item, numbered, or the
 sentence that none applies; then, when there are any, the wishes judged across the whole
 trip, numbered. The whole free text is not sent to the Planner, because a wish of one
-traveller would then reach another traveller's ticket. When the scoping turn ends with no
+traveller would then reach another traveller's flights. When the scoping turn ends with no
 accepted call, code records one wish holding the whole text, marked as judged across the
 trip: every plan request then carries the whole text under the second heading, the proposing
 turn reads the same, and the trip is still planned and proposed.
 
 Two residues of scoping are stated. A wrong scope changes the outcome with no error (in
-measurement, a wish scoped to one ticket too many made the proposing turn answer correctly
+measurement, a wish scoped to one flights item too many made the proposing turn answer correctly
 for the wrong reading); the scoping eval is the guard, the proposing turn also reads the
 travellers' own text, and each `planning.PlanRequested.preferences` in the audit record shows
 what was scoped to its item. And a change scoped again may word or order an unchanged wish
@@ -1614,7 +1617,7 @@ surface is in one place. Chapters 4 and 5 add none: the `FrontDesk` (ch 4) and `
 them.
 
 * **Chapters 7 to 10:** `record_rate` and the barrier (ch 7), `reserve_flight`, `reserve_hotel`
-  (one reservation per item), `record_reservation_failure`, `record_car` (ch 7),
+  (one reservation for each ticket of a flights item, and one for a stay item), `record_reservation_failure`, `record_car` (ch 7),
   `record_policy_result`, `request_approval`,
   `record_approval`, `time_out` (ch 8), `confirm` (ch 8), `record_rebooking`, `compensate`,
   `cancel` (ch 9), `request_payment`, `record_payment` (ch 10). When a reservation fails with no
@@ -1695,7 +1698,7 @@ adapter's `IdempotencyStore` holds request keys, not a model.
 === Example: A Trip Change During Planning
 
 Scenario: the customer moves a trip one day later while the Planner is planning its items.
-Trip 42 has its first requirements in force (revision 1): item 1, a round-trip ticket, and item 2, a
+Trip 42 has its first requirements in force (revision 1): item 1, a round trip, and item 2, a
 stay linked to both journeys. The Trip awaits plan requests `R1` (item 1, key `[42,1]`) and
 `R2` (item 2, key `[42,2]`), so its status is `planning`.
 
@@ -1848,7 +1851,7 @@ again, and a lost publish of `customer.ChatCustomerReceived` leaves a message un
 until ch 8 (The Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries
 and is not trimmed to the broker's record size, as a plan is; and the requests of the model
-turns and of the Planner grow with the journeys of a ticket.
+turns and of the Planner grow with the journeys of a flights item.
 
 == Summary
 
