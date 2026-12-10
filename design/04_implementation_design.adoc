@@ -1708,7 +1708,9 @@ five items, with the answers fixed in code before any run):
 *** the choices beaten by no other, with the plan's other places filled for variety (as
     built, `01_system_overview.adoc`): 79, 84, and 84; and 3, 18, and 18; 18.5 rows ranked.
     The six right answers were in the first ten in every run and seldom first: the model
-    tends to honour the stated liking before the saving. The plan held another departure
+    tends to honour the stated liking before the saving. A second run of the same, on the
+    next day and on the code as it is, gave 80, 83, and 84; and 4, 17, and 18; 18.5 rows
+    ranked; no answer unusable, and every first place lost was lost in the model's ranking. The plan held another departure
     time of day on the first alternative's days, with the same stops on each journey and
     at most 15 percent dearer, in 61 of 66 flight runs;
 *** a longer form of the same idea (a soft predicate graded on a scale with a cap, weighted
