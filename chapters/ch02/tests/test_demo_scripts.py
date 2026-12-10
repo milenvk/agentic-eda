@@ -31,7 +31,7 @@ def plan(**attributes) -> WireEvent:
 def test_the_running_example_is_the_trip_chapter_1_opens_with_one_request_per_item():
     flights, madrid, lisbon = lisbon_trip()
     flown = [(j.origin, j.destination) for j in flights.wanted.journeys]
-    assert flown == [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "NYC")]  # one ticket
+    assert flown == [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "NYC")]  # one item of three journeys
     assert [stay.wanted.city for stay in (madrid, lisbon)] == ["MAD", "LIS"]
     assert (madrid.wanted.check_out - madrid.wanted.check_in).days == 3  # three days in Madrid
     assert [request.item for request in (flights, madrid, lisbon)] == [1, 2, 3]

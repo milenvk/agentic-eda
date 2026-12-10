@@ -1,0 +1,174 @@
+"""The fields tested by code, as shown to the translation: the schema shared by both specialists.
+
+A field belongs to a level: a journey field is read on one journey of a candidate (its
+flights in one fare), and an item field on the whole candidate (every journey and every
+ticket together). A stay has no journey: every field of a stay is an item field, read on the
+whole stay. Each specialist supplies its fields, each with a way to read its value; this
+module gives them their types, parses a value written as text by the field's type, and shows
+the schema as text for the model.
+
+Values in code's terms: a whole number or a number of minutes is an `int`, an amount of money
+is an `int` of cents, a time of day is the minutes of the travel day, a day is a `date`, and a
+code is a `str`. `None` is a field with no value, such as the change of a nonstop flight.
+
+The travel day starts at DAY_STARTS, 04:00: a time of day before it counts as after 23:59 of
+the night before, so 01:30 is 25:30, and a landing at 01:30 is late at night, never early in
+the morning. Every test, order, and band of a time of day compares the minutes of the travel
+day; the time is shown as the clock shows it.
+"""
+
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+OPS = ("==", "!=", "<", "<=", ">", ">=", "in", "not_in")
+EQUALITY = ("==", "!=", "in", "not_in")  # the only operators of a field of codes
+KINDS = ("integer", "minutes", "money", "time", "day", "code")
+DAY_STARTS = 4 * 60  # the travel day's first minute: 04:00
+TRAVEL_DAY = "times of day run from 04:00 to 03:59 the next morning: a landing at 01:30 is late at night, never early in the morning"  # fmt: skip
+TYPE_WORDS = {
+    "integer": "a whole number",
+    "minutes": "a number of minutes",
+    "money": "an amount in {currency}",
+    "time": "a time of day HH:MM, UTC",
+    "day": "a day YYYY-MM-DD",
+    "code": "a code",
+}
+
+
+@dataclass(frozen=True, eq=False)
+class Field:
+    """One field open to the predicates and the order keys."""
+
+    level: str  # "journey" or "item"
+    name: str
+    kind: str  # one of KINDS
+    about: str  # what the field is, in words
+    get: Callable[[Any], Any]  # its value on a leg (a journey field) or a candidate (an item field)
+    labels: dict[str, str] | None = None  # a field of codes: each code's facts, listed beside it
+
+    def ops(self) -> tuple[str, ...]:
+        return EQUALITY if self.kind == "code" else OPS
+
+
+class Schema:
+    """The fields of one item, with the values taken by each among the item's offers.
+
+    `values` holds, per journey field and journey index, the values found on that journey, and
+    per item field (journey None) the values possible for a candidate. `journeys` is the number
+    of journeys of the item: 0 for a stay, which has no journey.
+    """
+
+    def __init__(self, fields: list[Field], journeys: int, values: dict[tuple[str, int | None], set]) -> None:  # fmt: skip
+        self.fields = {(field.level, field.name): field for field in fields}
+        self.journeys = journeys
+        self.values = values
+
+    def named(self, name: str) -> list[Field]:
+        return [field for (_, named), field in self.fields.items() if named == name]
+
+    def codes(self, field: Field) -> set | None:
+        """Every code taken by a field of codes, on any journey; None for another field."""
+        if field.kind != "code":
+            return None
+        return set().union(*(found for (name, _), found in self.values.items() if name == field.name))  # fmt: skip
+
+    def text(self, currency: str) -> str:
+        lines = []
+        for field in self.fields.values():
+            kind = TYPE_WORDS[field.kind].format(currency=currency)
+            lines.append(f"- {field.name} (level {field.level}; {kind}; ops {' '.join(field.ops())}): {field.about}. Values: {self._values_text(field)}.")  # fmt: skip
+        return "\n".join(lines)
+
+    def _values_text(self, field: Field) -> str:
+        if field.level == "item" or self.journeys == 0:
+            return _shown(field, self.values.get((field.name, None), set()))
+        per = [_shown(field, self.values.get((field.name, k), set())) for k in range(self.journeys)]  # fmt: skip
+        if len(set(per)) == 1:
+            return per[0]
+        return "; ".join(f"journey {k}: {shown}" for k, shown in enumerate(per, start=1))
+
+
+def parse(field: Field, text: str, codes: set | None = None) -> Any:
+    """A value written as text, in code's terms by the field's type; None when it is not of
+    that type. A code must be one of `codes`, written exactly as listed."""
+    text = str(text).strip()
+    match field.kind:
+        case "integer" | "minutes":
+            return int(text) if re.fullmatch(r"\d+", text) else None
+        case "money":
+            return _cents(text)
+        case "time":
+            found = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+            if not found:
+                return None
+            minutes = int(found[1]) * 60 + int(found[2])
+            return travel_day(minutes) if int(found[2]) < 60 and minutes <= 1440 else None
+        case "day":
+            try:
+                return date.fromisoformat(text) if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text) else None  # fmt: skip
+            except ValueError:
+                return None
+        case "code":
+            return text if codes is not None and text in codes else None
+    return None
+
+
+def show(field: Field, value: Any) -> str:
+    """A value in code's terms, in the notation of the model's text."""
+    match field.kind:
+        case "time":
+            return hhmm(value)
+        case "money":
+            return money(value)
+        case "day":
+            return value.isoformat()
+    return str(value)
+
+
+def travel_day(minutes: int) -> int:
+    """A time of day, as minutes after midnight, in the minutes of the travel day: a time
+    before DAY_STARTS counts as after 23:59 of the night before."""
+    return minutes + 1440 if minutes < DAY_STARTS else minutes
+
+
+def ordinal(value: Any) -> Any:
+    """A value as a number: a day by its number among the days, any other value as it is."""
+    return value.toordinal() if isinstance(value, date) else value
+
+
+def hhmm(minutes: int) -> str:
+    """A time of day as the clock shows it, whether counted from midnight or on the travel day."""
+    return "%02d:%02d" % divmod(minutes % 1440, 60)
+
+
+def money(cents: int) -> str:
+    return f"{Decimal(cents) / 100:,.2f}"
+
+
+def _cents(text: str) -> int | None:
+    if not re.fullmatch(r"\d{1,3}(,\d{3})+(\.\d{1,2})?|\d+(\.\d{1,2})?", text):
+        return None
+    try:
+        return int(Decimal(text.replace(",", "")) * 100)
+    except InvalidOperation:
+        return None
+
+
+def _shown(field: Field, values: set) -> str:
+    found = sorted(value for value in values if value is not None)
+    if not found:
+        return "none"
+    match field.kind:
+        case "day":
+            return ", ".join(f"{day.isoformat()} ({day:%a})" for day in found)
+        case "time" | "money" | "minutes":
+            return f"{show(field, found[0])} to {show(field, found[-1])}"
+        case "integer":
+            return ", ".join(map(str, found)) if len(found) <= 6 else f"{found[0]} to {found[-1]}"
+    if field.labels:
+        return "; ".join(f"{code} ({field.labels[code]})" if code in field.labels else code for code in found)  # fmt: skip
+    return ", ".join(found)

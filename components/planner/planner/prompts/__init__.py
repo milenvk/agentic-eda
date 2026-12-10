@@ -17,17 +17,17 @@ Answer = TypeVar("Answer", bound=BaseModel)
 
 log = logging.getLogger("PlannerAgent")
 
-# The most tokens in each step's answer, reasoning included where a model reasons: a
-# brief is a few limits, and an order names up to ten offers, each with one sentence.
+# The most tokens in each step's answer, reasoning included where a model reasons: the
+# translation is four short lists; the ranking names up to 30 rows, each with what it gives up.
 OUTPUT_TOKENS = {
-    "brief_flights": 4_000,
-    "brief_stay": 4_000,
-    "order": 8_000,
-    "order_cut": 8_000,
-    "order_journeys": 8_000,
+    "translate_flights": 8_000,
+    "rank_flights": 16_000,
+    "translate_stays": 8_000,
+    "rank_stays": 16_000,
 }
 
-# The arguments relied on by every call, checked against the route when the Planner starts.
+# The arguments relied on by every call, checked against the route when the Planner starts;
+# `reasoning_effort` too, where LLM_REASONING_EFFORT is set.
 RELIED_ON = ("response_format", "max_tokens")
 
 
@@ -56,6 +56,10 @@ async def ask(name: str, answer: type[Answer], **variables: object) -> Answer:
         settings["fallbacks"] = [fallback]
     if temperature := os.environ.get("LLM_TEMPERATURE"):
         settings["temperature"] = float(temperature)  # sent only when set: some models refuse one
+    if effort := os.environ.get("LLM_REASONING_EFFORT"):
+        # Sent only when set. On `ollama_chat/` LiteLLM turns it into Ollama's `think`, so
+        # `none` switches off the reasoning of a local model, on by default there.
+        settings["reasoning_effort"] = effort
     response = await litellm.acompletion(
         model=model(),
         messages=[{"role": "user", "content": render(name, **variables)}],
@@ -86,6 +90,7 @@ def check_route() -> None:
         return
     if "response_format" not in supported:
         raise RuntimeError(f"the route of {named} takes no response_format, so it cannot plan")
-    for argument in RELIED_ON:
+    relied_on = RELIED_ON + (("reasoning_effort",) if os.environ.get("LLM_REASONING_EFFORT") else ())
+    for argument in relied_on:
         if argument not in supported:
             log.warning("the route of %s leaves out %s", named, argument)

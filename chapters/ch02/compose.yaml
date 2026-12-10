@@ -36,6 +36,8 @@ services:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+    # The reader's settings: the model (PLANNER_MODEL or LLM_MODEL, and their fallbacks) and
+    # PLANNER_RANK_ROWS, the most rows ranked by the model for an item (60 where unset).
     env_file:
       - path: ../../.env
         required: false

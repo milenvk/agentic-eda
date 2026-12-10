@@ -5,15 +5,19 @@ for, so what is tested is the graph: its routing, its searches, its validator, i
 and what the plan carries.
 """
 
-import json
+import asyncio
+import itertools
+import re
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from agentic_eda.envelope import ContextAttributes
-from planner.graph import Choice, FlightsBrief, Order, StayBrief
-from planner.suppliers import FlightOffer, HotelOffer, TooFewRooms
+from planner.ranking import Ranked, Ranking
+from planner.suppliers import FlightOffer, HotelOffer, Itinerary, TooFewRooms
+from planner.wishes import KeyText, PredicateText, SoftText, Translation
 from travel_agency.events.planning import FlightSegment, Money, PlanRequested
 
 SOON = datetime.now(UTC) + timedelta(hours=2)
@@ -58,58 +62,131 @@ def request(
     return PlanRequested.model_validate({**fields, **changes})
 
 
-# Each flight of a day: its name, stops, departure hour, hours in the air, and the price of its
-# BASIC fare; FLEX costs 150 more. The first eight match the airline simulator's offers on a
-# route and day; a test may ask for fewer, or for ten.
+# Each flight of a day: its name, airline, stops, departure hour, hours from takeoff to landing,
+# and the price of its BASIC fare; FLEX costs 150 more. WW is a full-service airline selling a
+# return at 90 percent of its one-way prices; LC a low-cost airline selling one at their sum.
 SLOTS = [
-    ("N1", 0, 6, 7, 600), ("N2", 0, 14, 6, 640), ("C1", 1, 8, 11, 400), ("C2", 1, 16, 11, 440),
-    ("N3", 0, 20, 7, 680),
-]  # fmt: skip
+    ("N1", "WW", 0, 6, 7, 600),
+    ("N2", "WW", 0, 14, 6, 640),
+    ("C1", "WW", 1, 8, 11, 400),
+    ("L1", "LC", 0, 20, 7, 450),
+]
+RETURN_FACTORS = {"WW": Decimal("0.9"), "LC": Decimal(1)}
+FARES = {"BASIC": ("exchange for 150, no refund", 0), "FLEX": ("free exchange, refund for 100", 150)}  # fmt: skip
+
+
+def itinerary(carrier: str, number: str, origin: str, destination: str, departs: datetime, hours: float, stops: int = 0) -> Itinerary:  # fmt: skip
+    """A journey's flights: one, or two with an hour to change at HUB."""
+    arrives = departs + timedelta(hours=hours)
+    if not stops:
+        return Itinerary(segments=[FlightSegment(carrier=carrier, number=number, origin=origin, destination=destination, departs=departs, arrives=arrives)])  # fmt: skip
+    change = departs + (arrives - departs) / 2
+    return Itinerary(
+        segments=[
+            FlightSegment(carrier=carrier, number=number, origin=origin, destination="HUB", departs=departs, arrives=change - timedelta(minutes=30)),  # fmt: skip
+            FlightSegment(carrier=carrier, number=number + "x", origin="HUB", destination=destination, departs=change + timedelta(minutes=30), arrives=arrives),  # fmt: skip
+        ]
+    )
+
+
+def flight_offer(offer_id: str, airline: str, fare: str, price, *itineraries: Itinerary, valid_until=None) -> FlightOffer:  # fmt: skip
+    return FlightOffer(
+        offer_id=offer_id,
+        supplier="Airline Reservation System",
+        airline=airline,
+        itineraries=list(itineraries),
+        fare=fare,
+        fare_conditions=FARES[fare][0] if fare in FARES else "no exchange",
+        price=usd(price),
+        valid_until=valid_until or SOON,
+    )
 
 
 class FakeAirline:
-    """Every route is flown nonstop and with a stop, each on a BASIC and a FLEX fare."""
+    """Every route is flown by WW (two nonstops and a flight with a stop) and LC (one nonstop),
+    each on a BASIC and a FLEX fare, every day; several journeys are also sold as one ticket
+    covering them (a return ticket, or a multi-city ticket of three journeys or more)."""
 
     def __init__(self) -> None:
-        self.searches: list[tuple[str, str, date, int]] = []  # route, day, and stops allowed
+        self.searches: list[tuple[str, str, date]] = []  # each one-way search: the route and day
+        self.return_searches: list[tuple[date, ...]] = []  # each search for several journeys: its days
+        self.return_routes: list[tuple[tuple[str, str], ...]] = []  # ... and its routes
+        self.unsold: set[tuple[tuple[str, str], ...]] = set()  # routes sold as one ticket by no airline
+        self.return_factor = None  # (airline, days) to the factor over the one-way prices, if set
         self.parties: list[tuple] = []
-        self.offers_per_journey: dict[tuple[str, str], int] = {}  # per route, if not eight
+        self.slots = list(SLOTS)  # the flights of every route and day
         self.savings: dict[date, int] = {}  # per day, how much cheaper every flight is
-        self.flies_nonstop = True
+        self.sale: dict[tuple[str, date], Decimal] = {}  # an airline's one-way offers on sale
         self.flies_on: set[date] | None = None  # the only days anything flies, if set
         self.valid_until = SOON
         self.expired: set[str] = set()  # flight names with every offer already expired
+        self.refused: str | None = None  # a city code refused by the airline
+        self.delay = 0.0  # seconds each answer takes
+        self.in_flight = 0  # the searches being answered now
+        self.most_in_flight = 0  # the most searches answered at once
 
-    async def search(self, journey, adults, children, max_stops):
+    async def _answering(self) -> None:
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        await asyncio.sleep(self.delay)
+        self.in_flight -= 1
+
+    def flights(self, journey) -> list[tuple]:
+        """The day's flights of a journey: (name, airline, itinerary, published BASIC price)."""
         on: date = journey.departure_date
-        route = (journey.origin, journey.destination)
-        self.searches.append((*route, on, max_stops))
-        self.parties.append((adults, children))
         if self.flies_on is not None and on not in self.flies_on:
             return []
+        found = []
+        for name, airline, stops, hour, hours, price in self.slots:
+            departs = datetime(on.year, on.month, on.day, hour, tzinfo=UTC)
+            flown = itinerary(airline, name, journey.origin, journey.destination, departs, hours, stops)  # fmt: skip
+            found.append((name, airline, flown, Decimal(price - self.savings.get(on, 0))))
+        return found
+
+    def _valid(self, *names: str):
+        return GONE if set(names) & self.expired else self.valid_until
+
+    async def search(self, journey, adults, children):
+        on: date = journey.departure_date
+        self.searches.append((journey.origin, journey.destination, on))
+        self.parties.append((adults, children))
+        await self._answering()
+        if self.refused in (journey.origin, journey.destination):
+            raise LookupError(f"{self.refused} is no city code")
         offers = []
-        for name, stops, hour, hours, price in SLOTS:
-            for brand, extra in (("BASIC", 0), ("FLEX", 150)):
-                departs = datetime(on.year, on.month, on.day, hour, tzinfo=UTC)
-                segment = FlightSegment(
-                    carrier="WW", number=name, origin=journey.origin, destination=journey.destination,
-                    departs=departs, arrives=departs + timedelta(hours=hours),
-                )  # fmt: skip
-                offers.append(
-                    FlightOffer(
-                        offer_id=f"{name}-{journey.origin}{journey.destination}-{on:%m%d}-{brand}",
-                        supplier="Airline Reservation System",
-                        segments=[segment],
-                        stops=stops,
-                        fare_conditions="exchange for 150, no refund" if brand == "BASIC" else "free exchange",  # fmt: skip
-                        price=usd(price + extra - self.savings.get(on, 0)),
-                        valid_until=GONE if name in self.expired else self.valid_until,
-                    )
-                )
-        offers = offers[: self.offers_per_journey.get(route, 8)]
-        if not self.flies_nonstop:
-            offers = [offer for offer in offers if offer.stops]
-        return [offer for offer in offers if offer.stops == 0 or max_stops >= 1]
+        for name, airline, flown, published in self.flights(journey):
+            for fare, (_, extra) in FARES.items():
+                price = ((published + extra) * self.sale.get((airline, on), Decimal(1))).quantize(Decimal("0.01"))  # fmt: skip
+                offer_id = f"{name}-{journey.origin}{journey.destination}-{on:%m%d}-{fare}"
+                offers.append(flight_offer(offer_id, airline, fare, price, flown, valid_until=self._valid(name)))  # fmt: skip
+        return offers
+
+    async def search_return(self, journeys, adults, children):
+        days = tuple(j.departure_date for j in journeys)
+        routes = tuple((j.origin, j.destination) for j in journeys)
+        self.return_searches.append(days)
+        self.return_routes.append(routes)
+        self.parties.append((adults, children))
+        await self._answering()
+        if any(self.refused in (j.origin, j.destination) for j in journeys):
+            raise LookupError(f"{self.refused} is no city code")
+        if routes in self.unsold:
+            return []
+        per_journey = [self.flights(j) for j in journeys]
+        offers = []
+        for airline in sorted({a for found in per_journey for _, a, _, _ in found}):
+            own = [[f for f in found if f[1] == airline] for found in per_journey]
+            for chosen in itertools.product(*own):
+                if any(later[2].departs <= earlier[2].arrives for earlier, later in zip(chosen, chosen[1:])):  # fmt: skip
+                    continue
+                for fare, (_, extra) in FARES.items():
+                    published = sum(price + extra for _, _, _, price in chosen)
+                    factor = self.return_factor(airline, days) if self.return_factor else RETURN_FACTORS[airline]  # fmt: skip
+                    price = (published * factor).quantize(Decimal("0.01"))
+                    flown = "_".join(f"{name}-{j.departure_date:%m%d}" for (name, *_), j in zip(chosen, journeys))  # fmt: skip
+                    names = [name for name, *_ in chosen]
+                    offers.append(flight_offer(f"R-{flown}-{fare}", airline, fare, price, *(f[2] for f in chosen), valid_until=self._valid(*names)))  # fmt: skip
+        return offers
 
 
 # Each hotel: its name, area, stars, and the price of a night in one room on the NONREF rate;
@@ -126,7 +203,12 @@ class FakeHotels:
     def __init__(self) -> None:
         self.asked: list = []  # every question, in order
         self.parties: list[tuple] = []
+        self.delay = 0.0  # seconds each answer takes
+        self.in_flight = 0  # the searches being answered now
+        self.most_in_flight = 0  # the most searches answered at once
+        self.rooms_left = 3
         self.full: set[tuple[str, date]] = set()  # a hotel with no room for a stay beginning that day
+        self.flexible_from: set[date] | None = None  # the only days a stay on the FLEXIBLE rate begins, if set
         self.fewest_rooms = 1  # fewer rooms than this are refused as too few for the travellers
         self.nothing = False
         self.valid_until = SOON
@@ -135,6 +217,10 @@ class FakeHotels:
     async def availability(self, question, adults, children):
         self.asked.append(question)
         self.parties.append((adults, children))
+        self.in_flight += 1
+        self.most_in_flight = max(self.most_in_flight, self.in_flight)
+        await asyncio.sleep(self.delay)
+        self.in_flight -= 1
         if question.rooms < self.fewest_rooms:
             raise TooFewRooms(f"{adults} guests do not fit in {question.rooms} rooms")
         if self.nothing:
@@ -145,6 +231,8 @@ class FakeHotels:
             if (hotel, question.check_in) in self.full:
                 continue
             for plan, extra in (("NONREF", 0), ("FLEXIBLE", 20)):
+                if plan == "FLEXIBLE" and self.flexible_from is not None and question.check_in not in self.flexible_from:  # fmt: skip
+                    continue
                 offers.append(
                     HotelOffer(
                         offer_id=f"{hotel[:5]}-{question.check_in:%m%d}-{question.check_out:%m%d}-{plan}-{question.rooms}R",  # fmt: skip
@@ -152,8 +240,8 @@ class FakeHotels:
                         city=question.city, hotel=hotel, area=area, stars=stars,
                         rooms=question.rooms, room="double",
                         check_in=question.check_in, check_out=question.check_out,
-                        rooms_left=3, rate_plan=plan,
-                        cancellation="no refund" if plan == "NONREF" else "free until 48 hours before arrival",
+                        rooms_left=self.rooms_left, rate_plan=plan,
+                        cancellation="no refund" if plan == "NONREF" else "free cancellation until 48 hours before arrival",
                         total=usd((nightly + extra) * nights * question.rooms),
                         valid_until=GONE if hotel in self.expired else self.valid_until,
                     )
@@ -161,8 +249,59 @@ class FakeHotels:
         return offers
 
 
-def codes_in(offers: str) -> list[str]:
-    return [json.loads(line)["code"] for line in offers.splitlines() if line.startswith("{")]
+def rows_in(lines: str) -> list[str]:
+    """The codes of a ranking request's lines, such as R01."""
+    return [line.split(" ", 1)[0] for line in lines.splitlines() if re.match(r"R\d+ ", line)]
+
+
+def line_of(lines: str, code: str) -> str:
+    return next(line for line in lines.splitlines() if line.startswith(code + " "))
+
+
+VARIANT = re.compile(r"(\S+) (.*?) ([\d,]+\.\d\d)(?:, (?:one ticket|\d+ tickets))?")
+
+
+def variants_on(line: str) -> dict[str, str]:
+    """The variants open on a ranking request's line, each by its label as listed (with the
+    rooms, where the rate plans differ in their rooms) to its code, in the order listed."""
+    listed = line.split(" | ")[-2]
+    return {found[2]: found[1] for found in (VARIANT.fullmatch(part) for part in listed.split("; "))}
+
+
+@dataclass(frozen=True)
+class Pick:
+    """A ranking's entry as a test writes it: a row's code and a variant's label."""
+
+    code: str
+    variant: str
+    gives_up: str = ""
+
+
+def chosen(lines: str, pick) -> Ranked:
+    """The entry as the model writes it, the variant by its code: a row or a label not on the
+    lines is a code never shown."""
+    if isinstance(pick, Ranked):
+        return pick
+    line = next((line for line in lines.splitlines() if line.startswith(pick.code + " ")), None)
+    shown = variants_on(line) if line else {}
+    code = next((code for label, code in shown.items() if label == pick.variant or label.startswith(pick.variant + " (")), None)  # fmt: skip
+    return Ranked(code=code or f"{pick.code}-{pick.variant}", gives_up=pick.gives_up)
+
+
+def predicate(field: str, op: str, *values: str, level: str = "journey", journey=None, reading: str = "") -> PredicateText:  # fmt: skip
+    return PredicateText(level=level, journey=journey, field=field, op=op, values=list(values), reading=reading or f"{field} {op} {' '.join(values)}")  # fmt: skip
+
+
+def liking(text: str, importance: str, predicate: PredicateText | None = None) -> SoftText:
+    return SoftText(text=text, importance=importance, predicate=predicate)
+
+
+def ordering(field: str, direction: str = "lower", journey=None, reading: str = "") -> KeyText:
+    return KeyText(field=field, direction=direction, journey=journey, reading=reading)
+
+
+def translated(hard=(), soft=(), order=(), does_not_matter=()) -> Translation:
+    return Translation(hard=list(hard), soft=list(soft), order=list(order), does_not_matter=list(does_not_matter))  # fmt: skip
 
 
 class FakeModel:
@@ -170,22 +309,26 @@ class FakeModel:
 
     def __init__(self) -> None:
         self.asked: list[tuple[str, dict]] = []
-        self.flights_brief = FlightsBrief(max_stops=None, max_price=None, departure_dates=[])
-        self.stay_brief = StayBrief(max_price=None, area=None, check_in=None, check_out=None)
-        self.pick = lambda codes: []  # the codes to put first, from the codes listed
+        self.translation = translated()  # the flights specialist's translation
+        self.rank = lambda lines: []  # the ranking's entries, from the ranking request's lines
+        self.stays_translation = translated()  # the stays specialist's translation
+        self.rank_stays = lambda lines: []  # the stays ranking's entries, from its lines
         self.failing: set[str] = set()  # a model call on any of these prompts raises
+        self.answers: dict[str, type] = {}  # each prompt's typed answer, as last asked
 
     async def __call__(self, name: str, answer: type, **variables):
         self.asked.append((name, variables))
+        self.answers[name] = answer
         if name in self.failing:
             raise Exception("litellm.InternalServerError: every model of the chain failed")
-        if name == "brief_flights":
-            return self.flights_brief
-        if name == "brief_stay":
-            return self.stay_brief
-        if name.startswith("order"):
-            named = self.pick(codes_in(variables["offers"]))
-            return Order(choices=[Choice(code=code, reason=f"{code} suits them") for code in named])
+        if name == "translate_flights":
+            return self.translation
+        if name == "rank_flights":
+            return Ranking(order=[chosen(variables["lines"], pick) for pick in self.rank(variables["lines"])])  # fmt: skip
+        if name == "translate_stays":
+            return self.stays_translation
+        if name == "rank_stays":
+            return Ranking(order=[chosen(variables["lines"], pick) for pick in self.rank_stays(variables["lines"])])  # fmt: skip
         raise AssertionError(f"no prompt named {name}")
 
     def prompts(self) -> list[str]:
@@ -193,6 +336,14 @@ class FakeModel:
 
     def variables(self, prompt: str) -> dict:
         return next(variables for name, variables in self.asked if name == prompt)
+
+
+def ranked(code: str, fare: str = "BASIC", gives_up: str = "") -> Pick:
+    return Pick(code, fare, gives_up)
+
+
+def ranked_stay(code: str, rate_plan: str = "NONREF", gives_up: str = "") -> Pick:
+    return Pick(code, rate_plan, gives_up)
 
 
 @pytest.fixture

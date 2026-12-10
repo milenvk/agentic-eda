@@ -1305,7 +1305,7 @@ A prompt is the part of an agent most likely to change, so prompts are configura
 code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
-files are the Planner's, for its two model steps (the brief and the order), and
+files are the Planner's, for its two model steps (the translation and the ranking), and
 the Booking agent's three, each at `v1`: `scope.v1.md` for the scoping turn,
 `propose.v1.md` for the proposing turn, and `item_wishes.v1.md`, the template holding the two
 headings of an item's preferences text (the wishes applying to this item, numbered, or the
@@ -1370,6 +1370,68 @@ customer's reason, is written in the file and still absent from the prompt when 
 No tool's description names a count. The Planner's renderer is a
 plain format of the file.
 
+== Code and Model in One Agent
+
+An agent's work on one event is a pipeline of steps, and each step is done by code or by the
+model. The split is decided step by step, by what each is good at.
+
+[cols="1,3,3", options="header"]
+|===
+| | Code | The model
+
+| Good at
+| exact tests; exhaustive search over any number of candidates; arithmetic, combining,
+  sorting, removing duplicates; the same answer every time; speed at almost no cost; unit tests
+| reading free text; resolving ambiguity; weighing several soft requirements against each
+  other; common sense ("a civilised hour", "a tight connection"); explaining a choice
+
+| Bad at
+| meaning; anything not reduced to a field and a value; every exception needs a rule, and
+  rules multiply
+| reading long lists reliably; arithmetic and exhaustive comparison; it is slow and paid by
+  the token; it varies from run to run; it fails in silence, with a valid answer that is
+  wrong, or with an unusable one; it can be measured, never unit tested
+|===
+
+The rules following from it:
+
+. *A step filters, expands, translates, or ranks, and its goal decides its type.* Translating
+  words into something code can run, and ranking a short list by soft requirements, are the
+  model's. Fetching, filtering by an exact test, combining, pricing, and counting are code's.
+. *Certain eliminations come first.* Whatever code can remove with certainty is removed before
+  any model step, and a filter applying to a part runs before the parts are combined.
+. *The model translates once.* The customer's words become filters and orderings executable by
+  code: a hard filter for a requirement stated as firm and read with certainty; a soft
+  requirement, with a chosen threshold stated in words, for every other wish expressible by
+  a field; an ordering; and the things dismissed as not mattering. In doubt a requirement is
+  soft: a wrong hard filter loses the right candidate for good, and a soft requirement
+  removes nothing.
+. *Code carries the volume.* The number of model calls depends on the number of things asked
+  for, never on the number of candidates.
+. *No arithmetic and no comparison in a prompt.* What code can compute is computed and shown
+  to the model as a fact, such as the wishes broken by a row, marked on the row.
+. *A liking is measured, never applied as a cutoff, and code removes only a candidate
+  beaten by another.* The hard filter alone reduces a set by a requirement. Where more
+  candidates remain than the model ranks well, code keeps every candidate beaten by no other
+  on all the customer's concerns at once, how far each soft requirement is missed among
+  them. A soft requirement applied as a filter, and a cut to the best by one ordering, each
+  lost the candidate worth a trade when measured (below): a flight just outside a liking at
+  a much lower price, and the candidate good on everything and best on nothing. Only where
+  still more remain is a number applied, to the candidates beaten by no other, and the cut is
+  recorded. The number is the model's, measured, and a setting.
+. *Each reader is given what it needs.* The ranking is given few rows, the ones worth a
+  judgment. A result read by an agent composing something larger from it is filled past the
+  ranked rows with variety, since more near copies of the first row give that agent nothing
+  to compose with.
+. *Whatever the model answers that code can check, code checks,* and each step states what
+  happens when its answer is unusable.
+. *Every step is measured on its own:* whether the right candidate survived it, how much it
+  removed, and what it cost. A dry run with a scripted, perfect model shows what a pipeline
+  can reach at best before any model time is spent.
+
+The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): two model
+calls for an item, with every offer of every day handled by code between them.
+
 == What an Agent Requires of Its Model
 
 The model of each agent is configuration, set in `.env` and never fixed by code or by a
@@ -1389,11 +1451,19 @@ what each agent requires of a model, and which models were measured on which ste
   (`components/scripted_llm_sim`).
 * **The cap of the proposing request.** The Booking agent reads `BOOKING_PROPOSING_CAP`, the
   most alternatives shown to its proposing turn over all items, 150 by default: a trip of
-  two round-trip tickets of mixed fare brands (64 tickets each) and a stay is then shown
+  two round trips of mixed fare brands (64 alternatives each) and a stay is then shown
   whole. The cap is a setting because the length a model reads well is the model's: the
   measurements below ran at 82, a request of 150 is measured before the Booking agent's
   build is closed, and the default is lowered if that run is worse. `.env.example`'s example
   of a local model sets the cap to 80 beside the context length of the local measurement.
+* **The rows ranked by the Planner.** The Planner reads `PLANNER_RANK_ROWS`, the most rows
+  shown to its ranking step for an item, 60 by default. It is the number of rows ranked well by
+  the model, so it is the model's: of the three values measured (30, 60, 100) 60 did best on
+  the local model below, a lower value cutting right rows before the model saw them and a
+  higher one losing more of them in the ranking. Those three were measured with a cut to the
+  best by one ordering; with the choices beaten by no other kept in its place, the setting is
+  reached seldom (a median of 18.5 rows ranked, below). A plan holds at most 64 alternatives
+  whatever the setting.
 * **Each agent sets its own call.** The settings of a model call (the output limit, a
   temperature, reasoning, retries, the fallback list) are set by
   each agent in its own set-up code, where it builds its model, and no value is shared by
@@ -1407,7 +1477,10 @@ what each agent requires of a model, and which models were measured on which ste
   Trip's own rules refuse a second proposal or a question after a proposal. The Planner and `FrontDesk` set the limits of their own steps in their
   own set-up code, stated in their components. A temperature depends on the model more than
   on the agent (Claude's current models refuse one), so an agent sends none unless the
-  optional `LLM_TEMPERATURE` is set. A unit test in each component asserts its call's
+  optional `LLM_TEMPERATURE` is set. Reasoning is the model's as well: the Planner sends no
+  `reasoning_effort` unless the optional `LLM_REASONING_EFFORT` is set, which on `ollama_chat/`
+  LiteLLM turns into Ollama's `think` (`none` switching off the reasoning of a local model,
+  on by default there). A unit test in each component asserts its call's
   arguments.
 * **The start check.** Because `drop_params` leaves out, in silence, any argument not taken
   by a route, each agent checks at start whether its route lists every argument relied on by
@@ -1442,8 +1515,10 @@ what each agent requires of a model, and which models were measured on which ste
   too, or none is set, the Booking agent and the Planner answer by their rule and say in the
   answer that the wishes were not weighed: the scoping turn records the whole text as one
   wish judged across the trip; the proposing turn presents the combinations computed by
-  code, their rationale saying that they were chosen by price and travel time; the Planner
-  writes no search limit, orders by price, and says so in `PlanProposed.note`. A rule cannot
+  code, their rationale saying that they were chosen by price and travel time; the Planner,
+  when its translation fails, writes no filter and no order key and still asks for the
+  ranking, and when its ranking fails keeps code's own order, and says so in
+  `PlanProposed.note`. A rule cannot
   read free text, so this answer keeps the trip moving and is honest about itself. `FrontDesk`
   has no rule: its activation fails and the event is delivered again, which on Kafka holds
   the replica's new work until the event succeeds or, with `max_attempts` set, is parked
@@ -1489,10 +1564,12 @@ What each agent asks of its model, and its largest request:
   input tokens.
 
 | Planner (LangGraph)
-| Two steps per item, the brief and the order, each a structured answer through
-  `response_format`, naming no tool.
-| The order request, up to 100 whole tickets: 32 tickets were about 5,800 input tokens, and
-  64 tickets 29,812 bytes of text.
+| Two steps per item, the translation and the ranking, each a structured answer through
+  `response_format`, naming no tool. Every value of a predicate is text, parsed by code by its
+  field's type.
+| The ranking request, at most `PLANNER_RANK_ROWS` rows with their fares: at 60 rows, about
+  10,300 input tokens at the median and 26,000 characters at the most in the measurement
+  below. A translation request was about 4,900 input tokens.
 
 | `FrontDesk` (PydanticAI)
 | Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
@@ -1530,7 +1607,7 @@ five items, with the answers fixed in code before any run):
    7,400 reasoning tokens a request, billed as output).
 ** `gemini/gemini-3.5-flash-lite`: 17 of 18 runs, about one second a request with no
    reasoning; the miss was a first option over the budget, refused by code; and in 5 of 18 runs
-   a replaced ticket had a stop although the travellers asked for nonstop flights and one was
+   the flights replacing a pick had a stop although the travellers asked for nonstop flights and one was
    offered.
 ** `gemini/gemini-3.8-flash`: not measured; its first request took 80 seconds and its second
    passed five minutes with no answer.
@@ -1558,6 +1635,89 @@ five items, with the answers fixed in code before any run):
    be given up.
 ** *What the pick was*: shown the facts of a pick no longer offered, the model chose the same
    hotel on its other rate in 5 of 5 runs; told only that the pick was gone, in 0 of 5.
+* *The Planner's pipeline among nine candidates* (2026-12-08 and 2026-12-09; the local
+  `qwen4:35b-a3b` with reasoning off; four flights haystacks of 140 to 44,100 candidates built
+  from several simulated airlines, with return tickets and pairs of one-way tickets, and two stays
+  haystacks; 26 judged cases, each answer fixed in code by brute force over every candidate;
+  three runs a case). The right answer first, in the first ten, and absent from the plan:
+** the pipeline of `01_system_overview.adoc` at 60 rows: 81, 91, and 1 percent, with two model
+   calls and about 22 seconds an item; at 30 rows 73, 90, and 5; at 100 rows 74, 88, and 5;
+** a hard filter written by the model and run by code, then the model pairing flights itself:
+   71, 90, and 2 percent on round trips, with three calls;
+** the same pairing with no filter first: 68, 84, and 6 percent on round trips;
+** a hard filter, then the model asked which flights to remove, then narrowing by summaries
+   with no cut to a number: 65, 87, and 0 percent, with five calls; the model removed a
+   median of no flight, and the set stayed too large to rank in 48 of 84 runs;
+** weights written by the model and applied by code, with one look at the result: 55, 69, and
+   23 percent; with no look: 40, 59, and 27;
+** the model marking flights journey by journey, code pairing them: 47, 64, and 15 percent.
+** Where the first pipeline lost the first place, of 78 judged runs at 60 rows: the hard
+   filter 0, a soft filter 2, the cut 1, an unusable answer 1, and the model's ranking 11.
+** The ranking step alone, given 20 to 200 rows holding the right one, put it first in 81 to
+   93 percent of calls with no clear fall as the rows grew, on two runs a case.
+** The same pipeline at 60 rows on Claude Haiku 5.5 (2026-12-09, the same cases, three runs
+   a case): the right answer first in 92 percent of runs, in the first ten in 96, in the first
+   thirty in every run, and absent in none; two model calls, about 17 seconds, and 0.3 cents an
+   item; no unusable answer. Of the six runs losing the first place, three lost it at a soft
+   filter and three in the ranking.
+** A caution on these runs: the experiment's translation prompt taught by examples worded as
+   several of its cases were, so its translation step was measured partly on sentences shown
+   to the model with their answers; its ranking step, holding most of the misses, has no
+   examples. The Planner's prompts use examples on other wishes and other fields.
+** The Planner as built (2026-12-09; `components/planner/evals`, 28 cases, each right answer
+   fixed in code by brute force over the simulators' offers, three runs a case; the local
+   `qwen4:35b-a3b` with reasoning off): the right answer first in 64 of 84 runs, in the first
+   ten in 77, and in the plan in 81; 18 of 18 stays and 46 of 66 flights first; two model
+   calls and about 19 seconds an item. The three answers absent from a plan were lost to a
+   mistranslated wish (a hard filter, a soft filter, an order key), and the others to the
+   model's ranking. A first build listing the rows by day, with a stay's cut by its total
+   price, had 59, 75, and 82 of 84, and 10 of 18 stays.
+** The same build on Claude Haiku 5.5 (2026-12-09, the same 28 cases, three runs a case): the
+   right answer first in 76 of 84 runs and in the first ten in every run; two model calls,
+   about 15 seconds and 0.3 cents an item (17,800 input and 2,700 output tokens). In each of
+   the eight runs losing the first place, the ranking had copied a fare with its price
+   ("FLEX: 339.62, 2 tickets") and code refused every entry; no translation lost a right
+   answer. Every fare of every row was then given a code of its own, the only values
+   allowed by the answer's schema.
+** The Planner as built at the end (2026-12-09; every fare named by its code; three hours
+   between journeys; times of day on a travel day from 04:00; the same 28 cases, three runs
+   a case): on Claude Haiku 5.5 the right answer first in 79 of 84 runs, in the first ten in
+   82, and in the plan in 83; 18 of 18 stays; no answer unusable; about 17 seconds and 0.3
+   cents an item (19,400 input and 3,000 output tokens). On the local `qwen4:35b-a3b` with
+   reasoning off, 68, 77, and 79.
+** Five forms of the rows shown to the ranking, on the local model and the same product
+   (2026-12-09, 84 runs each): one line a row, the form shipped, 68 first; a labelled block
+   a row 66; YAML 68; one Markdown table with a line a fare 66; two tables, the flights and
+   their fares, joined by the row's code, 57. Input tokens an item: 13,200, 14,100, 20,400,
+   34,500, and 15,600. No form ranked better than the line within the spread of three runs
+   a case; with two tables the model ranked the fares of a row as separate items.
+** What code keeps for the ranking where more rows are open than `PLANNER_RANK_ROWS`
+   (2026-12-09). Until this measurement code applied the soft predicates of high and normal
+   importance as filters while ten rows survived, then kept the best 60 by the travellers'
+   keys and a general value. Six more cases were written with a right answer away from the
+   cheapest (a departure half an hour outside a liking at a much lower price, a landing 23
+   minutes past one, the other airport of a city 24 percent cheaper, and three rates stated
+   by the travellers, such as "a nonstop is worth up to 50 more"). With a scripted, perfect
+   translation those cuts lost four of the six before the ranking, each at a soft predicate
+   applied as a filter. Over 220 runs replayed in code alone (recorded translations of two
+   models, and the perfect ones), they kept the right answer in 197 of the 214 where it was
+   open, and keeping the choices beaten by no other kept it in all 214. On Claude Haiku
+   5.5, three runs a case, the right answer first, in the first ten, and in the plan:
+*** the cuts above: 79, 82, and 83 of 84 on the 28 cases; 2, 3, and 18 of 18 on the six;
+    60 rows ranked (the median);
+*** the choices beaten by no other, with the plan's other places filled for variety (as
+    built, `01_system_overview.adoc`): 79, 84, and 84; and 3, 18, and 18; 18.5 rows ranked.
+    The six right answers were in the first ten in every run and seldom first: the model
+    tends to honour the stated liking before the saving. The plan held another departure
+    time of day on the first alternative's days, with the same stops on each journey and
+    at most 15 percent dearer, in 61 of 66 flight runs;
+*** a longer form of the same idea (a soft predicate graded on a scale with a cap, weighted
+    by its importance, the choices divided into four kinds, each with its own best four
+    kept first): 76, 84, and 84; and 4, 16, and 18; 21.5 rows ranked. With its rows filled
+    back to 60 by the next layers of choices beaten by no other left: 82, 83, and 84; and 5,
+    11, and 18. Filled back for difference from the rows kept: 80, 83, and 84; and 2, 10,
+    and 17. More rows for the ranking moved the six right answers down, and the shorter form
+    did as well with fewer constants, so it was built.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -1583,7 +1743,7 @@ health-checks every local model named by the eight model variables, and sets the
 length of the agents' largest request (`OLLAMA_CONTEXT_LENGTH`, 32768 by default, the
 value of the local measurement), which holds the measured proposing request of about 15,400
 input tokens and an answer of 16,000, at a cap of 80 (`BOOKING_PROPOSING_CAP`). A local model
-at the default cap of 150, or a request of tickets with three or four journeys, is about
+at the default cap of 150, or a request of flights with three or four journeys, is about
 twice as long and needs the context length raised to 65536; the root README says so, and
 says the same for an Ollama on the host. Without it a local model is
 sent no context size, and a proposing request is cut with no error.

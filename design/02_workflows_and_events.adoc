@@ -21,8 +21,8 @@ nouns are the glossary's in 01_system_overview.adoc.
 
 The one workflow that runs through the whole book. Every part extends it rather than replacing
 it. Gathering the request is its first step, not a workflow of its own: until the request is
-written the conversation belongs to Customer Relations. A trip is a set of items, each booked
-as one unit (flights, one or more journeys on one ticket, or a stay) for some of the trip's
+written the conversation belongs to Customer Relations. A trip is a set of items, each planned
+and reserved as one unit (flights of one or more journeys, or a stay) for some of the trip's
 parties; the same model serves a solo traveller and several parties who gather, travel
 together, and disperse. The Planner plans one item; the Booking agent composes the trip. The
 correlation id is the workflow's own, generated
@@ -97,16 +97,15 @@ ch 5 (`06_customer_relations.adoc`).
    turns the item's preferences text into the limits of the supplier search (a limit only for
    a wish stated as a must); it asks the Research agent's tool what destination knowledge
    holds about a stay's city [6]; the flights specialist searches every journey of the
-   item's one ticket, across the airports of a city code, with or without a stop, and across
+   item, alone and with the others on one ticket, across the airports of a city code, with or without a stop, and across
    the days of a window; the stays specialist searches the hotel sim's inventory over MCP and
    flags a last room [7]; the validator rejects anything breaking a hard constraint,
-   including a flight leaving before the one before it has landed; the order step names the
-   offers to put first for the item's wishes. It publishes `planning.PlanProposed`: the trip
+   including a flight leaving before the one before it has landed; the wishes are translated once
+   into filters run by code, and the rows left are ranked by the model (`01_system_overview.adoc`, the Planner). It publishes `planning.PlanProposed`: the trip
    id, the item, the `request_id` of the request answered, and at most 64 alternatives, each covering the
    whole item with its dates, its offers and their validity, its price, a label, and a
-   rationale, in the Planner's order. At or under the cap every offer found is put forward;
-   above it the Planner curates, always keeping the cheapest, the fastest, and the best
-   value on the dates asked for. A `note` says when a must of the wishes could not be met,
+   rationale, in the Planner's order. The ranked rows come first, then the others, always keeping the cheapest, the fastest, and the best
+   value. A `note` says when a must of the wishes could not be met,
    and a plan with no alternative carries an `unavailable_reason` when the search finds no
    inventory or the item's window is wider than the Planner searches. The Planner keeps no record of its plans: the Booking agent records each answer
    on the Trip and stores the plan as a state of its own, and the Trip collects the answers
@@ -234,13 +233,18 @@ ch 5 (`06_customer_relations.adoc`).
    an accepted option therefore never rises, and budgets are not checked again after a
    negotiation. When the barrier releases, the deterministic reservation step reserves
    every item of the accepted option
-   on the Airline and Hotel Reservation System sims, one reservation per item, each hold
-   committed as its own fact before the next: `booking.FlightReserved` for a flights item (its
-   one ticket) and `booking.HotelReserved` for a stay item (at the rate reserved: the
+   on the Airline and Hotel Reservation System sims, one reservation for each ticket of a
+   flights item and one for a stay item, each hold committed as its own fact before the
+   next: `booking.FlightReserved` for a ticket (naming its item, its journeys, its airline, and
+   the airline's order, since an airline holds and cancels each of its orders on its own) and
+   `booking.HotelReserved` for a stay item (at the rate reserved: the
    negotiated rate where one was taken, otherwise the list rate), holds with
    an expiry, each naming its item. A reservation no
-   longer granted by the supplier is `booking.ReservationFailed`, naming the item; `FrontDesk` tells the customer of
-   every `booking.ReservationFailed`. In the same activation the step falls back to the stay
+   longer granted by the supplier is `booking.ReservationFailed`, naming the item and, for
+   flights, the ticket; where the item is flights of several tickets, the holds already made
+   for its other tickets stand, as the reservations of the trip's other items do, so that the
+   journeys of the failed ticket can be planned again around them, and a hold never used
+   lapses at its expiry. `FrontDesk` tells the customer of every `booking.ReservationFailed`. In the same activation the step falls back to the stay
    item's backup when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
    the customer steers a partial re-plan: every item whose reservation stands is kept, and
    only the other items are planned again, one `planning.PlanRequested` each, and proposed as
@@ -353,7 +357,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 
 | 5. Planning plans the item; inside the Planner's graph: the routing node, the flights or stays
   specialist, the Airline sim over REST, the Hotel sim over MCP, from ch 6 the Research agent's
-  tool, the validator node, the order step
+  tool, the validator node, the rank node
 | `planning.PlanProposed` (`request_id`, at most 64 alternatives in the Planner's order, a
   `note`; or empty with `unavailable_reason`)
 | Planner (planning)
@@ -455,8 +459,8 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | trip
 | 7
 
-| 15. Reservation, one per item
-| `booking.FlightReserved` (a flights item's ticket), `booking.HotelReserved` (a stay item, at
+| 15. Reservation, one per ticket of a flights item and one per stay item
+| `booking.FlightReserved` (a ticket of a flights item, naming its airline and the airline's order), `booking.HotelReserved` (a stay item, at
   the rate reserved; holds with an expiry), or `booking.ReservationFailed` (the item)
 | Booking agent's reservation step, when the rate barrier releases, on the Airline and
   Hotel sims; a failed hold falls back
@@ -692,7 +696,7 @@ Booking agent assembles both answers into `booking.RebookingProposed`, and the c
 when it is reserved, after the customer accepts the rebooking, through the request and the
 rate barrier of W1 step 9. On a decline, or when no replacement exists,
 the Booking agent's deterministic compensation step executes the mutations, cancelling the
-reservations still standing on the trip's other items (each flights item's ticket on the
+reservations still standing on the trip's other items (each ticket of a flights item on the
 Airline Reservation System sim, `booking.FlightReservationCancelled`) and, from
 ch 10, refunding through the payment provider adapter (`booking.RefundRequested`,
 `booking.PaymentRefunded`), and closes the workflow with `booking.TripCancelled`. The draft is
@@ -990,7 +994,7 @@ Conventions:
 | TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, a selection or a rejection on an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force or failing the checks; carrying the requester's `customer_id` and the `reason` | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
 | RateNegotiationRequested | Booking agent, in the activation that starts the reservation step: one per stay item of the accepted option, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
 | RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
-| FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per flights item, its one ticket; a hold with an expiry | Rental Car agent, Observer | ch 7
+| FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per ticket of a flights item, naming the ticket's journeys, its airline, and the airline's order; holds with an expiry | Rental Car agent, Observer | ch 7
 | HotelReserved | Booking agent (reservation step, via the Hotel Reservation System sim, after the rate barrier), one per stay item, stating the rate reserved: the negotiated rate where one was taken, otherwise the list rate | Front Desk, Observer | ch 7
 | ReservationFailed | Booking agent (reservation step; the supplier no longer grants the item, named by its number); the step falls back to the stay item's backup in the same activation | Front Desk, Observer | ch 7
 | CarRentalReserved | Rental Car agent, an edge observation | Booking agent, Observer | ch 7

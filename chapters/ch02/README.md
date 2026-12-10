@@ -37,14 +37,28 @@ Where to read the code, in the order the chapter teaches it:
 The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, follow
 [its Setup section](../ch01/README.md#setup) first.
 
-The Planner asks its model for a typed answer at most twice per request: the limits of the search,
-and the offers to put first. Its model is the one named in `.env`: `PLANNER_MODEL`, or
-`LLM_MODEL` where it is not set. The book's measurements of the Planner's order step were
-made on Claude Haiku 5.5; each agent's requirements of its model, and the models measured
-on each step, are in
+The Planner asks its model for a typed answer at most twice per request, for flights and
+for a stay alike: the translation of the travellers' wishes into filters and orderings for
+code to run, and the ranking of the choices left by code (choices of flights, or of a hotel
+and dates). Its model is the one named in `.env`: `PLANNER_MODEL`, or `LLM_MODEL` where it
+is not set. The book's measurements of the Planner's two steps were made on Claude Haiku 5.5
+and on a local model; each agent's requirements of its model,
+and the models measured on each step, are in
 [design/04_implementation_design.adoc](../../design/04_implementation_design.adoc), under
 "What an Agent Requires of Its Model". A route unable to give a typed answer stops the
 Planner at start, with the reason in its log.
+
+Two more settings of the Planner are read from `.env`, and both are optional.
+`PLANNER_RANK_ROWS` is the most choices shown to the ranking step for an item, 60 where it is
+unset. It is the number of rows ranked well by the model, so it belongs to the
+model: 60 did best of the values measured. A value other than a whole number of at least 1
+stops the Planner at start, with the reason in its log. A plan holds at most 64
+alternatives whatever the setting. `LLM_REASONING_EFFORT` is sent with every model call of
+the Planner as LiteLLM's `reasoning_effort`, and only when set: unset, the model reasons as
+it does by default. A local model on Ollama reasons by default, and on the `ollama_chat/`
+route LiteLLM turns `LLM_REASONING_EFFORT=none` into Ollama's `think: false`, which switches
+the reasoning off. Where LiteLLM lists the arguments of the model's route and
+`reasoning_effort` is not among them, the Planner logs a warning at start.
 
 ## The demo, in two terminals
 
@@ -89,14 +103,15 @@ in chapter 1's README, may precede them.
 The airline simulator's API is browsable while the stack runs, at
 <http://localhost:8001/docs>. Every flight and every room is generated from one seeded
 world of cities on six continents, so the same search finds the same offers at the same
-prices on every run, on any machine.
+prices on every run, on any machine. Several invented airlines fly each route, full-service
+and low-cost, each at its own price level on each day, so an item's alternatives can mix
+airlines from one journey to the next.
 
 ## Act 1: the same round trip, on a real agent
 
 In the second terminal, send the running example's requests: New York to Lisbon for two,
 with three days in Madrid on the way. The trip is three items, each planned on its own
-request: the flights on one ticket of three journeys, a stay in Madrid, and a stay in
-Lisbon:
+request: the flights of three journeys, a stay in Madrid, and a stay in Lisbon:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo
@@ -111,24 +126,62 @@ Observe in the watch terminal, in order:
    Chapter 5 explains what the `partitionkey` is for.
 2. `planner-1` prints a RECEIVED card for each, with the same event ids. Between a request's
    card and its plan's, the graph runs: a first node reads the item's kind and routes to
-   the flights specialist or the stays specialist; the specialist's planner node asks the
-   LLM for the limits of the search (a limit only for a wish stated as a must), the search
-   queries the simulator, a validator checks in code that each journey departs after the
-   one before it lands and that every offer is still valid, and the rank node asks the LLM
-   which offers to put first. The ticket of three journeys has more whole tickets on its
-   dates than the 100 shown to an LLM at once, so the LLM is shown each journey's offers
-   apart and code builds the tickets.
+   the flights specialist or the stays specialist. A ticket is the unit of sale of flights:
+   one airline's seats on one journey or more, in one fare, at one price. The flights
+   specialist asks the simulator for every offer of the item's days, for every way of
+   dividing the journeys into tickets: a one-way ticket for each journey, and one ticket for
+   each group of journeys (the first two, the last two, the first and the third, and all
+   three), seven searches for this item. A validator drops every offer no longer valid. The
+   planner node asks the LLM to translate the wishes into filters and orderings, against a
+   list of the offers' fields. Code then does everything exact: it filters the offers, builds
+   every candidate (one ticket or several, together covering every journey once, each
+   journey departing three hours or more after the one before it lands), filters the
+   candidates, keeps of the candidates left the cheapest way to buy the same flights in the
+   same fares, and groups them into choices of flights, each with every fare still open. The three journeys make
+   about 4,700 candidates and 500 choices of flights, more than the 60 ranked well by an LLM
+   (`PLANNER_RANK_ROWS`), so code keeps every choice beaten by no other: a choice is beaten
+   when another is as good on every concern of the travellers (the price, the time
+   travelling, the stops, an early or late hour, the days moved, the nights, the fare's
+   flexibility, and how far each of their likings is missed) and better on one. No liking is
+   applied as a cutoff, so a flight half an hour outside a liking at a much lower price is
+   still there to be judged. A few dozen choices are left at most, and the plan's note says
+   how many. The rank node
+   asks the LLM to order them, best first, each in a fare of its choice, named by the
+   code listed beside the fare (such as `R07b`, one code a choice of flights). Code lists them
+   in the travellers' own order where the wishes state one ("the cheaper the better", say),
+   so that the LLM never has to find the lowest of many totals, and by day otherwise. The LLM
+   says in words what each of its choices gives up, and its words become the alternative's
+   rationale; the flights, the times, and the prices beside them are code's. The stays
+   specialist follows the same steps over the hotels' offers on every pair of dates of the
+   stay's range: one choice is one hotel on one pair of dates, with each of its rate plans,
+   and where too many remain, code keeps the stays beaten by no other on the price, the
+   hotel's stars, the dates, the nights, and the rate plan's flexibility, so that a dearer
+   hotel of more stars is never lost to the many dates of a cheaper one. The two stays of this trip have no range, so each
+   is a few choices, one a hotel with a room left on those dates, all ranked.
 3. `planner-1` prints a PUBLISHED card for `planning.PlanProposed` for each item. Its
    `correlationid` is the request's, its `causationid` is the request's event id, and its
    `partitionkey` is the request's, the trip and the item. The agent set none of them: the
    activator did. The card's `alternatives` row shows how many alternatives the plan holds
    and the start of the first one, since a row is clipped to one line.
 4. `demo-1` receives each plan, matched to its request by `causationid`, lists the first
-   five alternatives with their totals, and prints a green ✔. The plan puts first the
-   offers named by the LLM for the travellers' wishes, then every other offer, cheapest first,
-   up to 64; the cheapest, the fastest, and the best value on the dates asked for are always
-   among them. Which offers come first, and the reasons given, are the LLM's judgement and
-   can differ from one LLM to another; the offers and their prices are the same on every run.
+   five alternatives with their totals, and prints a green ✔. A flights plan puts first the
+   choices of flights ranked by the LLM, then the choices shown to it and not ranked, then, up
+   to 64, choices added by code for variety, one alternative a choice of flights: one for
+   each departure time of day, airline, airport, and pair of days not yet in the plan, then
+   the next best that are no near copy of one already there. A later chapter's Booking agent composes a whole trip from the plans of its
+   items, and a plan of near copies of its first alternative would give it nothing to choose
+   from. The cheapest, the fastest, and the best value on the
+   dates asked for are always among them. An alternative's flights are one ticket or
+   several, and its journeys may be flown by different airlines: each airline's price
+   changes from day to day, so the cheapest way to fly is often two airlines' tickets, such
+   as a one-way ticket on one airline and a ticket of the two other journeys on another, or
+   a return ticket with a one-way ticket between its two journeys. Where one airline sells
+   the same flights as one ticket for less than its one-way tickets, as full-service
+   airlines do, the alternative is that single ticket. A stay's plan puts first the stays ranked by the LLM, each in a rate plan of
+   its choice named by its code, then the stays shown to it and not ranked (where a range of dates leaves more stays open than are ranked, code adds one stay for each hotel and pair of dates not yet in the plan, then the next best); the cheapest and the best value (the cheapest of
+   four stars or more) on the dates asked for are always among them. Which choices come
+   first, and the reasons given, are the LLM's judgement and can differ from one LLM to
+   another; the offers and their prices are the same on every run.
 
 While the Planner works, `demo-1` prints `Still waiting for 3 plan(s)...` every 15 seconds.
 
@@ -177,7 +230,10 @@ Observe in the watch terminal:
 2. `planner-1` prints the RECEIVED cards before the PUBLISHED cards. Every item has a
    partition key of its own, so no item waits for another, of the same trip or not.
 3. The plans arrive as each item's planning finishes, each is matched to its own
-   request, and `demo-overlapping-1` prints a `grep` command for each workflow.
+   request, and `demo-overlapping-1` prints a `grep` command for each workflow. The
+   Nairobi flights may move two days either way, so the Planner searches every day of the
+   window and every combination of days, and its plan can mix dates: a cheaper day out, or
+   a cheaper day back, is among the alternatives.
 
 The audit record now holds the two workflows interleaved. Pull one of them out by copying
 the command printed for it by `demo-overlapping-1` (a `grep` for the workflow's
@@ -212,7 +268,10 @@ model, no API key, and no `.env`:
 
 Each component's suite tests its own side against a stand-in. The last suite,
 `tests-planner-with-suppliers`, is where the sides meet: it runs the Planner's clients,
-and then the whole graph with a scripted model, against both running simulators.
+and then the whole graph with a scripted model, against both running simulators. It also
+runs the Planner's evaluation dry, with a scripted perfect model in the LLM's place, and
+fails where any case's right answer is not first. How to run the evaluation against a model
+is in [its README](../../components/planner/evals/README.md).
 
 ## Troubleshooting
 

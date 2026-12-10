@@ -56,8 +56,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | W1 hardening: the ch 1 round trip on a real Planner, contracted, correlated, and keyed
 | The LangGraph Planner in place of the plain one (the book's one replacement: same events,
   new inside; a routing node reading the item's kind, then the flights or the stays
-  specialist, each a planner node writing the search's limits from the item's preferences
-  text, a search, a validator node, and a rank node ordering the offers found; a private
+  specialist, each a planner node translating the item's preferences
+  text into filters for code, a search, a validator node, and a rank node ordering the rows left; a private
   checkpoint, an empty hydration port), the Airline Reservation System sim
   (REST) and the Hotel Reservation System sim (inventory over MCP), CloudEvents + Pydantic
   contract models as the event catalog in code (`@event`), the activator attached to the
@@ -296,8 +296,9 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   step on items, beginning with its request for each rate (`booking.RateNegotiationRequested`,
   one per stay item of the accepted option, keyed by `negotiation_id`) and its wait at the
   barrier before the holds (a negotiated rate taken only when lower than the list rate), then
-  one reservation per item of the accepted option from the alternatives copied into the Trip
-  (`FlightReserved` for a flights item's ticket, `HotelReserved` for a stay item,
+  one reservation for each ticket of a flights item and one for a stay item of the accepted
+  option, from the alternatives copied into the Trip
+  (`FlightReserved` for a ticket, naming its airline and the airline's order, `HotelReserved` for a stay item,
   `ReservationFailed` naming the item, `CarReserved`, holds with an expiry,
   the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
   customer steers a partial re-plan; the customer is told of the failed hold in both cases);

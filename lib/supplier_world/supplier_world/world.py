@@ -1,4 +1,5 @@
-"""The world every simulator draws from: cities, their airports and hotels, and the routes.
+"""The world every simulator draws from: cities, their airports and hotels, the airlines,
+and the routes.
 
 The facts are in `world.json`. Every simulator prices in US dollars and keeps time in UTC,
 so nothing in the application converts a currency or a time zone.
@@ -8,6 +9,7 @@ import json
 import math
 import random
 from importlib import resources
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -35,12 +37,24 @@ class City(BaseModel):
     hotels: list[Hotel]
 
 
-def _load() -> dict[str, City]:
+class Airline(BaseModel):
+    """An invented airline. A full-service one connects its passengers through its hub."""
+
+    code: str  # two letters, the prefix of its flight numbers
+    name: str
+    kind: Literal["full-service", "low-cost"]
+    continent: str  # where it flies its short routes
+    hub: str | None  # the city code of its hub; a low-cost airline has none and flies nonstop
+
+
+def _load() -> dict:
     text = resources.files(__package__).joinpath("world.json").read_text(encoding="utf-8")
-    return {entry["code"]: City(**entry) for entry in json.loads(text)["cities"]}
+    return json.loads(text)
 
 
-CITIES = _load()
+_FACTS = _load()
+CITIES = {entry["code"]: City(**entry) for entry in _FACTS["cities"]}
+AIRLINES = {entry["code"]: Airline(**entry) for entry in _FACTS["airlines"]}
 
 
 def find_cities(keyword: str) -> list[City]:
@@ -71,6 +85,11 @@ def nonstop(a: City, b: City) -> bool:
     if a.code == b.code or distance_km(a, b) > LONGEST_NONSTOP_KM:
         return False
     return a.continent == b.continent or a.hub or b.hub
+
+
+def hub_airline(city: City) -> Airline | None:
+    """The airline with its hub in the city, or None."""
+    return next((airline for airline in AIRLINES.values() if airline.hub == city.code), None)
 
 
 def connections(a: City, b: City) -> list[City]:

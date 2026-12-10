@@ -119,7 +119,7 @@ an approval is walked in Walks 3 and 4.
 . *The requirements are complete.* In that turn `request_trip` takes the parties, the
   items, the budgets, and Anna's own words; Python numbers the parties and the items and
   stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
-  party, Anna, and two items, a round-trip ticket (item 1) and a stay at her destination
+  party, Anna, and two items, a round trip (item 1) and a stay at her destination
   (item 2). It is published after the turn commits, beside the reply to Anna (`02`, W1 step 1;
   `06`, Conversational Tools).
 . *The Booking agent checks the request and scopes the wishes.* The request passes the
@@ -274,7 +274,7 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 
 . *Anna asks for two travelers, New York to Paris, 12 to 15 March, a hotel in the 8th
   arrondissement.* Walk 1's steps 1 to 7 run, the scoping turn included: one party of two
-  adults, a round-trip ticket (item 1) and a stay in Paris (item 2), and trip 3 is `QF5EL2`.
+  adults, a round trip (item 1) and a stay in Paris (item 2), and trip 3 is `QF5EL2`.
   The Planner's stays specialist finds one room in the 8th and flags it as the last room from
   the simulator's rooms-left field (`02`, W1 step 3; `01`, Planner agent).
 . *The Booking agent proposes.* The activation recording the last answer runs the proposing
@@ -295,7 +295,7 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 . *The barrier releases; the flight is held, and the hotel fails.* When an answer has arrived
   for every published request, the reservation step takes a negotiated rate only when it is
   lower than the list rate, and places the holds: `booking.FlightReserved` for
-  the ticket (a hold with an expiry), then `booking.ReservationFailed` naming the stay item: the
+  the flights (a hold with an expiry), then `booking.ReservationFailed` naming the stay item: the
   last room is sold. The stay has no backup. `FrontDesk` tells Anna that the hotel is sold out,
   so that she can steer a partial re-plan (`02`, W1 step 9; `06`, Outbound Channel Routing
   Matrix).
@@ -431,13 +431,13 @@ the approval run as in Walk 1, steps 13 and 14.
 
 . *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), three items
-  (1, Anna's round-trip ticket; 2, David's round-trip ticket, its journey to Lisbon with a
+  (1, Anna's round trip; 2, David's round trip, its journey to Lisbon with a
   window of one day either way; 3, the stay in Lisbon, for both parties), a budget, and the
   travellers' own words, among them a wish about Anna's flights and one about the hotel (`02`,
   W1 step 1; `06`, Conversational Tools).
 . *The Booking agent checks the request and scopes the wishes.* The checks pass, among them the
   window of at most three days each way, and the store assigns trip 6. In the scoping turn the
-  model decides for each wish and each item: the wish about Anna's flights applies to her ticket
+  model decides for each wish and each item: the wish about Anna's flights applies to her round trip
   and not to David's, and the wish about the hotel to the stay alone; code records the wishes
   on the Trip (`05`, The operations; The scoping turn).
 . *One planning round.* In the same activation, committed with the Trip, the Booking agent
@@ -448,11 +448,11 @@ the approval run as in Walk 1, steps 13 and 14.
   request's preferences text holds the wishes scoped to its item and the wishes judged across
   the trip, and no wish scoped to another item alone (`05`, The operations, Lining up the dates;
   The scoping turn).
-. *The Planner plans the three items side by side.* For David's ticket the flights specialist
-  searches every date of the window and lists, after the alternatives on the dates asked for,
-  the cheapest ticket of each other combination of dates; for the stay the stays specialist
-  takes hotels from the whole range, ordered by their distance in days from the dates asked
-  for, then by price. Each answer is one `planning.PlanProposed`, and no item is planned twice
+. *The Planner plans the three items side by side.* For David's round trip the flights specialist
+  searches every day of the window, builds every candidate (return tickets and pairs of
+  one-way tickets, on every combination of days), and narrows them by his wishes to the rows
+  ranked by the model; for the stay the stays specialist does the same over the hotels on
+  every pair of dates of the range. Each answer is one `planning.PlanProposed`, and no item is planned twice
   (`02`, W1 step 3; `01`, Planner agent).
 . *The Booking agent collects the answers and proposes.* Each answer is recorded as a Plan, and
   the activation recording the last one combines. Code computes whether a valid combination
@@ -491,12 +491,12 @@ Walks 1 and 5 are.
 
 . *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), two items for
-  both (1, a round-trip ticket from New York to Barcelona; 2, a stay in Barcelona), one budget
+  both (1, a round trip from New York to Barcelona; 2, a stay in Barcelona), one budget
   naming both items, and the travellers' words: Anna wants a hotel on the beach, David one in
   the Gothic Quarter, and no hotel is both (`02`, W1 step 1; `06`, Conversational Tools).
 . *The wishes are scoped, and both items planned.* The checks pass, and the store assigns
   trip 7. In the scoping turn the model applies both wishes to the stay and neither to the
-  ticket, and code records them (`05`, The scoping turn). In the same activation the Booking
+  flights, and code records them (`05`, The scoping turn). In the same activation the Booking
   agent publishes `booking.TripCreated`, carrying `C9HXNE`, with two `planning.PlanRequested`
   (keys: trip 7 and items 1 and 2), the stay's preferences text holding both wishes. Neither
   wish is stated as a must, so neither limits the search, and the Planner answers each item
@@ -541,7 +541,7 @@ Walks 1 and 5 are.
   chooses the tool. Its prompt asks for a "no" stating a lasting wish to be sent as a change,
   so it calls `change_trip` with a new preferences text, the text in force with the wish added
   (`06`, Conversational Tools, tool 9). The free text changed, so the scoping turn runs again
-  and applies the wish to the ticket: `booking.TripChanged` (revision 4) with a
+  and applies the wish to the flights: `booking.TripChanged` (revision 4) with a
   `planning.PlanRequested` for item 1 (and for the stay only where the new scope words its
   wishes differently), then `booking.ProposalReady` with `C9HXNE-3` (`05`, The scoping turn;
   The operations, `change`; `02`, W1 step 7).
@@ -561,7 +561,7 @@ Walks 1 and 5 are.
   3), then `booking.ItineraryApproved` with revision 4 in force. The Trip is `approved`, and
   nothing is fixed: no item holds a reservation (as in Walk 1, steps 13 and 14; `05`, Open
   items and reserved items).
-. *Anna adds a day trip.* Her turn's `change_trip` takes a flights item added, a round-trip ticket
+. *Anna adds a day trip.* Her turn's `change_trip` takes a flights item added, a round trip
   from Barcelona to Palma on one day inside the stay, for both parties; Python gives it the
   number 3, the next number never used in the trip, read from `TripsView`, and stages
   `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
@@ -575,7 +575,7 @@ Walks 1 and 5 are.
   proposing turn runs over every item, since every item is open, and its request names the
   option accepted before the change as Anna's earlier choice, with her words for the change;
   the prompt asks the model to keep those alternatives in its first option, since nothing she
-  said speaks against them, and the model chooses the day trip's ticket. `booking.ProposalReady` carries
+  said speaks against them, and the model chooses the day trip's flights. `booking.ProposalReady` carries
   `C9HXNE-4`; Anna selects and confirms an option, and `booking.ItineraryApproved` names
   proposal 4 with revision 5 in force: the Trip is `approved` again (`05`, Open items and
   reserved items; What the proposing turn is sent).
@@ -594,7 +594,7 @@ on an approved trip handled as any other, with the earlier choice and the custom
 the change shown to the proposing turn.
 
 *What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, the stay's
-preferences text holding both wishes and the ticket's neither; a wish in the `gives_up` of
+preferences text holding both wishes and the flights' neither; a wish in the `gives_up` of
 `C9HXNE-1`'s first option; after the lowered budget, no `planning.PlanRequested` and one
 `booking.ClarificationRequested` with the cause `over a budget`, no trade-off's limit below the
 cheapest combination's total; no `planning.PlanRequested` between the trade-off's change and

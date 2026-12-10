@@ -1,0 +1,275 @@
+"""The Planner's evaluation, run dry: its cases against both running simulators, with a
+scripted perfect model in the model's place.
+
+The evaluation measures the shipped prompts on a real model (`components/planner/evals`).
+Its dry run asks no model: the translation and the ranking are written by code from each
+case's rule, so every case must find its right answer first. A case that does not is a fault
+of the Planner's code or of the case, found here before any model time is spent. Every case
+is run dry here: a dry run of every case takes about half a minute. The scripted model finds
+each right answer in the lines sent to the ranking, so its reading of a line is tested here
+too, on the Planner's own fakes.
+
+The gem cases (`GEMS`) have right answers just outside the travellers' liking or away from
+the cheapest, such as a flight half an hour outside a liking at a much lower price, each with
+more rows open than ranked: their dry run is checked to make the cut in each case and to find
+every right answer first.
+"""
+
+import json
+
+import planner_eval
+import pytest
+from conftest import HOTELS, ROUND_TRIP, FakeAirline, FakeHotels, request, translated
+from conftest import stay as stay_wanted
+from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
+
+from agentic_eda.hydration import NoHydration
+from planner import candidates, flights, suppliers_clients
+from planner.concerns import miss
+from planner.graph import GroupOffers, _by_group, build_graph
+from planner.ranking import Ranked, Ranking
+
+
+async def test_every_case_has_a_right_answer_fixed_by_code_and_none_is_rejected():
+    fixed, rejected = await planner_eval.fix(CASES)
+
+    assert rejected == {}
+    assert len(fixed) == len(CASES) >= 20
+    assert sum(ITEMS[case.item].kind == "stays" for case in CASES) >= 5
+    for case in CASES:
+        assert 1 <= len(fixed[case.id].right) <= planner_eval.most_right(fixed[case.id].candidates)
+
+
+async def test_the_judges_own_ways_of_flying_are_as_many_as_the_planners_candidates():
+    """The evaluation builds its ways of flying with code of its own; on two items, as many as
+    the Planner's builder makes from the same airline, with no filter, bound, or price check."""
+    for name in ("open jaw", "three journeys"):
+        request = planner_eval.request_of(next(c for c in CASES if c.item == name))
+        own = await planner_eval.candidates(ITEMS[name], request)
+        of = candidates.splits(len(request.wanted.journeys))
+        found = await flights.search(suppliers_clients.airline(), request, of)
+        offers = _by_group([GroupOffers(group=list(g), offers=candidates.valid(o)) for g, o in found.offers.items()])  # fmt: skip
+        built = candidates.build(of, offers)
+
+        assert len(own) == len(built) == sum(candidates.count(split, offers) for split in of) > 1000, name  # fmt: skip
+        assert {planner_eval.ids_of(way) for way in own} == {tuple(o.offer_id for _, o in sorted(zip(c.split, c.offers), key=lambda pair: pair[0][0])) for c in built}  # fmt: skip
+
+
+async def test_with_a_perfect_model_every_right_answer_is_first():
+    records = await planner_eval.dry_run(CASES)
+
+    assert len(records) == len(CASES)
+    assert [(r["case"], r["lost_at"]) for r in records if not r["first"]] == []
+    assert all(r["calls"] == 2 or r["rows_shown"] <= 1 for r in records)  # two model calls an item
+
+
+# The scripted model's reading of the lines sent to the ranking
+
+
+class RoomsByRatePlan(FakeHotels):
+    """The fake hotels, with fewer rooms left on the flexible rate than on the other."""
+
+    async def availability(self, question, adults, children):
+        found = await super().availability(question, adults, children)
+        return [o.model_copy(update={"rooms_left": 1}) if o.rate_plan == "FLEXIBLE" else o for o in found]  # fmt: skip
+
+
+async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
+    """The lines sent to the ranking by the Planner's graph, on the Planner's own fakes."""
+    sent = {}
+
+    async def model(name, answer, **variables):
+        sent[name] = variables
+        return translated() if name.startswith("translate") else answer(order=[])
+
+    graph = build_graph(ask=model, airline=FakeAirline(), hotels=hotels or FakeHotels(), hydration=NoHydration(), rank_rows=60)  # fmt: skip
+    await graph.ainvoke({"request": request(wanted, item=item)}, config={"configurable": {"thread_id": "t"}})  # fmt: skip
+    (name,) = [name for name in sent if name.startswith("rank")]
+    return sent[name]["lines"].splitlines()
+
+
+async def test_each_fare_of_a_line_of_flights_is_read_as_a_signature():
+    """One line read by eye: out with a change, back on a later day, on two one-way tickets."""
+    lines = await lines_sent(ROUND_TRIP)
+    line = next(line for line in lines if " out WWC1+WWC1x " in line and " back LCL1 " in line)
+
+    read = planner_eval.read_line("flights", line)
+
+    row = ("2026-10-01 WWC1+WWC1x NYC 08:00", "2026-10-04 LCL1 LIS 20:00")
+    assert read[0] == (line.split(" | ")[0] + "a", planner_eval.Signature(row, "BASIC", 85_000, 2))
+    assert {(choice.label, choice.cents) for _, choice in read} == {("BASIC", 85_000), ("FLEX out, BASIC back", 100_000), ("BASIC out, FLEX back", 100_000), ("FLEX", 115_000)}  # fmt: skip
+    assert all(choice.row == row and choice.tickets == 2 for _, choice in read)
+
+
+@pytest.mark.parametrize("hotels", [FakeHotels, RoomsByRatePlan], ids=["the same rooms", "rooms by rate plan"])  # fmt: skip
+async def test_each_rate_plan_of_a_stays_line_is_read_as_a_signature(hotels):
+    lines = await lines_sent(stay_wanted(), 2, hotels())
+
+    read = [planner_eval.read_line("stays", line) for line in lines]
+
+    assert all(("rooms by rate plan" in line) == (hotels is RoomsByRatePlan) for line in lines)
+    assert sorted({choice.row for choices in read for _, choice in choices}) == [("2026-10-01", "2026-10-04", f"H{n}") for n in range(1, len(HOTELS) + 1)]  # fmt: skip
+    line, choices = next((line, choices) for line, choices in zip(lines, read) if "Pensão Central" in line)  # fmt: skip
+    code = line.split(" | ")[0]
+    row = ("2026-10-01", "2026-10-04", "H4")  # the hotels' codes follow their names in order
+    assert choices == [(f"{code}a", planner_eval.Signature(row, "NONREF", 21_000, None)), (f"{code}b", planner_eval.Signature(row, "FLEXIBLE", 27_000, None))]  # fmt: skip
+
+
+# The gem cases: right answers just outside a liking or away from the cheapest
+
+
+async def test_every_gem_case_has_a_right_answer_fixed_by_code_and_none_is_rejected():
+    fixed, rejected = await planner_eval.fix(GEMS)
+
+    assert rejected == {}
+    assert len(fixed) == len(GEMS) >= 6
+    for case in GEMS:
+        assert 1 <= len(fixed[case.id].right) <= planner_eval.most_right(fixed[case.id].candidates)
+
+
+async def test_with_a_perfect_model_every_gem_case_makes_the_cut_and_finds_its_right_answer_first():
+    records = await planner_eval.dry_run(GEMS)
+
+    assert [r["case"] for r in records] == [case.id for case in GEMS]
+    assert all(r["rows_open"] > r["rank_rows"] >= r["rows_shown"] for r in records)  # a cut made in each  # fmt: skip
+    assert [(r["case"], r["place"], r["lost_at"]) for r in records if not r["first"]] == []
+
+
+def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():
+    assert planner_eval.chosen("cases") == CASES
+    assert planner_eval.chosen("gems") == GEMS
+    assert planner_eval.chosen("all") == CASES + GEMS
+    assert planner_eval.chosen("gems", [GEMS[1].id]) == [GEMS[1]]
+    assert len({case.id for case in CASES + GEMS}) == len(CASES) + len(GEMS)  # no id in both sets
+    with pytest.raises(LookupError):
+        planner_eval.chosen("cases", [GEMS[0].id])  # a gem case's id names no case of the other set
+
+
+# Where a right answer is lost, as the evaluation records it
+
+
+def case(case_id: str):
+    return next(c for c in CASES + GEMS if c.id == case_id)
+
+
+def scripted(translation, rank=lambda lines, answer: answer(order=[])):
+    """A model answering every translation with `translation` and every ranking by `rank`."""
+
+    async def ask(name, answer, **variables):
+        if name.startswith("translate"):
+            return translation
+        return rank(variables["lines"], answer)
+
+    return ask
+
+
+async def lost(case_id: str, ask, limit: int = 60) -> dict:
+    fixed, _ = await planner_eval.fix([case(case_id)])
+    return await planner_eval.run_case(case(case_id), fixed[case_id], ask, limit, 1, "scripted")
+
+
+async def test_a_wrong_hard_predicate_is_recorded_as_lost_at_the_hard_filter():
+    wrong = translation([hard("day", "==", "2027-05-13"), hard("fare", "==", "BASIC")])
+
+    record = await lost("W3-one-way-free-change", scripted(wrong))
+
+    assert (record["first"], record["in_plan"], record["lost_at"]) == (False, False, "hard filter")
+
+
+async def test_a_wrong_soft_predicate_loses_no_right_answer_before_the_ranking():
+    """A liking written against the right hotel, with more rows open than ranked: no soft
+    predicate is a filter, so the right answer reaches the ranking, and a ranking naming it
+    puts it first."""
+    one = case("S1-price-four-stars")
+    fixed, _ = await planner_eval.fix([one])
+    chiado = fixed[one.id].codes["Miradouro Chiado"]  # the right hotel
+    wrong = translation([], [soft("not Chiado", "high", stay("hotel", "!=", chiado))])
+    perfect = planner_eval.PerfectModel(one, fixed[one.id])
+
+    async def ask(name, answer, **variables):
+        return wrong if name.startswith("translate") else await perfect(name, answer, **variables)
+
+    record = await planner_eval.run_case(one, fixed[one.id], ask, 60, 1, "scripted")
+
+    assert record["rows_open"] > 60 >= record["rows_shown"]  # the cut was made
+    assert (record["first"], record["lost_at"]) == (True, None)
+
+
+async def test_a_right_answer_left_out_by_the_cut_is_recorded_as_lost_at_the_cut():
+    record = await lost("W1-one-way-cheapest-day-not-before-8", scripted(translation()), limit=2)
+
+    assert record["rows_open"] > record["rows_shown"] == 2
+    assert record["lost_at"] == "cut"
+
+
+async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_test_passes():
+    """Every case and gem case with a soft predicate in its perfect translation: on every
+    choice open before the cut, the miss measured for the cut and the Planner's own test of
+    the predicate, as the marks of a row use it, never disagree."""
+    fixed, _ = await planner_eval.fix(CASES + GEMS)
+    tested_cases, compared = [], 0
+    for one in CASES + GEMS:
+        perfect = planner_eval.PerfectModel(one, fixed[one.id])
+        if not any(written.predicate for written in one.perfect(fixed[one.id].codes).soft):
+            continue
+        graph = build_graph(ask=perfect, airline=suppliers_clients.airline(), hotels=suppliers_clients.hotels(), hydration=NoHydration(), rank_rows=60)  # fmt: skip
+        state = await graph.ainvoke({"request": planner_eval.request_of(one)}, config={"configurable": {"thread_id": one.id}})  # fmt: skip
+        funnel = planner_eval.funnel_of(one, state, 60)
+        specialist = funnel.candidates
+        for predicate in funnel.wishes.soft_predicates():
+            passes, tested = specialist.passes(predicate), specialist.tested(predicate)
+            choices = [choice for row in funnel.rows for choice in row.candidates()]
+            assert [miss(predicate, tested(choice)) == 0 for choice in choices] == [passes(choice) for choice in choices], (one.id, predicate.expression())  # fmt: skip
+            compared += len(choices)
+        tested_cases.append(one.id)
+
+    assert len(tested_cases) >= 15 and {"G1-near-miss-not-before-half-past-five", "G6-walkable-worth-15-percent"} <= set(tested_cases)  # fmt: skip
+    assert compared > 10_000
+
+
+async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_naming_another_as_its_order():  # fmt: skip
+    """A gem case with its perfect translation: its right answer is shown to the ranking, and
+    the first row in code's order is another, the cheapest of all."""
+    gem = "G1-near-miss-not-before-half-past-five"
+    perfect = case(gem).perfect({})
+    unknown = scripted(perfect, lambda lines, answer: Ranking(order=[Ranked(code="R999a", gives_up="")]))  # a code the schema never listed  # fmt: skip
+    record = await lost(gem, unknown)
+    assert record["lost_at"] == "ranking unusable"
+
+    def first_line(lines, answer):
+        code = lines.splitlines()[0].split(" | ")[-2].split(" ")[0]  # the first line's first variant
+        return answer.model_validate({"order": [{"code": code, "gives_up": "it costs 9 more"}]})
+
+    record = await lost(gem, scripted(perfect, first_line))
+    assert record["lost_at"] == "ranking order"
+    assert (record["gives_up_said"], record["gives_up_with_a_figure"]) == (1, 1)
+
+
+# The records: their default file, and a stopped evaluation continued
+
+
+def test_the_default_records_file_is_named_by_the_model():
+    assert planner_eval.records_file("ollama_chat/qwen4:35b-a3b") == planner_eval.RUNS / "ollama_chat_qwen4_35b-a3b.jsonl"  # fmt: skip
+    assert planner_eval.records_file("dry run").name == "dry_run.jsonl"
+
+
+async def test_a_stopped_evaluation_is_continued_by_case_and_run(tmp_path, monkeypatch, capsys):
+    ranked = []
+
+    class Seeing(planner_eval.PerfectModel):
+        async def __call__(self, name, answer, **variables):
+            if name.startswith("rank"):
+                ranked.append(self.case.id)
+            return await super().__call__(name, answer, **variables)
+
+    monkeypatch.setattr(planner_eval, "PerfectModel", Seeing)
+    out = tmp_path / "records.jsonl"
+    one_way, in_lisbon = "W1-one-way-cheapest-day-not-before-8", "S1-price-four-stars"
+
+    await planner_eval.main(["--dry-run", "--cases", one_way, "--out", str(out)])  # stopped after one case
+    await planner_eval.main(["--dry-run", "--cases", f"{one_way},{in_lisbon}", "--out", str(out)])
+
+    records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
+    assert [(r["case"], r["run"], r["first"]) for r in records] == [(one_way, 1, True), (in_lisbon, 1, True)]  # fmt: skip
+    assert ranked == [one_way, in_lisbon]  # the run already in the file is not made again
+    assert f"dry run, PLANNER_RANK_ROWS {records[0]['rank_rows']}, records in {out}" in capsys.readouterr().out  # fmt: skip

@@ -49,3 +49,31 @@ def test_the_same_question_rolls_the_same_dice():
     first = world.dice("flights", "NYC", "LIS", "2026-10-01").random()
     assert first == world.dice("flights", "NYC", "LIS", "2026-10-01").random()
     assert first != world.dice("flights", "NYC", "LIS", "2026-10-02").random()
+
+
+def test_the_airlines_are_full_service_with_a_hub_of_their_own_or_low_cost_with_none():
+    airlines = world.AIRLINES
+    assert len(airlines) >= 10
+    assert all(len(code) == 2 and code == airline.code for code, airline in airlines.items())
+    assert len({airline.name for airline in airlines.values()}) == len(airlines)
+    for airline in airlines.values():
+        if airline.kind == "full-service":
+            hub = CITIES[airline.hub]
+            assert hub.hub and hub.continent == airline.continent, airline.code
+        else:
+            assert airline.kind == "low-cost" and airline.hub is None, airline.code
+    hubs = [airline.hub for airline in airlines.values() if airline.hub]
+    assert len(hubs) == len(set(hubs))  # a hub of its own
+    assert set(hubs) == {city.code for city in CITIES.values() if city.hub}  # every hub is one
+
+
+def test_every_continent_has_full_service_and_low_cost_airlines_of_its_own():
+    for continent in {city.continent for city in CITIES.values()}:
+        kinds = {a.kind for a in world.AIRLINES.values() if a.continent == continent}
+        assert kinds == {"full-service", "low-cost"}, continent
+
+
+def test_an_airline_is_found_by_its_code_and_its_hubs_by_city():
+    assert world.AIRLINES["WW"].kind == "full-service"
+    assert world.hub_airline(CITIES["LIS"]).hub == "LIS"
+    assert world.hub_airline(CITIES["OPO"]) is None  # Porto is no airline's hub

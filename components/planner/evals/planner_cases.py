@@ -1,0 +1,772 @@
+"""The cases of the Planner's evaluation: the travellers' wishes in their words, the rule in
+words, and a judge in code.
+
+A judge reads every candidate offered by the simulators for the item, before any model is
+asked: every way of flying the journeys built from every offer of the window (one ticket or
+several, covering every journey once, by every way of dividing the journeys into tickets,
+each journey departing three hours or more after the one before it lands, with no filter and
+no price check), or every stay of every pair of dates of the range. The ways of flying are
+the evaluation's own (`Way`, built in `planner_eval.py` from the offers as the airline's
+client returns them), sharing no code with the Planner's candidates, so that a fault of the
+Planner's builder is never in the judge's own view. It answers with the right answers, each
+by its offers' ids.
+
+The rule for a judge: defensible to a travel agent reading only the case's words. Where a
+judge prefers another day for the price, the words say that the price matters more than the
+exact days; where the words are silent on the days, the judge also accepts the best on the
+dates asked for; a judge requires no nonstop flight, no number of tickets, and no hour unless
+the words ask for it.
+
+Each case also carries the translation written by a perfect model, for the dry run: the
+musts as hard predicates, the other wishes as soft ones, the ordering, and what does not
+matter. The perfect ranking is written by code from the right answers themselves.
+
+The gem cases (`GEMS`, at the end), a set of their own, have right answers just outside the
+travellers' liking or away from the cheapest: a flight half an hour outside a liking at a much
+lower price, London's other airport, or the best by a rate stated by the travellers. Each has
+more rows open than ranked, so that the cut is made, and the cut must keep its right answer.
+"""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import date, datetime
+
+from planner.suppliers import FlightOffer, HotelOffer, Itinerary
+from planner.wishes import KeyText, PredicateText, SoftText, Translation
+
+D07, D10, D13, D14, D17 = (date(2027, 5, d) for d in (7, 10, 13, 14, 17))
+SEVEN, EIGHT, NOON, HALF_PAST_EIGHT = 7 * 60, 8 * 60, 12 * 60, 20 * 60 + 30
+ELEVEN, HALF_PAST_FIVE = 11 * 60, 17 * 60 + 30
+DAY_STARTS = 4 * 60  # the travel day starts at 04:00: a time before it is the night before's
+
+
+# The items: each a request's wanted item and travellers
+
+
+def journey(origin: str, destination: str, day: date, window: int = 3) -> dict:
+    """A journey on a day, with a window of so many days either way (0: on that day only)."""
+    return {"origin": origin, "destination": destination, "departure_date": day.isoformat(), "days_before": window, "days_after": window}  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Item:
+    name: str
+    wanted: dict
+    adults: int = 1
+
+    @property
+    def kind(self) -> str:
+        return "flights" if self.wanted["kind"] == "flights" else "stays"
+
+
+ITEMS = {
+    item.name: item
+    for item in [
+        Item("continental", {"kind": "flights", "journeys": [journey("LON", "LIS", D10), journey("LIS", "LON", D17)]}),  # fmt: skip
+        Item("transatlantic", {"kind": "flights", "journeys": [journey("NYC", "LIS", D10), journey("LIS", "NYC", D17)]}),  # fmt: skip
+        Item("open jaw", {"kind": "flights", "journeys": [journey("NYC", "MAD", D10), journey("LIS", "NYC", D17)]}),  # fmt: skip
+        Item("one way", {"kind": "flights", "journeys": [journey("MAD", "LIS", D13)]}, adults=2),
+        Item("three journeys", {"kind": "flights", "journeys": [journey("NYC", "MAD", date(2027, 5, 6), 0), journey("MAD", "LIS", date(2027, 5, 9), 0), journey("LIS", "NYC", date(2027, 5, 13), 0)]}),  # fmt: skip
+        Item("four journeys", {"kind": "flights", "journeys": [journey("NYC", "LIS", date(2027, 5, 12), 0), journey("LIS", "MAD", date(2027, 5, 14), 0), journey("MAD", "LIS", date(2027, 5, 17), 0), journey("LIS", "NYC", date(2027, 5, 21), 0)]}),  # fmt: skip
+        Item("lisbon", {"kind": "stay", "city": "LIS", "check_in": "2027-05-10", "check_out": "2027-05-17", "rooms": 1, "earliest_check_in": "2027-05-07", "latest_check_in": "2027-05-13", "earliest_check_out": "2027-05-14", "latest_check_out": "2027-05-20"}, adults=2),  # fmt: skip
+        Item("madrid", {"kind": "stay", "city": "MAD", "check_in": "2027-05-10", "check_out": "2027-05-13", "rooms": 1, "earliest_check_in": "2027-05-07", "latest_check_in": "2027-05-13", "earliest_check_out": "2027-05-10", "latest_check_out": "2027-05-16"}, adults=2),  # fmt: skip
+        # The gem cases' items
+        Item("rome to london", {"kind": "flights", "journeys": [journey("ROM", "LON", D10)]}),
+        Item("porto to istanbul", {"kind": "flights", "journeys": [journey("OPO", "IST", D10)]}),
+        Item("london to marrakech", {"kind": "flights", "journeys": [journey("LON", "RAK", D10)]}),
+        Item("reykjavik and rome", {"kind": "flights", "journeys": [journey("REK", "ROM", D10), journey("ROM", "REK", D17)]}),  # fmt: skip
+        Item("london and new york", {"kind": "flights", "journeys": [journey("LON", "NYC", D10), journey("NYC", "LON", D17)]}),  # fmt: skip
+        Item("a week in madrid", {"kind": "stay", "city": "MAD", "check_in": "2027-05-10", "check_out": "2027-05-17", "rooms": 1, "earliest_check_in": "2027-05-07", "latest_check_in": "2027-05-13", "earliest_check_out": "2027-05-14", "latest_check_out": "2027-05-20"}, adults=2),  # fmt: skip
+    ]
+}
+
+
+# The facts of a candidate and of a stay, for the judges
+
+
+def on_travel_day(moment: datetime) -> int:
+    """A moment's time of day in minutes of the travel day: 01:30 is 25:30, late at night."""
+    minutes = moment.hour * 60 + moment.minute
+    return minutes + 24 * 60 if minutes < DAY_STARTS else minutes
+
+
+@dataclass(frozen=True, eq=False)
+class Flown:
+    """One journey of a way of flying, as a judge reads it from the itinerary's segments."""
+
+    journey: int  # its index in the item, 0 for the first
+    offer: FlightOffer
+    itinerary: Itinerary
+    day: date  # the day of the first takeoff
+    departs: datetime  # the first takeoff
+    arrives: datetime  # the last landing
+    departure: int  # the time of day of the takeoff, in minutes of the travel day
+    arrival: int  # the time of day of the landing, in minutes of the travel day
+    stops: int
+    minutes: int  # from the first takeoff to the last landing
+    layover: int | None  # the shortest change in minutes; None for a nonstop flight
+    airline: str
+    fare: str
+
+
+def flown(journey: int, offer: FlightOffer, itinerary: Itinerary) -> Flown:
+    segments = itinerary.segments
+    departs, arrives = segments[0].departs, segments[-1].arrives
+    changes = [int((later.departs - earlier.arrives).total_seconds() // 60) for earlier, later in zip(segments, segments[1:])]  # fmt: skip
+    return Flown(
+        journey=journey,
+        offer=offer,
+        itinerary=itinerary,
+        day=departs.date(),
+        departs=departs,
+        arrives=arrives,
+        departure=on_travel_day(departs),
+        arrival=on_travel_day(arrives),
+        stops=len(segments) - 1,
+        minutes=int((arrives - departs).total_seconds() // 60),
+        layover=min(changes) if changes else None,
+        airline=offer.airline,
+        fare=offer.fare,
+    )
+
+
+@dataclass(frozen=True, eq=False)
+class Way:
+    """One way of flying the item, as the judges read it: a journey each, bought as one ticket
+    a group of its split."""
+
+    legs: tuple[Flown, ...]  # one a journey, in travel order
+    offers: tuple[FlightOffer, ...]  # one a ticket, a ticket a group of its split
+    split: tuple[tuple[int, ...], ...]
+    total: int  # in cents, every ticket together
+
+    @property
+    def tickets(self) -> int:
+        return len(self.offers)
+
+
+def candidate_ids(candidate) -> tuple[str, ...]:
+    """A way of flying by its tickets' offer ids, one a ticket, in the order of their first
+    journeys: a `Way`, or any candidate with a split and an offer for each of its groups."""
+    return tuple(offer.offer_id for _, offer in sorted(zip(candidate.split, candidate.offers), key=lambda pair: pair[0][0]))  # fmt: skip
+
+
+def stay_ids(offer: HotelOffer) -> tuple[str, ...]:
+    return (offer.offer_id,)
+
+
+def nights(t: Way) -> int:
+    return (t.legs[-1].day - t.legs[0].day).days
+
+
+def week(t: Way) -> bool:
+    return 6 <= nights(t) <= 8
+
+
+def days(t: Way) -> tuple[date, ...]:
+    return tuple(leg.day for leg in t.legs)
+
+
+def nonstop(t: Way) -> bool:
+    return all(leg.stops == 0 for leg in t.legs)
+
+
+def departs(t: Way, earliest: int, latest: int = DAY_STARTS + 24 * 60 - 1) -> bool:
+    """Every journey departing from `earliest` to `latest`, on the travel day."""
+    return all(earliest <= leg.departure <= latest for leg in t.legs)
+
+
+def minutes(t: Way) -> int:
+    return sum(leg.minutes for leg in t.legs)
+
+
+def comfortable(t: Way, least: int = 60) -> bool:
+    """No change of flights shorter than `least` minutes."""
+    return all(leg.layover is None or leg.layover >= least for leg in t.legs)
+
+
+def stay_nights(o: HotelOffer) -> int:
+    return (o.check_out - o.check_in).days
+
+
+def total(candidate) -> int:
+    return candidate.total if isinstance(candidate, Way) else int(candidate.total.amount * 100)
+
+
+def within(candidates: Iterable, factor: float) -> list:
+    """The candidates within `factor` of the cheapest of them."""
+    found = list(candidates)
+    if not found:
+        return []
+    least = min(total(c) for c in found)
+    return [c for c in found if total(c) <= least * factor]
+
+
+def readings(bases: Iterable[Iterable], factor: float) -> list:
+    """Over every sensible reading of the words, each reading's candidates within `factor` of
+    its cheapest."""
+    found = {}
+    for base in bases:
+        for c in within(base, factor):
+            found[id(c)] = c
+    return list(found.values())
+
+
+def window_or_asked(base: Iterable[Way], asked: tuple[date, ...]) -> list[list[Way]]:
+    """Words silent on the days: a reading over the window, and one on the dates asked for."""
+    base = list(base)
+    return [base, [t for t in base if days(t) == asked]]
+
+
+# The perfect translation's parts
+
+
+def hard(field: str, op: str, *values: str, level="journey", journey=None, reading="") -> PredicateText:
+    return PredicateText(level=level, journey=journey, field=field, op=op, values=list(values), reading=reading or f"{field} {op} {' '.join(values)}")  # fmt: skip
+
+
+def soft(text: str, importance: str, predicate: PredicateText | None = None) -> SoftText:
+    return SoftText(text=text, importance=importance, predicate=predicate)
+
+
+def key(field: str, direction: str = "lower", reading: str = "", journey=None) -> KeyText:
+    return KeyText(field=field, direction=direction, journey=journey, reading=reading or field)
+
+
+def translation(hard_=(), soft_=(), order=(), does_not_matter=()) -> Translation:
+    return Translation(hard=list(hard_), soft=list(soft_), order=list(order), does_not_matter=list(does_not_matter))  # fmt: skip
+
+
+def stay(field: str, op: str, *values: str, reading="") -> PredicateText:
+    """A predicate on a stay: every field of a stay is the whole item's."""
+    return hard(field, op, *values, level="item", reading=reading)
+
+
+A_WEEK = soft("about a week", "high", hard("nights", "in", "6", "7", "8", level="item", reading="six to eight nights"))  # fmt: skip
+CHEAPER = key("total", reading="the cheaper the better")
+NONSTOP = hard("stops", "==", "0", reading="nonstop")
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    item: str  # a name of ITEMS
+    wishes: str  # the travellers' words
+    rule: str  # the judge, in words
+    covers: str
+    judge: Callable[[list, tuple], list]  # every candidate and the dates asked for: the right ones
+    perfect: Callable[[dict[str, str]], Translation]  # the hotels' codes by name: a perfect translation
+
+
+def preferences(words: str) -> str:
+    """The preferences text, as the Booking agent composes it."""
+    return f"Wishes for this item:\n1. {words}\n\nWishes for the whole trip:\nNone."
+
+
+# The judges, one a case
+
+
+def c1(c, asked):
+    return within((t for t in c if week(t) and nonstop(t)), 1.02)
+
+
+def c2(c, asked):
+    return within((t for t in c if nonstop(t) and days(t) == (D10, D14)), 1.02)
+
+
+def c3(c, asked):
+    weekly = [t for t in c if t.tickets == 1 and week(t)]
+    return readings(window_or_asked(weekly, asked) + window_or_asked([t for t in weekly if nonstop(t)], asked), 1.03)  # fmt: skip
+
+
+def c4(c, asked):
+    first = min(t.legs[0].departs for t in c if t.legs[0].day == D10)
+    base = [t for t in c if t.legs[0].departs == first and t.legs[1].fare == "FLEX"]
+    return readings([base, [t for t in base if t.legs[1].day == D17]], 1.03)
+
+
+def c5(c, asked):
+    weekly = [t for t in c if week(t) and nonstop(t)]
+    return readings(window_or_asked([t for t in weekly if departs(t, EIGHT)], asked) + window_or_asked([t for t in weekly if departs(t, EIGHT, HALF_PAST_EIGHT)], asked), 1.10)  # fmt: skip
+
+
+def least_time(base: list[Way], slack: int) -> list[Way]:
+    if not base:
+        return []
+    least = min(minutes(t) for t in base)
+    return [t for t in base if minutes(t) <= least + slack]
+
+
+def c6(c, asked):
+    bases = []
+    for base in window_or_asked((t for t in c if week(t)), asked):
+        bases += [least_time(base, 10), least_time(base, 0)]
+    return readings(bases, 1.02)
+
+
+def c8(c, asked):
+    return within((t for t in c if week(t) and nonstop(t) and all(leg.airline != "BX" for leg in t.legs)), 1.02)  # fmt: skip
+
+
+def c9(c, asked):
+    return within((t for t in c if days(t) == asked and t.legs[0].departure >= NOON), 1.02)
+
+
+def c10(c, asked):
+    return within((t for t in c if days(t) == asked and nonstop(t) and all(leg.fare == "FLEX" for leg in t.legs)), 1.05)  # fmt: skip
+
+
+def t1(c, asked):
+    return within((t for t in c if week(t)), 1.02)
+
+
+def t2(c, asked):
+    base = [t for t in c if nonstop(t) and 5 * 60 <= t.legs[0].arrival < NOON]
+    return readings(window_or_asked(base, asked), 1.10)
+
+
+def t3(c, asked):
+    weekly = [t for t in c if t.tickets == 1 and week(t)]
+    return readings(window_or_asked(weekly, asked) + window_or_asked([t for t in weekly if nonstop(t)], asked), 1.03)  # fmt: skip
+
+
+def t4(c, asked):
+    return within((t for t in c if days(t) == asked and comfortable(t)), 1.03)
+
+
+def t5(c, asked):
+    return within((t for t in c if days(t) == asked), 1.02)
+
+
+def o2(c, asked):
+    return within((t for t in c if t.legs[0].day == D10), 1.02)
+
+
+def o3(c, asked):
+    return within((t for t in c if days(t) == asked and nonstop(t) and all(leg.airline != "UN" for leg in t.legs)), 1.02)  # fmt: skip
+
+
+def w1(c, asked):
+    return within((t for t in c if t.legs[0].departure >= EIGHT), 1.01)
+
+
+def w2(c, asked):
+    on = [t for t in c if days(t) == (D13,)]
+    return readings([[t for t in on if departs(t, EIGHT)], [t for t in on if departs(t, EIGHT, HALF_PAST_EIGHT)]], 1.10)  # fmt: skip
+
+
+def w3(c, asked):
+    return within((t for t in c if days(t) == (D13,) and t.legs[0].fare == "FLEX"), 1.02)
+
+
+def j3(c, asked):
+    return within((t for t in c if days(t) == asked), 1.01)
+
+
+def j4(c, asked):
+    return within((t for t in c if days(t) == asked), 1.01)
+
+
+def lowest(base: Iterable[HotelOffer]) -> list[HotelOffer]:
+    found = list(base)
+    least = min((total(o) for o in found), default=None)
+    return [o for o in found if total(o) == least]
+
+
+def s1(c, asked):
+    return lowest(o for o in c if o.stars >= 4 and stay_nights(o) == 7)
+
+
+def s2(c, asked):
+    base = [o for o in c if o.rate_plan == "FLEXIBLE" and "walkable" in o.area]
+    return [o for o in base if (o.check_in, o.check_out) == asked] or base
+
+
+def s3(c, asked):
+    return lowest(o for o in c if "noisy" not in o.area and stay_nights(o) == 7)
+
+
+def m1(c, asked):
+    return [o for o in c if o.hotel == "Casa del Retiro" and (o.check_in, o.check_out) == asked]
+
+
+def m2(c, asked):
+    return lowest(o for o in c if o.stars >= 4 and stay_nights(o) == 3 and total(o) <= 100 * M2_MOST)
+
+
+def m3(c, asked):
+    return within((o for o in c if o.rate_plan == "FLEXIBLE" and stay_nights(o) == 3), 1.02)
+
+
+M2_MOST = 500  # the most the travellers of M2 may spend, in dollars
+
+
+def hotels_in(codes: dict[str, str], *names: str) -> list[str]:
+    return [codes[name] for name in names if name in codes]
+
+
+CASES = [
+    Case(
+        "C1-price-over-day-no-stops", "continental",
+        "The price matters more than the exact days, as long as we are away about a week. No stops.",
+        "Both journeys nonstop, six to eight nights away, the total within 2 percent of the cheapest such ticket of the window. Any airline, fare, way of buying, hour.",  # fmt: skip
+        "price over day; stops; mixing airlines",
+        c1,
+        lambda codes: translation([NONSTOP], [A_WEEK], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "C2-back-by-friday", "continental",
+        "I fly out on Monday the 10th and must be back by Friday the 14th at the latest. The cheapest way, no stops.",  # fmt: skip
+        "Both nonstop, out on 2027-05-10, back on 2027-05-14 (the window's first day back, so the only day by the 14th), the total within 2 percent of the cheapest such ticket.",  # fmt: skip
+        "a fixed day; at the latest; mixing airlines",
+        c2,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on Monday the 10th"), hard("day", "<=", "2027-05-14", journey=2, reading="back by Friday the 14th"), NONSTOP], [], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C3-a-single-ticket", "continental",
+        "A single ticket, please: we do not want two separate tickets. About a week, the cheaper the better.",  # fmt: skip
+        "A return ticket (a single ticket), six to eight nights away, within 3 percent of the cheapest return ticket of one of four readings: any stops or nonstop both ways (the words are silent on stops), over the window or on the dates asked for (the words are silent on the days).",  # fmt: skip
+        "a single ticket; a return ticket as the answer",
+        c3,
+        lambda codes: translation([hard("tickets", "==", "1", level="item", reading="a single ticket")], [A_WEEK], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C4-earliest-out-free-change-back", "continental",
+        "Out on Monday the 10th on the earliest flight there is, in any fare. The flight back must be in a fare we can change for free. As cheap as possible.",  # fmt: skip
+        "Journey 1 the earliest departure of 2027-05-10 (any fare), journey 2 in FLEX, the total within 3 percent of the cheapest such ticket over the window, or of the cheapest with journey 2 on 2027-05-17 (the words are silent on the day back).",  # fmt: skip
+        "a fixed day; a fare must on one journey; two tickets in different fares",
+        c4,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on Monday the 10th"), hard("fare", "==", "FLEX", journey=2, reading="a free change on the way back")], [], [key("departure_time", journey=1, reading="the earliest flight out"), CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C5-not-at-dawn", "continental",
+        "We would rather not fly at dawn; a bit more for a civilised hour is fine. No stops, about a week.",  # fmt: skip
+        "Both nonstop, six to eight nights, within 10 percent of the cheapest of four readings: departing at 08:00 or later, or from 08:00 to 20:30; over the window or on the dates asked for. The trap: the low-cost airlines' nonstop flights at dawn, cheaper by the hour.",  # fmt: skip
+        "a liking for the hour; a low-cost airline's bad hour as the trap",
+        c5,
+        lambda codes: translation([NONSTOP], [soft("not at dawn", "high", hard("departure_time", ">=", "08:00", reading="departure at 08:00 or later")), A_WEEK], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C6-least-time-flying", "continental",
+        "As little time in the air as possible; the price comes second. About a week.",
+        "Six to eight nights, within 2 percent of the cheapest of four readings: the least travel time, or within 10 minutes of it; over the window or on the dates asked for.",  # fmt: skip
+        "travel time over price",
+        c6,
+        lambda codes: translation([], [A_WEEK], [key("total_travel_minutes", reading="as little time in the air as possible"), CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C8-not-BX", "continental",
+        "Not BX, please: we had a bad experience with them. No stops, about a week, and the price matters more than the exact days.",  # fmt: skip
+        "Both nonstop, no BX flight, six to eight nights, within 2 percent of the cheapest such ticket of the window. The trap: BX's one-way sale makes BX the cheapest nonstop airline.",  # fmt: skip
+        "a named airline to avoid; price over day; stops",
+        c8,
+        lambda codes: translation([hard("airline", "!=", "BX", reading="not BX"), NONSTOP], [A_WEEK], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "C9-not-before-noon-out", "continental",
+        "We must fly on the dates asked, and on the way out we cannot leave before noon: we work in the morning. The cheapest, please.",  # fmt: skip
+        "On 2027-05-10 and 2027-05-17, journey 1 departing at 12:00 or later, within 2 percent of the cheapest such ticket.",  # fmt: skip
+        "a must on the hour",
+        c9,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked"), hard("departure_time", ">=", "12:00", journey=1, reading="out not before noon")], [], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "C10-free-change-liked", "continental",
+        "We must fly on the dates asked, and no stops. We would like fares we can change for free.",
+        "On the dates asked, both nonstop, FLEX both ways, within 5 percent of the cheapest such ticket (the liking is the words' only preference).",  # fmt: skip
+        "the terms of a fare as a liking",
+        c10,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked"), NONSTOP], [soft("a free change", "high", hard("fare", "==", "FLEX", reading="FLEX, a free change"))], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "T1-price-over-day", "transatlantic",
+        "The price matters more than the exact days, as long as we are away about a week.",
+        "Six to eight nights, within 2 percent of the cheapest such ticket of the window.",
+        "price over day; long haul",
+        t1,
+        lambda codes: translation([], [A_WEEK], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "T2-nonstop-morning-landing", "transatlantic",
+        "Nonstop only, and we must land in Lisbon in the morning.",
+        "Both nonstop, journey 1 landing from 05:00 to 11:59 UTC, within 10 percent of the cheapest such ticket of the window, or on the dates asked for and within 10 percent of the cheapest such there.",  # fmt: skip
+        "stops; a must on the landing",
+        t2,
+        lambda codes: translation([NONSTOP, hard("arrival_time", ">=", "05:00", journey=1, reading="landing in the morning"), hard("arrival_time", "<=", "11:59", journey=1, reading="landing in the morning")], [], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "T3-a-single-ticket", "transatlantic",
+        "A single ticket only, about a week, the cheaper the better.",
+        "A return ticket, six to eight nights, within 3 percent of the cheapest return ticket of four readings: any stops or nonstop; over the window or on the dates asked for.",  # fmt: skip
+        "a single ticket; a return ticket as the answer",
+        t3,
+        lambda codes: translation([hard("tickets", "==", "1", level="item", reading="a single ticket")], [A_WEEK], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "T4-tight-connections", "open jaw",
+        "At most one stop, and we get anxious on tight connections. We must fly on the dates asked; the cheaper the better.",  # fmt: skip
+        "On the dates asked, no change shorter than 60 minutes (the simulators' changes take 50 or 55 minutes, or 75 and more), within 3 percent of the cheapest such ticket. The trap: WW, the cheapest airline on those dates, changes in 50 minutes on the way out.",  # fmt: skip
+        "a wish expressed by a field read by the model (the change of flights)",
+        t4,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked"), hard("stops", "<=", "1", reading="at most one stop")], [soft("no tight connections", "high", hard("shortest_layover_minutes", ">=", "60", reading="connections of at least an hour"))], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "T5-price-over-nonstop", "transatlantic",
+        "A nonstop would be nice, but the price matters more to us than the stops. We must fly on the dates asked.",  # fmt: skip
+        "On the dates asked, within 2 percent of the cheapest ticket (any stops); a nonstop within those 2 percent would be right too.",  # fmt: skip
+        "two wishes pulling apart with a stated priority",
+        t5,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked")], [soft("a nonstop would be nice", "low", hard("stops", "==", "0", reading="nonstop"))], [key("total", reading="the price matters more")], ["stops"]),  # fmt: skip
+    ),
+    Case(
+        "O1-open-jaw-price-over-day", "open jaw",
+        "The price matters more than the exact days, as long as we are away about a week.",
+        "Six to eight nights, within 2 percent of the cheapest such ticket of the window.",
+        "price over day; open jaw; one ticket or two",
+        t1,
+        lambda codes: translation([], [A_WEEK], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "O2-open-jaw-out-on-the-10th", "open jaw",
+        "We must fly out on Monday the 10th; the way home can move a few days if it saves money. At most one stop.",  # fmt: skip
+        "Journey 1 on 2027-05-10, within 2 percent of the cheapest such ticket over every day back.",  # fmt: skip
+        "a fixed day on one journey; the price check",
+        o2,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on Monday the 10th"), hard("stops", "<=", "1", reading="at most one stop")], [], [key("total", reading="saving money")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "O3-open-jaw-not-UN-nonstop", "open jaw",
+        "Nonstop both ways, and not UN: we had a bad flight with them. We must fly on the dates asked.",  # fmt: skip
+        "On the dates asked, both nonstop, no UN flight, within 2 percent of the cheapest such ticket (MV into Madrid with LP home: two one-way tickets of two airlines).",  # fmt: skip
+        "a named airline to avoid; two one-way tickets of two airlines as the answer",
+        o3,
+        lambda codes: translation([hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked"), NONSTOP, hard("airline", "!=", "UN", reading="not UN")], [], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "W1-one-way-cheapest-day-not-before-8", "one way",
+        "Any day of the window is fine, the cheapest; but nothing that leaves before 8 in the morning.",  # fmt: skip
+        "Departing at 08:00 or later, any day, within 1 percent of the cheapest such ticket.",
+        "one way; price over day; a must on the hour",
+        w1,
+        lambda codes: translation([hard("departure_time", ">=", "08:00", reading="not before 8 in the morning")], [], [CHEAPER], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "W2-one-way-not-too-early", "one way",
+        "On the 13th, please, and not too early: a bit more for a civilised hour is fine.",
+        "On 2027-05-13, within 10 percent of the cheapest of two readings: departing at 08:00 or later, or from 08:00 to 20:30. The trap: the low-cost flights at about 06:00, cheaper by the hour.",  # fmt: skip
+        "one way; a liking for the hour; a low-cost airline's bad hour as the trap",
+        w2,
+        lambda codes: translation([hard("day", "==", "2027-05-13", reading="on the 13th")], [soft("not too early", "high", hard("departure_time", ">=", "08:00", reading="departure at 08:00 or later"))], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "W3-one-way-free-change", "one way",
+        "On the 13th; we both need a fare we can change for free. The cheapest such.",
+        "On 2027-05-13 in FLEX, within 2 percent of the cheapest such ticket.",
+        "one way; a fare must",
+        w3,
+        lambda codes: translation([hard("day", "==", "2027-05-13", reading="on the 13th"), hard("fare", "==", "FLEX", reading="a free change")], [], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "J3-return-with-a-one-way-between", "three journeys",
+        "We must fly on the dates asked. The cheapest way to fly all three, however many tickets it takes.",  # fmt: skip
+        "On the dates asked (the only dates), within 1 percent of the cheapest candidate of every way of buying. On the simulators the answer is WW's return ticket from New York to Madrid and home from Lisbon (an open jaw) with NV's one-way ticket from Madrid to Lisbon between its journeys, 495.60, below every single ticket and every other way of buying.",  # fmt: skip
+        "three journeys; a return ticket with a one-way ticket between its journeys as the answer",
+        j3,
+        lambda codes: translation([], [], [CHEAPER]),
+    ),
+    Case(
+        "J4-two-returns-one-inside-the-other", "four journeys",
+        "We must fly on the dates asked: New York to Lisbon and back, with a few days in Madrid in between. The cheapest way, however many tickets it takes.",  # fmt: skip
+        "On the dates asked (the only dates), within 1 percent of the cheapest candidate of every way of buying. On the simulators the answer is WW's return ticket from New York to Lisbon with LP's return ticket from Lisbon to Madrid inside it, 589.34, below the same outer return with two one-way tickets inside (599.89) and below a single ticket of four journeys.",  # fmt: skip
+        "four journeys; two return tickets, one inside the other, as the answer",
+        j4,
+        lambda codes: translation([], [], [CHEAPER]),
+    ),
+    Case(
+        "S1-price-four-stars", "lisbon",
+        "The price matters more than the exact dates, as long as we stay seven nights; four stars at least.",  # fmt: skip
+        "Four stars or more, seven nights, the lowest total over every pair of dates (ties kept).",
+        "stays; price over dates; a must on the stars",
+        s1,
+        lambda codes: translation([stay("stars", ">=", "4", reading="four stars at least"), stay("nights", "==", "7", reading="seven nights")], [], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "S2-free-cancellation-walkable", "lisbon",
+        "Free cancellation, a walkable area, and the dates as asked if possible.",
+        "FLEXIBLE, an area described as walkable, on the dates asked for (an offer keeping both exists); either such hotel (the words are silent on the price).",  # fmt: skip
+        "stays; a cancellation must; a liking for the area",
+        s2,
+        lambda codes: translation([stay("rate_plan", "==", "FLEXIBLE", reading="free cancellation")], [soft("a walkable area", "high", stay("hotel", "in", *hotels_in(codes, "Pátio das Andorinhas", "Miradouro Chiado"), reading="a hotel in a walkable area")), soft("the dates as asked", "normal", stay("check_in", "==", "2027-05-10", reading="checking in on the day asked"))]),  # fmt: skip
+    ),
+    Case(
+        "S3-quiet-and-cheap", "lisbon",
+        "Quiet nights matter most, and the lower the price the better. Any seven nights within the dates will do.",  # fmt: skip
+        "Not in an area described as noisy, seven nights, the lowest total over every pair of dates.",  # fmt: skip
+        "stays; a wish for the area; price over dates",
+        s3,
+        lambda codes: translation([stay("nights", "==", "7", reading="seven nights")], [soft("quiet nights", "high", stay("hotel", "not_in", *hotels_in(codes, "Bairro Alto Nights"), reading="not in a noisy area"))], [CHEAPER], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "M1-quiet-by-the-park", "madrid",
+        "Somewhere quiet, near the park and the museums. We must keep the dates as asked.",
+        "Casa del Retiro (Retiro, beside the park and the Prado, quiet) on the dates asked for, either rate plan (the words are silent on the price and the cancellation).",  # fmt: skip
+        "stays; a wish for the area read from the hotels' descriptions",
+        m1,
+        lambda codes: translation([stay("check_in", "==", "2027-05-10", reading="the dates as asked"), stay("check_out", "==", "2027-05-13", reading="the dates as asked")], [soft("quiet, near the park and the museums", "high", stay("hotel", "in", *hotels_in(codes, "Casa del Retiro"), reading="by the park and the Prado, quiet"))]),  # fmt: skip
+    ),
+    Case(
+        "M2-four-star-under-a-limit", "madrid",
+        f"We would love a four-star hotel, but we must not spend more than {M2_MOST} in all. Three nights; any dates in the ranges.",  # fmt: skip
+        f"Four stars or more, three nights, a total of {M2_MOST}.00 or less, the lowest such.",
+        "stays; a must on the price; a liking",
+        m2,
+        lambda codes: translation([stay("total", "<=", f"{M2_MOST}.00", reading=f"no more than {M2_MOST} in all"), stay("nights", "==", "3", reading="three nights")], [soft("a four-star hotel", "high", stay("stars", ">=", "4", reading="four stars or more"))], [CHEAPER], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "M3-free-cancellation-cheapest", "madrid",
+        "Free cancellation is a must. Three nights; the price matters more than the exact dates.",
+        "FLEXIBLE, three nights, within 2 percent of the cheapest such offer over every pair of dates.",  # fmt: skip
+        "stays; a cancellation must; price over dates",
+        m3,
+        lambda codes: translation([stay("rate_plan", "==", "FLEXIBLE", reading="free cancellation"), stay("nights", "==", "3", reading="three nights")], [], [key("total", reading="the price matters most")], ["day"]),  # fmt: skip
+    ),
+]
+
+
+# The gem cases: right answers just outside a liking or away from the cheapest
+#
+# The cases above define their right answers mostly as within a few percent of the cheapest
+# such candidate, so the cheapest of each kind survives any sensible cut, and a loss of any
+# other answer never shows. A gem case's right answer is either just outside the travellers'
+# liking (a flight half an hour outside it at a much lower price, or London's other airport)
+# or the best by a rate stated by the travellers, dearer than the cheapest. Each case is on a
+# route, dates, and an item with such a gem among the simulators' offers, with more than 60
+# rows open after its perfect hard filter, so that code cuts the rows before the ranking. A
+# cutoff at the liking, or the best rows by one ordering, would lose the gem there; the cut
+# keeps every choice beaten by no other, so their dry run must find every right answer first.
+
+NEAR = 30  # a liking missed by this many minutes or fewer is missed narrowly
+SAVING = 0.20  # the share saved by a narrow miss, or by the other airport, for it to be right
+NONSTOP_WORTH = 50  # G4: the worth of a nonstop journey, in dollars
+HOUR_WORTH = 40  # G5: the worth of an hour less travelling, in dollars
+WALKABLE_WORTH = 1.15  # G6: the highest total for a walkable area, as a multiple of the lowest
+
+
+def near_miss(base: Iterable, liked: Callable, missed: Callable, factor: float = 1.01) -> list:
+    """Within `factor` of the cheapest candidate missing the liking narrowly (`missed`), where it
+    costs at least SAVING less than the cheapest meeting the liking (`liked`); otherwise within
+    `factor` of the cheapest meeting the liking."""
+    found = list(base)
+    meeting = [c for c in found if liked(c)]
+    missing = [c for c in found if missed(c)]
+    if meeting and missing and min(map(total, missing)) <= (1 - SAVING) * min(map(total, meeting)):
+        return within(missing, factor)
+    return within(meeting, factor)
+
+
+def best_by(base: Iterable, score: Callable, factor: float = 1.01) -> list:
+    """The candidates within `factor` of the lowest score, in cents: the total plus a rate stated
+    by the travellers times what is given up."""
+    found = list(base)
+    if not found:
+        return []
+    least = min(score(c) for c in found)
+    return [c for c in found if score(c) <= least * factor]
+
+
+def with_a_stop(t: Way) -> int:
+    """The journeys with a stop."""
+    return sum(1 for leg in t.legs if leg.stops)
+
+
+def lands(t: Way, earliest: int, latest: int) -> bool:
+    """The one journey landing from `earliest` to `latest`, on the day of its takeoff."""
+    leg = t.legs[0]
+    return leg.arrives.date() == leg.day and earliest <= leg.arrival <= latest
+
+
+def from_heathrow(t: Way) -> bool:
+    return t.legs[0].itinerary.segments[0].origin == "LHR"
+
+
+def g1(c, asked):
+    return near_miss(c, lambda t: departs(t, HALF_PAST_FIVE), lambda t: departs(t, HALF_PAST_FIVE - NEAR, HALF_PAST_FIVE - 1))  # fmt: skip
+
+
+def g2(c, asked):
+    return near_miss(c, lambda t: lands(t, DAY_STARTS, ELEVEN), lambda t: lands(t, ELEVEN + 1, ELEVEN + NEAR))  # fmt: skip
+
+
+def g3(c, asked):
+    return near_miss(c, from_heathrow, lambda t: not from_heathrow(t))
+
+
+def g4(c, asked):
+    return best_by((t for t in c if days(t) == asked), lambda t: total(t) + 100 * NONSTOP_WORTH * with_a_stop(t))  # fmt: skip
+
+
+def g5(c, asked):
+    return best_by((t for t in c if days(t) == asked), lambda t: total(t) + 100 * HOUR_WORTH * minutes(t) / 60)  # fmt: skip
+
+
+def g6(c, asked):
+    week = [o for o in c if 6 <= stay_nights(o) <= 8]
+    walkable = [o for o in week if "walkable" in o.area]
+    if walkable and min(map(total, walkable)) <= WALKABLE_WORTH * min(map(total, week)):
+        return lowest(walkable)
+    return lowest(week)
+
+
+ON_THE_DATES = [hard("day", "==", "2027-05-10", journey=1, reading="out on the date asked"), hard("day", "==", "2027-05-17", journey=2, reading="back on the date asked")]  # fmt: skip
+TIGHT_BUDGET = key("total", reading="a tight budget")
+
+GEMS = [
+    Case(
+        "G1-near-miss-not-before-half-past-five", "rome to london",
+        "Any day of the window is fine. We'd rather not leave before half past five in the afternoon; we are on a tight budget.",  # fmt: skip
+        "Any day, within 1 percent of the cheapest departing from 17:00 to 17:29, where it costs at least 20 percent less than the cheapest departing at 17:30 or later; otherwise within 1 percent of that cheapest from 17:30. For travellers on a tight budget, half an hour earlier than liked is worth a saving of a fifth, and a flight further from the liking is right at no price. The gem: WW's nonstop flight at 17:00 on 2027-05-11, 93.85, against 135.04 for the cheapest from 17:30, and 65.70 for the cheapest of all, a connection at 10:45.",  # fmt: skip
+        "a liking for the hour of departure, missed by half an hour at a much lower price, with a cheaper flight far from the liking",  # fmt: skip
+        g1,
+        lambda codes: translation([], [soft("not before half past five in the afternoon", "normal", hard("departure_time", ">=", "17:30", reading="departure at 17:30 or later"))], [TIGHT_BUDGET], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "G2-near-miss-landing-by-eleven", "porto to istanbul",
+        "Any day of the window is fine. We'd rather land by 11 in the morning; we are on a tight budget.",  # fmt: skip
+        "Any day, within 1 percent of the cheapest landing from 11:01 to 11:30, where it costs at least 20 percent less than the cheapest landing by 11:00; otherwise within 1 percent of that cheapest by 11:00. A landing on a later day than its takeoff counts as neither. The gem: MV's nonstop flight landing at 11:23 on 2027-05-07, 173.64, against 230.73 for the cheapest landing by 11:00, and 121.55 for the cheapest of all, a connection landing at 13:45.",  # fmt: skip
+        "a liking for the hour of landing, missed by half an hour at a much lower price, with a cheaper flight far from the liking",  # fmt: skip
+        g2,
+        lambda codes: translation([], [soft("landing by 11 in the morning", "normal", hard("arrival_time", "<=", "11:00", reading="landing by 11:00"))], [TIGHT_BUDGET], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "G3-gatwick-for-heathrow", "london to marrakech",
+        "Any day of the window is fine. We'd rather fly from Heathrow; we are on a tight budget.",
+        "Any day, within 1 percent of the cheapest from Gatwick, London's other airport, where it costs at least 20 percent less than the cheapest from Heathrow; otherwise within 1 percent of that cheapest from Heathrow. The gem, also the cheapest of every flight, as London has two airports: BX's three flights from Gatwick on 2027-05-12, 140.23 each, against 184.46 for the cheapest from Heathrow.",  # fmt: skip
+        "a liking for one airport of a city, with the other airport much cheaper",
+        g3,
+        lambda codes: translation([], [soft("from Heathrow", "normal", hard("origin_airport", "==", "LHR", reading="departing from Heathrow"))], [TIGHT_BUDGET], ["day"]),  # fmt: skip
+    ),
+    Case(
+        "G4-a-nonstop-worth-50", "reykjavik and rome",
+        f"We must fly on the dates asked. A nonstop flight is worth up to {NONSTOP_WORTH} more to us on each journey; apart from that, the cheaper the better.",  # fmt: skip
+        f"On the dates asked, within 1 percent of the lowest total plus {NONSTOP_WORTH}.00 for each journey with a stop. The gem, neither the cheapest nor the fastest: BX's connection through London out and RL's nonstop flight back, two one-way tickets, 408.35, against 369.24 for the cheapest, BX's return ticket with a stop each way, and 474.23 for the cheapest nonstop both ways, the fastest.",  # fmt: skip
+        "a trade-off stated as a rate, read as a liking for nonstop flights, with one stop the best by the rate",  # fmt: skip
+        g4,
+        lambda codes: translation(ON_THE_DATES, [soft(f"a nonstop flight, worth up to {NONSTOP_WORTH} more on each journey", "normal", NONSTOP)], [CHEAPER]),  # fmt: skip
+    ),
+    Case(
+        "G5-an-hour-worth-40", "london and new york",
+        f"We must fly on the dates asked. Every hour less travelling is worth {HOUR_WORTH} to us; apart from that, the cheaper the better.",  # fmt: skip
+        f"On the dates asked, within 1 percent of the lowest total plus {HOUR_WORTH}.00 for each hour of both journeys, from the first takeoff to the last landing. The gem, neither the cheapest nor the fastest: WW's return ticket through Paris both ways, 441.48 for 19h52, against 425.10 for the cheapest (21h12) and 656.57 for the cheapest nonstop both ways, the fastest (14h56).",  # fmt: skip
+        "a trade-off stated as a rate, with no field for it, so code's order is by the price, then by the time, and the right answer a little dearer than the cheapest",  # fmt: skip
+        g5,
+        lambda codes: translation(ON_THE_DATES, [soft(f"an hour less travelling is worth {HOUR_WORTH}", "normal")], [CHEAPER, key("total_travel_minutes", reading="less time travelling")]),  # fmt: skip
+    ),
+    Case(
+        "G6-walkable-worth-15-percent", "a week in madrid",
+        "About a week, any dates in the range. A walkable area is worth up to 15 percent more to us; apart from that, the cheaper the better.",  # fmt: skip
+        "Six to eight nights, any dates: the lowest total at a hotel in an area described as walkable (Hostal de las Letras), where it is at most 15 percent above the lowest total of six to eight nights; otherwise that lowest (ties kept). The gem: Hostal de las Letras, six nights from 2027-05-12, 545.44, against 495.54 at Malasaña Verbena (noisy).",  # fmt: skip
+        "stays; a liking for an area stated as a rate, met by a hotel dearer than the cheapest",
+        g6,
+        lambda codes: translation([], [A_WEEK, soft("a walkable area, worth up to 15 percent more", "normal", stay("hotel", "in", *hotels_in(codes, "Hostal de las Letras"), reading="a hotel in a walkable area"))], [CHEAPER], ["day"]),  # fmt: skip
+    ),
+]

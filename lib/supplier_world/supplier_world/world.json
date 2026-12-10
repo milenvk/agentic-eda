@@ -24,7 +24,7 @@
     },
     {
       "name": "San Francisco", "country": "United States", "continent": "North America",
-      "code": "SFO", "airports": ["SFO"],
+      "code": "SFO", "airports": ["SFO"], "hub": true,
       "latitude": 37.77, "longitude": -122.42,
       "hotels": [
         {"name": "Mission Mural Hostel", "area": "Mission District, murals, taquerias, young crowd", "stars": 2, "nightly": 120},
@@ -90,7 +90,7 @@
     },
     {
       "name": "Bogotá", "country": "Colombia", "continent": "South America",
-      "code": "BOG", "airports": ["BOG"],
+      "code": "BOG", "airports": ["BOG"], "hub": true,
       "latitude": 4.71, "longitude": -74.07,
       "hotels": [
         {"name": "La Candelaria Courtyard", "area": "La Candelaria, colonial old town, museums, street art", "stars": 3, "nightly": 55},
@@ -123,7 +123,7 @@
     },
     {
       "name": "Lisbon", "country": "Portugal", "continent": "Europe",
-      "code": "LIS", "airports": ["LIS"],
+      "code": "LIS", "airports": ["LIS"], "hub": true,
       "latitude": 38.72, "longitude": -9.14,
       "hotels": [
         {"name": "Pátio das Andorinhas", "area": "Alfama, quiet hillside lanes, fado houses, walkable", "stars": 3, "nightly": 140},
@@ -145,7 +145,7 @@
     },
     {
       "name": "Madrid", "country": "Spain", "continent": "Europe",
-      "code": "MAD", "airports": ["MAD"],
+      "code": "MAD", "airports": ["MAD"], "hub": true,
       "latitude": 40.42, "longitude": -3.70,
       "hotels": [
         {"name": "Hostal de las Letras", "area": "Barrio de las Letras, literary quarter, tapas bars, walkable", "stars": 3, "nightly": 120},
@@ -299,7 +299,7 @@
     },
     {
       "name": "Hong Kong", "country": "China", "continent": "Asia",
-      "code": "HKG", "airports": ["HKG"],
+      "code": "HKG", "airports": ["HKG"], "hub": true,
       "latitude": 22.32, "longitude": 114.17,
       "hotels": [
         {"name": "Sheung Wan Stairs", "area": "Sheung Wan, antique shops, cafes on steep lanes, walkable", "stars": 3, "nightly": 150},
@@ -343,7 +343,7 @@
     },
     {
       "name": "Sydney", "country": "Australia", "continent": "Oceania",
-      "code": "SYD", "airports": ["SYD"],
+      "code": "SYD", "airports": ["SYD"], "hub": true,
       "latitude": -33.87, "longitude": 151.21,
       "hotels": [
         {"name": "Newtown Terrace", "area": "Newtown, live music, thrift shops, young crowd", "stars": 3, "nightly": 130},
@@ -374,5 +374,35 @@
         {"name": "Waiheke Vineyard Lodge", "area": "Waiheke Island, vineyards and beaches, secluded", "stars": 5, "nightly": 480}
       ]
     }
+  ],
+  "airlines": [
+    {"code": "UN", "name": "Hudson Airways", "kind": "full-service", "continent": "North America", "hub": "NYC"},
+    {"code": "GG", "name": "Golden Gate Airways", "kind": "full-service", "continent": "North America", "hub": "SFO"},
+    {"code": "IP", "name": "Ipê Airlines", "kind": "full-service", "continent": "South America", "hub": "SAO"},
+    {"code": "CD", "name": "Cordillera Airways", "kind": "full-service", "continent": "South America", "hub": "BOG"},
+    {"code": "BX", "name": "Thames Airways", "kind": "full-service", "continent": "Europe", "hub": "LON"},
+    {"code": "WW", "name": "Wayfarer Airways", "kind": "full-service", "continent": "Europe", "hub": "PAR"},
+    {"code": "LP", "name": "Lusa Atlantic", "kind": "full-service", "continent": "Europe", "hub": "LIS"},
+    {"code": "MV", "name": "Meseta Airways", "kind": "full-service", "continent": "Europe", "hub": "MAD"},
+    {"code": "BP", "name": "Bosphorus Airlines", "kind": "full-service", "continent": "Europe", "hub": "IST"},
+    {"code": "HV", "name": "Highveld Airways", "kind": "full-service", "continent": "Africa", "hub": "JNB"},
+    {"code": "DN", "name": "Dune Airways", "kind": "full-service", "continent": "Asia", "hub": "DXB"},
+    {"code": "EQ", "name": "Equator Airways", "kind": "full-service", "continent": "Asia", "hub": "SIN"},
+    {"code": "FH", "name": "Fragrant Harbour Airways", "kind": "full-service", "continent": "Asia", "hub": "HKG"},
+    {"code": "KD", "name": "Kaede Airways", "kind": "full-service", "continent": "Asia", "hub": "TYO"},
+    {"code": "WT", "name": "Wattle Airways", "kind": "full-service", "continent": "Oceania", "hub": "SYD"},
+    {"code": "NV", "name": "Nova Hop", "kind": "low-cost", "continent": "Europe", "hub": null},
+    {"code": "PX", "name": "Puffin Jet", "kind": "low-cost", "continent": "Europe", "hub": null},
+    {"code": "RL", "name": "Robin Lines", "kind": "low-cost", "continent": "Europe", "hub": null},
+    {"code": "PJ", "name": "Prairie Jet", "kind": "low-cost", "continent": "North America", "hub": null},
+    {"code": "LN", "name": "Loon Jet", "kind": "low-cost", "continent": "North America", "hub": null},
+    {"code": "PM", "name": "Pampa Jet", "kind": "low-cost", "continent": "South America", "hub": null},
+    {"code": "RH", "name": "Rhea Hop", "kind": "low-cost", "continent": "South America", "hub": null},
+    {"code": "SV", "name": "Savanna Hop", "kind": "low-cost", "continent": "Africa", "hub": null},
+    {"code": "BJ", "name": "Baobab Jet", "kind": "low-cost", "continent": "Africa", "hub": null},
+    {"code": "MJ", "name": "Monsoon Jet", "kind": "low-cost", "continent": "Asia", "hub": null},
+    {"code": "LT", "name": "Lotus Hop", "kind": "low-cost", "continent": "Asia", "hub": null},
+    {"code": "TH", "name": "Tasman Hop", "kind": "low-cost", "continent": "Oceania", "hub": null},
+    {"code": "KK", "name": "Kookaburra Jet", "kind": "low-cost", "continent": "Oceania", "hub": null}
   ]
 }

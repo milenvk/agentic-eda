@@ -690,7 +690,7 @@ anchoring the turn's derived ids).
    calls.
 6. `request_trip(parties, flights, stays, budgets, wishes) -> dict` (ch 4): States a whole
    new trip in one call, once the conversation holds everything needed. `parties`: each a
-   name, its adults, and its children's ages. `flights`: each a ticket, with the names of
+   name, its adults, and its children's ages. `flights`: each a flights item, with the names of
    its parties and its journeys (origin, destination, date). `stays`: each with the names of
    its parties, the city, the check-in and check-out dates, and optionally the rooms.
    `budgets`: each a limit and a currency for everything, for the flights, or for the stays.

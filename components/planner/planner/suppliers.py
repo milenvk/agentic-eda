@@ -8,16 +8,10 @@ from pydantic import BaseModel, Field
 from travel_agency.events.planning import Child, FlightSegment, Money, OriginDestination
 
 
-class FlightOffer(BaseModel):
-    """One journey on the flights serving it, at one fare."""
+class Itinerary(BaseModel):
+    """One journey's flights within an offer, in travel order."""
 
-    offer_id: str
-    supplier: str
-    segments: list[FlightSegment]  # in travel order
-    stops: int
-    fare_conditions: str
-    price: Money  # for every traveller together
-    valid_until: datetime
+    segments: list[FlightSegment] = Field(min_length=1)
 
     @property
     def departs(self) -> datetime:
@@ -26,6 +20,38 @@ class FlightOffer(BaseModel):
     @property
     def arrives(self) -> datetime:
         return self.segments[-1].arrives
+
+    @property
+    def stops(self) -> int:
+        return len(self.segments) - 1
+
+    @property
+    def layovers(self) -> list[int]:
+        """The minutes between one flight's landing and the next one's takeoff."""
+        return [
+            int((later.departs - earlier.arrives).total_seconds() // 60)
+            for earlier, later in zip(self.segments, self.segments[1:])
+        ]
+
+    @property
+    def minutes(self) -> int:
+        """From the first takeoff to the last landing."""
+        return int((self.arrives - self.departs).total_seconds() // 60)
+
+
+class FlightOffer(BaseModel):
+    """One airline's priced offer in one fare, a ticket before its sale: a one-way offer covers
+    one journey, and an offer of several journeys covers each of them, one itinerary a
+    journey, at one price."""
+
+    offer_id: str
+    supplier: str
+    airline: str  # the airline selling the offer
+    itineraries: list[Itinerary] = Field(min_length=1)  # one per journey covered, in travel order
+    fare: str  # the branded fare's name, such as BASIC
+    fare_conditions: str  # the fare's rules in words, such as "exchange for 150, no refund"
+    price: Money  # for every traveller and every journey covered together
+    valid_until: datetime
 
 
 class HotelOffer(BaseModel):
@@ -63,8 +89,16 @@ class TooFewRooms(LookupError):
 
 class Airline(Protocol):
     async def search(
-        self, journey: OriginDestination, adults: int, children: list[Child], max_stops: int
-    ) -> list[FlightOffer]: ...
+        self, journey: OriginDestination, adults: int, children: list[Child]
+    ) -> list[FlightOffer]:
+        """Every one-way offer for one journey on its departure date."""
+        ...
+
+    async def search_return(
+        self, journeys: list[OriginDestination], adults: int, children: list[Child]
+    ) -> list[FlightOffer]:
+        """Every offer of one ticket covering several journeys, each on its departure date."""
+        ...
 
 
 class Hotels(Protocol):

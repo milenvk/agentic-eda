@@ -1,0 +1,103 @@
+# The Planner's evaluation
+
+How often the Planner puts the right answer first, on the simulators' offers and a real model.
+The evaluation measures the shipped prompts (`planner/prompts/`) and the code between them:
+a new prompt version, a new model, or a new value of `PLANNER_RANK_ROWS` is judged by it, on
+the same day as its baseline.
+
+- [planner_cases.py](planner_cases.py): 28 cases, each a traveller's words about one item
+  (round trips with a window of three days either way, an open jaw, a one-way flight, flights
+  of three and of four journeys on their dates, and stays in Lisbon and Madrid with a range
+  of seven days at each end), the rule of the right answer in words, and a judge in code.
+- [planner_eval.py](planner_eval.py): fixes each case's right answers, runs the Planner's
+  real graph, records each run, and prints a summary table.
+
+## The right answer, fixed before any model is asked
+
+At the start, each case's judge reads every candidate offered by the simulators for the item:
+every way of flying the journeys built from every offer of the window (one ticket or several,
+together covering every journey once, by every way of dividing the journeys into tickets,
+each journey departing three hours or more after the one before it lands, with no filter, no
+bound, and no price check), or every stay of every pair of dates.
+The ways of flying are the evaluation's own: it searches the airline through the Planner's
+client, and builds every way with its own product over the ways of dividing the journeys, its
+own test of the three hours between journeys, and its own reading of each journey's day and
+times from the flights' segments (a time of day counted on the travel day, which starts at
+04:00). It shares no code with the Planner's candidates, so that a fault of the Planner's
+builder is never part of the judge's own view; a test of chapter 2's gate checks that both
+count the same candidates on two items.
+Its right answers are the candidates passing the rule. A case with no right answer is
+rejected, and so is a case with more than 2 percent of its candidates right (at least 8 are
+always allowed): such a rule cannot tell a good plan from a poor one.
+
+## What a run records
+
+Each run plans the item with the Planner's own graph, against both simulators, with the model
+named by `PLANNER_MODEL` or `LLM_MODEL` (any LiteLLM route, a local Ollama included). Its
+record holds the place of the first right answer in the plan (first, in the first ten, in the
+plan at all); the step losing a right answer when none is first (the hard filter, the price
+check, the cut, the ranking's answer unusable, or the ranking's order); the
+predicates and order keys dropped as invalid; how often what the model said a choice gives up
+held a figure (for information only: the words are kept in the plan either way); the model
+calls, their input and output tokens, and the seconds. Every record is one JSON line in
+`runs/`, written as soon as the run ends: an evaluation stopped halfway is continued by the
+same command, and a case's run already recorded is never asked again.
+
+The cut is code's last step on the rows shown to the ranking, made where more rows are open
+than `PLANNER_RANK_ROWS`: code keeps the rows of every choice beaten by no other on all of
+the travellers' concerns at once (`planner/concerns.py`). A right answer is lost at the cut
+when it is open before the cut and not among the rows shown to the ranking.
+
+The plan's first places are the rows ranked by the model, then the other rows shown to it, in
+code's order. Where the cut was made, the places left are filled for variety from the other
+open rows (`planner/variety.py`), so a right answer lost at the cut may still be in the plan,
+after the rows shown.
+
+## The dry run
+
+With `--dry-run` no model is asked: the translation of each case is written by code as a
+perfect reader would write it, and the ranking puts the right answer first by the code listed
+for its fare or rate plan, wherever its row is listed. Every case must then find its right
+answer first; where one does not, the Planner's code or the case is at fault. Chapter 2's
+gate runs the dry run in `tests-planner-with-suppliers` on every case: a dry run of every
+case takes about half a minute.
+
+## The gem cases
+
+The six gem cases (`GEMS` in [planner_cases.py](planner_cases.py)) have right answers just
+outside the travellers' liking or away from the cheapest (a flight half an hour outside a
+liking at a much lower price, London's other airport, the best by a rate stated by the
+travellers), each with more rows open than ranked. A cutoff at the liking, or the best rows
+by one ordering, would lose such an answer before the ranking; the cut keeps it, and chapter
+2's gate checks that the dry run of the gem cases makes the cut in each and finds every right
+answer first. Against a model, the gem cases measure whether the ranking weighs the trade.
+`--set gems` chooses them (`--set all` chooses both sets, and `--set cases`, the default, the
+28 cases alone), as in this dry run of the gem cases from the repository root (the second
+command stops the simulators):
+
+```sh
+docker compose -f chapters/ch02/compose.tests.yaml run --build --rm tests-planner-with-suppliers python evals/planner_eval.py --dry-run --set gems --out /tmp/gems.jsonl
+docker compose -f chapters/ch02/compose.tests.yaml down
+```
+
+## Running it against a model
+
+Run three runs of every case against a model served on the host, here a local model on
+Ollama with its reasoning switched off (`LLM_REASONING_EFFORT=none`, which LiteLLM turns into
+Ollama's `think: false`), from the repository root (the first command builds the Planner's
+image, starts both simulators, and writes the records into
+`components/planner/evals/runs/`, and the second stops the simulators):
+
+```sh
+docker compose -f chapters/ch02/compose.tests.yaml run --build --rm -e PLANNER_MODEL=ollama_chat/qwen4:35b-a3b -e OLLAMA_API_BASE=http://host.docker.internal:11434 -e LLM_REASONING_EFFORT=none -v "$PWD/components/planner/evals/runs:/app/component/evals/runs" tests-planner-with-suppliers python evals/planner_eval.py --runs 3
+docker compose -f chapters/ch02/compose.tests.yaml down
+```
+
+On Linux, the host's address on the Docker bridge (often `172.17.0.1`) takes the place of
+`host.docker.internal`. Without `-e LLM_REASONING_EFFORT=none` the local model reasons as it
+does by default. For a provider's model, `PLANNER_MODEL` names its route and its key is
+passed the same way, such as `-e ANTHROPIC_API_KEY` with the key exported in the shell.
+`--cases` takes ids separated by commas, and `--dry-run` asks no model.
+
+A count is comparable only with another count from the same day, on the same build: a model's
+reading of a borderline case drifts from day to day.

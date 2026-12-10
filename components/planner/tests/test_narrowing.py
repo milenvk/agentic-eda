@@ -1,0 +1,275 @@
+"""Unit tests for the code between the two model steps, on candidates of a toy specialist.
+
+The fork on PLANNER_RANK_ROWS, the cut above it, the travellers' keys compared in bands, the
+general value, and the listing of the rows for the ranking.
+"""
+
+from datetime import date
+
+import pytest
+
+from planner.concerns import Concern
+from planner.fields import Field, Schema
+from planner.narrowing import Order, Row, band, narrow
+from planner.wishes import KeyText, PredicateText, SoftText, Translation, read
+
+PRICE = Field("item", "total", "money", "the price", lambda t: t["price"])
+MINUTES = Field("item", "total_travel_minutes", "minutes", "the minutes", lambda t: t["minutes"])
+DEPARTS = Field("journey", "departure_time", "time", "the time it departs", lambda t: t["departs"])
+DAY = Field("journey", "day", "day", "the day it departs", lambda t: t["day"])
+STOPS = Field("journey", "stops", "integer", "the stops", lambda t: t["stops"])
+VOCABULARY = ("stops",)
+
+
+class Toy:
+    """A specialist of one journey: a candidate is a dict, a row is its flight, a variant its fare.
+    Its concerns are the price and the stops, the stops open to dismissal."""
+
+    def __init__(self) -> None:
+        self.valued: list[tuple] = []
+
+    def rows(self, candidates: list[dict]) -> list[Row]:
+        by: dict[str, dict] = {}
+        for t in candidates:
+            by.setdefault(t["flight"], {})[t["fare"]] = t
+        return sorted(
+            (Row(flight, dict(sorted(v.items(), key=lambda kv: kv[1]["price"])), listing=flight) for flight, v in by.items()),  # fmt: skip
+            key=lambda row: row.listing,
+        )
+
+    def passes(self, predicate):
+        return lambda t: predicate.holds(predicate.field.get(t))
+
+    def key_value(self, key, t):
+        return key.field.get(t)
+
+    def value(self, t, dismissed, keys):
+        self.valued.append(tuple(dismissed))
+        return t["price"] + (0 if "stops" in dismissed else 4_000 * t["stops"])
+
+    def price(self, t):
+        return t["price"]
+
+    def concerns(self, dismissed):
+        found = [Concern("price", lambda t: t["price"]), Concern("stops", lambda t: t["stops"])]
+        return found[:1] if "stops" in dismissed else found
+
+    def tested(self, predicate):
+        return lambda t: [predicate.field.get(t)]
+
+    def repeats(self, key):
+        return "price" if (key.field.name, key.direction) == ("total", "lower") else None
+
+
+def candidate(flight: str, fare="BASIC", price=10_000, minutes=120, departs=600, day=date(2027, 5, 10), stops=0) -> dict:  # fmt: skip
+    return {"flight": flight, "fare": fare, "price": price, "minutes": minutes, "departs": departs, "day": day, "stops": stops}  # fmt: skip
+
+
+def schema() -> Schema:
+    return Schema([PRICE, MINUTES, DEPARTS, DAY, STOPS], journeys=1, values={("stops", 0): {0, 1}})
+
+
+def soft(field, op, value, importance, level="journey", text=None) -> SoftText:
+    written = PredicateText(level=level, journey=None, field=field, op=op, values=[value], reading=text or f"{field} {op} {value}")  # fmt: skip
+    return SoftText(text=text or f"{field} {op} {value}", importance=importance, predicate=written)
+
+
+def key(field, direction="lower") -> KeyText:
+    return KeyText(field=field, direction=direction, journey=None, reading="")
+
+
+def wishes(soft_texts=(), keys=(), dismissed=()):
+    return read(Translation(hard=[], soft=list(soft_texts), order=list(keys), does_not_matter=list(dismissed)), schema(), VOCABULARY)  # fmt: skip
+
+
+def flights(n: int, **facts) -> list[dict]:
+    return [candidate(f"F{k:03d}", **facts) for k in range(n)]
+
+
+# The fork, and the cut above it
+
+
+def test_at_most_the_limit_every_row_goes_to_the_ranking_and_no_cut_is_made():
+    toy = Toy()
+    rows = toy.rows(flights(60, stops=1))
+    nonstop = wishes([soft("stops", "==", "0", "high")])
+
+    narrowed = narrow(rows, 60, nonstop, toy)
+
+    assert len(narrowed.rows) == 60 and narrowed.open == 60
+    assert narrowed.measures is None  # no cut: no choice is measured
+
+
+def test_one_row_more_than_the_limit_starts_the_cut_and_every_open_choice_is_measured():
+    toy = Toy()
+    rows = toy.rows([candidate(f"F{k:03d}", price=10_000 + 100 * k) for k in range(61)])
+
+    narrowed = narrow(rows, 60, wishes(), toy)
+
+    assert narrowed.open == 61 and narrowed.unbeaten_rows == 1
+    assert [row.key for row in narrowed.rows] == ["F000"]  # the cheapest beats every other
+    assert narrowed.measures.concerns == ["price", "stops"]
+    assert narrowed.measures.row_of == list(range(61))  # the rows beaten are measured too
+    assert narrowed.measures.vectors[60] == (16_000, 0)
+
+
+@pytest.mark.parametrize("importance", ["high", "normal", "low"])
+def test_a_soft_predicate_of_any_importance_removes_no_row_beaten_by_no_other(importance):
+    """The cheapest row breaks the liking, and the cheapest row meeting it costs far more:
+    both go to the ranking, where a cutoff at the liking would remove the first."""
+    toy = Toy()
+    stopping = [candidate(f"S{k:03d}", stops=1, price=9_000 + 100 * k) for k in range(51)]
+    nonstop = [candidate(f"N{k:03d}", price=15_000 + 100 * k) for k in range(49)]
+    liked = wishes([soft("stops", "==", "0", importance)])
+
+    narrowed = narrow(toy.rows(stopping + nonstop), 60, liked, toy)
+
+    assert narrowed.open == 100
+    assert sorted(row.key for row in narrowed.rows) == ["N000", "S000"]
+    assert narrowed.measures.concerns == ["price", "stops", "how far each soft requirement is missed"]  # fmt: skip
+
+
+def test_a_row_is_kept_whole_with_its_variants_beaten_by_another():
+    toy = Toy()
+    candidates = [candidate(f"F{k:03d}", price=20_000 + 100 * k) for k in range(70)]
+    candidates += [candidate(f"F{k:03d}", fare="FLEX", price=30_000 + 100 * k) for k in range(70)]
+
+    narrowed = narrow(toy.rows(candidates), 60, wishes(), toy)
+
+    assert [row.key for row in narrowed.rows] == ["F000"]
+    assert list(narrowed.rows[0].variants) == ["BASIC", "FLEX"]  # FLEX is beaten by BASIC, and kept
+
+
+def test_more_rows_beaten_by_no_other_than_the_limit_are_cut_to_the_limit():
+    toy = Toy()
+    candidates = [candidate("Z9", price=10_000, stops=2), candidate("M5", price=11_000, stops=1), candidate("A0", price=12_000)]  # fmt: skip
+    candidates += [candidate(f"F{k:03d}", price=20_000 + 100 * k, stops=2) for k in range(60)]
+
+    narrowed = narrow(toy.rows(candidates), 2, wishes(), toy)
+
+    assert (narrowed.open, narrowed.unbeaten_rows) == (63, 3)
+    assert {row.key for row in narrowed.rows} == {"Z9", "A0"}  # the best on the price, and on the stops  # fmt: skip
+
+
+# The order: the travellers' keys in bands, then the general value, then the price
+
+
+@pytest.mark.parametrize(
+    "field, direction, value, best, expected",
+    [
+        (PRICE, "lower", 10_000, 10_000, 0),
+        (PRICE, "lower", 10_199, 10_000, 0),  # within 2 percent: a tie
+        (PRICE, "lower", 10_200, 10_000, 1),
+        (PRICE, "lower", 10_500, 10_000, 2),
+        (PRICE, "higher", 10_000, 10_500, 2),
+        (MINUTES, "lower", 129, 120, 0),  # within 10 minutes
+        (MINUTES, "lower", 130, 120, 1),
+        (DEPARTS, "lower", 614, 600, 0),  # within 15 minutes
+        (DEPARTS, "lower", 615, 600, 1),
+        (DEPARTS, "higher", 600, 660, 4),
+        (DAY, "lower", date(2027, 5, 11), date(2027, 5, 10), 1),  # a day, exactly
+        (STOPS, "lower", 1, 0, 1),
+    ],
+)
+def test_a_key_is_compared_in_bands_counted_from_the_best_value(field, direction, value, best, expected):
+    (written,) = wishes(keys=[KeyText(field=field.name, direction=direction, journey=None, reading="")]).keys  # fmt: skip
+    assert band(written, value, best) == expected
+
+
+def test_an_absent_value_counts_as_the_best():
+    (written,) = wishes(keys=[key("total_travel_minutes")]).keys
+    assert band(written, None, 120) == 0
+
+
+def test_the_first_key_decides_and_a_near_tie_falls_to_the_next_key():
+    toy = Toy()
+    candidates = [
+        candidate("A", price=10_000, minutes=300),
+        candidate("B", price=10_150, minutes=200),  # within 2 percent of A: a tie on price
+        candidate("C", price=10_300, minutes=100),  # a band dearer
+    ]
+    rows = toy.rows(candidates)
+    order = Order(rows, wishes(keys=[key("total"), key("total_travel_minutes")]), toy)
+
+    assert [row.key for row in sorted(rows, key=order.row)] == ["B", "A", "C"]
+
+
+def test_with_no_key_rows_are_in_order_of_the_general_value_then_the_price():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=10_000, stops=1), candidate("B", price=12_000), candidate("C", price=11_000, stops=1)])  # fmt: skip
+    order = Order(rows, wishes(), toy)
+
+    assert [row.key for row in sorted(rows, key=order.row)] == ["B", "A", "C"]  # 120, 140, 150
+
+
+def test_a_term_dismissed_by_the_travellers_is_left_out_of_the_general_value():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=10_000, stops=1), candidate("B", price=12_000)])
+    order = Order(rows, wishes(dismissed=["stops"]), toy)
+
+    assert [row.key for row in sorted(rows, key=order.row)] == ["A", "B"]
+    assert set(toy.valued) == {("stops",)}
+
+
+def test_a_rows_place_is_that_of_its_best_fare():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=15_000), candidate("A", fare="FLEX", price=9_000), candidate("B", price=10_000)])  # fmt: skip
+    order = Order(rows, wishes(keys=[key("total")]), toy)
+
+    (first, second) = sorted(rows, key=order.row)
+    assert first.key == "A" and order.best(first)["fare"] == "FLEX"
+
+
+# The listing: the rows go to the ranking in the travellers' own order, or by day
+
+
+def test_with_one_key_the_rows_go_to_the_ranking_in_its_order():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=12_000), candidate("B", price=10_000), candidate("C", price=11_000)])  # fmt: skip
+
+    narrowed = narrow(rows, 60, wishes(keys=[key("total")]), toy)
+
+    assert [row.key for row in narrowed.rows] == ["B", "C", "A"]
+
+
+def test_with_two_keys_the_rows_go_to_the_ranking_by_the_first_a_near_tie_falling_to_the_second():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=10_000, minutes=300), candidate("B", price=10_150, minutes=200), candidate("C", price=10_300, minutes=100)])  # fmt: skip
+
+    narrowed = narrow(rows, 60, wishes(keys=[key("total"), key("total_travel_minutes")]), toy)
+
+    assert [row.key for row in narrowed.rows] == ["B", "A", "C"]
+
+
+def test_with_no_key_the_rows_go_to_the_ranking_listed_by_day():
+    toy = Toy()
+    rows = toy.rows([candidate("A", price=12_000), candidate("B", price=10_000), candidate("C", price=11_000)])  # fmt: skip
+
+    narrowed = narrow(rows, 60, wishes(), toy)
+
+    assert [row.key for row in narrowed.rows] == ["A", "B", "C"]
+
+
+# The rows kept by the cut are listed as every row is
+
+
+def test_the_rows_kept_by_the_cut_are_listed_in_the_travellers_order():
+    toy = Toy()
+    candidates = [candidate("A", price=10_000, minutes=300), candidate("B", price=11_000, minutes=200), candidate("C", price=12_000, minutes=100)]  # fmt: skip
+    candidates += [candidate(f"F{k:03d}", price=20_000 + 100 * k, minutes=400) for k in range(60)]
+
+    narrowed = narrow(toy.rows(candidates), 30, wishes(keys=[key("total_travel_minutes")]), toy)
+
+    assert narrowed.unbeaten_rows == 3  # the key is a concern of its own: fewer minutes for a higher price  # fmt: skip
+    assert narrowed.measures.concerns == ["price", "stops", "the travellers' own ordering"]
+    assert [row.key for row in narrowed.rows] == ["C", "B", "A"]  # the least minutes first
+
+
+def test_with_no_key_the_rows_kept_by_the_cut_are_listed_by_day():
+    toy = Toy()
+    candidates = [candidate("Z9", price=10_000, stops=2), candidate("M5", price=11_000, stops=1), candidate("A0", price=12_000)]  # fmt: skip
+    candidates += [candidate(f"F{k:03d}", price=20_000 + 100 * k, stops=2) for k in range(60)]
+
+    narrowed = narrow(toy.rows(candidates), 2, wishes(), toy)
+
+    assert [row.key for row in narrowed.rows] == ["A0", "Z9"]  # the cut keeps Z9 first, for its price  # fmt: skip
