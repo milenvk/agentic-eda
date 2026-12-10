@@ -7,15 +7,15 @@ to the ranking hold the plan's first places, code fills the places left from the
 rows in two steps, with no weights.
 
 Coverage comes first. Each specialist names its axes of variety and a choice's values on each
-(`Candidates.variety`): for flights, the departure time of day of each journey, the airlines,
-the airports, and the days. A value found in no choice of the plan is missing, and the most
+(`Facts.variety`; the axes of flights are in `flights.py`, and those of a stay in
+`stays.py`). A value found in no choice of the plan is missing, and the most
 balanced row holding it is the row added for it. The axes take turns in the specialist's
 order: at the turn of an axis, the row of its next missing value is added, its values taken
 in the order of their rows' balance, and a value added meanwhile by the row of another axis
 is skipped. The turns go round until no value is missing or no place is left.
 
 Then come the next best: the other rows, the most balanced first, each skipped where it is a
-near copy of a choice of the plan (`Candidates.near_copy`).
+near copy of a choice of the plan (`Facts.near_copy`).
 
 The balance of a row is that of its most balanced variant: the sum of the variant's measures
 on the travellers' concerns (`concerns.py`), each scaled from 0 at the best to 1 at the worst
@@ -28,7 +28,7 @@ from collections.abc import Hashable
 from typing import Any
 
 from .concerns import Measures, balances
-from .narrowing import Candidates, Row
+from .facts import Facts, Row
 
 
 def balanced(rows: list[Row], measures: Measures) -> list[Row]:
@@ -39,13 +39,13 @@ def balanced(rows: list[Row], measures: Measures) -> list[Row]:
     return [rows[place] for place in sorted(range(len(rows)), key=of_row.__getitem__)]
 
 
-def fill(placed: list, others: list, places: int, candidates: Candidates) -> tuple[list, bool]:
+def fill(placed: list, others: list, places: int, facts: Facts) -> tuple[list, bool]:
     """The choices added to a plan of `places` places after the choices placed, in order, and
     whether every value missing from the plan was added. `others`: the open rows not in the
     plan, each in its variant for the plan, the most balanced row first."""
 
     def values(choice: Any) -> set[tuple[int, Hashable]]:
-        return {(axis, value) for axis, held in enumerate(candidates.variety(choice)) for value in held}  # fmt: skip
+        return {(axis, value) for axis, held in enumerate(facts.variety(choice)) for value in held}
 
     plan = list(placed)
     present = set().union(*map(values, plan))
@@ -54,7 +54,7 @@ def fill(placed: list, others: list, places: int, candidates: Candidates) -> tup
         plan.append(choice)
         present.update(values(choice))
 
-    # Coverage: each missing value with the most balanced row holding it, a queue an axis.
+    # Coverage: each missing value with the most balanced row holding it, a queue for each axis.
     missing: dict[tuple[int, Hashable], Any] = {}
     for choice in others:
         for value in values(choice) - present:
@@ -75,6 +75,6 @@ def fill(placed: list, others: list, places: int, candidates: Candidates) -> tup
     for choice in others:
         if len(plan) >= places:
             break
-        if not any(candidates.near_copy(choice, other) for other in plan):
+        if not any(facts.near_copy(choice, other) for other in plan):
             add(choice)
     return plan[len(placed) :], covered

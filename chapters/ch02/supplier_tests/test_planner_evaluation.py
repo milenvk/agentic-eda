@@ -26,8 +26,10 @@ from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
 from agentic_eda.hydration import NoHydration
 from planner import candidates, flights, suppliers_clients
 from planner.concerns import miss
-from planner.graph import GroupOffers, _by_group, build_graph
+from planner.funnel import by_group
+from planner.graph import build_graph
 from planner.ranking import Ranked, Ranking
+from planner.state import GroupOffers
 
 
 async def test_every_case_has_a_right_answer_fixed_by_code_and_none_is_rejected():
@@ -48,11 +50,23 @@ async def test_the_judges_own_ways_of_flying_are_as_many_as_the_planners_candida
         own = await planner_eval.candidates(ITEMS[name], request)
         of = candidates.splits(len(request.wanted.journeys))
         found = await flights.search(suppliers_clients.airline(), request, of)
-        offers = _by_group([GroupOffers(group=list(g), offers=candidates.valid(o)) for g, o in found.offers.items()])  # fmt: skip
+        offers = by_group(
+            [
+                GroupOffers(group=list(g), offers=candidates.valid(o))
+                for g, o in found.offers.items()
+            ]
+        )
         built = candidates.build(of, offers)
 
-        assert len(own) == len(built) == sum(candidates.count(split, offers) for split in of) > 1000, name  # fmt: skip
-        assert {planner_eval.ids_of(way) for way in own} == {tuple(o.offer_id for _, o in sorted(zip(c.split, c.offers), key=lambda pair: pair[0][0])) for c in built}  # fmt: skip
+        assert (
+            len(own) == len(built) == sum(candidates.count(split, offers) for split in of) > 1000
+        ), name
+        assert {planner_eval.ids_of(way) for way in own} == {
+            tuple(
+                o.offer_id for _, o in sorted(zip(c.split, c.offers), key=lambda pair: pair[0][0])
+            )
+            for c in built
+        }
 
 
 async def test_with_a_perfect_model_every_right_answer_is_first():
@@ -71,7 +85,10 @@ class RoomsByRatePlan(FakeHotels):
 
     async def availability(self, question, adults, children):
         found = await super().availability(question, adults, children)
-        return [o.model_copy(update={"rooms_left": 1}) if o.rate_plan == "FLEXIBLE" else o for o in found]  # fmt: skip
+        return [
+            o.model_copy(update={"rooms_left": 1}) if o.rate_plan == "FLEXIBLE" else o
+            for o in found
+        ]
 
 
 async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
@@ -82,8 +99,16 @@ async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
         sent[name] = variables
         return translated() if name.startswith("translate") else answer(order=[])
 
-    graph = build_graph(ask=model, airline=FakeAirline(), hotels=hotels or FakeHotels(), hydration=NoHydration(), rank_rows=60)  # fmt: skip
-    await graph.ainvoke({"request": request(wanted, item=item)}, config={"configurable": {"thread_id": "t"}})  # fmt: skip
+    graph = build_graph(
+        ask=model,
+        airline=FakeAirline(),
+        hotels=hotels or FakeHotels(),
+        hydration=NoHydration(),
+        rank_rows=60,
+    )
+    await graph.ainvoke(
+        {"request": request(wanted, item=item)}, config={"configurable": {"thread_id": "t"}}
+    )
     (name,) = [name for name in sent if name.startswith("rank")]
     return sent[name]["lines"].splitlines()
 
@@ -97,22 +122,36 @@ async def test_each_fare_of_a_line_of_flights_is_read_as_a_signature():
 
     row = ("2026-10-01 WWC1+WWC1x NYC 08:00", "2026-10-04 LCL1 LIS 20:00")
     assert read[0] == (line.split(" | ")[0] + "a", planner_eval.Signature(row, "BASIC", 85_000, 2))
-    assert {(choice.label, choice.cents) for _, choice in read} == {("BASIC", 85_000), ("FLEX out, BASIC back", 100_000), ("BASIC out, FLEX back", 100_000), ("FLEX", 115_000)}  # fmt: skip
+    assert {(choice.label, choice.cents) for _, choice in read} == {
+        ("BASIC", 85_000),
+        ("FLEX out, BASIC back", 100_000),
+        ("BASIC out, FLEX back", 100_000),
+        ("FLEX", 115_000),
+    }
     assert all(choice.row == row and choice.tickets == 2 for _, choice in read)
 
 
-@pytest.mark.parametrize("hotels", [FakeHotels, RoomsByRatePlan], ids=["the same rooms", "rooms by rate plan"])  # fmt: skip
+@pytest.mark.parametrize(
+    "hotels", [FakeHotels, RoomsByRatePlan], ids=["the same rooms", "rooms by rate plan"]
+)
 async def test_each_rate_plan_of_a_stays_line_is_read_as_a_signature(hotels):
     lines = await lines_sent(stay_wanted(), 2, hotels())
 
     read = [planner_eval.read_line("stays", line) for line in lines]
 
     assert all(("rooms by rate plan" in line) == (hotels is RoomsByRatePlan) for line in lines)
-    assert sorted({choice.row for choices in read for _, choice in choices}) == [("2026-10-01", "2026-10-04", f"H{n}") for n in range(1, len(HOTELS) + 1)]  # fmt: skip
-    line, choices = next((line, choices) for line, choices in zip(lines, read) if "Pensão Central" in line)  # fmt: skip
+    assert sorted({choice.row for choices in read for _, choice in choices}) == [
+        ("2026-10-01", "2026-10-04", f"H{n}") for n in range(1, len(HOTELS) + 1)
+    ]
+    line, choices = next(
+        (line, choices) for line, choices in zip(lines, read) if "Pensão Central" in line
+    )
     code = line.split(" | ")[0]
     row = ("2026-10-01", "2026-10-04", "H4")  # the hotels' codes follow their names in order
-    assert choices == [(f"{code}a", planner_eval.Signature(row, "NONREF", 21_000, None)), (f"{code}b", planner_eval.Signature(row, "FLEXIBLE", 27_000, None))]  # fmt: skip
+    assert choices == [
+        (f"{code}a", planner_eval.Signature(row, "NONREF", 21_000, None)),
+        (f"{code}b", planner_eval.Signature(row, "FLEXIBLE", 27_000, None)),
+    ]
 
 
 # The gem cases: right answers just outside a liking or away from the cheapest
@@ -131,7 +170,8 @@ async def test_with_a_perfect_model_every_gem_case_makes_the_cut_and_finds_its_r
     records = await planner_eval.dry_run(GEMS)
 
     assert [r["case"] for r in records] == [case.id for case in GEMS]
-    assert all(r["rows_open"] > r["rank_rows"] >= r["rows_shown"] for r in records)  # a cut made in each  # fmt: skip
+    # a cut made in each
+    assert all(r["rows_open"] > r["rank_rows"] >= r["rows_shown"] for r in records)
     assert [(r["case"], r["place"], r["lost_at"]) for r in records if not r["first"]] == []
 
 
@@ -212,32 +252,50 @@ async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_
         perfect = planner_eval.PerfectModel(one, fixed[one.id])
         if not any(written.predicate for written in one.perfect(fixed[one.id].codes).soft):
             continue
-        graph = build_graph(ask=perfect, airline=suppliers_clients.airline(), hotels=suppliers_clients.hotels(), hydration=NoHydration(), rank_rows=60)  # fmt: skip
-        state = await graph.ainvoke({"request": planner_eval.request_of(one)}, config={"configurable": {"thread_id": one.id}})  # fmt: skip
+        graph = build_graph(
+            ask=perfect,
+            airline=suppliers_clients.airline(),
+            hotels=suppliers_clients.hotels(),
+            hydration=NoHydration(),
+            rank_rows=60,
+        )
+        state = await graph.ainvoke(
+            {"request": planner_eval.request_of(one)},
+            config={"configurable": {"thread_id": one.id}},
+        )
         funnel = planner_eval.funnel_of(one, state, 60)
-        specialist = funnel.candidates
+        facts = funnel.facts
         for predicate in funnel.wishes.soft_predicates():
-            passes, tested = specialist.passes(predicate), specialist.tested(predicate)
-            choices = [choice for row in funnel.rows for choice in row.candidates()]
-            assert [miss(predicate, tested(choice)) == 0 for choice in choices] == [passes(choice) for choice in choices], (one.id, predicate.expression())  # fmt: skip
+            passes, tested = facts.passes(predicate), facts.tested(predicate)
+            choices = [choice for row in funnel.rows for choice in row.choices()]
+            assert [miss(predicate, tested(choice)) == 0 for choice in choices] == [
+                passes(choice) for choice in choices
+            ], (one.id, predicate.expression())
             compared += len(choices)
         tested_cases.append(one.id)
 
-    assert len(tested_cases) >= 15 and {"G1-near-miss-not-before-half-past-five", "G6-walkable-worth-15-percent"} <= set(tested_cases)  # fmt: skip
+    assert len(tested_cases) >= 15 and {
+        "G1-near-miss-not-before-half-past-five",
+        "G6-walkable-worth-15-percent",
+    } <= set(tested_cases)
     assert compared > 10_000
 
 
-async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_naming_another_as_its_order():  # fmt: skip
+async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_naming_another_as_its_order():
     """A gem case with its perfect translation: its right answer is shown to the ranking, and
     the first row in code's order is another, the cheapest of all."""
     gem = "G1-near-miss-not-before-half-past-five"
     perfect = case(gem).perfect({})
-    unknown = scripted(perfect, lambda lines, answer: Ranking(order=[Ranked(code="R999a", gives_up="")]))  # a code the schema never listed  # fmt: skip
+    # a code the schema never listed
+    unknown = scripted(
+        perfect, lambda lines, answer: Ranking(order=[Ranked(code="R999a", gives_up="")])
+    )
     record = await lost(gem, unknown)
     assert record["lost_at"] == "ranking unusable"
 
     def first_line(lines, answer):
-        code = lines.splitlines()[0].split(" | ")[-2].split(" ")[0]  # the first line's first variant
+        # the first line's first variant
+        code = lines.splitlines()[0].split(" | ")[-2].split(" ")[0]
         return answer.model_validate({"order": [{"code": code, "gives_up": "it costs 9 more"}]})
 
     record = await lost(gem, scripted(perfect, first_line))
@@ -249,7 +307,10 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
 
 
 def test_the_default_records_file_is_named_by_the_model():
-    assert planner_eval.records_file("ollama_chat/qwen4:35b-a3b") == planner_eval.RUNS / "ollama_chat_qwen4_35b-a3b.jsonl"  # fmt: skip
+    assert (
+        planner_eval.records_file("ollama_chat/qwen4:35b-a3b")
+        == planner_eval.RUNS / "ollama_chat_qwen4_35b-a3b.jsonl"
+    )
     assert planner_eval.records_file("dry run").name == "dry_run.jsonl"
 
 
@@ -266,10 +327,17 @@ async def test_a_stopped_evaluation_is_continued_by_case_and_run(tmp_path, monke
     out = tmp_path / "records.jsonl"
     one_way, in_lisbon = "W1-one-way-cheapest-day-not-before-8", "S1-price-four-stars"
 
-    await planner_eval.main(["--dry-run", "--cases", one_way, "--out", str(out)])  # stopped after one case
+    # stopped after one case
+    await planner_eval.main(["--dry-run", "--cases", one_way, "--out", str(out)])
     await planner_eval.main(["--dry-run", "--cases", f"{one_way},{in_lisbon}", "--out", str(out)])
 
     records = [json.loads(line) for line in out.read_text(encoding="utf-8").splitlines()]
-    assert [(r["case"], r["run"], r["first"]) for r in records] == [(one_way, 1, True), (in_lisbon, 1, True)]  # fmt: skip
+    assert [(r["case"], r["run"], r["first"]) for r in records] == [
+        (one_way, 1, True),
+        (in_lisbon, 1, True),
+    ]
     assert ranked == [one_way, in_lisbon]  # the run already in the file is not made again
-    assert f"dry run, PLANNER_RANK_ROWS {records[0]['rank_rows']}, records in {out}" in capsys.readouterr().out  # fmt: skip
+    assert (
+        f"dry run, PLANNER_RANK_ROWS {records[0]['rank_rows']}, records in {out}"
+        in capsys.readouterr().out
+    )

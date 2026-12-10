@@ -3,7 +3,7 @@
 The rows are listed in the travellers' own order where they gave one, and by day otherwise,
 and a sentence written by code tells the model which. Each variant of a row (a fare of a
 choice of flights, or a rate plan of a stay) has a code of its own, the row's code and a
-letter (`narrowing.variant_codes`). The model orders the choices worth proposing, best first,
+letter (`facts.variant_codes`). The model orders the choices worth proposing, best first,
 each named by its variant's code, with what it gives up: a choice is named by a code, never by
 copied text. The answer's class is built for each call with the codes shown as the only
 values a code may take, and code still checks every entry: a code never shown is dropped and
@@ -20,14 +20,17 @@ from typing import Any, Literal
 from pydantic import BaseModel, create_model
 from pydantic import Field as Described
 
-from .narrowing import Row, variant_codes
+from .facts import Row, variant_codes
+from .narrowing import band_words
 from .wishes import OrderKey, Predicate
 
 RANKED_AT_MOST = 30  # the entries read from the ranking, as measured
 GIVES_UP_AT_MOST = 300  # the most characters kept of what the model says a choice gives up
 BY_DAY = "The lines are listed by day."
-DROPPED = ("unknown_code", "repeated", "past_limit")  # the reasons an entry is dropped
-CODE = "The choice's code exactly as listed, such as R01b: the row's code and the letter of the fare or rate plan chosen."  # fmt: skip
+CODE = (
+    "The choice's code exactly as listed, such as R01b: "
+    "the row's code and the letter of the fare or rate plan chosen."
+)
 GIVES_UP = "What it gives up against the choices ranked above it; empty when nothing."
 ORDER = "Best first, one code a row at most."
 
@@ -37,11 +40,17 @@ def listing(keys: list[OrderKey]) -> str:
     key by key, or by day where they gave no order key."""
     if not keys:
         return BY_DAY
-    by = ", then ".join(f"by {key.expression()}" + ("" if key.band() == "exactly" else f" (in bands of {key.band()})") for key in keys)  # fmt: skip
+    by = ", then ".join(
+        f"by {key.expression()}"
+        + ("" if band_words(key) == "exactly" else f" (in bands of {band_words(key)})")
+        for key in keys
+    )
     fields = " or ".join(dict.fromkeys(key.field.name for key in keys))
     return (
-        f"The lines are in the travellers' own order, as stated above: {by}, then by price against convenience. "  # fmt: skip
-        f"You need not compare the lines' {fields}. Change the order only for what the wishes ask beyond it."  # fmt: skip
+        "The lines are in the travellers' own order, as stated above: "
+        f"{by}, then by price against convenience. "
+        f"You need not compare the lines' {fields}. "
+        "Change the order only for what the wishes ask beyond it."
     )
 
 
@@ -74,25 +83,30 @@ def ranking_for(codes: list[str]) -> type[Ranking]:
     schema itself tells the model which codes exist."""
     shown = Literal[tuple(codes)]  # type: ignore[valid-type]
     entry = create_model("Ranked", __base__=Ranked, code=(shown, Described(description=CODE)))
-    return create_model("Ranking", __base__=Ranking, order=(list[entry], Described(description=ORDER)))  # fmt: skip
+    return create_model(
+        "Ranking", __base__=Ranking, order=(list[entry], Described(description=ORDER))
+    )
 
 
 @dataclass(frozen=True)
 class Entry:
     code: str  # the row's code
-    fare: str  # the variant chosen, by its label: a fare of a choice of flights, or a rate plan
     candidate: Any  # the variant chosen: a flights candidate or a stay offer
     gives_up: str
 
 
 def read_ranking(ranking: Ranking | None, rows: dict[str, Row]) -> tuple[list[Entry], Counter]:
-    """The entries of the answer naming a variant shown, best first, one a row, and a count of
-    the entries dropped, by reason (DROPPED)."""
+    """The entries of the answer naming a variant shown, best first, one for each row at most,
+    and a count of the entries dropped, by reason: "unknown_code", "repeated", or "past_limit"."""
     entries: list[Entry] = []
     dropped: Counter = Counter()
     if ranking is None:
         return entries, dropped
-    shown = {variant: (code, label) for code, row in rows.items() for label, variant in variant_codes(code, row).items()}  # fmt: skip
+    shown = {
+        variant: (code, label)
+        for code, row in rows.items()
+        for label, variant in variant_codes(code, row).items()
+    }
     named: set[str] = set()
     for ranked in ranking.order:
         variant = str(ranked.code).strip()
@@ -106,7 +120,7 @@ def read_ranking(ranking: Ranking | None, rows: dict[str, Row]) -> tuple[list[En
             dropped["past_limit"] += 1
         else:
             named.add(code)
-            entries.append(Entry(code, label, rows[code].variants[label], ranked.gives_up.strip()))
+            entries.append(Entry(code, rows[code].variants[label], ranked.gives_up.strip()))
     return entries, dropped
 
 

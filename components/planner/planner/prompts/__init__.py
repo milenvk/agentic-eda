@@ -90,7 +90,9 @@ def check_route() -> None:
         return
     if "response_format" not in supported:
         raise RuntimeError(f"the route of {named} takes no response_format, so it cannot plan")
-    relied_on = RELIED_ON + (("reasoning_effort",) if os.environ.get("LLM_REASONING_EFFORT") else ())
+    relied_on = RELIED_ON + (
+        ("reasoning_effort",) if os.environ.get("LLM_REASONING_EFFORT") else ()
+    )
     for argument in relied_on:
         if argument not in supported:
             log.warning("the route of %s leaves out %s", named, argument)

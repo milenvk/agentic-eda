@@ -21,6 +21,8 @@ services:
     build:
       context: ../..
       dockerfile: components/planner_minimal/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
     command: ["pytest", "component/tests", "-q"]
 
   tests-audit-consumer:

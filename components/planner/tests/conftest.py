@@ -15,6 +15,8 @@ from decimal import Decimal
 import pytest
 
 from agentic_eda.envelope import ContextAttributes
+from agentic_eda.hydration import NoHydration
+from planner.graph import build_graph
 from planner.ranking import Ranked, Ranking
 from planner.suppliers import FlightOffer, HotelOffer, Itinerary, TooFewRooms
 from planner.wishes import KeyText, PredicateText, SoftText, Translation
@@ -39,10 +41,24 @@ def flights(*journeys: dict) -> dict:
 
 
 ROUND_TRIP = flights(journey("NYC", "LIS", "2026-10-01"), journey("LIS", "NYC", "2026-10-04"))
+D1, D2, D3, D4 = date(2026, 10, 1), date(2026, 10, 4), date(2026, 10, 8), date(2026, 10, 12)
+THREE = flights(
+    journey("NYC", "MAD", "2026-10-01"),
+    journey("MAD", "LIS", "2026-10-04"),
+    journey("LIS", "NYC", "2026-10-08"),
+)
+EVERYTHING = ["day", "nights", "hour", "stops", "travel_time"]  # the general value is the price
 
 
 def stay(city="LIS", check_in="2026-10-01", check_out="2026-10-04", rooms=1, **ranges) -> dict:
-    return {"kind": "stay", "city": city, "check_in": check_in, "check_out": check_out, "rooms": rooms, **ranges}  # fmt: skip
+    return {
+        "kind": "stay",
+        "city": city,
+        "check_in": check_in,
+        "check_out": check_out,
+        "rooms": rooms,
+        **ranges,
+    }
 
 
 def request(
@@ -57,7 +73,9 @@ def request(
         "children": [],
         "budget": usd(budget) if budget is not None else None,
         "preferences": WISHES,
-        "attributes_": ContextAttributes(id=event_id, type="planning.PlanRequested", source="RequestTripScript"),  # fmt: skip
+        "attributes_": ContextAttributes(
+            id=event_id, type="planning.PlanRequested", source="RequestTripScript"
+        ),
     }
     return PlanRequested.model_validate({**fields, **changes})
 
@@ -65,6 +83,8 @@ def request(
 # Each flight of a day: its name, airline, stops, departure hour, hours from takeoff to landing,
 # and the price of its BASIC fare; FLEX costs 150 more. WW is a full-service airline selling a
 # return at 90 percent of its one-way prices; LC a low-cost airline selling one at their sum.
+# So each day, on every route: WW flies N1 (06:00, 7h, 600), N2 (14:00, 6h, 640) and C1 (08:00,
+# one stop, 11h, 400), and LC flies L1 (20:00, 7h, 450).
 SLOTS = [
     ("N1", "WW", 0, 6, 7, 600),
     ("N2", "WW", 0, 14, 6, 640),
@@ -72,24 +92,62 @@ SLOTS = [
     ("L1", "LC", 0, 20, 7, 450),
 ]
 RETURN_FACTORS = {"WW": Decimal("0.9"), "LC": Decimal(1)}
-FARES = {"BASIC": ("exchange for 150, no refund", 0), "FLEX": ("free exchange, refund for 100", 150)}  # fmt: skip
+FARES = {
+    "BASIC": ("exchange for 150, no refund", 0),
+    "FLEX": ("free exchange, refund for 100", 150),
+}
 
 
-def itinerary(carrier: str, number: str, origin: str, destination: str, departs: datetime, hours: float, stops: int = 0) -> Itinerary:  # fmt: skip
+def itinerary(
+    carrier: str,
+    number: str,
+    origin: str,
+    destination: str,
+    departs: datetime,
+    hours: float,
+    stops: int = 0,
+) -> Itinerary:
     """A journey's flights: one, or two with an hour to change at HUB."""
     arrives = departs + timedelta(hours=hours)
     if not stops:
-        return Itinerary(segments=[FlightSegment(carrier=carrier, number=number, origin=origin, destination=destination, departs=departs, arrives=arrives)])  # fmt: skip
+        return Itinerary(
+            segments=[
+                FlightSegment(
+                    carrier=carrier,
+                    number=number,
+                    origin=origin,
+                    destination=destination,
+                    departs=departs,
+                    arrives=arrives,
+                )
+            ]
+        )
     change = departs + (arrives - departs) / 2
     return Itinerary(
         segments=[
-            FlightSegment(carrier=carrier, number=number, origin=origin, destination="HUB", departs=departs, arrives=change - timedelta(minutes=30)),  # fmt: skip
-            FlightSegment(carrier=carrier, number=number + "x", origin="HUB", destination=destination, departs=change + timedelta(minutes=30), arrives=arrives),  # fmt: skip
+            FlightSegment(
+                carrier=carrier,
+                number=number,
+                origin=origin,
+                destination="HUB",
+                departs=departs,
+                arrives=change - timedelta(minutes=30),
+            ),
+            FlightSegment(
+                carrier=carrier,
+                number=number + "x",
+                origin="HUB",
+                destination=destination,
+                departs=change + timedelta(minutes=30),
+                arrives=arrives,
+            ),
         ]
     )
 
 
-def flight_offer(offer_id: str, airline: str, fare: str, price, *itineraries: Itinerary, valid_until=None) -> FlightOffer:  # fmt: skip
+def flight_offer(
+    offer_id: str, airline: str, fare: str, price, *itineraries: Itinerary, valid_until=None
+) -> FlightOffer:
     return FlightOffer(
         offer_id=offer_id,
         supplier="Airline Reservation System",
@@ -109,9 +167,11 @@ class FakeAirline:
 
     def __init__(self) -> None:
         self.searches: list[tuple[str, str, date]] = []  # each one-way search: the route and day
-        self.return_searches: list[tuple[date, ...]] = []  # each search for several journeys: its days
+        # each search for several journeys: its days
+        self.return_searches: list[tuple[date, ...]] = []
         self.return_routes: list[tuple[tuple[str, str], ...]] = []  # ... and its routes
-        self.unsold: set[tuple[tuple[str, str], ...]] = set()  # routes sold as one ticket by no airline
+        # routes sold as one ticket by no airline
+        self.unsold: set[tuple[tuple[str, str], ...]] = set()
         self.return_factor = None  # (airline, days) to the factor over the one-way prices, if set
         self.parties: list[tuple] = []
         self.slots = list(SLOTS)  # the flights of every route and day
@@ -139,7 +199,9 @@ class FakeAirline:
         found = []
         for name, airline, stops, hour, hours, price in self.slots:
             departs = datetime(on.year, on.month, on.day, hour, tzinfo=UTC)
-            flown = itinerary(airline, name, journey.origin, journey.destination, departs, hours, stops)  # fmt: skip
+            flown = itinerary(
+                airline, name, journey.origin, journey.destination, departs, hours, stops
+            )
             found.append((name, airline, flown, Decimal(price - self.savings.get(on, 0))))
         return found
 
@@ -156,9 +218,15 @@ class FakeAirline:
         offers = []
         for name, airline, flown, published in self.flights(journey):
             for fare, (_, extra) in FARES.items():
-                price = ((published + extra) * self.sale.get((airline, on), Decimal(1))).quantize(Decimal("0.01"))  # fmt: skip
+                price = ((published + extra) * self.sale.get((airline, on), Decimal(1))).quantize(
+                    Decimal("0.01")
+                )
                 offer_id = f"{name}-{journey.origin}{journey.destination}-{on:%m%d}-{fare}"
-                offers.append(flight_offer(offer_id, airline, fare, price, flown, valid_until=self._valid(name)))  # fmt: skip
+                offers.append(
+                    flight_offer(
+                        offer_id, airline, fare, price, flown, valid_until=self._valid(name)
+                    )
+                )
         return offers
 
     async def search_return(self, journeys, adults, children):
@@ -177,15 +245,33 @@ class FakeAirline:
         for airline in sorted({a for found in per_journey for _, a, _, _ in found}):
             own = [[f for f in found if f[1] == airline] for found in per_journey]
             for chosen in itertools.product(*own):
-                if any(later[2].departs <= earlier[2].arrives for earlier, later in zip(chosen, chosen[1:])):  # fmt: skip
+                if any(
+                    later[2].departs <= earlier[2].arrives
+                    for earlier, later in zip(chosen, chosen[1:])
+                ):
                     continue
                 for fare, (_, extra) in FARES.items():
                     published = sum(price + extra for _, _, _, price in chosen)
-                    factor = self.return_factor(airline, days) if self.return_factor else RETURN_FACTORS[airline]  # fmt: skip
+                    factor = (
+                        self.return_factor(airline, days)
+                        if self.return_factor
+                        else RETURN_FACTORS[airline]
+                    )
                     price = (published * factor).quantize(Decimal("0.01"))
-                    flown = "_".join(f"{name}-{j.departure_date:%m%d}" for (name, *_), j in zip(chosen, journeys))  # fmt: skip
+                    flown = "_".join(
+                        f"{name}-{j.departure_date:%m%d}" for (name, *_), j in zip(chosen, journeys)
+                    )
                     names = [name for name, *_ in chosen]
-                    offers.append(flight_offer(f"R-{flown}-{fare}", airline, fare, price, *(f[2] for f in chosen), valid_until=self._valid(*names)))  # fmt: skip
+                    offers.append(
+                        flight_offer(
+                            f"R-{flown}-{fare}",
+                            airline,
+                            fare,
+                            price,
+                            *(f[2] for f in chosen),
+                            valid_until=self._valid(*names),
+                        )
+                    )
         return offers
 
 
@@ -207,9 +293,13 @@ class FakeHotels:
         self.in_flight = 0  # the searches being answered now
         self.most_in_flight = 0  # the most searches answered at once
         self.rooms_left = 3
-        self.full: set[tuple[str, date]] = set()  # a hotel with no room for a stay beginning that day
-        self.flexible_from: set[date] | None = None  # the only days a stay on the FLEXIBLE rate begins, if set
+        # a hotel with no room for a stay beginning that day
+        self.full: set[tuple[str, date]] = set()
+        # the only days a stay on the FLEXIBLE rate begins, if set
+        self.flexible_from: set[date] | None = None
         self.fewest_rooms = 1  # fewer rooms than this are refused as too few for the travellers
+        # pairs of dates refused with a reason, as the hotels refuse a question
+        self.refused: set[tuple[date, date]] = set()
         self.nothing = False
         self.valid_until = SOON
         self.expired: set[str] = set()  # hotels with every offer already expired
@@ -221,6 +311,8 @@ class FakeHotels:
         self.most_in_flight = max(self.most_in_flight, self.in_flight)
         await asyncio.sleep(self.delay)
         self.in_flight -= 1
+        if (question.check_in, question.check_out) in self.refused:
+            raise LookupError(f"no stay from {question.check_in} to {question.check_out}")
         if question.rooms < self.fewest_rooms:
             raise TooFewRooms(f"{adults} guests do not fit in {question.rooms} rooms")
         if self.nothing:
@@ -231,21 +323,34 @@ class FakeHotels:
             if (hotel, question.check_in) in self.full:
                 continue
             for plan, extra in (("NONREF", 0), ("FLEXIBLE", 20)):
-                if plan == "FLEXIBLE" and self.flexible_from is not None and question.check_in not in self.flexible_from:  # fmt: skip
+                if (
+                    plan == "FLEXIBLE"
+                    and self.flexible_from is not None
+                    and question.check_in not in self.flexible_from
+                ):
                     continue
+                dates = f"{question.check_in:%m%d}-{question.check_out:%m%d}"
                 offers.append(
                     HotelOffer(
-                        offer_id=f"{hotel[:5]}-{question.check_in:%m%d}-{question.check_out:%m%d}-{plan}-{question.rooms}R",  # fmt: skip
+                        offer_id=f"{hotel[:5]}-{dates}-{plan}-{question.rooms}R",
                         supplier="Hotel Reservation System",
-                        city=question.city, hotel=hotel, area=area, stars=stars,
-                        rooms=question.rooms, room="double",
-                        check_in=question.check_in, check_out=question.check_out,
-                        rooms_left=self.rooms_left, rate_plan=plan,
-                        cancellation="no refund" if plan == "NONREF" else "free cancellation until 48 hours before arrival",
+                        city=question.city,
+                        hotel=hotel,
+                        area=area,
+                        stars=stars,
+                        rooms=question.rooms,
+                        room="double",
+                        check_in=question.check_in,
+                        check_out=question.check_out,
+                        rooms_left=self.rooms_left,
+                        rate_plan=plan,
+                        cancellation="no refund"
+                        if plan == "NONREF"
+                        else "free cancellation until 48 hours before arrival",
                         total=usd((nightly + extra) * nights * question.rooms),
                         valid_until=GONE if hotel in self.expired else self.valid_until,
                     )
-                )  # fmt: skip
+                )
         return offers
 
 
@@ -265,7 +370,9 @@ def variants_on(line: str) -> dict[str, str]:
     """The variants open on a ranking request's line, each by its label as listed (with the
     rooms, where the rate plans differ in their rooms) to its code, in the order listed."""
     listed = line.split(" | ")[-2]
-    return {found[2]: found[1] for found in (VARIANT.fullmatch(part) for part in listed.split("; "))}
+    return {
+        found[2]: found[1] for found in (VARIANT.fullmatch(part) for part in listed.split("; "))
+    }
 
 
 @dataclass(frozen=True)
@@ -284,12 +391,28 @@ def chosen(lines: str, pick) -> Ranked:
         return pick
     line = next((line for line in lines.splitlines() if line.startswith(pick.code + " ")), None)
     shown = variants_on(line) if line else {}
-    code = next((code for label, code in shown.items() if label == pick.variant or label.startswith(pick.variant + " (")), None)  # fmt: skip
+    code = next(
+        (
+            code
+            for label, code in shown.items()
+            if label == pick.variant or label.startswith(pick.variant + " (")
+        ),
+        None,
+    )
     return Ranked(code=code or f"{pick.code}-{pick.variant}", gives_up=pick.gives_up)
 
 
-def predicate(field: str, op: str, *values: str, level: str = "journey", journey=None, reading: str = "") -> PredicateText:  # fmt: skip
-    return PredicateText(level=level, journey=journey, field=field, op=op, values=list(values), reading=reading or f"{field} {op} {' '.join(values)}")  # fmt: skip
+def predicate(
+    field: str, op: str, *values: str, level: str = "journey", journey=None, reading: str = ""
+) -> PredicateText:
+    return PredicateText(
+        level=level,
+        journey=journey,
+        field=field,
+        op=op,
+        values=list(values),
+        reading=reading or f"{field} {op} {' '.join(values)}",
+    )
 
 
 def liking(text: str, importance: str, predicate: PredicateText | None = None) -> SoftText:
@@ -301,7 +424,9 @@ def ordering(field: str, direction: str = "lower", journey=None, reading: str = 
 
 
 def translated(hard=(), soft=(), order=(), does_not_matter=()) -> Translation:
-    return Translation(hard=list(hard), soft=list(soft), order=list(order), does_not_matter=list(does_not_matter))  # fmt: skip
+    return Translation(
+        hard=list(hard), soft=list(soft), order=list(order), does_not_matter=list(does_not_matter)
+    )
 
 
 class FakeModel:
@@ -324,11 +449,17 @@ class FakeModel:
         if name == "translate_flights":
             return self.translation
         if name == "rank_flights":
-            return Ranking(order=[chosen(variables["lines"], pick) for pick in self.rank(variables["lines"])])  # fmt: skip
+            return Ranking(
+                order=[chosen(variables["lines"], pick) for pick in self.rank(variables["lines"])]
+            )
         if name == "translate_stays":
             return self.stays_translation
         if name == "rank_stays":
-            return Ranking(order=[chosen(variables["lines"], pick) for pick in self.rank_stays(variables["lines"])])  # fmt: skip
+            return Ranking(
+                order=[
+                    chosen(variables["lines"], pick) for pick in self.rank_stays(variables["lines"])
+                ]
+            )
         raise AssertionError(f"no prompt named {name}")
 
     def prompts(self) -> list[str]:
@@ -344,6 +475,53 @@ def ranked(code: str, fare: str = "BASIC", gives_up: str = "") -> Pick:
 
 def ranked_stay(code: str, rate_plan: str = "NONREF", gives_up: str = "") -> Pick:
     return Pick(code, rate_plan, gives_up)
+
+
+# The graph, and the plan it gives
+
+
+def graph(model, airline, hotels, rank_rows: int | None = None):
+    """The Planner's graph on the fakes; `rank_rows` None reads PLANNER_RANK_ROWS, 60 where
+    unset, as the Planner does."""
+    return build_graph(
+        ask=model, airline=airline, hotels=hotels, hydration=NoHydration(), rank_rows=rank_rows
+    )
+
+
+async def planned(compiled, asked: PlanRequested, thread: str = "[1,1]"):
+    """The plan of one request, each item on a thread of its own."""
+    state = await compiled.ainvoke(
+        {"request": asked}, config={"configurable": {"thread_id": thread}}
+    )
+    return state["plan"]
+
+
+def journeys_of(alternative) -> list:
+    """Each journey's flights, in travel order, whichever ticket covers it."""
+    covered = [(j.journey, j) for ticket in alternative.offered.tickets for j in ticket.journeys]
+    return [j for _, j in sorted(covered, key=lambda pair: pair[0])]
+
+
+def numbers(alternative) -> tuple[str, ...]:
+    """The first flight's number of each journey, in travel order."""
+    return tuple(j.segments[0].number for j in journeys_of(alternative))
+
+
+def days(alternative) -> tuple[date, ...]:
+    return tuple(j.segments[0].departs.date() for j in journeys_of(alternative))
+
+
+def totals(alternatives) -> list[Decimal]:
+    return [a.total.amount for a in alternatives]
+
+
+def shape(alternative) -> list[list[int]]:
+    """The journeys of each ticket, such as [[1, 3], [2]]."""
+    return [[j.journey for j in ticket.journeys] for ticket in alternative.offered.tickets]
+
+
+def tickets_of(alternative) -> int:
+    return len(alternative.offered.tickets)
 
 
 @pytest.fixture

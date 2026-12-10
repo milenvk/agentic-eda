@@ -1047,7 +1047,7 @@ instance. The activator never supplies a schema to a prompt. The meaning of an i
 fields is the developer's to give: `contracts.meanings_of(cls)` renders a contract's
 docstrings and field descriptions as text, one line per class and per field, each field
 holding another class naming it (`budget (Money or null)`), read
-from the same JSON Schema as any other reader's, and the Planner places it in its prompts
+from the same JSON Schema as any other reader's, for a component placing it in a prompt
 beside the request. Where a framework exposes that declaration, `attach`
 compares it with `produces` at startup, through the adapter's `check`, and fails loudly on
 a mismatch. Through ch 3 one adapter has something to compare: a plain function's return
@@ -1411,7 +1411,9 @@ The rules following from it:
 . *No arithmetic and no comparison in a prompt.* What code can compute is computed and shown
   to the model as a fact, such as the wishes broken by a row, marked on the row.
 . *A liking is measured, never applied as a cutoff, and code removes only a candidate
-  beaten by another.* The hard filter alone reduces a set by a requirement. Where more
+  beaten by another.* The hard filter alone reduces a set by a requirement. One cut is made by an ordering, before
+  any candidate is built: the bound on the candidates of one item, where the offers of a
+  very large item are reduced by code's own order and the plan's note says so. Where more
   candidates remain than the model ranks well, code keeps every candidate beaten by no other
   on all the customer's concerns at once, how far each soft requirement is missed among
   them. A soft requirement applied as a filter, and a cut to the best by one ordering, each
@@ -1429,7 +1431,7 @@ The rules following from it:
   removed, and what it cost. A dry run with a scripted, perfect model shows what a pipeline
   can reach at best before any model time is spent.
 
-The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): two model
+The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): at most two model
 calls for an item, with every offer of every day handled by code between them.
 
 == What an Agent Requires of Its Model
@@ -1564,7 +1566,7 @@ What each agent asks of its model, and its largest request:
   input tokens.
 
 | Planner (LangGraph)
-| Two steps per item, the translation and the ranking, each a structured answer through
+| At most two steps per item, the translation and the ranking (none for a single row), each a structured answer through
   `response_format`, naming no tool. Every value of a predicate is text, parsed by code by its
   field's type.
 | The ranking request, at most `PLANNER_RANK_ROWS` rows with their fares: at 60 rows, about

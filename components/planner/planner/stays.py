@@ -1,14 +1,14 @@
 """The stays specialist's own parts: the search over a range of dates, the schema of its
-fields, its candidates for the code between the two model steps, the text shown to the
-model, and the alternatives of its plan.
+fields, the facts of its candidates for the code between the two model steps, the text shown
+to the model, and the alternatives of its plan.
 
 A row is one hotel on one pair of dates, with each of its rate plans. The general value
-weighs a stay's price against its convenience, in cents, lower being better: the price a
+weighs a stay's price against its convenience, in cents, lower being better: the price of a
 night times the nights asked for, so that a shorter stay is not taken for a cheaper one, plus
-DAY_COST a day of the check-in's or the check-out's move from the day asked for, plus
-NIGHT_COST a night more or fewer than the nights asked for, less STAR_VALUE a star of the
-hotel. A term dismissed by the travellers counts nothing. The price, an order key on the
-total, and the bases are the real total.
+the cost (COSTS) of each day of the check-in's or the check-out's move from the day asked
+for and of each night more or fewer than the nights asked for, less STAR_VALUE for each star
+of the hotel. A term dismissed by the travellers counts nothing. The price, an order key on
+the total, and the bases are the real total.
 
 The concerns of the cut (`concerns.py`) measure a stay one by one, with no weight, each lower
 being better: the total; the hotel's stars, the more the better; the days moved by the
@@ -30,21 +30,20 @@ from decimal import Decimal
 
 from travel_agency.events.planning import Money, Offer, PlanRequested, StayItem, StayWanted
 
-from .concerns import Concern
-from .fields import Field, Schema, money
-from .flights import AT_ONCE
-from .narrowing import Row, variant_codes
-from .suppliers import HotelOffer, Hotels, StayQuestion, TooFewRooms
+from .facts import Concern, Row, variant_codes
+from .fields import Field, Schema, budget_line, money, terms_text, with_weekday
+from .suppliers import AT_ONCE, HotelOffer, Hotels, StayQuestion, TooFewRooms
 from .wishes import OrderKey, Predicate
 
-VOCABULARY = ("day", "nights")  # terms open to dismissal
 FOUR_STARS = 4  # the best value is the cheapest stay of at least this many stars
 
-# The general value's constants, in units of the currency
-DAY_COST = 25  # each day of the check-in's or the check-out's move from the day asked for
-NIGHT_COST = 25  # a night more or fewer than the nights asked for
+# The general value's costs, in units of the currency, each by the term dismissing it
+COSTS = {
+    "day": 25,  # each day of the check-in's or the check-out's move from the day asked for
+    "nights": 25,  # a night more or fewer than the nights asked for
+}
+VOCABULARY = tuple(COSTS)  # the terms open to dismissal, in the order shown to the model
 STAR_VALUE = 50  # a star of the hotel, worth this much against the price
-DISMISSED = {"day": "DAY_COST", "nights": "NIGHT_COST"}
 
 
 # The search
@@ -61,14 +60,30 @@ def days(first: date, last: date) -> list[date]:
     return [first + timedelta(days=n) for n in range((last - first).days + 1)]
 
 
+def bounds(wanted: StayWanted) -> tuple[tuple[date, date], tuple[date, date]]:
+    """The first and the last day to begin the stay, and the first and the last day to end it:
+    the day asked for, where the travellers gave no range."""
+    begin = (wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)
+    end = (
+        wanted.earliest_check_out or wanted.check_out,
+        wanted.latest_check_out or wanted.check_out,
+    )
+    return begin, end
+
+
+def ranges(wanted: StayWanted) -> tuple[list[date], list[date]]:
+    """Every day to begin the stay, and every day to end it."""
+    begin, end = bounds(wanted)
+    return days(*begin), days(*end)
+
+
 def pairs(wanted: StayWanted) -> list[tuple[date, date]]:
-    """The pairs of dates searched, each of one night or more: the dates asked for first, then
-    every pair of a day to begin and a day to end within the ranges."""
-    starts = days(wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)  # fmt: skip
-    ends = days(wanted.earliest_check_out or wanted.check_out, wanted.latest_check_out or wanted.check_out)  # fmt: skip
+    """The pairs of dates searched, each of one night or more: the dates asked for first (the
+    graph searches no stay with no night), then every pair of a day to begin and a day to end
+    within the ranges."""
+    starts, ends = ranges(wanted)
     asked = (wanted.check_in, wanted.check_out)
-    found = [asked] if asked[1] > asked[0] else []
-    return found + [(i, o) for i in starts for o in ends if o > i and (i, o) != asked]
+    return [asked] + [(i, o) for i in starts for o in ends if o > i and (i, o) != asked]
 
 
 async def search(hotels: Hotels, request: PlanRequested) -> Found:
@@ -77,7 +92,8 @@ async def search(hotels: Hotels, request: PlanRequested) -> Found:
     The number of rooms is settled on the first pair: where the hotels refuse it as too few
     for the travellers, the next number up is asked, never more rooms than adults. Every other
     pair is then asked with that number, so every offer found has the same rooms. A refusal
-    raises the hotels' LookupError.
+    raises the hotels' LookupError. The stay asked for is of one night or more: the graph
+    searches no stay with no night.
     """
     wanted = request.wanted
     party = (request.adults, request.children)
@@ -90,11 +106,11 @@ async def search(hotels: Hotels, request: PlanRequested) -> Found:
         nonlocal requests
         async with at_once:
             requests += 1
-            question = StayQuestion(city=wanted.city, check_in=check_in, check_out=check_out, rooms=rooms)  # fmt: skip
+            question = StayQuestion(
+                city=wanted.city, check_in=check_in, check_out=check_out, rooms=rooms
+            )
             return await hotels.availability(question, *party)
 
-    if not every:
-        return Found([], requests, rooms)
     while True:
         try:
             first = await asked(*every[0])
@@ -122,7 +138,8 @@ def nights(offer: HotelOffer) -> int:
 
 
 class Stays:
-    """The stays specialist's candidates (`narrowing.Candidates`) for one request and its offers.
+    """The facts of the stays specialist's candidates (`facts.Facts`) for one request and its
+    offers.
 
     Each hotel is named by a short code, H1 and on in the order of the hotels' names, the same
     in the schema shown to the translation and on the rows shown to the ranking.
@@ -132,42 +149,60 @@ class Stays:
         wanted = request.wanted
         self.asked = (wanted.check_in, wanted.check_out)
         self.nights = (wanted.check_out - wanted.check_in).days
-        self.codes = {hotel: f"H{n}" for n, hotel in enumerate(sorted({o.hotel for o in offers}), start=1)}  # fmt: skip
-        self.hotels = {offer.hotel: offer for offer in offers}  # one offer of each hotel, for its facts
+        self.offers = offers
+        hotels = sorted({offer.hotel for offer in offers})
+        self.codes = {hotel: f"H{n}" for n, hotel in enumerate(hotels, start=1)}
+        # one offer of each hotel, for its facts
+        self.hotels = {offer.hotel: offer for offer in offers}
 
     def fields(self) -> list[Field]:
-        labels = {self.codes[name]: f"{name}, {o.stars} stars, {o.area}" for name, o in self.hotels.items()}  # fmt: skip
+        labels = {
+            self.codes[name]: f"{name}, {o.stars} stars, {o.area}"
+            for name, o in self.hotels.items()
+        }
+        # fmt: off
         return [
             Field("item", "check_in", "day", "the day the stay begins", lambda o: o.check_in),
             Field("item", "check_out", "day", "the day the stay ends", lambda o: o.check_out),
             Field("item", "nights", "integer", "the nights of the stay", nights),
-            Field("item", "hotel", "code", "the hotel, listed with its name, its stars, and its area", lambda o: self.codes[o.hotel], labels),  # fmt: skip
+            Field("item", "hotel", "code", "the hotel, listed with its name, its stars, and its area", lambda o: self.codes[o.hotel], labels),
             Field("item", "stars", "integer", "the hotel's stars", lambda o: o.stars),
-            Field("item", "room", "code", "the kind of room, every room of the stay alike", lambda o: o.room),  # fmt: skip
-            Field("item", "rate_plan", "code", "the rate plan, with its cancellation terms as listed", lambda o: o.rate_plan),  # fmt: skip
-            Field("item", "rooms_left", "integer", "the rooms of this kind left at the hotel on these dates", lambda o: o.rooms_left),  # fmt: skip
-            Field("item", "total", "money", "the whole stay's price, every room and every night", cents),  # fmt: skip
+            Field("item", "room", "code", "the kind of room, every room of the stay alike", lambda o: o.room),
+            Field("item", "rate_plan", "code", "the rate plan, with its cancellation terms as listed", lambda o: o.rate_plan),
+            Field("item", "rooms_left", "integer", "the rooms of this kind left at the hotel on these dates", lambda o: o.rooms_left),
+            Field("item", "total", "money", "the whole stay's price, every room and every night", cents),
         ]
+        # fmt: on
 
-    def schema(self, offers: list[HotelOffer]) -> Schema:
+    def schema(self) -> Schema:
         """The fields of the item, with the values found among its offers."""
         fields = self.fields()
-        return Schema(fields, journeys=0, values={(f.name, None): {f.get(o) for o in offers} for f in fields})  # fmt: skip
+        return Schema(
+            fields,
+            journeys=0,
+            values={(f.name, None): {f.get(o) for o in self.offers} for f in fields},
+        )
 
     def rows(self, offers: list[HotelOffer]) -> list[Row]:
         """The offers grouped by hotel and pair of dates, each rate plan a variant, cheapest
         first; the rows listed by their dates, then the hotel's code."""
         by: dict[tuple, list[HotelOffer]] = {}
         for offer in offers:
-            by.setdefault((offer.hotel, offer.check_in, offer.check_out), []).append(offer)
+            by.setdefault(_hotel_and_dates(offer), []).append(offer)
         found = []
         for (hotel, check_in, check_out), same in by.items():
             same.sort(key=lambda o: (cents(o), o.rate_plan, o.offer_id))
             variants: dict[str, HotelOffer] = {}
             for offer in same:
-                label = offer.rate_plan if offer.rate_plan not in variants else f"{offer.rate_plan} ({offer.room})"  # fmt: skip
+                label = offer.rate_plan
+                if label in variants:  # the rate plan again, for another kind of room
+                    label = f"{offer.rate_plan} ({offer.room})"
                 variants.setdefault(label, offer)
-            found.append(Row((hotel, check_in, check_out), variants, (check_in, check_out, self.codes[hotel])))  # fmt: skip
+            found.append(
+                Row(
+                    (hotel, check_in, check_out), variants, (check_in, check_out, self.codes[hotel])
+                )
+            )
         found.sort(key=lambda row: row.listing)
         return found
 
@@ -183,24 +218,22 @@ class Stays:
         return key.field.get(offer)
 
     def value(self, offer: HotelOffer, dismissed: list[str], keys: list[OrderKey]) -> int:
-        zero = {DISMISSED[word] for word in dismissed if word in DISMISSED}
-        day = 0 if "DAY_COST" in zero else DAY_COST
-        night = 0 if "NIGHT_COST" in zero else NIGHT_COST
-        moved = abs((offer.check_in - self.asked[0]).days) + abs((offer.check_out - self.asked[1]).days)  # fmt: skip
-        cost = day * moved + night * abs(nights(offer) - self.nights) - STAR_VALUE * offer.stars
+        """The general value; no order key changes it (`keys` is the protocol's)."""
+        costs = {term: 0 if term in dismissed else cost for term, cost in COSTS.items()}
+        moved, more_or_fewer = self._moved(offer), abs(nights(offer) - self.nights)
+        cost = costs["day"] * moved + costs["nights"] * more_or_fewer - STAR_VALUE * offer.stars
         return round(cents(offer) * self.nights / nights(offer)) + 100 * cost
 
     def price(self, offer: HotelOffer) -> int:
         return cents(offer)
 
     def concerns(self, dismissed: list[str]) -> list[Concern]:
-        check_in, check_out = self.asked
         by_term = [
             (None, Concern("price", cents)),
             (None, Concern("stars", lambda o: -o.stars)),
-            ("day", Concern("dates", lambda o: abs((o.check_in - check_in).days) + abs((o.check_out - check_out).days))),  # fmt: skip
+            ("day", Concern("dates", self._moved)),
             ("nights", Concern("nights", lambda o: abs(nights(o) - self.nights))),
-            (None, Concern("flexibility", lambda o: 0 if o.cancellation.lower().startswith("free cancellation") else 1)),  # fmt: skip
+            (None, Concern("flexibility", _not_free_to_cancel)),
         ]
         return [concern for term, concern in by_term if term not in dismissed]
 
@@ -210,27 +243,41 @@ class Stays:
 
     def near_copy(self, offer: HotelOffer, other: HotelOffer) -> bool:
         """The same hotel on the same dates: another rate plan of one row."""
-        return (offer.hotel, offer.check_in, offer.check_out) == (other.hotel, other.check_in, other.check_out)  # fmt: skip
+        return _hotel_and_dates(offer) == _hotel_and_dates(other)
 
     def repeats(self, key: OrderKey) -> str | None:
         """The concern repeated by an order key: the lowest total, or the most stars."""
-        return {("total", "lower"): "price", ("stars", "higher"): "stars"}.get((key.field.name, key.direction))  # fmt: skip
+        repeated = {("total", "lower"): "price", ("stars", "higher"): "stars"}
+        return repeated.get((key.field.name, key.direction))
+
+    def line(self, code: str, row: Row, marks: str) -> str:
+        return row_line(code, row, self.codes[row.key[0]], marks)
+
+    def bases(self, offers: list[HotelOffer]) -> dict[str, HotelOffer]:
+        """The cheapest, and the best value (the cheapest of at least FOUR_STARS stars), of the
+        stays on the dates asked for, where there is one."""
+        on = [o for o in offers if (o.check_in, o.check_out) == self.asked]
+        found = {}
+        if on:
+            found["cheapest"] = min(on, key=lambda o: (cents(o), o.offer_id))
+        starred = [o for o in on if o.stars >= FOUR_STARS]
+        if starred:
+            found["best value"] = min(starred, key=lambda o: (cents(o), o.offer_id))
+        return found
+
+    def _moved(self, offer: HotelOffer) -> int:
+        """The days moved by the check-in and by the check-out from the dates asked for."""
+        check_in, check_out = self.asked
+        return abs((offer.check_in - check_in).days) + abs((offer.check_out - check_out).days)
 
 
-# The bases of the plan
+def _hotel_and_dates(offer: HotelOffer) -> tuple:
+    return (offer.hotel, offer.check_in, offer.check_out)
 
 
-def bases(offers: list[HotelOffer], asked: tuple[date, date]) -> dict[str, HotelOffer]:
-    """The cheapest, and the best value (the cheapest of at least FOUR_STARS stars), of the
-    stays on the dates asked for, where there is one."""
-    on = [o for o in offers if (o.check_in, o.check_out) == asked]
-    found = {}
-    if on:
-        found["cheapest"] = min(on, key=lambda o: (cents(o), o.offer_id))
-    starred = [o for o in on if o.stars >= FOUR_STARS]
-    if starred:
-        found["best value"] = min(starred, key=lambda o: (cents(o), o.offer_id))
-    return found
+def _not_free_to_cancel(offer: HotelOffer) -> int:
+    """0 for cancellation terms beginning "free cancellation", and 1 for any other."""
+    return 0 if offer.cancellation.lower().startswith("free cancellation") else 1
 
 
 # The text shown to the model
@@ -240,36 +287,31 @@ def item_text(request: PlanRequested, rooms: int) -> str:
     """The item as listed for the model: the city, the dates and their ranges, the rooms, the
     travellers, the budget."""
     wanted = request.wanted
-    starts = days(wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)  # fmt: skip
-    ends = days(wanted.earliest_check_out or wanted.check_out, wanted.latest_check_out or wanted.check_out)  # fmt: skip
-    begin = "that day only" if len(starts) <= 1 else f"any day from {_day(starts[0])} to {_day(starts[-1])}"  # fmt: skip
-    end = "that day only" if len(ends) <= 1 else f"any day from {_day(ends[0])} to {_day(ends[-1])}"  # fmt: skip
+    starts, ends = ranges(wanted)
     asked = (wanted.check_out - wanted.check_in).days
+    dates = f"{with_weekday(wanted.check_in)} to {with_weekday(wanted.check_out)}"
     lines = [
-        f"stay in {wanted.city}: asked from {_day(wanted.check_in)} to {_day(wanted.check_out)}, {asked} night{'s' if asked != 1 else ''}",  # fmt: skip
-        f"it may begin {begin}, and end {end}",
+        f"stay in {wanted.city}: asked from {dates}, {asked} night{'s' if asked != 1 else ''}",
+        f"it may begin {_span(starts)}, and end {_span(ends)}",
         f"rooms: {rooms}",
     ]
+    adults = f"{request.adults} adult{'s' if request.adults > 1 else ''}"
     children = ", ".join(str(c.age) for c in request.children)
-    lines.append(f"travellers: {request.adults} adult{'s' if request.adults > 1 else ''}; children by age: {children or 'none'}")  # fmt: skip
-    budget = request.budget
-    lines.append(f"budget on this item: {f'{budget.amount:,.2f} {budget.currency}' if budget else 'none'}")  # fmt: skip
+    lines.append(f"travellers: {adults}; children by age: {children or 'none'}")
+    lines.append(budget_line(request.budget))
     return "\n".join(lines)
+
+
+def _span(days: list[date]) -> str:
+    if len(days) <= 1:
+        return "that day only"
+    return f"any day from {with_weekday(days[0])} to {with_weekday(days[-1])}"
 
 
 def rate_plans_text(offers: list[HotelOffer]) -> str:
-    """Each rate plan with its cancellation terms, and the hotels offering it where its terms differ."""  # fmt: skip
-    terms: dict[str, dict[str, set[str]]] = {}
-    for offer in offers:
-        terms.setdefault(offer.rate_plan, {}).setdefault(offer.cancellation, set()).add(offer.hotel)  # fmt: skip
-    lines = []
-    for plan in sorted(terms):
-        if len(terms[plan]) == 1:
-            lines.append(f"- {plan}: {next(iter(terms[plan]))}")
-        else:
-            for cancellation, hotels in sorted(terms[plan].items()):
-                lines.append(f"- {plan} ({', '.join(sorted(hotels))}): {cancellation}")
-    return "\n".join(lines)
+    """Each rate plan with its cancellation terms, and the hotels offering it where its terms
+    differ."""
+    return terms_text((offer.rate_plan, offer.cancellation, offer.hotel) for offer in offers)
 
 
 def row_line(code: str, row: Row, hotel_code: str, marks: str) -> str:
@@ -277,25 +319,31 @@ def row_line(code: str, row: Row, hotel_code: str, marks: str) -> str:
     area, the rooms and the rooms left, each rate plan led by its code with its total, then
     code's marks."""
     first = next(iter(row.variants.values()))
-    head = f"{_day(first.check_in)} to {_day(first.check_out)}, {nights(first)} night{'s' if nights(first) != 1 else ''}"  # fmt: skip
+    head = (
+        f"{with_weekday(first.check_in)} to {with_weekday(first.check_out)}, "
+        f"{nights(first)} night{'s' if nights(first) != 1 else ''}"
+    )
     hotel = f"{hotel_code} {first.hotel} ({first.stars} stars; {first.area})"
     rooms = {(o.rooms, o.room, o.rooms_left) for o in row.variants.values()}
     codes = variant_codes(code, row)
     if len(rooms) == 1:
         rooms_text = _rooms(first)
-        totals = "; ".join(f"{codes[plan]} {plan} {money(cents(o))}" for plan, o in row.variants.items())  # fmt: skip
+        totals = "; ".join(
+            f"{codes[plan]} {plan} {money(cents(o))}" for plan, o in row.variants.items()
+        )
     else:  # the rate plans differ in their rooms: each says its own
         rooms_text = "rooms by rate plan"
-        totals = "; ".join(f"{codes[plan]} {plan} ({_rooms(o)}) {money(cents(o))}" for plan, o in row.variants.items())  # fmt: skip
+        totals = "; ".join(
+            f"{codes[plan]} {plan} ({_rooms(o)}) {money(cents(o))}"
+            for plan, o in row.variants.items()
+        )
     return f"{code} | {head} | {hotel} | {rooms_text} | {totals} | {marks}"
 
 
 def _rooms(offer: HotelOffer) -> str:
-    return f"{offer.rooms} {offer.room} room{'s' if offer.rooms > 1 else ''}, {offer.rooms_left} left"  # fmt: skip
-
-
-def _day(day: date) -> str:
-    return f"{day:%a} {day.isoformat()}"
+    return (
+        f"{offer.rooms} {offer.room} room{'s' if offer.rooms > 1 else ''}, {offer.rooms_left} left"
+    )
 
 
 # The alternatives
@@ -313,7 +361,12 @@ def stay_item(offer: HotelOffer) -> tuple[StayItem, Money]:
         check_out=offer.check_out,
         rate_plan=offer.rate_plan,
         cancellation=offer.cancellation,
-        offer=Offer(supplier=offer.supplier, offer_id=offer.offer_id, price=offer.total, valid_until=offer.valid_until),  # fmt: skip
+        offer=Offer(
+            supplier=offer.supplier,
+            offer_id=offer.offer_id,
+            price=offer.total,
+            valid_until=offer.valid_until,
+        ),
         backup=None,
     )
     return stay, Money(amount=Decimal(offer.total.amount), currency=offer.total.currency)

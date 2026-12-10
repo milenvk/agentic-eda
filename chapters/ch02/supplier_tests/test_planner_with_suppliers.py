@@ -10,7 +10,17 @@ import itertools
 from datetime import date, timedelta
 from decimal import Decimal
 
-from conftest import FakeModel, flights, journey, ordering, predicate, ranked, request, stay, translated
+from conftest import (
+    FakeModel,
+    flights,
+    journey,
+    ordering,
+    predicate,
+    ranked,
+    request,
+    stay,
+    translated,
+)
 
 from agentic_eda.hydration import NoHydration
 from planner import suppliers_clients
@@ -42,7 +52,10 @@ async def test_the_airline_answers_the_planners_search_for_return_offers():
     offers = await suppliers_clients.airline().search_return([TO_MADRID, back], 2, [])
 
     assert offers and all(len(offer.itineraries) == 2 for offer in offers)
-    assert all({s.carrier for i in offer.itineraries for s in i.segments} == {offer.airline} for offer in offers)  # fmt: skip
+    assert all(
+        {s.carrier for i in offer.itineraries for s in i.segments} == {offer.airline}
+        for offer in offers
+    )
     assert all(offer.itineraries[1].departs > offer.itineraries[0].arrives for offer in offers)
 
 
@@ -76,7 +89,9 @@ def graph(model: FakeModel):
 async def test_the_graph_plans_a_journey_across_its_window_on_the_airlines_offers():
     one_way = flights(journey("SAO", "NBO", "2027-07-02", days_before=2, days_after=2))
 
-    state = await graph(FakeModel()).ainvoke({"request": request(one_way)}, config={"configurable": {"thread_id": "[1,1]"}})  # fmt: skip
+    state = await graph(FakeModel()).ainvoke(
+        {"request": request(one_way)}, config={"configurable": {"thread_id": "[1,1]"}}
+    )
 
     plan = state["plan"]
     assert plan.alternatives and plan.unavailable_reason is None
@@ -123,7 +138,9 @@ def shape(alternative) -> list[list[int]]:
     return [[j.journey for j in ticket.journeys] for ticket in alternative.offered.tickets]
 
 
-async def every_way(out: list[date], back: list[date], origin="LON", destination="LIS") -> list[tuple]:  # fmt: skip
+async def every_way(
+    out: list[date], back: list[date], origin="LON", destination="LIS"
+) -> list[tuple]:
     """By brute force over the airline's answers: every way of flying a round trip, as (total,
     tickets, offers), each return ticket as sold and each pair of one-way tickets lining up."""
     airline = suppliers_clients.airline()
@@ -131,10 +148,24 @@ async def every_way(out: list[date], back: list[date], origin="LON", destination
     def on(a, b, day) -> OriginDestination:
         return OriginDestination(origin=a, destination=b, departure_date=day)
 
-    outs = sum(await asyncio.gather(*(airline.search(on(origin, destination, d), 1, []) for d in out)), [])  # fmt: skip
-    backs = sum(await asyncio.gather(*(airline.search(on(destination, origin, d), 1, []) for d in back)), [])  # fmt: skip
+    outs = sum(
+        await asyncio.gather(*(airline.search(on(origin, destination, d), 1, []) for d in out)), []
+    )
+    backs = sum(
+        await asyncio.gather(*(airline.search(on(destination, origin, d), 1, []) for d in back)), []
+    )
     pairs = [(a, b) for a in out for b in back if b >= a]
-    returns = sum(await asyncio.gather(*(airline.search_return([on(origin, destination, a), on(destination, origin, b)], 1, []) for a, b in pairs)), [])  # fmt: skip
+    returns = sum(
+        await asyncio.gather(
+            *(
+                airline.search_return(
+                    [on(origin, destination, a), on(destination, origin, b)], 1, []
+                )
+                for a, b in pairs
+            )
+        ),
+        [],
+    )
     found = [(r.price.amount, 1, (r,)) for r in returns]
     found += [
         (o.price.amount + b.price.amount, 2, (o, b))
@@ -150,13 +181,17 @@ def legs(offers: tuple) -> list:
 
 
 async def planned(model: FakeModel, wanted, thread="[1,1]"):
-    state = await graph(model).ainvoke({"request": request(wanted, adults=1)}, config={"configurable": {"thread_id": thread}})  # fmt: skip
+    state = await graph(model).ainvoke(
+        {"request": request(wanted, adults=1)}, config={"configurable": {"thread_id": thread}}
+    )
     return state["plan"]
 
 
-async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and_first_in_the_plan():  # fmt: skip
+async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and_first_in_the_plan():
     """'Nonstop only; the cheaper the better, the day matters little', translated perfectly."""
-    window = flights(journey("LON", "LIS", "2027-05-06", 2, 2), journey("LIS", "LON", "2027-05-10", 2, 2))  # fmt: skip
+    window = flights(
+        journey("LON", "LIS", "2027-05-06", 2, 2), journey("LIS", "LON", "2027-05-10", 2, 2)
+    )
     days_out = [date(2027, 5, 4) + timedelta(days=n) for n in range(5)]
     days_back = [date(2027, 5, 8) + timedelta(days=n) for n in range(5)]
     ways = await every_way(days_out, days_back)
@@ -175,11 +210,13 @@ async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and
     def rank(lines: str):
         shown.append(lines)
         row = next(
-            line for line in lines.splitlines()
+            line
+            for line in lines.splitlines()
             if f"out {out.segments[0].carrier}{out.segments[0].number} " in line
             and f"back {back.segments[0].carrier}{back.segments[0].number} " in line
-            and f"{out.departs.date()} to " in line and f"to {back.departs:%a} {back.departs.date()}" in line
-        )  # fmt: skip
+            and f"{out.departs.date()} to " in line
+            and f"to {back.departs:%a} {back.departs.date()}" in line
+        )
         return [ranked(row.split(" ")[0], fare)]
 
     model.rank = rank
@@ -187,7 +224,8 @@ async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and
     plan = await planned(model, window)
 
     listed = len(shown[0].splitlines())
-    assert 1 < listed < 60 and " open, code kept the " in plan.note  # more rows open than ranked: the cut
+    # more rows open than ranked: the cut
+    assert 1 < listed < 60 and " open, code kept the " in plan.note
     first = plan.alternatives[0]
     assert first.total.amount == total and len(first.offered.tickets) == tickets
     assert [j.segments[0].departs for j, _ in journeys_of(first)] == [out.departs, back.departs]
@@ -197,19 +235,26 @@ async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and
 def departure_bands(alternatives) -> set[tuple[int, int]]:
     """Each journey's departure times of day, in bands of three hours of the travel day, which
     starts at 04:00."""
-    departures = [(j.journey, j.segments[0].departs) for a in alternatives for j, _ in journeys_of(a)]
-    return {(journey, ((at.hour * 60 + at.minute - 240) % 1440 + 240) // 180) for journey, at in departures}  # fmt: skip
+    departures = [
+        (j.journey, j.segments[0].departs) for a in alternatives for j, _ in journeys_of(a)
+    ]
+    return {
+        (journey, ((at.hour * 60 + at.minute - 240) % 1440 + 240) // 180)
+        for journey, at in departures
+    }
 
 
 def pairs_of_days(alternatives) -> set[tuple[date, ...]]:
     return {tuple(j.segments[0].departs.date() for j, _ in journeys_of(a)) for a in alternatives}
 
 
-async def test_the_plan_of_a_wide_window_shows_more_times_of_day_and_pairs_of_days_than_the_rows_ranked():  # fmt: skip
+async def test_the_plan_of_a_wide_window_shows_more_times_of_day_and_pairs_of_days_than_the_rows_ranked():
     """A round trip with a window of two days either way and no wish: thousands of rows are
     open, and the rows shown to the ranking hold the plan's first places. The places left go
     to choice for the Booking agent: the plan holds every pair of days of the window."""
-    window = flights(journey("LON", "LIS", "2027-05-06", 2, 2), journey("LIS", "LON", "2027-05-10", 2, 2))  # fmt: skip
+    window = flights(
+        journey("LON", "LIS", "2027-05-06", 2, 2), journey("LIS", "LON", "2027-05-10", 2, 2)
+    )
     model = FakeModel()
     shown = []
     model.rank = lambda lines: shown.append(lines) or []
@@ -222,7 +267,10 @@ async def test_the_plan_of_a_wide_window_shows_more_times_of_day_and_pairs_of_da
     assert len(departure_bands(plan.alternatives)) > len(departure_bands(ranked_rows))
     assert len(pairs_of_days(plan.alternatives)) > len(pairs_of_days(ranked_rows))
     assert len(pairs_of_days(plan.alternatives)) == 25
-    assert "Then, for Booking, up to the plan's 64 alternatives: one choice for each departure time of day" in plan.note  # fmt: skip
+    assert (
+        "Then, for Booking, up to the plan's 64 alternatives: "
+        "one choice for each departure time of day"
+    ) in plan.note
 
 
 async def test_two_one_way_tickets_of_two_airlines_cheaper_than_every_return_ticket_win():
@@ -236,16 +284,29 @@ async def test_two_one_way_tickets_of_two_airlines_cheaper_than_every_return_tic
     cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
     out, back = cheapest.offered.tickets
     assert shape(cheapest) == [[1], [2]] and out.offer.offer_id != back.offer.offer_id
-    assert out.journeys[0].segments[0].carrier != back.journeys[0].segments[0].carrier  # two airlines
-    assert cheapest.total.amount == out.offer.price.amount + back.offer.price.amount < cheapest_return  # fmt: skip
+    # two airlines
+    assert out.journeys[0].segments[0].carrier != back.journeys[0].segments[0].carrier
+    assert (
+        cheapest.total.amount == out.offer.price.amount + back.offer.price.amount < cheapest_return
+    )
     assert cheapest.total.amount == min(t[0] for t in ways)
 
 
-async def test_a_return_ticket_cheaper_than_its_own_one_way_tickets_appears_once_as_a_single_ticket():  # fmt: skip
+async def test_a_return_ticket_cheaper_than_its_own_one_way_tickets_appears_once_as_a_single_ticket():
     wanted = flights(journey("LON", "LIS", "2027-05-03"), journey("LIS", "LON", "2027-05-07"))
     ways = await every_way([date(2027, 5, 3)], [date(2027, 5, 7)])
-    one_ways = {tuple((s.carrier, s.number, s.departs) for s in legs(t[2])[0].segments) + (t[2][0].fare,): t[2][0] for t in ways if t[1] == 2}  # fmt: skip
-    one_ways |= {tuple((s.carrier, s.number, s.departs) for s in legs(t[2])[1].segments) + (t[2][1].fare,): t[2][1] for t in ways if t[1] == 2}  # fmt: skip
+    one_ways = {
+        tuple((s.carrier, s.number, s.departs) for s in legs(t[2])[0].segments)
+        + (t[2][0].fare,): t[2][0]
+        for t in ways
+        if t[1] == 2
+    }
+    one_ways |= {
+        tuple((s.carrier, s.number, s.departs) for s in legs(t[2])[1].segments)
+        + (t[2][1].fare,): t[2][1]
+        for t in ways
+        if t[1] == 2
+    }
 
     plan = await planned(FakeModel(), wanted)
 
@@ -254,7 +315,10 @@ async def test_a_return_ticket_cheaper_than_its_own_one_way_tickets_appears_once
     for alternative in returns:
         (ticket,) = alternative.offered.tickets  # one offer, both journeys
         fare = ticket.offer.offer_id.split("-")[-2]
-        parts = [one_ways[tuple((s.carrier, s.number, s.departs) for s in j.segments) + (fare,)] for j in ticket.journeys]  # fmt: skip
+        parts = [
+            one_ways[tuple((s.carrier, s.number, s.departs) for s in j.segments) + (fare,)]
+            for j in ticket.journeys
+        ]
         assert alternative.total.amount <= sum(p.price.amount for p in parts)  # cheaper, or equal
     assert len({same_flights(a) for a in plan.alternatives}) == len(plan.alternatives)  # each once
 
@@ -264,15 +328,25 @@ async def test_on_a_sale_day_the_two_one_way_tickets_win_over_the_return_ticket(
     wanted = flights(journey("LON", "LIS", "2027-05-10"), journey("LIS", "LON", "2027-05-13"))
     ways = await every_way([date(2027, 5, 10)], [date(2027, 5, 13)])
     bx_returns = [t for t in ways if t[1] == 1 and t[2][0].airline == "BX"]
-    bx_pairs = {(legs(t[2])[0].departs, legs(t[2])[1].departs, t[2][0].fare): t[0] for t in ways if t[1] == 2 and {o.airline for o in t[2]} == {"BX"} and t[2][0].fare == t[2][1].fare}  # fmt: skip
-    assert all(bx_pairs[(legs(r[2])[0].departs, legs(r[2])[1].departs, r[2][0].fare)] < r[0] for r in bx_returns)  # fmt: skip
+    bx_pairs = {
+        (legs(t[2])[0].departs, legs(t[2])[1].departs, t[2][0].fare): t[0]
+        for t in ways
+        if t[1] == 2 and {o.airline for o in t[2]} == {"BX"} and t[2][0].fare == t[2][1].fare
+    }
+    assert all(
+        bx_pairs[(legs(r[2])[0].departs, legs(r[2])[1].departs, r[2][0].fare)] < r[0]
+        for r in bx_returns
+    )
     model = FakeModel()
     model.translation = translated(hard=[predicate("airline", "==", "BX")])
 
     plan = await planned(model, wanted)
 
     assert plan.alternatives and {len(a.offered.tickets) for a in plan.alternatives} == {2}
-    assert all(a.total.amount == sum(t.offer.price.amount for t in a.offered.tickets) for a in plan.alternatives)  # fmt: skip
+    assert all(
+        a.total.amount == sum(t.offer.price.amount for t in a.offered.tickets)
+        for a in plan.alternatives
+    )
     assert Decimal(0) < min(a.total.amount for a in plan.alternatives)
 
 
@@ -284,27 +358,44 @@ def lining_up(*choices) -> bool:
     return all(b.departs > a.arrives for a, b in zip(flown, flown[1:]))
 
 
-async def test_three_journeys_are_cheapest_as_a_return_ticket_with_a_one_way_ticket_between_its_journeys():  # fmt: skip
+async def test_three_journeys_are_cheapest_as_a_return_ticket_with_a_one_way_ticket_between_its_journeys():
     """New York to Madrid on 6 May 2027, Madrid to Lisbon on the 9th, Lisbon home on the 13th:
     WW's return ticket from New York to Madrid and home from Lisbon, with NV's one-way ticket
     from Madrid to Lisbon between its journeys, below every ticket of all three journeys and
     every three one-way tickets."""
     days = [date(2027, 5, 6), date(2027, 5, 9), date(2027, 5, 13)]
     routes = [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "NYC")]
-    asked = [OriginDestination(origin=a, destination=b, departure_date=d) for (a, b), d in zip(routes, days)]  # fmt: skip
+    asked = [
+        OriginDestination(origin=a, destination=b, departure_date=d)
+        for (a, b), d in zip(routes, days)
+    ]
     airline = suppliers_clients.airline()
     single = await airline.search_return(asked, 1, [])
     one_ways = await asyncio.gather(*(airline.search(j, 1, []) for j in asked))
-    three_one_ways = min(sum(o.price.amount for o in c) for c in itertools.product(*one_ways) if lining_up(*c))  # fmt: skip
+    three_one_ways = min(
+        sum(o.price.amount for o in c) for c in itertools.product(*one_ways) if lining_up(*c)
+    )
 
-    plan = await planned(FakeModel(), flights(*[journey(a, b, str(d)) for (a, b), d in zip(routes, days)]))  # fmt: skip
+    plan = await planned(
+        FakeModel(), flights(*[journey(a, b, str(d)) for (a, b), d in zip(routes, days)])
+    )
 
     cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
     assert shape(cheapest) == [[1, 3], [2]]
     around, between = cheapest.offered.tickets
-    assert around.journeys[0].segments[0].carrier == "WW" and between.journeys[0].segments[0].carrier == "NV"  # fmt: skip
-    assert cheapest.total.amount == around.offer.price.amount + between.offer.price.amount == Decimal("495.60")  # fmt: skip
-    assert cheapest.total.amount < min(o.price.amount for o in single) and cheapest.total.amount < three_one_ways  # fmt: skip
+    assert (
+        around.journeys[0].segments[0].carrier == "WW"
+        and between.journeys[0].segments[0].carrier == "NV"
+    )
+    assert (
+        cheapest.total.amount
+        == around.offer.price.amount + between.offer.price.amount
+        == Decimal("495.60")
+    )
+    assert (
+        cheapest.total.amount < min(o.price.amount for o in single)
+        and cheapest.total.amount < three_one_ways
+    )
 
 
 async def test_four_journeys_are_planned_with_two_return_tickets_one_inside_the_other():
@@ -323,6 +414,9 @@ async def test_four_journeys_are_planned_with_two_return_tickets_one_inside_the_
     cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
     assert shape(cheapest) == [[1, 4], [2, 3]]
     outer, inner = cheapest.offered.tickets
-    assert outer.journeys[0].segments[0].carrier == "WW" and inner.journeys[0].segments[0].carrier == "LP"  # fmt: skip
+    assert (
+        outer.journeys[0].segments[0].carrier == "WW"
+        and inner.journeys[0].segments[0].carrier == "LP"
+    )
     assert cheapest.total.amount == Decimal("589.34")
     assert "more than the 250,000 built for one item" in plan.note

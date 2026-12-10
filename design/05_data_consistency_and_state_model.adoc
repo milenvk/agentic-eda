@@ -1435,7 +1435,7 @@ one is configured (`04_implementation_design.adoc`). When that raises too, or no
 the dispatch treats the turn as one ended unanswered: the scoping turn records the whole text
 as one trip-wide wish; the proposing turn presents the combinations computed by code, with a
 rationale saying that they were chosen by price and travel time and that the wishes were not
-weighed; the Planner writes no limit, orders by price, and says the same in
+weighed; the Planner writes no filter and no ordering of the travellers', keeps code's own order, and says the same in
 `planning.PlanProposed.note`. A rule cannot read free text, so this answer keeps the trip
 moving and is honest about its nature. The cost of a redelivery falls elsewhere: the Front
 Desk, with no rule, fails its activation (The Customer under the Version Check, above), and a
@@ -1851,7 +1851,7 @@ again, and a lost publish of `customer.ChatCustomerReceived` leaves a message un
 until ch 8 (The Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries
 and is not trimmed to the broker's record size, as a plan is; and the requests of the model
-turns and of the Planner grow with the journeys of a flights item.
+turns grow with the journeys of a flights item (the Planner plans at most eight in one item).
 
 == Summary
 
