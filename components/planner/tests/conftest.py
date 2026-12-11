@@ -61,8 +61,18 @@ def stay(city="LIS", check_in="2026-10-01", check_out="2026-10-04", rooms=1, **r
     }
 
 
+def price_range(at_most=None, at_least=None, firm: tuple[str, ...] = ()) -> dict:
+    """A price range of the item: its ends in USD, each a liking unless named in `firm`."""
+    ends = {"at_most": at_most, "at_least": at_least}
+    return {
+        end: {"amount": usd(amount), "firm": end in firm}
+        for end, amount in ends.items()
+        if amount is not None
+    }
+
+
 def request(
-    wanted: dict = ROUND_TRIP, event_id: str = "req-1", budget=None, item: int = 1, **changes
+    wanted: dict = ROUND_TRIP, event_id: str = "req-1", price=None, item: int = 1, **changes
 ) -> PlanRequested:
     fields = {
         "trip_id": 1,
@@ -71,7 +81,7 @@ def request(
         "wanted": wanted,
         "adults": 2,
         "children": [],
-        "budget": usd(budget) if budget is not None else None,
+        "price": price,
         "preferences": WISHES,
         "attributes_": ContextAttributes(
             id=event_id, type="planning.PlanRequested", source="RequestTripScript"
@@ -497,9 +507,8 @@ async def planned(compiled, asked: PlanRequested, thread: str = "[1,1]"):
 
 
 def journeys_of(alternative) -> list:
-    """Each journey's flights, in travel order, whichever ticket covers it."""
-    covered = [(j.journey, j) for ticket in alternative.offered.tickets for j in ticket.journeys]
-    return [j for _, j in sorted(covered, key=lambda pair: pair[0])]
+    """Each journey's flights, in travel order, as the alternative states them for every fare."""
+    return list(alternative.offered.journeys)
 
 
 def numbers(alternative) -> tuple[str, ...]:
@@ -512,16 +521,35 @@ def days(alternative) -> tuple[date, ...]:
 
 
 def totals(alternatives) -> list[Decimal]:
-    return [a.total.amount for a in alternatives]
+    """Each alternative's total, of its first fare."""
+    return [a.fares[0].total.amount for a in alternatives]
 
 
 def shape(alternative) -> list[list[int]]:
-    """The journeys of each ticket, such as [[1, 3], [2]]."""
-    return [[j.journey for j in ticket.journeys] for ticket in alternative.offered.tickets]
+    """The journeys of each ticket of the first fare, such as [[1, 3], [2]]."""
+    return [list(ticket.journeys) for ticket in alternative.fares[0].tickets]
 
 
 def tickets_of(alternative) -> int:
-    return len(alternative.offered.tickets)
+    return len(alternative.fares[0].tickets)
+
+
+def holding(plan, basis: str):
+    """The alternative holding a basis, and its fare marked with it."""
+    return next((a, f) for a in plan.alternatives for f in a.fares if basis in f.bases)
+
+
+def bases_of(plan) -> dict[str, tuple]:
+    """Each basis of the plan: the alternative holding it, and its fare."""
+    return {basis: (a, f) for a in plan.alternatives for f in a.fares for basis in f.bases}
+
+
+def ids_of(alternative, fare=None) -> tuple[str, ...]:
+    """A fare's offers' ids, the first fare's where none is named."""
+    fare = fare or alternative.fares[0]
+    if fare.kind == "stay":
+        return (fare.offer.offer_id,)
+    return tuple(ticket.offer.offer_id for ticket in fare.tickets)
 
 
 @pytest.fixture

@@ -81,7 +81,7 @@ ch 5 (`06_customer_relations.adoc`).
    it, the accepted requirements, their revision, and the trip's id as the key from here on)
    together with one `planning.PlanRequested` per item: the trip's id and the item's number as
    the key, a `request_id` numbered by the Trip, the item's brief (what is wanted, the
-   travellers counted over its parties, a budget placed on that item alone, its date window),
+   travellers counted over its parties, the price range placed on that item alone, its date window),
    and its preferences text, composed by code as two headed lists: the wishes that apply to
    this item, then the wishes judged across the trip. The causation of `TripCreated` and of
    every plan request is the `TripRequested`: the fact and the plan requests are siblings, and
@@ -244,8 +244,8 @@ ch 5 (`06_customer_relations.adoc`).
    flights, the ticket; where the item is flights of several tickets, the holds already made
    for its other tickets stand, as the reservations of the trip's other items do, so that the
    journeys of the failed ticket can be planned again around them, and a hold never used
-   lapses at its expiry. `FrontDesk` tells the customer of every `booking.ReservationFailed`. In the same activation the step falls back to the stay
-   item's backup when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
+   lapses at its expiry. `FrontDesk` tells the customer of every `booking.ReservationFailed`. In the same activation the step falls back to the backup
+   of the chosen stay fare when it carries one (`booking.HotelReserved`, delivered next, at the backup's list rate, with no negotiation), and otherwise
    the customer steers a partial re-plan: every item whose reservation stands is kept, and
    only the other items are planned again, one `planning.PlanRequested` each, and proposed as
    in step 5. That is one rule of the Trip and no rule of this step: an item holding an active
@@ -464,7 +464,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
   the rate reserved; holds with an expiry), or `booking.ReservationFailed` (the item)
 | Booking agent's reservation step, when the rate barrier releases, on the Airline and
   Hotel sims; a failed hold falls back
-  to the stay item's backup in the same activation
+  to the backup of the chosen stay fare in the same activation
 | `FlightReserved`: Rental Car agent, Observer; `HotelReserved` and `ReservationFailed`:
   `FrontDesk`, Observer
 | trip
@@ -975,8 +975,8 @@ Conventions:
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item
-| PlanRequested | *open host.* The Booking agent, one per item in need of planning by the Trip's one rule (`05_data_consistency_and_state_model.adoc`, the `request_planning` row: with a request awaited, an item whose brief in force differs from that request's brief; with none awaited, an item with no plan, with a plan answering another brief, or with a plan holding a lapsed offer; on a selection refused for expired offers, the chosen option's items with expired offers and no other), in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejectionRequested`, on a refused `OptionSelectionRequested`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language: keyed by `trip_id` and `item`, a `request_id` numbered by the Trip, `wanted` (the journeys of a flights item, or a stay, with a date window where it has one, and with its `rooms`: the customer's number, or one room per party of the item where the customer stated none), `adults` and `children` counted over the item's parties, `budget` (only a budget placed on this item), `preferences` (composed by Booking: the wishes that apply to this item, then the wishes judged across the trip, as two headed lists), and an optional `reason` | Planner (its only inbound request), audit, Observer | ch 1
-| PlanProposed | Planner; every plan immutable, keyed by `trip_id` and `item`, naming the `request_id` of the request answered, carrying at most 64 alternatives in the Planner's order, each covering the whole item with its dates, offers, and price (or none, with `unavailable_reason`), and a `note` when a must of the wishes could not be met | Booking agent (records the answer and stores the plan as a state of its own), Observer; the demo script in ch 1 and 2 | ch 1
+| PlanRequested | *open host.* The Booking agent, one per item in need of planning by the Trip's one rule (`05_data_consistency_and_state_model.adoc`, the `request_planning` row: with a request awaited, an item whose brief in force differs from that request's brief; with none awaited, an item with no plan, with a plan answering another brief, or with a plan holding a lapsed offer; on a selection refused for expired offers, the chosen option's items with expired offers and no other), in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejectionRequested`, on a refused `OptionSelectionRequested`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language: keyed by `trip_id` and `item`, a `request_id` numbered by the Trip, `wanted` (the journeys of a flights item, or a stay, with a date window where it has one, and with its `rooms`: the customer's number, or one room per party of the item where the customer stated none), `adults` and `children` counted over the item's parties, `price` (only the price range placed on this item: a lowest total, a highest, or both, in one currency, each end a liking or firm; null where none is placed), `preferences` (composed by Booking: the wishes that apply to this item, then the wishes judged across the trip, as two headed lists), and an optional `reason` | Planner (its only inbound request), audit, Observer | ch 1
+| PlanProposed | Planner; every plan immutable, keyed by `trip_id` and `item`, naming the `request_id` of the request answered, carrying at most 64 alternatives in the Planner's order, each covering the whole item with its dates: what is offered, stated once, the likings broken by every fare, and one to four fares, each with its offers, its total, its bases, and the likings broken by it and kept by another fare (or none, with `unavailable_reason`), and a `note` when a must of the wishes could not be met | Booking agent (records the answer and stores the plan as a state of its own), Observer; the demo script in ch 1 and 2 | ch 1
 | PlanRequestSuperseded | Planner, when a newer request for the same item interrupts the run in progress; keyed by `trip_id` and `item`; names the abandoned request, causation the newer one | Booking agent (the Trip stopped awaiting the abandoned request when it issued the newer one, so nothing changes), audit | ch 7
 
 4+e| booking: the trip's lifecycle, from request to confirmation or cancellation
@@ -996,7 +996,7 @@ Conventions:
 | RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
 | FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per ticket of a flights item, naming the ticket's journeys, its airline, and the airline's order; holds with an expiry | Rental Car agent, Observer | ch 7
 | HotelReserved | Booking agent (reservation step, via the Hotel Reservation System sim, after the rate barrier), one per stay item, stating the rate reserved: the negotiated rate where one was taken, otherwise the list rate | Front Desk, Observer | ch 7
-| ReservationFailed | Booking agent (reservation step; the supplier no longer grants the item, named by its number); the step falls back to the stay item's backup in the same activation | Front Desk, Observer | ch 7
+| ReservationFailed | Booking agent (reservation step; the supplier no longer grants the item, named by its number); the step falls back to the backup of the chosen stay fare in the same activation | Front Desk, Observer | ch 7
 | CarRentalReserved | Rental Car agent, an edge observation | Booking agent, Observer | ch 7
 | CarRentalUnavailable | Rental Car agent, an edge observation | Booking agent, Front Desk, Observer | ch 7
 | CarReserved | Booking agent, recording the car on the trip; causation is the car event | Front Desk, Observer | ch 7

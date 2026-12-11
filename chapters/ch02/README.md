@@ -164,22 +164,36 @@ Observe in the watch terminal, in order:
    activator did. The card's `alternatives` row shows how many alternatives the plan holds
    and the start of the first one, since a row is clipped to one line.
 4. `demo-1` receives each plan, matched to its request by `causationid`, lists the first
-   five alternatives with their totals, and prints a green ✔. A flights plan puts first the
-   choices of flights ranked by the LLM, then the choices shown to it and not ranked, then, up
-   to 64, choices added by code for variety, one alternative a choice of flights: one for
-   each departure time of day, airline, airport, and pair of days not yet in the plan, then
-   the next best that are no near copy of one already there. A later chapter's Booking agent composes a whole trip from the plans of its
+   five alternatives, each with its fares (a fare's total, its tickets or its rate plan and
+   room, and its bases), prints the plan's note whole on a line of its own, since the card
+   clips each row to one line, and prints a green ✔. A flights plan puts first the
+   choices of flights ranked by the LLM (code reads the first 30 named), then the choices
+   shown to it and not ranked, then choices added by code for variety, one alternative a
+   choice of flights: one for each departure time of day, airline, airport, and pair of days
+   not yet in the plan, then the next best that are no near copy of one already there. The
+   plan holds 64 at most, and code keeps the last places for the choices holding the
+   cheapest, the fastest, or the best value on the dates asked for that are not yet in it. A later chapter's Booking agent composes a whole trip from the plans of its
    items, and a plan of near copies of its first alternative would give it nothing to choose
-   from. The cheapest, the fastest, and the best value on the
-   dates asked for are always among them. An alternative's flights are one ticket or
+   from. An alternative is one choice of flights, stated once, with up to four of its fares,
+   each with its own total. First comes the fare ranked by the LLM; for a choice placed by
+   code, the fare breaking the fewest of the travellers' likings, then the cheapest; for a
+   choice placed for a mark below, the fare holding that mark. Then come any fares marked as
+   the cheapest, the fastest, or the best value on the dates asked for (the best value is the
+   best price against the travel time, the stops, and a bad hour, whatever the travellers'
+   own ordering, and any of those three dismissed by the travellers costs nothing). Then come
+   the fares beaten by no other on the likings broken, the total, and the flexibility. Those three marks are always among the fares, and one
+   fare may hold several, so a choice ranked in one fare and the cheapest in another is one
+   alternative holding both. Each fare is
+   also marked with the travellers' likings broken by it and kept by another of its fares, and
+   the alternative with those broken by all of them. A fare's flights are one ticket or
    several, and its journeys may be flown by different airlines: each airline's price
    changes from day to day, so the cheapest way to fly is often two airlines' tickets, such
    as a one-way ticket on one airline and a ticket of the two other journeys on another, or
    a return ticket with a one-way ticket between its two journeys. Where one airline sells
    the same flights as one ticket for less than its one-way tickets, as full-service
-   airlines do, the alternative is that single ticket. A stay's plan puts first the stays ranked by the LLM, each in a rate plan of
-   its choice named by its code, then the stays shown to it and not ranked (where a range of dates leaves more stays open than are ranked, code adds one stay for each hotel and pair of dates not yet in the plan, then the next best); the cheapest and the best value (the cheapest of
-   four stars or more) on the dates asked for are always among them. Which choices come
+   airlines do, the fare is that single ticket. A stay's plan puts first the stays ranked by the LLM, each in a rate plan of
+   its choice named by its code, then the stays shown to it and not ranked (where a range of dates leaves more stays open than are ranked, code adds one stay for each hotel and pair of dates not yet in the plan, then the next best); the cheapest and the best value (the best price against the hotel's stars) on the dates asked for are always among its fares, each rate plan of a
+   hotel on its dates a fare of one alternative. Which choices come
    first, and the reasons given, are the LLM's judgement and can differ from one LLM to
    another; the offers and their prices are the same on every run.
 
@@ -192,7 +206,7 @@ where every component can read them without knowing any event's data.
 ## Act 2: a malformed request stops at the boundary
 
 Send a request that breaks its contract in three places: no journey, no adult, and a
-budget that is not money:
+price range given as a word:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo-malformed

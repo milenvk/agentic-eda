@@ -11,16 +11,20 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 
+import conftest
 import pytest
 from conftest import (
     GONE,
     HOTELS,
     ROUND_TRIP,
+    bases_of,
     graph,
+    holding,
     line_of,
     liking,
     ordering,
     planned,
+    price_range,
     ranked_stay,
     request,
     rows_in,
@@ -179,7 +183,7 @@ async def test_with_no_stay_on_the_dates_asked_for_the_plan_holds_other_dates_an
 
     assert plan.alternatives and plan.unavailable_reason is None
     assert ASKED[0] not in {a.offered.check_in for a in plan.alternatives}
-    assert {a.basis for a in plan.alternatives} == {"other"}
+    assert bases_of(plan) == {}
 
 
 async def test_a_stay_ending_on_or_before_its_first_day_is_a_plan_with_no_alternative_and_its_reason(
@@ -247,7 +251,7 @@ async def test_the_stays_ranking_is_asked_for_the_codes_shown_and_its_choice_rea
     ]
     first = plan.alternatives[0]
     assert f" {first.offered.hotel} (" in line_of(lines, "R02")
-    assert first.offered.rate_plan == "FLEXIBLE" and "R02b FLEXIBLE " in line_of(lines, "R02")
+    assert first.fares[0].rate_plan == "FLEXIBLE" and "R02b FLEXIBLE " in line_of(lines, "R02")
     assert first.rationale.endswith("It gives up: a dearer hotel.")
 
 
@@ -281,10 +285,7 @@ async def test_an_expired_stay_is_dropped_and_the_others_are_put_forward(model, 
     plan = await planned_stay(graph(model, airline, hotels))
 
     assert len(plan.alternatives) == 3 and "Pensão Central" not in hotels_of(plan.alternatives)
-    assert (
-        next(a for a in plan.alternatives if a.basis == "cheapest").offered.hotel
-        == "Casa do Bairro"
-    )
+    assert holding(plan, "cheapest")[0].offered.hotel == "Casa do Bairro"
 
 
 # The translation
@@ -293,7 +294,7 @@ async def test_an_expired_stay_is_dropped_and_the_others_are_put_forward(model, 
 async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_the_wishes(
     model, airline, hotels
 ):
-    await planned_stay(graph(model, airline, hotels), RANGED, budget=900)
+    await planned_stay(graph(model, airline, hotels), RANGED, price=price_range(900))
 
     asked = model.variables("translate_stays")
     assert "stay in LIS: asked from Thu 2026-10-01 to Sun 2026-10-04, 3 nights" in asked["item"]
@@ -301,7 +302,7 @@ async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_t
         "it may begin any day from Wed 2026-09-30 to Fri 2026-10-02, "
         "and end any day from Sun 2026-10-04 to Mon 2026-10-05"
     ) in asked["item"]
-    assert "budget on this item: 900.00 USD" in asked["item"]
+    assert "budget on this item: at most 900.00 USD (a liking)" in asked["item"]
     assert "- FLEXIBLE: free cancellation until 48 hours before arrival" in asked["rate_plans"]
     assert (
         "- hotel (level item; a code; ops == != in not_in): "
@@ -705,7 +706,7 @@ async def test_the_plan_holds_the_ranked_stays_in_the_models_order_and_rate_plan
     plan = await planned_stay(graph(model, airline, hotels))
 
     first, second, *others = plan.alternatives
-    assert (first.offered.hotel, first.offered.rate_plan, first.total.amount) == (
+    assert (first.offered.hotel, first.fares[0].rate_plan, first.fares[0].total.amount) == (
         "Palácio Verde",
         "FLEXIBLE",
         Decimal("510.00"),
@@ -715,14 +716,14 @@ async def test_the_plan_holds_the_ranked_stays_in_the_models_order_and_rate_plan
         first.rationale
         == "Ranked 1 of 4 by the model for the travellers' wishes. It gives up: a dearer hotel."
     )
-    assert (second.offered.hotel, second.offered.rate_plan) == ("Casa do Bairro", "NONREF")
-    assert [(a.offered.hotel, a.basis) for a in others] == [
-        ("Pensão Central", "cheapest"),
-        ("Grande Avenida", "other"),
-        ("Palácio Verde", "best value"),
+    assert (second.offered.hotel, second.fares[0].rate_plan) == ("Casa do Bairro", "NONREF")
+    assert [(a.offered.hotel, a.fares[0].bases) for a in others] == [
+        ("Pensão Central", ["cheapest", "best value"]),
+        ("Grande Avenida", []),
     ]
     assert others[1].label == "Another stay"
-    assert others[2].rationale == "The cheapest stay of four stars or more on the dates asked for."
+    # the ranked hotel's other rate plan follows its ranked one
+    assert [(f.rate_plan, f.bases) for f in first.fares] == [("FLEXIBLE", []), ("NONREF", [])]
 
 
 async def test_the_bases_of_a_stay_are_the_cheapest_and_the_best_value_on_the_dates_asked_for(
@@ -730,16 +731,36 @@ async def test_the_bases_of_a_stay_are_the_cheapest_and_the_best_value_on_the_da
 ):
     plan = await planned_stay(graph(model, airline, hotels), RANGED)
 
-    by_basis = {a.basis: a.offered for a in plan.alternatives if a.basis != "other"}
+    by_basis = bases_of(plan)
     assert set(by_basis) == {"cheapest", "best value"}  # a stay has no fastest
-    assert (
-        by_basis["cheapest"].hotel,
-        by_basis["cheapest"].check_in,
-        by_basis["cheapest"].check_out,
-    ) == ("Pensão Central", *ASKED)
-    assert (
-        by_basis["best value"].hotel == "Palácio Verde"
-        and by_basis["best value"].rate_plan == "NONREF"
+    cheapest = by_basis["cheapest"][0].offered
+    assert (cheapest.hotel, cheapest.check_in, cheapest.check_out) == ("Pensão Central", *ASKED)
+    # 210 for three nights, less 100 for its two stars: the first by price against the stars
+    best, fare = by_basis["best value"]
+    assert best.offered.hotel == "Pensão Central" and fare.bases == ["cheapest", "best value"]
+    assert best.label == "Cheapest and best value"
+
+
+async def test_the_best_value_of_a_stay_is_its_price_against_the_stars_with_no_bar_of_stars(
+    model, airline, hotels, monkeypatch
+):
+    # three nights: 300 less 100, 315 less 150, 480 less 200
+    hotel_list = [
+        ("Dois Irmãos", "Alfama", 2, 100),
+        ("Três Torres", "Baixa", 3, 105),
+        ("Quatro Ventos", "Lapa", 4, 160),
+    ]
+    monkeypatch.setattr(conftest, "HOTELS", hotel_list)
+
+    plan = await planned_stay(graph(model, airline, hotels))
+
+    assert holding(plan, "cheapest")[0].offered.hotel == "Dois Irmãos"
+    best, fare = holding(plan, "best value")
+    assert (best.offered.hotel, fare.rate_plan) == ("Três Torres", "NONREF")
+    assert fare.bases == ["best value"]
+    assert best.label == "Best value"
+    assert best.rationale == (
+        "The best price against the hotel's stars of every stay on the dates asked for."
     )
 
 
@@ -756,7 +777,7 @@ async def test_a_ranking_naming_rows_or_rate_plans_never_shown_is_read_for_what_
     plan = await planned_stay(graph(model, airline, hotels))
 
     (only,) = [a for a in plan.alternatives if a.rationale.startswith("Ranked")]
-    assert (only.offered.hotel, only.offered.rate_plan) == ("Grande Avenida", "FLEXIBLE")
+    assert (only.offered.hotel, only.fares[0].rate_plan) == ("Grande Avenida", "FLEXIBLE")
     # a figure kept
     assert only.rationale == (
         "Ranked 1 of 4 by the model for the travellers' wishes. It gives up: it costs 60.00 more."
@@ -767,9 +788,9 @@ async def test_every_alternative_carries_its_offer_as_quoted(model, airline, hot
     plan = await planned_stay(graph(model, airline, hotels), RANGED)
 
     assert plan.alternatives and len(plan.alternatives) <= 64
-    for alternative in plan.alternatives:
-        assert alternative.total == alternative.offered.offer.price
-        assert alternative.offered.offer.supplier == "Hotel Reservation System"
+    for fare in (f for a in plan.alternatives for f in a.fares):
+        assert fare.total == fare.offer.price
+        assert fare.offer.supplier == "Hotel Reservation System"
 
 
 # The plan's places after the rows shown, filled for variety
@@ -864,7 +885,8 @@ async def test_the_places_after_the_stays_shown_are_filled_with_the_other_hotels
         False,
         False,
     ]
-    assert plan.alternatives[0].offered.rate_plan == "FLEXIBLE"  # the rate plan chosen by the model
+    # the rate plan chosen by the model
+    assert plan.alternatives[0].fares[0].rate_plan == "FLEXIBLE"
     # the hotels missing among the rows shown come first
     assert {hotel for hotel, *_ in in_plan[:9]} == {name for name, *_ in HOTELS}
     pairs = [(check_in, check_out) for _, check_in, check_out in in_plan]
@@ -924,3 +946,85 @@ async def test_one_row_alone_is_not_ranked(model, airline, hotels, wanted):
 
     assert len(plan.alternatives) >= 1
     assert not {"rank_flights", "rank_stays"} & set(model.prompts())
+
+
+# The price range placed on a stay
+
+
+AT_MOST_400 = "the total at most 400.00 USD, the limit placed on this item"
+AT_LEAST_400 = "the total at least 400.00 USD, the limit placed on this item"
+
+
+async def test_a_soft_end_of_a_stays_price_range_removes_no_stay_and_marks_those_past_it(
+    model, airline, hotels
+):
+    plan = await planned_stay(graph(model, airline, hotels), price=price_range(400))
+
+    assert len(plan.alternatives) == 4 and plan.unavailable_reason is None  # every hotel
+    for alternative in plan.alternatives:
+        for fare in alternative.fares:
+            past = fare.total.amount > 400
+            assert past == (AT_MOST_400 in fare.breaks + alternative.breaks)
+    assert model.variables("rank_stays")["soft"] == (
+        f"- the highest total placed on this item (normal; read as: {AT_MOST_400} "
+        "(total <= 400.00))"
+    )
+
+
+async def test_a_soft_lowest_total_removes_nothing_and_marks_every_fare_below_it(
+    model, airline, hotels
+):
+    plan = await planned_stay(graph(model, airline, hotels), price=price_range(at_least=400))
+
+    assert len(plan.alternatives) == 4
+    fares = [(f, a) for a in plan.alternatives for f in a.fares]
+    assert {f.total.amount for f, _ in fares} >= {Decimal("210.00"), Decimal("540.00")}
+    for fare, alternative in fares:
+        below = fare.total.amount < 400
+        assert below == (AT_LEAST_400 in fare.breaks + alternative.breaks)
+
+
+async def test_a_firm_end_of_a_stays_price_range_filters_and_one_leaving_nothing_is_set_aside(
+    model, airline, hotels
+):
+    firm = await planned_stay(
+        graph(model, airline, hotels), price=price_range(at_least=400, firm=("at_least",))
+    )
+    nothing = await planned_stay(
+        graph(model, airline, hotels),
+        thread="[1,3]",
+        price=price_range(100, firm=("at_most",)),
+    )
+
+    assert sorted(hotels_of(firm.alternatives)) == ["Grande Avenida", "Palácio Verde"]
+    assert all(f.total.amount >= 400 for a in firm.alternatives for f in a.fares)
+    assert model.variables("rank_stays")["hard"] == f"{AT_LEAST_400} (total >= 400.00)"
+    assert len(nothing.alternatives) == 4  # set aside: the stays are as they were
+    assert (
+        "No stay met this must of the wishes, so it was set aside: "
+        "the total at most 100.00 USD, the limit placed on this item (total <= 100.00)."
+    ) in nothing.note
+
+
+async def test_a_stay_a_little_past_a_soft_limit_is_kept_by_the_cut_where_one_far_past_is_beaten(
+    model, airline, hotels, monkeypatch
+):
+    """Three nights at a limit of 400: Alto at 405, 5 past, has a star more than Baixo at 300,
+    so no other stay beats it; Caro at 600, 200 past, is beaten by Baixo on every concern."""
+    hotel_list = [
+        ("Alto Mar", "Lapa", 4, 135),
+        ("Baixo Rio", "Baixa", 3, 100),
+        ("Caro Sol", "Chiado", 3, 200),
+    ]
+    monkeypatch.setattr(conftest, "HOTELS", hotel_list)
+
+    plan = await planned_stay(graph(model, airline, hotels, rank_rows=2), price=price_range(400))
+
+    lines = model.variables("rank_stays")["lines"].splitlines()
+    assert sorted(line.split(" | ")[2].split(" (")[0][3:] for line in lines) == [
+        "Alto Mar",
+        "Baixo Rio",
+    ]
+    alto = next(line for line in lines if "Alto Mar" in line)
+    assert alto.endswith(f"breaks: {AT_MOST_400}")
+    assert "code kept the 2 beaten by no other choice" in plan.note

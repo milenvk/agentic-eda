@@ -1046,7 +1046,7 @@ Pydantic model and deterministic Python code stamps the verified fields onto the
 instance. The activator never supplies a schema to a prompt. The meaning of an inbound event's
 fields is the developer's to give: `contracts.meanings_of(cls)` renders a contract's
 docstrings and field descriptions as text, one line per class and per field, each field
-holding another class naming it (`budget (Money or null)`), read
+holding another class naming it (`price (PriceRange or null)`), read
 from the same JSON Schema as any other reader's, for a component placing it in a prompt
 beside the request. Where a framework exposes that declaration, `attach`
 compares it with `produces` at startup, through the adapter's `check`, and fails loudly on
@@ -1488,7 +1488,9 @@ what each agent requires of a model, and which models were measured on which ste
   by a route, each agent checks at start whether its route lists every argument relied on by
   the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
-  tell, and starts. The Planner refuses to start on a route without `response_format`. The
+  tell, and starts. The Planner refuses to start with no model named (`PLANNER_MODEL` or
+  `LLM_MODEL`) and on a route without `response_format`; it checks its model, never its
+  fallback. The
   check is a lookup and not an observation: an argument listed for a route may still be
   left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for

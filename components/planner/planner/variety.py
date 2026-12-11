@@ -17,6 +17,10 @@ is skipped. The turns go round until no value is missing or no place is left.
 Then come the next best: the other rows, the most balanced first, each skipped where it is a
 near copy of a choice of the plan (`Facts.near_copy`).
 
+The fill leaves free a place for each row of a basis not yet in the plan, placed after it, so
+a basis never takes the place of a row added; a row of a basis added by the fill takes its
+own place. Whether a value is left out is decided with those rows placed.
+
 The balance of a row is that of its most balanced variant: the sum of the variant's measures
 on the travellers' concerns (`concerns.py`), each scaled from 0 at the best to 1 at the worst
 among every open choice. A row is added in its best variant by code's order.
@@ -24,7 +28,7 @@ among every open choice. A row is added in its best variant by code's order.
 
 import math
 from collections import deque
-from collections.abc import Hashable
+from collections.abc import Callable, Hashable, Sequence
 from typing import Any
 
 from .concerns import Measures, balances
@@ -39,20 +43,36 @@ def balanced(rows: list[Row], measures: Measures) -> list[Row]:
     return [rows[place] for place in sorted(range(len(rows)), key=of_row.__getitem__)]
 
 
-def fill(placed: list, others: list, places: int, facts: Facts) -> tuple[list, bool]:
+def fill(
+    placed: list,
+    others: list,
+    places: int,
+    facts: Facts,
+    then: Sequence = (),
+    row: Callable[[Any], Hashable] = id,
+) -> tuple[list, bool]:
     """The choices added to a plan of `places` places after the choices placed, in order, and
-    whether every value missing from the plan was added. `others`: the open rows not in the
-    plan, each in its variant for the plan, the most balanced row first."""
+    whether every value missing from the plan is in it once the choices of `then` are placed
+    after them. `others`: the open rows not in the plan, each in its variant for the plan, the
+    most balanced row first. `then`: the choices placed after the fill (the bases not yet in the
+    plan), each row of theirs taking one place: the fill leaves those places free, and a row of
+    theirs added by the fill takes its own. `row`: a choice's row. The fill stops at the first
+    choice with no place left."""
 
     def values(choice: Any) -> set[tuple[int, Hashable]]:
         return {(axis, value) for axis, held in enumerate(facts.variety(choice)) for value in held}
 
     plan = list(placed)
     present = set().union(*map(values, plan))
+    waiting = {row(choice) for choice in then}
+
+    def room(choice: Any) -> bool:
+        return row(choice) in waiting or len(plan) + len(waiting) < places
 
     def add(choice: Any) -> None:
         plan.append(choice)
         present.update(values(choice))
+        waiting.discard(row(choice))
 
     # Coverage: each missing value with the most balanced row holding it, a queue for each axis.
     missing: dict[tuple[int, Hashable], Any] = {}
@@ -63,18 +83,23 @@ def fill(placed: list, others: list, places: int, facts: Facts) -> tuple[list, b
     for value, choice in missing.items():
         queues.setdefault(value[0], deque()).append((value, choice))
     turns = [queues[axis] for axis in sorted(queues)]
-    while len(plan) < places and any(turns):
+    full = False
+    while not full and any(turns):
         for queue in turns:
             while queue and queue[0][0] in present:
                 queue.popleft()
-            if queue and len(plan) < places:
+            if queue:
+                if not room(queue[0][1]):
+                    full = True
+                    break
                 add(queue.popleft()[1])
-    covered = present.issuperset(missing)
 
     # The next best: a row added by the coverage is skipped as a near copy of itself.
-    for choice in others:
-        if len(plan) >= places:
+    for choice in [] if full else others:
+        if any(facts.near_copy(choice, other) for other in plan):
+            continue
+        if not room(choice):
             break
-        if not any(facts.near_copy(choice, other) for other in plan):
-            add(choice)
+        add(choice)
+    covered = present.union(*map(values, then)).issuperset(missing)
     return plan[len(placed) :], covered

@@ -27,6 +27,7 @@ from conftest import (
     ordering,
     planned,
     predicate,
+    price_range,
     request,
     rows_in,
     shape,
@@ -135,7 +136,7 @@ async def test_an_offer_covering_another_number_of_journeys_than_its_search_is_l
 
     assert len(plan.alternatives) == 4  # the four flights of the day
     assert "stray return" not in {
-        ticket.offer.offer_id for a in plan.alternatives for ticket in a.offered.tickets
+        ticket.offer.offer_id for a in plan.alternatives for f in a.fares for ticket in f.tickets
     }
 
 
@@ -246,14 +247,14 @@ async def test_an_expired_offer_is_never_put_forward(model, airline, hotels):
 async def test_the_translation_is_shown_the_item_its_fares_the_schema_and_the_wishes(
     model, airline, hotels
 ):
-    await planned(graph(model, airline, hotels), request(ROUND_TRIP, budget=900))
+    await planned(graph(model, airline, hotels), request(ROUND_TRIP, price=price_range(900)))
 
     asked = model.variables("translate_flights")
     assert (
         "journey 1: NYC to LIS, asked for Thu 2026-10-01; it may depart that day only"
         in asked["item"]
     )
-    assert "budget on this item: 900.00 USD" in asked["item"]
+    assert "budget on this item: at most 900.00 USD (a liking)" in asked["item"]
     assert "- BASIC: exchange for 150, no refund" in asked["fares"]
     assert (
         "- airline (level journey; a code; ops == != in not_in): "
@@ -277,6 +278,20 @@ async def test_the_translation_is_shown_the_item_its_fares_the_schema_and_the_wi
         and "cheaper than" not in ranking
     )
     assert "nonstop if we can" in text
+
+
+def test_the_items_text_lists_its_price_range_each_end_a_liking_or_firm_after_the_words_of_a_budget():  # fmt: skip
+    """The line's first words are those of a budget, so no text read by a model changes for
+    an item with no range."""
+    ranged = price_range(at_most=600, at_least=300, firm=("at_least",))
+
+    assert flights_module.item_text(request(ROUND_TRIP)).endswith("\nbudget on this item: none")
+    assert flights_module.item_text(request(ROUND_TRIP, price=ranged)).endswith(
+        "\nbudget on this item: at most 600.00 USD (a liking), at least 300.00 USD (firm)"
+    )
+    assert fields_module.price_line(request(price=price_range(at_least=1250)).price) == (
+        "budget on this item: at least 1,250.00 USD (a liking)"
+    )
 
 
 async def test_the_rows_are_listed_by_day_each_with_every_fare_its_total_and_tickets(
@@ -909,7 +924,7 @@ async def test_an_item_of_six_journeys_is_covered_in_the_two_plain_ways_and_the_
     plan = await planned(graph(model, airline, hotels), six)
 
     assert len(airline.searches) == 6 and len(airline.return_searches) == 1
-    assert {len(a.offered.tickets) for a in plan.alternatives} <= {1, 6}
+    assert {len(f.tickets) for a in plan.alternatives for f in a.fares} <= {1, 6}
     assert (
         "The item's 6 journeys are covered in two ways only, "
         "one ticket for every journey or a one-way ticket for each, "

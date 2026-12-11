@@ -20,16 +20,21 @@ exhaustive, and the model is called at most twice for an item, whatever the numb
    the offers. Then for both: the rows, the fork on PLANNER_RANK_ROWS, and above it the cut
    (`concerns.py`).
 5. The rank node asks the model to rank the rows, listed in the travellers' own order where
-   they gave one and by day otherwise, and code assembles the plan: the ranked rows in the
-   model's order, each with what the model says it gives up as its rationale, then the other
-   rows shown in code's order, then the places left filled for variety from the other open
-   rows (`variety.py`), with the bases (the cheapest, the fastest, and the best value of the
-   flights on the dates asked for; the cheapest and the best value of the stays on the dates
-   asked for).
+   they gave one and by day otherwise, and code assembles the plan, one alternative a row:
+   the ranked rows in the model's order, each with what the model says it gives up as its
+   rationale, then the other rows shown in code's order, then the places left filled for
+   variety from the other open rows (`variety.py`), less a place for each basis with its row
+   not yet in the plan, then the rows of those bases. The bases are the cheapest, the
+   fastest, and the best value of the flights on the dates asked for, and the cheapest and
+   the best value of the stays on the dates asked for, each a mark on its fare; one fare may
+   hold several. Each alternative shows up to four of its row's fares (`plan.py`), each
+   marked with the likings broken by it and kept by another fare shown with it.
 
-A budget placed on the item removes no offer and reorders none: the Booking agent judges
-whether an alternative is over it. No price, time, flight number, or hotel of a plan is typed
-by a model: a rationale's words are the model's, and the facts of an alternative are code's.
+A price range placed on the item is listed in the item's text for both models, and code
+writes a predicate on the item's total for each end of it (`wishes.py`), a firm end among the
+hard predicates and a liking among the soft ones. No price, time, flight number, or hotel of
+a plan is typed by a model: a rationale's words are the model's, and the facts of an
+alternative are code's.
 When the model gives no usable answer (its call fails, or its answer cannot be read, or its
 ranking names no row usable), code writes no filter or keeps its own order, and the plan's
 note says that the wishes were not weighed. The note also names each cut made by code: the
@@ -49,15 +54,15 @@ from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from agentic_eda.hydration import Hydration
-from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
+from travel_agency.events.planning import PlanProposed, PlanRequested
 
 from . import candidates, flights, guards, notes, plan, settings, stays, variety
 from .facts import Row, variant_codes
 from .funnel import Funnel
 from .narrowing import Order
-from .ranking import RANKED_AT_MOST, Entry, listing, marks, ranking_for, read_ranking
+from .ranking import RANKED_AT_MOST, Entry, broken, listing, marks, ranking_for, read_ranking
 from .specialists import FLIGHTS, STAYS, Specialist
-from .state import Bought, GroupOffers, PlannerState, Shortlist, ShownRow
+from .state import Bought, GroupOffers, PlannerState, RowFare, RowFares, Shortlist, ShownRow
 from .suppliers import Airline, HotelOffer, Hotels
 from .wishes import Translation
 
@@ -282,17 +287,19 @@ def _between(state: PlannerState, limit: int, specialist: Specialist) -> dict:
     by_order = sorted(shown.items(), key=lambda coded: order.row(coded[1]))
     after = [(code, order.best(row)) for code, row in by_order]
     said += notes.code_notes(funnel, words)
+    bases = funnel.facts.bases(funnel.remaining, funnel.wishes.dismissed)
 
-    # Above the limit, the plan's places left, filled for variety from the open rows not shown.
+    # Above the limit, the plan's places left, filled for variety from the open rows not shown,
+    # less a place for each basis not yet in the plan.
     if narrowed.measures is not None:
-        added, covered = _filled(funnel, [variant for _, variant in after])
+        added, covered = _filled(funnel, [variant for _, variant in after], list(bases.values()))
         after += [(None, variant) for variant in added]
         if added:
             said.append(notes.fill_noted(words.filled, covered))
 
     _log_funnel(state, funnel, words, len(shown))
     bought = specialist.bought
-    bases = funnel.facts.bases(funnel.remaining)
+    placeable = [*narrowed.rows, *(variant for _, variant in after), *bases.values()]
     return {
         "notes": said,
         "shortlist": Shortlist(
@@ -300,6 +307,7 @@ def _between(state: PlannerState, limit: int, specialist: Specialist) -> dict:
             request=_ranking_request(state, funnel, shown, specialist),
             after=[(code, bought(variant)) for code, variant in after],
             bases={basis: bought(variant) for basis, variant in bases.items()},
+            fares=_row_fares(funnel, placeable, bought),
         ),
     }
 
@@ -310,16 +318,66 @@ def _coded(rows: list[Row]) -> dict[str, Row]:
     return {f"R{n:0{width}d}": row for n, row in enumerate(rows, start=1)}
 
 
-def _filled(funnel: Funnel, placed: list) -> tuple[list, bool]:
+def _filled(funnel: Funnel, placed: list, bases: list) -> tuple[list, bool]:
     """The choices added for variety after the choices placed, from the open rows not shown,
-    each in its best variant, and whether every value missing from the plan was added."""
+    each in its best variant, and whether every value missing from the plan is in it: the
+    plan's places, less one for each row of a basis not shown, these placed last."""
     narrowed = funnel.narrowed
     listed = {id(row) for row in narrowed.rows}
     others = [
         row for row in variety.balanced(funnel.rows, narrowed.measures) if id(row) not in listed
     ]
     order = Order(others, funnel.wishes, funnel.facts)
-    return variety.fill(placed, [order.best(row) for row in others], plan.CAP, funnel.facts)
+    row_of = {id(variant): id(row) for row in funnel.rows for variant in row.choices()}
+    waiting = [basis for basis in bases if row_of[id(basis)] not in listed]
+    return variety.fill(
+        placed,
+        [order.best(row) for row in others],
+        plan.CAP,
+        funnel.facts,
+        then=waiting,
+        row=lambda choice: row_of[id(choice)],
+    )
+
+
+def _row_fares(funnel: Funnel, placeable: list, bought: Callable) -> list[RowFares]:
+    """Every row placeable in the plan, once, in the order of `placeable` (the rows shown, then
+    the variants of the choices placed after them and of the bases): each fare with every
+    liking broken by it, the fares in the plan's order (`plan.in_order`, code's order breaking
+    a tie). The plan judges the likings over the fares shown in each alternative
+    (`plan.py`).
+
+    Every choice placed is a row of `funnel.rows` or one of its variants, so a failing lookup
+    is a fault: a choice after the rows shown is a row's best variant; a basis of flights is a
+    candidate left, the only one of its flights in its fares after the price check, so a
+    variant of its row; and a basis of a stay is the first of the stays on its dates by the
+    total or by the general value, which within one hotel on one pair of dates follows the
+    total, so the basis is the cheapest of its own row, and the first of its rate plan there,
+    never one of the offers left out of a row."""
+    place = {id(variant): n for n, row in enumerate(funnel.rows) for variant in row.choices()}
+    place |= {id(row): n for n, row in enumerate(funnel.rows)}
+    needed = dict.fromkeys(place[id(choice)] for choice in placeable)
+    rows = [funnel.rows[n] for n in needed]
+    facts = funnel.facts
+    order = Order(rows, funnel.wishes, facts)
+    predicates = funnel.wishes.soft_predicates()
+    found = []
+    for row in rows:
+        by_label = broken(row, predicates, facts.passes)
+        fares = sorted(row.variants.items(), key=lambda fare: order.candidate(fare[1]))
+        measures = [
+            (len(by_label[label]), facts.price(variant), facts.flexibility(variant))
+            for label, variant in fares
+        ]
+        found.append(
+            RowFares(
+                fares=[
+                    RowFare(bought=bought(fares[n][1]), broken=by_label[fares[n][0]])
+                    for n in plan.in_order(measures)
+                ]
+            )
+        )
+    return found
 
 
 def _shown_row(code: str, row: Row, bought: Callable) -> ShownRow:
@@ -406,55 +464,59 @@ async def _rank(ask: Ask, state: PlannerState, specialist: Specialist) -> PlanPr
         )
     if ranking is not None and not entries:  # the model answered, and named no row usable
         said += [words.not_ranked, notes.unusable(dropped)]
-    placed = _assembled(entries, shortlist, specialist.item(state), words, len(rows))
-    return plan.plan(request, placed, said, open_rows=(shortlist.open, words.rows))
+    placed = _assembled(entries, shortlist, words, len(rows))
+    return plan.plan(
+        request,
+        placed,
+        said,
+        open_rows=(shortlist.open, words.rows),
+        rows=shortlist.fares,
+        item=specialist.item(state),
+    )
 
 
 def _assembled(
-    entries: list[Entry], shortlist: Shortlist, item: Callable, words: notes.Words, shown: int
+    entries: list[Entry], shortlist: Shortlist, words: notes.Words, shown: int
 ) -> list[plan.Entry]:
-    """The plan's alternatives, in order, each once: the ranked rows in the model's order, then
-    the rows of `shortlist.after` not ranked, then the bases. A basis keeps its own label and
-    rationale wherever it stands, but for the model's rationale of a ranked row."""
+    """The plan's rows, in order, each once: the ranked rows in the model's order, each in the
+    fare named by the ranking; then the rows of `shortlist.after` not ranked (the rows shown,
+    in code's order, then the rows added for variety), each in the first of its fares in the
+    plan's order (`plan.in_order`); then the row of each basis not yet in the plan, in that
+    basis's fare. Every fare holding a basis is marked with it. An alternative with a basis on
+    its first fare takes the label naming its bases, and their rationales but for the model's
+    rationale of a ranked row."""
     named = {entry.code for entry in entries}
-    ranked = [
-        (
-            entry.candidate,
-            notes.RANKED_LABEL,
-            notes.ranked_rationale(n, shown, entry.gives_up),
-            True,
-        )
-        for n, entry in enumerate(entries, start=1)
-    ]
-    after = [
-        (bought, words.another, words.in_codes_order, False)
-        for code, bought in shortlist.after
-        if code is None or code not in named
-    ]
-    bases = [
-        (bought, words.another, words.in_codes_order, False) for bought in shortlist.bases.values()
-    ]
-    basis_of: dict[tuple, str] = {}
-    # one alternative may be the cheapest and the fastest
+    fare_of = {
+        _ids(fare.bought): (r, n)
+        for r, row in enumerate(shortlist.fares)
+        for n, fare in enumerate(row.fares)
+    }
+    marks: dict[int, dict[int, list[str]]] = {}  # each row's fares holding a basis
     for name, bought in shortlist.bases.items():
-        basis_of.setdefault(_ids(bought), name)
+        r, n = fare_of[_ids(bought)]
+        marks.setdefault(r, {}).setdefault(n, []).append(name)
+    # each row placed: its first fare, its words where that fare holds no basis, and whether
+    # its rationale is the model's
+    rows: dict[int, tuple[int, str, str, bool]] = {}
+    for n, entry in enumerate(entries, start=1):
+        r, fare = fare_of[_ids(entry.candidate)]
+        said = notes.ranked_rationale(n, shown, entry.gives_up)
+        rows[r] = (fare, notes.RANKED_LABEL, said, True)
+    for code, bought in shortlist.after:
+        if code is None or code not in named:
+            reason = words.in_codes_order if code is not None else words.added
+            rows.setdefault(fare_of[_ids(bought)][0], (0, words.another, reason, False))
+    for bought in shortlist.bases.values():
+        r, fare = fare_of[_ids(bought)]
+        rows.setdefault(r, (fare, words.another, words.in_codes_order, False))
     placed: list[plan.Entry] = []
-    seen: set[tuple] = set()
-    for bought, label, rationale, by_model in ranked + after + bases:
-        ids = _ids(bought)
-        if ids in seen:
-            continue
-        seen.add(ids)
-        offered, total = item(bought)
-        basis = basis_of.get(ids)
-        alternative = Alternative(
-            basis=basis or "other",
-            label=notes.LABEL[basis] if basis else label,
-            rationale=rationale if by_model or not basis else words.rationale[basis],
-            offered=offered,
-            total=total,
-        )
-        placed.append(plan.Entry(alternative, basis is not None))
+    for r, (first, label, rationale, by_model) in rows.items():
+        bases = marks.get(r, {}).get(first, [])
+        if bases:
+            label = notes.bases_label(bases)
+            rationale = rationale if by_model else " ".join(words.rationale[b] for b in bases)
+        held = tuple((n, tuple(names)) for n, names in marks.get(r, {}).items())
+        placed.append(plan.Entry(plan.Placed(r, first, label, rationale, held), bool(held)))
     return placed
 
 

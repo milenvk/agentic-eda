@@ -13,6 +13,7 @@ from decimal import Decimal
 from conftest import (
     FakeModel,
     flights,
+    holding,
     journey,
     ordering,
     predicate,
@@ -95,13 +96,14 @@ async def test_the_graph_plans_a_journey_across_its_window_on_the_airlines_offer
 
     plan = state["plan"]
     assert plan.alternatives and plan.unavailable_reason is None
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    (ticket,) = cheapest.offered.tickets  # one journey: one one-way ticket
-    (out,) = ticket.journeys
+    cheapest, fare = holding(plan, "cheapest")
+    (ticket,) = fare.tickets  # one journey: one one-way ticket
+    (out,) = cheapest.offered.journeys
+    assert ticket.journeys == [1]
     assert out.segments[0].departs.date() == date(2027, 7, 2)  # on the date asked for
     assert out.segments[-1].destination == "NBO"
     assert ticket.offer.supplier == "Airline Reservation System"
-    days = {a.offered.tickets[0].journeys[0].segments[0].departs.date() for a in plan.alternatives}
+    days = {a.offered.journeys[0].segments[0].departs.date() for a in plan.alternatives}
     assert len(days) > 1 and days <= {date(2027, 7, 2) + timedelta(days=n) for n in range(-2, 3)}
 
 
@@ -114,28 +116,36 @@ async def test_the_graph_plans_a_stay_on_the_hotels_offers():
     plan = state["plan"]
     assert plan.alternatives
     assert {a.offered.city for a in plan.alternatives} == {"NBO"}
-    assert plan.alternatives[0].offered.offer.supplier == "Hotel Reservation System"
+    assert plan.alternatives[0].fares[0].offer.supplier == "Hotel Reservation System"
 
 
 # The pipeline on the airline's real offers
 
 
-def journeys_of(alternative) -> list:
-    """Each journey's flights in travel order, with the ticket covering it."""
-    covered = [(j, ticket) for ticket in alternative.offered.tickets for j in ticket.journeys]
-    return sorted(covered, key=lambda pair: pair[0].journey)
+def journeys_of(alternative, fare=None) -> list:
+    """Each journey's flights in travel order, with the ticket of a fare covering it, the
+    first fare's where none is named."""
+    fare = fare or alternative.fares[0]
+    ticket_of = {n: ticket for ticket in fare.tickets for n in ticket.journeys}
+    return [(j, ticket_of[j.journey]) for j in alternative.offered.journeys]
 
 
-def same_flights(alternative) -> tuple:
-    """An alternative's flights and fares: what two ways of buying the same flights share."""
+def same_flights(alternative, fare=None) -> tuple:
+    """A fare's flights and fare conditions: what two ways of buying the same flights share."""
     return tuple(
         (tuple((s.carrier, s.number, s.departs) for s in j.segments), ticket.fare_conditions)
-        for j, ticket in journeys_of(alternative)
+        for j, ticket in journeys_of(alternative, fare)
     )
 
 
-def shape(alternative) -> list[list[int]]:
-    return [[j.journey for j in ticket.journeys] for ticket in alternative.offered.tickets]
+def shape(fare) -> list[list[int]]:
+    """The journeys of each ticket of a fare, such as [[1, 3], [2]]."""
+    return [list(ticket.journeys) for ticket in fare.tickets]
+
+
+def flown(alternative, ticket) -> list:
+    """The flights of each journey of a ticket."""
+    return [alternative.offered.journeys[n - 1] for n in ticket.journeys]
 
 
 async def every_way(
@@ -227,7 +237,7 @@ async def test_a_flexible_round_trips_best_ticket_by_a_stated_wish_is_ranked_and
     # more rows open than ranked: the cut
     assert 1 < listed < 60 and " open, code kept the " in plan.note
     first = plan.alternatives[0]
-    assert first.total.amount == total and len(first.offered.tickets) == tickets
+    assert first.fares[0].total.amount == total and len(first.fares[0].tickets) == tickets
     assert [j.segments[0].departs for j, _ in journeys_of(first)] == [out.departs, back.departs]
     assert first.rationale.startswith(f"Ranked 1 of {listed}")
 
@@ -281,15 +291,14 @@ async def test_two_one_way_tickets_of_two_airlines_cheaper_than_every_return_tic
 
     plan = await planned(FakeModel(), wanted)
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    out, back = cheapest.offered.tickets
-    assert shape(cheapest) == [[1], [2]] and out.offer.offer_id != back.offer.offer_id
+    cheapest, fare = holding(plan, "cheapest")
+    out, back = fare.tickets
+    assert shape(fare) == [[1], [2]] and out.offer.offer_id != back.offer.offer_id
     # two airlines
-    assert out.journeys[0].segments[0].carrier != back.journeys[0].segments[0].carrier
-    assert (
-        cheapest.total.amount == out.offer.price.amount + back.offer.price.amount < cheapest_return
-    )
-    assert cheapest.total.amount == min(t[0] for t in ways)
+    out_flown, back_flown = cheapest.offered.journeys
+    assert out_flown.segments[0].carrier != back_flown.segments[0].carrier
+    assert fare.total.amount == out.offer.price.amount + back.offer.price.amount < cheapest_return
+    assert fare.total.amount == min(t[0] for t in ways)
 
 
 async def test_a_return_ticket_cheaper_than_its_own_one_way_tickets_appears_once_as_a_single_ticket():
@@ -310,17 +319,18 @@ async def test_a_return_ticket_cheaper_than_its_own_one_way_tickets_appears_once
 
     plan = await planned(FakeModel(), wanted)
 
-    returns = [a for a in plan.alternatives if len(a.offered.tickets) == 1]
+    fares = [(a, f) for a in plan.alternatives for f in a.fares]
+    returns = [(a, f) for a, f in fares if len(f.tickets) == 1]
     assert returns
-    for alternative in returns:
-        (ticket,) = alternative.offered.tickets  # one offer, both journeys
+    for alternative, one in returns:
+        (ticket,) = one.tickets  # one offer, both journeys
         fare = ticket.offer.offer_id.split("-")[-2]
         parts = [
             one_ways[tuple((s.carrier, s.number, s.departs) for s in j.segments) + (fare,)]
-            for j in ticket.journeys
+            for j in flown(alternative, ticket)
         ]
-        assert alternative.total.amount <= sum(p.price.amount for p in parts)  # cheaper, or equal
-    assert len({same_flights(a) for a in plan.alternatives}) == len(plan.alternatives)  # each once
+        assert one.total.amount <= sum(p.price.amount for p in parts)  # cheaper, or equal
+    assert len({same_flights(a, f) for a, f in fares}) == len(fares)  # each once
 
 
 async def test_on_a_sale_day_the_two_one_way_tickets_win_over_the_return_ticket():
@@ -342,12 +352,10 @@ async def test_on_a_sale_day_the_two_one_way_tickets_win_over_the_return_ticket(
 
     plan = await planned(model, wanted)
 
-    assert plan.alternatives and {len(a.offered.tickets) for a in plan.alternatives} == {2}
-    assert all(
-        a.total.amount == sum(t.offer.price.amount for t in a.offered.tickets)
-        for a in plan.alternatives
-    )
-    assert Decimal(0) < min(a.total.amount for a in plan.alternatives)
+    fares = [f for a in plan.alternatives for f in a.fares]
+    assert plan.alternatives and {len(f.tickets) for f in fares} == {2}
+    assert all(f.total.amount == sum(t.offer.price.amount for t in f.tickets) for f in fares)
+    assert Decimal(0) < min(f.total.amount for f in fares)
 
 
 # Three and four journeys: every way of dividing them into tickets, on the airline's offers
@@ -380,21 +388,21 @@ async def test_three_journeys_are_cheapest_as_a_return_ticket_with_a_one_way_tic
         FakeModel(), flights(*[journey(a, b, str(d)) for (a, b), d in zip(routes, days)])
     )
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    assert shape(cheapest) == [[1, 3], [2]]
-    around, between = cheapest.offered.tickets
+    cheapest, fare = holding(plan, "cheapest")
+    assert shape(fare) == [[1, 3], [2]]
+    around, between = fare.tickets
     assert (
-        around.journeys[0].segments[0].carrier == "WW"
-        and between.journeys[0].segments[0].carrier == "NV"
+        flown(cheapest, around)[0].segments[0].carrier == "WW"
+        and flown(cheapest, between)[0].segments[0].carrier == "NV"
     )
     assert (
-        cheapest.total.amount
+        fare.total.amount
         == around.offer.price.amount + between.offer.price.amount
         == Decimal("495.60")
     )
     assert (
-        cheapest.total.amount < min(o.price.amount for o in single)
-        and cheapest.total.amount < three_one_ways
+        fare.total.amount < min(o.price.amount for o in single)
+        and fare.total.amount < three_one_ways
     )
 
 
@@ -411,12 +419,12 @@ async def test_four_journeys_are_planned_with_two_return_tickets_one_inside_the_
 
     plan = await planned(model, wanted)
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    assert shape(cheapest) == [[1, 4], [2, 3]]
-    outer, inner = cheapest.offered.tickets
+    cheapest, fare = holding(plan, "cheapest")
+    assert shape(fare) == [[1, 4], [2, 3]]
+    outer, inner = fare.tickets
     assert (
-        outer.journeys[0].segments[0].carrier == "WW"
-        and inner.journeys[0].segments[0].carrier == "LP"
+        flown(cheapest, outer)[0].segments[0].carrier == "WW"
+        and flown(cheapest, inner)[0].segments[0].carrier == "LP"
     )
-    assert cheapest.total.amount == Decimal("589.34")
+    assert fare.total.amount == Decimal("589.34")
     assert "more than the 250,000 built for one item" in plan.note

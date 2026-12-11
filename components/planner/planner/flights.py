@@ -40,15 +40,16 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from travel_agency.events.planning import Flights as FlightsOffered
 from travel_agency.events.planning import (
+    FareTicket,
+    FlightsFare,
     JourneyFlights,
     Money,
     Offer,
     OriginDestination,
     PlanRequested,
-    Ticket,
 )
+from travel_agency.events.planning import Flights as FlightsOffered
 
 from .candidates import BestFirst, Candidate, Group, Leg, Split, cents, groups, rows_of, splits
 from .facts import Concern, Row, variant_codes
@@ -56,9 +57,9 @@ from .fields import (
     TRAVEL_DAY,
     Field,
     Schema,
-    budget_line,
     hhmm,
     money,
+    price_line,
     terms_text,
     travel_day,
     with_weekday,
@@ -337,11 +338,14 @@ class Flights:
             ("hour", Concern("early or late hours", early_or_late)),
             ("day", Concern("days", self._days_moved)),
             ("nights", Concern("nights", lambda c: abs(c.nights - nights))),
-            (None, Concern("flexibility", _not_free_to_change)),
+            (None, Concern("flexibility", self.flexibility)),
         ]
         # A term dismissed leaves its concern out, and one journey has no nights.
         left_out = [*dismissed, "nights"] if self.journeys == 1 else dismissed
         return [concern for term, concern in by_term if term not in left_out]
+
+    def flexibility(self, candidate: Candidate) -> int:
+        return _not_free_to_change(candidate)
 
     def variety(self, candidate: Candidate) -> list[set]:
         """Each journey's band of departure times, the airlines, the airports of each journey,
@@ -391,18 +395,20 @@ class Flights:
     def line(self, code: str, row: Row, marks: str) -> str:
         return row_line(code, row, self.journeys, marks)
 
-    def bases(self, candidates: list[Candidate]) -> dict[str, Candidate]:
-        """The cheapest, the fastest, and the best value (the cheapest with every journey
-        nonstop) of the candidates on the dates asked for, where there is one."""
+    def bases(self, candidates: list[Candidate], dismissed: list[str]) -> dict[str, Candidate]:
+        """The cheapest (the lowest total), the fastest (the least time travelling, then the
+        lowest total), and the best value (the first by the general value, taken with no order
+        key of the travellers and the terms dismissed by them at no cost, then the lowest total)
+        of the candidates on the dates asked for, where there are some. One candidate may be
+        several of them."""
         on = [c for c in candidates if [leg.day for leg in c.legs] == self.asked]
-        found = {}
-        if on:
-            found["cheapest"] = min(on, key=lambda c: (c.total, c.minutes, c.ids))
-            found["fastest"] = min(on, key=lambda c: (c.minutes, c.total, c.ids))
-        nonstop = [c for c in on if all(leg.stops == 0 for leg in c.legs)]
-        if nonstop:
-            found["best value"] = min(nonstop, key=lambda c: (c.total, c.minutes, c.ids))
-        return found
+        if not on:
+            return {}
+        return {
+            "cheapest": min(on, key=lambda c: (c.total, c.minutes, c.ids)),
+            "fastest": min(on, key=lambda c: (c.minutes, c.total, c.ids)),
+            "best value": min(on, key=lambda c: (self.value(c, dismissed, []), c.total, c.ids)),
+        }
 
     def _days_moved(self, candidate: Candidate) -> int:
         """The days moved by every journey from the days asked for."""
@@ -497,7 +503,8 @@ class _Offers:
 
 
 def item_text(request: PlanRequested) -> str:
-    """The item as listed for the model: each journey with its days, the travellers, the budget."""
+    """The item as listed for the model: each journey with its days, the travellers, the price
+    range."""
     lines = []
     for n, journey in enumerate(request.wanted.journeys, start=1):
         days = window(journey)
@@ -512,7 +519,7 @@ def item_text(request: PlanRequested) -> str:
     seated = {True: "a seat of their own", False: "held by an adult"}
     children = ", ".join(f"{c.age} ({seated[c.own_seat]})" for c in request.children)
     lines.append(f"travellers: {adults}; children by age: {children or 'none'}")
-    lines.append(budget_line(request.budget))
+    lines.append(price_line(request.price))
     return "\n".join(lines)
 
 
@@ -572,26 +579,38 @@ def _flown(leg: Leg) -> str:
 # The alternatives
 
 
-def flights_item(bought: list[tuple[FlightOffer, Group]]) -> tuple[FlightsOffered, Money]:
-    """The flights as the plan carries them, from each ticket's offer and the journeys covered
-    by it: every ticket, in the order of its first journey, with the flights of each of its
-    journeys, its fare's conditions, and its one offer; and the total of every ticket."""
-    tickets = [
-        _ticket(offer, group) for offer, group in sorted(bought, key=lambda pair: pair[1][0])
-    ]
+def flights_item(bought: list[tuple[FlightOffer, Group]]) -> tuple[FlightsOffered, FlightsFare]:
+    """The flights as the plan states them, and one fare buying them, from each ticket's offer
+    and the journeys covered by it: every journey's flights, in travel order; and every
+    ticket, in the order of its first journey, with its fare's conditions and its one offer,
+    and the total of every ticket. The fare is marked with no basis and breaks nothing: its
+    marks are the plan's (`plan.py`)."""
+    ordered = sorted(bought, key=lambda pair: pair[1][0])
+    journeys = sorted(
+        (
+            JourneyFlights(journey=k + 1, segments=itinerary.segments)
+            for offer, group in ordered
+            for k, itinerary in zip(group, offer.itineraries, strict=True)
+        ),
+        key=lambda flown: flown.journey,
+    )
     total = sum((offer.price.amount for offer, _ in bought), Decimal(0))
     currency = bought[0][0].price.currency
-    return FlightsOffered(kind="flights", tickets=tickets), Money(amount=total, currency=currency)
+    fare = FlightsFare(
+        kind="flights",
+        tickets=[_ticket(offer, group) for offer, group in ordered],
+        total=Money(amount=total, currency=currency),
+        bases=[],
+        breaks=[],
+    )
+    return FlightsOffered(kind="flights", journeys=journeys), fare
 
 
-def _ticket(offer: FlightOffer, group: Group) -> Ticket:
-    """One ticket as the plan carries it: the flights of each journey covered, numbered from 1,
-    its fare's conditions, and its offer."""
-    covered = zip(group, offer.itineraries, strict=True)
-    return Ticket(
-        journeys=[
-            JourneyFlights(journey=k + 1, segments=itinerary.segments) for k, itinerary in covered
-        ],
+def _ticket(offer: FlightOffer, group: Group) -> FareTicket:
+    """One ticket as a fare holds it: the journeys covered, numbered from 1, its fare's
+    conditions, and its offer."""
+    return FareTicket(
+        journeys=[k + 1 for k in group],
         fare_conditions=offer.fare_conditions,
         offer=Offer(
             supplier=offer.supplier,

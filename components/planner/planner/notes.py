@@ -4,7 +4,8 @@ rationales of its alternatives, in each specialist's words.
 The note names code's steps with an effect on the item: a must set aside, the terms of the
 translation dropped as invalid, the cut, the bound on candidates, an item covered in two ways
 only, the rooms raised, the places filled for variety, and a model's answer not usable. The
-plan adds its own sentences on the alternatives past its places or its size (`plan.py`).
+plan adds its own sentences on its places, and on the fares or the alternatives past its size
+(`plan.py`).
 """
 
 from collections import Counter
@@ -38,6 +39,8 @@ STAYS_IN_CODES_ORDER = (
     "Another stay, in code's order: the travellers' own ordering first, "
     "then price against convenience."
 )
+ADDED = "Added so that the plan covers more departure times, airlines, airports and days."
+STAYS_ADDED = "Added so that the plan covers more hotels and dates."
 # The note's sentence on the plan's variety, with {places} and {fit} left open
 FILLED = (
     "Then, for Booking, up to the plan's {places} alternatives: "
@@ -58,11 +61,14 @@ STAYS_FILLED = (
 RATIONALE = {
     "cheapest": "The lowest total of every alternative on the dates asked for.",
     "fastest": "The least time travelling of every choice of flights on the dates asked for.",
-    "best value": "The cheapest flights on the dates asked for with every journey nonstop.",
+    "best value": (
+        "The best price against convenience (travel time, stops and a bad hour, each unless "
+        "dismissed by the travellers) of every choice of flights on the dates asked for."
+    ),
 }
 STAYS_RATIONALE = {
     "cheapest": "The lowest total of every stay on the dates asked for.",
-    "best value": "The cheapest stay of four stars or more on the dates asked for.",
+    "best value": "The best price against the hotel's stars of every stay on the dates asked for.",
 }
 LABEL = {"cheapest": "Cheapest", "fastest": "Fastest", "best value": "Best value"}
 BEST_FIRST = "the best on each of these first, then the most balanced"  # the cut, above the limit
@@ -76,7 +82,8 @@ class Words:
     many: str  # the candidates, as the log names them
     rows: str  # the rows, as the note names them
     another: str  # the label of an alternative neither ranked nor a basis
-    in_codes_order: str  # the rationale of an alternative neither ranked nor a basis
+    in_codes_order: str  # the rationale of an alternative shown, neither ranked nor a basis
+    added: str  # the rationale of an alternative added for variety, not a basis
     filled: str  # the note's sentence on the places filled for variety
     not_ranked: str
     rationale: dict[str, str]  # each basis's rationale
@@ -88,6 +95,7 @@ FLIGHTS_WORDS = Words(
     rows="choices of flights",
     another="Another choice of flights",
     in_codes_order=IN_CODES_ORDER,
+    added=ADDED,
     filled=FILLED,
     not_ranked=NOT_RANKED,
     rationale=RATIONALE,
@@ -99,6 +107,7 @@ STAYS_WORDS = Words(
     rows="choices of a hotel and dates",
     another="Another stay",
     in_codes_order=STAYS_IN_CODES_ORDER,
+    added=STAYS_ADDED,
     filled=STAYS_FILLED,
     not_ranked=STAYS_NOT_RANKED,
     rationale=STAYS_RATIONALE,
@@ -171,17 +180,19 @@ def cut_told(narrowed: Narrowed, rows: str) -> str:
 
 
 def _cut_noted(narrowed: Narrowed, rows: str) -> str:
-    """The note's sentence on the cut, where it was made."""
+    """The note's sentence on the cut, where it was made: "for the model to rank" only where
+    the rows kept are more than one, since a single row is not ranked."""
     kept = len(narrowed.rows)
+    to_rank = " for the model to rank" if kept > 1 else ""
     if kept < narrowed.unbeaten_rows:
         return (
             f"Of {narrowed.open:,} {rows} open, "
             f"{narrowed.unbeaten_rows:,} were {_unbeaten_words(narrowed)}; "
-            f"code kept {kept} of them for the model to rank: {BEST_FIRST}."
+            f"code kept {kept} of them{to_rank}: {BEST_FIRST}."
         )
     return (
-        f"Of {narrowed.open:,} {rows} open, code kept the {kept} {_unbeaten_words(narrowed)}, "
-        "for the model to rank."
+        f"Of {narrowed.open:,} {rows} open, code kept the {kept} {_unbeaten_words(narrowed)}"
+        f"{',' if to_rank else ''}{to_rank}."
     )
 
 
@@ -195,6 +206,15 @@ def fill_noted(sentence: str, covered: bool) -> str:
     """The note's sentence on the places filled for variety, in the specialist's words: with
     "as many as fit" where a value of an axis found no place in the plan."""
     return sentence.format(places=plan.CAP, fit="" if covered else ", as many as fit")
+
+
+def bases_label(bases: list[str]) -> str:
+    """The label of an alternative with bases on its first fare, naming each, such as "Fastest
+    and best value"."""
+    words = [LABEL[bases[0]], *(LABEL[basis].lower() for basis in bases[1:])]
+    if len(words) == 1:
+        return words[0]
+    return f"{', '.join(words[:-1])} and {words[-1]}"
 
 
 def unusable(dropped: Counter) -> str:

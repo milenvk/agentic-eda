@@ -7,15 +7,20 @@ from pydantic import ValidationError
 
 from agentic_eda.contracts import binding_of, data_of, key_of
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
+from travel_agency.events import planning
 from travel_agency.events.planning import (
     Alternative,
+    FareTicket,
     Flights,
+    FlightsFare,
     JourneyFlights,
     Money,
     Offer,
     PlanProposed,
     PlanRequested,
-    Ticket,
+    PriceRange,
+    Stay,
+    StayFare,
 )
 
 FLIGHTS = {
@@ -26,6 +31,12 @@ FLIGHTS = {
     ],
 }
 STAY_WANTED = {"kind": "stay", "city": "LIS", "check_in": "2026-10-01", "check_out": "2026-10-04"}
+
+
+def usd(amount: str, currency: str = "USD") -> dict:
+    return {"amount": amount, "currency": currency}
+
+
 REQUEST = {
     "trip_id": 42,
     "item": 1,
@@ -33,21 +44,30 @@ REQUEST = {
     "wanted": FLIGHTS,
     "adults": 2,
     "children": [],
-    "budget": {"amount": "2900.00", "currency": "USD"},
+    "price": {"at_most": {"amount": usd("2900.00"), "firm": False}},
     "preferences": "Wishes for this item:\n1. nonstop only\n\nWishes for the whole trip:\n1. quiet",
 }
 STAY = {
     "kind": "stay",
     "city": "LIS",
     "hotel": "Casa do Bairro",
+    "stars": 3,
+    "area": "Alfama, quiet streets near the castle",
+    "amenities": [],
     "rooms": 1,
-    "room": "double",
     "check_in": "2026-10-01",
     "check_out": "2026-10-04",
+}
+STAY_FARE = {
+    "kind": "stay",
+    "room": "double",
     "rate_plan": "FLEXIBLE",
     "cancellation": "free until 48 hours before arrival",
     "offer": None,
     "backup": None,
+    "total": usd("610.00"),
+    "bases": [],
+    "breaks": [],
 }
 SEGMENT = {
     "carrier": "WW",
@@ -57,21 +77,46 @@ SEGMENT = {
     "departs": "2026-10-01T08:30:00Z",
     "arrives": "2026-10-01T15:40:00Z",
 }
-FLIGHTS_OFFERED = {
-    "kind": "flights",
-    "tickets": [{"journeys": [{"journey": 1, "segments": [SEGMENT]}], "fare_conditions": "no refund", "offer": None}],  # fmt: skip
-}
 BACK = {**SEGMENT, "number": "422", "origin": "LIS", "destination": "JFK",
         "departs": "2026-10-04T10:00:00Z", "arrives": "2026-10-04T18:10:00Z"}  # fmt: skip
+THIRD = {**SEGMENT, "number": "423", "origin": "JFK", "destination": "MAD",
+         "departs": "2026-10-08T10:00:00Z", "arrives": "2026-10-08T17:10:00Z"}  # fmt: skip
+FOURTH = {**SEGMENT, "number": "424", "origin": "MAD", "destination": "JFK",
+          "departs": "2026-10-12T10:00:00Z", "arrives": "2026-10-12T18:10:00Z"}  # fmt: skip
 
 
-def alternative(offered: dict, basis: str = "cheapest") -> dict:
+def flown(*segments: dict) -> dict:
+    """The flights of an item, one segment a journey, numbered from 1."""
+    journeys = [{"journey": n, "segments": [s]} for n, s in enumerate(segments, start=1)]
+    return {"kind": "flights", "journeys": journeys}
+
+
+ONE_WAY = flown(SEGMENT)
+
+
+def quote(offer_id: str, amount: str = "900.00") -> dict:
+    return {"supplier": "Airline", "offer_id": offer_id, "price": usd(amount), "valid_until": "2026-09-20T22:30:00Z"}  # fmt: skip
+
+
+def ticket(offer_id: str | None, *journeys: int) -> dict:
+    """One ticket of a fare: the numbers of the journeys covered, and one quote."""
+    offer = quote(offer_id) if offer_id else None
+    return {"journeys": list(journeys), "fare_conditions": "no refund", "offer": offer}
+
+
+def fare(*tickets: dict, total: str = "2650.00", bases: list | None = None, breaks: list | None = None) -> dict:  # fmt: skip
+    return {"kind": "flights", "tickets": list(tickets), "total": usd(total), "bases": bases or [], "breaks": breaks or []}  # fmt: skip
+
+
+def alternative(offered: dict, *fares: dict, breaks: list | None = None) -> dict:
+    if not fares:
+        fares = (fare(ticket(None, 1)),) if offered["kind"] == "flights" else (STAY_FARE,)
     return {
-        "basis": basis,
         "label": "Cheapest",
         "rationale": "the lowest total of every offer found",
         "offered": offered,
-        "total": {"amount": "2650.00", "currency": "USD"},
+        "breaks": breaks or [],
+        "fares": list(fares),
     }
 
 
@@ -89,7 +134,7 @@ def test_each_contract_is_bound_to_its_type_and_ordered_within_one_item_of_one_t
 def test_the_key_of_both_events_is_the_trip_and_the_item_together():
     """The items of one trip are planned side by side; one item's requests stay in order."""
     assert key_of(PlanRequested.model_validate(REQUEST)) == "[42,1]"
-    assert key_of(PlanProposed.model_validate(plan(alternative(FLIGHTS_OFFERED)))) == "[42,1]"
+    assert key_of(PlanProposed.model_validate(plan(alternative(ONE_WAY)))) == "[42,1]"
     second = PlanRequested.model_validate({**REQUEST, "item": 2, "wanted": {**STAY_WANTED, "rooms": 1}})
     assert key_of(second) == "[42,2]"
 
@@ -163,6 +208,37 @@ def test_the_preferences_are_described_as_the_two_headed_lists_booking_composes(
     assert "this item" in described and "whole trip" in described
 
 
+def test_the_request_places_a_price_range_on_the_item_and_no_budget():
+    request = PlanRequested.model_validate(REQUEST)
+    assert "budget" not in PlanRequested.model_fields
+    at_most = request.price.at_most
+    assert (at_most.amount.amount, at_most.firm, request.price.at_least) == (Decimal("2900.00"), False, None)  # fmt: skip
+    none = PlanRequested.model_validate({**REQUEST, "price": None})
+    assert none.price is None and data_of(none)["price"] is None  # required, so there, null included
+    with pytest.raises(ValidationError, match="price"):
+        PlanRequested.model_validate({key: value for key, value in REQUEST.items() if key != "price"})
+
+
+def test_a_price_range_has_an_end_or_two_in_one_currency_the_lower_not_above_the_higher():
+    def limit(amount: str, currency: str = "USD", firm: bool = False) -> dict:
+        return {"amount": usd(amount, currency), "firm": firm}
+
+    both = PriceRange.model_validate({"at_least": limit("300.00", firm=True), "at_most": limit("600.00")})
+    assert (both.at_least.firm, both.at_most.firm) == (True, False)  # a must, and a liking
+    exact = PriceRange.model_validate({"at_least": limit("450.00"), "at_most": limit("450.00")})
+    assert exact.at_least.amount == exact.at_most.amount  # equal ends ask for an exact price
+    with pytest.raises(ValidationError, match="at least one end"):
+        PriceRange.model_validate({})
+    with pytest.raises(ValidationError, match="one currency"):
+        PriceRange.model_validate({"at_least": limit("300.00", "EUR"), "at_most": limit("600.00")})
+    with pytest.raises(ValidationError, match="above"):
+        PriceRange.model_validate({"at_least": limit("700.00"), "at_most": limit("600.00")})
+    with pytest.raises(ValidationError, match="at least one end"):  # an event holding one is invalid
+        PlanRequested.model_validate({**REQUEST, "price": {}})
+    with pytest.raises(ValidationError, match="firm"):  # a limit says whether it is a must
+        PriceRange.model_validate({"at_most": {"amount": usd("600.00")}})
+
+
 def test_money_is_exact_to_the_cent_and_text_on_the_wire():
     assert Money(amount=412.3, currency="USD").amount == Decimal("412.30")
     assert Money(amount="412.3", currency="USD").model_dump(mode="json") == {"amount": "412.30", "currency": "USD"}  # fmt: skip
@@ -179,104 +255,121 @@ def test_an_amount_too_large_to_be_exact_to_the_cent_is_refused_as_invalid():
     for amount in ("1e30", "1" + "0" * 26, 1e30):
         with pytest.raises(ValidationError, match="too large"):
             Money(amount=amount, currency="USD")
-    with pytest.raises(ValidationError):  # an inbound request with such a budget never validates
-        PlanRequested.model_validate({**REQUEST, "budget": {"amount": "1e30", "currency": "USD"}})
+    with pytest.raises(ValidationError):  # an inbound request with such a limit never validates
+        PlanRequested.model_validate({**REQUEST, "price": {"at_most": {"amount": usd("1e30"), "firm": True}}})
 
 
 def test_an_alternative_offers_flights_or_a_stay_told_apart_by_its_kind():
-    proposed = PlanProposed.model_validate(plan(alternative(FLIGHTS_OFFERED), alternative(STAY, "best value")))  # fmt: skip
+    proposed = PlanProposed.model_validate(plan(alternative(ONE_WAY), alternative(STAY)))
     flights, stay = (a.offered for a in proposed.alternatives)
-    assert (flights.kind, flights.tickets[0].journeys[0].segments[0].carrier) == ("flights", "WW")
-    assert (stay.kind, stay.hotel) == ("stay", "Casa do Bairro")
-    assert "kind" not in Ticket.model_fields and "kind" not in JourneyFlights.model_fields
+    assert (flights.kind, flights.journeys[0].segments[0].carrier) == ("flights", "WW")
+    assert (stay.kind, stay.hotel, stay.stars, stay.amenities) == ("stay", "Casa do Bairro", 3, [])
+    assert "kind" not in FareTicket.model_fields and "kind" not in JourneyFlights.model_fields
 
 
-def quote(offer_id: str, amount: str = "900.00") -> dict:
-    return {"supplier": "Airline", "offer_id": offer_id, "price": {"amount": amount, "currency": "USD"}, "valid_until": "2026-09-20T22:30:00Z"}  # fmt: skip
+def test_the_old_shape_is_gone_from_the_contract():
+    assert not hasattr(planning, "Ticket") and not hasattr(planning, "StayItem")
+    assert {"basis", "total"}.isdisjoint(Alternative.model_fields)
+    assert set(Alternative.model_fields) == {"label", "rationale", "offered", "breaks", "fares"}
 
 
-def ticket(offer_id: str, *journeys: tuple[int, dict]) -> dict:
-    """One ticket: one quote, and the flights of each journey covered."""
-    covered = [{"journey": n, "segments": [segment]} for n, segment in journeys]
-    return {"journeys": covered, "fare_conditions": "no refund", "offer": quote(offer_id)}
+def test_a_fare_holds_its_own_total_and_the_bases_and_likings_marked_on_it():
+    marked = fare(ticket("O-1", 1), total="410.00", bases=["cheapest", "best value"], breaks=["nonstop"])  # fmt: skip
+    proposed = PlanProposed.model_validate(plan(alternative(ONE_WAY, marked, breaks=["before noon"])))
+    (alt,) = proposed.alternatives
+    (first,) = alt.fares
+    assert (first.total.amount, first.bases, first.breaks) == (Decimal("410.00"), ["cheapest", "best value"], ["nonstop"])  # fmt: skip
+    assert alt.breaks == ["before noon"]
+    assert data_of(proposed)["alternatives"][0]["fares"][0]["total"] == usd("410.00")
+    with pytest.raises(ValidationError):  # "other" is no basis: no basis is an empty list
+        PlanProposed.model_validate(plan(alternative(ONE_WAY, fare(ticket(None, 1), bases=["other"]))))
 
 
-def flights_of(*tickets: dict) -> dict:
-    return {"kind": "flights", "tickets": list(tickets)}
+def test_an_alternative_holds_one_to_four_fares_of_the_kind_of_what_it_offers():
+    four = [fare(ticket(f"O-{n}", 1), total=f"{400 + n}.00") for n in range(4)]
+    assert len(PlanProposed.model_validate(plan(alternative(ONE_WAY, *four))).alternatives[0].fares) == 4  # fmt: skip
+    with pytest.raises(ValidationError, match="at most 4"):
+        PlanProposed.model_validate(plan(alternative(ONE_WAY, *four, fare(ticket("O-9", 1)))))
+    with pytest.raises(ValidationError, match="at least 1"):
+        PlanProposed.model_validate(plan({**alternative(ONE_WAY), "fares": []}))
+    with pytest.raises(ValidationError, match="of the kind"):
+        PlanProposed.model_validate(plan(alternative(ONE_WAY, STAY_FARE)))
+    with pytest.raises(ValidationError, match="of the kind"):
+        PlanProposed.model_validate(plan(alternative(STAY, fare(ticket(None, 1)))))
 
 
-THIRD = {**SEGMENT, "number": "423", "origin": "JFK", "destination": "MAD",
-         "departs": "2026-10-08T10:00:00Z", "arrives": "2026-10-08T17:10:00Z"}  # fmt: skip
-FOURTH = {**SEGMENT, "number": "424", "origin": "MAD", "destination": "JFK",
-          "departs": "2026-10-12T10:00:00Z", "arrives": "2026-10-12T18:10:00Z"}  # fmt: skip
+def test_the_flights_are_stated_once_every_journey_in_order_and_each_fare_buys_them():
+    a_return = fare(ticket("R-1", 1, 2))
+    two_one_ways = fare(ticket("O-1", 1), ticket("O-2", 2), total="2710.00")
+    proposed = PlanProposed.model_validate(plan(alternative(flown(SEGMENT, BACK), a_return, two_one_ways)))  # fmt: skip
+    (alt,) = proposed.alternatives
+    assert [j.journey for j in alt.offered.journeys] == [1, 2]
+    assert alt.offered.journeys[1].segments[0].number == "422"
+    assert [[t.journeys for t in f.tickets] for f in alt.fares] == [[[1, 2]], [[1], [2]]]
+    assert set(Flights.model_fields) == {"kind", "journeys"}  # no field counts the tickets
+    with pytest.raises(ValidationError, match="journeys 1 and on"):
+        PlanProposed.model_validate(plan(alternative({"kind": "flights", "journeys": [{"journey": 2, "segments": [BACK]}]})))  # fmt: skip
+    with pytest.raises(ValidationError, match="journey 2 is covered by no ticket"):
+        PlanProposed.model_validate(plan(alternative(flown(SEGMENT, BACK), fare(ticket("O-1", 1)))))
 
 
-def test_the_flights_of_an_alternative_are_one_ticket_or_several_each_with_its_journeys_and_one_offer():  # fmt: skip
-    a_return = flights_of(ticket("R-1", (1, SEGMENT), (2, BACK)))
-    two_one_ways = flights_of(ticket("O-1", (1, SEGMENT)), ticket("O-2", (2, BACK)))
-    between = flights_of(ticket("R-2", (1, SEGMENT), (3, THIRD)), ticket("O-3", (2, BACK)))
-    nested = flights_of(ticket("R-3", (1, SEGMENT), (4, FOURTH)), ticket("R-4", (2, BACK), (3, THIRD)))  # fmt: skip
-
-    proposed = PlanProposed.model_validate(plan(*(alternative(f) for f in (a_return, two_one_ways, between, nested))))  # fmt: skip
-
-    shapes = [[[j.journey for j in t.journeys] for t in a.offered.tickets] for a in proposed.alternatives]  # fmt: skip
-    assert shapes == [[[1, 2]], [[1], [2]], [[1, 3], [2]], [[1, 4], [2, 3]]]
-    (only,) = proposed.alternatives[0].offered.tickets
-    assert only.offer.offer_id == "R-1" and only.journeys[1].segments[0].number == "422"
-    assert data_of(proposed)["alternatives"][0]["total"] == {"amount": "2650.00", "currency": "USD"}
-    assert set(Flights.model_fields) == {"kind", "tickets"}  # no field counts the tickets
+def test_the_tickets_of_a_fare_may_cover_journeys_apart_one_ticket_between_the_two_of_another():
+    between = fare(ticket("R-2", 1, 3), ticket("O-3", 2))
+    nested = fare(ticket("R-3", 1, 4), ticket("R-4", 2, 3))
+    offered = flown(SEGMENT, BACK, THIRD, FOURTH)
+    four = PlanProposed.model_validate(plan(alternative(offered, nested)))
+    assert [t.journeys for t in four.alternatives[0].fares[0].tickets] == [[1, 4], [2, 3]]
+    three = PlanProposed.model_validate(plan(alternative(flown(SEGMENT, BACK, THIRD), between)))
+    assert [t.journeys for t in three.alternatives[0].fares[0].tickets] == [[1, 3], [2]]
 
 
 @pytest.mark.parametrize(
     "tickets, why",
     [
-        ([ticket("O-1", (1, SEGMENT)), ticket("O-3", (3, THIRD))], "journey 2 is covered by no ticket"),
-        ([ticket("R-1", (1, SEGMENT), (2, BACK)), ticket("O-2", (2, BACK))], "journey 2 is covered twice"),  # fmt: skip
-        ([ticket("R-1", (2, BACK), (1, SEGMENT))], "in travel order"),
-        ([ticket("O-0", (0, SEGMENT)), ticket("O-1", (1, BACK))], "greater than or equal to 1"),
-        ([ticket("O-2", (2, BACK)), ticket("O-1", (1, SEGMENT))], "in the order of their first journeys"),  # fmt: skip
-        ([ticket("R-2", (2, BACK), (3, THIRD)), ticket("O-1", (1, SEGMENT))], "in the order of their first journeys"),  # fmt: skip
-        ([ticket("SAME", (1, SEGMENT)), ticket("SAME", (2, BACK))], "one offer is one ticket"),
+        ([ticket("O-1", 1), ticket("O-3", 3)], "journey 2 is covered by no ticket"),
+        ([ticket("R-1", 1, 2), ticket("O-2", 2)], "journey 2 is covered twice"),
+        ([ticket("R-1", 2, 1)], "in travel order"),
+        ([ticket("O-0", 0), ticket("O-1", 1)], "greater than or equal to 1"),
+        ([ticket("O-2", 2), ticket("O-1", 1)], "in the order of their first journeys"),
+        ([ticket("R-2", 2, 3), ticket("O-1", 1)], "in the order of their first journeys"),
+        ([ticket("SAME", 1), ticket("SAME", 2)], "one offer is one ticket"),
     ],
     ids=["a journey missing", "a journey covered twice", "out of order inside a ticket", "counted from 0", "tickets out of order", "a return after its one-way ticket", "two tickets of one offer"],  # fmt: skip
 )
-def test_the_tickets_cover_every_journey_from_one_exactly_once_and_rise_inside_a_ticket(tickets, why):
+def test_the_tickets_of_a_fare_cover_every_journey_from_one_exactly_once_and_rise_inside_a_ticket(tickets, why):  # fmt: skip
     with pytest.raises(ValidationError, match=why):
-        PlanProposed.model_validate(plan(alternative(flights_of(*tickets))))
+        FlightsFare.model_validate(fare(*tickets))
 
 
 def test_tickets_planned_without_a_quote_share_no_offer_and_are_valid():
-    unquoted = {"journeys": [{"journey": 2, "segments": [BACK]}], "fare_conditions": "no refund", "offer": None}  # fmt: skip
-    first = {**unquoted, "journeys": [{"journey": 1, "segments": [SEGMENT]}]}
+    proposed = PlanProposed.model_validate(plan(alternative(flown(SEGMENT, BACK), fare(ticket(None, 1), ticket(None, 2)))))  # fmt: skip
 
-    proposed = PlanProposed.model_validate(plan(alternative(flights_of(first, unquoted))))
-
-    assert [t.offer for t in proposed.alternatives[0].offered.tickets] == [None, None]
+    assert [t.offer for t in proposed.alternatives[0].fares[0].tickets] == [None, None]
 
 
-def test_an_alternative_with_no_ticket_is_invalid():
+def test_a_fare_with_no_ticket_and_a_ticket_with_no_journey_are_invalid():
     with pytest.raises(ValidationError):
-        PlanProposed.model_validate(plan(alternative(flights_of())))
+        FlightsFare.model_validate(fare())
     with pytest.raises(ValidationError):
-        PlanProposed.model_validate(plan(alternative({"kind": "flights", "tickets": [{"journeys": [], "fare_conditions": "x", "offer": None}]})))  # fmt: skip
+        FlightsFare.model_validate(fare({"journeys": [], "fare_conditions": "x", "offer": None}))
 
 
 def test_the_tickets_are_described_for_a_reader_and_a_model_in_the_glossarys_words():
     described = " ".join(
         field.description
-        for model in (Flights, Ticket, JourneyFlights)
+        for model in (Flights, FlightsFare, FareTicket, JourneyFlights)
         for field in model.model_fields.values()
         if field.description
     )
     assert "one-way" in described and "return" in described and "journey" in described
     assert "booking" not in described.lower()
-    assert "tickets" in Alternative.model_fields["total"].description
+    assert "tickets" in FlightsFare.model_fields["total"].description
 
 
 def test_a_plan_holds_at_most_64_alternatives():
-    PlanProposed.model_validate(plan(*[alternative(FLIGHTS_OFFERED)] * 64))
+    PlanProposed.model_validate(plan(*[alternative(ONE_WAY)] * 64))
     with pytest.raises(ValidationError):
-        PlanProposed.model_validate(plan(*[alternative(FLIGHTS_OFFERED)] * 65))
+        PlanProposed.model_validate(plan(*[alternative(ONE_WAY)] * 65))
 
 
 def test_a_plan_with_no_alternative_says_why_and_a_plan_with_some_does_not():
@@ -285,20 +378,22 @@ def test_a_plan_with_no_alternative_says_why_and_a_plan_with_some_does_not():
     with pytest.raises(ValidationError, match="unavailable_reason"):
         PlanProposed.model_validate(plan())
     with pytest.raises(ValidationError, match="unavailable_reason"):
-        PlanProposed.model_validate(plan(alternative(FLIGHTS_OFFERED), unavailable_reason="none"))
+        PlanProposed.model_validate(plan(alternative(ONE_WAY), unavailable_reason="none"))
 
 
 def test_a_note_is_left_out_of_the_wire_when_there_is_none():
-    assert "note" not in data_of(PlanProposed.model_validate(plan(alternative(FLIGHTS_OFFERED))))
-    noted = PlanProposed.model_validate(plan(alternative(FLIGHTS_OFFERED), note="No nonstop flight was found."))
+    assert "note" not in data_of(PlanProposed.model_validate(plan(alternative(ONE_WAY))))
+    noted = PlanProposed.model_validate(plan(alternative(ONE_WAY), note="No nonstop flight was found."))
     assert data_of(noted)["note"] == "No nonstop flight was found."
 
 
-def test_a_stay_may_have_a_backup_and_the_backup_one_of_its_own():
-    second = {**STAY, "hotel": "Grand Avenida"}
-    first = {**STAY, "hotel": "Pensão Central", "backup": second}
-    proposed = PlanProposed.model_validate(plan(alternative({**STAY, "backup": first})))
-    assert proposed.alternatives[0].offered.backup.backup.hotel == "Grand Avenida"
+def test_a_stay_fare_may_have_a_backup_and_the_backup_one_of_its_own():
+    second = {"offered": {**STAY, "hotel": "Grand Avenida"}, "fare": STAY_FARE}
+    first = {"offered": {**STAY, "hotel": "Pensão Central"}, "fare": {**STAY_FARE, "backup": second}}
+    proposed = PlanProposed.model_validate(plan(alternative(STAY, {**STAY_FARE, "backup": first})))
+    backup = proposed.alternatives[0].fares[0].backup
+    assert (backup.offered.hotel, backup.fare.backup.offered.hotel) == ("Pensão Central", "Grand Avenida")  # fmt: skip
+    assert isinstance(backup.fare, StayFare) and isinstance(backup.offered, Stay)
 
 
 def test_an_offer_is_valid_until_a_moment_with_its_time_zone():

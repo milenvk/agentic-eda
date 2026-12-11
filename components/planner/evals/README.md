@@ -34,9 +34,10 @@ always allowed): such a rule cannot tell a good plan from a poor one.
 
 Each run plans the item with the Planner's own graph, against both simulators, with the model
 named by `PLANNER_MODEL` or `LLM_MODEL` (any LiteLLM route, a local Ollama included). Its
-record holds the place of the first right answer in the plan (first, in the first ten, in the
-plan at all); the step losing a right answer when none is first (the hard filter, the price
-check, the cut, the ranking's answer unusable, or the ranking's order); the
+record holds the place of the first right answer in the plan, as its alternative and its fare
+(first: the first fare of the first alternative; in the first ten, and in the plan at all: any
+fare of those alternatives); the step losing a right answer when none is first (the hard
+filter, the price check, the cut, the ranking's answer unusable, or the ranking's order); the
 predicates and order keys dropped as invalid; how often what the model said a choice gives up
 held a figure (for information only: the words are kept in the plan either way); the model
 calls, their input and output tokens, and the seconds. Every record is one JSON line in

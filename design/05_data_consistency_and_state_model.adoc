@@ -633,7 +633,7 @@ topics to identical partition counts and one consumer, and an ordering-key broke
 notion at all. In the Travel Agency system **the solution is causation and staging**:
 
 1. The Planner reacts to `planning.PlanRequested`; the request carries the item's brief
-   (what is wanted, the travellers, a budget placed on that item alone, the preferences text
+   (what is wanted, the travellers, the price range placed on that item alone, the preferences text
    composed by the Booking agent) and, on a re-plan, the reason, so the Planner reads no trip
    model before planning, and it keeps no record of its plans.
 2. The Planner publishes `planning.PlanProposed` with `causationid` set to the
@@ -726,7 +726,7 @@ moving the system keeps the guarantee by construction.
   agent and created with the Trip in its commit when an answer is recorded (Aggregate
   Boundaries, above). Identified by its `request_id`; it holds the trip, the item, the brief
   asked for, and the alternatives of `planning.PlanProposed` (up to 64, each covering the
-  whole item with its dates and price, the flights of an alternative being one ticket or several, in the Planner's order), or none with planning's
+  whole item with its dates and one to four fares, a fare of flights being one ticket or several, in the Planner's order), or none with planning's
   reason. Immutable once created.
 * **Not aggregates of the spine:** the ApprovalRequest (policy, written by the approval
   console), the `Customer` aggregate (`customer`, written by `FrontDesk`: the customer's
@@ -854,9 +854,10 @@ An amount of money is a decimal number of at most two places in one ISO 4217 cur
 added up by code equals the sum of its prices to the cent.
 
 An alternative names what it offers in one field, `offered`, holding the flights (`kind`
-`flights`: one or more tickets, each with the flights of its journeys, its fare conditions,
-and its offer) or a StayItem (`kind` `stay`), as an item names what
-is wanted. No field of the Trip's parts chooses between two cases by being empty: a budget's
+`flights`: the flights of every journey, stated once) or a Stay (`kind` `stay`: the hotel on
+its dates), as an item names what is wanted, and its fares are of the same `kind`: for flights
+one or more tickets, each naming its journeys, with its fare conditions and its offer; for a
+stay a room on a rate plan, with its offer. No field of the Trip's parts chooses between two cases by being empty: a budget's
 `covers`, a wish's `scope`, and the `kind` of what is wanted and of what is offered each name
 their case.
 

@@ -6,24 +6,28 @@ import json
 import sys
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
-from decimal import Decimal
 
 import pytest
 from conftest import (
+    EVERYTHING,
     ROUND_TRIP,
+    bases_of,
     flights,
     graph,
     journey,
     journeys_of,
     liking,
+    line_of,
+    numbers,
     ordering,
     planned,
     predicate,
+    price_range,
     ranked,
     ranked_stay,
     request,
+    rows_in,
     stay,
-    totals,
     translated,
 )
 from langgraph.checkpoint.memory import InMemorySaver
@@ -45,10 +49,11 @@ from travel_agency.events.planning import PlanProposed, PlanRequested
 
 
 def ids(alternative) -> tuple[str, ...]:
-    offered = alternative.offered
-    if offered.kind == "stay":
-        return (offered.offer.offer_id,)
-    return tuple(ticket.offer.offer_id for ticket in offered.tickets)
+    """The offers' ids of an alternative's first fare."""
+    fare = alternative.fares[0]
+    if fare.kind == "stay":
+        return (fare.offer.offer_id,)
+    return tuple(ticket.offer.offer_id for ticket in fare.tickets)
 
 
 def departures(alternative) -> tuple[date, ...]:
@@ -147,34 +152,85 @@ async def test_a_window_of_a_huge_number_of_days_raises_nothing(model, airline, 
     assert hotels.asked == []
 
 
-# The budget
+# The price range
 
 
-async def test_a_budget_below_every_offer_neither_drops_nor_reorders_an_alternative(
+AT_MOST_1000 = "the total at most 1,000.00 USD, the limit placed on this item"
+
+
+async def test_a_soft_end_of_the_price_range_removes_no_row_and_marks_those_past_it(
     model, airline, hotels
 ):
-    # Whether an alternative is over the item's budget is the Booking agent's judgement.
-    model.rank = lambda lines: [ranked("R16"), ranked("R02", "FLEX")]
+    model.translation = translated(does_not_matter=EVERYTHING)
 
-    without = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
-    below = await planned(graph(model, airline, hotels), request(ROUND_TRIP, budget=500))
-
-    assert min(totals(without.alternatives)) == Decimal("720.00")
-    assert len(below.alternatives) == 16 and below.unavailable_reason is None  # one a row
-    assert below.alternatives == without.alternatives  # every one, in the same order
-    assert below.note == without.note
-    assert "budget on this item: 500.00 USD" in model.asked[-2][1]["item"]  # shown, never applied
-
-    without = await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
-    below = await planned(
-        graph(model, airline, hotels), request(stay(), item=2, budget=100), "[1,2]"
+    plan = await planned(
+        graph(model, airline, hotels), request(ROUND_TRIP, price=price_range(1000))
     )
 
-    assert min(totals(without.alternatives)) == Decimal("210.00")
-    assert len(below.alternatives) == 4 and below.unavailable_reason is None  # one a row
-    assert below.alternatives == without.alternatives
-    assert below.note == without.note
-    assert "budget on this item: 100.00 USD" in model.asked[-2][1]["item"]
+    assert len(plan.alternatives) == 16 and plan.unavailable_reason is None  # one a row
+    asked = model.variables("rank_flights")
+    assert asked["soft"] == (
+        f"- the highest total placed on this item (normal; read as: {AT_MOST_1000} "
+        "(total <= 1,000.00))"
+    )
+    for alternative in plan.alternatives:
+        for fare in alternative.fares:
+            past = fare.total.amount > 1000
+            assert past == (AT_MOST_1000 in fare.breaks + alternative.breaks)
+    # the line of a row with every fare past the limit is marked so
+    assert any(line.endswith(f"breaks: {AT_MOST_1000}") for line in asked["lines"].splitlines())
+    assert "budget on this item: at most 1,000.00 USD (a liking)" in asked["item"]
+
+
+async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_set_aside(
+    model, airline, hotels
+):
+    firm = await planned(
+        graph(model, airline, hotels),
+        request(ROUND_TRIP, price=price_range(at_least=900, firm=("at_least",))),
+    )
+    nothing = await planned(
+        graph(model, airline, hotels),
+        request(ROUND_TRIP, event_id="req-2", price=price_range(500, firm=("at_most",))),
+        "[1,2]",
+    )
+
+    totals_kept = [f.total.amount for a in firm.alternatives for f in a.fares]
+    assert totals_kept and min(totals_kept) >= 900
+    assert model.variables("rank_flights")["hard"] == (
+        "the total at least 900.00 USD, the limit placed on this item (total >= 900.00)"
+    )
+    assert len(nothing.alternatives) == 16  # set aside: the rows stay as they were
+    assert (
+        "No choice of flights met this must of the wishes, so it was set aside: "
+        "the total at most 500.00 USD, the limit placed on this item (total <= 500.00)."
+    ) in nothing.note
+
+
+async def test_a_row_5_past_a_soft_limit_is_kept_by_the_cut_where_one_200_past_is_beaten(
+    model, airline, hotels
+):
+    """One journey, three flights: N1 at 500 in six hours, N2 at 605 in five, N3 at 800 in six.
+    N2 is 5 past the limit of 600 and the fastest, so no other beats it; N3 is 200 past and
+    beaten by N1 on every concern. The limit is a measure, never a cutoff."""
+    airline.slots = [
+        ("N1", "WW", 0, 10, 6, 500),
+        ("N2", "WW", 0, 12, 5, 605),
+        ("N3", "WW", 0, 10, 6, 800),
+    ]
+    one_way = flights(journey("NYC", "LIS", "2026-10-01"))
+
+    plan = await planned(
+        graph(model, airline, hotels, rank_rows=2), request(one_way, price=price_range(600))
+    )
+
+    lines = model.variables("rank_flights")["lines"]
+    assert [line.split(" | ")[2][:4] for line in lines.splitlines()] == ["WWN1", "WWN2"]
+    assert line_of(lines, "R02").endswith(
+        "breaks: the total at most 600.00 USD, the limit placed on this item"
+    )
+    assert "code kept the 2 beaten by no other choice" in plan.note
+    assert "how far each soft requirement is missed" in plan.note
 
 
 # The size of a plan
@@ -237,8 +293,30 @@ async def test_a_plan_of_six_journeys_stays_under_the_size_of_an_event(model, ai
 
     size = len(json.dumps(data_of(plan)).encode())
     assert 0 < len(plan.alternatives) <= CAP and size <= planner_plan.EVENT_BYTES
-    assert "cheapest" in {a.basis for a in plan.alternatives}  # the fastest and best value too
+    assert "cheapest" in bases_of(plan)  # the fastest and best value too
     assert len(airline.searches) == 6 and len(airline.return_searches) == 1  # the two plain ways
+
+
+async def test_a_plan_of_eight_journeys_keeps_its_64_alternatives_by_dropping_spare_fares_first(
+    model, airline, hotels
+):
+    """Four fares an alternative of eight journeys pass the size of an event: the fares holding
+    no basis go first, from the last alternative back, and no alternative is dropped."""
+    airline.slots = [("N1", "WW", 0, 6, 7, 600), ("L1", "LC", 0, 20, 7, 450)]
+
+    plan = await planned(graph(model, airline, hotels), request(every_other_day(8)))
+
+    size = len(json.dumps(data_of(plan)).encode())
+    assert len(plan.alternatives) == 64 and size <= planner_plan.EVENT_BYTES
+    fares = [len(a.fares) for a in plan.alternatives]
+    assert fares[0] == 4 and fares[-1] == 1 and fares == sorted(fares, reverse=True)
+    assert "cheapest" in bases_of(plan)  # the fastest and the best value with it, all nonstop
+    assert "the most fitting in the size of an event" not in plan.note
+    spare = 4 * 64 - sum(fares)
+    assert (
+        f"{spare} fares holding no basis were left out, so that the plan fits in the size of an "
+        "event."
+    ) in plan.note
 
 
 async def test_alternatives_are_dropped_from_the_end_until_the_plan_fits_keeping_the_three(
@@ -250,7 +328,7 @@ async def test_alternatives_are_dropped_from_the_end_until_the_plan_fits_keeping
 
     assert 3 <= len(plan.alternatives) < 16
     assert len(json.dumps(data_of(plan)).encode()) <= 12_000
-    assert {"cheapest", "fastest", "best value"} <= {a.basis for a in plan.alternatives}
+    assert {"cheapest", "fastest", "best value"} <= set(bases_of(plan))
     assert (
         f"The plan holds {len(plan.alternatives)} alternatives, "
         "the most fitting in the size of an event."
@@ -272,30 +350,49 @@ async def test_a_plan_cut_at_its_places_says_how_many_choices_were_open(
     assert "size of an event" not in plan.note
 
 
-async def test_a_plan_cut_at_its_places_counts_the_alternatives_open_where_more_than_the_rows(
+async def test_a_row_ranked_in_one_fare_and_a_basis_in_another_takes_one_place(
     model, airline, hotels, monkeypatch
 ):
-    """Two rows ranked in fares other than those of the cheapest and the best value: 16 rows
-    and those two bases make 18 alternatives."""
+    """Two rows ranked in fares other than those of the cheapest and the best value: each is
+    one alternative, the basis a mark on another of its fares, so the 16 rows fit in 17 places
+    and no sentence on the places is said."""
     monkeypatch.setattr(planner_plan, "CAP", 17)
     model.rank = lambda lines: [ranked("R16", "FLEX"), ranked("R06", "BASIC out, FLEX back")]
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    assert len(plan.alternatives) == 17
+    assert len(plan.alternatives) == 16
+    assert {"cheapest", "best value"} <= set(bases_of(plan))
+    assert "the most a plan holds" not in (plan.note or "")
+
+
+async def test_the_places_of_a_plan_cut_after_the_rows_shown_are_full_and_hold_the_bases(
+    model, airline, hotels, monkeypatch
+):
+    """Of 16 rows, 4 shown, each ranked in its FLEX fare: a row shown holding a basis in
+    another fare takes one place, the fill leaves a place for each basis not yet in the plan,
+    and the 10 places are full."""
+    monkeypatch.setattr(planner_plan, "CAP", 10)
+    model.rank = lambda lines: [ranked(code, "FLEX") for code in rows_in(lines)]
+
+    plan = await planned(graph(model, airline, hotels, rank_rows=4), request(ROUND_TRIP))
+
+    assert len(plan.alternatives) == 10
+    assert len({numbers(a) for a in plan.alternatives}) == 10  # one alternative a row
+    assert {"cheapest", "fastest", "best value"} <= set(bases_of(plan))
     assert (
-        "The plan holds 17 alternatives, the most a plan holds, of 18 choices of flights open."
+        "The plan holds 10 alternatives, the most a plan holds, of 16 choices of flights open."
         in plan.note
     )
 
 
 def test_fewer_places_than_bases_keep_the_first_bases_listed_and_no_other_alternative():
-    # `kept` reads only whether an entry is a basis: a name stands in for each alternative.
+    # `kept` reads only whether an entry is a basis: a name stands in for each choice.
     names = ["other 1", "basis 1", "other 2", "basis 2", "basis 3"]
     entries = [planner_plan.Entry(name, name.startswith("basis")) for name in names]
 
     def kept(n: int) -> list[str]:
-        return [entry.alternative for entry in planner_plan.kept(entries, n)]
+        return [entry.placed for entry in planner_plan.kept(entries, n)]
 
     assert kept(2) == ["basis 1", "basis 2"]
     assert kept(4) == ["other 1", "basis 1", "basis 2", "basis 3"]
@@ -497,7 +594,8 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
     assert (plan.causationid, plan.correlationid) == ("req-1", "req-1")
     assert plan.partitionkey == "[1,2]"  # the trip and the item, read from the plan itself
     assert PlanProposed.model_validate(plan.data).alternatives  # a valid contract, on the wire
-    assert isinstance(plan.data["alternatives"][0]["total"]["amount"], str)  # money as text
+    # money as text
+    assert isinstance(plan.data["alternatives"][0]["fares"][0]["total"]["amount"], str)
 
 
 async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_never_valid(
@@ -526,7 +624,8 @@ async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_ne
         produces=eda.produces(PlanProposed),
         source="PlannerAgent",
     )
-    data = {**data_of(request(ROUND_TRIP)), "budget": {"amount": "1e30", "currency": "USD"}}
+    too_large = {"at_most": {"amount": {"amount": "1e30", "currency": "USD"}, "firm": True}}
+    data = {**data_of(request(ROUND_TRIP)), "price": too_large}
     asked = WireEvent(
         id="req-1", type=PLAN_REQUESTED, source="RequestTripScript", data=data, partitionkey="[1,1]"
     )

@@ -43,7 +43,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | W1 slice 1: the `planning.PlanRequested` to `planning.PlanProposed` round trip, decoupled
 | Demo script as planning's caller (the Booking agent's stand-in), the plain Planner (a loop
   over LiteLLM answering a plan request for one flights item with the plan's shape, one
-  alternative and no offers), `EventBroker` port,
+  alternative of one fare and no offers, typed by its answer class as `response_format`),
+  `EventBroker` port,
   Kafka adapter (one topic per context, per-key lanes with watermark commits, a null record key
   until ch 2), audit consumer (subscribed to each type by its constant until ch 4's
   context-prefix subscriptions), first compose file
@@ -300,7 +301,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   option, from the alternatives copied into the Trip
   (`FlightReserved` for a ticket, naming its airline and the airline's order, `HotelReserved` for a stay item,
   `ReservationFailed` naming the item, `CarReserved`, holds with an expiry,
-  the fallback a fixed rule: the stay item's backup where one exists, and otherwise the
+  the fallback a fixed rule: the backup of the chosen stay fare where one exists, and otherwise the
   customer steers a partial re-plan; the customer is told of the failed hold in both cases);
   the partial re-plan on items (an item kept is one whose reservation stands, and only the
   other items are planned again), and an item added to a reserved trip, reserved alone: both

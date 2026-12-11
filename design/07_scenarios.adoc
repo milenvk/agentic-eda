@@ -319,7 +319,7 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 *The lesson.* A practice, not a frequency claim, as a human agent would draw it from one case.
 The experiential Observer writes under `/trips/*/paris/hotel`: a hotel offer flagged as the last
 room was gone by the time the customer chose; when a hotel offer is flagged last room, carry a
-backup hotel on the stay item and tell the customer the offer's validity. The lesson is filed
+backup hotel on the stay fare and tell the customer the offer's validity. The lesson is filed
 where it was learned, and the path scoping keeps one case to a local practice, not a global
 rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, S1).
 
@@ -327,7 +327,7 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 
 . *David asks for the 8th on similar dates.* Trip 4 is `QFREML`. The Planner hydrates the
   lesson at wake-up (its `Hydration` port), and its stays specialist puts forward the 8th
-  room, flagged last room, with a backup in the 16th on the stay item. The scoping turn, the
+  room, flagged last room, with a backup in the 16th on its stay fare. The scoping turn, the
   proposing turn, and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
 . *David is slow too, and the hotel fails the same way.* After his selection the rates, the
   barrier, and the flight's hold run as in the first run, and `booking.ReservationFailed` is
@@ -335,7 +335,7 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
   without asking: `booking.HotelReserved`, told to David next. The run ends with trip 4
   reserved. The world did not change; the handling did.
 
-*What the design supplies:* a rooms-left field on hotel inventory; a backup on the stay item;
+*What the design supplies:* a rooms-left field on hotel inventory; a backup on the stay fare;
 the reservation step falling back to a backup on failure; `booking.ReservationFailed` naming
 the item; hold expiry as a reservation status; a partial re-plan in which every item with a
 standing reservation is kept and only the other items are planned again; one negotiation

@@ -24,7 +24,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from travel_agency.events.planning import Money
+from travel_agency.events.planning import PriceRange
 
 OPS = ("==", "!=", "<", "<=", ">", ">=", "in", "not_in")
 EQUALITY = ("==", "!=", "in", "not_in")  # the only operators of a field of codes
@@ -172,9 +172,20 @@ def with_weekday(day: date) -> str:
     return f"{day:%a} {day.isoformat()}"
 
 
-def budget_line(budget: Money | None) -> str:
-    """The budget placed on the item, as the item's text lists it."""
-    return f"budget on this item: {f'{budget.amount:,.2f} {budget.currency}' if budget else 'none'}"
+def price_line(price: PriceRange | None) -> str:
+    """The price range placed on the item, as the item's text lists it: its highest total,
+    then its lowest, each a liking or firm, such as "budget on this item: at most 600.00 EUR
+    (a liking), at least 300.00 EUR (firm)", and "none" where no range is placed."""
+    if price is None:
+        return "budget on this item: none"
+    ends = [("at most", price.at_most), ("at least", price.at_least)]
+    said = [
+        f"{words} {limit.amount.amount:,.2f} {limit.amount.currency} "
+        f"({'firm' if limit.firm else 'a liking'})"
+        for words, limit in ends
+        if limit is not None
+    ]
+    return f"budget on this item: {', '.join(said)}"
 
 
 def terms_text(offered: Iterable[tuple[str, str, str]]) -> str:

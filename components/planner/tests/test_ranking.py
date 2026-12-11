@@ -11,6 +11,7 @@ from planner.ranking import (
     RANKED_AT_MOST,
     Ranked,
     Ranking,
+    broken,
     gives_up,
     listing,
     marks,
@@ -138,6 +139,29 @@ def test_code_marks_a_row_with_each_soft_requirement_broken_naming_the_fares_whe
         marks(row, wishes.soft_predicates(), passes) == "breaks: at most 200 (FLEX only); nonstop"
     )
     assert marks(clean, wishes.soft_predicates(), passes) == "breaks: nothing"
+
+
+def test_each_fare_of_a_row_is_read_for_every_liking_broken_by_it_by_the_test_of_the_marks():
+    price = Field("item", "total", "money", "the price", lambda t: t["price"])
+    stops = Field("journey", "stops", "integer", "the stops", lambda t: t["stops"])
+    schema = Schema([price, stops], journeys=1, values={("stops", 0): {0, 1}})
+
+    def soft(field: str, op: str, value: str, reading: str, level: str) -> SoftText:
+        tested = PredicateText(level=level, journey=None, field=field, op=op, values=[value], reading=reading)  # fmt: skip
+        return SoftText(text=reading, importance="normal", predicate=tested)
+
+    likings = [soft("total", "<=", "200", "at most 200", "item"), soft("stops", "==", "0", "nonstop", "journey")]  # fmt: skip
+    wishes = read(Translation(hard=[], soft=likings, order=[], does_not_matter=[]), schema, ())
+
+    def passes(predicate):
+        return lambda t: predicate.holds(predicate.field.get(t))
+
+    row = Row("a", {"BASIC": {"price": 15_000, "stops": 1}, "FLEX": {"price": 25_000, "stops": 1}})
+    clean = Row("b", {"BASIC": {"price": 15_000, "stops": 0}})
+
+    # the same test as the marks', on every fare of the row, in the order of the likings
+    assert broken(row, wishes.soft_predicates(), passes) == {"BASIC": ["nonstop"], "FLEX": ["at most 200", "nonstop"]}  # fmt: skip
+    assert broken(clean, wishes.soft_predicates(), passes) == {"BASIC": []}
 
 
 def test_a_soft_requirement_read_in_no_words_is_named_by_its_expression():

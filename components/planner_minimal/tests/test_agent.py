@@ -6,6 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from agentic_eda.broker import WireEvent
 from planner_minimal import agent
@@ -13,47 +14,63 @@ from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 
 FAKE_ALTERNATIVES = [
     {
-        "basis": "other",
         "label": "best value",
         "rationale": "Nonstop to Madrid, three days there, then on to Lisbon and home.",
         "offered": {
             "kind": "flights",
-            "tickets": [
+            "journeys": [
                 {
-                    "journeys": [
+                    "journey": 1,
+                    "segments": [
                         {
-                            "journey": 1,
-                            "segments": [
-                                {
-                                    "carrier": "WW",
-                                    "number": "421",
-                                    "origin": "JFK",
-                                    "destination": "MAD",
-                                    "departs": "2027-05-10T08:30:00Z",
-                                    "arrives": "2027-05-10T15:40:00Z",
-                                }
-                            ],
+                            "carrier": "WW",
+                            "number": "421",
+                            "origin": "JFK",
+                            "destination": "MAD",
+                            "departs": "2027-05-10T08:30:00Z",
+                            "arrives": "2027-05-10T15:40:00Z",
                         }
                     ],
-                    "fare_conditions": "exchange for 150, no refund",
-                    "offer": None,
                 }
             ],
         },
-        "total": {"amount": "1840.00", "currency": "USD"},
+        "breaks": [],
+        "fares": [
+            {
+                "kind": "flights",
+                "tickets": [
+                    {
+                        "journeys": [1],
+                        "fare_conditions": "exchange for 150, no refund",
+                        "offer": None,
+                    }
+                ],
+                "total": {"amount": "1840.00", "currency": "USD"},
+                "bases": [],
+                "breaks": [],
+            }
+        ],
     }
 ]
 FAKE_REPLY = json.dumps({"alternatives": FAKE_ALTERNATIVES})
 
 
+class Calls(list):
+    """The calls made to the fake model; `reply`, where set, is the text of its answer."""
+
+    reply: str | None = None
+
+
 @pytest.fixture
 def llm(monkeypatch):
     """Replace litellm.acompletion with a deterministic fake and record the call."""
-    calls = []
+    calls = Calls()
 
     async def fake_acompletion(*, model, messages, response_format=None, **settings):
-        calls.append({"model": model, "messages": messages, "response_format": response_format, **settings})
-        message = SimpleNamespace(content=FAKE_REPLY)
+        calls.append(
+            {"model": model, "messages": messages, "response_format": response_format, **settings}
+        )
+        message = SimpleNamespace(content=calls.reply or FAKE_REPLY)
         return SimpleNamespace(choices=[SimpleNamespace(message=message)])
 
     monkeypatch.setattr(agent.litellm, "acompletion", fake_acompletion)
@@ -82,16 +99,54 @@ async def test_replies_with_a_plan_carrying_the_request_id(broker, llm):
 
 
 def test_the_plan_has_the_shape_of_every_later_chapter():
-    """One alternative for one flights item, and no offers: the contract of chapter 2."""
+    """One alternative of one fare for one flights item, and no offers: the contract of chapter 2."""
     from travel_agency.events.planning import Alternative
 
     (alternative,) = [Alternative.model_validate(a) for a in FAKE_ALTERNATIVES]
-    assert alternative.offered.kind == "flights"
+    assert alternative.offered.kind == "flights" and len(alternative.fares) == 1
     asked = agent.PROMPT.format(request="")
     assert "offered" in asked and '"kind": "flights"' in asked
-    assert '"tickets": [' in asked and '"journeys": [' in asked and '"journey": 1' in asked  # the contract's shape
+    assert '"fares": [' in asked and '"tickets": [' in asked and '"bases": []' in asked
+    assert '"journeys": [' in asked and '"journey": 1' in asked  # the contract's shape
+    assert '"basis"' not in asked and '"total": {' in asked
     assert "one ticket covering every journey" in asked
     assert "booking" not in asked.lower()
+
+
+async def test_the_answer_is_read_by_its_typed_class_from_the_providers_structured_output(broker, llm):  # fmt: skip
+    """The typed class is the request's `response_format`, so the provider answers with JSON of
+    its schema alone, and the answer is read by the class: the plan published is its dump."""
+    await agent.plan(broker, plan_requested())
+
+    (call,) = llm
+    schema = call["response_format"].model_json_schema()
+    assert set(schema["properties"]) == {"alternatives"} and "oneOf" not in json.dumps(schema)
+    (reply,) = broker.published
+    assert reply.data["alternatives"][0]["fares"][0]["total"] == {"amount": "1840.00", "currency": "USD"}  # fmt: skip
+
+
+@pytest.mark.parametrize("said", [f"```json\n{FAKE_REPLY}\n```", f"Here is the plan: {FAKE_REPLY}"], ids=["fenced", "prefixed"])  # fmt: skip
+async def test_an_answer_of_text_around_the_json_is_refused_by_the_typed_class_and_nothing_is_published(broker, llm, said):  # fmt: skip
+    llm.reply = said
+
+    with pytest.raises(ValidationError, match="Invalid JSON"):
+        await agent.plan(broker, plan_requested())
+
+    assert broker.published == []  # the broker delivers the request again
+
+
+async def test_an_answer_refused_by_the_contract_is_refused_by_the_typed_class_and_nothing_is_published(broker, llm):  # fmt: skip
+    """The answer's class runs the contract's own check of an alternative: a fare whose one
+    ticket leaves a journey of the flights uncovered is no plan."""
+    (alternative,) = json.loads(FAKE_REPLY)["alternatives"]
+    second = {"journey": 2, "segments": [{**alternative["offered"]["journeys"][0]["segments"][0], "number": "422", "origin": "MAD", "destination": "LIS"}]}  # fmt: skip
+    alternative["offered"]["journeys"].append(second)  # the ticket still covers journey 1 alone
+    llm.reply = json.dumps({"alternatives": [alternative]})
+
+    with pytest.raises(ValidationError, match="journey 2 is covered by no ticket"):
+        await agent.plan(broker, plan_requested())
+
+    assert broker.published == []
 
 
 async def test_reasons_over_the_request_with_the_configured_model(broker, llm):
@@ -100,7 +155,7 @@ async def test_reasons_over_the_request_with_the_configured_model(broker, llm):
     (call,) = llm
     assert call["model"] == "test-model"
     assert "Lisbon" in call["messages"][0]["content"]
-    assert call["response_format"] == {"type": "json_object"}
+    assert call["response_format"] is agent.Proposal  # the provider's structured output
     assert call["num_retries"] == 2
     assert "temperature" not in call and "api_base" not in call
 

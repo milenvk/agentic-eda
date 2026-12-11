@@ -186,3 +186,41 @@ def test_a_plan_with_no_place_left_is_filled_with_nothing():
 
 def test_with_no_other_row_open_nothing_is_added_and_nothing_is_left_out():
     assert fill(PLACED, [], 64, Toy()) == ([], True)
+
+
+# The places kept for the bases not yet in the plan
+
+
+def row(choice: dict) -> str:
+    """A toy choice's row: its name, a variant of a row being named after it, as "A fare"."""
+    return choice["name"].split()[0]
+
+
+def test_the_fill_leaves_free_a_place_for_each_basis_not_yet_in_the_plan():
+    others = [choice("A", "noon", price=110), choice("B", "evening", price=120)]
+    basis = choice("X", "night", "LC", price=90)  # placed after the fill
+
+    added, covered = fill(PLACED, others, 3, Toy(), then=[basis], row=row)
+
+    assert names(added) == ["A"]  # three places: P, A, and the basis's
+    assert not covered  # the evening is left out
+
+
+def test_a_row_of_a_basis_added_by_the_fill_takes_its_own_place():
+    others = [choice("X", "noon", price=110), choice("B", "evening", price=120)]
+    basis = choice("X fare", "noon", price=90)  # another variant of row X
+
+    added, covered = fill(PLACED, others, 3, Toy(), then=[basis], row=row)
+
+    assert names(added) == ["X", "B"]  # X's place was kept for it: the places are full
+    assert covered
+
+
+def test_whether_every_value_missing_is_in_the_plan_is_decided_with_the_bases_placed():
+    others = [choice("A", "noon", price=110), choice("B", "evening", price=120)]
+    basis = choice("X", "evening", "LC", price=90)  # it brings the evening, and LC
+
+    added, covered = fill(PLACED, others, 3, Toy(), then=[basis], row=row)
+
+    assert names(added) == ["A"]
+    assert covered  # the evening is in the plan, by the basis's row

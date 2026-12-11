@@ -8,10 +8,10 @@ pull one workflow out of the record afterwards.
 import asyncio
 from datetime import date
 
-from request_trip import SOURCE, journey, new_trip_id, plan_request, request_plans, show_plans, wishes
+from request_trip import SOURCE, at_most, journey, new_trip_id, plan_request, request_plans, show_plans, wishes
 
 from agentic_eda.connect import event_broker
-from travel_agency.events.planning import Child, FlightsWanted, Money, PlanRequested, StayWanted
+from travel_agency.events.planning import Child, FlightsWanted, PlanRequested, StayWanted
 
 
 def nairobi_trip() -> list[PlanRequested]:
@@ -26,7 +26,7 @@ def nairobi_trip() -> list[PlanRequested]:
     stay = StayWanted(kind="stay", city="NBO", check_in=date(2027, 7, 2), check_out=date(2027, 7, 9), rooms=1)  # fmt: skip
     return [
         plan_request(trip_id, 1, flights, 1, wishes("Price matters more than speed."), []),
-        plan_request(trip_id, 2, stay, 1, wishes("Close to wildlife, somewhere calm."), [], Money(amount=1500, currency="USD")),  # fmt: skip
+        plan_request(trip_id, 2, stay, 1, wishes("Close to wildlife, somewhere calm."), [], at_most(1500)),  # fmt: skip
     ]
 
 
