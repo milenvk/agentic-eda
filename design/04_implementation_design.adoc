@@ -1722,6 +1722,41 @@ five items, with the answers fixed in code before any run):
     11, and 18. Filled back for difference from the rows kept: 80, 83, and 84; and 2, 10,
     and 17. More rows for the ranking moved the six right answers down, and the shorter form
     did as well with fewer constants, so it was built.
+** The ranking and translation prompts corrected to describe the cut as built (2026-12-11):
+   no soft predicate removes a choice. The ranking prompts had stated that code first kept
+   only the choices meeting the soft requirements applied, and the translation prompts that
+   code narrowed a large set by the predicates of high and normal importance. The ranking
+   prompts now state that code keeps every choice beaten by no other on price, convenience,
+   and the soft requirements together, and their line on the soft requirements applied by
+   code, none in every request, is gone; the translation prompts state that code removes no
+   option for a soft predicate and marks each option with every soft predicate broken by it.
+   Measured on one day on Claude Haiku 5.5, the same code with each set of texts, three runs a
+   case, the right answer first, in the first ten, and in the plan: the old texts 68, 83, and
+   84 of 84 on the 28 cases, and 4, 13, and 13 of 18 on the six; the new texts 67, 83, and 84,
+   and 0, 14, and 14. A median of 18 and 18.5 rows ranked on the 28 cases; about 12,700 and
+   13,000 input tokens and 800 output tokens an item. The new texts were kept by a limit fixed
+   before the run: first place on the 28 cases at most 3 of 84 lower, and the six cases in the
+   first ten at most 2 of 18 lower.
+*** With each set of texts, 4 of the 102 translations failed, and the run continued with no
+    translation: three answers wrapped in a tool call's envelope, and one holding a list as a
+    string. No translation failed on the day before. The failures fell on whole cases and
+    moved the counts: with the old texts, all three runs of one of the six, each of them
+    first with no translation (three of the four first places on the six), and one run of
+    another case; with the new texts, all three runs of a case first in every run with the old
+    texts. On the translated runs alone, the old texts put the right answer first in 68 of 83
+    runs on the 28 cases and 1 of 15 on the six, and the new texts in 66 of 80 and 0 of 18.
+*** On that day the old texts ranked lower than on the day before (80, 83, and 84; and 4,
+    17, and 18), on the same texts and with code giving the same plans and the same prompts
+    on 890 replayed requests. The day's answers held about a third of the output tokens of
+    the day before (800 against 2,700 an item), with about the same median of rows ranked
+    (18 against 18.5). So the two sets of texts were compared within one day.
+** One search of eight journeys on the real simulators (2026-12-11; the Planner's supplier
+   search alone, with no model in the loop; eight journeys back and forth, one every two days;
+   three runs each). London and Lisbon: the one request for all eight journeys returned 47,142
+   offers in 7.7 to 8.0 seconds, and the whole search, with its eight one-way requests, took
+   at most 8.0 seconds. New York and San Francisco: 16,738 offers in about 2.6 seconds, and
+   at most 2.8 seconds in all. Every request completed inside the airline client's timeout of
+   30 seconds.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

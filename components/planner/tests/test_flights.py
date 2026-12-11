@@ -266,7 +266,7 @@ async def test_the_translation_is_shown_the_item_its_fares_the_schema_and_the_wi
     assert "Values: 1, 2." in asked["schema"]
     text = render("translate_flights", **asked)
     assert "write no predicate and no order key from it" in text  # a budget is no filter
-    assert "is LOW: code never removes a candidate for a low requirement" in text  # the known miss
+    assert "is LOW: the later step is shown that it matters less." in text  # the known miss
     assert "A TICKET is" in text and "one ticket or several" in text
     # no way of buying said cheaper
     assert "booking" not in text.lower() and "cheaper than" not in text and "costs less" not in text

@@ -39,7 +39,6 @@ RANK_VARIABLES = (
     "hard",
     "set_aside",
     "soft",
-    "applied",
     "order",
     "dismissed",
     "open",
