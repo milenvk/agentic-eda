@@ -1196,8 +1196,7 @@ before ch 2: that
 `ainvoke` on a compiled graph accepts the request under a field found by type, and that the
 wrapper `produces` returns for several classes is accepted as
 `response_format` by the readers' four model choices; before ch 3, confirmed on
-google-adk 2.13.0 with litellm 1.101.0 and mcp 2.2.0 (ADK's extras cap litellm below 1.106.3,
-and litellm's tool path imports `mcp`, so both are pinned beside it): ADK's host
+google-adk 2.13.0 with litellm 1.101.0 and mcp 2.2.0: ADK's host
 (`get_fast_api_app`) accepts the activator's lifespan but exposes no handle to its own session
 service, so the activator runs its own `Runner` on its own session service inside that
 lifespan, and the host's dev UI keeps sessions of its own; a custom `BaseAgent` reads the typed
@@ -1472,10 +1471,11 @@ what each agent requires of a model, and which models were measured on which ste
   rule: the agents ask different things of a model. Two settings are the same in all three
   only because LiteLLM needs them told: `num_retries=2` (LiteLLM retries nothing unless
   told) and `drop_params=True`. The Booking agent sets an output limit of 16,000 tokens,
-  the value of its measurements below (LiteLLM's default for Claude, 4,096, is less than
-  the proposing turn's reasoning alone used), leaves reasoning at the model's default, as
-  its measurements ran (reasoning is billed as output). No agent asks a provider for one tool
-  call at a time: the setting reaches two routes of four, and nothing rests on it, since the
+  the value of its measurements below (LiteLLM's default is 4,096 tokens for a Claude model
+  missing from its table, and the model's whole output limit for a model in it), leaves
+  reasoning at the model's default, as its measurements ran (reasoning is billed as output).
+  No agent asks a provider for one tool call at a time: the setting reaches two routes of
+  four, and nothing rests on it, since the
   Trip's own rules refuse a second proposal or a question after a proposal. The Planner and `FrontDesk` set the limits of their own steps in their
   own set-up code, stated in their components. A temperature depends on the model more than
   on the agent (Claude's current models refuse one), so an agent sends none unless the
@@ -1492,7 +1492,9 @@ what each agent requires of a model, and which models were measured on which ste
   check is a lookup and not an observation: an argument listed for a route may still be
   left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
-  each provider, and on a local Ollama). The retries need the package `tenacity`: without
+  each provider, and on a local Ollama. On LiteLLM 1.106.2 every request below was captured
+  before sending, a stand-in answered in place of every provider, Ollama included, and the
+  retries were counted on those captures). The retries need the package `tenacity`: without
   it LiteLLM retries nothing and still reports two retries, so every component setting
   `num_retries` names `tenacity` among its own dependencies, and a unit test counts the
   requests of a failing stand-in. With it, a failing call is sent three times on
@@ -1504,8 +1506,12 @@ what each agent requires of a model, and which models were measured on which ste
   temperature is sent where none is set, except on `gemini/`, where LiteLLM adds one.
   A request for one tool call at a time arrives on `openai/` and `anthropic/` alone, which
   is why no agent sends it. The Planner's
-  `response_format` arrives on all four routes, each in its own form; on `anthropic/` it
-  becomes a forced tool call.
+  `response_format` arrives on all four routes, each in its own form. On `anthropic/` it is
+  sent as Claude's own structured output (`output_format`, with the beta header
+  `structured-outputs-2025-11-13`) for a model listed in LiteLLM's table with
+  `supports_native_structured_output`, as Claude Haiku 5.5 is. For a Claude model listed
+  without that flag, or missing from the table, it is sent as a tool, forced unless reasoning
+  is on or the model takes no forced tool call.
 * **A model call that raises** (a provider down, a rate limit, a model not found) is tried
   again twice, then sent to the agent's fallback model where one is set (the fallback
   receives the same request, in its own route's shape). When every model of the chain has
@@ -1657,6 +1663,10 @@ five items, with the answers fixed in code before any run):
    filter 0, a soft filter 2, the cut 1, an unusable answer 1, and the model's ranking 11.
 ** The ranking step alone, given 20 to 200 rows holding the right one, put it first in 81 to
    93 percent of calls with no clear fall as the rows grew, on two runs a case.
+** The runs on Claude Haiku 5.5 in this record, the comparison of the prompt texts on
+   2026-12-11 included, asked for the typed answer as a forced tool call, because LiteLLM
+   1.101.0 did not list the model; on LiteLLM 1.106.2, which lists it, the typed answer is
+   asked for as Claude's own structured output.
 ** The same pipeline at 60 rows on Claude Haiku 5.5 (2026-12-09, the same cases, three runs
    a case): the right answer first in 92 percent of runs, in the first ten in 96, in the first
    thirty in every run, and absent in none; two model calls, about 17 seconds, and 0.3 cents an
@@ -1750,6 +1760,15 @@ five items, with the answers fixed in code before any run):
     on 890 replayed requests. The day's answers held about a third of the output tokens of
     the day before (800 against 2,700 an item), with about the same median of rows ranked
     (18 against 18.5). So the two sets of texts were compared within one day.
+** The typed answer asked for as Claude's own structured output (2026-12-11, LiteLLM 1.106.2,
+   the new texts, Claude Haiku 5.5). The translation step alone, ten runs of each of the 34
+   cases: 340 of 340 answers valid. The whole evaluation, three runs a case: the right answer
+   first, in the first ten, and in the plan in 78, 84, and 84 of 84 on the 28 cases, and 5, 17,
+   and 18 of 18 on the six; no translation failed and no answer was unusable; a median of 18.5
+   rows ranked on the 28 cases; about 13,800 input and 2,650 output tokens and 15 seconds an
+   item. The counts and the output tokens are close to those of 2026-12-10 (80, 83, and 84;
+   4, 17, and 18; 2,700 output tokens an item), and far from the runs of the same morning
+   (800 output tokens an item).
 ** One search of eight journeys on the real simulators (2026-12-11; the Planner's supplier
    search alone, with no model in the loop; eight journeys back and forth, one every two days;
    three runs each). London and Lisbon: the one request for all eight journeys returned 47,142
@@ -1801,7 +1820,11 @@ sent no context size, and a proposing request is cut with no error.
   versions**, unit tests, and the component's own model where it has one (its aggregate,
   prompts, graph, tools, clients, store schema), which no other component imports (Three
   Packages, above). A component's image carries only its own dependencies; one
-  framework's agent never drags another's.
+  framework's agent never drags another's. The Booking agent pins `google-adk` 2.16.1 with
+  `litellm` 1.106.2 and `mcp` 2.3.0 beside it: ADK's extras cap `litellm` below 1.106.3, a
+  cap tied by ADK's change log to a compromised `litellm` release, and `litellm`'s tool path
+  imports `mcp`. Wherever `litellm` is pinned, it is pinned at 1.106.2, the newest release
+  under that cap.
 * `starter/`: the smallest application on the library, for a reader starting their own
   (Three Packages, above): its own package, Dockerfile, pyproject, compose file, test, and
   README, with no import of `travel_agency`.

@@ -1263,7 +1263,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   class in its `produces`
   (`04_implementation_design.adoc`, The Agent Activator). Its checkpoint is private to the
   graph, kept under the request's key, and a new request for the item starts from a clean
-  state; its hydration port is empty until ch 6's
+  state. Of the Planner's own classes, its checkpointer restores only those listed by the
+  Planner, beside LangGraph's own safe types. Its hydration port is empty until ch 6's
   compose file selects the `SemanticViewStore` adapter. From ch 7 its own request type is
   declared interrupting for its key: a newer request for the same item arriving mid-run is taken from
   the lane's pending queue between steps, the run is abandoned, the older request is answered

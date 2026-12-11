@@ -15,12 +15,19 @@ from conftest import (
     graph,
     journey,
     journeys_of,
+    liking,
+    ordering,
     planned,
+    predicate,
     ranked,
+    ranked_stay,
     request,
     stay,
     totals,
+    translated,
 )
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.event_hooks import register_serde_event_listener
 
 from agentic_eda import connect, console, eda
 from agentic_eda.activator import Activator
@@ -346,6 +353,45 @@ async def test_a_new_request_for_the_same_item_starts_from_a_clean_state(model, 
     assert first.alternatives == []
     assert second.unavailable_reason is None
     assert journeys_of(second.alternatives[0])[0].segments[0].origin == "YTO"  # on the same thread
+
+
+async def test_its_checkpointer_refuses_none_of_the_classes_held_by_its_state(
+    model, airline, hotels
+):
+    """Each item runs twice on one thread, so the second run restores the first one's state.
+    The checkpointer of the graph as built refuses every class of the Planner's own not listed
+    in `CHECKPOINTED`: no class may be refused, and the plans must equal those of the same
+    graph on a plain `InMemorySaver()`, which restores any class."""
+    model.translation = translated(
+        hard=[predicate("arrival_time", "<=", "22:00", reading="we must land by 22:00")],
+        soft=[liking("nonstop", "high", predicate("stops", "==", "0"))],
+        order=[ordering("price")],
+    )
+    model.rank = lambda lines: [ranked("R01"), ranked("R02", "FLEX", "dearer")]
+    model.stays_translation = translated(hard=[predicate("stars", ">=", "4")])
+    model.rank_stays = lambda lines: [ranked_stay("R01")]
+
+    async def each_item_twice(permissive: bool) -> list:
+        plans = []
+        for wanted, item in ((ROUND_TRIP, 1), (stay(), 2)):
+            compiled, asked = graph(model, airline, hotels), request(wanted, item=item)
+            if permissive:
+                compiled.checkpointer = InMemorySaver()  # the same graph, on LangGraph's default
+            await planned(compiled, asked, f"[1,{item}]")
+            plans.append(await planned(compiled, asked, f"[1,{item}]"))
+        return plans
+
+    events: list = []
+    unregister = register_serde_event_listener(events.append)
+    try:
+        as_built = await each_item_twice(permissive=False)
+    finally:
+        unregister()
+
+    # A refused class comes back as its data, and pydantic rebuilds it, so the plans alone
+    # cannot show a refusal: LangGraph's event can.
+    assert [event for event in events if event["kind"] == "msgpack_blocked"] == []
+    assert as_built == await each_item_twice(permissive=True)
 
 
 async def test_what_is_known_of_the_trip_reaches_the_translation_as_its_context(
