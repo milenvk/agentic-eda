@@ -47,7 +47,8 @@ def flights_funnel(
     """The flights specialist's code between the two model calls, in order."""
     splits = candidates.splits(len(request.wanted.journeys))
     grouped = by_group(offers)
-    wishes = read(translation, flights.schema(request, splits, grouped), flights.VOCABULARY)
+    schema = flights.schema(request, splits, grouped)
+    wishes = read(translation, schema, flights.VOCABULARY, request.price)
     # A wish naming the number of tickets: each number of tickets keeps its cheapest, a row of
     # its own.
     named = [p.field.name for p in wishes.soft_predicates()] + [k.field.name for k in wishes.keys]
@@ -111,7 +112,7 @@ def stays_funnel(
 ) -> Funnel:
     """The stays specialist's code between the two model calls, in order."""
     facts = Stays(request, offers)
-    funnel = Funnel(read(translation, facts.schema(), stays.VOCABULARY), facts)
+    funnel = Funnel(read(translation, facts.schema(), stays.VOCABULARY, request.price), facts)
 
     def passing(kept, predicate):
         test = facts.passes(predicate)

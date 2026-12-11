@@ -20,6 +20,7 @@ from conftest import (
     THREE,
     flights,
     graph,
+    holding,
     journey,
     journeys_of,
     liking,
@@ -31,7 +32,6 @@ from conftest import (
     ranked,
     request,
     rows_in,
-    shape,
     tickets_of,
     totals,
     translated,
@@ -257,16 +257,17 @@ async def test_one_return_ticket_cheaper_than_its_one_way_tickets_is_the_plans_f
 ):
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
+    cheapest, fare = holding(plan, "cheapest")
     # 0.9 of 800
-    assert numbers(cheapest) == ("C1", "C1") and cheapest.total.amount == Decimal("720.00")
-    (ticket,) = cheapest.offered.tickets  # one ticket covering both journeys, with its one offer
-    assert shape(cheapest) == [[1, 2]] and ticket.offer.offer_id.startswith("R-")
+    assert numbers(cheapest) == ("C1", "C1") and fare.total.amount == Decimal("720.00")
+    (ticket,) = fare.tickets  # one ticket covering both journeys, with its one offer
+    assert ticket.journeys == [1, 2] and ticket.offer.offer_id.startswith("R-")
     assert (
         ticket.offer.price.amount == Decimal("720.00")
         and ticket.fare_conditions == "exchange for 150, no refund"
     )
-    assert [len(j.segments) for j in ticket.journeys] == [2, 2]  # C1 changes planes both ways
+    # C1 changes planes both ways
+    assert [len(j.segments) for j in cheapest.offered.journeys] == [2, 2]
 
 
 async def test_two_one_way_tickets_of_two_airlines_each_carry_their_own_offer(
@@ -282,11 +283,11 @@ async def test_two_one_way_tickets_of_two_airlines_each_carry_their_own_offer(
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert plan.alternatives and {tickets_of(a) for a in plan.alternatives} == {2}
-    for alternative in plan.alternatives:
-        assert shape(alternative) == [[1], [2]]
-        out, back = alternative.offered.tickets
+    for fare in (f for a in plan.alternatives for f in a.fares):
+        out, back = fare.tickets
+        assert (out.journeys, back.journeys) == ([1], [2])
         assert out.offer.offer_id != back.offer.offer_id
-        assert alternative.total.amount == out.offer.price.amount + back.offer.price.amount
+        assert fare.total.amount == out.offer.price.amount + back.offer.price.amount
 
 
 async def test_a_return_ticket_with_a_one_way_ticket_between_its_journeys_is_the_plans_flights(
@@ -301,16 +302,15 @@ async def test_a_return_ticket_with_a_one_way_ticket_between_its_journeys_is_the
 
     plan = await planned(graph(model, airline, hotels), request(THREE))
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    assert shape(cheapest) == [[1, 3], [2]] and numbers(cheapest) == ("C1", "C1", "C1")
-    around, between = cheapest.offered.tickets
+    cheapest, fare = holding(plan, "cheapest")
+    assert numbers(cheapest) == ("C1", "C1", "C1")
+    around, between = fare.tickets
+    assert (around.journeys, between.journeys) == ([1, 3], [2])
     assert around.offer.offer_id.startswith("R-") and around.offer.price.amount == Decimal("720.00")
-    assert [j.segments[0].origin for j in around.journeys] == ["NYC", "LIS"]
-    assert (
-        between.offer.price.amount == Decimal("200.00")
-        and between.journeys[0].segments[0].origin == "MAD"
-    )
-    assert cheapest.total.amount == Decimal("920.00")
+    origins = [j.segments[0].origin for j in cheapest.offered.journeys]
+    assert origins == ["NYC", "MAD", "LIS"]  # the return from NYC and LIS, the one-way from MAD
+    assert between.offer.price.amount == Decimal("200.00")
+    assert fare.total.amount == Decimal("920.00")
 
 
 async def test_two_returns_one_inside_the_other_are_the_plans_flights(model, airline, hotels):
@@ -331,14 +331,16 @@ async def test_two_returns_one_inside_the_other_are_the_plans_flights(model, air
 
     plan = await planned(graph(model, airline, hotels), request(four))
 
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    assert shape(cheapest) == [[1, 4], [2, 3]] and numbers(cheapest) == ("C1",) * 4
-    outer, inner = cheapest.offered.tickets
+    cheapest, fare = holding(plan, "cheapest")
+    assert numbers(cheapest) == ("C1",) * 4
+    outer, inner = fare.tickets
+    assert (outer.journeys, inner.journeys) == ([1, 4], [2, 3])
     assert outer.offer.price.amount == Decimal("640.00") and inner.offer.price.amount == Decimal(
         "800.00"
     )
-    assert [j.segments[-1].destination for j in inner.journeys] == ["MAD", "LIS"]
-    assert cheapest.total.amount == Decimal("1440.00")
+    landing = [cheapest.offered.journeys[n - 1].segments[-1].destination for n in inner.journeys]
+    assert landing == ["MAD", "LIS"]
+    assert fare.total.amount == Decimal("1440.00")
 
 
 @pytest.mark.parametrize("first", ["one ticket", "one-way tickets"])
@@ -354,7 +356,7 @@ async def test_at_an_equal_price_the_single_ticket_is_kept(
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     (lc,) = plan.alternatives  # LC's return costs exactly its two one-way tickets
-    assert tickets_of(lc) == 1 and lc.total.amount == Decimal("900.00")
+    assert tickets_of(lc) == 1 and totals([lc]) == [Decimal("900.00")]
 
 
 async def test_on_a_sale_day_the_one_way_tickets_win_over_the_return(model, airline, hotels):
@@ -365,8 +367,8 @@ async def test_on_a_sale_day_the_one_way_tickets_win_over_the_return(model, airl
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert {tickets_of(a) for a in plan.alternatives} == {2}
-    cheapest = next(a for a in plan.alternatives if a.basis == "cheapest")
-    assert cheapest.total.amount == Decimal("400.00")  # half of 400 each way, below 720
+    _, fare = holding(plan, "cheapest")
+    assert fare.total.amount == Decimal("400.00")  # half of 400 each way, below 720
 
 
 async def test_a_firm_single_ticket_keeps_a_return_dearer_than_its_own_one_way_tickets(
@@ -388,7 +390,7 @@ async def test_a_firm_single_ticket_keeps_a_return_dearer_than_its_own_one_way_t
         ("L1", "L1")
     }
     # WW's return, above its 400 on sale
-    assert by_flights[("C1", "C1")].total.amount == Decimal("720.00")
+    assert totals([by_flights[("C1", "C1")]]) == [Decimal("720.00")]
     assert "set aside" not in plan.note  # the must was met
 
 
@@ -410,9 +412,9 @@ async def test_two_tickets_at_most_keep_the_cheapest_way_of_buying_in_two_ticket
     ww = next(
         a
         for a in plan.alternatives
-        if numbers(a) == ("C1", "C1", "C1") and a.total.amount < Decimal("1000")
+        if numbers(a) == ("C1", "C1", "C1") and totals([a])[0] < Decimal("1000")
     )
-    assert tickets_of(ww) == 2 and ww.total.amount == Decimal("920.00")  # 0.9 of 800, and 200
+    assert tickets_of(ww) == 2 and totals([ww]) == [Decimal("920.00")]  # 0.9 of 800, and 200
     assert "set aside" not in (plan.note or "")  # the must was met
 
 
@@ -621,10 +623,11 @@ async def test_any_whole_number_of_rows_of_at_least_one_is_a_limit(model, airlin
     assert len(plan.alternatives) == 16
     if limit == 1:
         assert model.prompts() == ["translate_flights"]  # one row: nothing to rank
+        # with no ranking asked, the note does not say that one is
         assert (
-            f"Of 16 choices of flights open, 16 were {UNBEATEN}; "
-            f"code kept 1 of them for the model to rank: {BEST_FIRST}."
+            f"Of 16 choices of flights open, 16 were {UNBEATEN}; code kept 1 of them: {BEST_FIRST}."
         ) in plan.note
+        assert "for the model to rank" not in plan.note
 
 
 # Code's order: the travellers' keys, then the general value

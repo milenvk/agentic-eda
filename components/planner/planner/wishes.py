@@ -4,6 +4,11 @@ The model writes the hard predicates, the soft requirements, the travellers' own
 as order keys, and what they say does not matter. Every value is text; code parses it by the
 field's type and checks every predicate and key against the schema. One not fitting is
 dropped and counted, never repaired.
+
+The price range placed on the item is not the model's to write: code writes one predicate on
+the item's total for each end of it, in the translation's form, a firm end among the hard
+predicates and a liking among the soft requirements, of normal importance. From there no rule
+is special to it.
 """
 
 from collections import Counter
@@ -12,6 +17,8 @@ from typing import Any
 
 from pydantic import BaseModel
 from pydantic import Field as Described
+
+from travel_agency.events.planning import PriceRange
 
 from .fields import OPS, Field, Schema, parse, show
 
@@ -169,11 +176,57 @@ class Wishes:
         return [soft.predicate for soft in self.soft if soft.predicate is not None]
 
 
-def read(translation: Translation | None, schema: Schema, vocabulary: tuple[str, ...]) -> Wishes:
-    """The translation checked against the schema; no translation is no filter and no key."""
+# The soft requirement of each end of a price range, by the end
+PRICE_ENDS = {
+    "at_most": "the highest total placed on this item",
+    "at_least": "the lowest total placed on this item",
+}
+
+
+def read(
+    translation: Translation | None,
+    schema: Schema,
+    vocabulary: tuple[str, ...],
+    price: PriceRange | None = None,
+) -> Wishes:
+    """The translation checked against the schema, then the price range placed on the item
+    as predicates; no translation is no filter and no key of the wishes."""
     wishes = Wishes()
-    if translation is None:
-        return wishes
+    if translation is not None:
+        _translated(wishes, translation, schema, vocabulary)
+    for end, firm, predicate in priced(price, schema):
+        if firm:
+            wishes.hard.append(predicate)
+        else:
+            wishes.soft.append(Soft(PRICE_ENDS[end], "normal", predicate))
+    return wishes
+
+
+def priced(price: PriceRange | None, schema: Schema) -> list[tuple[str, bool, Predicate]]:
+    """Each end of the price range as a predicate on the item's total, with its end and
+    whether it is firm, such as "the total at most 600.00 EUR, the limit placed on this item".
+    The amount is compared as it is, with no conversion of its currency."""
+    if price is None:
+        return []
+    total = schema.fields[("item", "total")]
+    found = []
+    for end, op, words in (("at_most", "<=", "at most"), ("at_least", ">=", "at least")):
+        limit = getattr(price, end)
+        if limit is None:
+            continue
+        amount = limit.amount
+        reading = (
+            f"the total {words} {amount.amount:,.2f} {amount.currency}, "
+            "the limit placed on this item"
+        )
+        cents = int(amount.amount * 100)
+        found.append((end, limit.firm, Predicate(total, None, op, cents, reading)))
+    return found
+
+
+def _translated(
+    wishes: Wishes, translation: Translation, schema: Schema, vocabulary: tuple[str, ...]
+) -> None:
     for written in translation.hard:
         predicate = _predicate(written, schema, wishes.dropped, "hard")
         if predicate is not None:
@@ -192,7 +245,6 @@ def read(translation: Translation | None, schema: Schema, vocabulary: tuple[str,
             wishes.dropped["does_not_matter outside_the_vocabulary"] += 1
         elif word not in wishes.dismissed:
             wishes.dismissed.append(word)
-    return wishes
 
 
 def _predicate(

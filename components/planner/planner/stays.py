@@ -8,7 +8,8 @@ night times the nights asked for, so that a shorter stay is not taken for a chea
 the cost (COSTS) of each day of the check-in's or the check-out's move from the day asked
 for and of each night more or fewer than the nights asked for, less STAR_VALUE for each star
 of the hotel. A term dismissed by the travellers counts nothing. The price, an order key on
-the total, and the bases are the real total.
+the total, and the cheapest are the real total; the best value is the first by the general
+value on the dates asked for, then the real total.
 
 The concerns of the cut (`concerns.py`) measure a stay one by one, with no weight, each lower
 being better: the total; the hotel's stars, the more the better; the days moved by the
@@ -28,14 +29,12 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from travel_agency.events.planning import Money, Offer, PlanRequested, StayItem, StayWanted
+from travel_agency.events.planning import Money, Offer, PlanRequested, Stay, StayFare, StayWanted
 
 from .facts import Concern, Row, variant_codes
-from .fields import Field, Schema, budget_line, money, terms_text, with_weekday
+from .fields import Field, Schema, money, price_line, terms_text, with_weekday
 from .suppliers import AT_ONCE, HotelOffer, Hotels, StayQuestion, TooFewRooms
 from .wishes import OrderKey, Predicate
-
-FOUR_STARS = 4  # the best value is the cheapest stay of at least this many stars
 
 # The general value's costs, in units of the currency, each by the term dismissing it
 COSTS = {
@@ -233,9 +232,12 @@ class Stays:
             (None, Concern("stars", lambda o: -o.stars)),
             ("day", Concern("dates", self._moved)),
             ("nights", Concern("nights", lambda o: abs(nights(o) - self.nights))),
-            (None, Concern("flexibility", _not_free_to_cancel)),
+            (None, Concern("flexibility", self.flexibility)),
         ]
         return [concern for term, concern in by_term if term not in dismissed]
+
+    def flexibility(self, offer: HotelOffer) -> int:
+        return _not_free_to_cancel(offer)
 
     def variety(self, offer: HotelOffer) -> list[set]:
         """The hotel, and the pair of dates."""
@@ -253,17 +255,20 @@ class Stays:
     def line(self, code: str, row: Row, marks: str) -> str:
         return row_line(code, row, self.codes[row.key[0]], marks)
 
-    def bases(self, offers: list[HotelOffer]) -> dict[str, HotelOffer]:
-        """The cheapest, and the best value (the cheapest of at least FOUR_STARS stars), of the
-        stays on the dates asked for, where there is one."""
+    def bases(self, offers: list[HotelOffer], dismissed: list[str]) -> dict[str, HotelOffer]:
+        """The cheapest (the lowest total), and the best value (the first by the general value,
+        the price against the hotel's stars, with the terms dismissed by the travellers at no
+        cost, then the lowest total) of the stays on the dates asked for, where there are
+        some. One stay may be both."""
         on = [o for o in offers if (o.check_in, o.check_out) == self.asked]
-        found = {}
-        if on:
-            found["cheapest"] = min(on, key=lambda o: (cents(o), o.offer_id))
-        starred = [o for o in on if o.stars >= FOUR_STARS]
-        if starred:
-            found["best value"] = min(starred, key=lambda o: (cents(o), o.offer_id))
-        return found
+        if not on:
+            return {}
+        return {
+            "cheapest": min(on, key=lambda o: (cents(o), o.offer_id)),
+            "best value": min(
+                on, key=lambda o: (self.value(o, dismissed, []), cents(o), o.offer_id)
+            ),
+        }
 
     def _moved(self, offer: HotelOffer) -> int:
         """The days moved by the check-in and by the check-out from the dates asked for."""
@@ -285,7 +290,7 @@ def _not_free_to_cancel(offer: HotelOffer) -> int:
 
 def item_text(request: PlanRequested, rooms: int) -> str:
     """The item as listed for the model: the city, the dates and their ranges, the rooms, the
-    travellers, the budget."""
+    travellers, the price range."""
     wanted = request.wanted
     starts, ends = ranges(wanted)
     asked = (wanted.check_out - wanted.check_in).days
@@ -298,7 +303,7 @@ def item_text(request: PlanRequested, rooms: int) -> str:
     adults = f"{request.adults} adult{'s' if request.adults > 1 else ''}"
     children = ", ".join(str(c.age) for c in request.children)
     lines.append(f"travellers: {adults}; children by age: {children or 'none'}")
-    lines.append(budget_line(request.budget))
+    lines.append(price_line(request.price))
     return "\n".join(lines)
 
 
@@ -349,16 +354,24 @@ def _rooms(offer: HotelOffer) -> str:
 # The alternatives
 
 
-def stay_item(offer: HotelOffer) -> tuple[StayItem, Money]:
-    """A stay as the plan carries it, and its total."""
-    stay = StayItem(
+def stay_item(offer: HotelOffer) -> tuple[Stay, StayFare]:
+    """The stay as the plan states it, and the one fare of the offer: its room, its rate plan,
+    its terms, its offer, and its total. The fare is marked with no basis and breaks nothing:
+    its marks are the plan's (`plan.py`)."""
+    stay = Stay(
         kind="stay",
         city=offer.city,
         hotel=offer.hotel,
+        stars=offer.stars,
+        area=offer.area,
+        amenities=[],
         rooms=offer.rooms,
-        room=offer.room,
         check_in=offer.check_in,
         check_out=offer.check_out,
+    )
+    fare = StayFare(
+        kind="stay",
+        room=offer.room,
         rate_plan=offer.rate_plan,
         cancellation=offer.cancellation,
         offer=Offer(
@@ -368,5 +381,8 @@ def stay_item(offer: HotelOffer) -> tuple[StayItem, Money]:
             valid_until=offer.valid_until,
         ),
         backup=None,
+        total=Money(amount=Decimal(offer.total.amount), currency=offer.total.currency),
+        bases=[],
+        breaks=[],
     )
-    return stay, Money(amount=Decimal(offer.total.amount), currency=offer.total.currency)
+    return stay, fare

@@ -49,24 +49,25 @@ REQUIREMENTS = {
 }
 FLIGHTS_OFFERED = {
     "kind": "flights",
-    "tickets": [
+    "journeys": [
         {
-            "journeys": [
+            "journey": 1,
+            "segments": [
                 {
-                    "journey": 1,
-                    "segments": [
-                        {
-                            "carrier": "WW", "number": "421", "origin": "JFK", "destination": "LIS",
-                            "departs": "2027-05-10T08:30:00Z", "arrives": "2027-05-10T15:40:00Z",
-                        }
-                    ],
+                    "carrier": "WW", "number": "421", "origin": "JFK", "destination": "LIS",
+                    "departs": "2027-05-10T08:30:00Z", "arrives": "2027-05-10T15:40:00Z",
                 }
             ],
-            "fare_conditions": "no refund",
-            "offer": None,
         }
     ],
 }  # fmt: skip
+FLIGHTS_FARE = {
+    "kind": "flights",
+    "tickets": [{"journeys": [1], "fare_conditions": "no refund", "offer": None}],
+    "total": {"amount": "1200.00", "currency": "USD"},
+    "bases": ["best value"],
+    "breaks": [],
+}
 ITINERARY = {
     "rank": 1,
     "label": "Best value",
@@ -75,11 +76,11 @@ ITINERARY = {
         {
             "item": 1,
             "alternative": {
-                "basis": "best value",
                 "label": "Best value",
                 "rationale": "nonstop",
                 "offered": FLIGHTS_OFFERED,
-                "total": {"amount": "1200.00", "currency": "USD"},
+                "breaks": [],
+                "fares": [FLIGHTS_FARE],
             },
         }
     ],

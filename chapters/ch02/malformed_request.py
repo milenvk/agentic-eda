@@ -16,7 +16,7 @@ from travel_agency.event_types import PLAN_REQUESTED
 
 PATIENCE_SECONDS = 30
 
-# No journey, no adult, and a budget that is not money. Every other field is valid.
+# No journey, no adult, and a price range given as a word. Every other field is valid.
 TRIP_ID = new_trip_id()
 NOT_A_PLAN_REQUEST = {
     "trip_id": TRIP_ID,
@@ -25,7 +25,7 @@ NOT_A_PLAN_REQUEST = {
     "wanted": {"kind": "flights", "journeys": []},
     "adults": 0,
     "children": [],
-    "budget": "cheap",
+    "price": "cheap",
     "preferences": "Surprise me.",
 }
 

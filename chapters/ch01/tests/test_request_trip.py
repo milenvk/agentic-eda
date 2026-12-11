@@ -11,7 +11,7 @@ def plan(request_id: str) -> WireEvent:
         id="reply-1",
         type=PLAN_PROPOSED,
         source="PlannerAgent",
-        data={"request_id": request_id, "alternatives": [{"label": "best value", "offered": {}}]},
+        data={"request_id": request_id},  # a reply is matched by the request named in it alone
     )
 
 

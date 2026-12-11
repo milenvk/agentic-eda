@@ -28,7 +28,8 @@ class Specialist:
     translation_variables: Callable[[PlannerState], dict]
     ranking_variables: Callable[[PlannerState], dict]
     bought: Callable[..., list[Bought]]  # a variant: the offers buying it
-    item: Callable[[PlannerState], Callable[[list[Bought]], tuple]]  # the plan's item and its total
+    # what is offered, and the fare buying it, from a fare's offers
+    item: Callable[[PlannerState], Callable[[list[Bought]], tuple]]
 
 
 # The flights specialist

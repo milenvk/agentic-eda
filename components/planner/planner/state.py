@@ -30,6 +30,20 @@ class ShownRow(BaseModel):
     fares: dict[str, list[Bought]]
 
 
+class RowFare(BaseModel):
+    """A fare of a row: the offers buying it, and every liking broken by it, each by its
+    reading, in the order of the likings."""
+
+    bought: list[Bought]
+    broken: list[str]
+
+
+class RowFares(BaseModel):
+    """A row placeable in the plan: every fare open, in the plan's order (`plan.in_order`)."""
+
+    fares: list[RowFare]
+
+
 class Shortlist(BaseModel):
     """The values passed by code from its steps to the rank node."""
 
@@ -38,7 +52,12 @@ class Shortlist(BaseModel):
     # the rows shown, in code's order, each with its code; then the rows added for variety,
     # with none
     after: list[tuple[str | None, list[Bought]]]
-    bases: dict[str, list[Bought]]  # the bases on the dates asked for
+    # the bases on the dates asked for, in the order cheapest, fastest, best value; one fare
+    # may hold several
+    bases: dict[str, list[Bought]]
+    # every row placeable in the plan: the rows shown, the rows added for variety, and the rows of
+    # the bases
+    fares: list[RowFares]
 
     @property
     def open(self) -> int:

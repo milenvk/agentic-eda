@@ -108,6 +108,41 @@ class Child(BaseModel):
 Wanted = Annotated[FlightsWanted | StayWanted, Field(discriminator="kind")]
 
 
+class PriceLimit(BaseModel):
+    """One end of a price range: an amount, and whether it is a must."""
+
+    amount: Money = Field(description="For the whole item and all its travellers.")
+    firm: bool = Field(
+        description="True for a must. False for a liking: an alternative may break it."
+    )
+
+
+class PriceRange(BaseModel):
+    """The prices wanted for an item: a lowest total, a highest, or both, in one currency.
+
+    Equal ends ask for an exact price. A range breaking these rules is refused, so an event
+    holding one is invalid.
+    """
+
+    at_least: PriceLimit | None = Field(
+        default=None, description="The lowest total wanted for the item. Null means none."
+    )
+    at_most: PriceLimit | None = Field(
+        default=None, description="The highest total wanted for the item. Null means none."
+    )
+
+    @model_validator(mode="after")
+    def _one_end_or_two_in_order(self):
+        ends = [end for end in (self.at_least, self.at_most) if end is not None]
+        if not ends:
+            raise ValueError("a price range has at least one end")
+        if len({end.amount.currency for end in ends}) > 1:
+            raise ValueError("a price range is in one currency")
+        if len(ends) == 2 and self.at_least.amount.amount > self.at_most.amount.amount:
+            raise ValueError("a price range's lowest total is never above its highest")
+        return self
+
+
 @event(PLAN_REQUESTED, order_per=("trip_id", "item"))
 class PlanRequested(EventContract):
     """A request for the plan of one item of a trip, written by whoever asks."""
@@ -123,9 +158,9 @@ class PlanRequested(EventContract):
     children: list[Child] = Field(
         description="Every traveller under 18, over the item's parties. Empty when there is none."
     )
-    budget: Money | None = Field(
-        description="A limit placed on this item alone, for all its travellers. Null means "
-        "no budget names this item alone."
+    price: PriceRange | None = Field(
+        description="The price range placed on this item alone, for all its travellers. Null "
+        "means none."
     )
     preferences: str = Field(
         description="The travellers' wishes, composed by the requester as two headed lists: "
@@ -179,15 +214,19 @@ class JourneyFlights(BaseModel):
     )
 
 
-class Ticket(BaseModel):
-    """One ticket: one airline's seats on one journey or more, in one fare, at one price."""
+Basis = Literal["cheapest", "fastest", "best value"]
 
-    journeys: list[JourneyFlights] = Field(
+
+class FareTicket(BaseModel):
+    """One ticket of a fare: one airline's seats on one journey or more, at one price."""
+
+    journeys: list[Annotated[int, Field(ge=1)]] = Field(
         min_length=1,
-        description="The journeys covered by the ticket, in travel order: one for a one-way "
-        "ticket, two for a return ticket, three or more for a multi-city ticket. The journeys "
-        "of a ticket need not follow each other in the item: a return ticket may cover the "
-        "first and the last journey, with another ticket between them.",
+        description="The numbers of the item's journeys covered by the ticket, in travel "
+        "order: one for a one-way ticket, two for a return ticket, three or more for a "
+        "multi-city ticket. The journeys of a ticket need not follow each other in the item: "
+        "a return ticket may cover the first and the last journey, with another ticket "
+        "between them.",
     )
     fare_conditions: str = Field(
         description="The fare's rules in words, such as 'exchange for 150, no refund'."
@@ -199,34 +238,45 @@ class Ticket(BaseModel):
 
     @model_validator(mode="after")
     def _its_journeys_in_travel_order(self):
-        numbers = [covered.journey for covered in self.journeys]
+        numbers = self.journeys
         if any(later <= earlier for earlier, later in zip(numbers, numbers[1:])):
             raise ValueError(f"a ticket's journeys are in travel order, never {numbers}")
         return self
 
 
-class Flights(BaseModel):
-    """The flights of a whole item: one ticket or several, covering every journey once."""
+class FlightsFare(BaseModel):
+    """One way to buy the flights of an alternative: one ticket or several, at one total."""
 
     kind: Literal["flights"]
-    tickets: list[Ticket] = Field(
+    tickets: list[FareTicket] = Field(
         min_length=1,
         description="One or more tickets, in the order of their first journeys, together "
         "covering every journey of the item exactly once: one return ticket for a round trip, "
         "or two one-way tickets, or a return ticket with a one-way ticket between its two "
         "journeys. Each ticket has an offer of its own: two tickets never share one.",
     )
+    total: Money = Field(
+        description="The price of all the fare's tickets together, for all the travellers."
+    )
+    bases: list[Basis] = Field(
+        description="Set by the Planner's code: the bases true of this fare, of the cheapest, "
+        "the fastest, and the best value on the dates asked for. Empty when none is."
+    )
+    breaks: list[str] = Field(
+        description="The travellers' likings broken by this fare and kept by another fare of "
+        "its alternative, each in the words of its reading. Empty when there is none."
+    )
 
     @model_validator(mode="after")
     def _every_journey_once(self):
-        covered = [j.journey for ticket in self.tickets for j in ticket.journeys]
+        covered = [number for ticket in self.tickets for number in ticket.journeys]
         for number in range(1, max(covered) + 1):
             times = covered.count(number)
             if times == 0:
                 raise ValueError(f"journey {number} is covered by no ticket")
             if times > 1:
                 raise ValueError(f"journey {number} is covered twice")
-        firsts = [ticket.journeys[0].journey for ticket in self.tickets]
+        firsts = [ticket.journeys[0] for ticket in self.tickets]
         if firsts != sorted(firsts):
             raise ValueError(f"the tickets are in the order of their first journeys, never {firsts}")
         quoted = [ticket.offer.offer_id for ticket in self.tickets if ticket.offer is not None]
@@ -235,40 +285,110 @@ class Flights(BaseModel):
         return self
 
 
-class StayItem(BaseModel):
-    """One hotel stay."""
+class StayFare(BaseModel):
+    """One way to book the hotel of an alternative on its dates: a room and a rate plan."""
+
+    kind: Literal["stay"]
+    room: str = Field(description="The type of each room, such as double.")
+    rate_plan: str = Field(description="The supplier's name for the rate, such as FLEXIBLE.")
+    cancellation: str = Field(description="The rate plan's cancellation terms in words.")
+    offer: Offer | None = Field(description="Null when the stay was planned without a quote.")
+    backup: "StayBackup | None" = Field(
+        description="The stay to reserve when this one cannot be. Null means none."
+    )
+    total: Money = Field(description="The price of the whole stay, for all the travellers.")
+    bases: list[Basis] = Field(
+        description="Set by the Planner's code: the bases true of this fare, of the cheapest "
+        "and the best value on the dates asked for. Empty when none is."
+    )
+    breaks: list[str] = Field(
+        description="The travellers' likings broken by this fare and kept by another fare of "
+        "its alternative, each in the words of its reading. Empty when there is none."
+    )
+
+
+class Flights(BaseModel):
+    """The flights of a whole item, stated once for every fare of its alternative."""
+
+    kind: Literal["flights"]
+    journeys: list[JourneyFlights] = Field(
+        min_length=1,
+        description="Every journey of the item, in order, numbered from 1, each with its "
+        "flights.",
+    )
+
+    @model_validator(mode="after")
+    def _every_journey_in_order(self):
+        numbers = [covered.journey for covered in self.journeys]
+        if numbers != list(range(1, len(numbers) + 1)):
+            raise ValueError(f"the flights state journeys 1 and on in order, never {numbers}")
+        return self
+
+
+class Stay(BaseModel):
+    """One hotel on one pair of dates, stated once for every fare of its alternative."""
 
     kind: Literal["stay"]
     city: str = Field(description="IATA city code, such as MAD.")
     hotel: str
+    stars: int = Field(description="The hotel's stars, as the supplier states them.")
+    area: str = Field(description="The hotel's area in words, as the supplier states it.")
+    amenities: list[str] = Field(description="The hotel's amenities. Empty when none is stated.")
     rooms: int = Field(ge=1, description="How many rooms the offer's price is for.")
-    room: str = Field(description="The type of each room, such as double.")
     check_in: date
     check_out: date
-    rate_plan: str = Field(description="The supplier's name for the rate, such as FLEXIBLE.")
-    cancellation: str = Field(description="The rate plan's cancellation terms in words.")
-    offer: Offer | None = Field(description="Null when the stay was planned without a quote.")
-    backup: "StayItem | None" = Field(
-        description="The stay to reserve when this one cannot be. Null means none."
-    )
+
+
+class StayBackup(BaseModel):
+    """The stay to reserve when a fare's stay cannot be: another hotel or dates, in one fare."""
+
+    offered: Stay
+    fare: StayFare
+
+
+StayFare.model_rebuild()
+
+Offered = Annotated[Flights | Stay, Field(discriminator="kind")]
+Fare = Annotated[FlightsFare | StayFare, Field(discriminator="kind")]
 
 
 class Alternative(BaseModel):
-    """One way to provide the whole item, with its dates and its price."""
+    """One way to provide the whole item: its flights, or its hotel on its dates, with every
+    fare open to buy it."""
 
-    basis: Literal["cheapest", "fastest", "best value", "other"] = Field(
-        description="Set by the Planner's code: the cheapest, the fastest, or the best value "
-        "on the dates asked for, or other."
+    label: str = Field(description="A short name of the alternative, about its first fare.")
+    rationale: str = Field(
+        description="Why this alternative is in the plan, in one sentence, about its first fare."
     )
-    label: str
-    rationale: str = Field(description="Why this alternative is in the plan, in one sentence.")
-    offered: Annotated[Flights | StayItem, Field(discriminator="kind")] = Field(
-        description="The flights or the stay offered, told apart by `kind`."
+    offered: Offered = Field(description="The flights or the stay offered, told apart by `kind`.")
+    breaks: list[str] = Field(
+        description="The travellers' likings broken by every fare of the alternative, each in "
+        "the words of its reading. Empty when there is none."
     )
-    total: Money = Field(
-        description="The price of the whole item, for all its travellers: for flights, the "
-        "price of all its tickets together."
+    fares: list[Fare] = Field(
+        min_length=1,
+        max_length=4,
+        description="The ways to buy what is offered, each of its kind, at most four: first "
+        "the fare giving the alternative its place in the plan, then the others in the "
+        "Planner's order.",
     )
+
+    @model_validator(mode="after")
+    def _every_fare_buys_what_is_offered(self):
+        kind = self.offered.kind
+        for fare in self.fares:
+            if fare.kind != kind:
+                raise ValueError(f"every fare is of the kind of what is offered, {kind}")
+        if kind == "flights":
+            wanted = list(range(1, len(self.offered.journeys) + 1))
+            for fare in self.fares:
+                covered = sorted(n for ticket in fare.tickets for n in ticket.journeys)
+                missing = [n for n in wanted if n not in covered]
+                if missing:
+                    raise ValueError(f"journey {missing[0]} is covered by no ticket")
+                if covered != wanted:
+                    raise ValueError(f"a fare's tickets cover the journeys {wanted}, never {covered}")
+        return self
 
 
 @event(PLAN_PROPOSED, order_per=("trip_id", "item"))

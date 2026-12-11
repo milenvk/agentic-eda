@@ -81,6 +81,11 @@ class Facts(OrderFacts, Protocol):
         terms dismissed."""
         ...
 
+    def flexibility(self, candidate: Any) -> int:
+        """A candidate's measure of flexibility, lower being more flexible: a concern of the
+        cut always, and one of the three measures ordering the fares of a row in the plan."""
+        ...
+
     def repeats(self, key: OrderKey) -> str | None:
         """The name of the concern repeated by an order key, or None."""
         ...
@@ -99,6 +104,8 @@ class Facts(OrderFacts, Protocol):
         """A row as the ranking reads it, led by its code and ended by code's marks."""
         ...
 
-    def bases(self, candidates: list) -> dict[str, Any]:
-        """The bases of the plan among the candidates left, each by its name."""
+    def bases(self, candidates: list, dismissed: list[str]) -> dict[str, Any]:
+        """The bases of the plan among the candidates left, each by its name, in the order
+        cheapest, fastest, best value; the best value by the general value with the terms
+        dismissed at no cost and no order key. One candidate may hold several."""
         ...

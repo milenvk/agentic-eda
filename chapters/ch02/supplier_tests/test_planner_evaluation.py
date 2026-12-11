@@ -341,3 +341,43 @@ async def test_a_stopped_evaluation_is_continued_by_case_and_run(tmp_path, monke
         f"dry run, PLANNER_RANK_ROWS {records[0]['rank_rows']}, records in {out}"
         in capsys.readouterr().out
     )
+
+
+def _stay_plan(*alternatives: list[str]):
+    """A plan of stays, each alternative given by its fares' offer ids."""
+    from travel_agency.events.planning import PlanProposed
+
+    stay = {"kind": "stay", "city": "LIS", "hotel": "Casa", "stars": 3, "area": "Alfama", "amenities": [], "rooms": 1, "check_in": "2026-10-01", "check_out": "2026-10-04"}  # fmt: skip
+
+    def fare(offer_id: str) -> dict:
+        offer = {"supplier": "Hotel", "offer_id": offer_id, "price": {"amount": "300.00", "currency": "USD"}, "valid_until": "2026-09-20T22:30:00Z"}  # fmt: skip
+        return {"kind": "stay", "room": "double", "rate_plan": "FLEXIBLE", "cancellation": "none", "offer": offer, "backup": None, "total": {"amount": "300.00", "currency": "USD"}, "bases": [], "breaks": []}  # fmt: skip
+
+    shaped = [{"label": "x", "rationale": "y", "offered": stay, "breaks": [], "fares": [fare(i) for i in ids]} for ids in alternatives]  # fmt: skip
+    return PlanProposed.model_validate({"trip_id": 1, "item": 1, "request_id": "1-1", "alternatives": shaped})  # fmt: skip
+
+
+def test_a_right_answers_place_is_its_alternative_and_its_fare_first_only_as_the_first_fare_of_the_first():  # fmt: skip
+    plan = _stay_plan(["a1", "a2"], ["b1", "b2", "b3"])
+
+    assert planner_eval.place_of(plan, {("a1",)}) == (1, 1)
+    # the first in the plan's order
+    assert planner_eval.place_of(plan, {("b3",), ("a2",)}) == (1, 2)
+    assert planner_eval.place_of(plan, {("c1",)}) is None
+    assert planner_eval.counted((1, 1)) == {"place": 1, "fare": 1, "first": True, "in_first_ten": True, "in_plan": True}  # fmt: skip
+    # in a further fare of the first alternative: in the first ten and in the plan, not first
+    assert planner_eval.counted((1, 2)) == {"place": 1, "fare": 2, "first": False, "in_first_ten": True, "in_plan": True}  # fmt: skip
+    assert planner_eval.counted((11, 3))["in_first_ten"] is False
+    assert planner_eval.counted(None) == {"place": None, "fare": None, "first": False, "in_first_ten": False, "in_plan": False}  # fmt: skip
+
+
+def test_a_records_file_of_the_reading_before_the_fares_is_refused_so_two_readings_never_mix(tmp_path):  # fmt: skip
+    """A record written before a place named its fare holds no `fare`: continuing such a file
+    would count old places and new ones in one summary."""
+    old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
+    old.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
+    new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
+
+    with pytest.raises(SystemExit, match="written before a right answer's place named its fare"):
+        planner_eval.records_in(old)
+    assert [r["fare"] for r in planner_eval.records_in(new)] == [2]

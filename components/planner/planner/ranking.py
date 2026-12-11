@@ -124,18 +124,39 @@ def read_ranking(ranking: Ranking | None, rows: dict[str, Row]) -> tuple[list[En
     return entries, dropped
 
 
+def failing(
+    row: Row, predicates: list[Predicate], passes: Callable[[Predicate], Callable]
+) -> list[tuple[str, list[str]]]:
+    """Each soft predicate broken by some variant of a row, by its reading, with the labels of
+    the variants breaking it."""
+    found = []
+    for predicate in predicates:
+        test = passes(predicate)
+        labels = [label for label, candidate in row.variants.items() if not test(candidate)]
+        if labels:
+            found.append((predicate.reading or predicate.expression(), labels))
+    return found
+
+
 def marks(row: Row, predicates: list[Predicate], passes: Callable[[Predicate], Callable]) -> str:
     """Code's marks on a row: each soft predicate broken by it, by its reading, naming the
     variants breaking it where some of them pass."""
     broken = []
-    for predicate in predicates:
-        test = passes(predicate)
-        failing = [label for label, candidate in row.variants.items() if not test(candidate)]
-        if not failing:
-            continue
-        reading = predicate.reading or predicate.expression()
-        if len(failing) == len(row.variants):
+    for reading, labels in failing(row, predicates, passes):
+        if len(labels) == len(row.variants):
             broken.append(reading)
         else:
-            broken.append(f"{reading} ({', '.join(failing)} only)")
+            broken.append(f"{reading} ({', '.join(labels)} only)")
     return "breaks: " + ("; ".join(broken) if broken else "nothing")
+
+
+def broken(
+    row: Row, predicates: list[Predicate], passes: Callable[[Predicate], Callable]
+) -> dict[str, list[str]]:
+    """Every liking broken by each variant of a row, by the variant's label, each by its
+    reading, in the order of the likings: the test of the marks, on every variant of the row."""
+    found: dict[str, list[str]] = {label: [] for label in row.variants}
+    for reading, labels in failing(row, predicates, passes):
+        for label in labels:
+            found[label].append(reading)
+    return found

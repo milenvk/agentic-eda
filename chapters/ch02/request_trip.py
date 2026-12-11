@@ -20,15 +20,20 @@ from agentic_eda.connect import event_broker
 from agentic_eda.publishing import publish_fact
 from travel_agency.event_types import PLAN_PROPOSED
 from travel_agency.events.planning import (
+    FlightsFare,
     FlightsWanted,
+    Money,
     OriginDestination,
     PlanProposed,
     PlanRequested,
+    PriceLimit,
+    PriceRange,
+    StayFare,
     StayWanted,
 )
 
 SOURCE = "RequestTripScript"
-SHOWN = 5  # the alternatives listed of each plan; the audit record holds every one
+SHOWN = 5  # the alternatives listed of each plan, each with its fares; the audit record holds every one
 
 # The demo's own output is the show; keep client libraries to real errors.
 console.quiet_client_logs()
@@ -57,7 +62,7 @@ def lisbon_trip() -> list[PlanRequested]:
     ]
 
 
-def plan_request(trip_id, item, wanted, adults, preferences, children, budget=None) -> PlanRequested:
+def plan_request(trip_id, item, wanted, adults, preferences, children, price=None) -> PlanRequested:
     return PlanRequested(
         trip_id=trip_id,
         item=item,
@@ -65,9 +70,14 @@ def plan_request(trip_id, item, wanted, adults, preferences, children, budget=No
         wanted=wanted,
         adults=adults,
         children=children,
-        budget=budget,
+        price=price,
         preferences=preferences,
     )
+
+
+def at_most(amount: int, currency: str = "USD") -> PriceRange:
+    """A price range of a highest total alone, a liking: an alternative may break it."""
+    return PriceRange(at_most=PriceLimit(amount=Money(amount=amount, currency=currency), firm=False))
 
 
 def wishes(*for_the_item: str) -> str:
@@ -124,12 +134,7 @@ async def show_plans(broker: EventBroker, requests: list[WireEvent], patience: f
         print(flush=True)
         console.show("RECEIVED", event)
         plan = PlanProposed.model_validate(event.data)
-        print(f"  item {plan.item}: {len(plan.alternatives)} alternatives", flush=True)
-        for alternative in plan.alternatives[:SHOWN]:
-            total = alternative.total
-            print(f"    {alternative.label}: {total.amount:,} {total.currency}", flush=True)
-        if plan.unavailable_reason:
-            print(f"    none: {plan.unavailable_reason}", flush=True)
+        print("\n".join(plan_lines(plan)), flush=True)
         console.success(f"the plan of item {plan.item} arrived in its request's workflow.")
         if not unanswered:
             all_answered.set()
@@ -145,6 +150,31 @@ async def show_plans(broker: EventBroker, requests: list[WireEvent], patience: f
             print(f"Still waiting for {len(unanswered)} plan(s)...", flush=True)
     consuming.cancel()
     return unanswered
+
+
+def plan_lines(plan: PlanProposed) -> list[str]:
+    """A plan as the demo prints it: the first SHOWN alternatives, each with its fares, and
+    the note whole, on a line of its own, since the card clips it."""
+    lines = [f"  item {plan.item}: {len(plan.alternatives)} alternatives"]
+    for alternative in plan.alternatives[:SHOWN]:
+        lines.append(f"    {alternative.label}:")
+        lines += [f"      {fare_text(fare)}" for fare in alternative.fares]
+    if plan.unavailable_reason:
+        lines.append(f"    none: {plan.unavailable_reason}")
+    if plan.note:
+        lines.append(f"  note: {plan.note}")
+    return lines
+
+
+def fare_text(fare: FlightsFare | StayFare) -> str:
+    """One fare: its total, its tickets or its rate plan and room, and its bases."""
+    total = f"{fare.total.amount:,} {fare.total.currency}"
+    if fare.kind == "flights":
+        bought = "one ticket" if len(fare.tickets) == 1 else f"{len(fare.tickets)} tickets"
+    else:
+        bought = f"{fare.rate_plan}, {fare.room}"
+    bases = f" ({', '.join(fare.bases)})" if fare.bases else ""
+    return f"{total}, {bought}{bases}"
 
 
 async def main() -> None:

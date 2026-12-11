@@ -14,14 +14,17 @@ sharing no code with the Planner's candidates, so that the judges are an oracle 
 A case with no right answer, or with more than `most_right` of them, is rejected at the start.
 
 Each run plans the item with the Planner's own graph, as the Planner runs it, against both
-simulators, and records: the place of the first right answer in the plan (first, in the first
-ten, in the plan at all); where a right answer was lost when it is not first (the hard
-filter, the price check, the cut, the ranking's answer unusable, or the ranking's order); the
-predicates and order keys dropped as invalid; how often what the model said a choice gives up
-held a figure (for information only: the words are kept in the plan either way); the model
-calls, their input and output tokens, and the seconds. Each run's record is written as one
-JSON line as soon as it is made, so a stopped evaluation is continued by running it again: a
-case and run already in the file is not asked again.
+simulators, and records: the place of the first right answer in the plan, as its alternative
+and its fare (first: the first fare of the first alternative; in the first ten, and in the
+plan at all: any fare of those alternatives); where a right answer was lost when it is not
+first (the hard filter, the price check, the cut, the ranking's answer unusable, or the
+ranking's order); the predicates and order keys dropped as invalid; how often what the model
+said a choice gives up held a figure (for information only: the words are kept in the plan
+either way); the model calls, their input and output tokens, and the seconds. Each run's
+record is written as one JSON line as soon as it is made, so a stopped evaluation is
+continued by running it again: a case and run already in the file is not asked again. A file
+holding records of the reading before a place named its fare is refused, so that two
+readings are never counted together.
 
 The dry run asks no model: a scripted perfect model writes each case's translation as a
 perfect reader would, and its ranking from the right answers themselves, each found in the
@@ -147,7 +150,7 @@ def request_of(case: Case) -> PlanRequested:
         wanted=item.wanted,
         adults=item.adults,
         children=[],
-        budget=None,
+        price=None,
         preferences=preferences(case.wishes),
     )
 
@@ -493,13 +496,35 @@ class PerfectModel:
 # One run of one case
 
 
-def _alternative_ids(alternative) -> tuple[str, ...]:
-    """An alternative by its offers' ids: a stay's, or each ticket's, in the plan's order of
-    the tickets (by their first journeys), as `candidate_ids` gives them."""
-    offered = alternative.offered
-    if offered.kind == "stay":
-        return (offered.offer.offer_id,)
-    return tuple(ticket.offer.offer_id for ticket in offered.tickets)
+def _fare_ids(fare) -> tuple[str, ...]:
+    """A fare by its offers' ids: a stay's, or each ticket's, in the fare's order of the
+    tickets (by their first journeys), as `candidate_ids` gives them."""
+    if fare.kind == "stay":
+        return (fare.offer.offer_id,)
+    return tuple(ticket.offer.offer_id for ticket in fare.tickets)
+
+
+def place_of(plan, right: set) -> tuple[int, int] | None:
+    """The place of the first right answer in the plan: its alternative and its fare, each
+    counted from 1, in the plan's order; None where no fare of the plan is a right answer."""
+    for n, alternative in enumerate(plan.alternatives, start=1):
+        for k, fare in enumerate(alternative.fares, start=1):
+            if _fare_ids(fare) in right:
+                return n, k
+    return None
+
+
+def counted(place: tuple[int, int] | None) -> dict:
+    """A run's counts from the place of its right answer: first, the first fare of the first
+    alternative; in the first ten and in the plan, any fare of those alternatives."""
+    alternative, fare = place or (None, None)
+    return {
+        "place": alternative,
+        "fare": fare,
+        "first": place == (1, 1),
+        "in_first_ten": alternative is not None and alternative <= 10,
+        "in_plan": place is not None,
+    }
 
 
 def funnel_of(case: Case, state: dict, limit: int):
@@ -561,10 +586,7 @@ async def run_case(
     finally:
         _calls.reset(token)
     plan = state["plan"]
-    place = next(
-        (n for n, a in enumerate(plan.alternatives, start=1) if _alternative_ids(a) in fixed.right),
-        None,
-    )
+    place = place_of(plan, fixed.right)
     translation: Translation | None = state.get("translation")
     shortlist = state.get("shortlist")
     ranked = [c for c in calls if c["prompt"].startswith("rank") and c["answer"]]
@@ -581,11 +603,8 @@ async def run_case(
         "at": datetime.now(UTC).isoformat(timespec="seconds"),
         "right_answers": len(fixed.right),
         "candidates": fixed.candidates,
-        "place": place,
-        "first": place == 1,
-        "in_first_ten": place is not None and place <= 10,
-        "in_plan": place is not None,
-        "lost_at": None if place == 1 else lost_at(funnel, state, fixed.right, calls),
+        **counted(place),
+        "lost_at": None if place == (1, 1) else lost_at(funnel, state, fixed.right, calls),
         "rows_open": funnel.narrowed.open if funnel and funnel.narrowed else 0,  # before the cut
         "rows_shown": len(shortlist.rows) if shortlist else 0,
         "dropped": dict(wishes.dropped) if wishes else {},
@@ -628,12 +647,19 @@ def records_file(model: str) -> Path:
 
 
 def records_in(path: Path) -> list[dict]:
-    """Every record already written."""
+    """Every record already written; a file holding a record with no `fare`, written before a
+    right answer's place named its fare, is refused."""
     if not path.exists():
         return []
-    return [
+    records = [
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
+    if any("fare" not in record for record in records):
+        raise SystemExit(
+            f"{path} holds records written before a right answer's place named its fare, "
+            "counted another way: name another file with --out"
+        )
+    return records
 
 
 COLUMNS = (
@@ -772,11 +798,10 @@ async def main(argv: list[str]) -> int:
                 written.write(json.dumps(record, ensure_ascii=False) + "\n")
                 written.flush()
                 records.append(record)
-                where = (
-                    "first"
-                    if record["first"]
-                    else f"place {record['place']}, lost at {record['lost_at']}"
-                )
+                where = "first"
+                if not record["first"]:
+                    where = f"place {record['place']}, fare {record['fare']}"
+                    where += f", lost at {record['lost_at']}"
                 print(f"  {case.id} run {run}: {where} ({record['seconds']:.1f} s)", flush=True)
     print(f"\n{model}, PLANNER_RANK_ROWS {limit}, records in {out}\n")
     print(summary([r for r in records if r["case"] in {c.id for c in cases}]))
