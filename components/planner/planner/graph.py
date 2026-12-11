@@ -44,11 +44,12 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from agentic_eda.hydration import Hydration
-from travel_agency.events.planning import Alternative, PlanProposed
+from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
 
 from . import candidates, flights, guards, notes, plan, settings, stays, variety
 from .facts import Row, variant_codes
@@ -57,12 +58,16 @@ from .narrowing import Order
 from .ranking import RANKED_AT_MOST, Entry, listing, marks, ranking_for, read_ranking
 from .specialists import FLIGHTS, STAYS, Specialist
 from .state import Bought, GroupOffers, PlannerState, Shortlist, ShownRow
-from .suppliers import Airline, Hotels
+from .suppliers import Airline, HotelOffer, Hotels
 from .wishes import Translation
 
 Ask = Callable[..., Awaitable[BaseModel]]
 
 log = logging.getLogger("PlannerAgent")
+
+# The Planner's own classes held by the graph's state: of its own classes, the checkpointer
+# restores only these, beside LangGraph's own safe types (dates, times, and decimals among them).
+CHECKPOINTED = (PlanRequested, PlanProposed, Translation, Shortlist, GroupOffers, HotelOffer)
 
 
 def build_graph(
@@ -140,7 +145,11 @@ def build_graph(
         .add_edge("stays_planner", "stays_rows")
         .add_edge("stays_rows", "stays_rank")
         .add_edge("stays_rank", END)
-        .compile(checkpointer=InMemorySaver())
+        .compile(
+            checkpointer=InMemorySaver(
+                serde=JsonPlusSerializer(allowed_msgpack_modules=CHECKPOINTED)
+            )
+        )
     )
 
 

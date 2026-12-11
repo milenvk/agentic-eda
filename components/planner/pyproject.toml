@@ -9,20 +9,20 @@ description = "The Planner agent: a LangGraph graph planning one item of a trip 
 requires-python = ">=3.13"
 # The two libraries in lib/ are installed alongside this package; see Dockerfile.
 dependencies = [
-    "fastapi==0.141.1",
-    "httpx==0.28.1",
-    "langgraph==1.2.11",
-    "langgraph-checkpoint==4.2.0",
-    "litellm==1.101.0",
-    "mcp==2.2.0",
+    "fastapi==0.167.0",
+    "httpx==0.29.0",
+    "langgraph==1.3.2",
+    "langgraph-checkpoint==4.3.2",
+    "litellm==1.106.2",
+    "mcp==2.3.0",
     "tenacity==9.2.1",
-    "uvicorn==0.53.0",
+    "uvicorn==0.56.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
 ]
 
 [tool.hatch.build.targets.wheel]

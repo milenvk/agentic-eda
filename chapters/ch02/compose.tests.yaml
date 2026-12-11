@@ -29,6 +29,7 @@ services:
       dockerfile: components/planner/Dockerfile
     environment:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
     command: ["pytest", "tests", "-q"]
 
   tests-airline-reservation-system:
@@ -65,6 +66,7 @@ services:
       dockerfile: components/planner/Dockerfile
     environment:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       PYTHONPATH: /app/component/tests:/app/component/evals  # the Planner's own fakes and evaluation, reused here

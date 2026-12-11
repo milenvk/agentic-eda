@@ -14,8 +14,11 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "pytest==9.1.1",
+    "pytest==9.2.0",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["travel_agency"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

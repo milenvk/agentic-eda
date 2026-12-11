@@ -8,14 +8,14 @@ version = "0.1.0"
 description = "The scripted LLM: a stand-in for a model provider on the OpenAI chat-completions shape, answering from rules loaded by a test. Used by the integration gates only."
 requires-python = ">=3.13"
 dependencies = [
-    "fastapi==0.141.1",
-    "uvicorn==0.53.0",
+    "fastapi==0.167.0",
+    "uvicorn==0.56.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "httpx==0.28.1",  # FastAPI's test client calls the app through it
-    "pytest==9.1.1",
+    "httpx==0.29.0",  # FastAPI's test client calls the app through it
+    "pytest==9.2.0",
 ]
 
 [tool.hatch.build.targets.wheel]

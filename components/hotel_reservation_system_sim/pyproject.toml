@@ -9,13 +9,13 @@ description = "The Hotel Reservation System simulator: a seeded, deterministic h
 requires-python = ">=3.13"
 # The two libraries in lib/ are installed alongside this package; see Dockerfile.
 dependencies = [
-    "mcp==2.2.0",
+    "mcp==2.3.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest==9.1.1",
-    "pytest-asyncio==1.4.0",
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
 ]
 
 [tool.hatch.build.targets.wheel]

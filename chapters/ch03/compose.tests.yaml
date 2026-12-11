@@ -42,6 +42,7 @@ services:
       dockerfile: components/booking_agent/Dockerfile
     environment:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
     command: ["pytest", "tests", "-q"]
 
   tests-planner:
@@ -50,6 +51,7 @@ services:
       dockerfile: components/planner/Dockerfile
     environment:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
     command: ["pytest", "tests", "-q"]
 
   tests-airline-reservation-system:
