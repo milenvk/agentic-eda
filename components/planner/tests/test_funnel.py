@@ -516,13 +516,9 @@ async def test_at_the_limit_every_row_is_ranked_and_one_more_starts_the_cut(mode
     one_more = model.variables("rank_flights")
 
     unbeaten = UNBEATEN_WITH_A_LIKING
-    assert (at_the_limit["count"], at_the_limit["applied"], at_the_limit["cut"]) == (
-        16,
-        "none",
-        "none",
-    )
+    assert (at_the_limit["count"], at_the_limit["cut"]) == (16, "none")
     assert "beaten by no other" not in (every.note or "")
-    assert (one_more["open"], one_more["count"], one_more["applied"]) == (16, 13, "none")
+    assert (one_more["open"], one_more["count"]) == (16, 13)
     assert one_more["cut"] == f"none; instead, code kept the 13 choices of flights {unbeaten}"
     assert (
         f"Of 16 choices of flights open, code kept the 13 {unbeaten}, for the model to rank."
@@ -550,7 +546,8 @@ async def test_a_soft_requirement_of_any_importance_removes_no_row_and_marks_the
 
     asked = model.variables("rank_flights")
     unbeaten = UNBEATEN_WITH_A_LIKING
-    assert (asked["applied"], asked["count"]) == ("none", 12)
+    assert asked["count"] == 12
+    assert "applied" not in asked  # no soft predicate removes a choice, so none is told
     assert (
         asked["cut"]
         == f"none; instead, code kept 12 of the 16 choices of flights {unbeaten}: {BEST_FIRST}"

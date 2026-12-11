@@ -335,7 +335,6 @@ def _ranking_request(
         "hard": "; ".join(p.words() for p in funnel.applied) or "none",
         "set_aside": "; ".join(p.words() for p in funnel.set_aside) or "none",
         "soft": "\n".join(f"- {soft.words()}" for soft in wishes.soft) or "- none stated",
-        "applied": "none",  # no soft predicate is applied as a filter
         "order": order or "none stated",
         "dismissed": ", ".join(wishes.dismissed) or "none stated",
         "open": narrowed.open,

@@ -317,7 +317,7 @@ async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_t
     assert "- total (level item; an amount in USD;" in asked["schema"]
     text = render("translate_stays", **asked)
     assert "write no predicate and no order key from it" in text  # a budget is no filter
-    assert "is LOW: code never removes a stay for a low requirement" in text
+    assert "is LOW: the later step is shown that it matters less." in text
     assert "nonstop if we can" in text  # the preferences text, as composed by booking
 
 
@@ -437,7 +437,8 @@ async def test_more_rows_than_ranked_are_cut_to_those_beaten_by_no_other_and_a_s
     plan = await planned_stay(graph(model, airline, hotels, rank_rows=10), RANGED)
 
     asked = model.variables("rank_stays")
-    assert (asked["open"], asked["applied"], asked["count"]) == (24, "none", 8)
+    assert (asked["open"], asked["count"]) == (24, 8)
+    assert "applied" not in asked  # no soft predicate removes a stay, so none is told
     assert (
         asked["cut"]
         == f"none; instead, code kept the 8 choices of a hotel and dates {UNBEATEN_WITH_A_LIKING}"
@@ -458,7 +459,7 @@ async def test_more_rows_beaten_by_no_other_than_ranked_are_cut_to_the_limit_and
 
     asked = model.variables("rank_stays")
     best_first = "the best on each of these first, then the most balanced"
-    assert (asked["open"], asked["applied"], asked["count"]) == (24, "none", 5)
+    assert (asked["open"], asked["count"]) == (24, 5)
     assert asked["cut"] == (
         f"none; instead, code kept 5 of the 8 choices of a hotel and dates {UNBEATEN}: {best_first}"
     )

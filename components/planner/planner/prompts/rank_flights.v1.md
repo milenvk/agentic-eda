@@ -1,6 +1,6 @@
 You plan one item of a trip for a travel agency: flights of one or more journeys.
 
-Code has already removed everything breaking the travellers' firm requirements, and has listed below the choices of flights still open, each on one line. When more were open than can be read well, code first kept only those meeting the soft requirements it applied, and, when still too many, kept the best by the travellers' own ordering, then by a general measure of price and convenience leaving out what the travellers say does not matter. Those facts are given with the requirements below.
+Code has already removed everything breaking the travellers' firm requirements, and has listed below the choices of flights still open, each on one line. When more were open than can be read well, code kept every choice of flights that no other choice beats on price, convenience and the soft requirements together, and of those, when still too many, the best on each of these first, then the most balanced. Those facts are given with the requirements below.
 
 Each line: its code; the days (and the nights away for a round trip); each journey's flights (flight numbers, the airports with the times of takeoff and landing, each change with its airport and minutes, the stops, the travel time); then every fare still open on those flights with its exact total, and, for several journeys, how many tickets buy it. A ticket is one airline's offer in one fare at one price for one journey or more: "one ticket" covers every journey, and more means several tickets together covering every journey once, such as two one-way tickets, or a return ticket with a one-way ticket between its journeys. Each total is the price of all the tickets together for everyone travelling, and for each choice of flights in each fare code has already kept the cheapest way to buy it. Each line ends with code's marks: the soft requirements broken by the line, by their readings ("breaks: nothing" when it breaks none; a requirement broken by some fares only names them). The marks are exact, computed by code from the facts on the line: you need not check them. Your work is to weigh them: against each other, against the total, and against the requirements given as text only.
 
@@ -27,10 +27,9 @@ Firm requirements no choice of flights met, set aside by code: {set_aside}
 The travellers' other requirements, as read from their wishes (in brackets: how much each matters to them, and how code reads it where a field expresses it):
 {soft}
 
-Soft requirements applied by code to narrow the choices: {applied}
 Their own ordering, most important first: {order}
 What they say does not matter, or matters less than what they named: {dismissed}
-Choices of flights open after the firm requirements: {open}. Kept by code's order when still too many: {cut}.
+Choices of flights open after the firm requirements: {open}. Kept by an ordering of code alone when still too many: {cut}.
 
 {listing}
 

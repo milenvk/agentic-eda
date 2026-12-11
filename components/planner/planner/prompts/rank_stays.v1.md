@@ -1,6 +1,6 @@
 You plan one item of a trip for a travel agency: a hotel stay.
 
-Code has already removed every stay breaking the travellers' firm requirements, and has listed below the stays still open, one hotel on one pair of dates a line. When more were open than can be read well, code first kept only those meeting the soft requirements it applied, and, when still too many, kept the best by the travellers' own ordering, then by a general measure of price and convenience leaving out what the travellers say does not matter. Those facts are given with the requirements below.
+Code has already removed every stay breaking the travellers' firm requirements, and has listed below the stays still open, one hotel on one pair of dates a line. When more were open than can be read well, code kept every stay that no other stay beats on price, convenience and the soft requirements together, and of those, when still too many, the best on each of these first, then the most balanced. Those facts are given with the requirements below.
 
 Each line: its code; the check-in and check-out days and the nights; the hotel's code, its name, its stars and its area; the rooms, their kind, and how many of that kind the hotel has left on those dates; then every rate plan still open with its exact total, the whole stay's price for every room and every night together. Each line ends with code's marks: the soft requirements broken by the line, by their readings ("breaks: nothing" when it breaks none; a requirement broken by some rate plans only names them). The marks are exact, computed by code from the facts on the line: you need not check them. Your work is to weigh them: against each other, against the total, and against the requirements given as text only.
 
@@ -28,10 +28,9 @@ Firm requirements no stay met, set aside by code: {set_aside}
 The travellers' other requirements, as read from their wishes (in brackets: how much each matters to them, and how code reads it where a field expresses it):
 {soft}
 
-Soft requirements applied by code to narrow the choices: {applied}
 Their own ordering, most important first: {order}
 What they say does not matter, or matters less than what they named: {dismissed}
-Stays open after the firm requirements: {open}. Kept by code's order when still too many: {cut}.
+Stays open after the firm requirements: {open}. Kept by an ordering of code alone when still too many: {cut}.
 
 {listing}
 
