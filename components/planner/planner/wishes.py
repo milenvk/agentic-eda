@@ -1,6 +1,6 @@
-"""The translation: the travellers' wishes as four lists for code to run, and their reading.
+"""The translation: the parties' wishes as four lists for code to run, and their reading.
 
-The model writes the hard predicates, the soft requirements, the travellers' own ordering
+The model writes the hard predicates, the soft requirements, the parties' own ordering
 as order keys, and what they say does not matter. Every value is text; code parses it by the
 field's type and checks every predicate and key against the schema. One not fitting is
 dropped and counted, never repaired.
@@ -49,7 +49,7 @@ class PredicateText(BaseModel):
 class SoftText(BaseModel):
     """A requirement weighed later, as written by the model."""
 
-    text: str = Described(description="The requirement, short, in the travellers' sense.")
+    text: str = Described(description="The requirement, short, in the parties' sense.")
     importance: str = Described(description="high, normal, or low.")
     predicate: PredicateText | None = Described(
         description="The requirement as a test of one field. Null when no field expresses it."
@@ -57,7 +57,7 @@ class SoftText(BaseModel):
 
 
 class KeyText(BaseModel):
-    """One of the travellers' ordering wishes, as written by the model."""
+    """One of the parties' ordering wishes, as written by the model."""
 
     field: str = Described(description="A field's name exactly as in the schema; never a code.")
     direction: str = Described(description='"lower" or "higher": the value preferred.')
@@ -77,7 +77,7 @@ class Translation(BaseModel):
     soft: list[SoftText] = Described(description="Every other requirement of the wishes.")
     order: list[KeyText] = Described(description="The ordering wishes, most important first.")
     does_not_matter: list[str] = Described(
-        description="Words of the vocabulary given: what the travellers say does not matter."
+        description="Words of the vocabulary given: what the parties say does not matter."
     )
 
 

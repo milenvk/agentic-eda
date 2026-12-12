@@ -1,53 +1,77 @@
 """The app that hosts the Booking agent: ADK's own, with the activator attached to it."""
 
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 
+from agentic_eda import connect, console, eda
+from agentic_eda.activator.adapters.adk import AdkAdapter
 from google.adk.cli.fast_api import get_fast_api_app
-from google.adk.models.lite_llm import LiteLlm
-
-from agentic_eda import console, eda
 from travel_agency.events.booking import (
     ClarificationRequested,
-    CustomerReplied,
     ItineraryApproved,
-    ItineraryRejected,
+    OptionSelectionRequested,
     ProposalReady,
+    ProposalRejected,
+    ProposalRejectionRequested,
+    TripActionRefused,
     TripChanged,
+    TripChangeRequested,
     TripCreated,
     TripRequested,
     TripRequestRejected,
 )
-from travel_agency.events.planning import ItineraryProposed, ItineraryRequested
+from travel_agency.events.planning import PlanProposed, PlanRequested
 
-from .agent import build_agent
-from .trip import Trip
+from .agent import PROPOSING_CALLS, SCOPING_CALLS, build_agent, check_route
+from .trip import Plan, Trip
+
+PLANS = "plans"  # the table of the plans, states created with the Trip
 
 console.configure_logging()
+check_route()  # a route missing an argument relied on is logged here
 
-agent = build_agent(LiteLlm(model=os.environ["LLM_MODEL"], temperature=0))
+agent = build_agent()
+
+
+@asynccontextmanager
+async def plans_view(app):
+    """The view of the committed plans, open while the app runs. It creates nothing: the
+    activator's journal creates the tables at the agent's first start."""
+    async with connect.state_view(os.environ["COMPONENT_NAME"], table=PLANS) as view:
+        agent.plans = view
+        yield
+
 
 # ADK's own app, as its documentation serves an agent; the activator runs in its lifespan.
-app = get_fast_api_app(agents_dir=str(Path(__file__).parent), web=False)
+app = get_fast_api_app(agents_dir=str(Path(__file__).parent), web=False, lifespan=plans_view)
 
-# Everything event-driven about this component: what the agent consumes, what it produces,
-# the state it owns, and the activator attached to the app that hosts it.
-eda.attach(
+# Everything event-driven about this component: the events consumed and produced, the agent's
+# state with the plans created beside it, and the activator attached to the app hosting it.
+# The limit of model calls is the agent's own: the most of its two turns, added up.
+activator = eda.attach(
     app,
     agent,
     consumes=eda.consumes(
-        TripRequested, TripCreated, ItineraryProposed, CustomerReplied, ItineraryRejected, TripChanged
+        TripRequested,
+        TripChangeRequested,
+        OptionSelectionRequested,
+        ProposalRejectionRequested,
+        PlanProposed,
     ),
     produces=eda.produces(
         TripCreated,
         TripRequestRejected,
-        ItineraryRequested,
-        ProposalReady,
-        ItineraryApproved,
-        ItineraryRejected,
         TripChanged,
+        TripActionRefused,
+        PlanRequested,
+        ProposalReady,
         ClarificationRequested,
-        eda.Nothing,  # a proposal the Trip refuses is acknowledged, with the reason
+        ProposalRejected,
+        ItineraryApproved,
+        eda.Nothing,  # an answer awaited no more, or one while others are awaited
     ),
     state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
+    created=eda.created(Plan, table=PLANS),
+    adapter=AdkAdapter(max_llm_calls=SCOPING_CALLS + PROPOSING_CALLS),
 )

@@ -7,6 +7,7 @@ from agentic_eda.contracts import binding_of, data_of, key_of
 from travel_agency import event_types
 from travel_agency.events import booking
 from travel_agency.events.booking import (
+    Budget,
     ClarificationRequested,
     ItineraryApproved,
     OptionSelectionRequested,
@@ -17,6 +18,7 @@ from travel_agency.events.booking import (
     TripChanged,
     TripChangeRequested,
     TripCreated,
+    TripItinerary,
     TripRequested,
     TripRequestRejected,
     TripRequirements,
@@ -34,66 +36,81 @@ FLIGHTS = {
     ],
 }
 STAY = {"kind": "stay", "city": "LIS", "check_in": "2027-05-10", "check_out": "2027-05-17"}
+
+
+def usd(amount) -> dict:
+    return {"amount": amount, "currency": "USD"}
+
+
 REQUIREMENTS = {
     "parties": PARTIES,
     "items": [
         {"item": 1, "wanted": FLIGHTS, "parties": [{"party": 1}]},
-        {"item": 2, "wanted": STAY, "parties": [{"party": 1}, {"party": 2, "from_date": "2027-05-12"}]},
+        {
+            "item": 2,
+            "wanted": STAY,
+            "parties": [{"party": 1}, {"party": 2, "from_date": "2027-05-12"}],
+        },
     ],
     "budgets": [
-        {"limit": {"amount": "3500.00", "currency": "USD"}, "covers": {"kind": "everything"}},
-        {"limit": {"amount": 900, "currency": "USD"}, "covers": {"kind": "kinds", "kinds": ["stay"]}},
-        {"limit": {"amount": 1400, "currency": "USD"}, "covers": {"kind": "items", "items": [1]}},
+        {"covers": {"kind": "everything"}, "at_most": {"amount": usd("3500.00"), "firm": False}},
+        {
+            "covers": {"kind": "kinds", "kinds": ["stay"]},
+            "at_least": {"amount": usd(300), "firm": True},
+            "at_most": {"amount": usd(900), "firm": False},
+        },
+        {"covers": {"kind": "items", "items": [1]}, "at_most": {"amount": usd(1400), "firm": True}},
     ],
     "preferences": "quiet and walkable",
 }
-FLIGHTS_OFFERED = {
-    "kind": "flights",
-    "journeys": [
-        {
-            "journey": 1,
-            "segments": [
-                {
-                    "carrier": "WW", "number": "421", "origin": "JFK", "destination": "LIS",
-                    "departs": "2027-05-10T08:30:00Z", "arrives": "2027-05-10T15:40:00Z",
-                }
-            ],
-        }
-    ],
-}  # fmt: skip
+SEGMENT = {
+    "carrier": "WW",
+    "number": "421",
+    "origin": "JFK",
+    "destination": "LIS",
+    "departs": "2027-05-10T08:30:00Z",
+    "arrives": "2027-05-10T15:40:00Z",
+}
+FLIGHTS_OFFERED = {"kind": "flights", "journeys": [{"journey": 1, "segments": [SEGMENT]}]}
 FLIGHTS_FARE = {
     "kind": "flights",
     "tickets": [{"journeys": [1], "fare_conditions": "no refund", "offer": None}],
-    "total": {"amount": "1200.00", "currency": "USD"},
+    "total": usd("1200.00"),
     "bases": ["best value"],
-    "breaks": [],
+    "breaks": ["a liking for an aisle seat"],
 }
 ITINERARY = {
     "rank": 1,
     "label": "Best value",
     "rationale": "nonstop both ways and a quiet hotel",
-    "picks": [
-        {
-            "item": 1,
-            "alternative": {
-                "label": "Best value",
-                "rationale": "nonstop",
-                "offered": FLIGHTS_OFFERED,
-                "breaks": [],
-                "fares": [FLIGHTS_FARE],
-            },
-        }
-    ],
-    "total": {"amount": "1200.00", "currency": "USD"},
+    "picks": [{"item": 1, "offered": FLIGHTS_OFFERED, "fare": FLIGHTS_FARE}],
+    "total": usd("1200.00"),
     "gives_up": [],
+    "broken_limits": [{"budget": 1, "end": "at_most", "limit": usd(1000), "by": usd(200)}],
+}
+SUGGESTION = {
+    "label": "One room fewer",
+    "summary": "stay 2 in one room",
+    "requirements": REQUIREMENTS,
 }
 TRIP = {"trip_id": 42, "customer_id": 1}
+READY = {"proposal": 2, "proposal_reference": "QX5V9L-2", "requirements_revision": 1}
+QUESTION = {"requirements_revision": 1, "items": [1], "question": "raise it?"}
 
 EVERY_EVENT = [
-    TripRequested, TripRequestRejected, TripCreated, OptionSelectionRequested,
-    ProposalRejectionRequested, TripChangeRequested, ProposalReady, ItineraryApproved,
-    ProposalRejected, TripChanged, ClarificationRequested, TripActionRefused,
-]  # fmt: skip
+    TripRequested,
+    TripRequestRejected,
+    TripCreated,
+    OptionSelectionRequested,
+    ProposalRejectionRequested,
+    TripChangeRequested,
+    ProposalReady,
+    ItineraryApproved,
+    ProposalRejected,
+    TripChanged,
+    ClarificationRequested,
+    TripActionRefused,
+]
 
 
 def test_booking_has_the_twelve_events_of_its_catalogue_and_no_reply_in_words():
@@ -133,15 +150,37 @@ def test_the_references_are_data_on_the_events_that_introduce_them():
 @pytest.mark.parametrize(
     "cls, fields",
     [
-        (TripCreated, {"conversation_id": "conv-7", "trip_reference": "QX5V9L", "requirements": REQUIREMENTS, "requirements_revision": 1}),  # fmt: skip
+        (
+            TripCreated,
+            {
+                "conversation_id": "conv-7",
+                "trip_reference": "QX5V9L",
+                "requirements": REQUIREMENTS,
+                "requirements_revision": 1,
+            },
+        ),
         (OptionSelectionRequested, {"proposal": 2, "rank": 1}),
         (ProposalRejectionRequested, {"proposal": 2, "reason": "too early"}),
-        (TripChangeRequested, {"requirements": REQUIREMENTS, "requirements_revision": 1, "reason": "a day later"}),  # fmt: skip
-        (ProposalReady, {"proposal": 2, "proposal_reference": "QX5V9L-2", "requirements_revision": 1, "itineraries": [ITINERARY]}),  # fmt: skip
-        (ItineraryApproved, {"proposal": 2, "proposal_reference": "QX5V9L-2", "rank": 1, "requirements_revision": 1}),  # fmt: skip
+        (
+            TripChangeRequested,
+            {"requirements": REQUIREMENTS, "requirements_revision": 1, "reason": "a day later"},
+        ),
+        (ProposalReady, {**READY, "itineraries": [ITINERARY], "suggestions": []}),
+        (
+            ItineraryApproved,
+            {
+                "proposal": 2,
+                "proposal_reference": "QX5V9L-2",
+                "rank": 1,
+                "requirements_revision": 1,
+            },
+        ),
         (ProposalRejected, {"proposal": 2, "reason": "too early"}),
-        (TripChanged, {"requirements": REQUIREMENTS, "requirements_revision": 2, "reason": "a day later"}),  # fmt: skip
-        (ClarificationRequested, {"requirements_revision": 1, "cause": "over a budget", "items": [1], "question": "raise it?", "options": []}),  # fmt: skip
+        (
+            TripChanged,
+            {"requirements": REQUIREMENTS, "requirements_revision": 2, "reason": "a day later"},
+        ),
+        (ClarificationRequested, {**QUESTION, "cause": "firm budget not met", "suggestions": []}),
         (TripActionRefused, {"reason": "another customer's trip"}),
     ],
 )
@@ -150,31 +189,60 @@ def test_every_event_about_a_trip_is_keyed_by_the_trip(cls, fields):
 
 
 def test_a_proposal_is_named_by_its_number_within_the_trip_and_never_by_an_id():
-    for cls in (OptionSelectionRequested, ProposalRejectionRequested, ProposalReady, ItineraryApproved, ProposalRejected):  # fmt: skip
+    naming = [
+        OptionSelectionRequested,
+        ProposalRejectionRequested,
+        ProposalReady,
+        ItineraryApproved,
+        ProposalRejected,
+    ]
+    for cls in naming:
         assert cls.model_fields["proposal"].annotation is int, cls.__name__
         assert "proposal_id" not in cls.model_fields, cls.__name__
 
 
 def test_the_revision_in_force_is_named_requirements_revision():
-    for cls in (TripCreated, TripChangeRequested, ProposalReady, ItineraryApproved, TripChanged, ClarificationRequested):  # fmt: skip
+    naming = [
+        TripCreated,
+        TripChangeRequested,
+        ProposalReady,
+        ItineraryApproved,
+        TripChanged,
+        ClarificationRequested,
+    ]
+    for cls in naming:
         assert cls.model_fields["requirements_revision"].is_required(), cls.__name__
         assert "revision" not in cls.model_fields, cls.__name__
 
 
-def test_the_requirements_are_parties_items_budgets_and_the_travellers_words():
+def test_the_requirements_are_parties_items_budgets_and_the_parties_words():
     requirements = TripRequirements.model_validate(REQUIREMENTS)
     flights, stay = requirements.items
     assert (flights.wanted.kind, stay.wanted.kind) == ("flights", "stay")
     assert stay.wanted.rooms is None  # a stay may state no rooms; Booking's brief states them
     assert stay.parties[1].from_date.day == 12 and stay.parties[0].from_date is None
-    assert [budget.covers.kind for budget in requirements.budgets] == ["everything", "kinds", "items"]
+    covers = [budget.covers.kind for budget in requirements.budgets]
+    assert covers == ["everything", "kinds", "items"]
     assert requirements.budgets[1].covers.kinds == ["stay"]
     assert requirements.budgets[2].covers.items == [1]
 
 
+def test_a_budget_has_a_highest_total_a_lowest_or_both_each_firm_or_a_liking():
+    everything, stays, flights = TripRequirements.model_validate(REQUIREMENTS).budgets
+    assert (everything.at_least, everything.at_most.firm) == (None, False)
+    assert (stays.at_least.amount.amount, stays.at_least.firm) == (300, True)
+    assert (stays.at_most.amount.amount, stays.at_most.firm) == (900, False)
+    assert (flights.at_least, flights.at_most.firm) == (None, True)
+    assert "limit" not in Budget.model_fields
+    with pytest.raises(ValidationError):  # whether an end is firm is always stated
+        Budget.model_validate({"covers": {"kind": "everything"}, "at_most": {"amount": usd(9)}})
+    data = data_of(TripRequested(conversation_id="conv-7", customer_id=1, **REQUIREMENTS))
+    assert "at_least" not in data["budgets"][0]  # an end left out is null, and none is sent
+
+
 def test_a_budget_covers_one_of_three_cases_each_named_by_its_kind():
     def covering(covers: dict) -> dict:
-        budget = {"limit": {"amount": 100, "currency": "USD"}, "covers": covers}
+        budget = {"covers": covers, "at_most": {"amount": usd(100), "firm": False}}
         return {**REQUIREMENTS, "budgets": [budget]}
 
     with pytest.raises(ValidationError):
@@ -186,56 +254,169 @@ def test_a_budget_covers_one_of_three_cases_each_named_by_its_kind():
 
 
 def test_an_item_is_for_at_least_one_party():
+    item = {**REQUIREMENTS["items"][0], "parties": []}
     with pytest.raises(ValidationError):
-        TripRequirements.model_validate({**REQUIREMENTS, "items": [{**REQUIREMENTS["items"][0], "parties": []}]})  # fmt: skip
+        TripRequirements.model_validate({**REQUIREMENTS, "items": [item]})
 
 
 def _with_item(wanted: dict, parties=({"party": 1},)) -> dict:
     return {**REQUIREMENTS, "items": [{"item": 1, "wanted": wanted, "parties": list(parties)}]}
 
 
+def _with_budgets(*budgets: dict) -> dict:
+    return {**REQUIREMENTS, "budgets": list(budgets)}
+
+
+EVERYTHING = {"kind": "everything"}
+
+
 @pytest.mark.parametrize(
     "requirements",
     [
-        # Dates in order are the Trip's check, answered with TripRequestRejected.
         _with_item({**STAY, "check_in": "2027-05-17", "check_out": "2027-05-10"}),
-        # A window of at most three days is the Trip's check, answered with TripRequestRejected.
         _with_item({"kind": "flights", "journeys": [{**FLIGHTS["journeys"][0], "days_after": 4}]}),
-        # The parties' numbering is the Trip's check, answered with TripRequestRejected.
         {**REQUIREMENTS, "parties": [PARTIES[0], {**PARTIES[1], "party": 1}]},
-        # The items' numbering is the Trip's check, answered with TripRequestRejected.
-        {**REQUIREMENTS, "items": [REQUIREMENTS["items"][0], {**REQUIREMENTS["items"][1], "item": 1}]},
-        # An item naming only stated parties is the Trip's check, answered with TripRequestRejected.
+        {
+            **REQUIREMENTS,
+            "items": [REQUIREMENTS["items"][0], {**REQUIREMENTS["items"][1], "item": 1}],
+        },
         _with_item(STAY, parties=[{"party": 3}]),
+        _with_budgets({"covers": EVERYTHING}),
+        _with_budgets(
+            {
+                "covers": EVERYTHING,
+                "at_least": {"amount": usd(300), "firm": True},
+                "at_most": {"amount": {"amount": 900, "currency": "EUR"}, "firm": True},
+            }
+        ),
+        _with_budgets(
+            {
+                "covers": EVERYTHING,
+                "at_least": {"amount": usd(901), "firm": False},
+                "at_most": {"amount": usd(900), "firm": False},
+            }
+        ),
+        _with_budgets(
+            {"covers": EVERYTHING, "at_most": {"amount": usd(900), "firm": False}},
+            {
+                "covers": {"kind": "kinds", "kinds": ["flights", "stay"]},
+                "at_most": {"amount": usd(800), "firm": True},
+            },
+        ),
+        _with_budgets(
+            {"covers": EVERYTHING, "at_most": {"amount": usd(900), "firm": False}},
+            {
+                "covers": {"kind": "items", "items": [2]},
+                "at_least": {"amount": usd(1000), "firm": True},
+            },
+        ),
     ],
-    ids=["dates out of order", "a four-day window", "two parties with one number", "two items with one number", "an item naming a party not stated"],  # fmt: skip
+    ids=[
+        "dates out of order",
+        "a four-day window",
+        "two parties with one number",
+        "two items with one number",
+        "an item naming a party not stated",
+        "a budget with no end",
+        "a budget in two currencies",
+        "a lowest total above its highest",
+        "two budgets covering the same items",
+        "a part asked to cost more than the whole may",
+    ],
 )
 def test_a_request_breaking_a_rule_of_the_trip_is_a_valid_event(requirements):
-    """The contracts hold no rule of the Trip, so such a request reaches the Booking agent."""
+    """The contracts hold no rule of the Trip, so such a request reaches the Booking agent, which
+    answers it with `TripRequestRejected` and the reason."""
     TripRequested.model_validate({**requirements, "conversation_id": "conv-7", "customer_id": 1})
 
 
 def test_a_party_keeps_the_rule_on_held_infants():
+    held = {**PARTIES[0], "adults": 1, "children": [{"age": 1, "own_seat": False}] * 2}
     with pytest.raises(ValidationError, match="one infant at most"):
-        TripRequirements.model_validate(
-            {**REQUIREMENTS, "parties": [{**PARTIES[0], "adults": 1, "children": [{"age": 1, "own_seat": False}] * 2}]}  # fmt: skip
+        TripRequirements.model_validate({**REQUIREMENTS, "parties": [held]})
+
+
+def test_an_option_picks_one_fare_of_one_alternative_for_each_item():
+    ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[])
+    (itinerary,) = ready.itineraries
+    (pick,) = itinerary.picks
+    assert (pick.offered.kind, pick.fare.kind) == ("flights", "flights")
+    assert pick.fare.breaks == ["a liking for an aisle seat"]
+    assert set(type(pick).model_fields) == {"item", "offered", "fare"}  # no label of the row
+    stay_fare = {
+        "kind": "stay",
+        "room": "double",
+        "rate_plan": "FLEXIBLE",
+        "cancellation": "free until the day before",
+        "offer": None,
+        "backup": None,
+        "total": usd("1200.00"),
+        "bases": [],
+        "breaks": [],
+    }
+    with pytest.raises(ValidationError, match="kind of what is offered"):
+        TripItinerary.model_validate(
+            {**ITINERARY, "picks": [{**ITINERARY["picks"][0], "fare": stay_fare}]}
+        )
+    with pytest.raises(ValidationError):
+        ProposalReady(**TRIP, **READY, itineraries=[ITINERARY] * 11, suggestions=[])
+
+
+def test_an_option_states_what_it_gives_up_and_every_soft_limit_it_passes():
+    ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[])
+    (broken,) = ready.itineraries[0].broken_limits
+    assert (broken.budget, broken.end, broken.limit.amount, broken.by.amount) == (
+        1,
+        "at_most",
+        1000,
+        200,
+    )
+    option = data_of(ready)["itineraries"][0]
+    assert option["gives_up"] == []  # required, so always there
+    without = {key: value for key, value in ITINERARY.items() if key != "broken_limits"}
+    with pytest.raises(ValidationError):  # required: code always states it, empty or not
+        TripItinerary.model_validate(without)
+    with pytest.raises(ValidationError):
+        TripItinerary.model_validate(
+            {**ITINERARY, "broken_limits": [{**ITINERARY["broken_limits"][0], "end": "limit"}]}
+        )
+    with pytest.raises(ValidationError):  # a budget's position is counted from 1
+        TripItinerary.model_validate(
+            {**ITINERARY, "broken_limits": [{**ITINERARY["broken_limits"][0], "budget": 0}]}
         )
 
 
-def test_an_itinerary_picks_one_alternative_per_item_and_states_what_it_gives_up():
-    ready = ProposalReady(**TRIP, proposal=2, proposal_reference="QX5V9L-2", requirements_revision=1, itineraries=[ITINERARY])  # fmt: skip
-    (itinerary,) = ready.itineraries
-    assert itinerary.picks[0].alternative.offered.kind == "flights"
-    assert data_of(ready)["itineraries"][0]["gives_up"] == []  # required, so always there
-    with pytest.raises(ValidationError):
-        ProposalReady(**TRIP, proposal=2, proposal_reference="QX5V9L-2", requirements_revision=1, itineraries=[ITINERARY] * 11)  # fmt: skip
-
-
-def test_a_question_names_its_cause_and_offers_trade_offs_with_their_requirements():
-    option = {"label": "Raise the budget", "summary": "to 3,700", "requirements": REQUIREMENTS}
-    question = ClarificationRequested(
-        **TRIP, requirements_revision=1, cause="nothing found", items=[2], question="?", options=[option]
+def test_a_proposal_names_at_most_five_suggestions_each_with_its_requirements():
+    ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[SUGGESTION])
+    assert ready.suggestions[0].requirements.items[1].wanted.city == "LIS"
+    assert (
+        data_of(ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[]))[
+            "suggestions"
+        ]
+        == []
     )
-    assert question.options[0].requirements.items[1].wanted.city == "LIS"
     with pytest.raises(ValidationError):
-        ClarificationRequested(**TRIP, requirements_revision=1, cause="bad weather", items=[], question="?", options=[])  # fmt: skip
+        ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[SUGGESTION] * 6)
+    with pytest.raises(ValidationError):  # required: no default but null in a contract
+        ProposalReady(**TRIP, **READY, itineraries=[ITINERARY])
+
+
+def test_a_question_names_its_cause_and_offers_suggestions_with_their_requirements():
+    question = ClarificationRequested(
+        **TRIP, **QUESTION, cause="nothing found", suggestions=[SUGGESTION]
+    )
+    assert question.suggestions[0].requirements.items[1].wanted.city == "LIS"
+    assert "options" not in ClarificationRequested.model_fields
+    causes = ["nothing found", "dates do not meet", "firm budget not met", "nothing further found"]
+    for cause in causes:
+        ClarificationRequested(**TRIP, **QUESTION, cause=cause, suggestions=[])
+    for cause in ("over a budget", "bad weather"):
+        with pytest.raises(ValidationError):
+            ClarificationRequested(**TRIP, **QUESTION, cause=cause, suggestions=[])
+    with pytest.raises(ValidationError):
+        ClarificationRequested(**TRIP, **QUESTION, cause=causes[0], suggestions=[SUGGESTION] * 6)
+
+
+def test_a_change_of_requirements_is_a_suggestion_and_no_trade_off():
+    assert not hasattr(booking, "TradeoffOption")
+    assert set(booking.Suggestion.model_fields) == {"label", "summary", "requirements"}

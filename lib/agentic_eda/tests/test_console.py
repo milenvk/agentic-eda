@@ -10,7 +10,7 @@ def make_event(**overrides) -> WireEvent:
         id="event-1",
         type="booking.TripRequested",
         source="RequestTripScript",
-        data={"destination": "Lisbon", "travelers": 2},
+        data={"destination": "Lisbon", "people": 2},
         time="2026-08-16T00:00:00+00:00",
     )
     fields.update(overrides)

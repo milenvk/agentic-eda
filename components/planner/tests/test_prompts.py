@@ -181,6 +181,27 @@ def test_the_planner_refuses_to_start_on_a_route_without_a_typed_answer(monkeypa
         check_route()
 
 
+def test_the_planner_logs_its_model_and_its_fallback_once_at_start_and_no_key(monkeypatch, caplog):
+    monkeypatch.setenv("LLM_MODEL", "some/model")
+    monkeypatch.setenv("OPENAI_API_KEY", "the-key-itself")
+    for name in ("PLANNER_MODEL", "PLANNER_FALLBACK_MODEL", "LLM_FALLBACK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(prompts.litellm, "get_supported_openai_params", lambda **_: None)
+
+    def said() -> list[str]:
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="PlannerAgent"):
+            check_route()
+        return [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+
+    assert said() == ["the model is some/model; the fallback model is none"]
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "other/model")
+    assert said() == ["the model is some/model; the fallback model is other/model"]
+    monkeypatch.setenv("PLANNER_FALLBACK_MODEL", "own/model")
+    assert said() == ["the model is some/model; the fallback model is own/model"]
+    assert "the-key-itself" not in caplog.text
+
+
 def test_an_argument_missing_from_the_route_is_logged(monkeypatch, caplog):
     monkeypatch.setenv("LLM_MODEL", "some/model")
     monkeypatch.delenv("PLANNER_MODEL", raising=False)
@@ -244,7 +265,7 @@ def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_sta
     text = prompt("translate_stays")
 
     assert (
-        "nights: the LENGTH of the stay, written ONLY where the travellers say that the number of "
+        "nights: the LENGTH of the stay, written ONLY where the parties say that the number of "
         "nights does not matter or matters less"
     ) in text
     assert (
@@ -266,7 +287,7 @@ def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_sta
         (
             "rank_flights",
             (
-                '- Unless the travellers say that the days do not matter ("day" among what they '
+                '- Unless the parties say that the days do not matter ("day" among what they '
                 "say "
                 "does not matter, below), the days asked for are the better days where nothing in "
                 "the "
@@ -277,7 +298,7 @@ def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_sta
         (
             "rank_stays",
             (
-                '- Unless the travellers say that the dates do not matter ("day" among what they '
+                '- Unless the parties say that the dates do not matter ("day" among what they '
                 "say "
                 "does not matter, below), the dates asked for are the better dates where nothing "
                 "in "
@@ -287,7 +308,7 @@ def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_sta
         ),
     ],
 )
-def test_each_ranking_prefers_the_days_asked_for_only_where_the_travellers_have_not_dismissed_them(
+def test_each_ranking_prefers_the_days_asked_for_only_where_the_parties_have_not_dismissed_them(
     name, sentence
 ):
     text = prompt(name)
@@ -320,3 +341,11 @@ def test_each_ranking_asks_for_a_choice_by_its_code_never_by_copied_text(name, c
         and "fares exactly as listed" not in text
         and "rate plans exactly as listed" not in text
     )
+
+
+def test_no_prompt_names_a_constant_of_the_one_trip_measured_first():
+    """The first measurements ran on one trip of five items and one budget; a prompt read for
+    any item of any trip names neither that budget nor that trip's every choice."""
+    for name in ("translate_flights", "rank_flights", "translate_stays", "rank_stays"):
+        said = resources.files(prompts).joinpath(f"{name}.v1.md").read_text().lower()
+        assert "the trip's budget" not in said and "every such choice" not in said

@@ -6,6 +6,11 @@ accumulate in one session as its trace; the typed request travels as the user me
 an agent's answer is the facts handed to ``eda.activation().answer(...)`` by its code and
 by its operations' tools, in the order handed over, or, where none was handed over, the
 text of its final response, parsed against ``produces`` by the activator.
+
+The library sets no limit of model calls, since the calls needed by an activation depend on
+the agent, unknown here: with none given, ADK's own default stands. An agent with a most of its
+own gives it where it is attached, ``attach(..., adapter=AdkAdapter(max_llm_calls=...))``,
+and an activation passing it fails, so the event is delivered again with nothing committed.
 """
 
 from google.adk.agents.run_config import RunConfig
@@ -14,16 +19,14 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 USER = "activator"
-# An activation is a few LLM calls at most. An LLM that keeps calling tools past its decision
-# would otherwise run to ADK's default of 500; failing the activation redelivers the event.
-MAX_LLM_CALLS = 10
 
 
 class AdkAdapter:
     # An LLM may be on the path to the answer, so no answer is a failure unless declared.
     code_answers = False
 
-    def __init__(self) -> None:
+    def __init__(self, max_llm_calls: int | None = None) -> None:
+        self.max_llm_calls = max_llm_calls  # None: ADK's own default
         self._runners: dict[int, Runner] = {}
 
     def check(self, agent, produced: tuple[type, ...]) -> None:
@@ -42,7 +45,7 @@ class AdkAdapter:
             user_id=USER,
             session_id=thread_id,
             new_message=message,
-            run_config=RunConfig(max_llm_calls=MAX_LLM_CALLS),
+            run_config=self._run_config(),
         ):
             if event.is_final_response() and event.content and event.content.parts:
                 final_text = event.content.parts[0].text or final_text
@@ -50,6 +53,11 @@ class AdkAdapter:
 
     def extract_answer(self, result, produced: tuple[type, ...]):
         return result
+
+    def _run_config(self) -> RunConfig:
+        if self.max_llm_calls is None:
+            return RunConfig()
+        return RunConfig(max_llm_calls=self.max_llm_calls)
 
     def _runner_for(self, agent) -> Runner:
         if id(agent) not in self._runners:

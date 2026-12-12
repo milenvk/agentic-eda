@@ -1,6 +1,6 @@
 """Unit tests for the code between the two model steps, on candidates of a toy specialist.
 
-The fork on PLANNER_RANK_ROWS, the cut above it, the travellers' keys compared in bands, the
+The fork on PLANNER_RANK_ROWS, the cut above it, the parties' keys compared in bands, the
 general value, and the listing of the rows for the ranking.
 """
 
@@ -194,7 +194,7 @@ def test_more_rows_beaten_by_no_other_than_the_limit_are_cut_to_the_limit():
     assert {row.key for row in narrowed.rows} == {"Z9", "A0"}
 
 
-# The order: the travellers' keys in bands, then the general value, then the price
+# The order: the parties' keys in bands, then the general value, then the price
 
 
 @pytest.mark.parametrize(
@@ -280,7 +280,7 @@ def test_with_no_key_rows_are_in_order_of_the_general_value_then_the_price():
     assert [row.key for row in sorted(rows, key=order.row)] == ["B", "A", "0", "C"]
 
 
-def test_a_term_dismissed_by_the_travellers_is_left_out_of_the_general_value():
+def test_a_term_dismissed_by_the_parties_is_left_out_of_the_general_value():
     toy = Toy()
     rows = toy.rows([candidate("A", price=10_000, stops=1), candidate("B", price=12_000)])
     order = Order(rows, wishes(dismissed=["stops"]), toy)
@@ -304,7 +304,7 @@ def test_a_rows_place_is_that_of_its_best_fare():
     assert first.key == "A" and order.best(first)["fare"] == "FLEX"
 
 
-# The listing: the rows go to the ranking in the travellers' own order, or by day
+# The listing: the rows go to the ranking in the parties' own order, or by day
 
 
 def test_with_one_key_the_rows_go_to_the_ranking_in_its_order():
@@ -362,7 +362,7 @@ def test_with_no_key_the_rows_go_to_the_ranking_listed_by_day():
 # The rows kept by the cut are listed as every row is
 
 
-def test_the_rows_kept_by_the_cut_are_listed_in_the_travellers_order():
+def test_the_rows_kept_by_the_cut_are_listed_in_the_parties_order():
     toy = Toy()
     candidates = [
         candidate("A", price=10_000, minutes=300),
@@ -375,7 +375,7 @@ def test_the_rows_kept_by_the_cut_are_listed_in_the_travellers_order():
 
     # the key is a concern of its own: fewer minutes for a higher price
     assert narrowed.unbeaten_rows == 3
-    assert narrowed.measures.concerns == ["price", "stops", "the travellers' own ordering"]
+    assert narrowed.measures.concerns == ["price", "stops", "the parties' own ordering"]
     assert [row.key for row in narrowed.rows] == ["C", "B", "A"]  # the least minutes first
 
 

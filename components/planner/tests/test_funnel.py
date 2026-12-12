@@ -458,7 +458,7 @@ async def test_an_order_key_on_the_tickets_makes_the_same_flights_on_each_number
     same = [
         line for line in lines if "out WWN1 NYC 06:00" in line and "back WWN1 LIS 06:00" in line
     ]
-    # in the travellers' order: the single ticket first
+    # in the parties' order: the single ticket first
     single, two = same
     assert " BASIC 1,080.00, one ticket" in single and "2 tickets" not in single
     assert " BASIC 900.00, 2 tickets" in two and ", one ticket" not in two
@@ -565,7 +565,7 @@ async def test_a_soft_requirement_of_any_importance_removes_no_row_and_marks_the
     assert any(" out WWC1+" in line and " back WWC1+" in line for line in lines)
 
 
-async def test_an_order_key_repeating_no_concern_is_named_in_the_cut_as_the_travellers_own_ordering(
+async def test_an_order_key_repeating_no_concern_is_named_in_the_cut_as_the_parties_own_ordering(
     model, airline, hotels
 ):
     """The lowest total repeats the price and adds no concern. The earliest departure out is a
@@ -583,7 +583,7 @@ async def test_an_order_key_repeating_no_concern_is_named_in_the_cut_as_the_trav
     asked = model.variables("rank_flights")
     unbeaten = (
         "beaten by no other choice on price, travel time, stops, early or late hours, days, "
-        "nights, flexibility and the travellers' own ordering together"
+        "nights, flexibility and the parties' own ordering together"
     )
     assert asked["cut"] == f"none; instead, code kept the 10 choices of flights {unbeaten}"
     assert (
@@ -630,7 +630,7 @@ async def test_any_whole_number_of_rows_of_at_least_one_is_a_limit(model, airlin
         assert "for the model to rank" not in plan.note
 
 
-# Code's order: the travellers' keys, then the general value
+# Code's order: the parties' keys, then the general value
 
 
 def cents_on(line: str) -> list[int]:
@@ -641,7 +641,7 @@ def cents_on(line: str) -> list[int]:
     ]
 
 
-async def test_with_a_key_the_rows_are_listed_in_the_travellers_order_and_the_codes_follow_it(
+async def test_with_a_key_the_rows_are_listed_in_the_parties_order_and_the_codes_follow_it(
     model, airline, hotels
 ):
     model.translation = translated(order=[ordering("total", reading="the cheaper the better")])
@@ -659,12 +659,12 @@ async def test_with_a_key_the_rows_are_listed_in_the_travellers_order_and_the_co
     ) and "back WWC1+WWC1x LIS 08:00" in line_of(asked["lines"], "R01")
     assert numbers(plan.alternatives[0]) == ("C1", "C1")  # R01 as listed
     assert asked["listing"].startswith(
-        "The lines are in the travellers' own order, as stated above: by total, lower first"
+        "The lines are in the parties' own order, as stated above: by total, lower first"
     )
     assert asked["listing"] in render("rank_flights", **asked)
 
 
-async def test_the_travellers_keys_order_the_rows_listed_and_the_rows_after_the_ranked(
+async def test_the_parties_keys_order_the_rows_listed_and_the_rows_after_the_ranked(
     model, airline, hotels
 ):
     model.translation = translated(order=[ordering("total_travel_minutes")])

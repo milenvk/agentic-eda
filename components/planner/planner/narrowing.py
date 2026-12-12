@@ -5,12 +5,12 @@ At most `limit` rows (PLANNER_RANK_ROWS) all go to the ranking; of more, the cut
 (`concerns.py`). No soft predicate is applied as a filter, and no single ordering removes a
 row. The rows, and the facts of their candidates, are the specialist's (`facts.py`).
 
-Code's order: the travellers' own keys, most important first, each compared in bands so that
+Code's order: the parties' own keys, most important first, each compared in bands so that
 a near tie falls to the next key; then the general value of price and convenience (each
 specialist's own, in `flights.py` and `stays.py`), without the terms dismissed by the
-travellers; then the price. A row's place is its best variant's.
+parties; then the price. A row's place is its best variant's.
 
-The rows go to the ranking in code's order where the travellers gave an order key or more, so
+The rows go to the ranking in code's order where the parties gave an order key or more, so
 that the model never compares the values of the keys itself, and listed by day otherwise.
 """
 
@@ -49,7 +49,7 @@ def narrow(rows: list[Row], limit: int, wishes: Wishes, facts: Facts) -> Narrowe
 
 
 def listed(rows: list[Row], wishes: Wishes, facts: OrderFacts) -> list[Row]:
-    """The rows as the ranking reads them: in code's order where the travellers gave an order
+    """The rows as the ranking reads them: in code's order where the parties gave an order
     key or more, the bands counted from the best value among these rows, and by day otherwise."""
     if wishes.keys:
         return sorted(rows, key=Order(rows, wishes, facts).row)

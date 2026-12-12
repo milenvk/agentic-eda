@@ -102,14 +102,17 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `InMemoryBroker`, first agent mock test, the coordinator eval (`evals/coordinator_eval.py`:
   the scoping turn and the proposing turn on a live model); the demo scripts stand in for the
   customer channel and write booking's typed requests (`booking.TripRequested` with the
-  parties, the items, the budgets, and the travellers' words, then `booking.OptionSelectionRequested`,
+  parties, the items, the budgets, and the parties' words, then `booking.OptionSelectionRequested`,
   `booking.ProposalRejectionRequested`, and `booking.TripChangeRequested`), in four acts, one
-  script-service each, every act on fixed dates (the application's flexible dates are named
+  script-service each, every act on fixed dates counted from today, at least 21 weeks ahead and
+  on the same days of the week (the application's flexible dates are named
   in one sentence and shown by no act of this chapter): `demo` (two parties, five
   items, wishes of both parties, one scoping turn, one plan request per item, one proposing
-  turn whose options give up wishes, a selection), `demo-change` (a budget below the cheapest
-  combination, a question with typed trade-offs, the trade-off of one shared room taken as a
-  change, only the two stays planned again, a second proposal, an approval), `demo-redelivered` (one request
+  turn whose options give up wishes, a selection), `demo-change` (a highest total on the
+  hotel in Lisbon, a liking fixed below what the hotels fitting the wishes cost; a proposal whose
+  tradeoffs each state what they break, a wish given up or the limit passed with its amount,
+  with its suggestions; the customer's own change
+  raising that limit by the amount read from the proposal; only the Lisbon hotel planned again; a second proposal; a selection), `demo-redelivered` (one request
   published twice under one id, one trip), and `demo-rejected` (a request valid against its
   contract and refused by the Trip's rules)
 | The Booking agent's validation (`TripRequestRejected`); the scoping turn, where the
@@ -118,8 +121,9 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   carrying its item's wishes and the wishes judged across the trip; the answers collected on
   the Trip, each kept as a Plan; code's combinations and the proposing turn: `ProposalReady`
   (carrying the proposal reference, the trip reference and the proposal's number; up to ten options, each with
-  the wishes given up) or `ClarificationRequested` (typed trade-offs, and a cause filled by
-  code); the customer's typed requests and
+  the wishes given up and the soft limits passed; the suggestions named) or
+  `ClarificationRequested` (for a trip with nothing to propose, or asked after a rejection:
+  the suggestions named, and a cause filled by code); the customer's typed requests and
   the Trip's answers (`OptionSelectionRequested` to `ItineraryApproved`, `ProposalRejectionRequested` to
   `ProposalRejected` and a new proposing turn, `TripChangeRequested` to `TripChanged` with its
   plan requests, and `TripActionRefused` for every refusal, the guards included); the
@@ -133,16 +137,19 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   conversation), identity from the store and dedup by event id, fan-out per item with
   collection as an operation of the aggregate, states created with the aggregate (the plans),
   the realism test inside one agent, the model proposes and code verifies (the scoping turn and
-  the proposing turn, each ended by one accepted call of a Trip operation, with code's rule as
-  the fallback), acting only by publishing (a fact published together with the plan requests
-  caused by it; orchestration named in one sentence, compared in ch 7), a question with typed
-  trade-offs and no cap, the travellers' words as the zero-trust seed, a second framework
-  through the same activator, a framework's session as working memory, the agent traits in one
-  table; the open-host request (booking's requests, with ch 1 and 2's `planning.PlanRequested`
-  named as the first instance); built here and taught as a pattern in ch 5: the version check
-  and its rerun, settling the answers of several items of one trip, named in two sentences
-  where the store is introduced, visible in the first act's output, and explained in the
-  README; present in the library
+  the proposing turn, each ended by one accepted call of a Trip operation, the proposing turn
+  in one pass with code pricing every option presented, with code's rule as the fallback),
+  acting only by publishing (a fact published together with the plan requests caused by it;
+  orchestration named in one sentence, compared in ch 7), the three steps of a proposal
+  (options breaking nothing, tradeoffs that say what they break, and suggestions computed by
+  code; approving an option plans nothing, and a change of requirements plans only the items
+  whose brief changed), a question when nothing can be proposed, with no cap, the parties'
+  words as the zero-trust seed, a second framework through the same activator, a framework's
+  session as working memory, the agent traits in one table; the open-host request (booking's
+  requests, with ch 1 and 2's `planning.PlanRequested` named as the first instance); built here
+  and taught as a pattern in ch 5: the version check and its rerun, settling the answers of
+  several items of one trip, named in two sentences where the store is introduced, visible in
+  the first act's output, and explained in the README; present in the library
   and not taught until ch 10: outbound ids derived from the inbound event, and `max_attempts`
   unbounded. The chapter keeps three ideas (the Trip is the business's state, changed only
   through its operations; the model proposes and code decides; the agent acts only by
@@ -298,9 +305,9 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   one per stay item of the accepted option, keyed by `negotiation_id`) and its wait at the
   barrier before the holds (a negotiated rate taken only when lower than the list rate), then
   one reservation for each ticket of a flights item and one for a stay item of the accepted
-  option, from the alternatives copied into the Trip
+  option, from the picks copied into the Trip
   (`FlightReserved` for a ticket, naming its airline and the airline's order, `HotelReserved` for a stay item,
-  `ReservationFailed` naming the item, `CarReserved`, holds with an expiry,
+  `ReservationFailed` naming the item and, for flights, the ticket, `CarReserved`, holds with an expiry,
   the fallback a fixed rule: the backup of the chosen stay fare where one exists, and otherwise the
   customer steers a partial re-plan; the customer is told of the failed hold in both cases);
   the partial re-plan on items (an item kept is one whose reservation stands, and only the
@@ -375,7 +382,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   the stay reserved at its list rate; `RebookingProposed` after the barrier (the replacement stay's
   options composed in a proposing turn beside the items kept, at list prices, the stay's rate
   negotiated at its reservation after the customer accepts; dual SMS + Email outreach on
-  `FrontDesk`), its compensation step (`FlightReservationCancelled` for each flights item still
+  `FrontDesk`), its compensation step (`FlightReservationCancelled` for each ticket still
   reserved, `TripCancelled` with `FrontDesk` outreach); the misconfigured rule behind the
   deadlock and the macro-timeout that breaks it
 | Sagas (orchestrated by the Booking agent: every other party acts on its request, never on the
@@ -408,7 +415,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   its open state an observation to the agent)
 | Token backpressure, economic circuit breaking, model fallbacks, per-dependency circuit
   breaking with the open state as an observation; the measured cost and time of the Booking
-  agent's and the Planner's model turns, and the three ways of handling the travellers'
+  agent's and the Planner's model turns, and the three ways of handling the parties'
   free-text wishes compared (a rule alone, the whole text, the wishes scoped per item)
 
 | 12
@@ -432,7 +439,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   principals and topic write ACLs in compose (each component writing only its own context topic,
   declared open-host/edge-observation `produces` topics, and
   `dlq.<consumed_topic>`), Policy Gate hardening, contextual data segregation (a party's
-  travellers named, with segregated `TravelDocument` entities beside `Customer`; the
+  people named, with segregated `TravelDocument` entities beside `Customer`; the
   Negotiator's bounded brief and the leakage finding as the reason)
 | Zero trust, agent identity, asynchronous prompt injection defense, confused deputy and the
   dual key, egress DLP, disclosure (the agent asked whether it is an AI)
@@ -441,7 +448,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | Layer
 | observability across W1 end to end; schema evolution on `booking.TripRequested`
 | OTel instrumentation, Jaeger in compose, the partner adapter writing `booking.TripRequested`
-  V2 (traveller documents, a loyalty programme), the Translator serving V1 to the Booking agent
+  V2 (travel documents, a loyalty programme), the Translator serving V1 to the Booking agent
   through a deprecation window
 | Tracing; the deprecation window
 | Semantic observability, schema evolution (a published language evolves as callers appear, and

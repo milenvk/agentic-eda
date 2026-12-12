@@ -1,4 +1,4 @@
-"""The cases of the Planner's evaluation: the travellers' wishes in their words, the rule in
+"""The cases of the Planner's evaluation: the parties' wishes in their words, the rule in
 words, and a judge in code.
 
 A judge reads every candidate offered by the simulators for the item, before any model is
@@ -24,8 +24,8 @@ also place a price range on its item, as the Booking agent places one; code test
 itself, so the perfect translation writes nothing from it, and the case's judge reads it.
 
 The gem cases (`GEMS`, at the end), a set of their own, have right answers just outside the
-travellers' liking or away from the cheapest: a flight half an hour outside a liking at a much
-lower price, London's other airport, or the best by a rate stated by the travellers. Each has
+parties' liking or away from the cheapest: a flight half an hour outside a liking at a much
+lower price, London's other airport, or the best by a rate stated by the parties. Each has
 more rows open than ranked, so that the cut is made, and the cut must keep its right answer.
 """
 
@@ -43,7 +43,7 @@ ELEVEN, HALF_PAST_FIVE = 11 * 60, 17 * 60 + 30
 DAY_STARTS = 4 * 60  # the travel day starts at 04:00: a time before it is the night before's
 
 
-# The items: each a request's wanted item and travellers
+# The items: each a request's wanted item and its people
 
 
 def journey(origin: str, destination: str, day: date, window: int = 3) -> dict:
@@ -388,7 +388,7 @@ NONSTOP = hard("stops", "==", "0", reading="nonstop")
 class Case:
     id: str
     item: str  # a name of ITEMS
-    wishes: str  # the travellers' words
+    wishes: str  # the parties' words
     rule: str  # the judge, in words
     covers: str
     # every candidate, the dates asked for, and the item's price range: the right ones
@@ -413,8 +413,9 @@ def at_least(amount: int, firm: bool = False) -> dict:
 
 
 def preferences(words: str) -> str:
-    """The preferences text, as the Booking agent composes it."""
-    return f"Wishes for this item:\n1. {words}\n\nWishes for the whole trip:\nNone."
+    """The preferences text, as the Booking agent composes it from `item_wishes.v1.md` for one
+    wish applying to the item and none judged across the whole trip."""
+    return f"The parties' wishes that apply to this item:\n  1. {words}"
 
 
 # The judges, one a case
@@ -592,7 +593,7 @@ def m3(c, asked, price):
     return within((o for o in c if free_to_cancel(o) and stay_nights(o) == 3), 1.02)
 
 
-M2_MOST = 500  # the most the travellers of M2 may spend, in dollars
+M2_MOST = 500  # the most the parties of M2 may spend, in dollars
 LAUNDRY_WORTH = 1.10  # L1: the highest total for a laundry service, as a multiple of the lowest
 LITTLE = 0.05  # a liking for a highest total passed by this share at most is passed by a little
 MORE_STARS = (  # R1 to R3: the most stars, then the lowest price
@@ -1486,9 +1487,9 @@ CASES = [
 #
 # The cases above define their right answers mostly as within a few percent of the cheapest
 # such candidate, so the cheapest of each kind survives any sensible cut, and a loss of any
-# other answer never shows. A gem case's right answer is either just outside the travellers'
+# other answer never shows. A gem case's right answer is either just outside the parties'
 # liking (a flight half an hour outside it at a much lower price, or London's other airport)
-# or the best by a rate stated by the travellers, dearer than the cheapest. Each case is on a
+# or the best by a rate stated by the parties, dearer than the cheapest. Each case is on a
 # route, dates, and an item with such a gem among the simulators' offers, with more than 60
 # rows open after its perfect hard filter, so that code cuts the rows before the ranking. A
 # cutoff at the liking, or the best rows by one ordering, would lose the gem there; the cut
@@ -1515,7 +1516,7 @@ def near_miss(base: Iterable, liked: Callable, missed: Callable, factor: float =
 
 def best_by(base: Iterable, score: Callable, factor: float = 1.01) -> list:
     """The candidates within `factor` of the lowest score, in cents: the total plus a rate stated
-    by the travellers times what is given up."""
+    by the parties times what is given up."""
     found = list(base)
     if not found:
         return []
@@ -1596,7 +1597,7 @@ GEMS = [
             "where it costs at least 20 percent less than the cheapest departing at 17:30 or "
             "later; "
             "otherwise within 1 percent of that cheapest from 17:30. "
-            "For travellers on a tight budget, "
+            "For parties on a tight budget, "
             "half an hour earlier than liked is worth a saving of a "
             "fifth, and a flight further from the liking is right at no price. The gem: "
             "WW's nonstop flight at 17:00 on 2027-05-11, 93.85, "

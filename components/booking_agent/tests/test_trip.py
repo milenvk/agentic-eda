@@ -1,218 +1,832 @@
-"""The Trip alone: its rules and its operations, as plain Python."""
+"""The Trip as plain Python: its state, its status, and the operations `open`, `scope`,
+`request_planning`, `record_answer` and `change`, with their guards. Every expected value is
+written by hand. Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027
+(d(10) is 10 March)."""
 
-from datetime import date, timedelta
+from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import CUSTOMER, NEXT_YEAR, proposal, requirements, trip_request, usd
-
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
-from booking_agent.trip import Trip
-from travel_agency.events.booking import (
-    ClarificationRequested,
-    ItineraryApproved,
-    ItineraryRejected,
-    ProposalReady,
-    TripChanged,
-    TripCreated,
-    TripRequestRejected,
+from booking_agent.pricing import fare_code
+from booking_agent.trip import (
+    AcceptedOption,
+    AwaitedRequest,
+    Brief,
+    Clarification,
+    ItemAnswer,
+    ItemRecord,
+    Plan,
+    Proposal,
+    RecordedPlan,
+    ScopedWish,
+    Trip,
+    Wish,
 )
-from travel_agency.events.planning import ItineraryRequested
+from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, usd
+from conftest import trip as trip_of
+from travel_agency.events.booking import (
+    Pick,
+    TripActionRefused,
+    TripChanged,
+    TripItinerary,
+)
+from travel_agency.events.planning import FlightsWanted, PlanRequested, PriceRange, StayWanted
+from trips import (
+    NOW,
+    STATED,
+    answer_all,
+    answered,
+    by_item,
+    change_requested,
+    opened,
+    quoted_stay,
+    requested,
+)
+
+APPLYING = "The parties' wishes that apply to this item:"
+NONE_APPLIES = "No wish of the parties applies to this item."
+ACROSS = "The parties' wishes that are judged across the whole trip, not on one item alone:"
 
 
-def proposed_trip() -> Trip:
-    """A trip with one proposal on the table, the state every reply is read in."""
-    trip = Trip(trip_id=42)
-    trip.open(trip_request())
-    trip.request_planning()
-    trip.record_proposal(proposal(42))
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    monkeypatch.setattr(trip_module, "now", lambda: NOW)
+
+
+def answer(item: int, applies: bool) -> ItemAnswer:
+    return ItemAnswer(item=item, applies=applies, reason="read from the words")
+
+
+def for_items(wish: str, *applying: int, items: int = 3) -> ScopedWish:
+    """A wish scoped item by item: it applies to the items named and to no other."""
+    answers = [answer(n, n in applying) for n in range(1, items + 1)]
+    return ScopedWish(wish=wish, scope="items", items=answers)
+
+
+def across(wish: str) -> ScopedWish:
+    return ScopedWish(wish=wish, scope="trip", items=[])
+
+
+def changing(trip, requirements, **options):
+    """A change accepted: its revision put in force, no plan request made yet."""
+    changed = trip.change(change_requested(trip, requirements, **options))
+    assert isinstance(changed, TripChanged), changed
+    return changed
+
+
+def approved(trip: Trip, plans: list[Plan]) -> Trip:
+    """The trip with a proposal of one option for the requirements in force, the option accepted:
+    the state left by an approval."""
+    picks = [
+        Pick(
+            item=plan.item, offered=plan.alternatives[0].offered, fare=plan.alternatives[0].fares[0]
+        )
+        for plan in plans
+    ]
+    option = TripItinerary(
+        rank=1,
+        label="the first",
+        rationale="planned",
+        picks=picks,
+        total=usd(100 * len(picks)),
+        gives_up=[],
+        broken_limits=[],
+    )
+    trip.proposals.append(
+        Proposal(
+            requirements_revision=trip.requirements_revision,
+            proposed_at=NOW,
+            plans=[plan.request_id for plan in plans],
+            options=[option],
+            codes=[[fare_code(plan.item, 0, 0) for plan in plans]],
+            suggestions=[],
+        )
+    )
+    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=picks)
+    trip.status = trip.status_due()
+    assert trip.status == "approved"
     return trip
 
 
-# --- creation and planning
+# --- the requirements of the tests
 
+# Anna flies from New York to Lisbon on the 10th and home on the 14th, staying between.
+SOLO = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
 
-def test_a_request_that_passes_the_checks_becomes_the_trip():
-    trip = Trip(trip_id=42)
-    created = trip.open(trip_request())
-    assert isinstance(created, TripCreated)
-    assert (created.trip_id, created.conversation_id) == (42, "conv-1")
-    assert trip.status == "requested" and trip.requirements == requirements()
-    assert trip.customer_id == created.customer_id == CUSTOMER  # kept from the request
+# Anna and David fly out on the 10th and home on the 14th, and share a stay between.
+PAIR = trip_of(flights(1, [P(ANNA), P(DAVID)], J(10), J(14)), stay(2, [P(ANNA), P(DAVID)], 10, 14))
 
-
-def test_the_trip_announces_its_reference_and_numbers_its_proposals():
-    """The reference is the trip's id as people read it, and the Trip alone counts its proposals."""
-    trip = Trip(trip_id=1)
-    assert trip.open(trip_request()).trip_reference == "4SZLCW"
-    trip.request_planning()
-    first = trip.record_proposal(proposal(1, "p-1"))
-    trip.reject("p-1", "too dear")
-    trip.request_planning(reason="too dear")
-    second = trip.record_proposal(proposal(1, "p-2", request_id="1-2"))
-    assert (first.proposal_reference, second.proposal_reference) == ("4SZLCW-1", "4SZLCW-2")
-    assert trip.reference_of("p-1") == "4SZLCW-1"
-
-
-def test_every_event_the_trip_states_names_its_customer():
-    trip = proposed_trip()
-    asked = trip.request_clarification("p-1", "Which one?")
-    approved = trip.approve("p-1", 1)
-    assert asked.customer_id == approved.customer_id == CUSTOMER
-    again = proposed_trip()
-    assert again.reject("p-1", "too dear").customer_id == CUSTOMER
-    assert proposed_trip().change("a day later", budget=usd(3000)).customer_id == CUSTOMER
-
-
-@pytest.mark.parametrize(
-    "changes, problem",
-    [
-        ({"origin_destinations": [requirements().origin_destinations[0].model_copy(update={"departure_date": date.today()})]}, "after today"),  # fmt: skip
-        ({"origin_destinations": list(reversed(requirements().origin_destinations))}, "date order"),
-        ({"stays": [requirements().stays[0].model_copy(update={"check_out": date(NEXT_YEAR, 5, 10)})]}, "check out after"),  # fmt: skip
-        ({"budget": usd(0)}, "more than nothing"),
-    ],
+# Anna and David each fly on a ticket of their own and share a stay with a room of Anna's
+# asking: "a room on a high floor".
+SHARED = trip_of(
+    flights(1, [P(ANNA)], J(10), J(17)),
+    flights(2, [P(DAVID)], J(10), J(17)),
+    stay(3, [P(ANNA), P(DAVID)], 10, 17).model_copy(
+        update={"preferences": "a room on a high floor"}
+    ),
+    preferences="Anna wants a window seat; a quiet hotel; nothing too dear overall",
 )
-def test_a_request_that_fails_a_check_is_rejected_and_creates_nothing(changes, problem):
-    trip = Trip(trip_id=42)
-    rejected = trip.open(trip_request(**changes))
-    assert isinstance(rejected, TripRequestRejected) and problem in rejected.reason
-    assert trip.status == "new" and trip.requirements is None
 
 
-def test_the_planning_request_carries_the_requirements_and_the_reason_once():
-    trip = Trip(trip_id=42)
-    trip.open(trip_request())
-    request = trip.request_planning()
-    assert isinstance(request, ItineraryRequested)
-    assert (request.trip_id, request.reason, trip.status) == (42, None, "planning")
-    assert request.origin_destinations == requirements().origin_destinations
-
-    trip.record_proposal(proposal(42))
-    rejected = trip.reject("p-1", "too expensive")
-    assert trip.status == "requested"
-    assert trip.request_planning(reason=rejected.reason).reason == "too expensive"
+# --- the state
 
 
-def test_an_operation_out_of_its_status_is_refused():
-    trip = Trip(trip_id=42)
-    with pytest.raises(Refused, match="is new, not requested"):
-        trip.request_planning()
-    with pytest.raises(Refused, match="is new, not proposed or awaiting clarification"):
-        trip.approve("p-1", 1)
+def test_a_plan_request_holds_its_items_brief():
+    """The stay states no rooms, so its brief has one room a party; the people are counted
+    over its parties; no budget and no wish, so no price range and the sentence that no wish
+    applies."""
+    _, requests = opened(PAIR)
+    assert by_item(requests)[2] == PlanRequested(
+        trip_id=1,
+        item=2,
+        request_id="1-2",
+        wanted=StayWanted(kind="stay", city="LIS", check_in=d(10), check_out=d(14), rooms=2),
+        adults=2,
+        children=[],
+        price=None,
+        preferences=NONE_APPLIES,
+        reason=None,
+    )
 
 
-def test_a_proposal_is_recorded_and_passed_on():
-    trip = proposed_trip()
-    assert trip.status == "proposed"
-    assert [p.proposal_id for p in trip.proposals] == ["p-1"]
-    with pytest.raises(Refused, match="is for trip 7"):
-        Trip(trip_id=42, customer_id=CUSTOMER, status="planning").record_proposal(proposal(7))
+def test_each_plan_request_is_numbered_by_the_trip():
+    trip, requests = opened(SOLO)
+    assert [request.request_id for request in requests] == ["1-1", "1-2"]
+    plans = answer_all(trip, requests)
+    moved = trip_of(flights(1, [P(ANNA)], J(11), J(14)), stay(2, [P(ANNA)], 11, 14))
+    changing(trip, moved)
+    assert [request.request_id for request in trip.request_planning(plans)] == ["1-3", "1-4"]
 
 
-def test_a_proposal_answers_the_outstanding_request_or_is_refused():
-    trip = proposed_trip()
-    trip.reject("p-1", "too expensive")
-    assert trip.request_planning(reason="too expensive").request_id == "42-2"
-    with pytest.raises(Refused, match="answers request 42-1, not the outstanding 42-2"):
-        trip.record_proposal(proposal(42, "p-late"))  # a late answer to the first request
-    trip.record_proposal(proposal(42, "p-2", request_id="42-2"))
-    assert [p.proposal_id for p in trip.proposals] == ["p-1", "p-2"]
-
-
-def test_a_proposal_ready_event_carries_the_itineraries_as_proposed():
-    trip = Trip(trip_id=42, customer_id=CUSTOMER, status="planning", planning_requests=1)
-    ready = trip.record_proposal(proposal(42))
-    assert isinstance(ready, ProposalReady)
-    assert [i.rank for i in ready.itineraries] == [1, 2, 3]
-    assert ready.customer_id == CUSTOMER
-
-
-# --- the reply's operations
-
-
-def test_approving_names_one_itinerary_of_one_of_the_trips_proposals():
-    trip = proposed_trip()
-    approved = trip.approve("p-1", 2)
-    assert isinstance(approved, ItineraryApproved) and approved.rank == 2
-    assert trip.status == "approved" and trip.approved.rank == 2
-
-
-@pytest.mark.parametrize(
-    "proposal_id, rank, refusal",
-    [("p-9", 1, "not one of trip 42's: p-1"), ("p-1", 4, "no itinerary ranked 4")],
-)
-def test_approving_what_was_not_proposed_is_refused(proposal_id, rank, refusal):
-    trip = proposed_trip()
-    with pytest.raises(Refused, match=refusal):
-        trip.approve(proposal_id, rank)
-    assert trip.status == "proposed"
-
-
-def test_rejecting_sends_the_trip_back_to_planning_with_the_reason():
-    trip = proposed_trip()
-    rejected = trip.reject("p-1", "all of them are too expensive")
-    assert isinstance(rejected, ItineraryRejected)
-    assert (trip.status, rejected.reason) == ("requested", "all of them are too expensive")
-
-
-def test_changing_the_dates_moves_the_stays_with_their_journeys():
-    trip = proposed_trip()
-    later = [j.departure_date + timedelta(days=1) for j in requirements().origin_destinations]
-    changed = trip.change("a day later, the Tuesday fares are too high", departure_dates=later)
-
-    assert isinstance(changed, TripChanged)
-    assert [j.departure_date for j in trip.requirements.origin_destinations] == later
-    madrid, lisbon = trip.requirements.stays
-    assert (madrid.check_in, madrid.check_out) == (date(NEXT_YEAR, 5, 11), date(NEXT_YEAR, 5, 14))
-    assert (lisbon.check_in, lisbon.check_out) == (date(NEXT_YEAR, 5, 14), date(NEXT_YEAR, 5, 18))
-    assert trip.status == "requested"
-
-
-def test_changing_only_the_first_date_shortens_the_first_stay():
-    trip = proposed_trip()
-    dates = [j.departure_date for j in requirements().origin_destinations]
-    dates[0] += timedelta(days=1)
-    trip.change("leaving a day later", departure_dates=dates)
-    madrid = trip.requirements.stays[0]
-    assert (madrid.check_in, madrid.check_out) == (date(NEXT_YEAR, 5, 11), date(NEXT_YEAR, 5, 13))
-
-
-def test_a_change_passes_the_same_checks_as_a_request():
-    trip = proposed_trip()
-    with pytest.raises(Refused, match="one date for each"):
-        trip.change("whatever", departure_dates=[date(NEXT_YEAR, 6, 1)])
-    with pytest.raises(Refused, match="date order"):
-        trip.change("whatever", departure_dates=[date(NEXT_YEAR, 6, 1), date(NEXT_YEAR, 5, 13), date(NEXT_YEAR, 5, 17)])  # fmt: skip
-    assert trip.status == "proposed"  # nothing changed
-
-    changed = trip.change("we can spend more", budget=usd(4000))
-    assert changed.requirements.budget == usd(4000)
-
-
-def test_a_question_is_asked_at_most_three_times_per_proposal(monkeypatch):
-    trip = proposed_trip()
-    asked = trip.request_clarification("p-1", "Which itinerary?", ["1", "2", "3"])
-    assert isinstance(asked, ClarificationRequested)
-    assert trip.status == "awaiting clarification" and asked.question == "Which itinerary?"
-    trip.request_clarification("p-1", "The morning one or the evening one?")
-    trip.request_clarification("p-1", "The one with the stop, or the direct one?")
-    with pytest.raises(Refused, match="3 questions were already asked"):
-        trip.request_clarification("p-1", "Still unsure?")
-
-    approved = trip.approve("p-1", 1)  # the reply in the awaiting state settles it
-    assert approved.rank == 1 and trip.status == "approved"
-
-
-def test_the_cap_is_a_setting(monkeypatch):
-    monkeypatch.setattr(trip_module, "CLARIFICATION_CAP", 0)
-    with pytest.raises(Refused, match="0 questions were already asked"):
-        proposed_trip().request_clarification("p-1", "Which?")
-
-
-def test_the_state_survives_a_round_trip_through_its_document():
-    trip = proposed_trip()
-    trip.request_clarification("p-1", "Which itinerary?")
+def test_the_trip_is_saved_and_loaded_as_one_document():
+    trip, _ = opened(SHARED, [for_items("a quiet hotel", 3)])
     document = trip.model_dump(mode="json")
-    assert document["schema_version"] == 1 and document["status"] == "awaiting clarification"
+    assert set(document) == {
+        "schema_version",
+        "trip_id",
+        "customer_id",
+        "status",
+        "revisions",
+        "requirements_revision",
+        "items",
+        "replanned_for_lapse",
+        "plan_requests",
+        "proposals",
+        "clarification",
+        "accepted",
+    }
+    assert document["schema_version"] == 1
     assert Trip.model_validate(document) == trip
+
+
+def test_a_revision_holds_the_request_time_its_reason_and_its_wishes():
+    """`stated_at` is the `time` of the request's event, whatever the time on the Trip's clock, so
+    a redelivery records the same value."""
+    trip, requests = opened(SHARED, [for_items("a quiet hotel", 3)])
+    answer_all(trip, requests)
+    later = datetime(2027, 2, 3, 8, 15, tzinfo=UTC)
+    changing(
+        trip,
+        SHARED.model_copy(update={"budgets": [budget(at_most=limit(4000))]}),
+        at=later,
+        reason="a budget after all",
+    )
+    first, second = trip.revisions
+    assert (first.number, first.stated_at, first.reason) == (1, STATED, None)
+    assert (second.number, second.stated_at, second.reason) == (2, later, "a budget after all")
+    assert first.wishes == second.wishes == [Wish(text="a quiet hotel", scope="items", items=[3])]
+    assert first.rejected == second.rejected == []
+    assert trip.requirements_revision == 2
+
+
+def test_an_item_record_holds_the_request_awaited_and_then_the_plan_recorded():
+    trip, requests = opened(PAIR)
+    brief = Brief(
+        wanted=StayWanted(kind="stay", city="LIS", check_in=d(10), check_out=d(14), rooms=2),
+        adults=2,
+        children=[],
+        price=None,
+        preferences=NONE_APPLIES,
+    )
+    assert trip.record(2) == ItemRecord(
+        item=2, awaited=AwaitedRequest(request_id="1-2", brief=brief)
+    )
+    plan = trip.record_answer(answered(by_item(requests)[2]))
+    assert plan == Plan(
+        trip_id=1,
+        item=2,
+        request_id="1-2",
+        brief=brief,
+        alternatives=answered(by_item(requests)[2]).alternatives,
+        unavailable_reason=None,
+        note=None,
+    )
+    assert trip.record(2) == ItemRecord(item=2, plan=RecordedPlan(request_id="1-2", brief=brief))
+
+
+def test_every_item_in_force_is_open():
+    trip, _ = opened(SHARED, [for_items("a quiet hotel", 3)])
+    assert trip.open_items() == [1, 2, 3]
+
+
+def test_planning_asks_the_one_function_which_items_are_open(monkeypatch):
+    """Chapter 7 changes the function's answer: an item left out by it is never planned."""
+    monkeypatch.setattr(Trip, "open_items", lambda self: [2])
+    trip = Trip(trip_id=1)
+    trip.open(requested(PAIR))
+    assert [request.item for request in trip.request_planning()] == [2]
+    assert trip.record(1) is None
+
+
+# --- the status
+
+
+def test_the_status_is_one_function_of_what_the_trip_holds():
+    trip = Trip(trip_id=1)
+    assert trip.status_due() == "new"
+    trip, requests = opened(PAIR)
+    assert trip.status_due() == "planning"
+    plans = answer_all(trip, requests)
+    assert trip.status_due() == "new"  # nothing awaited, no outcome yet: combining follows
+    trip.clarification = Clarification(
+        requirements_revision=1,
+        cause="dates do not meet",
+        items=[1, 2],
+        question="Another day?",
+        suggestions=[],
+    )
+    assert trip.status_due() == "awaiting clarification"
+    trip.clarification = None
+    approved(trip, plans)
+    trip.accepted = None
+    assert trip.status_due() == "proposed"
+    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=trip.proposals[0].options[0].picks)
+    assert trip.status_due() == "approved"
+    trip.clarification = Clarification(
+        requirements_revision=1, cause="dates do not meet", items=[1], question="?", suggestions=[]
+    )
+    assert trip.status_due() == "approved"  # approved comes first
+
+
+def test_the_status_left_by_each_event_of_these_operations():
+    trip = Trip(trip_id=1)
+    trip.open(requested(PAIR.model_copy(update={"budgets": [budget()]})))
+    assert trip.status == "new"  # a request refused
+    trip, requests = opened(PAIR)
+    assert trip.status == "planning"  # a request accepted, its items planned
+    trip.record_answer(answered(by_item(requests)[1]))
+    assert trip.status == "planning"  # an answer while another is awaited
+    trip.record_answer(answered(by_item(requests)[1]))
+    assert trip.status == "planning"  # an answer to no awaited request changes nothing
+    trip.change(change_requested(trip, PAIR, customer=2))
+    assert trip.status == "planning"  # a change refused
+    changing(
+        trip,
+        trip_of(
+            flights(1, [P(ANNA), P(DAVID)], J(11), J(14)), stay(2, [P(ANNA), P(DAVID)], 11, 14)
+        ),
+    )
+    trip.request_planning()
+    assert trip.status == "planning"  # a change planning its items again
+
+
+# --- party and item numbers
+
+
+def test_a_number_of_requirements_no_longer_in_force_is_refused():
+    trip, requests = opened(SOLO)
+    answer_all(trip, requests)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(10), J(14))))  # the stay dropped
+    again = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
+    refused = trip.change(change_requested(trip, again))
+    assert refused == TripActionRefused(
+        trip_id=1,
+        customer_id=1,
+        reason="item 2 was given before and is no longer in force: a new item takes number 3",
+    )
+    assert trip.requirements_revision == 2
+
+
+def test_a_dropped_items_number_is_not_given_again():
+    trip, requests = opened(SOLO)
+    answer_all(trip, requests)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(10), J(14))))
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(3, [P(ANNA)], 10, 14)))
+    assert [item.item for item in trip.requirements.items] == [1, 3]
+    skipping = trip_of(
+        flights(1, [P(ANNA)], J(10), J(14)), stay(3, [P(ANNA)], 10, 14), stay(5, [P(ANNA)], 20, 22)
+    )
+    assert trip.change(change_requested(trip, skipping)).reason == (
+        "a new item takes the next number never used, 4, not 5"
+    )
+
+
+def test_a_dropped_partys_number_is_not_given_again():
+    trip, requests = opened(PAIR)
+    answer_all(trip, requests)
+    changing(trip, SOLO)  # David no longer travels
+    back = trip.change(change_requested(trip, PAIR))
+    assert back.reason == (
+        "party 2 was given before and is no longer in force: a new party takes number 3"
+    )
+
+
+# --- scoping
+
+
+def test_a_scripted_scope_answer_reaches_exactly_its_items_briefs():
+    """Each plan request holds the wishes scoped to its item, the item's own wish after them,
+    and the wishes judged across the trip, and no wish scoped to another item alone."""
+    trip = Trip(trip_id=1)
+    trip.open(requested(SHARED))
+    assert trip.scoping_due
+    trip.scope(
+        [
+            for_items("a window seat", 1),
+            for_items("a quiet hotel", 3),
+            across("nothing too dear overall"),
+        ]
+    )
+    assert not trip.scoping_due
+    assert trip.revision.wishes == [
+        Wish(text="a window seat", scope="items", items=[1]),
+        Wish(text="a quiet hotel", scope="items", items=[3]),
+        Wish(text="nothing too dear overall", scope="trip", items=[]),
+    ]
+    texts = {request.item: request.preferences for request in trip.request_planning()}
+    assert texts == {
+        1: f"{APPLYING}\n  1. a window seat\n\n{ACROSS}\n  1. nothing too dear overall",
+        2: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. nothing too dear overall",
+        3: f"{APPLYING}\n  1. a quiet hotel\n  2. a room on a high floor\n\n"
+        f"{ACROSS}\n  1. nothing too dear overall",
+    }
+
+
+def test_a_scope_answer_leaving_an_item_unanswered_is_refused():
+    trip = Trip(trip_id=1)
+    trip.open(requested(SHARED))
+    unanswered = ScopedWish(
+        wish="a window seat", scope="items", items=[answer(1, True), answer(2, False)]
+    )
+    with pytest.raises(Refused) as refusal:
+        trip.scope([unanswered, for_items("a quiet hotel", 3)])
+    assert (
+        str(refusal.value) == "the wish 'a window seat' does not say whether it applies to item 3"
+    )
+    assert trip.scoping_due and trip.revision.wishes == []
+
+
+def test_every_other_refusal_of_a_scope_answer_states_its_reason():
+    trip = Trip(trip_id=1)
+    trip.open(requested(SHARED))
+    absent = ScopedWish(
+        wish="a pool", scope="items", items=[*for_items("a pool", 3).items, answer(4, True)]
+    )
+    twice = ScopedWish(
+        wish="a view", scope="items", items=[*for_items("a view", 3).items, answer(3, False)]
+    )
+    with pytest.raises(Refused) as refusal:
+        trip.scope([absent, for_items("no stop"), twice])
+    assert str(refusal.value) == (
+        "the wish 'a pool' answers for item 4, absent from the trip; "
+        "the wish 'no stop' applies to no item: mark it as judged across the trip; "
+        "the wish 'a view' answers twice for item 3"
+    )
+    trip.scope([for_items("a quiet hotel", 3)])
+    with pytest.raises(Refused) as refusal:
+        trip.scope([for_items("a quiet hotel", 3)])
+    assert str(refusal.value) == "the trip is not waiting for a scope"
+
+
+def test_planning_waits_for_the_scope():
+    trip = Trip(trip_id=1)
+    trip.open(requested(SHARED))
+    with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
+        trip.request_planning()
+
+
+def test_the_scoping_fallback_records_the_whole_text_as_one_wish_across_the_trip():
+    trip = Trip(trip_id=1)
+    trip.open(requested(SHARED))
+    trip.scope_unanswered()
+    whole = "Anna wants a window seat; a quiet hotel; nothing too dear overall"
+    assert trip.revision.wishes == [Wish(text=whole, scope="trip", items=[])]
+    texts = {request.item: request.preferences for request in trip.request_planning()}
+    assert texts == {
+        1: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {whole}",
+        2: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {whole}",
+        3: f"{APPLYING}\n  1. a room on a high floor\n\n{ACROSS}\n  1. {whole}",
+    }
+
+
+def test_a_trip_without_free_text_is_not_scoped():
+    trip = Trip(trip_id=1)
+    trip.open(requested(PAIR))
+    assert not trip.scoping_due
+    assert trip.revision.wishes == []
+    with pytest.raises(Refused, match="not waiting for a scope"):
+        trip.scope([across("anything")])
+
+
+def test_a_change_of_a_budget_alone_is_not_scoped_and_keeps_the_recorded_wishes():
+    trip, requests = opened(SHARED, [for_items("a quiet hotel", 3), across("nothing too dear")])
+    plans = answer_all(trip, requests)
+    changing(trip, SHARED.model_copy(update={"budgets": [budget(at_most=limit(4000))]}))
+    assert not trip.scoping_due
+    assert trip.revision.wishes == [
+        Wish(text="a quiet hotel", scope="items", items=[3]),
+        Wish(text="nothing too dear", scope="trip", items=[]),
+    ]
+    assert trip.request_planning(plans) == []
+
+
+def test_a_change_of_the_free_text_is_scoped_again_and_plans_the_items_whose_wishes_changed():
+    """The stay's wish is worded as before, so only the flights are planned again."""
+    hotel = SOLO.model_copy(update={"preferences": "a quiet hotel"})
+    trip, requests = opened(hotel, [for_items("a quiet hotel", 2, items=2)])
+    plans = answer_all(trip, requests)
+    changing(trip, hotel.model_copy(update={"preferences": "a quiet hotel; no early flights"}))
+    assert trip.scoping_due
+    trip.scope([for_items("a quiet hotel", 2, items=2), for_items("no early flights", 1, items=2)])
+    (request,) = trip.request_planning(plans, reason="no early flights")
+    assert (request.item, request.reason) == (1, "no early flights")
+    assert request.preferences == f"{APPLYING}\n  1. no early flights"
+
+
+# --- planning: what plans an item again
+
+
+def test_a_budget_on_the_kind_of_stays_in_a_trip_of_one_stay_is_that_stays_price_range():
+    on_the_kind = SOLO.model_copy(
+        update={"budgets": [budget("stay", at_most=limit(900, firm=False))]}
+    )
+    on_the_number = SOLO.model_copy(
+        update={"budgets": [budget([2], at_most=limit(900, firm=False))]}
+    )
+    range_of_the_stay = PriceRange(at_most=limit(900, firm=False))
+    for requirements in (on_the_kind, on_the_number):
+        _, requests = opened(requirements)
+        assert by_item(requests)[2].price == range_of_the_stay
+        assert by_item(requests)[1].price is None
+
+
+def test_a_stay_added_plans_the_first_without_its_range_and_one_dropped_brings_it_back():
+    one_stay = SOLO.model_copy(update={"budgets": [budget("stay", at_most=limit(900, firm=False))]})
+    trip, requests = opened(one_stay)
+    plans = answer_all(trip, requests)
+    two_stays = one_stay.model_copy(update={"items": [*one_stay.items, stay(3, [P(ANNA)], 20, 22)]})
+    changing(trip, two_stays)
+    added = trip.request_planning(plans, reason="a second stay")
+    assert [(r.item, r.request_id, r.price, r.reason) for r in added] == [
+        (2, "1-3", None, "a second stay"),
+        (3, "1-4", None, None),
+    ]
+    plans += answer_all(trip, added)
+    changing(trip, one_stay)
+    (again,) = trip.request_planning(plans, reason="no second stay")
+    assert (again.item, again.request_id, again.reason) == (2, "1-5", "no second stay")
+    assert again.price == PriceRange(at_most=limit(900, firm=False))
+    assert trip.record(3).plan.request_id == "1-4"  # a record stays when its item is dropped
+
+
+def test_a_budget_on_a_kind_covering_two_items_is_part_of_no_brief():
+    two_stays = trip_of(
+        stay(1, [P(ANNA)], 10, 14),
+        stay(2, [P(ANNA)], 20, 22),
+        budgets=[budget("stay", at_most=limit(1200))],
+    )
+    trip, requests = opened(two_stays)
+    assert [request.price for request in requests] == [None, None]
+    plans = answer_all(trip, requests)
+    changing(trip, two_stays.model_copy(update={"budgets": [budget("stay", at_most=limit(1500))]}))
+    assert trip.request_planning(plans) == []
+
+
+def test_a_change_of_one_items_price_range_plans_that_item_and_no_other():
+    priced = SOLO.model_copy(update={"budgets": [budget([2], at_most=limit(900))]})
+    trip, requests = opened(priced)
+    plans = answer_all(trip, requests)
+    changing(trip, SOLO.model_copy(update={"budgets": [budget([2], at_most=limit(1000))]}))
+    (request,) = trip.request_planning(plans)
+    assert (request.item, request.price) == (2, PriceRange(at_most=limit(1000)))
+
+
+def test_a_change_of_a_budget_of_several_items_plans_nothing():
+    priced = SOLO.model_copy(update={"budgets": [budget(at_most=limit(3000))]})
+    trip, requests = opened(priced)
+    plans = answer_all(trip, requests)
+    changing(trip, SOLO.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
+    assert trip.request_planning(plans) == []
+    assert not trip.awaiting
+
+
+def test_a_change_that_drops_an_awaited_item_stops_awaiting_it():
+    trip, requests = opened(SOLO)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(10), J(14))))
+    assert trip.request_planning() == []  # the flights keep their awaited request
+    assert trip.record(1).awaited.request_id == "1-1"
+    assert trip.record(2).awaited is None
+    assert trip.record_answer(answered(by_item(requests)[2])) is None
+    assert trip.record(2).plan is None
+
+
+def test_a_change_widening_a_linked_journeys_window_plans_its_stay_again():
+    trip, requests = opened(SOLO)
+    plans = answer_all(trip, requests)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(10, 1, 1), J(14)), stay(2, [P(ANNA)], 10, 14)))
+    flights_request, stay_request = trip.request_planning(plans)
+    assert flights_request.wanted == FlightsWanted(kind="flights", journeys=[J(10, 1, 1), J(14)])
+    assert stay_request.wanted == StayWanted(
+        kind="stay",
+        city="LIS",
+        check_in=d(10),
+        check_out=d(14),
+        rooms=1,
+        earliest_check_in=d(9),
+        latest_check_in=d(11),
+    )
+
+
+def test_an_answer_for_an_item_with_its_brief_kept_by_a_change_is_recorded_beside_the_others():
+    """Anna's flights move a day; her stay from the 20th, linked to no journey, is kept."""
+    apart = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 20, 22))
+    trip, requests = opened(apart)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(11), J(15)), stay(2, [P(ANNA)], 20, 22)))
+    (moved,) = trip.request_planning()
+    assert (moved.item, moved.request_id) == (1, "1-3")
+    assert trip.record(2).awaited.request_id == "1-2"
+    plan = trip.record_answer(answered(by_item(requests)[2]))
+    assert plan.request_id == "1-2"
+    assert trip.awaiting and trip.status == "planning"
+    assert trip.record_answer(answered(by_item(requests)[1])) is None  # no longer awaited
+
+
+def test_a_lapsed_offer_plans_its_item_again_once_for_one_customer_request():
+    """An offer is lapsed when it has expired or expires within five minutes."""
+    two_stays = trip_of(
+        stay(1, [P(ANNA)], 10, 14),
+        stay(2, [P(ANNA)], 20, 22),
+        budgets=[budget(at_most=limit(3000))],
+    )
+    trip, requests = opened(two_stays)
+    first = trip.record_answer(answered(requests[0], quoted_stay(NOW + timedelta(minutes=5))))
+    second = trip.record_answer(answered(requests[1], quoted_stay(NOW + timedelta(minutes=6))))
+    plans = [first, second]
+    changing(trip, two_stays.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
+    (again,) = trip.request_planning(plans, reason="a lower budget")
+    assert (again.item, again.request_id, again.reason) == (1, "1-3", "an offer of its plan lapsed")
+    assert trip.replanned_for_lapse
+    plans.append(trip.record_answer(answered(again, quoted_stay(NOW + timedelta(minutes=1)))))
+    assert trip.request_planning(plans) == []  # the one re-plan of this request is spent
+    changing(trip, two_stays)  # the customer's next request
+    assert not trip.replanned_for_lapse
+    assert [request.item for request in trip.request_planning(plans)] == [1]
+
+
+# --- answers
+
+
+def test_an_answer_to_no_awaited_request_is_ignored():
+    trip, requests = opened(PAIR)
+    before = trip.model_dump()
+    stray = answered(requests[0]).model_copy(update={"request_id": "1-9"})
+    assert trip.record_answer(stray) is None
+    assert trip.model_dump() == before
+
+
+# --- no window between a fact and its planning
+
+
+def test_a_change_of_dates_and_back_before_any_answer_plans_the_item_for_the_dates_in_force():
+    asked = trip_of(flights(1, [P(ANNA)], J(10)))
+    trip, (first,) = opened(asked)
+    changing(trip, trip_of(flights(1, [P(ANNA)], J(11))))
+    (second,) = trip.request_planning()
+    changing(trip, asked)
+    (third,) = trip.request_planning()
+    assert [r.request_id for r in (first, second, third)] == ["1-1", "1-2", "1-3"]
+    assert third.wanted == FlightsWanted(kind="flights", journeys=[J(10)])
+    assert trip.record_answer(answered(first)) is None
+    assert trip.record_answer(answered(second)) is None
+    assert trip.record_answer(answered(third)).request_id == "1-3"
+    assert trip.record(1).plan.brief.wanted == FlightsWanted(kind="flights", journeys=[J(10)])
+    assert trip.requirements_revision == 3
+
+
+def test_a_change_altering_an_item_without_changing_its_brief_keeps_its_awaited_request():
+    """The stay stated no rooms, so its brief had one room a party: two. Stating two changes
+    the item and not its brief."""
+    trip, _ = opened(PAIR)
+    stated = PAIR.model_copy(
+        update={"items": [PAIR.items[0], stay(2, [P(ANNA), P(DAVID)], 10, 14, rooms=2)]}
+    )
+    changing(trip, stated)
+    assert trip.request_planning() == []
+    assert [trip.record(n).awaited.request_id for n in (1, 2)] == ["1-1", "1-2"]
+
+
+# --- the guards of a change
+
+
+def test_a_change_by_another_customer_is_refused_and_tells_nothing_of_the_trip():
+    trip, _ = opened(PAIR)
+    trip.replanned_for_lapse = True
+    refused = trip.change(change_requested(trip, SOLO, customer=2))
+    assert refused == TripActionRefused(
+        trip_id=1, customer_id=2, reason="customer 2 has no trip 4SZLCW"
+    )
+    assert trip.requirements_revision == 1 and trip.replanned_for_lapse  # nothing cleared
+
+
+def test_another_customer_is_refused_first_on_an_approved_trip():
+    trip, requests = opened(PAIR)
+    plans = answer_all(trip, requests)
+    approved(trip, plans)
+    refused = trip.change(change_requested(trip, SOLO, customer=2, revision=9))
+    assert refused.reason == "customer 2 has no trip 4SZLCW"
+
+
+def test_a_change_composed_from_another_revision_is_refused_with_the_revision_in_force():
+    trip, requests = opened(PAIR)
+    answer_all(trip, requests)
+    changing(trip, PAIR.model_copy(update={"budgets": [budget(at_most=limit(3000))]}))
+    stale = trip.change(change_requested(trip, PAIR, revision=1))
+    assert stale.reason == "the change was composed from revision 1, and revision 2 is in force"
+    assert trip.requirements_revision == 2
+
+
+def test_a_change_failing_a_check_of_open_is_refused_with_its_reason():
+    trip, _ = opened(PAIR)
+    trip.replanned_for_lapse = True
+    refused = trip.change(change_requested(trip, PAIR.model_copy(update={"budgets": [budget()]})))
+    assert refused.reason == "budget 1 states neither a highest nor a lowest total"
+    assert trip.replanned_for_lapse  # a refused change clears nothing
+
+
+def test_an_accepted_change_is_answered_with_the_requirements_in_force():
+    trip, _ = opened(PAIR)
+    trip.replanned_for_lapse = True
+    changed = changing(trip, SOLO, reason="David stays home")
+    assert changed == TripChanged(
+        trip_id=1,
+        customer_id=1,
+        requirements=SOLO,
+        requirements_revision=2,
+        reason="David stays home",
+    )
+    assert not trip.replanned_for_lapse
+
+
+def test_a_change_adding_an_item_on_an_approved_trip_reopens_it_and_plans_the_item():
+    trip, requests = opened(SOLO)
+    plans = answer_all(trip, requests)
+    approved(trip, plans)
+    added = SOLO.model_copy(update={"items": [*SOLO.items, stay(3, [P(ANNA)], 20, 22)]})
+    changing(trip, added)
+    (request,) = trip.request_planning(plans)
+    assert request.item == 3
+    assert trip.status == "planning"
+    assert trip.accepted.proposal == 1  # the earlier choice is kept
+
+
+def test_a_change_and_a_change_back_on_an_approved_trip_leave_it_reopened():
+    """Approved names the revision in force by number, never by equal content."""
+    priced = SOLO.model_copy(update={"budgets": [budget(at_most=limit(3000))]})
+    trip, requests = opened(priced)
+    plans = answer_all(trip, requests)
+    approved(trip, plans)
+    changing(trip, SOLO.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
+    assert trip.request_planning(plans) == []
+    changing(trip, priced)
+    assert trip.request_planning(plans) == []
+    assert trip.requirements == priced and trip.requirements_revision == 3
+    assert trip.status_due() != "approved"
+
+
+def test_a_change_on_a_trip_never_opened_is_refused():
+    """The blank row of a rejected request belongs to no customer."""
+    trip = Trip(trip_id=1)
+    trip.open(requested(PAIR.model_copy(update={"budgets": [budget()]})))
+    refused = trip.change(change_requested(trip, PAIR, revision=1))
+    assert refused == TripActionRefused(
+        trip_id=1, customer_id=1, reason="customer 1 has no trip 4SZLCW"
+    )
+
+
+# --- what calls for a scope
+
+
+# Anna and David fly out on the 10th and home on the 14th and share a stay between; the hotel is
+# to be quiet.
+TEXTED = PAIR.model_copy(update={"preferences": "a quiet hotel"})
+QUIET = [for_items("a quiet hotel", 2, items=2)]
+
+
+def lisbon_stay(**fields):
+    """Item 2 of the trip with fields of what is wanted changed."""
+    item = TEXTED.items[1]
+    return item.model_copy(update={"wanted": item.wanted.model_copy(update=fields)})
+
+
+SCOPED_AGAIN = {
+    "an item added": TEXTED.model_copy(
+        update={"items": [*TEXTED.items, stay(3, [P(ANNA)], 20, 22)]}
+    ),
+    "a stay's city changed": TEXTED.model_copy(
+        update={"items": [TEXTED.items[0], lisbon_stay(city="OPO")]}
+    ),
+    "an item's parties changed": TEXTED.model_copy(
+        update={"items": [TEXTED.items[0], stay(2, [P(ANNA)], 10, 14)]}
+    ),
+    "a party's adults changed": TEXTED.model_copy(
+        update={"parties": [TEXTED.parties[0], TEXTED.parties[1].model_copy(update={"adults": 2})]}
+    ),
+}
+
+KEPT = {
+    "a date shift": TEXTED.model_copy(
+        update={
+            "items": [
+                flights(1, [P(ANNA), P(DAVID)], J(11), J(15)),
+                stay(2, [P(ANNA), P(DAVID)], 11, 15),
+            ]
+        }
+    ),
+    "a wider window": TEXTED.model_copy(
+        update={"items": [flights(1, [P(ANNA), P(DAVID)], J(10, 1, 1), J(14)), TEXTED.items[1]]}
+    ),
+    "rooms stated": TEXTED.model_copy(update={"items": [TEXTED.items[0], lisbon_stay(rooms=2)]}),
+}
+
+
+@pytest.mark.parametrize("requirements", SCOPED_AGAIN.values(), ids=SCOPED_AGAIN.keys())
+def test_a_change_of_the_parties_or_the_items_is_scoped_again(requirements):
+    trip, _ = opened(TEXTED, QUIET)
+    changing(trip, requirements)
+    assert trip.scoping_due
+    assert trip.revision.wishes == []
+
+
+@pytest.mark.parametrize("requirements", KEPT.values(), ids=KEPT.keys())
+def test_a_change_of_dates_windows_or_rooms_keeps_the_recorded_wishes(requirements):
+    trip, _ = opened(TEXTED, QUIET)
+    changing(trip, requirements)
+    assert not trip.scoping_due
+    assert trip.revision.wishes == [Wish(text="a quiet hotel", scope="items", items=[2])]
+
+
+def test_a_scope_of_no_wish_is_accepted_and_no_wish_applies_to_any_item():
+    """The model may find that the free text holds no wish."""
+    trip = Trip(trip_id=1)
+    trip.open(requested(TEXTED))
+    trip.scope([])
+    assert not trip.scoping_due and trip.revision.wishes == []
+    texts = [request.preferences for request in trip.request_planning()]
+    assert texts == [NONE_APPLIES, NONE_APPLIES]
+
+
+def test_a_wish_judged_across_the_trip_with_item_answers_is_refused():
+    trip = Trip(trip_id=1)
+    trip.open(requested(TEXTED))
+    with pytest.raises(Refused) as refusal:
+        trip.scope([ScopedWish(wish="a quiet hotel", scope="trip", items=[answer(2, True)])])
+    assert str(refusal.value) == (
+        "the wish 'a quiet hotel' is judged across the trip, so it answers for no item"
+    )
+    assert trip.scoping_due
+
+
+def test_a_request_event_stating_no_time_is_refused_as_malformed():
+    """`stated_at` is the request event's time, and both brokers always state one."""
+    untimed = requested(PAIR)
+    untimed = untimed.model_copy(
+        update={"attributes_": untimed.attributes_.model_copy(update={"time": None})}
+    )
+    with pytest.raises(ValueError, match="the request event states no time"):
+        Trip(trip_id=1).open(untimed)
+    trip, _ = opened(PAIR)
+    change = change_requested(trip, SOLO).model_copy(update={"attributes_": None})
+    with pytest.raises(ValueError, match="the request event states no time"):
+        trip.change(change)
+
+
+def test_a_budget_on_everything_in_a_trip_of_one_item_is_that_items_price_range():
+    alone = trip_of(stay(1, [P(ANNA)], 10, 14), budgets=[budget(at_most=limit(900))])
+    _, (request,) = opened(alone)
+    assert request.price == PriceRange(at_most=limit(900))
+
+
+def test_an_answer_naming_another_trip_is_ignored():
+    trip, requests = opened(PAIR)
+    elsewhere = answered(requests[0]).model_copy(update={"trip_id": 2})
+    assert trip.record_answer(elsewhere) is None
+    assert trip.record(1).awaited.request_id == "1-1"
+
+
+def test_an_items_own_preferences_of_spaces_alone_are_no_wish():
+    spaces = PAIR.model_copy(
+        update={"items": [PAIR.items[0], PAIR.items[1].model_copy(update={"preferences": "   "})]}
+    )
+    _, requests = opened(spaces)
+    assert by_item(requests)[2].preferences == NONE_APPLIES

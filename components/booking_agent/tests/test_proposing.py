@@ -1,0 +1,810 @@
+"""The proposing turn on the Trip: `combine`, `present`, `request_clarification`, and code's
+own proposal or question when the model's turn ends with no accepted call. Every cell of the
+table of how a turn ends is driven by calls of the Trip's operations, and each ends in exactly
+one event of the turn, with the cause filled by code. Every expected value is written by hand.
+Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027."""
+
+import signal
+from datetime import timedelta
+
+import generated
+import pytest
+from agentic_eda.state import Refused
+from booking_agent import requests as requests_module
+from booking_agent import trip as trip_module
+from booking_agent.catalogue import BEST_VALUE, FASTEST, ON_DATES_ASKED, cut_words
+from booking_agent.combinations import Limits
+from booking_agent.trip import SOLE, Trip
+from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed, usd
+from conftest import trip as trip_of
+from test_combinations import NO_VALID
+from travel_agency.events.booking import (
+    BrokenLimit,
+    ClarificationRequested,
+    ProposalReady,
+    ProposalRejected,
+    TripRequestRejected,
+)
+from travel_agency.events.planning import PlanRequested
+from trips import (
+    NOW,
+    STATED,
+    answer_with,
+    answered,
+    nothing_found,
+    opened,
+    option,
+    planned,
+    quoted,
+    rejected,
+    requested,
+)
+
+
+class Clock:
+    """The Trip's clock, set by a test."""
+
+    def __init__(self) -> None:
+        self.at = NOW
+
+    def __call__(self):
+        return self.at
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch) -> Clock:
+    set_to = Clock()
+    monkeypatch.setattr(trip_module, "now", set_to)
+    return set_to
+
+
+# Anna flies from New York to Lisbon on the 10th and home on the 14th, staying between; the
+# whole trip has a highest total of 600 as a liking.
+ROUND = trip_of(
+    flights(1, [P(ANNA)], J(10), J(14)),
+    stay(2, [P(ANNA)], 10, 14),
+    budgets=[budget(at_most=limit(600, firm=False))],
+)
+# The first flights are the faster and break Anna's wish for a window seat; their first fare
+# holds the basis best value and breaks a liking for a free exchange. The first hotel's first
+# fare holds the basis best value too.
+FASTER = quoted(flown([d(10), d(14)], [300, 250], minutes=[400, 400], best=0), "f1a", "f1b")
+FASTER = FASTER.model_copy(
+    update={
+        "breaks": ["a window seat"],
+        "fares": [
+            FASTER.fares[0].model_copy(update={"breaks": ["a free exchange"]}),
+            FASTER.fares[1],
+        ],
+    }
+)
+SLOWER = quoted(flown([d(10), d(14)], [200], minutes=[600, 600]), "f2a")
+HOTEL = quoted(stayed(d(10), d(14), [400, 350], best=0), "h1a", "h1b")
+DEARER = quoted(stayed(d(10), d(14), [500]), "h2a")
+PLANS = {1: [FASTER, SLOWER], 2: [HOTEL, DEARER]}
+# The combinations computed by code: the cheapest 1-02a and 2-01b (550.00), also the cheapest
+# on the dates asked for; the fastest 1-01b and 2-01b (600.00); the one of best-value fares
+# 1-01a and 2-01a (700.00), 100.00 past the liking.
+
+SHIFTED_EARLIER = "Every date of items 1 and 2, one day earlier."
+
+
+def proposing(requirements=ROUND, plans=PLANS, **combining) -> tuple[Trip, list]:
+    """A trip planned and combined, its proposing turn open."""
+    trip, recorded = planned(requirements, plans)
+    assert trip.combine(recorded, **combining) == []
+    assert trip.proposing is not None and trip.status == "new"
+    return trip, recorded
+
+
+def presented(trip: Trip, *fares: str) -> ProposalReady:
+    ready = trip.present([option(*fares)])
+    assert isinstance(ready, ProposalReady)
+    return ready
+
+
+# --- a valid combination exists, and some item has more than one fare
+
+
+def test_a_valid_combination_ends_in_the_models_proposal():
+    trip, recorded = proposing()
+    ready = trip.present(
+        [
+            option("1-02a", "2-01b", label="The cheaper flights", gives_up=["a quick journey"]),
+            option("1-01a", "2-01a", label="The faster flights"),
+        ],
+        ["S2"],
+    )
+    assert (ready.proposal, ready.proposal_reference, ready.requirements_revision) == (
+        1,
+        "4SZLCW-1",
+        1,
+    )
+    first, second = ready.itineraries
+    assert (first.rank, first.label, first.gives_up) == (
+        1,
+        "The cheaper flights",
+        ["a quick journey"],
+    )
+    assert [first.total, second.total] == [usd("550.00"), usd("700.00")]
+    assert first.broken_limits == []
+    assert second.broken_limits == [
+        BrokenLimit(budget=1, end="at_most", limit=usd(600), by=usd("100.00"))
+    ]
+    flights_pick, stay_pick = second.picks
+    assert (flights_pick.item, flights_pick.offered) == (1, FASTER.offered)
+    assert flights_pick.fare.breaks == ["a window seat", "a free exchange"]
+    assert stay_pick.fare == HOTEL.fares[0]
+    assert [s.label for s in ready.suggestions] == ["Items 1 and 2 a day later"]
+    assert trip.status == "proposed" and trip.proposing is None
+    assert trip.proposals[0].plans == [plan.request_id for plan in recorded]
+
+
+def test_a_valid_combination_ends_in_codes_proposal_when_the_turn_is_unanswered():
+    trip, _ = proposing()
+    ready = trip.propose_unanswered()
+    assert [(i.label, [p.fare.total for p in i.picks], i.total) for i in ready.itineraries] == [
+        ("The cheapest", [usd(200), usd(350)], usd("550.00")),
+        ("The fastest", [usd(250), usd(350)], usd("600.00")),
+        ("The one of best-value fares", [usd(300), usd(400)], usd("700.00")),
+    ]
+    assert ready.itineraries[0].rationale == (
+        "Chosen by rule as the cheapest: the parties' wishes were not weighed."
+    )
+    assert [i.gives_up for i in ready.itineraries] == [[], [], []]
+    assert [i.broken_limits for i in ready.itineraries][2] == [
+        BrokenLimit(budget=1, end="at_most", limit=usd(600), by=usd("100.00"))
+    ]
+    assert ready.suggestions == [] and trip.status == "proposed"
+
+
+def test_coinciding_combinations_are_presented_once_under_every_measure():
+    plans = {1: [FASTER], 2: [HOTEL, DEARER]}  # the fastest flights are the cheapest too
+    trip, _ = proposing(plans=plans)
+    ready = trip.propose_unanswered()
+    assert [i.label for i in ready.itineraries] == [
+        "The cheapest and the fastest",
+        "The one of best-value fares",
+    ]
+
+
+# --- no combination is valid: nothing found for an item
+
+
+def test_nothing_found_for_an_item_ends_in_the_models_question_with_codes_cause():
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: []})
+    asked = trip.request_clarification("Shall the dates move?", ["S1"])
+    assert asked == ClarificationRequested(
+        trip_id=1,
+        customer_id=1,
+        requirements_revision=1,
+        cause="nothing found",
+        items=[2],
+        question="Shall the dates move?",
+        suggestions=[trip.clarification.suggestions[0]],
+    )
+    assert asked.suggestions[0].summary == SHIFTED_EARLIER
+    assert trip.status == "awaiting clarification" and trip.proposing is None
+
+
+def test_nothing_found_for_an_item_ends_in_codes_question_when_the_turn_is_unanswered():
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: []})
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items) == ("nothing found", [2])
+    assert asked.question == (
+        "Nothing was found for item 2: no offer on those dates. A change is suggested: "
+        f"{SHIFTED_EARLIER} What would you like to change?"
+    )
+    assert [s.summary for s in asked.suggestions] == [SHIFTED_EARLIER]
+
+
+# --- no combination is valid: the dates do not meet
+
+LATE_HOTEL = quoted(stayed(d(11), d(14), [300]), "h3a")
+
+
+def test_dates_not_meeting_end_in_the_models_question_with_codes_cause():
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: [LATE_HOTEL]})
+    asked = trip.request_clarification("Could Anna arrive a day later?")
+    assert (asked.cause, asked.items, asked.suggestions) == ("dates do not meet", [1, 2], [])
+
+
+def test_dates_not_meeting_end_in_codes_question_when_the_turn_is_unanswered():
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: [LATE_HOTEL]})
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items) == ("dates do not meet", [1, 2])
+    assert asked.question == (
+        "No choice of dates lines up for items 1 and 2. A change is suggested: "
+        f"{SHIFTED_EARLIER} What would you like to change?"
+    )
+
+
+def test_the_dates_name_only_each_stay_not_lining_up_with_its_flights():
+    """The first stay lines up with the flights out; the second, with no arriving link,
+    checks in outside its own day. Its flights home are named with it, the first stay not."""
+    two_stays = trip_of(
+        flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 12), stay(3, [P(ANNA)], 12, 14)
+    )
+    plans = {
+        1: [FASTER, SLOWER],
+        2: [quoted(stayed(d(10), d(12), [200]), "h2")],
+        3: [quoted(stayed(d(13), d(14), [100]), "h3")],
+    }
+    trip, _ = proposing(two_stays, plans)
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items) == ("dates do not meet", [1, 3])
+
+
+def test_codes_question_doubles_no_period_of_plannings_reason():
+    trip, requests = opened(ROUND)
+    plans = [
+        trip.record_answer(answered(requests[0], FASTER, SLOWER)),
+        trip.record_answer(nothing_found(requests[1], "no hotel has a room on those dates.")),
+    ]
+    assert trip.combine(plans) == []
+    asked = trip.propose_unanswered()
+    assert asked.question.startswith(
+        "Nothing was found for item 2: no hotel has a room on those dates. A change"
+    )
+
+
+def test_the_dates_of_five_parties_sharing_a_stay_are_judged_within_a_second():
+    """Five parties, each on flights of its own with three days either way, share a stay
+    lining up with none: the items named are found within a second."""
+    parties = range(1, 6)
+    items = [flights(n, [P(n)], J(10, 3, 3), J(14, 3, 3)) for n in parties]
+    shared = trip_of(*items, stay(6, [P(n) for n in parties], 10, 14))
+    pairs = [(out, home) for out in range(7, 14) for home in range(11, 18)]
+    plans = {n: [flown([d(out), d(home)], [100]) for out, home in pairs] for n in parties}
+    plans[6] = [stayed(d(25), d(27), [100])]
+    trip, recorded = planned(shared, plans)
+    drawn = {plan.item: plan for plan in recorded}
+    examined = trip._on_offer(drawn, NOW)
+
+    def stop(*_):
+        raise TimeoutError("the items were not found within a second")
+
+    signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, 1.0)
+    try:
+        assert trip._apart(drawn, examined) == [1, 2, 3, 4, 5, 6]
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+# --- no combination is valid for the firm limits: the six trips of the build's tests
+
+FIRM = {
+    "a firm lowest total on one item, every fare of it below it": (
+        [2],
+        "the firm lowest total of item 2, 500.00 USD, at 480.00 USD",
+        "The lowest total of item 2 lowered from 500.00 USD to 480.00 USD.",
+    ),
+    "a firm lowest total on several items, reached by no combination": (
+        [2, 4],
+        "the firm lowest total of the stays, 900.00 USD, at 870.00 USD",
+        "The lowest total of the stays lowered from 900.00 USD to 870.00 USD.",
+    ),
+    "a firm highest total on one item, every fare of it above it": (
+        [1],
+        "the firm highest total of item 1, 150.00 USD, at 200.00 USD",
+        "The highest total of item 1 raised from 150.00 USD to 200.00 USD.",
+    ),
+    "a firm highest total on several items, reached by no combination": (
+        [2, 4],
+        "the firm highest total of the stays, 500.00 USD, at 580.00 USD",
+        "The highest total of the stays raised from 500.00 USD to 580.00 USD.",
+    ),
+    "two firm limits each passed by every combination, a trip's and its flights'": (
+        [1, 2, 3, 4],
+        (
+            "the firm highest total of the trip, 1,200.00 USD, at 1,300.00 USD; the firm highest "
+            "total of the flights, 650.00 USD, at 720.00 USD"
+        ),
+        (
+            "The highest total of the trip raised from 1,200.00 USD to 1,300.00 USD; the highest "
+            "total of the flights raised from 650.00 USD to 720.00 USD."
+        ),
+    ),
+    "two firm limits each met by some combination and by none together": (
+        [1, 2, 3, 4],
+        (
+            "the firm lowest total of the stays, 700.00 USD, at 690.00 USD; the firm highest total "
+            "of the trip, 1,400.00 USD, at 1,410.00 USD"
+        ),
+        (
+            "The lowest total of the stays lowered from 700.00 USD to 690.00 USD; the highest "
+            "total of the trip raised from 1,400.00 USD to 1,410.00 USD."
+        ),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(FIRM))
+def test_no_combination_within_the_firm_limits_ends_in_codes_question_with_the_limits_moved(name):
+    requirements, plans, _ = NO_VALID[name]
+    items, passed, moved = FIRM[name]
+    trip, _ = proposing(requirements, plans)
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items) == ("firm budget not met", items)
+    assert asked.question == (
+        f"No trip found keeps within every firm limit. The nearest passes {passed}. A change "
+        f"is suggested: {moved} What would you like to change?"
+    )
+    (first,) = asked.suggestions
+    assert first.summary == moved
+    assert first == trip.clarification.suggestions[0]
+
+
+@pytest.mark.parametrize("name", list(FIRM))
+def test_no_combination_within_the_firm_limits_ends_in_the_models_question_with_codes_cause(name):
+    requirements, plans, _ = NO_VALID[name]
+    items, _, moved = FIRM[name]
+    trip, _ = proposing(requirements, plans)
+    asked = trip.request_clarification("Could the budget move?", ["S1"])
+    assert (asked.cause, asked.items) == ("firm budget not met", items)
+    assert [s.summary for s in asked.suggestions] == [moved]
+
+
+def test_a_firm_limit_never_reads_as_nothing_found():
+    requirements, plans, _ = NO_VALID["a firm lowest total on one item, every fare of it below it"]
+    trip, _ = proposing(requirements, plans)
+    assert trip.proposing.cause == "firm budget not met"
+
+
+# --- valid combinations, on requirements holding rejected options
+
+
+def rejected_once() -> tuple[Trip, list]:
+    """The cheapest combination proposed alone and rejected; the proposing turn open again."""
+    trip, recorded = proposing()
+    presented(trip, "1-02a", "2-01b")
+    assert isinstance(trip.reject(rejected(trip, 1)), ProposalRejected)
+    assert trip.combine(recorded) == [] and trip.proposing is not None
+    return trip, recorded
+
+
+def test_after_a_rejection_the_model_presents_no_rejected_option():
+    trip, _ = rejected_once()
+    with pytest.raises(
+        Refused, match="option 1: the customer rejected this combination: too early"
+    ):
+        trip.present([option("1-02a", "2-01b")])
+    ready = presented(trip, "1-01b", "2-01b")
+    assert ready.proposal == 2 and trip.status == "proposed"
+
+
+def test_after_a_rejection_the_model_may_ask_and_code_fills_the_cause():
+    trip, _ = rejected_once()
+    asked = trip.request_clarification("Which flights would suit?")
+    assert (asked.cause, asked.items, asked.suggestions) == ("nothing further found", [1, 2], [])
+
+
+def test_after_a_rejection_code_presents_those_of_its_combinations_not_rejected():
+    trip, _ = rejected_once()
+    ready = trip.propose_unanswered()
+    assert [i.label for i in ready.itineraries] == ["The fastest", "The one of best-value fares"]
+
+
+def test_with_every_combination_of_code_rejected_code_asks_with_nothing_further_found():
+    trip, recorded = proposing()
+    trip.propose_unanswered()
+    trip.reject(rejected(trip, 1))
+    trip.combine(recorded)
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items, asked.suggestions) == ("nothing further found", [1, 2], [])
+    assert asked.question == (
+        "No other option was found for these requirements. What would you like to change?"
+    )
+
+
+def test_a_rejected_combination_of_codes_four_is_not_shown():
+    trip, _ = rejected_once()
+    shown = trip.proposing.catalogue.computed
+    assert [each.names for each in shown] == [(FASTEST,), (BEST_VALUE,)]
+
+
+def test_codes_four_combinations_are_shown_priced_fewer_where_two_coincide():
+    trip, _ = proposing()
+    shown = trip.proposing.catalogue.computed
+    assert [(each.names[-1], each.priced.total) for each in shown] == [
+        (ON_DATES_ASKED, usd("550.00")),
+        (FASTEST, usd("600.00")),
+        (BEST_VALUE, usd("700.00")),
+    ]
+
+
+# --- the shortcut
+
+ONE_EACH = {1: [SLOWER], 2: [quoted(stayed(d(10), d(14), [350]), "h1b")]}
+
+
+def test_one_alternative_of_one_fare_an_item_is_proposed_at_once():
+    trip, recorded = planned(ROUND, ONE_EACH)
+    (ready,) = trip.combine(recorded)
+    assert isinstance(ready, ProposalReady)
+    (only,) = ready.itineraries
+    assert (only.label, only.rationale) == SOLE
+    assert (only.total, only.broken_limits, only.gives_up) == (usd("550.00"), [], [])
+    assert trip.proposing is None and trip.status == "proposed"
+
+
+def test_an_items_sole_alternative_holding_two_fares_opens_the_proposing_turn():
+    trip, recorded = planned(ROUND, {1: [SLOWER], 2: [HOTEL]})
+    assert trip.combine(recorded) == [] and trip.proposing is not None
+
+
+def test_a_rejected_sole_combination_ends_in_codes_question():
+    trip, recorded = planned(ROUND, ONE_EACH)
+    trip.combine(recorded)
+    trip.reject(rejected(trip, 1))
+    (asked,) = trip.combine(recorded)
+    assert isinstance(asked, ClarificationRequested)
+    assert (asked.cause, asked.items, asked.suggestions) == ("nothing further found", [1, 2], [])
+    assert asked.question == (
+        "The one combination planned was rejected, and no other option was found for these "
+        "requirements. What would you like to change?"
+    )
+
+
+def test_a_sole_combination_not_valid_opens_the_proposing_turn():
+    trip, recorded = planned(ROUND, {1: [SLOWER], 2: [LATE_HOTEL]})
+    assert trip.combine(recorded) == []
+    assert trip.proposing.cause == "dates do not meet"
+
+
+# --- what present and request_clarification refuse
+
+# The stay has a firm highest total of 450, and a third hotel opens a day late.
+FIRM_STAY = ROUND.model_copy(update={"budgets": [*ROUND.budgets, budget([2], at_most=limit(450))]})
+FIRM_PLANS = {1: [FASTER, SLOWER], 2: [HOTEL, DEARER, LATE_HOTEL]}
+
+
+def test_present_refuses_every_bad_option_with_its_reasons_by_the_trips_own_check():
+    """No record of a turn is known to the Trip: the codes are read on the plans in force."""
+    trip, recorded = proposing(FIRM_STAY, FIRM_PLANS)
+    presented(trip, "1-01b", "2-01b")
+    trip.reject(rejected(trip, 1, "too dear"))
+    trip.combine(recorded)
+    bad = [
+        option("1-09a", "2-01b"),
+        option("1-02a"),
+        option("1-02a", "1-01a", "2-01b"),
+        option("1-02a", "2-03a"),
+        option("1-02a", "2-02a"),
+        option("1-01b", "2-01b"),
+    ]
+    with pytest.raises(Refused) as refused:
+        trip.present(bad)
+    reasons = [
+        "option 1: 1-09a names no fare on offer",
+        "option 2: item 2 is not named",
+        "option 3: item 1 is named more than once",
+        (
+            "option 4: the dates do not line up: stay 2 checks in on 2027-03-11, the first "
+            "night is 2027-03-10"
+        ),
+        (
+            "option 5: budget 2 (item 2) sums to 500.00 USD, 50.00 USD above its firm highest "
+            "total of 450.00 USD"
+        ),
+        "option 6: the customer rejected this combination: too dear",
+    ]
+    assert str(refused.value) == "; ".join(reasons)
+    assert trip.proposing is not None and len(trip.proposals) == 1
+
+
+def test_present_refuses_the_same_option_twice():
+    trip, _ = proposing()
+    with pytest.raises(Refused, match="^option 2 is option 1 again$"):
+        trip.present([option("1-02a", "2-01b"), option("2-01b", "1-02a")])
+
+
+def test_present_compares_options_by_their_fares_not_the_codes_written():
+    trip, _ = proposing()
+    with pytest.raises(Refused, match="^option 2 is option 1 again$"):
+        trip.present([option("1-02a", "2-01b"), option("2-01b", "01-02a")])
+
+
+def test_present_refuses_a_suggestions_code_absent_from_the_list():
+    trip, _ = proposing()
+    with pytest.raises(Refused, match="^S9 is no suggestion of the list$"):
+        trip.present([option("1-02a", "2-01b")], ["S1", "S9"])
+
+
+def test_present_refuses_more_than_five_suggestions_and_more_than_ten_options():
+    trip, _ = proposing()
+    with pytest.raises(Refused, match="at most 5 suggestions are named, not 6"):
+        trip.present([option("1-02a", "2-01b")], ["S1"] * 6)
+    with pytest.raises(Refused, match="a proposal holds one to 10 options, not 0"):
+        trip.present([])
+
+
+def test_present_refuses_a_fare_whose_offer_lapsed_and_accepts_a_corrected_call(clock):
+    """Lapsed at the turn's one reading of the clock, in `combine`."""
+    lapsing = quoted(flown([d(10), d(14)], [200]), "f2a", valid_until=NOW + timedelta(minutes=4))
+    trip, recorded = planned(ROUND, {1: [FASTER, lapsing], 2: [HOTEL, DEARER]})
+    trip.replanned_for_lapse = True  # the one re-plan of this request is spent
+    assert trip.combine(recorded) == []
+    with pytest.raises(Refused, match="^option 1: 1-02a names no fare on offer$"):
+        trip.present([option("1-02a", "2-01b")])
+    assert presented(trip, "1-01b", "2-01b").itineraries[0].total == usd("600.00")
+
+
+def lapsing_during_the_turn() -> Trip:
+    """The slower flights' one fare, of the cheapest combination, valid for six minutes more:
+    on offer when the turn opens."""
+    slower = flown([d(10), d(14)], [200], minutes=[600, 600])
+    lapsing = quoted(slower, "f2a", valid_until=NOW + timedelta(minutes=6))
+    trip, _ = proposing(plans={1: [FASTER, lapsing], 2: [HOTEL, DEARER]})
+    assert trip.proposing.catalogue.computed[0].priced.codes == ("1-02a", "2-01b")
+    return trip
+
+
+def test_a_fare_lapsing_during_the_turn_is_judged_at_the_turns_one_reading_by_present(clock):
+    trip = lapsing_during_the_turn()
+    clock.at = NOW + timedelta(minutes=2)  # the model's turn took two minutes: lapsed now
+    assert presented(trip, "1-02a", "2-01b").itineraries[0].total == usd("550.00")
+
+
+def test_a_fare_lapsing_during_the_turn_is_judged_at_the_turns_one_reading_by_the_fallback(
+    clock,
+):
+    trip = lapsing_during_the_turn()
+    clock.at = NOW + timedelta(minutes=2)
+    ready = trip.propose_unanswered()
+    assert isinstance(ready, ProposalReady)
+    assert [i.label for i in ready.itineraries] == [
+        "The cheapest",
+        "The fastest",
+        "The one of best-value fares",
+    ]
+
+
+def test_a_call_when_the_trip_waits_for_no_proposal_is_refused():
+    trip, recorded = planned(ROUND, PLANS)
+    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+        trip.present([option("1-02a", "2-01b")])
+    trip.combine(recorded)
+    presented(trip, "1-02a", "2-01b")
+    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+        trip.present([option("1-01b", "2-01b")])
+    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+        trip.request_clarification("Anything else?")
+    assert len(trip.proposals) == 1 and trip.clarification is None
+
+
+def test_a_question_is_refused_while_a_valid_combination_exists_and_none_was_rejected():
+    trip, _ = proposing()
+    with pytest.raises(Refused, match="a valid combination exists"):
+        trip.request_clarification("Anything else?")
+    assert trip.proposing is not None
+
+
+def test_a_proposal_clears_the_open_question():
+    trip, recorded = rejected_once()
+    trip.request_clarification("Which flights would suit?")
+    assert trip.status == "awaiting clarification"
+    trip.reject(rejected(trip, 1, "still too early"))
+    trip.combine(recorded)
+    presented(trip, "1-01b", "2-01b")
+    assert trip.clarification is None and trip.status == "proposed"
+
+
+# --- combining
+
+
+def test_combining_refuses_to_run_while_an_answer_is_awaited_or_a_scope_is_due():
+    trip, _ = opened(ROUND)
+    with pytest.raises(RuntimeError, match="an answer is awaited"):
+        trip.combine([])
+    texted = Trip(trip_id=2)
+    texted.open(requested(ROUND.model_copy(update={"preferences": "a quiet hotel"})))
+    with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
+        texted.combine([])
+
+
+def stays_until(minutes: int, check_in: int = 10, check_out: int = 14):
+    """A hotel of one fare, its offer valid until some minutes after the Trip's clock starts."""
+    until = NOW + timedelta(minutes=minutes)
+    return quoted(stayed(d(check_in), d(check_out), [100]), "h", valid_until=until)
+
+
+def test_combining_plans_lapsed_items_again_once_then_proposes_from_the_plans_at_hand(clock):
+    """Every answer returns after the others' offers lapsed."""
+    two_stays = trip_of(stay(1, [P(ANNA)], 10, 14), stay(2, [P(ANNA)], 20, 22))
+    trip, (first, second) = opened(two_stays)
+    plans = answer_with(trip, [first], {1: [stays_until(10)]})
+    clock.at = NOW + timedelta(minutes=20)  # the first answer's offer has lapsed
+    plans += answer_with(trip, [second], {2: [stays_until(30, 20, 22)]})
+    (again,) = trip.combine(plans)
+    assert isinstance(again, PlanRequested)
+    assert (again.item, again.reason) == (1, "an offer of its plan lapsed")
+    clock.at = NOW + timedelta(minutes=40)  # the second answer's offer has lapsed too
+    plans += answer_with(trip, [again], {1: [stays_until(50)]})
+    (ready,) = trip.combine(plans)
+    assert isinstance(ready, ProposalReady) and trip.status == "proposed"
+
+
+# A new version of the prompt file `item_wishes`, its wording changed.
+NEW_WORDING = (
+    "Wishes of the parties for this item:\n{applying}\n\n"
+    "The parties state no wish for this item.\n\n"
+    "Wishes judged over the whole trip:\n{across}\n"
+)
+
+
+def test_after_a_new_wording_the_last_answer_plans_every_item_again(monkeypatch):
+    """The first answer is stored under the old wording, and the trip loaded under the new:
+    every brief has changed, with no request."""
+    trip, requests = opened(ROUND)
+    (first,) = answer_with(trip, requests[:1], PLANS)
+    monkeypatch.setattr(requests_module, "text", lambda name: NEW_WORDING)
+    trip = Trip.model_validate(trip.model_dump(mode="json"))
+    (second,) = answer_with(trip, requests[1:], PLANS)
+    assert not trip.awaiting
+    again = trip.combine([first, second])
+    assert [(e.item, e.reason) for e in again] == [(1, None), (2, None)]
+    assert all(isinstance(e, PlanRequested) for e in again) and trip.status == "planning"
+
+
+def test_a_fare_with_a_lapsed_offer_is_left_out_where_its_item_has_another(clock):
+    lapsing = quoted(flown([d(10), d(14)], [200]), "f2a", valid_until=NOW + timedelta(minutes=4))
+    trip, recorded = planned(ROUND, {1: [FASTER, lapsing], 2: [HOTEL]})
+    trip.replanned_for_lapse = True  # the one re-plan of this request is spent
+    assert trip.combine(recorded) == []
+    codes = [code for shown in trip.proposing.catalogue.shown for code in shown.codes]
+    assert codes == ["1-01a", "1-01b", "2-01a", "2-01b"]
+
+
+def test_the_catalogue_is_cut_to_the_cap_by_equal_share():
+    many = {1: [FASTER, SLOWER, SLOWER, SLOWER], 2: [HOTEL, DEARER, DEARER, DEARER]}
+    trip, _ = proposing(plans=many, cap=4)
+    shown = [(s.item, s.alternative) for s in trip.proposing.catalogue.shown]
+    assert shown == [(1, 0), (1, 1), (2, 0), (2, 1)]
+
+
+def test_present_refuses_a_fare_on_offer_but_cut_by_the_cap_as_not_shown():
+    """The model is shown the fares of the catalogue alone; a code of no fare on offer keeps
+    its own reason."""
+    many = {1: [FASTER, SLOWER, SLOWER, SLOWER], 2: [HOTEL, DEARER, DEARER, DEARER]}
+    trip, _ = proposing(plans=many, cap=4)
+    with pytest.raises(Refused) as refused:
+        trip.present([option("1-03a", "2-01b"), option("1-02a", "2-03a"), option("1-09a", "2-01b")])
+    assert str(refused.value) == (
+        "option 1: 1-03a names no fare shown; option 2: 2-03a names no fare shown; "
+        "option 3: 1-09a names no fare on offer"
+    )
+    assert presented(trip, "1-02a", "2-01b").itineraries[0].total == usd("550.00")
+
+
+def generated_turn(seed: int, cap: int) -> Trip | None:
+    """A generated trip planned and combined at the cap, its proposing turn open; None where
+    the Trip refuses the requirements or no turn opens."""
+    requirements, plans = generated.case(seed, windows=seed % 2 == 0)
+    trip = Trip(trip_id=1)
+    if isinstance(trip.open(requested(requirements)), TripRequestRejected):
+        return None
+    recorded = answer_with(trip, trip.request_planning(), plans)
+    if trip.combine(recorded, cap=cap) != [] or trip.proposing is None:
+        return None
+    return trip
+
+
+@pytest.mark.parametrize("seed", range(60))
+def test_codes_own_combinations_are_always_shown_and_presented_whatever_the_cap(seed):
+    """On generated trips, at caps from one alternative: every combination computed by code is
+    among the fares shown, and `present` accepts it."""
+    for cap in (1, 2, 5):
+        trip = generated_turn(seed, cap)
+        if trip is None:
+            continue
+        catalogue = trip.proposing.catalogue
+        shown = {code for each in catalogue.shown for code in each.codes}
+        for combination in catalogue.computed:
+            assert set(combination.priced.codes) <= shown
+            ready = generated_turn(seed, cap).present([option(*combination.priced.codes)])
+            assert ready.itineraries[0].total == combination.priced.total
+
+
+def test_the_generated_trips_hold_combinations_of_code_cut_by_the_cap():
+    """The test above checks something: some of its trips are cut and have combinations."""
+    checked = 0
+    for seed in range(60):
+        trip = generated_turn(seed, cap=1)
+        if trip is not None:
+            turn = trip.proposing
+            cut = cut_words(turn.on_offer, turn.catalogue.shown)
+            checked += bool(turn.catalogue.computed and cut)
+    assert checked >= 20
+
+
+def test_past_the_builds_limit_the_turn_is_combined_on_the_alternatives_of_the_request():
+    readings = iter([0.0, 5.0])  # the first computation stops; the clock then stands at 5.0
+    limits = Limits(clock=lambda: next(readings, 5.0))
+    trip, _ = proposing(limits=limits)
+    assert trip.proposing.answers.in_full is False
+    assert trip.proposing.answers.cheapest is not None
+
+
+def test_when_code_computes_no_combination_the_model_may_still_present():
+    limits = Limits(partials=0)
+    trip, _ = proposing(limits=limits)
+    assert trip.proposing.answers is None and trip.proposing.catalogue.computed == ()
+    assert presented(trip, "1-02a", "2-01b").itineraries[0].total == usd("550.00")
+
+
+def test_when_code_computes_no_combination_the_model_may_ask_and_code_fills_the_cause():
+    trip, _ = proposing(limits=Limits(partials=0))
+    asked = trip.request_clarification("Which flights would suit?")
+    assert (asked.cause, asked.items, asked.suggestions) == ("nothing further found", [1, 2], [])
+    empty, _ = proposing(plans={1: [FASTER, SLOWER], 2: []}, limits=Limits(partials=0))
+    asked = empty.request_clarification("Shall the dates move?")
+    assert (asked.cause, asked.items) == ("nothing found", [2])
+
+
+def test_past_the_builds_limit_codes_question_says_the_trip_was_too_large():
+    """Computed on the alternatives of the request alone, and none of them valid."""
+    readings = iter([0.0, 5.0])  # the first computation stops; the clock then stands at 5.0
+    limits = Limits(clock=lambda: next(readings, 5.0))
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: [LATE_HOTEL]}, limits=limits)
+    assert trip.proposing.answers.in_full is False
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items) == ("dates do not meet", [1, 2])
+    assert asked.question == (
+        "The trip was too large to examine in full, so only part of it was. No choice of dates "
+        f"lines up for items 1 and 2. A change is suggested: {SHIFTED_EARLIER} What would you "
+        "like to change?"
+    )
+
+
+def test_when_code_computes_no_combination_and_the_turn_is_unanswered_code_asks():
+    trip, _ = proposing(limits=Limits(partials=0))
+    asked = trip.propose_unanswered()
+    assert (asked.cause, asked.items, asked.suggestions) == ("nothing further found", [1, 2], [])
+    assert asked.question == (
+        "The trip was too large to examine in full, so only part of it was. No option was "
+        "found among the alternatives examined. What would you like to change?"
+    )
+
+
+def test_the_trip_stored_holds_no_proposing_turn():
+    trip, _ = proposing()
+    loaded = Trip.model_validate(trip.model_dump())
+    assert loaded.proposing is None
+    with pytest.raises(Refused, match="not waiting for a proposal"):
+        loaded.present([option("1-02a", "2-01b")])
+
+
+def test_proposed_at_is_read_through_the_clock(clock):
+    trip, _ = proposing()
+    clock.at = NOW + timedelta(hours=1)
+    presented(trip, "1-02a", "2-01b")
+    assert trip.proposals[0].proposed_at == NOW + timedelta(hours=1)
+
+
+def test_a_proposals_number_is_its_position_and_its_reference_is_computed():
+    trip, recorded = proposing()
+    presented(trip, "1-02a", "2-01b")
+    trip.reject(rejected(trip, 1))
+    trip.combine(recorded)
+    ready = presented(trip, "1-01b", "2-01b")
+    assert (ready.proposal, ready.proposal_reference) == (2, "4SZLCW-2")
+    stored = trip.model_dump()["proposals"][1]
+    assert set(stored) == {
+        "requirements_revision",
+        "proposed_at",
+        "plans",
+        "options",
+        "codes",
+        "suggestions",
+    }
+    assert stored["codes"] == [["1-01b", "2-01b"]]
+
+
+def test_rejections_hold_each_reason_once_with_its_time():
+    trip, _ = proposing()
+    trip.propose_unanswered()  # three options, rejected together with one reason
+    trip.reject(rejected(trip, 1, "too early"))
+    assert trip.rejections == [(STATED, "too early")]
+    assert len(trip.revision.rejected) == 3

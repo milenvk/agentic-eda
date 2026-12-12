@@ -7,7 +7,7 @@ weighs a stay's price against its convenience, in cents, lower being better: the
 night times the nights asked for, so that a shorter stay is not taken for a cheaper one, plus
 the cost (COSTS) of each day of the check-in's or the check-out's move from the day asked
 for and of each night more or fewer than the nights asked for, less STAR_VALUE for each star
-of the hotel. A term dismissed by the travellers counts nothing. The price, an order key on
+of the hotel. A term dismissed by the parties counts nothing. The price, an order key on
 the total, and the cheapest are the real total; the best value is the first by the general
 value on the dates asked for, then the real total.
 
@@ -16,7 +16,7 @@ being better: the total; the hotel's stars, the more the better; the days moved 
 check-in and by the check-out from the dates asked for; the nights more or fewer than the
 nights asked for; and its flexibility, the last hour of its free cancellation in hours before
 arrival, as stated by the hotels beside the terms in words, fewer being more flexible, and
-NO_FREE_CANCELLATION hours for a rate plan with none. A term dismissed by the travellers
+NO_FREE_CANCELLATION hours for a rate plan with none. A term dismissed by the parties
 leaves its concern out; the price, the stars, and the flexibility are concerns always.
 
 Each amenity of AMENITIES is a field of its own, a code of yes or no, whether or not a hotel
@@ -80,7 +80,7 @@ def days(first: date, last: date) -> list[date]:
 
 def bounds(wanted: StayWanted) -> tuple[tuple[date, date], tuple[date, date]]:
     """The first and the last day to begin the stay, and the first and the last day to end it:
-    the day asked for, where the travellers gave no range."""
+    the day asked for, where the parties gave no range."""
     begin = (wanted.earliest_check_in or wanted.check_in, wanted.latest_check_in or wanted.check_in)
     end = (
         wanted.earliest_check_out or wanted.check_out,
@@ -108,7 +108,7 @@ async def search(hotels: Hotels, request: PlanRequested) -> Found:
     """Every offer of every pair of dates, at most AT_ONCE requests in flight at once.
 
     The number of rooms is settled on the first pair: where the hotels refuse it as too few
-    for the travellers, the next number up is asked, never more rooms than adults. Every other
+    for the parties, the next number up is asked, never more rooms than adults. Every other
     pair is then asked with that number, so every offer found has the same rooms. A refusal
     raises the hotels' LookupError. The stay asked for is of one night or more: the graph
     searches no stay with no night.
@@ -295,7 +295,7 @@ class Stays:
 
     def bases(self, offers: list[HotelOffer], dismissed: list[str]) -> dict[str, HotelOffer]:
         """The cheapest (the lowest total), and the best value (the first by the general value,
-        the price against the hotel's stars, with the terms dismissed by the travellers at no
+        the price against the hotel's stars, with the terms dismissed by the parties at no
         cost, then the lowest total) of the stays on the dates asked for, where there are
         some. One stay may be both."""
         on = [o for o in offers if (o.check_in, o.check_out) == self.asked]
@@ -323,7 +323,7 @@ def _hotel_and_dates(offer: HotelOffer) -> tuple:
 
 def item_text(request: PlanRequested, rooms: int) -> str:
     """The item as listed for the model: the city, the dates and their ranges, the rooms, the
-    travellers, the price range."""
+    people, the price range."""
     wanted = request.wanted
     starts, ends = ranges(wanted)
     asked = (wanted.check_out - wanted.check_in).days
@@ -335,7 +335,7 @@ def item_text(request: PlanRequested, rooms: int) -> str:
     ]
     adults = f"{request.adults} adult{'s' if request.adults > 1 else ''}"
     children = ", ".join(str(c.age) for c in request.children)
-    lines.append(f"travellers: {adults}; children by age: {children or 'none'}")
+    lines.append(f"people: {adults}; children by age: {children or 'none'}")
     lines.append(price_line(request.price))
     return "\n".join(lines)
 

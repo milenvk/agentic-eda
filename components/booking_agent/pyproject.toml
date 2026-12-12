@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "booking-agent"
 version = "0.1.0"
-description = "The Booking agent: an ADK custom agent over the Trip, the booking context's state, hosted by ADK's own app with the agent activator attached."
+description = "The Booking agent: an ADK custom agent, a dispatch in code around the Trip, the booking context's state, with two model turns, hosted by ADK's own app with the agent activator attached."
 requires-python = ">=3.13"
 # The two libraries in lib/ are installed alongside this package; see Dockerfile.
 dependencies = [
@@ -13,6 +13,7 @@ dependencies = [
     "google-adk==2.16.1",
     "litellm==1.106.2",
     "mcp==2.3.0",
+    "tenacity==9.1.4",  # without it LiteLLM retries nothing, and still reports its retries
     "uvicorn==0.56.0",
 ]
 
@@ -28,3 +29,4 @@ packages = ["booking_agent"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["evals"]  # the evaluation's judge, cases and runner, proven by the tests

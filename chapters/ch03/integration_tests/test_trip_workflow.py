@@ -1,54 +1,195 @@
-"""The trip workflow on the running stack: Kafka, PostgreSQL, and the components' own images."""
+"""The trip workflow on the running stack: Kafka, PostgreSQL, and the components' own images.
 
-import asyncio
+The four acts of the demo, each walked on the scripted model: the trip of Anna and David to an
+approved option; the same trip with a soft limit on the Lisbon hotel, raised by the customer;
+a request delivered twice; and a request refused by the Trip.
+"""
+
+from decimal import Decimal
 from uuid import uuid4
 
 import pytest
 from aiokafka import AIOKafkaConsumer
-from conftest import PLANNER, also, audit_record, calls, cheapest_rank, script, trip_row, unanswered
-from customer_channel import CUSTOMER_ID, lisbon_trip
+from change_of_mind import raise_by, raised, reason
+from conftest import (
+    also,
+    booking,
+    booking_requests,
+    flights_later,
+    of_trip,
+    planner,
+    plans_of,
+    pool_in_lisbon,
+    script,
+    trip_row,
+    unanswered,
+)
+from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, selection, the_trip
+from rejected_request import out_of_order
 
 from travel_agency import event_types
-from travel_agency.events.booking import CustomerReplied
+from travel_agency.events.booking import ProposalReady, TripCreated
+from travel_agency.events.planning import PlanRequested
 from travel_agency.reference import proposal_reference, trip_reference
 
 pytestmark = pytest.mark.workflow
 
+OWN_WISHES = {1: "nonstop", 2: "cheapest", 3: "nonstop", 4: "quiet", 5: "pool"}  # a word of each
+APPLYING = "The parties' wishes that apply to this item:"
 
-async def test_a_request_becomes_a_trip_a_proposal_and_an_approved_itinerary(open_channel):
-    script(PLANNER)
+
+async def test_the_first_act_a_trip_of_five_items_planned_proposed_and_approved(open_channel):
+    script(planner() + booking())
     channel = await open_channel()
 
-    requested = await channel.say(lisbon_trip(conversation_id=str(uuid4())))
-    created = await channel.hear()
-    ready = await channel.hear()
+    requested = await channel.say(the_trip(conversation_id=str(uuid4())))
+    created = await channel.hear(event_types.TRIP_CREATED)
+    ready = await channel.hear(event_types.PROPOSAL_READY)
 
     trip_id = created.data["trip_id"]
     assert requested.partitionkey == str(CUSTOMER_ID)  # no trip yet: ordered within the customer
-    assert created.type == event_types.TRIP_CREATED and created.partitionkey == str(trip_id)
+    assert created.partitionkey == str(trip_id)
     assert created.data["trip_reference"] == trip_reference(trip_id)
-    assert ready.type == event_types.PROPOSAL_READY
-    assert ready.data["proposal_reference"] == proposal_reference(trip_id, 1)
+    # One plan request an item, published together with the trip, each with its own wishes.
+    asked = [
+        PlanRequested.model_validate(e.data)
+        for e in channel.passed
+        if e.type == event_types.PLAN_REQUESTED
+    ]
+    assert sorted(request.item for request in asked) == [1, 2, 3, 4, 5]
+    for request in asked:
+        assert request.preferences.startswith(APPLYING), request.item
+        assert OWN_WISHES[request.item] in request.preferences, request.item
+        others = set(OWN_WISHES.values()) - {OWN_WISHES[request.item]}
+        assert not any(word in request.preferences for word in others), request.item
+        assert request.price is None  # the one budget covers every item, so no item's brief
+    proposal = ProposalReady.model_validate(ready.data)
+    assert proposal.proposal_reference == proposal_reference(trip_id, 1)
+    (option,) = proposal.itineraries
+    assert sorted(pick.item for pick in option.picks) == [1, 2, 3, 4, 5]
+    assert option.total.amount == sum(pick.fare.total.amount for pick in option.picks)
 
-    rank = cheapest_rank(ready)
-    also([calls("booking-agent", ["cheapest"], "approve", {"proposal_id": ready.data["proposal_id"], "rank": rank})])  # fmt: skip
-    reply = CustomerReplied(trip_id=trip_id, customer_id=CUSTOMER_ID, proposal_id=ready.data["proposal_id"], words="The cheapest one, please.")  # fmt: skip
-    await channel.say(reply, causationid=ready.id)
-    approved = await channel.hear()
+    await channel.say(selection(proposal, 1), causationid=ready.id)
+    approved = await channel.hear(event_types.ITINERARY_APPROVED, event_types.TRIP_ACTION_REFUSED)
 
     assert approved.type == event_types.ITINERARY_APPROVED
-    assert (approved.data["proposal_id"], approved.data["rank"]) == (ready.data["proposal_id"], rank)  # fmt: skip
-    assert {event.data["customer_id"] for event in (created, ready, approved)} == {CUSTOMER_ID}
-    # One commit per activation: the request, the planning request, the proposal, the reply.
-    assert await trip_row("id", trip_id) == (trip_id, "approved", 4)
-    assert unanswered() == []  # every question a component asked its model had a scripted answer
+    assert (approved.data["proposal"], approved.data["rank"]) == (1, 1)
+    assert {e.data["customer_id"] for e in (created, ready, approved)} == {CUSTOMER_ID}
+    # One commit for each activation changing the trip: the request, the five answers, the
+    # selection. A commit refused by the version check is not counted.
+    assert await trip_row("id", trip_id) == (trip_id, "approved", 7)
+    assert len(await plans_of(trip_id)) == 5
+    assert booking_requests() == ["scope", "propose"]  # one scoping turn, one proposing turn
+    assert unanswered() == []  # a scripted answer for every request of every component
 
 
-async def test_a_request_delivered_twice_makes_one_trip(open_channel):
-    script(PLANNER)
+def code_of(plan: dict, hotel: str, total: Decimal) -> tuple[str, str]:
+    """The code of a hotel's alternative in a plan, and the letter of its fare at this total, as
+    the proposing request names them."""
+    for place, alternative in enumerate(plan["alternatives"], 1):
+        if alternative["offered"]["hotel"] == hotel:
+            for letter, fare in zip("abcdefgh", alternative["fares"], strict=False):
+                if Decimal(fare["total"]["amount"]) == total:
+                    return f"{plan['item']}-{place:02d}", letter
+    raise AssertionError(f"{hotel} at {total} is not in the plan")
+
+
+def cheapest_with_a_pool(plan: dict) -> tuple[Decimal, str]:
+    """The cheapest fare of a hotel with a pool in a plan of the Lisbon stay, and the hotel."""
+    return min(
+        (Decimal(fare["total"]["amount"]), alternative["offered"]["hotel"])
+        for alternative in plan["alternatives"]
+        if "pool" in alternative["offered"]["amenities"]
+        for fare in alternative["fares"]
+    )
+
+
+async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(open_channel):
+    # The flights are planned last, so the proposing rule is written from the Lisbon hotel's plan
+    # before the proposing turn asks for it.
+    script(flights_later(8) + planner() + booking())
+    channel = await open_channel()
+    trip = the_trip(conversation_id=str(uuid4()), lisbon_limit=True)
+    limit = LISBON_AT_MOST
+
+    await channel.say(trip)
+    created = await channel.hear(event_types.TRIP_CREATED)
+    planned = await channel.hear(event_types.PLAN_PROPOSED)
+    while planned.data["item"] != LISBON:
+        planned = await channel.hear(event_types.PLAN_PROPOSED)
+    # The proposing turn presents the cheapest hotel with a pool, as a careful model would.
+    pool_total, pool_hotel = cheapest_with_a_pool(planned.data)
+    also(pool_in_lisbon(*code_of(planned.data, pool_hotel, pool_total), pool_hotel))
+    ready = await channel.hear(event_types.PROPOSAL_READY)
+    trip_id = created.data["trip_id"]
+    lisbon = [
+        PlanRequested.model_validate(e.data)
+        for e in channel.passed
+        if e.type == event_types.PLAN_REQUESTED and e.data["item"] == LISBON
+    ]
+    (request,) = lisbon
+    # A budget covering one item alone is that item's price range.
+    assert request.price.at_most.amount.amount == limit and not request.price.at_most.firm
+    # The first proposal holds a tradeoff: the hotel with a pool, past the soft limit on it.
+    first = ProposalReady.model_validate(ready.data)
+    (option,) = first.itineraries
+    (pool,) = [p for p in option.picks if p.item == LISBON]
+    assert (pool.offered.hotel, pool.fare.total.amount) == (pool_hotel, pool_total)
+    (broken,) = option.broken_limits  # code states the soft limit passed, with the amount
+    assert (broken.budget, broken.end) == (2, "at_most")
+    assert (broken.limit.amount, broken.by.amount) == (limit, pool_total - limit)
+    # The customer raises the limit by that amount, rounded up to the next hundred.
+    by = raise_by(first)
+    assert by % 100 == 0 and by - 100 < broken.by.amount <= by
+    assert [s.label for s in first.suggestions] == [
+        "Items 1, 2, 3, 4 and 5 a day earlier",
+        "Items 1, 2, 3, 4 and 5 a day later",
+    ]
+
+    channel.passed.clear()
+    change = await channel.say(
+        raised(TripCreated.model_validate(created.data), first, by), causationid=ready.id
+    )
+    changed = await channel.hear(event_types.TRIP_CHANGED, event_types.TRIP_ACTION_REFUSED)
+    again = await channel.hear(event_types.PROPOSAL_READY)
+
+    assert changed.type == event_types.TRIP_CHANGED and changed.data["requirements_revision"] == 2
+    assert changed.data["reason"] == reason(by)
+    second = ProposalReady.model_validate(again.data)
+    assert (second.proposal, second.requirements_revision) == (2, 2)
+    (option,) = second.itineraries  # the same hotel, now within the raised limit
+    assert [p.offered.hotel for p in option.picks if p.item == LISBON] == [pool_hotel]
+    assert option.broken_limits == []
+    # After the change, one plan request, for the Lisbon hotel's item, then one proposal.
+    after = [
+        e
+        for e in channel.passed
+        if e.type in (event_types.PLAN_REQUESTED, event_types.PROPOSAL_READY)
+    ]
+    (replanned,) = [
+        PlanRequested.model_validate(e.data) for e in after if e.type == event_types.PLAN_REQUESTED
+    ]
+    assert replanned.item == LISBON
+    assert replanned.price.at_most.amount.amount == limit + by
+    requested = of_trip(trip_id, event_types.PLAN_REQUESTED)
+    assert [e["data"]["item"] for e in requested if e["causationid"] == change.id] == [LISBON]
+    assert len(of_trip(trip_id, event_types.PROPOSAL_READY)) == 2
+
+    await channel.say(selection(second, 1), causationid=again.id)
+    approved = await channel.hear(event_types.ITINERARY_APPROVED, event_types.TRIP_ACTION_REFUSED)
+    assert approved.type == event_types.ITINERARY_APPROVED
+    assert approved.data["requirements_revision"] == 2
+    # The request, five answers, the change, one answer, the selection.
+    assert await trip_row("id", trip_id) == (trip_id, "approved", 9)
+    assert booking_requests() == ["scope", "propose", "propose"]  # no scoping turn for a budget
+    assert unanswered() == []
+
+
+async def test_the_third_act_a_request_delivered_twice_makes_one_trip(open_channel):
+    script(planner() + booking())
     channel = await open_channel()
 
-    first = await channel.say(lisbon_trip(conversation_id=str(uuid4())))
+    first = await channel.say(the_trip(conversation_id=str(uuid4())))
     await channel.broker.publish(
         first.type,
         first.source,
@@ -56,31 +197,32 @@ async def test_a_request_delivered_twice_makes_one_trip(open_channel):
         id=first.id,  # the same event: a redelivery, not a second request
         attributes={"correlationid": first.correlationid, "partitionkey": first.partitionkey},
     )
-    created = await channel.hear()
-    ready = await channel.hear()
+    created = await channel.hear(event_types.TRIP_CREATED)
+    await channel.hear(event_types.PROPOSAL_READY)
 
-    assert (created.type, ready.type) == (event_types.TRIP_CREATED, event_types.PROPOSAL_READY)
-    assert await channel.hears_nothing_for(5)  # no second trip, and no second proposal
+    assert await channel.hears_none_of(
+        event_types.TRIP_CREATED, event_types.PROPOSAL_READY, seconds=5
+    )
     assert (await trip_row("request_event_id", first.id))[0] == created.data["trip_id"]
+    assert booking_requests() == ["scope", "propose"]  # the redelivery ran no turn
 
 
-async def test_a_request_the_trip_refuses_is_answered_under_the_customers_key(open_channel):
-    script(PLANNER)
+async def test_the_fourth_act_a_request_the_trip_refuses_is_answered_under_the_customers_key(
+    open_channel,
+):
+    script(planner() + booking())
     channel = await open_channel()
-    request = lisbon_trip(conversation_id=str(uuid4()))
-    request.origin_destinations.reverse()  # the way home first
 
-    asked = await channel.say(request)
-    rejected = await channel.hear()
+    asked = await channel.say(out_of_order(the_trip(conversation_id=str(uuid4()))))
+    rejected = await channel.hear(event_types.TRIP_REQUEST_REJECTED, event_types.TRIP_CREATED)
 
     assert rejected.type == event_types.TRIP_REQUEST_REJECTED
     assert rejected.partitionkey == str(CUSTOMER_ID) and rejected.data["customer_id"] == CUSTOMER_ID
-    assert "date order" in rejected.data["reason"]
+    assert rejected.data["reason"] == "journey 2 of item 1 departs before journey 1"
     row = await trip_row("request_event_id", asked.id)
     assert row[1:] == ("new", 1)  # the blank row stays, so a redelivery is refused once
-    await asyncio.sleep(3)
-    planned = [e for e in audit_record() if e.get("correlationid") == channel.correlation_id and e["type"].startswith("planning.")]  # fmt: skip
-    assert planned == []  # planning was never asked
+    assert await channel.hears_none_of(event_types.PLAN_REQUESTED, seconds=3)  # never planned
+    assert booking_requests() == []  # no model was asked
 
 
 async def test_every_topic_has_three_partitions():

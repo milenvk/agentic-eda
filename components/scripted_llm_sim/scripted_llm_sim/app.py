@@ -7,9 +7,11 @@ shape, which every component reaches through LiteLLM with `LLM_MODEL=openai/<nam
 `OPENAI_API_BASE`, and it answers from rules loaded by the test.
 
 A rule names the component asking (the model name it was given), texts the request must
-contain, and the answer: text, or the tool calls a model would make. The first rule that
-fits and still has answers left is used. A request no rule fits is refused and recorded, so
-a test fails on the request it did not expect, and never passes on an answer nobody wrote.
+contain, anywhere or in its last message, and the answer: text, or the tool calls a model
+would make. The first rule that fits and still has answers left is used. A request no rule
+fits is refused and recorded, so a test fails on the request it did not expect, and never
+passes on an answer nobody wrote. The record of a request holds its size in bytes and every
+message, so a test can read a component's request whole, and its length.
 """
 
 import asyncio
@@ -17,7 +19,7 @@ import json
 import time
 from uuid import uuid4
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, Field
 
 app = FastAPI(title="Scripted LLM (simulator)")
@@ -40,6 +42,11 @@ class Rule(BaseModel):
     contains: list[str] = Field(
         default=[], description="Texts that must all appear somewhere in the request's messages."
     )
+    last_contains: list[str] = Field(
+        default=[],
+        description="Texts that must all appear in the request's last message, the question of "
+        "the moment, apart from the conversation's earlier messages.",
+    )
     answer: Answer
     times: int | None = Field(
         default=1, description="How many requests the rule answers. Null means any number."
@@ -48,11 +55,13 @@ class Rule(BaseModel):
 
 
 class Record(BaseModel):
-    """One request as the test reads it back: who asked, and the last message they sent."""
+    """One request as the test reads it back: who asked, what they sent, and its size."""
 
     model: str
     last_message: str
     tools: list[str]
+    size: int = Field(description="The request's body in bytes, as it arrived.")
+    messages: list[dict] = Field(description="Every message of the request, as sent.")
 
 
 rules: list[Rule] = []
@@ -82,7 +91,9 @@ def requests() -> dict:
 
 
 @app.post("/v1/chat/completions")
-async def chat_completions(body: dict) -> dict:
+async def chat_completions(request: Request) -> dict:
+    raw = await request.body()
+    body = json.loads(raw)
     if body.get("stream"):
         raise HTTPException(400, "the scripted LLM does not stream")
     model, messages = body.get("model", ""), body.get("messages", [])
@@ -90,9 +101,11 @@ async def chat_completions(body: dict) -> dict:
         model=model,
         last_message=_text(messages[-1]) if messages else "",
         tools=[tool["function"]["name"] for tool in body.get("tools") or []],
+        size=len(raw),
+        messages=messages,
     )
     said = "\n".join(_text(message) for message in messages)
-    rule = next((rule for rule in rules if _fits(rule, model, said)), None)
+    rule = next((rule for rule in rules if _fits(rule, model, said, record.last_message)), None)
     if rule is None:
         unanswered.append(record)
         raise HTTPException(500, f"no rule answers this request from {model}: {record.last_message[:200]!r}")  # fmt: skip
@@ -103,9 +116,11 @@ async def chat_completions(body: dict) -> dict:
     return _completion(model, rule.answer)
 
 
-def _fits(rule: Rule, model: str, said: str) -> bool:
+def _fits(rule: Rule, model: str, said: str, last: str) -> bool:
     left = rule.times is None or rule.times > 0
-    return left and rule.model == model and all(text in said for text in rule.contains)
+    everywhere = all(text in said for text in rule.contains)
+    at_the_end = all(text in last for text in rule.last_contains)
+    return left and rule.model == model and everywhere and at_the_end
 
 
 def _text(message: dict) -> str:

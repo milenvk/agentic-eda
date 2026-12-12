@@ -1,12 +1,13 @@
 """Chapter-level tests: what the three demo scripts publish, and how a plan is matched."""
 
 import json
+from datetime import UTC, date, datetime
 
 import pytest
 from malformed_request import NOT_A_PLAN_REQUEST
-from overlapping_requests import nairobi_trip, sydney_trip
+from overlapping_requests import first_day, nairobi_trip, sydney_trip
 from pydantic import ValidationError
-from request_trip import answers, lisbon_trip, plan_lines, request_plans
+from request_trip import FRIDAY, MONDAY, ahead, answers, lisbon_trip, plan_lines, request_plans, wishes
 
 from agentic_eda.broker import WireEvent
 from supplier_world import world
@@ -38,6 +39,20 @@ def test_the_running_example_is_the_trip_chapter_1_opens_with_one_request_per_it
     assert len({request.trip_id for request in (flights, madrid, lisbon)}) == 1
     assert all((r.adults, r.children, r.price) == (2, [], None) for r in (flights, madrid, lisbon))
     assert all(j.days_before is None and j.days_after is None for j in flights.wanted.journeys)
+
+
+def test_the_demos_days_are_counted_from_today_on_their_own_days_of_the_week():
+    assert ahead(MONDAY, weeks=21, today=date(2026, 12, 12)) == date(2027, 5, 10)
+    assert ahead(FRIDAY, weeks=28, today=date(2026, 12, 12)) == date(2027, 7, 2)
+    today = datetime.now(UTC).date()
+    flights, madrid, _ = lisbon_trip()
+    leaving = flights.wanted.journeys[0].departure_date
+    assert leaving.weekday() == MONDAY and 147 <= (leaving - today).days < 154
+    assert madrid.wanted.check_in == leaving
+    assert first_day().weekday() == FRIDAY and (first_day() - today).days >= 196
+    nairobi, sydney = nairobi_trip()[0], sydney_trip()[0]
+    assert nairobi.wanted.journeys[0].departure_date == first_day()
+    assert (sydney.wanted.journeys[0].departure_date - first_day()).days == 1
 
 
 async def test_a_trips_requests_are_one_workflow_each_ordered_within_its_item():
@@ -115,3 +130,17 @@ def test_the_demo_prints_each_alternative_with_its_fares_and_the_note_whole_on_a
         "      900.00 USD, one ticket (cheapest)",
         f"  note: {note}",
     ]
+
+
+def test_the_wishes_are_composed_as_the_booking_agent_composes_them_from_chapter_3():
+    """The headings and the numbering of `item_wishes.v1.md`, as `requests.item_preferences`
+    renders them, with no paragraph of trip-wide wishes when there is none."""
+    assert wishes("Quiet.", "Near the river.") == (
+        "The parties' wishes that apply to this item:\n  1. Quiet.\n  2. Near the river."
+    )
+    assert wishes("Quiet.", across=["Land together."]) == (
+        "The parties' wishes that apply to this item:\n  1. Quiet.\n\n"
+        "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
+        "  1. Land together."
+    )
+    assert wishes() == "No wish of the parties applies to this item."

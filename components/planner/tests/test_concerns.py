@@ -1,4 +1,4 @@
-"""Unit tests for the travellers' concerns and the cut, on points and on candidates of a toy
+"""Unit tests for the parties' concerns and the cut, on points and on candidates of a toy
 specialist.
 
 The miss of a soft predicate against the predicate's own test, every open choice measured on
@@ -172,7 +172,7 @@ MINUTES = Field("item", "minutes", "minutes", "the minutes", lambda t: t["minute
 CHANGE = Field("item", "change", "minutes", "the change of flights", lambda t: t.get("change"))
 DAY = Field("item", "day", "day", "the day", lambda t: t["day"])
 MISSED = "how far each soft requirement is missed"
-ORDERING = "the travellers' own ordering"
+ORDERING = "the parties' own ordering"
 
 
 class Toy:
@@ -214,7 +214,7 @@ def test_every_variant_of_every_open_row_is_measured_on_each_of_the_specialists_
     assert found.vectors == [(100, 60), (150, 60), (90, 80)]
 
 
-def test_a_concern_dismissed_by_the_travellers_is_left_to_the_specialist_to_leave_out():
+def test_a_concern_dismissed_by_the_parties_is_left_to_the_specialist_to_leave_out():
     found = measured([Row("A", {"BASIC": choice(100, 60)})], Wishes(dismissed=["minutes"]), Toy())
 
     assert (found.concerns, found.vectors) == (["price"], [(100,)])

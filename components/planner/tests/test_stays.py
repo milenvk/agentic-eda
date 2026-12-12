@@ -556,7 +556,7 @@ async def test_more_rows_beaten_by_no_other_than_ranked_are_cut_to_the_limit_and
     assert any(" | H4 " in line and "Thu 2026-10-01 to Sun 2026-10-04" in line for line in lines)
 
 
-async def test_the_rows_kept_by_the_cut_are_listed_by_the_travellers_keys(model, airline, hotels):
+async def test_the_rows_kept_by_the_cut_are_listed_by_the_parties_keys(model, airline, hotels):
     model.stays_translation = translated(
         order=[ordering("stars", "higher", reading="the more stars the better")]
     )
@@ -570,7 +570,7 @@ async def test_the_rows_kept_by_the_cut_are_listed_by_the_travellers_keys(model,
     # the dates asked for first
     assert "Thu 2026-10-01 to Sun 2026-10-04" in line_of(asked["lines"], "R01")
     assert asked["listing"].startswith(
-        "The lines are in the travellers' own order, as stated above: by stars, higher first"
+        "The lines are in the parties' own order, as stated above: by stars, higher first"
     )
     # the key repeats the stars
     assert asked["cut"] == f"none; instead, code kept the 8 choices of a hotel and dates {UNBEATEN}"
@@ -811,7 +811,7 @@ async def test_the_plan_holds_the_ranked_stays_in_the_models_order_and_rate_plan
     assert first.label == "Put first for the wishes"
     assert (
         first.rationale
-        == "Ranked 1 of 4 by the model for the travellers' wishes. It gives up: a dearer hotel."
+        == "Ranked 1 of 4 by the model for the parties' wishes. It gives up: a dearer hotel."
     )
     assert (second.offered.hotel, second.fares[0].rate_plan) == ("Casa do Bairro", "NONREF")
     assert [(a.offered.hotel, a.fares[0].bases) for a in others] == [
@@ -877,7 +877,7 @@ async def test_a_ranking_naming_rows_or_rate_plans_never_shown_is_read_for_what_
     assert (only.offered.hotel, only.fares[0].rate_plan) == ("Grande Avenida", "FLEXIBLE")
     # a figure kept
     assert only.rationale == (
-        "Ranked 1 of 4 by the model for the travellers' wishes. It gives up: it costs 60.00 more."
+        "Ranked 1 of 4 by the model for the parties' wishes. It gives up: it costs 60.00 more."
     )
 
 

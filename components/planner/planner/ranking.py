@@ -1,6 +1,6 @@
 """The ranking: the rows shown to the model, ordered by it, and its answer as code reads it.
 
-The rows are listed in the travellers' own order where they gave one, and by day otherwise,
+The rows are listed in the parties' own order where they gave one, and by day otherwise,
 and a sentence written by code tells the model which. Each variant of a row (a fare of a
 choice of flights, or a rate plan of a stay) has a code of its own, the row's code and a
 letter (`facts.variant_codes`). The model orders the choices worth proposing, best first,
@@ -36,7 +36,7 @@ ORDER = "Best first, one code a row at most."
 
 
 def listing(keys: list[OrderKey]) -> str:
-    """The sentence telling the model how the lines are listed: in the travellers' own order,
+    """The sentence telling the model how the lines are listed: in the parties' own order,
     key by key, or by day where they gave no order key."""
     if not keys:
         return BY_DAY
@@ -47,7 +47,7 @@ def listing(keys: list[OrderKey]) -> str:
     )
     fields = " or ".join(dict.fromkeys(key.field.name for key in keys))
     return (
-        "The lines are in the travellers' own order, as stated above: "
+        "The lines are in the parties' own order, as stated above: "
         f"{by}, then by price against convenience. "
         f"You need not compare the lines' {fields}. "
         "Change the order only for what the wishes ask beyond it."

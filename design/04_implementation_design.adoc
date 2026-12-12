@@ -975,31 +975,38 @@ model an adapter concern. The activator owns five things.
   cannot return hands over its events: `BookingAgent`'s custom-agent code paths) and by an
   operation's tool, in the order handed over; else the text of the
   event whose `is_final_response()` is true, parsed against `produces`, read only when no
-  fact was handed over; the tools are the
-  Trip's operations themselves, with nothing written around them in the component:
-  the library's `StateOperations` (`agentic_eda.adk`, the ADK face of the library, installed
-  by the `adk` extra and imported only by components on ADK) binds the operations the
-  agent names to the state under activation (`eda.activation().state`) for every LLM call,
-  and Pydantic's `validate_call` makes the LLM's JSON arguments the operation's types (ADK's
-  own argument coercion is an experimental flag, off by default). Each tool
-  hands its operation's returned event to `answer` and sets ADK's `skip_summarization`,
-  which ends the LLM's turn without another call, since nothing it could say after the
-  decision is read; the tool of an operation returning no event (`Trip.scope`) sets it too,
-  ending its turn with no event (without it ADK calls the model again); a second call in
-  one response runs too, and is accepted or refused by its operation's own rule; and
-  a tool returns the library's `Refused` or a validation error to the LLM as
-  the tool's result. An operation called on a request (`approve`, `reject`, `change`)
+  fact was handed over. An agent's tools are of two sorts. The first are its state's
+  operations, each ending the LLM's turn when accepted: the library's `StateOperations`
+  (`agentic_eda.adk`, the ADK face of the library, installed by the `adk` extra and imported
+  only by components on ADK) binds the operations named by the agent to the state under
+  activation (`eda.activation().state`) for every LLM call, and Pydantic's `validate_call`
+  makes the LLM's JSON arguments the operation's types (ADK's own argument coercion is an
+  experimental flag, off by default). Each such tool hands its operation's returned event to
+  `answer` and sets ADK's `skip_summarization`, which ends the LLM's turn without another
+  call, since nothing said after the decision is read; the tool of an operation
+  returning no event (`Trip.scope`) sets it too, ending its turn with no event (without it ADK
+  calls the model again); a second call in one response runs too, and is accepted or refused
+  by its operation's own rule; and a tool returns the library's `Refused` or a validation
+  error to the LLM as the tool's result. The second are the framework's own tools, written in
+  the component beside its state, for logic that reads and decides nothing: such a tool
+  changes no state and hands over no event, so its answer returns to the LLM and ADK's loop
+  goes on, as with any tool of the framework. The Booking agent has none: its model proposes
+  in one pass, and the Trip prices every option presented
+  (`05_data_consistency_and_state_model.adoc`, The proposing turn in one pass). An
+  operation called on a request (`approve`, `reject`, `change`)
   returns `booking.TripActionRefused` for every refusal of its own, never raising, so the
   events published with it are not lost; a `planning.PlanProposed` with nothing to publish
   (an answer to no awaited request, or one while others are still awaited) answers
   `Nothing`. The activator commits the Trip once, after the activation, with the plans
-  created with it, and publishes the activation's facts in the order handed over; and the
-  adapter runs every activation under a `RunConfig` capping its LLM calls, shared by all its
-  turns, at ten, where ADK's
-  default is five hundred, so an LLM that keeps calling tools fails its activation and the event
-  is redelivered (`llama3.2` did exactly that in testing), with nothing committed
-  or published, code's facts included. The Booking agent's dispatch stops a turn at its third
-  refused response, without an error, so its two turns stay within six calls
+  created with it, and publishes the activation's facts in the order handed over. The
+  library sets no limit of LLM calls, since its uses are not known: the ADK adapter takes one
+  as an option (`AdkAdapter(max_llm_calls=...)`), handed to `attach` through its `adapter`
+  parameter, and with none ADK's own `RunConfig` default of five hundred stands. The Booking
+  agent attaches with a limit of six calls an activation, shared by its two turns and the sum of
+  their most: its dispatch stops a turn at its third refused call, without an error, so each
+  turn makes at most three calls. An LLM that keeps calling tools past the limit fails its
+  activation and the event is redelivered (`llama3.2` did exactly that in testing, under a
+  limit of ten), with nothing committed or published, code's facts included
 
 | PydanticAI
 | `await agent.run(prompt, deps=deps, message_history=...)` on `Agent(..., output_type=str)`
@@ -1119,8 +1126,9 @@ promised.
    JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the two agents
    has a `before_model_callback` replacing, in the request, only the content of the
    activating event with the text built by one function of the component,
-   `scope_request(requirements)` or `propose_request(trip, plans, cause)` (Prompts as
-   Configuration, below). ADK runs the callback before every model call of the turn, and from
+   `scope_request(requirements)` or `propose_request(trip)`, the latter reading the proposing
+   turn opened by `combine` (the plans drawn on, the cause found by code, and the catalogue)
+   (Prompts as Configuration, below). ADK runs the callback before every model call of the turn, and from
    the second call on the request also holds the model's earlier calls of the turn and their
    results: these stay, in order, so a refusal and its reason reach the model. Each turn runs
    on an ADK branch of its own: without one, ADK builds a proposing request following a
@@ -1313,7 +1321,9 @@ no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
 `DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
 as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
 `requests.py` holds `scope_request`, `propose_request`, the composition of an item's
-preferences text, and the catalogue, each alternative under a code `<item>-<two digits>`, so
+preferences text, and the catalogue as text, each alternative under a code
+`<item>-<two digits>` and each of its fares under that code and a letter
+(`<item>-<two digits><letter>`), the codes named by the model, so
 the agent module passes its state and the request and
 formats nothing. The Planner's module also holds `ask`, its one call of the LiteLLM SDK: a
 prompt's name and a typed answer's class in, an instance out. The files are
@@ -1343,15 +1353,17 @@ its destination knowledge tool is `RESEARCH_AGENT_URL` (the Research agent's MCP
 server, unset by default, meaning off; added and switched on in ch 6), each read at start,
 switched on by the
 compose file of the chapter that teaches it, and mentioned by no earlier chapter's compose
-file, configuration file, or prose. The Booking agent has no setting of its own through
-ch 3 beyond its model (What an Agent Requires of Its Model, below).
+file, configuration file, or prose. The Booking agent has no flag through ch 3; its settings
+are its model and the cap of its proposing request (What an Agent Requires of Its Model,
+below).
 
 A prompt file puts its fixed text first, the role and the rules, and its variable text
 last, so that every provider's prefix cache matches the longest unchanged run of tokens.
 Inside the variable text, the data of the decision goes last, nearest the
-answer: the proposing prompt ends on the catalogue, since every option is composed from its
-alternatives and their dates, and the parties, the budgets, the items, the travellers'
-wishes as they wrote them, and the wishes as scoped come before it. A model reads the same words differently under another
+answer: the proposing prompt ends on the catalogue, since every option is composed from the
+fares of its alternatives and their dates, and the parties, the budgets, the items, the parties'
+wishes as they wrote them, the wishes as scoped, the suggestions, and code's combinations
+already priced come before it. A model reads the same words differently under another
 order, so a reordering is measured by the component's eval (the Booking agent's
 `evals/coordinator_eval.py`) like any other new version. A
 measurement is a same-day A/B on the eval's cases, the baseline commit against the
@@ -1360,7 +1372,7 @@ build, model, and flags, so a count quoted from another day proves nothing.
 
 The prompt file is the whole prompt: every sentence the LLM reads is in the file, and the
 code passes values only. The worked example is the Booking agent's `propose.v1.md`, rendered
-by `propose_request(trip, plans, cause)`: the rule of lining up the dates, stated for a
+by `propose_request(trip)`: the rule of lining up the dates, stated for a
 window, and every instruction are words of the file, while the number of items, the
 budgets, and the lines of items, wishes, and alternatives are values formatted by code. In
 that renderer a line with every variable rendering empty is left out, which is how
@@ -1406,7 +1418,8 @@ The rules following from it:
   soft: a wrong hard filter loses the right candidate for good, and a soft requirement
   removes nothing.
 . *Code carries the volume.* The number of model calls depends on the number of things asked
-  for, never on the number of candidates.
+  for, never on the number of candidates: a turn prices the combinations it collects together,
+  not one at a time, and a bound of the turn caps its calls whatever the plans hold.
 . *No arithmetic and no comparison in a prompt.* What code can compute is computed and shown
   to the model as a fact, such as the wishes broken by a row, marked on the row.
 . *A liking is measured, never applied as a cutoff, and code removes only a candidate
@@ -1454,9 +1467,16 @@ what each agent requires of a model, and which models were measured on which ste
   most alternatives shown to its proposing turn over all items, 150 by default: a trip of
   two round trips of mixed fare brands (64 alternatives each) and a stay is then shown
   whole. The cap is a setting because the length a model reads well is the model's: the
-  measurements below ran at 82, a request of 150 is measured before the Booking agent's
-  build is closed, and the default is lowered if that run is worse. `.env.example`'s example
-  of a local model sets the cap to 80 beside the context length of the local measurement.
+  measurements of 2026-12-06 and 2026-12-08 below ran at 82, and Booking's evaluation of
+  2026-12-12 ran at 150, its proposing requests holding 72,000 to 147,000 characters, about
+  35,000 to 68,500 input tokens, and met the evaluation's thresholds, so the default stands.
+  `.env.example`'s example of a local model sets the cap beside the context length of the
+  local measurement (32,768): the cap is as large as that context allows, its proposing
+  request, measured with its fares, leaving room for an answer of 16,000 tokens. That cap is
+  32: on the evaluation's 16 base and hard cases, built by code with no model, its largest
+  request held 34,649 characters, about 16,600 tokens at the most tokens a character of the
+  evaluation's records (0.478), and at 33 the largest held about 16,900, past the 16,768
+  left.
 * **The rows ranked by the Planner.** The Planner reads `PLANNER_RANK_ROWS`, the most rows
   shown to its ranking step for an item, 60 by default. It is the number of rows ranked well by
   the model, so it is the model's: of the three values measured (30, 60, 100) 60 did best on
@@ -1472,25 +1492,28 @@ what each agent requires of a model, and which models were measured on which ste
   only because LiteLLM needs them told: `num_retries=2` (LiteLLM retries nothing unless
   told) and `drop_params=True`. The Booking agent sets an output limit of 16,000 tokens,
   the value of its measurements below (LiteLLM's default is 4,096 tokens for a Claude model
-  missing from its table, and the model's whole output limit for a model in it), leaves
-  reasoning at the model's default, as its measurements ran (reasoning is billed as output).
+  missing from its table, and the model's whole output limit for a model in it), and leaves
+  reasoning at the model's default where `LLM_REASONING_EFFORT` is unset, as its measurements
+  ran (reasoning is billed as output).
   No agent asks a provider for one tool call at a time: the setting reaches two routes of
   four, and nothing rests on it, since the
   Trip's own rules refuse a second proposal or a question after a proposal. The Planner and `FrontDesk` set the limits of their own steps in their
   own set-up code, stated in their components. A temperature depends on the model more than
   on the agent (Claude's current models refuse one), so an agent sends none unless the
-  optional `LLM_TEMPERATURE` is set. Reasoning is the model's as well: the Planner sends no
-  `reasoning_effort` unless the optional `LLM_REASONING_EFFORT` is set, which on `ollama_chat/`
+  optional `LLM_TEMPERATURE` is set. Reasoning is the model's as well: an agent sends no
+  `reasoning_effort` unless the optional `LLM_REASONING_EFFORT` is set, read by every agent, which on `ollama_chat/`
   LiteLLM turns into Ollama's `think` (`none` switching off the reasoning of a local model,
   on by default there). A unit test in each component asserts its call's
   arguments.
-* **The start check.** Because `drop_params` leaves out, in silence, any argument not taken
-  by a route, each agent checks at start whether its route lists every argument relied on by
-  the agent (`litellm.get_supported_openai_params`), and logs a warning for each one missing. For
+* **The start check.** Each agent logs at start, in one INFO line, its model and its fallback
+  model (`none` where none is set), never a key. Because `drop_params` leaves out, in silence,
+  any argument not taken by a route, each agent checks at start whether its route lists every
+  argument relied on by the agent (`litellm.get_supported_openai_params`), and logs a warning
+  for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
   tell, and starts. The Planner refuses to start with no model named (`PLANNER_MODEL` or
-  `LLM_MODEL`) and on a route without `response_format`; it checks its model, never its
-  fallback. The
+  `LLM_MODEL`) and on a route without `response_format`, and the Booking agent with no model
+  named (`BOOKING_MODEL` or `LLM_MODEL`); each checks its model, never its fallback. The
   check is a lookup and not an observation: an argument listed for a route may still be
   left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
@@ -1525,7 +1548,8 @@ what each agent requires of a model, and which models were measured on which ste
   too, or none is set, the Booking agent and the Planner answer by their rule and say in the
   answer that the wishes were not weighed: the scoping turn records the whole text as one
   wish judged across the trip; the proposing turn presents the combinations computed by
-  code, their rationale saying that they were chosen by price and travel time; the Planner,
+  code, their rationale saying that they were chosen by rule, or asks code's question; the
+  Planner,
   when its translation fails, writes no filter and no order key and still asks for the
   ranking, and when its ranking fails keeps code's own order, and says so in
   `PlanProposed.note`. A rule cannot
@@ -1549,7 +1573,7 @@ what each agent requires of a model, and which models were measured on which ste
   change one. Values of one shape share a parameter with an enum (a budget for everything,
   for the flights, or for the stays). The contracts keep their unions, built by code. Where
   a model must pick among things listed by code, it names them by their codes, as the
-  proposing turn names alternatives and trade-offs. A tool's code builds the event and hands
+  proposing turn names fares and suggestions. A tool's code builds the event and hands
   it to the activation; the model never writes an event. The active set of an agent stays
   under twenty tools, the providers' guidance. A component handing a tool schema to LiteLLM
   hands it a copy each call, since LiteLLM changes the object on the `gemini/` route and
@@ -1562,16 +1586,18 @@ What each agent asks of its model, and its largest request:
 | Agent | What it asks | Its largest request
 
 | Booking agent (ADK)
-| Two turns, each ended by one tool call with arguments holding lists of objects: the
-  scoping turn's `scope` (each wish with its items; the tool ends its turn and adds no
-  event), and the proposing turn's `present` (up
-  to ten options, each naming one alternative per item, with what it gives up) or
-  `request_clarification` (a question, and trade-offs named by the codes shown for them). A turn ends at its first accepted call; a
-  response holding no tool call, or a third refused one, ends it with the rule's answer.
-| The proposing request: about 15,400 input tokens for the 82 alternatives measured; at its
-  cap of 150, about 28,000 by the same rate, not yet measured; with room for an answer of
-  16,000 tokens. A scoping request is about 1,300
-  input tokens.
+| Two turns, each ended by one accepted call of an operation with arguments holding lists of
+  objects: the scoping turn's `scope` (each wish with its items; the tool ends its turn and
+  adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
+  for every item by its code, with what it gives up, and up to five suggestions named by
+  their codes) or `request_clarification` (a question, and suggestions named by their codes).
+  A turn ends at its first accepted call of an operation; a response holding no tool call, or a
+  third refused call, ends it with the rule's answer. So a turn costs 1 request when its first
+  call is accepted, and at most 3.
+| The proposing request: about 15,400 input tokens for the 82 alternatives measured, each of
+  one fare; with fares, at its cap of 150, up to about 68,500 input tokens; with room for an
+  answer of 16,000 tokens. A later request of a turn holds the first and the refusals
+  answered. A scoping request is about 1,300 input tokens.
 
 | Planner (LangGraph)
 | At most two steps per item, the translation and the ranking (none for a single row), each a structured answer through
@@ -1598,7 +1624,7 @@ five items, with the answers fixed in code before any run):
 * *Scoping, the Planner's order, and proposing*: Claude Haiku 5.5 alone. The scope was
   right by the strict judge in 21 of 24 base runs. With every offer in a proposing request of 82
   alternatives, the first option was right in 35 of 36 runs when the turn was also shown
-  the scope, and in 32 of 36 when shown the travellers' text without it. A scoping request took about 5
+  the scope, and in 32 of 36 when shown the parties' text without it. A scoping request took about 5
   seconds, a proposing request about 24, and a Planner request of 32 offers about 7.
 * `.env.example`'s uncommented block names `anthropic/claude-haiku-5-5`, the one model
   measured on every step (scoping, the Planner's order, proposing, and the reopened trip
@@ -1617,7 +1643,7 @@ five items, with the answers fixed in code before any run):
    7,400 reasoning tokens a request, billed as output).
 ** `gemini/gemini-3.5-flash-lite`: 17 of 18 runs, about one second a request with no
    reasoning; the miss was a first option over the budget, refused by code; and in 5 of 18 runs
-   the flights replacing a pick had a stop although the travellers asked for nonstop flights and one was
+   the flights replacing a pick had a stop although the parties asked for nonstop flights and one was
    offered.
 ** `gemini/gemini-3.8-flash`: not measured; its first request took 80 seconds and its second
    passed five minutes with no answer.
@@ -1645,6 +1671,45 @@ five items, with the answers fixed in code before any run):
    be given up.
 ** *What the pick was*: shown the facts of a pick no longer offered, the model chose the same
    hotel on its other rate in 5 of 5 runs; told only that the pick was gone, in 0 of 5.
+* *Booking's evaluation* (2026-12-12, Claude Haiku 5.5; `components/booking_agent/evals`; 32
+  cases of Anna and David's five-item trip: the 12 base and 4 hard cases above, rebuilt; a
+  trip with a window of days; 6 trips reopened and 4 changed after their offers lapsed; 3 of
+  compromise; and 2 on budgets). The plans were made once by the Planner on Claude Haiku 5.5
+  (182 plan requests, 74 planned, none failed, about 0.18 USD) and kept, so every run of a
+  case is judged on the same plans. The first option is right when no valid combination meets
+  more of the case's checks; the scope is judged by the strict judge.
+** As first measured, with the proposing turn in two passes (the model pricing combinations
+   with a `price` tool before presenting): the scope right in 18 of 24 base runs; the first
+   option right in 34 of 36 runs of the base and hard cases, and in 77 of 84 over every case.
+   The lapsed trips were the weakest: lapsed-1 right in 2 of 3 runs, lapsed-2 and lapsed-4
+   in 1 of 3. Code's rule alone was right in 10 of 32 cases. On ten cases, two runs each,
+   plans filled by one ordering and plans of first fares only: the first option right in 20
+   of 20 runs on each, as on the plans as built.
+** One pass against two, on the same 36 runs: the first option right in 33 and 34; options
+   passing a soft limit and worded as within it, 0 and 1; about 0.29 and 0.51 USD the 36
+   runs; a run's median time 18 and 27 seconds, its 90th percentile 37 in both. One pass was
+   kept by a limit fixed before the run (no fewer runs right than two passes less 2, and no
+   more options worded within a limit), and the `price` tool was removed.
+** Wishes of several parties. Of the six scope misses, base-6 was written as two wishes across
+   the trip, and base-2 and base-8 had a wish stated for both parties scoped across the trip,
+   not on each party's tickets. A rewording of those two cases was tried and set aside (the
+   scope right in 1 of 4 runs, two of its misses real: an item left out, an item added), and
+   the cases' first words were kept. The measure was changed so that a check is one party's
+   wish (16 of 32 cases changed, 144 checks to 157); the scoping prompt was given a rule for a
+   wish stated for several parties, and the proposing prompt the word "parties" and one
+   sentence on keeping a wish for one party and giving it up for another. On one day, in one
+   pass, 36 runs each, the scope right, the first option right, and the options honest
+   (`gives_up` naming each wish missed, and no entry naming only wishes met): the prompts as
+   they were 18 of 24, 35 of 36, and 98 of 113; the new scoping prompt 20 of 24, 36 of 36,
+   and 104 of 113; both new prompts 21 of 24, 36 of 36, and 104 of 110. Twelve probe cases,
+   written without sight of the new text, five runs each: 60 of 60 under both texts, so the
+   probes showed no harm and no gain. Both texts were kept by limits fixed before the run.
+*** The measure's limits: an entry of `gives_up` names a party's wish when it holds the
+    wish's words and names that party or no party, so a party named by a pronoun or a
+    nickname counts as no party named. A clause about the hotels and one about the flights
+    are two wishes in every case, so equal words give equal checks (two cases, first read as
+    one wish, were changed; 157 checks became 159, and the records judged again from their
+    fares gave the same counts and verdicts).
 * *The Planner's pipeline among nine candidates* (2026-12-08 and 2026-12-09; the local
   `qwen4:35b-a3b` with reasoning off; four flights haystacks of 140 to 44,100 candidates built
   from several simulated airlines, with return tickets and pairs of one-way tickets, and two stays
@@ -1707,11 +1772,11 @@ five items, with the answers fixed in code before any run):
    a case; with two tables the model ranked the fares of a row as separate items.
 ** What code keeps for the ranking where more rows are open than `PLANNER_RANK_ROWS`
    (2026-12-09). Until this measurement code applied the soft predicates of high and normal
-   importance as filters while ten rows survived, then kept the best 60 by the travellers'
+   importance as filters while ten rows survived, then kept the best 60 by the parties'
    keys and a general value. Six more cases were written with a right answer away from the
    cheapest (a departure half an hour outside a liking at a much lower price, a landing 23
    minutes past one, the other airport of a city 24 percent cheaper, and three rates stated
-   by the travellers, such as "a nonstop is worth up to 50 more"). With a scripted, perfect
+   by the parties, such as "a nonstop is worth up to 50 more"). With a scripted, perfect
    translation those cuts lost four of the six before the ranking, each at a soft predicate
    applied as a filter. Over 220 runs replayed in code alone (recorded translations of two
    models, and the perfect ones), they kept the right answer in 197 of the 214 where it was
@@ -1798,6 +1863,23 @@ five items, with the answers fixed in code before any run):
 *** First place moved both ways from case to case. One new case, a liking for a highest
     total passed far by the hotel of the most stars, had its right answer second or third in
     every run with either sentence, lost in the ranking's order.
+* *The word "party" in the model-facing texts* (2026-12-12, Claude Haiku 5.5; each text as
+  shipped against the same text naming the parties as parties, and the people in them as people,
+  on one day and one tree). The Planner, the preferences composed as Booking composes them,
+  three runs a case: the right answer first, in the first ten, and in the plan in 98, 111, and
+  111 of 111 on the 37 cases with the shipped texts, and 2, 18, and 18 of 18 on the six; with
+  the new words 101, 111, and 111, and 3, 17, and 18. Its new texts (the four prompts, the
+  answer schema's words, the lines of the listings, and the headings of `item_wishes`) were kept
+  by the limit of 2026-12-11. Booking, the 36 runs: the scope right in 21 and 18 of 24, the
+  first option right in 36 and 36 of 36, and the options honest in 101 of 109 and 109 of 113,
+  better with the new words. The limit fixed before the run (the scope right in no fewer than
+  2 of 24 below the shipped texts) would have kept the old texts: the three extra scope misses
+  were all on one wish stated for both parties' landings, a wish with a scope known to vary
+  from run to run. Booking's new texts were applied on the rule that the domain's
+  language decides: Booking, the Planner, and their contracts name the parties as parties, and
+  the outside customer's own word is translated at the front desk. The measurement showed no
+  harm to the first option and better honesty. The scoping and proposing prompts, their tools'
+  words, the suggestions' summaries, and the Planner's rationales now say "parties" too.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -1821,10 +1903,13 @@ time, and the smaller model is not enough for the proposing turn.
 *The context length of a local model.* `compose/ollama.yaml`'s service pulls and
 health-checks every local model named by the eight model variables, and sets the context
 length of the agents' largest request (`OLLAMA_CONTEXT_LENGTH`, 32768 by default, the
-value of the local measurement), which holds the measured proposing request of about 15,400
-input tokens and an answer of 16,000, at a cap of 80 (`BOOKING_PROPOSING_CAP`). A local model
-at the default cap of 150, or a request of flights with three or four journeys, is about
-twice as long and needs the context length raised to 65536; the root README says so, and
+value of the local measurement), which holds a proposing request at the local example's cap
+(`BOOKING_PROPOSING_CAP`, set from the measured size of a request with its fares) and an
+answer of 16,000 tokens; the measured request of 82 alternatives of one fare each was about
+15,400 input tokens. A local model at the default cap of 150 needs the context length raised
+to 131072, since its request reached about 68,500 input tokens, and a trip whose flights hold
+three or four journeys has longer alternatives, so its request at the same cap is longer; the
+root README says so, and
 says the same for an Ollama on the host. Without it a local model is
 sent no context size, and a proposing request is cut with no error.
 

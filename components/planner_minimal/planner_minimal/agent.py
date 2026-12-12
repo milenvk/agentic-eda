@@ -41,7 +41,7 @@ per journey in travel order, each
 numbered from 1 in the order of the request's journeys, and "fares" holding exactly one
 fare: "tickets" holding the one ticket, its "journeys" the number of every journey in
 order, such as [1, 2, 3], and "total", your estimate of the ticket's price for all
-travellers, as text such as "1840.00". A journey has one segment per flight number.
+the people, as text such as "1840.00". A journey has one segment per flight number.
 Airports and cities are IATA codes. Leave both "breaks" and "bases" empty.
 
 {request}

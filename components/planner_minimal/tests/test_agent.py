@@ -85,7 +85,7 @@ def plan_requested() -> WireEvent:
         id="req-42",
         type=PLAN_REQUESTED,
         source="RequestTripScript",
-        data={"kind": "flights", "destination": "Lisbon", "travelers": 2},
+        data={"kind": "flights", "destination": "Lisbon", "people": 2},
     )
 
 

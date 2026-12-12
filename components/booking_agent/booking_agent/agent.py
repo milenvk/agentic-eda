@@ -1,73 +1,318 @@
-"""The Booking agent: an ADK custom agent over the Trip.
+"""The Booking agent: an ADK custom agent, a dispatch in code around the Trip.
 
-Every activation is one of the Trip's operations. The agent dispatches on the inbound
-event's class: a request, planning's proposal, and the trip's own events are one operation
-call each, with no LLM; the customer's reply, written in the customer's words, runs an LLM
-whose tools are the Trip's four reply operations themselves, bound by the library's
-`StateOperations`. The LLM proposes an operation by calling its tool, the operation accepts
-or refuses, and a refusal returns to the LLM as the tool's result. A refusal on a code path
-is the activation's answer, `Nothing` with the reason: a proposal answering a request the
-Trip no longer has outstanding is acknowledged and changes nothing. Nothing here knows about
-the broker or the store: what the agent consumes and produces is declared where it is
-hosted, in `app.py`, and the Trip under activation comes from the activator.
+Every activation is a request of the customer's or an answer of planning's. The dispatch is
+code: the Trip's checks, then the scoping turn where one is due, then the plan requests, or the
+combination and the proposing turn. Two `LlmAgent`s hold the model's part, each with operations
+of the Trip as its tools: `scope` has `Trip.scope`, and `propose` has `Trip.present` and
+`Trip.request_clarification`. Each operation's tool ends its turn when accepted; a refusal
+returns to the model as the tool's result, and the model may call again in the same turn. The
+model proposes in one pass: it chooses its options from the request, and the Trip checks and
+sums every option presented.
+
+Each turn runs on an ADK branch of its own, so a proposing turn never reads a scoping turn's
+events, and each model request holds the text built for its turn and no event's payload: a
+`before_model_callback` replaces the activating event's content with that text, and keeps the
+turn's earlier calls and their results, so a refusal and its reason reach the model. A
+proposing turn's text is built from the turn opened by `combine`, which reads the offers once,
+and a refused call changes nothing, so every request of the turn shows the same fares.
+
+How a turn is ended. A response holding no tool call ends it at once. The dispatch stops it at
+the third refused call of any tool, without an error. A turn ending with no accepted call falls
+back to code's rule, and so does a model call that raises when no fallback model answers: the
+scoping turn records the whole text as one wish judged across the trip, and the proposing turn
+ends in code's own proposal or question, saying that the wishes were not weighed.
+
+Nothing here knows about the broker or the store: the events consumed and produced are
+declared where the agent is hosted, in `app.py`, the Trip under activation comes from the
+activator, and the plans are read through the view handed to the agent.
 """
 
-from collections.abc import AsyncGenerator
+import asyncio
+import logging
+import os
+from collections.abc import AsyncGenerator, Callable, Sequence
+from typing import Any
 
-from google.adk.agents import BaseAgent, LlmAgent
-from google.adk.agents.invocation_context import InvocationContext
-from google.adk.agents.readonly_context import ReadonlyContext
-from google.adk.events import Event
-from google.adk.models import BaseLlm
-
+import litellm
 from agentic_eda import eda
 from agentic_eda.adk import StateOperations
-from travel_agency.events.booking import CustomerReplied, TripCreated, TripRequested
-from travel_agency.events.planning import ItineraryProposed
+from google.adk.agents import BaseAgent, LlmAgent
+from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.invocation_context import InvocationContext
+from google.adk.events import Event
+from google.adk.models import LlmRequest, LlmResponse
+from google.adk.models.lite_llm import LiteLlm
+from google.adk.utils.context_utils import Aclosing
+from google.genai import types
+from travel_agency.events.booking import (
+    OptionSelectionRequested,
+    ProposalRejected,
+    ProposalRejectionRequested,
+    TripActionRefused,
+    TripChangeRequested,
+    TripRequested,
+    TripRequestRejected,
+)
+from travel_agency.events.planning import PlanProposed
 
-from .prompts import reply_prompt
-from .trip import Trip
+from .catalogue import CAP
+from .requests import propose_request, proposing_cap, scope_request
+from .trip import Plan, Trip
+
+log = logging.getLogger("BookingAgent")
+
+REFUSED_CALLS = 3  # the refused calls of any tool that end a turn
+# The most model calls of a turn: one request, and one more after each refused call but the
+# third, which ends the turn.
+SCOPING_CALLS = REFUSED_CALLS
+PROPOSING_CALLS = REFUSED_CALLS
+OUTPUT_TOKENS = 16_000  # the most tokens of an answer, reasoning included where a model reasons
+
+# The arguments relied on by every call, checked against the route when the agent starts;
+# `reasoning_effort` too, where LLM_REASONING_EFFORT is set.
+RELIED_ON = ("max_tokens", "tools")
 
 
-async def reply_instruction(context: ReadonlyContext) -> str:
-    """The prompt for reading one reply: the trip under activation and the reply to it."""
-    activation = eda.activation()
-    return reply_prompt(activation.state, activation.request)
+# --- the dispatch
 
 
 class BookingAgent(BaseAgent):
-    """Dispatches on the event's class: code for the bookkeeping, the LLM for the reply."""
+    """Dispatches on the request's class: code for the Trip's rules, a model turn where words
+    are read or options chosen."""
 
-    reply: LlmAgent
+    scope: LlmAgent
+    propose: LlmAgent
+    plans: Any = None  # the view of the plans committed, handed over where the agent is hosted
+    cap: int = CAP  # the most alternatives shown to a proposing turn
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         activation = eda.activation()
         request, trip = activation.request, activation.state
-        if isinstance(request, CustomerReplied):
-            async for event in self.reply.run_async(ctx):
+        if isinstance(request, TripRequested):
+            opened = trip.open(request)
+            if isinstance(opened, TripRequestRejected):
+                activation.answer(opened)
+                return
+            async for event in self._scoped(ctx, trip):
                 yield event
+            activation.answer(opened, *trip.request_planning())
+        elif isinstance(request, TripChangeRequested):
+            changed = trip.change(request)
+            activation.answer(changed)
+            if isinstance(changed, TripActionRefused):
+                return
+            async for event in self._scoped(ctx, trip):
+                yield event
+            plans = await self._plans(trip)
+            made = trip.request_planning(plans, reason=request.reason)
+            activation.answer(*made)
+            if not made and not trip.awaiting:
+                async for event in self._combined(ctx, trip, plans):
+                    yield event
+        elif isinstance(request, PlanProposed):
+            plan = trip.record_answer(request)
+            if plan is None:
+                activation.answer(eda.Nothing(reason=f"no request {request.request_id} is awaited"))
+                return
+            activation.create(plan)
+            if trip.awaiting:
+                activation.answer(eda.Nothing(reason="answers of other items are awaited"))
+                return
+            async for event in self._combined(ctx, trip, [*await self._plans(trip), plan]):
+                yield event
+        elif isinstance(request, OptionSelectionRequested):
+            activation.answer(*trip.approve(request))
+        elif isinstance(request, ProposalRejectionRequested):
+            rejected = trip.reject(request)
+            activation.answer(rejected)
+            if isinstance(rejected, ProposalRejected):
+                async for event in self._combined(ctx, trip, await self._plans(trip)):
+                    yield event
+
+    async def _scoped(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
+        """The scoping turn, where one is due; with no accepted call, code's rule."""
+        if not trip.scoping_due:
             return
-        try:
-            if isinstance(request, TripRequested):
-                activation.answer(trip.open(request))
-            elif isinstance(request, ItineraryProposed):
-                activation.answer(trip.record_proposal(request))
-            elif isinstance(request, TripCreated):
-                activation.answer(trip.request_planning())
-            else:  # the trip's own ItineraryRejected or TripChanged: planning hears why
-                activation.answer(trip.request_planning(reason=request.reason))
-        except eda.Refused as refusal:
-            # Only this agent changes the Trip, one event at a time, so what it refuses now
-            # it would refuse again: saying so is the answer, and the event is done.
-            activation.answer(eda.Nothing(reason=str(refusal)))
+        async for event in self._turn(self.scope, ctx, lambda: not trip.scoping_due):
+            yield event
+        if trip.scoping_due:
+            log.info("the scoping turn ended with no accepted call: the whole text is one wish")
+            trip.scope_unanswered()
+
+    async def _combined(
+        self, ctx: InvocationContext, trip: Trip, plans: Sequence[Plan]
+    ) -> AsyncGenerator[Event, None]:
+        """Combine, off the event loop, since the builds of code's answers are long; then the
+        proposing turn where one opens, and code's own answer where it ends with none."""
+        activation = eda.activation()
+        found = await asyncio.to_thread(trip.combine, plans, cap=self.cap)
+        activation.answer(*found)
+        if trip.proposing is None:
+            return
+        async for event in self._turn(self.propose, ctx, lambda: trip.proposing is None):
+            yield event
+        if trip.proposing is not None:
+            log.info("the proposing turn ended with no accepted call: code answers by rule")
+            activation.answer(trip.propose_unanswered())
+
+    async def _turn(
+        self, agent: LlmAgent, ctx: InvocationContext, done: Callable[[], bool]
+    ) -> AsyncGenerator[Event, None]:
+        """One model turn on a branch of its own, stopped at the third refused call."""
+        refused = 0
+        turn = ctx.model_copy(update={"branch": agent.name})
+        async with Aclosing(agent.run_async(turn)) as events:
+            async for event in events:
+                yield event
+                refused += sum(1 for r in event.get_function_responses() if _refused(r.response))
+                if refused >= REFUSED_CALLS and not done():
+                    log.info("the %s turn was stopped at its third refused call", agent.name)
+                    break
+
+    async def _plans(self, trip: Trip) -> list[Plan]:
+        """The plans of this trip committed before the activation."""
+        found = await self.plans.find(trip_id=trip.trip_id)
+        return [Plan.model_validate(document) for document in found]
 
 
-def build_agent(model: BaseLlm) -> BookingAgent:
-    reply = LlmAgent(
-        name="reply",
-        model=model,
-        include_contents="none",  # the session is the trace, never re-sent: the Trip is the state
-        instruction=reply_instruction,
-        tools=[StateOperations(Trip.approve, Trip.reject, Trip.change, Trip.request_clarification)],
+def _refused(response: dict | None) -> bool:
+    return isinstance(response, dict) and "error" in response
+
+
+# --- what the model is sent
+
+
+def _scoping_request(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> LlmResponse | None:
+    """Before every scoping request: the activating event's content becomes the built text."""
+    _in_place_of_the_event(llm_request, scope_request(eda.activation().state.requirements))
+    return None
+
+
+def _proposing_request(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> LlmResponse | None:
+    """Before every proposing request: the activating event's content becomes the built text,
+    the same for every request of the turn."""
+    _in_place_of_the_event(llm_request, propose_request(eda.activation().state))
+    return None
+
+
+def _in_place_of_the_event(llm_request: LlmRequest, built: str) -> None:
+    """Replace, in the request, the content holding the activating event's JSON, as the adapter
+    sends it, with the text built for the turn. A new content: the session keeps the event."""
+    sent = eda.activation().request.model_dump_json(exclude={"attributes_"})
+    for place, content in enumerate(llm_request.contents):
+        if content.role == "user" and any(part.text == sent for part in content.parts or []):
+            parts = [types.Part(text=built) if p.text == sent else p for p in content.parts]
+            llm_request.contents[place] = types.Content(role="user", parts=parts)
+            return
+    log.warning("the request held no activating event to replace")
+
+
+def _model_failed(
+    callback_context: CallbackContext, llm_request: LlmRequest, error: Exception
+) -> LlmResponse:
+    """A model call that raised after its retries and its fallback model: the turn ends with no
+    call, and the dispatch answers by its rule."""
+    log.warning("the model call of %s failed: %r", callback_context.agent_name, error)
+    return LlmResponse(content=types.Content(role="model", parts=[types.Part(text="")]))
+
+
+# --- the model, and the agent built on it
+
+
+def model_name() -> str | None:
+    """The Booking agent's model: `BOOKING_MODEL`, or the general `LLM_MODEL`."""
+    return os.environ.get("BOOKING_MODEL") or os.environ.get("LLM_MODEL")
+
+
+def model_settings() -> dict[str, Any]:
+    """The settings of every model call, the Booking agent's own.
+
+    Two retries and `drop_params`, which LiteLLM must be told; the output limit of the turns'
+    measurements; the fallback model where one is set (`BOOKING_FALLBACK_MODEL`, or the general
+    `LLM_FALLBACK_MODEL`); a temperature and a reasoning effort only when set, since both are
+    the model's more than the agent's. No request for one tool call at a time: the Trip's own
+    rules refuse a second proposal or question. A route's address is its own environment
+    variable and never an argument here, because a fallback named by a string would inherit it.
+    """
+    settings: dict[str, Any] = {
+        "num_retries": 2,
+        "drop_params": True,
+        "max_tokens": OUTPUT_TOKENS,
+    }
+    fallback = os.environ.get("BOOKING_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+    if fallback:
+        settings["fallbacks"] = [fallback]
+    if temperature := os.environ.get("LLM_TEMPERATURE"):
+        settings["temperature"] = float(temperature)
+    if effort := os.environ.get("LLM_REASONING_EFFORT"):
+        # On `ollama_chat/` LiteLLM turns it into Ollama's `think`, so `none` switches off the
+        # reasoning of a local model, on by default there.
+        settings["reasoning_effort"] = effort
+    return settings
+
+
+def check_route() -> None:
+    """Log the model and its fallback, then check at start that the model's route takes every
+    argument relied on by the agent.
+
+    `drop_params` leaves out in silence an argument not taken by a route, so a missing one is
+    logged here. The check is a lookup in LiteLLM's tables, not an observation of the provider.
+    """
+    named = model_name()
+    if not named:
+        raise RuntimeError("BOOKING_MODEL or LLM_MODEL must name the Booking agent's model")
+    fallback = os.environ.get("BOOKING_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+    log.info("the model is %s; the fallback model is %s", named, fallback or "none")
+    provider = named.split("/", 1)[0] if "/" in named else None
+    try:
+        supported = litellm.get_supported_openai_params(model=named, custom_llm_provider=provider)
+    except Exception:  # noqa: BLE001  (a provider unknown to LiteLLM raises on some versions)
+        supported = None
+    if supported is None:
+        log.warning("cannot tell which arguments the route of %s takes; starting anyway", named)
+        return
+    relied_on = RELIED_ON + (
+        ("reasoning_effort",) if os.environ.get("LLM_REASONING_EFFORT") else ()
     )
-    return BookingAgent(name="booking_agent", reply=reply, sub_agents=[reply])
+    for argument in relied_on:
+        if argument not in supported:
+            log.warning("the route of %s leaves out %s", named, argument)
+
+
+def build_agent(model=None, *, plans=None) -> BookingAgent:
+    """The Booking agent on its model, by default the one named by the settings, with the view
+    of its plans where the agent is hosted."""
+    if model is None:
+        model = LiteLlm(model=model_name(), **model_settings())
+    turns = {
+        "include_contents": "none",  # the session is the trace, never sent: the Trip is the state
+        "disallow_transfer_to_parent": True,
+        "disallow_transfer_to_peers": True,
+        "on_model_error_callback": _model_failed,
+    }
+    scope = LlmAgent(
+        name="scope",
+        model=model,
+        tools=[StateOperations(Trip.scope)],
+        before_model_callback=_scoping_request,
+        **turns,
+    )
+    propose = LlmAgent(
+        name="propose",
+        model=model,
+        tools=[StateOperations(Trip.present, Trip.request_clarification)],
+        before_model_callback=_proposing_request,
+        **turns,
+    )
+    return BookingAgent(
+        name="booking_agent",
+        scope=scope,
+        propose=propose,
+        plans=plans,
+        cap=proposing_cap(),
+        sub_agents=[scope, propose],
+    )

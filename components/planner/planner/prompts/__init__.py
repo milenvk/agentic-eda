@@ -70,7 +70,8 @@ async def ask(name: str, answer: type[Answer], **variables: object) -> Answer:
 
 
 def check_route() -> None:
-    """Check at start that the model's route takes every argument relied on by the Planner.
+    """Log the model and its fallback, then check at start that the model's route takes every
+    argument relied on by the Planner.
 
     `drop_params` leaves out in silence an argument not taken by a route, so a missing one
     is logged here. A route without `response_format` cannot give the Planner a typed answer,
@@ -80,6 +81,8 @@ def check_route() -> None:
     named = model()
     if not named:
         raise RuntimeError("PLANNER_MODEL or LLM_MODEL must name the Planner's model")
+    fallback = os.environ.get("PLANNER_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+    log.info("the model is %s; the fallback model is %s", named, fallback or "none")
     provider = named.split("/", 1)[0] if "/" in named else None
     try:
         supported = litellm.get_supported_openai_params(model=named, custom_llm_provider=provider)

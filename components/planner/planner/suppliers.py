@@ -52,7 +52,7 @@ class FlightOffer(BaseModel):
     itineraries: list[Itinerary] = Field(min_length=1)  # one per journey covered, in travel order
     fare: str  # the branded fare's name, such as BASIC
     fare_conditions: str  # the fare's rules in words, such as "exchange for 150, no refund"
-    price: Money  # for every traveller and every journey covered together
+    price: Money  # for every person and every journey covered together
     valid_until: datetime
 
 
@@ -89,7 +89,7 @@ class StayQuestion(BaseModel):
 
 
 class TooFewRooms(LookupError):
-    """The hotels refused the number of rooms as too few for the travellers."""
+    """The hotels refused the number of rooms as too few for the parties."""
 
 
 class Airline(Protocol):

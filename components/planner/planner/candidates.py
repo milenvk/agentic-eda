@@ -18,7 +18,7 @@ lands, on one ticket or on two, bought as one offer for each group of its split.
 candidate is built first; the price check comes after the hard filter on the candidates, so
 that a way of buying wanted as a must is never lost to a cheaper one. Of two candidates of
 the same flights in the same fares, the cheaper is kept, and at an equal price the one of
-fewer tickets; where a wish of the travellers names the number of tickets, each number of
+fewer tickets; where a wish of the parties names the number of tickets, each number of
 tickets keeps its cheapest, and is a row of its own. The prices are compared: no way of
 buying is assumed to be the cheaper.
 """

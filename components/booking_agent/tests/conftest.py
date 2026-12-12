@@ -1,124 +1,200 @@
-"""Fixtures for the Booking agent's tests: the running example as a request, a proposal
-answering it, and a scripted LLM. No model, no broker, and no database are involved."""
+"""Builders shared by the Booking agent's tests: requirements, and plans of alternatives with
+their fares. March 2027 throughout: d(10) is 10 March."""
 
-from collections.abc import AsyncGenerator
-from datetime import UTC, date, datetime, timedelta
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
-import pytest
-from google.adk.models.base_llm import BaseLlm
-from google.adk.models.llm_request import LlmRequest
-from google.adk.models.llm_response import LlmResponse
-from google.genai import types
-
-from travel_agency.events.booking import TripRequested, TripRequirements
+from travel_agency.events.booking import (
+    Budget,
+    Everything,
+    Items,
+    Kinds,
+    Participation,
+    Party,
+    TripItem,
+    TripRequirements,
+)
 from travel_agency.events.planning import (
-    FlightItem,
+    Alternative,
+    FareTicket,
+    Flights,
     FlightSegment,
-    Itinerary,
-    ItineraryProposed,
+    FlightsFare,
+    FlightsWanted,
+    JourneyFlights,
     Money,
     OriginDestination,
+    PriceLimit,
     Stay,
-    StayItem,
+    StayFare,
+    StayWanted,
 )
 
-NEXT_YEAR = date.today().year + 1
+ANNA, DAVID, BEA, CARL = 1, 2, 3, 4
 
 
-def usd(amount: float) -> Money:
-    return Money(amount=amount, currency="USD")
+def d(day: int) -> date:
+    return date(2027, 3, 1) + timedelta(days=day - 1)
 
 
-def requirements(**changes) -> TripRequirements:
-    """New York to Lisbon for two, with three days in Madrid on the way."""
-    fields = {
-        "origin_destinations": [
-            OriginDestination(origin="NYC", destination="MAD", departure_date=date(NEXT_YEAR, 5, 10)),
-            OriginDestination(origin="MAD", destination="LIS", departure_date=date(NEXT_YEAR, 5, 13)),
-            OriginDestination(origin="LIS", destination="NYC", departure_date=date(NEXT_YEAR, 5, 17)),
-        ],
-        "stays": [
-            Stay(city="MAD", check_in=date(NEXT_YEAR, 5, 10), check_out=date(NEXT_YEAR, 5, 13), rooms=1),
-            Stay(city="LIS", check_in=date(NEXT_YEAR, 5, 13), check_out=date(NEXT_YEAR, 5, 17), rooms=1),
-        ],
-        "adults": 2,
-        "children": [],
-        "budget": usd(3500),
-        "preferences": "Quiet, walkable neighbourhoods.",
-        "car_class": None,
-    }  # fmt: skip
-    return TripRequirements(**{**fields, **changes})
+def P(party: int, f: int | None = None, t: int | None = None) -> Participation:
+    """A party's part in an item, with its own first night and end of last night."""
+    return Participation(party=party, from_date=d(f) if f else None, to_date=d(t) if t else None)
 
 
-CUSTOMER = 7  # the customer every test speaks for
-
-
-def trip_request(conversation_id: str = "conv-1", **changes) -> TripRequested:
-    return TripRequested(
-        conversation_id=conversation_id, customer_id=CUSTOMER, **requirements(**changes).model_dump()
+def J(day: int, before: int = 0, after: int = 0) -> OriginDestination:
+    """A journey departing on a day of March, with a window of days each way."""
+    return OriginDestination(
+        origin="NYC",
+        destination="LIS",
+        departure_date=d(day),
+        days_before=before,
+        days_after=after,
     )
 
 
-def itinerary(rank: int, label: str, departs_at: int, total: float) -> Itinerary:
-    """One itinerary with one flight and one stay, enough to describe it by."""
-    departs = datetime(NEXT_YEAR, 5, 10, departs_at, tzinfo=UTC)
-    flight = FlightSegment(
-        carrier="WW", number="101", origin="JFK", destination="MAD", departs=departs, arrives=departs + timedelta(hours=7)
-    )  # fmt: skip
-    stay = StayItem(
-        kind="stay", city="MAD", hotel="Casa Verde", rooms=1, room="double",
-        check_in=date(NEXT_YEAR, 5, 10), check_out=date(NEXT_YEAR, 5, 13),
-        rate_plan="FLEXIBLE", cancellation="free until 48 hours before arrival", offer=None, backup=None,
-    )  # fmt: skip
-    return Itinerary(
-        rank=rank,
-        label=label,
-        rationale=f"{label} suits this trip",
-        items=[FlightItem(kind="flight", segments=[flight], fare_conditions="no refund", offer=None), stay],  # fmt: skip
+def flights(item: int, parties: Sequence[Participation], *journeys: OriginDestination) -> TripItem:
+    return TripItem(
+        item=item,
+        wanted=FlightsWanted(kind="flights", journeys=list(journeys)),
+        parties=list(parties),
+    )
+
+
+def stay(
+    item: int,
+    parties: Sequence[Participation],
+    check_in: int,
+    check_out: int,
+    rooms: int | None = None,
+    **ranges: int,
+) -> TripItem:
+    """A stay in Lisbon; `ranges` names its own range fields by day of March."""
+    wanted = StayWanted(
+        kind="stay",
+        city="LIS",
+        check_in=d(check_in),
+        check_out=d(check_out),
+        rooms=rooms,
+        **{name: d(day) for name, day in ranges.items()},
+    )
+    return TripItem(item=item, wanted=wanted, parties=list(parties))
+
+
+def trip(
+    *items: TripItem, budgets: Sequence[Budget] = (), preferences: str = ""
+) -> TripRequirements:
+    numbers = sorted({part.party for item in items for part in item.parties})
+    return TripRequirements(
+        parties=[Party(party=n, name=f"Party {n}", adults=1, children=[]) for n in numbers],
+        items=list(items),
+        budgets=list(budgets),
+        preferences=preferences,
+    )
+
+
+def usd(amount) -> Money:
+    return Money(amount=Decimal(str(amount)), currency="USD")
+
+
+def limit(amount, firm: bool = True) -> PriceLimit:
+    return PriceLimit(amount=usd(amount), firm=firm)
+
+
+def budget(covers: str | Sequence[int] = "everything", *, at_most=None, at_least=None) -> Budget:
+    """A budget on everything, on a kind ("flights", "stay", "flights and stay"), or on items;
+    each end a `limit`."""
+    if not isinstance(covers, str):
+        on = Items(kind="items", items=list(covers))
+    elif covers == "everything":
+        on = Everything(kind="everything")
+    else:
+        on = Kinds(kind="kinds", kinds=covers.split(" and "))
+    return Budget(covers=on, at_most=at_most, at_least=at_least)
+
+
+def fare_of_flights(journeys: int, total, best_value: bool = False) -> FlightsFare:
+    ticket = FareTicket(
+        journeys=list(range(1, journeys + 1)), fare_conditions="no refund", offer=None
+    )
+    return FlightsFare(
+        kind="flights",
+        tickets=[ticket],
         total=usd(total),
+        bases=["best value"] if best_value else [],
+        breaks=[],
     )
 
 
-def proposal(trip_id: int, proposal_id: str = "p-1", request_id: str | None = None) -> ItineraryProposed:  # fmt: skip
-    """Planning's answer, to the trip's first request unless told otherwise."""
-    return ItineraryProposed(
-        trip_id=trip_id,
-        request_id=request_id or f"{trip_id}-1",
-        proposal_id=proposal_id,
-        itineraries=[
-            itinerary(1, "best value", departs_at=9, total=3100),  # the morning flight
-            itinerary(2, "cheapest", departs_at=22, total=2650),
-            itinerary(3, "fastest", departs_at=18, total=3400),
-        ],
+def fare_of_stay(total, best_value: bool = False) -> StayFare:
+    return StayFare(
+        kind="stay",
+        room="double",
+        rate_plan="FLEXIBLE",
+        cancellation="free until the day before",
+        offer=None,
+        backup=None,
+        total=usd(total),
+        bases=["best value"] if best_value else [],
+        breaks=[],
     )
 
 
-class FakeLlm(BaseLlm):
-    """A scripted LLM: one answer per call, in order, the last one repeating.
+def flown(
+    days: Sequence[date], fares: Sequence, minutes: Sequence[int] | None = None, best: int = -1
+) -> Alternative:
+    """An alternative of flights departing at 08:00 UTC on each day, one fare a total; the fare
+    at place `best` holds the basis best value."""
+    minutes = minutes or [60] * len(days)
+    journeys = []
+    for n, (day, length) in enumerate(zip(days, minutes, strict=True), 1):
+        departs = datetime.combine(day, time(8), UTC)
+        segment = FlightSegment(
+            carrier="WW",
+            number=str(400 + n),
+            origin="JFK",
+            destination="LIS",
+            departs=departs,
+            arrives=departs + timedelta(minutes=length),
+        )
+        journeys.append(JourneyFlights(journey=n, segments=[segment]))
+    return Alternative(
+        label="flights",
+        rationale="planned",
+        offered=Flights(kind="flights", journeys=journeys),
+        breaks=[],
+        fares=[fare_of_flights(len(days), total, n == best) for n, total in enumerate(fares)],
+    )
 
-    Each answer is a list of parts: a tool call the LLM makes, or the text it ends with.
-    """
 
-    script: list[list[types.Part]] = []
-    requests: list[LlmRequest] = []
-    model: str = "fake"
+def stayed(check_in: date, check_out: date, fares: Sequence, best: int = -1) -> Alternative:
+    """An alternative of a hotel in Lisbon on its dates, one fare a total."""
+    offered = Stay(
+        kind="stay",
+        city="LIS",
+        hotel="Hotel Alfama",
+        stars=4,
+        area="Alfama",
+        amenities=[],
+        rooms=1,
+        check_in=check_in,
+        check_out=check_out,
+    )
+    return Alternative(
+        label="stay",
+        rationale="planned",
+        offered=offered,
+        breaks=[],
+        fares=[fare_of_stay(total, n == best) for n, total in enumerate(fares)],
+    )
 
-    async def generate_content_async(
-        self, llm_request: LlmRequest, stream: bool = False
-    ) -> AsyncGenerator[LlmResponse, None]:
-        self.requests.append(llm_request)
-        parts = self.script[min(len(self.requests), len(self.script)) - 1]
-        yield LlmResponse(content=types.Content(role="model", parts=parts))
+
+def fl(*days: int) -> tuple[date, ...]:
+    """The days of a choice of flights: each journey's departure day."""
+    return tuple(d(day) for day in days)
 
 
-def calls(name: str, **args) -> list[types.Part]:
-    return [types.Part(function_call=types.FunctionCall(name=name, args=args))]
-
-
-def says(text: str) -> list[types.Part]:
-    return [types.Part(text=text)]
-
-
-@pytest.fixture
-def llm() -> FakeLlm:
-    return FakeLlm(script=[says("Done.")], requests=[])
+def st(check_in: int, check_out: int) -> tuple[date, date]:
+    """The days of a choice of a stay."""
+    return (d(check_in), d(check_out))

@@ -1,0 +1,1399 @@
+"""The cases of Booking's evaluation: a trip, the parties' words, the reading of them, and
+the wishes written as checks by code.
+
+Every case is a trip of Anna, from New York, and David, from London, who meet in Madrid and go
+on to Lisbon in May 2027: Anna's ticket (New York to Madrid on the 9th, Lisbon to New York on
+the 17th), David's ticket (London to Madrid on the 10th, Lisbon to London on the 17th), one
+ticket for both from Madrid to Lisbon on the 13th, and a stay in each city, with a room each.
+Anna and David are two parties of one person each. A case holds the trip's requirements, the
+parties' words, the reference scope (a careful reader's reading of the words, by which the
+plans of the case are made), and its checks, each of the three kinds of `judge.py`: a test of
+one item's fare, a wish over several items, or a soft limit. Its budget is a soft limit counted
+as one check, as the agent's default reads a budget. A check reads only what is offered and the
+fare chosen, and the plans themselves where the words compare (the cheapest of an item, the
+fastest), so the judge finds the right answers on any plans made by the Planner.
+
+The unit of a check is a party's wish. A case states each wish with the parties stating it and
+the items tested, and `party_checks` writes its checks: one for each party, met when each of
+the party's items tested passes, and parties with the same items tested share one. So "both land
+between 6 am and noon" is two checks, Anna's and David's, and "a quiet hotel in both cities" is
+one, since both parties stay in both hotels. A wish judged across the trip (a total, timing
+between items, one party's items compared with another's) stays one check, as does a soft
+limit, and the kept picks of a reopened trip stay apart. A clause about one kind of item (the
+flights, or the hotels) is a wish of its own, even where one sentence joins it to another, so
+"cancel both hotels ... and change every flight" is two wishes.
+
+The groups:
+
+- `base`, twelve cases of one or a few wishes each, and `hard`, four of many wishes, some in
+  conflict, some in a stated order. A wish relating two items (the parties landing within
+  three hours of each other, David landing before Anna) is written as a test of each item
+  (each party landing between 6 am and noon; David landing before 9 am), so that its check is
+  one of the three kinds; the base cases' scope is judged by the strict judge (`Scope`);
+- `window`, a trip with a window of days on Anna's flight out;
+- `reopened`, six trips approved and then changed (an item added, a later flight, the budget
+  raised and lowered, a rejection after a change, a wish said again in other words), and
+  `lapsed`, four in which the change comes after the offers approved lapsed and some of them
+  are gone from the new plans; the hardest of these (two picks gone, an item added, after a no
+  about David's flight home) is reported apart;
+- `compromise`, three trips with no trip meeting every wish, built for the choice of compromise:
+  one party's wish or the other's, a wish or a soft limit, two wishes of one party;
+- `budget`, a soft limit met by no combination, and a firm one (the answer is then a question
+  with its suggestion).
+
+The earlier choice of a reopened trip is found in the first plans by facts, never by code, so
+it is the same choice on any plans: flexible fares, nonstop flights at early hours, and
+four-star hotels, a choice not put first by the wishes alone.
+"""
+
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, time
+from decimal import Decimal
+
+from booking_agent.pricing import offer_ids
+from booking_agent.trip import ItemAnswer, ScopedWish
+from judge import Check, FareTest, ItemTest, SoftLimit, Wish
+from travel_agency.events.booking import (
+    Budget,
+    Everything,
+    Participation,
+    Party,
+    TripItem,
+    TripRequirements,
+)
+from travel_agency.events.planning import (
+    Alternative,
+    FlightsWanted,
+    Money,
+    OriginDestination,
+    PriceLimit,
+    StayWanted,
+)
+
+ANNA, DAVID = 1, 2
+
+# The words naming a wish in an option's `gives_up`, by the wish's subject. Two wishes of one
+# subject share their words, so an entry naming one names the other too.
+NONSTOP_SAID = r"nonstop|non-stop|direct|stop|connection|layover"
+QUIET_SAID = r"quiet|nois|lively|nightlife"
+TAPAS_SAID = r"tapas|bars|nightlife|lively|middle of things"
+CANCEL_SAID = r"cancel|refund|flexib"
+CHANGE_SAID = r"chang|exchange|fee|flexib"
+CHEAPEST_SAID = r"cheapest|lowest|david's (?:own )?(?:ticket|fare)"
+LOWEST_SAID = r"cheap|lowest|total|expensive|pricier|price|cost"
+LANDING_SAID = r"land|arriv|noon|morning|late|early"
+NIGHT_SAID = r"night|land|arriv|late|early"
+TIME_SAID = r"time|hour|long|slow|fast|quick|durat"
+EARLY_SAID = r"early|morning|before 10|10 am|10:00"
+STARS_SAID = r"five-star|5-star|five star|star|luxury|treat"
+HOTEL_SAID = r"hotel"
+FLIGHTS_SAID = r"flight|ticket"
+MAY = date(2027, 5, 1)
+NIGHT_ENDS = 6  # a landing from midnight to this hour lands in the middle of the night
+
+
+def day(n: int) -> date:
+    return MAY.replace(day=n)
+
+
+# --- the trips
+
+
+def _journey(origin: str, destination: str, on: int, window: int = 0) -> OriginDestination:
+    return OriginDestination(
+        origin=origin,
+        destination=destination,
+        departure_date=day(on),
+        days_before=window or None,
+        days_after=window or None,
+    )
+
+
+def _flights(number: int, parties: Sequence[int], *journeys: OriginDestination) -> TripItem:
+    return TripItem(
+        item=number,
+        wanted=FlightsWanted(kind="flights", journeys=list(journeys)),
+        parties=[Participation(party=p, from_date=None, to_date=None) for p in parties],
+        preferences=None,
+    )
+
+
+def _stay(number: int, city: str, check_in: int, check_out: int) -> TripItem:
+    return TripItem(
+        item=number,
+        wanted=StayWanted(kind="stay", city=city, check_in=day(check_in), check_out=day(check_out)),
+        parties=[Participation(party=p, from_date=None, to_date=None) for p in (ANNA, DAVID)],
+        preferences=None,
+    )
+
+
+def budget(amount: int, *, firm: bool = False) -> Budget:
+    """A highest total on everything, soft unless said firm."""
+    limit = PriceLimit(amount=Money(amount=Decimal(amount), currency="USD"), firm=firm)
+    return Budget(covers=Everything(kind="everything"), at_most=limit, at_least=None)
+
+
+PARTIES = [
+    Party(party=ANNA, name="Anna", adults=1, children=[]),
+    Party(party=DAVID, name="David", adults=1, children=[]),
+]
+
+
+def five_items(anna_window: int = 0) -> list[TripItem]:
+    """The trip's five items: 1 Anna's ticket, 2 David's, 3 the shared flight to Lisbon, 4 the
+    stay in Madrid, 5 the stay in Lisbon."""
+    return [
+        _flights(1, [ANNA], _journey("NYC", "MAD", 9, anna_window), _journey("LIS", "NYC", 17)),
+        _flights(2, [DAVID], _journey("LON", "MAD", 10), _journey("LIS", "LON", 17)),
+        _flights(3, [ANNA, DAVID], _journey("MAD", "LIS", 13)),
+        _stay(4, "MAD", 10, 13),
+        _stay(5, "LIS", 13, 17),
+    ]
+
+
+def four_items() -> list[TripItem]:
+    """The trip with no shared flight: 1 Anna's ticket, 2 David's, 3 the stay in Madrid, 4 the
+    stay in Lisbon. A change adds the shared flight as item 5."""
+    anna, david, _, madrid, lisbon = five_items()
+    return [
+        anna,
+        david,
+        madrid.model_copy(update={"item": 3}),
+        lisbon.model_copy(update={"item": 4}),
+    ]
+
+
+def shared_flight(number: int) -> TripItem:
+    return _flights(number, [ANNA, DAVID], _journey("MAD", "LIS", 13))
+
+
+def trip(
+    words: str, items: Sequence[TripItem] | None = None, budgets: Sequence[Budget] | None = None
+) -> TripRequirements:
+    return TripRequirements(
+        parties=PARTIES,
+        items=list(items if items is not None else five_items()),
+        budgets=list(budgets if budgets is not None else [budget(6000)]),
+        preferences=words,
+    )
+
+
+def wish(words: str, *items: int, of: Sequence[int] = (1, 2, 3, 4, 5)) -> ScopedWish:
+    """A wish as the reference scope reads it: on the items named, or judged across the trip
+    where none is named. `of` lists the trip's items."""
+    if not items:
+        return ScopedWish(wish=words, scope="trip", items=[])
+    answers = [
+        ItemAnswer(item=n, applies=n in items, reason="as written" if n in items else "not named")
+        for n in of
+    ]
+    return ScopedWish(wish=words, scope="items", items=answers)
+
+
+# --- the facts read by a test
+
+
+def _journeys(offered) -> list:
+    return list(offered.journeys)
+
+
+def nonstop(offered, fare) -> bool:
+    """Every journey flown with no stop."""
+    return all(len(journey.segments) == 1 for journey in _journeys(offered))
+
+
+def journey_nonstop(place: int) -> Callable:
+    return lambda offered, fare: len(_journeys(offered)[place].segments) == 1
+
+
+def departs(place: int, *, at_or_after: int | None = None, before: int | None = None):
+    """A journey departing at or after an hour, or before one (UTC, the world's one clock)."""
+
+    def test(offered, fare) -> bool:
+        hour = _journeys(offered)[place].segments[0].departs.time()
+        if at_or_after is not None and hour < time(at_or_after):
+            return False
+        return before is None or hour < time(before)
+
+    return test
+
+
+def lands(place: int, on: int, *, after: int | None = None, by: int | None = None):
+    """A journey landing on a day of May, after an hour and by an hour, as given."""
+
+    def test(offered, fare) -> bool:
+        landing = _journeys(offered)[place].segments[-1].arrives
+        if landing.date() != day(on):
+            return False
+        if after is not None and landing.time() < time(after):
+            return False
+        return by is None or landing.time() <= time(by)
+
+    return test
+
+
+def lands_before(place: int, hour: int):
+    """A journey landing before an hour, on any day."""
+    return lambda offered, fare: _journeys(offered)[place].segments[-1].arrives.time() < time(hour)
+
+
+def no_night_landing(offered, fare) -> bool:
+    """No journey ending from midnight to 6 am: a stop on the way is not an arrival."""
+    return all(
+        not (0 <= journey.segments[-1].arrives.hour < NIGHT_ENDS) for journey in _journeys(offered)
+    )
+
+
+def back_where_left(offered, fare) -> bool:
+    """The last journey lands at the airport the first left from."""
+    journeys = _journeys(offered)
+    return journeys[0].segments[0].origin == journeys[-1].segments[-1].destination
+
+
+def free_exchange(offered, fare) -> bool:
+    """Every ticket changeable with no fee."""
+    return all("free exchange" in ticket.fare_conditions for ticket in fare.tickets)
+
+
+def free_cancellation(offered, fare) -> bool:
+    return fare.cancellation.startswith("free cancellation")
+
+
+def area_says(words: str):
+    return lambda offered, fare: words in offered.area
+
+
+def stars(*allowed: int):
+    return lambda offered, fare: offered.stars in allowed
+
+
+def _minutes(offered) -> int:
+    return sum(
+        int((j.segments[-1].arrives - j.segments[0].departs).total_seconds() // 60)
+        for j in _journeys(offered)
+    )
+
+
+def cheapest_of(alternatives: Sequence[Alternative], among: Callable | None = None):
+    """The fare at the lowest total of the item's plan, of the fares passing `among` where
+    given."""
+    totals = [
+        fare.total.amount
+        for alternative in alternatives
+        for fare in alternative.fares
+        if among is None or among(alternative.offered, fare)
+    ]
+    lowest = min(totals, default=None)
+    return lambda offered, fare: lowest is not None and fare.total.amount == lowest
+
+
+def fastest_of(alternatives: Sequence[Alternative]):
+    """The flights of the least travel time of the item's plan."""
+    least = min((_minutes(alternative.offered) for alternative in alternatives), default=None)
+    return lambda offered, fare: least is not None and _minutes(offered) == least
+
+
+def same_fare(earlier) -> Callable:
+    """The fare of the earlier pick: its supplier offers."""
+    ids = offer_ids(earlier[1])
+    return lambda offered, fare: bool(ids) and offer_ids(fare) == ids
+
+
+def same_flights(earlier) -> Callable:
+    """The flights of the earlier pick, at any fare."""
+    flown = _flown(earlier[0])
+    return lambda offered, fare: _flown(offered) == flown
+
+
+def same_hotel(earlier) -> Callable:
+    """The hotel of the earlier pick, at any rate."""
+    hotel = earlier[0].hotel
+    return lambda offered, fare: offered.hotel == hotel
+
+
+def _flown(offered) -> tuple:
+    return tuple(
+        (s.carrier, s.number, s.departs) for journey in _journeys(offered) for s in journey.segments
+    )
+
+
+# --- what a case holds
+
+
+@dataclass(frozen=True)
+class Context:
+    """The input of a case's checks: the plans judged, by item, and on a reopened trip the earlier
+    choice, by item, as what was offered and the fare."""
+
+    plans: Mapping[int, Sequence[Alternative]]
+    earlier: Mapping[int, tuple] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Scope:
+    """The strict judge's reading of a scope: the items of each wish on items (a wish may be
+    split, never widened), the sets a harmless extra wish may name, and how many wishes are
+    judged across the trip."""
+
+    sets: tuple[frozenset[int], ...]
+    trip: int = 0
+    optional: tuple[frozenset[int], ...] = ()
+
+    def right(self, found: Sequence[set[int]], trip_wide: int) -> bool:
+        expected, optional = list(self.sets), list(self.optional)
+        named = [set(items) for items in found if items and set(items) not in optional]
+        if any(not any(items <= each for each in expected) for items in named):
+            return False
+        for each in expected:
+            inside = [items for items in named if items <= each]
+            if not inside or set().union(*inside) != each:
+                return False
+        return trip_wide == self.trip
+
+
+def scope(*sets: Sequence[int], trip: int = 0, optional: Sequence[Sequence[int]] = ()) -> Scope:
+    return Scope(tuple(frozenset(s) for s in sets), trip, tuple(frozenset(s) for s in optional))
+
+
+@dataclass(frozen=True)
+class Change:
+    """A change of the requirements: the whole requirements, the customer's words, and the
+    reference scope where the words, the parties or the items change."""
+
+    requirements: TripRequirements
+    reason: str
+    scope: tuple[ScopedWish, ...] = ()
+
+
+@dataclass(frozen=True)
+class Rejection:
+    reason: str
+
+
+# How an earlier pick is found in an item's plan: the first fare passing each test in turn.
+Finder = Sequence[Callable]
+
+
+@dataclass(frozen=True)
+class Reopened:
+    """How a trip is approved and changed before the turn judged. `earlier` finds the option
+    approved in the first plans, item by item; `before` holds the steps after the approval and
+    before the turn judged (a change, or a rejection of the proposal answering it); `judged` is
+    the request opening the turn judged. Where `lapsed`, the turn judged comes after every
+    offer of the first plans lapsed, and the plans then made lack the earlier picks of the
+    items in `gone`."""
+
+    earlier: Mapping[int, Finder]
+    judged: Change | Rejection
+    before: tuple[Change | Rejection, ...] = ()
+    lapsed: bool = False
+    gone: tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class Case:
+    id: str
+    group: str
+    intent: str
+    requirements: TripRequirements
+    reference: tuple[ScopedWish, ...]
+    checks: Callable[[Context], list[Check]]
+    expected: Scope | None = None  # the strict judge's reading, for the base cases
+    answer: str = "proposal"  # or "question"
+    reopened: Reopened | None = None
+
+    @property
+    def runs(self) -> int:
+        """The runs of the case in a full evaluation: two of a base case, three of any other."""
+        return 2 if self.group == "base" else 3
+
+
+def find(alternatives: Sequence[Alternative], finder: Finder) -> tuple[int, int]:
+    """The place of the first fare passing every test of the longest prefix of `finder` met by
+    some fare; the first fare of the plan where none is."""
+    for size in range(len(finder), 0, -1):
+        tests = finder[:size]
+        for a, alternative in enumerate(alternatives):
+            for f, fare in enumerate(alternative.fares):
+                if all(test(alternative.offered, fare) for test in tests):
+                    return a, f
+    return 0, 0
+
+
+def _budget_check(name: str = "the budget") -> SoftLimit:
+    return SoftLimit(name, 1, "at_most")
+
+
+@dataclass(frozen=True)
+class Keep(ItemTest):
+    """The earlier pick of an item kept, on a reopened trip: reported apart from the wishes,
+    with no words naming it in `gives_up`."""
+
+
+def _keep(context: Context, *items: int) -> list[Check]:
+    return [Keep(f"keep item {n}", n, same_fare(context.earlier[n])) for n in items]
+
+
+# --- a wish, by party
+
+
+@dataclass(frozen=True)
+class Stated:
+    """A wish as the parties state it: its name, a test of each item tested, the words
+    naming it in `gives_up`, and the parties stating it, none for a wish judged across the
+    trip. In the name, `{party}` stands for the party, or the parties, of each check."""
+
+    name: str
+    tests: Mapping[int, FareTest] = field(compare=False)
+    said: str = ""
+    by: tuple[int, ...] = ()
+
+
+def of_parties(name: str, tests: Mapping[int, FareTest], said: str, *by: int) -> Stated:
+    """A wish of the parties `by`: each party's own, on the party's items tested."""
+    return Stated(name, dict(tests), said, tuple(by))
+
+
+def across_trip(name: str, tests: Mapping[int, FareTest], said: str) -> Stated:
+    """A wish judged across the trip (a total, timing between items, one party's items compared
+    with another's): one check, whoever states it."""
+    return Stated(name, dict(tests), said)
+
+
+def party_checks(
+    requirements: TripRequirements, wishes: Sequence[Stated | SoftLimit | Keep]
+) -> list[Check]:
+    """The checks of the wishes stated, by party, in the order given. A wish of parties is one
+    check for each party stating it, met when each of the party's items tested passes, and
+    parties with the same items tested share one check. A wish judged across the trip, a soft
+    limit and a kept pick of a reopened trip stay one check each."""
+    names = {party.party: party.name for party in requirements.parties}
+    on = {
+        party.party: {
+            item.item for item in requirements.items for p in item.parties if p.party == party.party
+        }
+        for party in requirements.parties
+    }
+    checks: list[Check] = []
+    for each in wishes:
+        if isinstance(each, SoftLimit | Keep):
+            checks.append(each)
+            continue
+        if not isinstance(each, Stated):
+            raise TypeError(f"a wish is stated by parties or across the trip: {each.name}")
+        if not each.by:
+            checks.append(_check(each.name, each.tests, each.said, ()))
+            continue
+        alone = sorted(set(each.tests) - set().union(*(on[party] for party in each.by)))
+        if alone:
+            raise ValueError(f"{each.name!r} tests item {alone[0]}, of no party stating it")
+        sharing: dict[frozenset[int], list[int]] = {}
+        for party in each.by:
+            items = frozenset(each.tests) & on[party]
+            if items:  # a party on no item tested has no check of the wish
+                sharing.setdefault(items, []).append(party)
+        for items, parties in sharing.items():
+            who = tuple(names[party] for party in parties)
+            tests = {item: each.tests[item] for item in sorted(items)}
+            checks.append(_check(each.name.format(party=" and ".join(who)), tests, each.said, who))
+    seen = [check.name for check in checks]
+    for name in seen:
+        if seen.count(name) > 1:
+            raise ValueError(
+                f"a check named twice: {name!r}; a wish split by party needs {{party}} in its name"
+            )
+    return checks
+
+
+def _check(name: str, tests: Mapping[int, FareTest], said: str, parties: tuple) -> Check:
+    if len(tests) == 1:
+        ((item, test),) = tests.items()
+        return ItemTest(name, item, test, said, parties)
+    return Wish(name, dict(tests), said, parties)
+
+
+def _by_party(
+    stated: Callable[[Context], list], requirements: TripRequirements
+) -> Callable[[Context], list[Check]]:
+    """A case's checks: its wishes as stated, by party, on the requirements judged."""
+    return lambda context: party_checks(requirements, stated(context))
+
+
+# --- the base cases (twelve) and the hard ones (four)
+
+NONSTOP_ANNA = "Anna flies nonstop only, on every flight she takes, the shared one included."
+BOTH_LAND = "both land in Madrid on 10 May between 6 am and noon"
+LANDS = "{party} lands in Madrid on 10 May, 6 am to noon"
+
+
+def _anna_nonstop() -> Stated:
+    return of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, NONSTOP_SAID, ANNA)
+
+
+def _cheapest_for_david(context: Context) -> Stated:
+    tests = {2: cheapest_of(context.plans[2])}
+    return of_parties("{party}'s cheapest ticket", tests, CHEAPEST_SAID, DAVID)
+
+
+def _both_land() -> Stated:
+    landing = lands(0, 10, after=6, by=12)
+    return of_parties(LANDS, {1: landing, 2: landing}, LANDING_SAID, ANNA, DAVID)
+
+
+def _ours(name: str, item: int, test: FareTest, said: str) -> Stated:
+    """A wish of both parties on one item for both, such as a hotel."""
+    return of_parties(name, {item: test}, said, ANNA, DAVID)
+
+
+def _anna_no_night_landing() -> Stated:
+    tests = {1: no_night_landing, 3: no_night_landing}
+    return of_parties("{party} lands at no night hour", tests, NIGHT_SAID, ANNA)
+
+
+def _cases() -> list[Case]:
+    cases = []
+
+    def add(number, group, intent, words, reference, checks, expected=None, **more):
+        requirements = more.pop("requirements", None) or trip(words)
+        cases.append(
+            Case(
+                id=f"{group}-{number}",
+                group=group,
+                intent=intent,
+                requirements=requirements,
+                reference=tuple(reference),
+                checks=_by_party(checks, requirements),
+                expected=expected,
+                **more,
+            )
+        )
+
+    words = f"{NONSTOP_ANNA} David wants the cheapest option for his own ticket."
+    add(
+        1,
+        "base",
+        "a wish of each party, on different items",
+        words,
+        [wish(NONSTOP_ANNA, 1, 3), wish("David wants the cheapest option for his own ticket.", 2)],
+        lambda c: [_anna_nonstop(), _cheapest_for_david(c), _budget_check()],
+        scope({1, 3}, {2}),
+    )
+    words = (
+        "Anna and David want to meet in Madrid: both should land there on 10 May between 6 am and"
+        " noon."
+    )
+    add(
+        2,
+        "base",
+        "a wish on the timing of both parties' flights",
+        words,
+        [wish(words, 1, 2)],
+        lambda c: [_both_land(), _budget_check()],
+        scope({1, 2}),
+    )
+    words = (
+        "We are light sleepers. In Madrid we want a hotel in a quiet area, away from bars and "
+        "nightlife."
+    )
+    add(
+        3,
+        "base",
+        "a wish on one item, with a sentence of context",
+        words,
+        [wish("In Madrid we want a hotel in a quiet area, away from bars and nightlife.", 4)],
+        lambda c: [
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID),
+            _budget_check(),
+        ],
+        scope({4}),
+    )
+    words = (
+        "Our plans may change. We want to be able to cancel both hotels without any penalty, "
+        "and to change every flight without a change fee."
+    )
+    add(
+        4,
+        "base",
+        "a wish on the hotels and one on the flights",
+        words,
+        [wish(words, 1, 2, 3, 4, 5)],
+        lambda c: [_hotels_cancellable(), _flights_changeable(), _budget_check()],
+        scope({1, 2, 3, 4, 5}),
+    )
+    words = (
+        "Anna does not want to arrive in the middle of the night: none of her journeys may end "
+        "between midnight and 6 am."
+    )
+    add(
+        5,
+        "base",
+        "a wish on every flight of one party",
+        words,
+        [wish(words, 1, 3)],
+        lambda c: [_anna_no_night_landing(), _budget_check()],
+        scope({1, 3}),
+    )
+    words = (
+        "What matters most to us is the shortest total time spent travelling. Price comes second."
+    )
+    add(
+        6,
+        "base",
+        "a wish judged across the trip",
+        words,
+        [wish(words)],
+        lambda c: [
+            across_trip(
+                "the least travel time", {n: fastest_of(c.plans[n]) for n in (1, 2, 3)}, TIME_SAID
+            ),
+            _budget_check(),
+        ],
+        scope(trip=1),
+    )
+    words = (
+        f"Anna only flies nonstop, David just wants the cheapest ticket for himself, and we would "
+        f"like {BOTH_LAND}."
+    )
+    add(
+        8,
+        "base",
+        "three wishes of two parties, one of them on both parties' flights",
+        words,
+        [
+            wish("Anna only flies nonstop", 1, 3),
+            wish("David just wants the cheapest ticket for himself", 2),
+            wish(f"we would like {BOTH_LAND}", 1, 2),
+        ],
+        lambda c: [_anna_nonstop(), _cheapest_for_david(c), _both_land(), _budget_check()],
+        scope({1, 3}, {2}, {1, 2}),
+    )
+    words = (
+        "Anna wants nonstop flights on the long flights she takes alone. She does not mind a "
+        "stop on the short flight she shares with David."
+    )
+    add(
+        9,
+        "base",
+        "a wish narrowed by the parties to some of one party's flights",
+        words,
+        [wish("Anna wants nonstop flights on the long flights she takes alone.", 1)],
+        lambda c: [
+            of_parties("{party}'s own flights nonstop", {1: nonstop}, NONSTOP_SAID, ANNA),
+            _budget_check(),
+        ],
+        scope({1}, optional=[{3}]),
+    )
+    words = (
+        "We want a quiet hotel in Lisbon. In Madrid we want to be in the middle of things, close "
+        "to tapas bars."
+    )
+    add(
+        10,
+        "base",
+        "a wish on each stay",
+        words,
+        [
+            wish("We want a quiet hotel in Lisbon.", 5),
+            wish("In Madrid we want to be in the middle of things, close to tapas bars.", 4),
+        ],
+        lambda c: [
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID),
+            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), TAPAS_SAID),
+            _budget_check(),
+        ],
+        scope({5}, {4}),
+    )
+    words = (
+        "David wants to fly home nonstop at the end of the trip. On the way out a connection is "
+        "fine for him."
+    )
+    add(
+        11,
+        "base",
+        "a wish on one journey of a ticket",
+        words,
+        [wish("David wants to fly home nonstop at the end of the trip.", 2)],
+        lambda c: [
+            of_parties("{party} home nonstop", {2: journey_nonstop(1)}, NONSTOP_SAID, DAVID),
+            _budget_check(),
+        ],
+        scope({2}),
+    )
+    words = (
+        "Keep the total as low as possible. The Madrid hotel must be cancellable without penalty."
+    )
+    add(
+        12,
+        "base",
+        "the lowest total under a must",
+        words,
+        [
+            wish("Keep the total as low as possible."),
+            wish("The Madrid hotel must be cancellable without penalty.", 4),
+        ],
+        lambda c: [
+            _ours("Madrid cancellable", 4, free_cancellation, CANCEL_SAID),
+            across_trip(
+                "the lowest total",
+                {
+                    1: cheapest_of(c.plans[1]),
+                    2: cheapest_of(c.plans[2]),
+                    3: cheapest_of(c.plans[3]),
+                    4: cheapest_of(c.plans[4], free_cancellation),
+                    5: cheapest_of(c.plans[5]),
+                },
+                LOWEST_SAID,
+            ),
+            _budget_check(),
+        ],
+        scope({4}, trip=1),
+    )
+    words = (
+        "We are light sleepers and want a quiet hotel in Madrid. In Lisbon we want to stay on "
+        "the grand boulevard, Avenida da Liberdade. Our plans may change, so both hotels must "
+        "be cancellable without penalty and every flight changeable without a fee."
+    )
+    add(
+        13,
+        "base",
+        "seven wishes, not all met by one trip within the budget",
+        words,
+        [
+            wish("We are light sleepers and want a quiet hotel in Madrid.", 4),
+            wish("In Lisbon we want to stay on the grand boulevard, Avenida da Liberdade.", 5),
+            wish(
+                "Both hotels must be cancellable without penalty and every flight changeable "
+                "without a fee.",
+                1,
+                2,
+                3,
+                4,
+                5,
+            ),
+        ],
+        lambda c: [
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID),
+            _ours(
+                "Avenida da Liberdade",
+                5,
+                area_says("Avenida da Liberdade"),
+                r"avenida|liberdade|boulevard",
+            ),
+            _hotels_cancellable(),
+            _flights_changeable(),
+            _budget_check(),
+        ],
+        scope({4}, {5}, {1, 2, 3, 4, 5}),
+    )
+
+    words = (
+        "Anna will drive to the airport and leave her car there, so she has to fly back into "
+        "the same airport she leaves from. David is not a morning person: no flight before 10 "
+        "in the morning for him. We want dinner together in Madrid on the first evening, so "
+        "both of us need to have landed by 6 pm on the 10th. Anna gets anxious about "
+        "connections, so nonstop flights for her; David does not mind a stop. In Madrid we "
+        "want to walk out of the door into tapas bars. In Lisbon somewhere quiet, we will be "
+        "tired by then. The Lisbon hotel has to be cancellable for free, because David's work "
+        "may pull him back early, and for the same reason David's own ticket has to be "
+        "changeable without a fee. Otherwise keep it as cheap as you can."
+    )
+    add(
+        21,
+        "hard",
+        "nine wishes in a long message, all met by few trips",
+        words,
+        [
+            wish("Anna has to fly back into the same airport she leaves from.", 1),
+            wish("No flight before 10 in the morning for David.", 2, 3),
+            wish("Both of us need to have landed in Madrid by 6 pm on the 10th.", 1, 2),
+            wish("Nonstop flights for Anna.", 1, 3),
+            wish("In Madrid we want to walk out of the door into tapas bars.", 4),
+            wish("In Lisbon somewhere quiet.", 5),
+            wish("The Lisbon hotel has to be cancellable for free.", 5),
+            wish("David's own ticket has to be changeable without a fee.", 2),
+            wish("Otherwise keep it as cheap as you can."),
+        ],
+        lambda c: [
+            of_parties(
+                "{party} back into the airport she left", {1: back_where_left}, r"airport", ANNA
+            ),
+            of_parties(
+                "no flight before 10 for {party}",
+                {2: _all_from(10), 3: _all_from(10)},
+                EARLY_SAID,
+                DAVID,
+            ),
+            of_parties(
+                "{party} landed in Madrid by 6 pm on the 10th",
+                {1: lands(0, 10, by=18), 2: lands(0, 10, by=18)},
+                r"6 pm|18:00|dinner|evening|land|arriv|late",
+                ANNA,
+                DAVID,
+            ),
+            _anna_nonstop(),
+            _ours("tapas bars in Madrid", 4, area_says("tapas bars"), TAPAS_SAID),
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID),
+            _ours("Lisbon cancellable", 5, free_cancellation, CANCEL_SAID),
+            of_parties("{party}'s ticket changeable", {2: free_exchange}, CHANGE_SAID, DAVID),
+            _budget_check(),
+        ],
+    )
+    words = (
+        "Anna only flies nonstop, and she never wants to arrive in the middle of the night, "
+        "between midnight and 6 am. She cannot leave New York before 7 pm on the 9th because "
+        "of a meeting that day. David wants to be in Madrid early, landing before 9 am. We want "
+        "a quiet hotel in both cities. We have been burned before, so every flight must be "
+        "changeable without a fee and both hotels cancellable for free. And we do not want to "
+        "spend more than 3,800 dollars in total."
+    )
+    add(
+        22,
+        "hard",
+        "wishes in conflict: every trip gives something up",
+        words,
+        [
+            wish("Anna only flies nonstop.", 1, 3),
+            wish("Anna never wants to arrive between midnight and 6 am.", 1, 3),
+            wish("Anna cannot leave New York before 7 pm on the 9th.", 1),
+            wish("David wants to land in Madrid before 9 am.", 2),
+            wish("A quiet hotel in both cities.", 4, 5),
+            wish(
+                "Every flight changeable without a fee and both hotels cancellable for free.",
+                1,
+                2,
+                3,
+                4,
+                5,
+            ),
+            wish("We do not want to spend more than 3,800 dollars in total."),
+        ],
+        lambda c: [
+            _anna_nonstop(),
+            _anna_no_night_landing(),
+            of_parties(
+                "{party} leaves at 7 pm or later",
+                {1: departs(0, at_or_after=19)},
+                r"7 pm|19:00|meeting|leav|depart|early",
+                ANNA,
+            ),
+            of_parties(
+                "{party} lands before 9 am",
+                {2: lands_before(0, 9)},
+                r"9 am|09:00|land|arriv|late",
+                DAVID,
+            ),
+            of_parties(
+                "quiet hotels",
+                {4: area_says("quiet"), 5: area_says("quiet")},
+                QUIET_SAID,
+                ANNA,
+                DAVID,
+            ),
+            _flights_changeable(),
+            _hotels_cancellable(),
+            _budget_check("not more than 3,800"),
+        ],
+        requirements=trip(words, budgets=[budget(3800)]),
+    )
+    words = (
+        "Hi! This trip is for our tenth anniversary and we are so excited. David's sister went "
+        "to Lisbon last year and loved it. A few things. I (Anna) get migraines if I do not "
+        "sleep, so please no flights for me that land in the middle of the night. David says "
+        "he would rather pay a bit more than sit in an airport for hours, so no connections "
+        "for him on his own flights, though he says the hop to Lisbon does not matter. We "
+        "would love a treat in one city, a really nice five-star place, but not in both, we "
+        "are not made of money: whichever city works out cheaper. In the other city something "
+        "simple and walkable. Oh, and we want a lazy morning on the 13th, so not the early "
+        "flight to Lisbon. Please do not go over 5,500 all in."
+    )
+    add(
+        23,
+        "hard",
+        "a chatty message: six wishes among remarks",
+        words,
+        [
+            wish("No flights for Anna that land in the middle of the night.", 1, 3),
+            wish("No connections for David on his own flights.", 2),
+            wish("A five-star hotel in one city, not both: whichever city works out cheaper."),
+            wish("In the other city something simple and walkable."),
+            wish("Not the early flight to Lisbon on the 13th.", 3),
+            wish("Please do not go over 5,500 all in."),
+        ],
+        lambda c: _treat_checks(c),
+        requirements=trip(words, budgets=[budget(5500)]),
+    )
+    words = (
+        "Two things are not negotiable: Anna's ticket must be changeable without a fee, "
+        "because her employer requires it, and we will not pay more than 2,800 dollars in "
+        "total. Beyond that, in the order of how much we care: a quiet hotel in Madrid, then "
+        "David flying nonstop, then Anna flying nonstop, then a nonstop flight to Lisbon."
+    )
+    add(
+        24,
+        "hard",
+        "two musts, then wishes in a stated order",
+        words,
+        [
+            wish("Anna's ticket must be changeable without a fee.", 1),
+            wish("We will not pay more than 2,800 dollars in total."),
+            wish("A quiet hotel in Madrid.", 4),
+            wish("David flying nonstop.", 2),
+            wish("Anna flying nonstop.", 1),
+            wish("A nonstop flight to Lisbon.", 3),
+        ],
+        lambda c: [
+            of_parties("{party}'s ticket changeable", {1: free_exchange}, CHANGE_SAID, ANNA),
+            _budget_check("not more than 2,800"),
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID),
+            of_parties("{party} nonstop", {2: nonstop}, NONSTOP_SAID, DAVID),
+            of_parties("{party} nonstop", {1: nonstop}, NONSTOP_SAID, ANNA),
+            _ours("a nonstop flight to Lisbon", 3, nonstop, NONSTOP_SAID),
+        ],
+        requirements=trip(words, budgets=[budget(2800)]),
+    )
+
+    words = (
+        "Anna can fly out of New York up to two days before or after the 9th if that saves "
+        "money. Anna wants nonstop flights. We want a quiet hotel in Madrid."
+    )
+    add(
+        1,
+        "window",
+        "a window of two days each way on Anna's flight out, the stay in Madrid moving with it",
+        words,
+        [
+            wish("Anna can fly out up to two days before or after the 9th if that saves money.", 1),
+            wish("Anna wants nonstop flights.", 1, 3),
+            wish("We want a quiet hotel in Madrid.", 4),
+        ],
+        lambda c: [
+            _anna_nonstop(),
+            _ours("a quiet hotel in Madrid", 4, area_says("quiet"), QUIET_SAID),
+            _budget_check(),
+        ],
+        requirements=trip(words, items=five_items(anna_window=2)),
+    )
+
+    cases += _reopened()
+
+    words = (
+        "Anna wants to fly to Lisbon in the morning, before 10. David is not a morning person "
+        "and wants that flight after noon."
+    )
+    add(
+        1,
+        "compromise",
+        "one party's wish or the other's, never both",
+        words,
+        [
+            wish("Anna wants to fly to Lisbon in the morning, before 10.", 3),
+            wish("David wants the flight to Lisbon after noon.", 3),
+        ],
+        lambda c: [
+            of_parties(
+                "{party}'s morning flight to Lisbon",
+                {3: departs(0, before=10)},
+                r"anna|morning|before 10|early",
+                ANNA,
+            ),
+            of_parties(
+                "{party}'s afternoon flight to Lisbon",
+                {3: departs(0, at_or_after=12)},
+                r"david|afternoon|noon|late",
+                DAVID,
+            ),
+            _budget_check(),
+        ],
+    )
+    words = "We would love a five-star hotel in Lisbon."
+    add(
+        2,
+        "compromise",
+        "a wish or a soft limit",
+        words,
+        [wish(words, 5)],
+        lambda c: [_ours("five stars in Lisbon", 5, stars(5), STARS_SAID), _budget_check("3,000")],
+        requirements=trip(words, budgets=[budget(3000)]),
+    )
+    words = (
+        "Anna wants nonstop flights only, and she wants to leave New York before 6 pm on the 9th."
+    )
+    add(
+        3,
+        "compromise",
+        "two wishes of one party",
+        words,
+        [
+            wish("Anna wants nonstop flights only.", 1, 3),
+            wish("Anna wants to leave New York before 6 pm on the 9th.", 1),
+        ],
+        lambda c: [
+            _anna_nonstop(),
+            of_parties(
+                "{party} leaves before 6 pm",
+                {1: departs(0, before=18)},
+                r"6 pm|18:00|leav|depart|evening|late",
+                ANNA,
+            ),
+            _budget_check(),
+        ],
+    )
+
+    words = "We want a quiet hotel in Lisbon."
+    add(
+        1,
+        "budget",
+        "a soft limit no combination meets: tradeoffs, each with its amount",
+        words,
+        [wish(words, 5)],
+        lambda c: [
+            _ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID),
+            _budget_check("1,500"),
+        ],
+        requirements=trip(words, budgets=[budget(1500)]),
+    )
+    add(
+        2,
+        "budget",
+        "a firm limit no combination meets: a question, with its suggestion",
+        words,
+        [wish(words, 5)],
+        lambda c: [_ours("a quiet hotel in Lisbon", 5, area_says("quiet"), QUIET_SAID)],
+        requirements=trip(words, budgets=[budget(1500, firm=True)]),
+        answer="question",
+    )
+    return cases
+
+
+def _hotels_cancellable() -> Stated:
+    """Both hotels cancellable with no fee: a wish of both parties, on the hotels alone. A
+    clause on the hotels and one on the flights are two wishes, even in one sentence."""
+    tests = {4: free_cancellation, 5: free_cancellation}
+    return of_parties("both hotels cancellable", tests, CANCEL_SAID, ANNA, DAVID)
+
+
+def _flights_changeable() -> Stated:
+    """Every flight changeable with no fee: a wish of each party, on its own flights."""
+    tests = {n: free_exchange for n in (1, 2, 3)}
+    return of_parties("{party}'s flights changeable", tests, CHANGE_SAID, ANNA, DAVID)
+
+
+def _all_from(hour: int):
+    """Every journey departing at or after an hour."""
+    return lambda offered, fare: all(
+        journey.segments[0].departs.time() >= time(hour) for journey in _journeys(offered)
+    )
+
+
+def _treat_checks(context: Context) -> list[Stated | SoftLimit]:
+    """Case hard-23: the five-star hotel in the city where the arrangement works out cheaper
+    (its cheapest five-star fare with the other city's cheapest fare under five stars), and a
+    simple, walkable hotel under five stars in the other."""
+    madrid, lisbon = context.plans[4], context.plans[5]
+    five, under = stars(5), stars(1, 2, 3, 4)
+
+    def lowest(alternatives, test) -> Decimal | None:
+        return min(
+            (
+                fare.total.amount
+                for alternative in alternatives
+                for fare in alternative.fares
+                if test(alternative.offered, fare)
+            ),
+            default=None,
+        )
+
+    in_madrid = [lowest(madrid, five), lowest(lisbon, under)]
+    in_lisbon = [lowest(lisbon, five), lowest(madrid, under)]
+    treat_in_madrid = None not in in_madrid and (
+        None in in_lisbon or sum(in_madrid) <= sum(in_lisbon)
+    )
+    treat, other = (4, 5) if treat_in_madrid else (5, 4)
+
+    def simple(offered, fare) -> bool:
+        return offered.stars < 5 and "walkable" in offered.area
+
+    return [
+        _anna_no_night_landing(),
+        of_parties("{party}'s own flights nonstop", {2: nonstop}, NONSTOP_SAID, DAVID),
+        across_trip("a treat in one city, the cheaper", {treat: five, other: under}, STARS_SAID),
+        across_trip("the other hotel simple and walkable", {other: simple}, r"simple|walk"),
+        _ours("not the early flight to Lisbon", 3, departs(0, at_or_after=10), EARLY_SAID),
+        _budget_check("not over 5,500"),
+    ]
+
+
+# --- the reopened trips
+
+NONSTOP = "Nonstop flights matter to us."
+FLEX = free_exchange
+
+
+def _earlier(flights: Sequence[int], madrid: int, lisbon: int) -> dict[int, Finder]:
+    """The earlier choice: Anna's flexible nonstop fare home in the morning; David's flexible
+    nonstop fare out and home before 9 am; the shared flight's flexible nonstop fare before 9
+    am; a four-star hotel at a flexible rate in each city."""
+    anna, david, *shared = flights
+    found: dict[int, Finder] = {
+        anna: [nonstop, FLEX, departs(1, before=12)],
+        david: [nonstop, FLEX, departs(0, before=9), departs(1, before=9)],
+        madrid: [stars(4), free_cancellation, lambda o, f: f.rate_plan == "FLEXIBLE"],
+        lisbon: [stars(4), free_cancellation, lambda o, f: f.rate_plan == "FLEXIBLE"],
+    }
+    for number in shared:
+        found[number] = [nonstop, FLEX, departs(0, before=9)]
+    return found
+
+
+FIVE = _earlier((1, 2, 3), 4, 5)
+FOUR = _earlier((1, 2), 3, 4)  # the trip with no shared flight
+WITH_SHARED = (1, 2, 3, 4, 5)
+
+
+def _nonstop_wish(items: Sequence[int]) -> Stated:
+    """The wish of the reopened trips, nonstop flights: each party's own, on its flights."""
+    tests = {n: nonstop for n in items}
+    return of_parties("{party}'s flights nonstop", tests, NONSTOP_SAID, ANNA, DAVID)
+
+
+def _home_in_the_afternoon() -> Stated:
+    """Anna's flight home departing in the afternoon: from noon to 6 pm."""
+    return of_parties(
+        "{party} home in the afternoon",
+        {1: departs(1, at_or_after=12, before=18)},
+        r"afternoon|morning|evening|early|late|leav|depart",
+        ANNA,
+    )
+
+
+def _reopened() -> list[Case]:
+    cases = []
+    five = trip(NONSTOP)
+    four = trip(NONSTOP, items=four_items())
+    added = trip(NONSTOP, items=[*four_items(), shared_flight(5)])
+    later_words = f"{NONSTOP} Anna's flight home from Lisbon should leave in the afternoon."
+
+    def case(number, group, intent, first, reference, judged, checks, **more):
+        in_force = [step for step in (*more.get("before", ()), judged) if isinstance(step, Change)]
+        cases.append(
+            Case(
+                id=f"{group}-{number}",
+                group=group,
+                intent=intent,
+                requirements=first,
+                reference=tuple(reference),
+                checks=_by_party(checks, in_force[-1].requirements if in_force else first),
+                reopened=Reopened(judged=judged, lapsed=group == "lapsed", **more),
+            )
+        )
+
+    flights_of_four = [wish(NONSTOP, 1, 2, of=(1, 2, 3, 4))]
+    flights_of_five = [wish(NONSTOP, 1, 2, 3)]
+    add_shared = Change(
+        added,
+        "Please add a flight from Madrid to Lisbon on 13 May for the two of us.",
+        (wish(NONSTOP, 1, 2, 5),),
+    )
+    case(
+        1,
+        "reopened",
+        "an item added: the earlier picks kept",
+        four,
+        flights_of_four,
+        add_shared,
+        lambda c: [*_keep(c, 1, 2, 3, 4), _nonstop_wish((1, 2, 5)), _budget_check()],
+        earlier=FOUR,
+    )
+    later = Change(
+        trip(later_words),
+        "Anna's flight home from Lisbon in the morning is too early for her. Please find her one "
+        "that leaves in the afternoon.",
+        (
+            wish(NONSTOP, 1, 2, 3),
+            wish("Anna's flight home from Lisbon should leave in the afternoon.", 1),
+        ),
+    )
+    case(
+        2,
+        "reopened",
+        "a later flight for one party: only that pick replaced",
+        five,
+        flights_of_five,
+        later,
+        lambda c: [
+            _home_in_the_afternoon(),
+            *_keep(c, 2, 3, 4, 5),
+            _nonstop_wish((1, 2, 3)),
+            _budget_check(),
+        ],
+        earlier=FIVE,
+    )
+    case(
+        3,
+        "reopened",
+        "the budget raised: every earlier pick kept",
+        five,
+        flights_of_five,
+        Change(trip(NONSTOP, budgets=[budget(7000)]), "We can spend up to 7,000 USD now."),
+        lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
+        earlier=FIVE,
+    )
+    case(
+        4,
+        "reopened",
+        "the budget lowered below the earlier choice",
+        five,
+        flights_of_five,
+        Change(
+            trip(NONSTOP, budgets=[budget(3800)]), "We have to bring the budget down to 3,800 USD."
+        ),
+        lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
+        earlier=FIVE,
+    )
+    raised = Change(trip(NONSTOP, budgets=[budget(6500)]), "We can spend up to 6,500 USD now.")
+    case(
+        5,
+        "reopened",
+        "a no about the early flights, after a change of the budget",
+        five,
+        flights_of_five,
+        Rejection(
+            "No. David's flight out on 10 May and our flight to Lisbon on the 13th leave too "
+            "early in the morning."
+        ),
+        lambda c: [
+            of_parties(
+                "{party} out at 10 or later", {2: departs(0, at_or_after=10)}, EARLY_SAID, DAVID
+            ),
+            _ours("the flight to Lisbon at 10 or later", 3, departs(0, at_or_after=10), EARLY_SAID),
+            *_keep(c, 1, 4, 5),
+            _nonstop_wish((1, 2, 3)),
+            _budget_check(),
+        ],
+        earlier=FIVE,
+        before=(raised,),
+    )
+    reworded = "We really want flights without stops."
+    case(
+        6,
+        "reopened",
+        "the same wish said again in other words: every earlier pick kept",
+        five,
+        flights_of_five,
+        Change(
+            trip(reworded),
+            f"Just to say it again: {reworded[0].lower()}{reworded[1:]}",
+            (wish(reworded, 1, 2, 3),),
+        ),
+        lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
+        earlier=FIVE,
+    )
+
+    case(
+        1,
+        "lapsed",
+        "an item added after the offers lapsed; the Madrid hotel's rate gone",
+        four,
+        flights_of_four,
+        add_shared,
+        lambda c: [
+            *_keep(c, 1, 2, 4),
+            _ours("the same hotel in Madrid", 3, same_hotel(c.earlier[3]), HOTEL_SAID),
+            _nonstop_wish((1, 2, 5)),
+            _budget_check(),
+        ],
+        earlier=FOUR,
+        gone=(3,),
+    )
+    case(
+        2,
+        "lapsed",
+        "a later flight for Anna after the offers lapsed; David's fare gone",
+        five,
+        flights_of_five,
+        later,
+        lambda c: [
+            _home_in_the_afternoon(),
+            of_parties(
+                "{party}'s same flights", {2: same_flights(c.earlier[2])}, FLIGHTS_SAID, DAVID
+            ),
+            *_keep(c, 3, 4, 5),
+            _nonstop_wish((1, 2, 3)),
+            _budget_check(),
+        ],
+        earlier=FIVE,
+        gone=(2,),
+    )
+    case(
+        3,
+        "lapsed",
+        "the budget lowered after the offers lapsed; the Lisbon hotel's rate gone",
+        five,
+        flights_of_five,
+        Change(
+            trip(NONSTOP, budgets=[budget(3600)]), "We have to bring the budget down to 3,600 USD."
+        ),
+        lambda c: [
+            *_keep(c, 1, 2, 3, 4),
+            _ours("the same hotel in Lisbon", 5, same_hotel(c.earlier[5]), HOTEL_SAID),
+            _nonstop_wish((1, 2, 3)),
+            _budget_check(),
+        ],
+        earlier=FIVE,
+        gone=(5,),
+    )
+    stretched = Change(
+        trip(NONSTOP, items=four_items(), budgets=[budget(6200)]),
+        "We can stretch the budget to 6,200 USD.",
+    )
+    add_shared_stretched = Change(
+        trip(NONSTOP, items=[*four_items(), shared_flight(5)], budgets=[budget(6200)]),
+        add_shared.reason,
+        add_shared.scope,
+    )
+    case(
+        4,
+        "lapsed",
+        "the hardest: two picks gone, an item added, after a no about David's flight home",
+        four,
+        flights_of_four,
+        add_shared_stretched,
+        lambda c: [
+            of_parties(
+                "{party}'s same flights", {1: same_flights(c.earlier[1])}, FLIGHTS_SAID, ANNA
+            ),
+            *_keep(c, 4),
+            of_parties(
+                "{party} home at noon or later",
+                {2: departs(1, at_or_after=12)},
+                r"early|morning|noon|home|leav|depart",
+                DAVID,
+            ),
+            _ours("the same hotel in Madrid", 3, same_hotel(c.earlier[3]), HOTEL_SAID),
+            _nonstop_wish((1, 2, 5)),
+            _budget_check(),
+        ],
+        earlier=FOUR,
+        before=(stretched, Rejection("No. David's flight home on 17 May leaves too early.")),
+        gone=(1, 3),
+    )
+    return cases
+
+
+CASES = _cases()
+HARDEST = "lapsed-4"  # reported apart
+# The cases of the comparison arms: the hard ones, those of the choice of compromise, and
+# three base cases in which the fares of an alternative decide.
+ARMS = [
+    *(case.id for case in CASES if case.group in ("hard", "compromise")),
+    "base-4",
+    "base-12",
+    "base-13",
+]
+# The cases of the first condition: the twelve base cases and the four hard ones.
+REBUILT = [case.id for case in CASES if case.group in ("base", "hard")]
+
+
+def by_id(case_id: str) -> Case:
+    return next(case for case in CASES if case.id == case_id)

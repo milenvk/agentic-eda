@@ -17,26 +17,26 @@ from .narrowing import Narrowed
 from .ranking import gives_up
 
 NOT_TRANSLATED = (
-    "The travellers' wishes were not weighed for the filters: "
+    "The parties' wishes were not weighed for the filters: "
     "the model gave no usable answer, so code wrote no filter and no ordering of theirs."
 )
 NOT_RANKED = (
-    "The travellers' wishes were not weighed in the ranking: "
+    "The parties' wishes were not weighed in the ranking: "
     "the model gave no usable answer, so the choices of flights are in code's order, "
-    "the travellers' own ordering first, then price against convenience."
+    "the parties' own ordering first, then price against convenience."
 )
 STAYS_NOT_RANKED = (
-    "The travellers' wishes were not weighed in the ranking: "
+    "The parties' wishes were not weighed in the ranking: "
     "the model gave no usable answer, so the stays are in code's order, "
-    "the travellers' own ordering first, then price against convenience."
+    "the parties' own ordering first, then price against convenience."
 )
 RANKED_LABEL = "Put first for the wishes"
 IN_CODES_ORDER = (
     "Another choice of flights, in code's order: "
-    "the travellers' own ordering first, then price against convenience."
+    "the parties' own ordering first, then price against convenience."
 )
 STAYS_IN_CODES_ORDER = (
-    "Another stay, in code's order: the travellers' own ordering first, "
+    "Another stay, in code's order: the parties' own ordering first, "
     "then price against convenience."
 )
 ADDED = "Added so that the plan covers more departure times, airlines, airports and days."
@@ -63,7 +63,7 @@ RATIONALE = {
     "fastest": "The least time travelling of every choice of flights on the dates asked for.",
     "best value": (
         "The best price against convenience (travel time, stops and a bad hour, each unless "
-        "dismissed by the travellers) of every choice of flights on the dates asked for."
+        "dismissed by the parties) of every choice of flights on the dates asked for."
     ),
 }
 STAYS_RATIONALE = {
@@ -128,7 +128,7 @@ def rooms_raised(rooms: int, asked: int) -> str:
     """The note's sentence on a stay planned with more rooms than asked for."""
     return (
         f"The stay is planned with {rooms} rooms: "
-        f"the hotels refused {asked} as too few for the travellers."
+        f"the hotels refused {asked} as too few for the parties."
     )
 
 
@@ -235,7 +235,7 @@ def unusable(dropped: Counter) -> str:
 def ranked_rationale(n: int, shown: int, said: str) -> str:
     """The model's place for the row, and what it gives up in the model's words, a figure
     included: the words are the model's, and every fact of the alternative is code's."""
-    rationale = f"Ranked {n} of {shown} by the model for the travellers' wishes."
+    rationale = f"Ranked {n} of {shown} by the model for the parties' wishes."
     if said.strip():
         rationale += f" It gives up: {gives_up(said)}"
     return rationale

@@ -38,9 +38,9 @@ Requirements: git, Docker with Compose, an internet connection.
 
 3. Prefer no key at all? The free path is a local model on Ollama: uncomment
    its block in `.env`, and the model server starts with the stack, downloading
-   its model on first start (about 2 GB, one time; the planner waits until it
-   is ready). To run Ollama natively and use your GPU instead (recommended on
-   Apple Silicon), install it from
+   its model on first start (about 35 GB, one time, on a machine with the
+   memory for it; the planner waits until it is ready). To run Ollama natively and use
+   your GPU instead (recommended on Apple Silicon), install it from
    [ollama.com/download](https://ollama.com/download) and follow
    [Local models with Ollama](../../README.md#local-models-with-ollama) in
    the repository README.
@@ -216,7 +216,7 @@ The same suites can be run one at a time:
 - **`kafka` is unhealthy on first start.** Give it a few seconds; the
   healthcheck retries for a minute before anything else starts.
 - **The first `docker compose up` with Ollama takes minutes.** The model
-  (about 2 GB) downloads once into a volume, and the planner waits for it;
+  (about 35 GB) downloads once into a volume, and the planner waits for it;
   later starts are quick. The first reply is also slower while the model loads
   into memory.
 - **Ollama is slow.** You are likely running it in Docker on the CPU. See

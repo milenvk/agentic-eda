@@ -5,7 +5,7 @@ The evaluation measures the shipped prompts (`planner/prompts/`) and the code be
 a new prompt version, a new model, or a new value of `PLANNER_RANK_ROWS` is judged by it, on
 the same day as its baseline.
 
-- [planner_cases.py](planner_cases.py): 37 cases, each a traveller's words about one item
+- [planner_cases.py](planner_cases.py): 37 cases, each a party's words about one item
   (round trips with a window of three days either way, an open jaw, a one-way flight, flights
   of three and of four journeys on their dates, stays in Lisbon and Madrid with a range of
   seven days at each end, and stays of four nights in Rome, Bangkok, and Johannesburg on
@@ -17,6 +17,9 @@ the same day as its baseline.
   the range itself.
 - [planner_eval.py](planner_eval.py): fixes each case's right answers, runs the Planner's
   real graph, records each run, and prints a summary table.
+- [plan_requests.py](plan_requests.py): plans the requests of Booking's evaluation once, on
+  the simulators and a model, and writes each plan with the model's recorded answers, for
+  Booking's evaluation to read.
 
 ## The right answer, fixed before any model is asked
 
@@ -52,7 +55,7 @@ same command, and a case's run already recorded is never asked again.
 
 The cut is code's last step on the rows shown to the ranking, made where more rows are open
 than `PLANNER_RANK_ROWS`: code keeps the rows of every choice beaten by no other on all of
-the travellers' concerns at once (`planner/concerns.py`). A right answer is lost at the cut
+the parties' concerns at once (`planner/concerns.py`). A right answer is lost at the cut
 when it is open before the cut and not among the rows shown to the ranking.
 
 The plan's first places are the rows ranked by the model, then the other rows shown to it, in
@@ -72,9 +75,9 @@ case takes about half a minute.
 ## The gem cases
 
 The six gem cases (`GEMS` in [planner_cases.py](planner_cases.py)) have right answers just
-outside the travellers' liking or away from the cheapest (a flight half an hour outside a
+outside the parties' liking or away from the cheapest (a flight half an hour outside a
 liking at a much lower price, London's other airport, the best by a rate stated by the
-travellers), each with more rows open than ranked. A cutoff at the liking, or the best rows
+parties), each with more rows open than ranked. A cutoff at the liking, or the best rows
 by one ordering, would lose such an answer before the ranking; the cut keeps it, and chapter
 2's gate checks that the dry run of the gem cases makes the cut in each and finds every right
 answer first. Against a model, the gem cases measure whether the ranking weighs the trade.

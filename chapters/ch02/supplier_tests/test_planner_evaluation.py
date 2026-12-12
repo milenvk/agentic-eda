@@ -9,7 +9,7 @@ is run dry here: a dry run of every case takes about half a minute. The scripted
 each right answer in the lines sent to the ranking, so its reading of a line is tested here
 too, on the Planner's own fakes.
 
-The gem cases (`GEMS`) have right answers just outside the travellers' liking or away from
+The gem cases (`GEMS`) have right answers just outside the parties' liking or away from
 the cheapest, such as a flight half an hour outside a liking at a much lower price, each with
 more rows open than ranked: their dry run is checked to make the cut in each case and to find
 every right answer first.
@@ -184,6 +184,15 @@ def test_a_cases_price_range_is_placed_on_the_request_of_its_item():
     for one in priced:
         assert planner_eval.request_of(one).price == PriceRange.model_validate(one.price), one.id
     assert planner_eval.request_of(CASES[0]).price is None  # a case with none places none
+
+
+def test_a_cases_wishes_are_composed_as_the_booking_agent_composes_them():
+    """The heading and the numbering of `item_wishes.v1.md`, as Booking's
+    `requests.item_preferences` renders one wish applying to the item, with no paragraph of
+    trip-wide wishes."""
+    assert planner_eval.request_of(CASES[0]).preferences == (
+        f"The parties' wishes that apply to this item:\n  1. {CASES[0].wishes}"
+    )
 
 
 def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():

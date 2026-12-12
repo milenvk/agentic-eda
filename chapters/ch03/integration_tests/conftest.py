@@ -1,8 +1,9 @@
-"""What the integration tests share: the customer channel, the scripted LLM, and the Trip's row.
+"""What the integration tests share: the customer channel, the scripted LLM, and the stores.
 
-The tests stand in for the customer channel, as the demo scripts do, and reuse the scripts'
-request. Everything else is the real thing: the components in their own images, Kafka, and
-PostgreSQL. Only the model is scripted, so every run reads the same answers.
+The tests stand in for the customer channel, as the demo scripts do, and send the scripts'
+requests. Everything else is the real thing: the components in their own images, the two
+simulators, Kafka, and PostgreSQL. Only the model is scripted, so every run reads the same
+answers: each rule below matches one prompt of today's agents by a sentence of its own.
 """
 
 import asyncio
@@ -23,20 +24,10 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from agentic_eda.broker import EventBroker, WireEvent  # noqa: E402
 from agentic_eda.connect import event_broker  # noqa: E402
 from agentic_eda.publishing import publish_fact  # noqa: E402
-from travel_agency import event_types  # noqa: E402
+from customer_channel import LISBON, TO_THE_CUSTOMER  # noqa: E402
 
 SCRIPTED_LLM = os.environ["SCRIPTED_LLM_URL"]
 PATIENCE = 90  # seconds to wait for one event
-
-TO_THE_CUSTOMER = [
-    event_types.TRIP_CREATED,
-    event_types.TRIP_REQUEST_REJECTED,
-    event_types.PROPOSAL_READY,
-    event_types.CLARIFICATION_REQUESTED,
-    event_types.ITINERARY_APPROVED,
-    event_types.ITINERARY_REJECTED,
-    event_types.TRIP_CHANGED,
-]
 
 
 def says(model: str, contains: list[str], answer: dict, **rule) -> dict:
@@ -48,19 +39,92 @@ def calls(model: str, contains: list[str], tool: str, arguments: dict, **rule) -
     return {"model": model, "contains": contains, "answer": answer, **rule}
 
 
-# The Planner's judgement, scripted once for every plan. With no offer picked and no
-# itinerary judged, the Planner falls back on arithmetic: the cheapest and the fastest offers.
-PLANNER = [
-    says(
-        "itinerary-planner",
-        ["Two searches work for you"],
-        {"journeys": [], "stays": [], "note": "Favour the lowest total."},
-        times=None,
-    ),
-    says("itinerary-planner", ["You search flights"], {"offer_ids": [], "reason": "by price"}, times=None),  # fmt: skip
-    says("itinerary-planner", ["You search hotels"], {"offer_ids": [], "reason": "by price"}, times=None),  # fmt: skip
-    says("itinerary-planner", ["Rank them for this customer"], {"judgements": []}, times=None),
+# The Planner's four prompts, each answered for every plan. A translation naming no filter, no
+# soft requirement and no order, and a ranking naming no row: code's own order stands, and the
+# plan says the rows were not ranked.
+NO_TRANSLATION = {"hard": [], "soft": [], "order": [], "does_not_matter": []}
+TRANSLATE_FLIGHTS = "You prepare one item of a trip for a travel agency: flights"
+TRANSLATE_STAYS = "You prepare one item of a trip for a travel agency: a hotel stay"
+RANK_FLIGHTS = "You plan one item of a trip for a travel agency: flights"
+RANK_STAYS = "You plan one item of a trip for a travel agency: a hotel stay"
+
+
+def planner(translation_seconds: float = 0) -> list[dict]:
+    """The Planner's rules, its translations taking the seconds given."""
+    slow = {"times": None, "delay_seconds": translation_seconds}
+    return [
+        says("planner", [TRANSLATE_FLIGHTS], NO_TRANSLATION, **slow),
+        says("planner", [TRANSLATE_STAYS], NO_TRANSLATION, **slow),
+        says("planner", [RANK_FLIGHTS], {"order": []}, times=None),
+        says("planner", [RANK_STAYS], {"order": []}, times=None),
+    ]
+
+
+# The Booking agent's two prompts, `scope.v1.md` and `propose.v1.md`: the scoping prompt by its
+# first sentence, and the proposing prompt by a sentence of today's text alone, so that a request
+# built from an older text finds no rule.
+SCOPING = "You read the wishes of the parties of a trip"
+PROPOSING = "A wish held by several parties is each party's own"
+
+
+def wish(text: str, *items: int) -> dict:
+    answers = [{"item": n, "applies": n in items, "reason": "as written"} for n in range(1, 6)]
+    return {"wish": text, "scope": "items", "items": answers}
+
+
+# The scripts' wishes, scoped as a careful reader scopes them.
+SCOPE = [
+    wish("Anna: I only fly nonstop, the flight we share included.", 1, 3),
+    wish("David: the cheapest fare for my own flights is fine.", 2),
+    wish("A quiet hotel in Madrid.", 4),
+    wish("A hotel with a pool in Lisbon.", LISBON),
 ]
+FIRST_FARES = ["1-01a", "2-01a", "3-01a", "4-01a", "5-01a"]  # the first fare of every item
+
+
+def present(*options: list[str]) -> dict:
+    return {
+        "options": [
+            {"fares": fares, "label": f"option {n}", "rationale": "as read", "gives_up": []}
+            for n, fares in enumerate(options, 1)
+        ],
+        "suggestions": [],
+    }
+
+
+EARLIER_AND_LATER = ["S3", "S4"]  # the suggestions of every date a day earlier, and a day later
+
+
+def pool_in_lisbon(alternative: str, fare: str, hotel: str) -> list[dict]:
+    """The Booking agent's proposing rule for the second act: one option, every item's first fare
+    and the hotel with a pool, and two suggestions of the list. It matches the request showing
+    the hotel under the code given, read from the hotel's plan, so a wrong code finds no rule."""
+    answer = present([*FIRST_FARES[:-1], alternative + fare])
+    answer["suggestions"] = EARLIER_AND_LATER
+    showing = f"{alternative}: {hotel},"
+    return [calls("booking-agent", [PROPOSING, showing], "present", answer, times=None)]
+
+
+def flights_later(seconds: float) -> list[dict]:
+    """The Planner's translation of a flights item, taking the seconds given: the stays' plans
+    come first."""
+    return [says("planner", [TRANSLATE_FLIGHTS], NO_TRANSLATION, times=None, delay_seconds=seconds)]
+
+
+def booking(proposing_seconds: float = 0) -> list[dict]:
+    """The Booking agent's rules: the scope above, and one option of every item's first fare,
+    the proposing turn taking the seconds given."""
+    return [
+        calls("booking-agent", [SCOPING], "scope", {"wishes": SCOPE}, times=None),
+        calls(
+            "booking-agent",
+            [PROPOSING],
+            "present",
+            present(FIRST_FARES),
+            times=None,
+            delay_seconds=proposing_seconds,
+        ),
+    ]
 
 
 def scripted(method: str, path: str, body=None) -> dict:
@@ -78,12 +142,27 @@ def script(rules: list[dict]) -> None:
 
 
 def also(rules: list[dict]) -> None:
-    """Add rules once the scenario knows what they must say, such as a proposal's id."""
+    """Add rules once the scenario knows what they must say, ahead of the ones loaded."""
     scripted("POST", "/rules", rules)
 
 
 def unanswered() -> list[dict]:
     return scripted("GET", "/requests")["unanswered"]
+
+
+# The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
+TURNS = {("scope",): "scope", ("present", "request_clarification"): "propose"}
+
+
+def booking_requests() -> list[str]:
+    """The turn of each request of the Booking agent answered so far, by the tools it offers;
+    a request offering other tools is named by them, and fails every test comparing turns."""
+    answered = scripted("GET", "/requests")["answered"]
+    return [
+        TURNS.get(tuple(sorted(r["tools"])), f"tools {r['tools']}")
+        for r in answered
+        if r["model"] == "booking-agent"
+    ]
 
 
 class Channel:
@@ -93,6 +172,7 @@ class Channel:
         self.broker = broker
         self.correlation_id = correlation_id or str(uuid4())
         self.arrived: asyncio.Queue[WireEvent] = asyncio.Queue()
+        self.passed: list[WireEvent] = []  # the events heard while waiting for another
 
     async def listen(self) -> None:
         for event_type in TO_THE_CUSTOMER:
@@ -104,16 +184,24 @@ class Channel:
 
     async def say(self, fact, **attributes: str) -> WireEvent:
         return await publish_fact(
-            self.broker, "IntegrationTests", fact, {"correlationid": self.correlation_id, **attributes}
-        )  # fmt: skip
+            self.broker,
+            "IntegrationTests",
+            fact,
+            {"correlationid": self.correlation_id, **attributes},
+        )
 
-    async def hear(self, patience: float = PATIENCE) -> WireEvent:
-        """The next event booking publishes for this workflow."""
-        return await asyncio.wait_for(self.arrived.get(), timeout=patience)
+    async def hear(self, *wanted: str, patience: float = PATIENCE) -> WireEvent:
+        """The next event of the workflow of a type wanted; the others are kept in `passed`."""
+        while True:
+            event = await asyncio.wait_for(self.arrived.get(), timeout=patience)
+            if event.type in wanted:
+                return event
+            self.passed.append(event)
 
-    async def hears_nothing_for(self, seconds: float) -> bool:
+    async def hears_none_of(self, *types: str, seconds: float) -> bool:
+        """Whether no event of these types arrives within the seconds given."""
         with suppress(TimeoutError):
-            await asyncio.wait_for(self.arrived.get(), timeout=seconds)
+            await self.hear(*types, patience=seconds)
             return False
         return True
 
@@ -141,13 +229,24 @@ async def open_channel():
         await connection.__aexit__(None, None, None)
 
 
+async def rows(query: str, *values) -> list[tuple]:
+    async with await psycopg.AsyncConnection.connect(os.environ["STATE_STORE_URL"]) as connection:
+        found = await connection.execute(query, values)
+        return await found.fetchall()
+
+
 async def trip_row(where: str, value) -> tuple | None:
     """A trip's row in PostgreSQL: its id, its status, and its version."""
-    async with await psycopg.AsyncConnection.connect(os.environ["STATE_STORE_URL"]) as connection:
-        found = await connection.execute(
-            f"SELECT id, state->>'status', version FROM trips WHERE {where} = %s", (value,)
-        )
-        return await found.fetchone()
+    found = await rows(f"SELECT id, state->>'status', version FROM trips WHERE {where} = %s", value)
+    return found[0] if found else None
+
+
+async def plans_of(trip_id: int) -> list[dict]:
+    """The plans recorded for a trip, each a state created with the Trip, in their order."""
+    found = await rows(
+        "SELECT state FROM plans WHERE (state->>'trip_id')::int = %s ORDER BY id", trip_id
+    )
+    return [state for (state,) in found]
 
 
 def audit_record() -> list[dict]:
@@ -156,5 +255,8 @@ def audit_record() -> list[dict]:
         return [json.loads(line) for line in record]
 
 
-def cheapest_rank(ready: WireEvent) -> int:
-    return min(ready.data["itineraries"], key=lambda i: i["total"]["amount"])["rank"]
+def of_trip(trip_id: int, event_type: str) -> list[dict]:
+    """The events of a type about one trip in the audit record, in the order recorded."""
+    return [
+        e for e in audit_record() if e["type"] == event_type and e["data"].get("trip_id") == trip_id
+    ]

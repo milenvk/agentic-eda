@@ -1,7 +1,7 @@
-# Chapter 3: the trip approval workflow, from the request to the approved itinerary.
+# Chapter 3: the trip of items, from the request to the approved option.
 # Kafka, PostgreSQL, the Booking agent on ADK with its Trip in the state store, the
-# LangGraph Itinerary Planner with its two suppliers, and the audit consumer. The demo
-# scripts stand in for the customer channel. See README.md for the walkthrough.
+# LangGraph Planner with its two suppliers, and the audit consumer. The demo scripts stand
+# in for the customer channel. See README.md for the walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -33,7 +33,11 @@ x-llm: &llm
     - "host.docker.internal:host-gateway"  # host-Ollama variant works on Linux too
 
 services:
-  # The booking context's agent: the Trip's one writer, reasoning only over the customer's reply.
+  # The booking context's agent: the Trip's one writer, with a model turn to read the wishes
+  # and one to choose the options. The reader's settings come from .env: the model
+  # (BOOKING_MODEL or LLM_MODEL, and their fallbacks), BOOKING_PROPOSING_CAP (the most
+  # alternatives shown to the proposing turn, 150 where unset), LLM_TEMPERATURE and
+  # LLM_REASONING_EFFORT (each sent only when set).
   booking-agent:
     <<: *llm
     restart: on-failure  # a process that ends with a failure is started again
@@ -60,6 +64,9 @@ services:
         required: false
 
   # Chapter 2's Planner, unchanged: it now answers the Booking agent instead of a script.
+  # The reader's settings come from .env: the model (PLANNER_MODEL or LLM_MODEL, and their
+  # fallbacks), PLANNER_RANK_ROWS (the most rows ranked by the model for an item, 60 where
+  # unset), LLM_TEMPERATURE and LLM_REASONING_EFFORT.
   planner:
     <<: *llm
     restart: on-failure  # a process that ends with a failure is started again
@@ -109,7 +116,7 @@ services:
       AUDIT_LOG: /data/audit.log
       FORCE_COLOR: "1"
     volumes:
-      - ./data:/data
+      - ${AUDIT_DIR:-./data}:/data  # the audit record's directory, ./data unless AUDIT_DIR is set
     depends_on:
       kafka:
         condition: service_healthy

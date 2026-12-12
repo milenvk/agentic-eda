@@ -221,9 +221,9 @@ def test_with_no_key_the_lines_are_said_to_be_listed_by_day():
     assert listing([]) == "The lines are listed by day."
 
 
-def test_with_one_key_the_lines_are_said_to_be_in_the_travellers_order_with_nothing_to_compare():
+def test_with_one_key_the_lines_are_said_to_be_in_the_parties_order_with_nothing_to_compare():
     assert listing(keys(("total", "lower"))) == (
-        "The lines are in the travellers' own order, as stated above: "
+        "The lines are in the parties' own order, as stated above: "
         "by total, lower first (in bands of 2 percent), "
         "then by price against convenience. You need not compare the lines' total. "
         "Change the order only for what the wishes ask beyond it."
@@ -232,7 +232,7 @@ def test_with_one_key_the_lines_are_said_to_be_in_the_travellers_order_with_noth
 
 def test_with_two_keys_the_sentence_names_both_in_their_order():
     assert listing(keys(("departure_time", "lower"), ("stops", "lower"))) == (
-        "The lines are in the travellers' own order, as stated above: "
+        "The lines are in the parties' own order, as stated above: "
         "by departure_time, lower first (in bands of 15 minutes), "
         "then by stops, lower first, then by price against convenience. "
         "You need not compare the lines' departure_time or stops. "

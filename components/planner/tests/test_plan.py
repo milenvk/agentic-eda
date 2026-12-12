@@ -65,7 +65,7 @@ async def test_the_plan_holds_the_ranked_rows_in_the_models_order_and_fare_then_
     assert first.label == "Put first for the wishes"
     assert (
         first.rationale
-        == "Ranked 1 of 16 by the model for the travellers' wishes. It gives up: nothing."
+        == "Ranked 1 of 16 by the model for the parties' wishes. It gives up: nothing."
     )
     assert numbers(second) == ("C1", "C1") and tickets_of(second) == 2  # mixed fares: two tickets
     assert second.rationale.endswith("It gives up: a stop each way.")
@@ -98,10 +98,10 @@ async def test_the_cheapest_the_fastest_and_the_best_value_are_always_in_the_pla
 
 
 SLOW_C1 = [*SLOTS[:2], ("C1", "WW", 1, 8, 20, 400), SLOTS[3]]  # C1 takes 20 hours
-# true whatever the travellers dismissed: a term dismissed costs nothing
+# true whatever the parties dismissed: a term dismissed costs nothing
 BEST_VALUE = (
     "The best price against convenience (travel time, stops and a bad hour, each unless "
-    "dismissed by the travellers) of every choice of flights on the dates asked for."
+    "dismissed by the parties) of every choice of flights on the dates asked for."
 )
 
 
@@ -129,7 +129,7 @@ async def test_the_best_value_is_the_first_by_price_against_convenience_with_the
         assert alternative.rationale == BEST_VALUE
 
 
-async def test_the_best_value_reads_no_ordering_key_of_the_travellers(model, airline, hotels):
+async def test_the_best_value_reads_no_ordering_key_of_the_parties(model, airline, hotels):
     """A key on the departure time frees its journeys from the cost of a bad hour in code's
     order, and L1 both ways would then be the best value (900 and 280 for its hours); the best
     value is taken without it: N2 both ways, 1,044 and 240."""
@@ -174,7 +174,7 @@ async def test_what_a_row_gives_up_is_kept_as_its_rationale_a_figure_and_all(
 
     first, second, third = plan.alternatives[:3]
     assert first.rationale == (
-        "Ranked 1 of 16 by the model for the travellers' wishes. It gives up: "
+        "Ranked 1 of 16 by the model for the parties' wishes. It gives up: "
         "it costs 120.00 more and lands at 20:00."
     )
     said = second.rationale.split(" It gives up: ", 1)[1]

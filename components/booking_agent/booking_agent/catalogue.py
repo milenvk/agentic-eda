@@ -1,0 +1,252 @@
+"""What a proposing turn shows, as data: every fare shown with its code, the alternatives cut
+to the cap, the list of suggestions with their codes, the combinations computed by code with
+their sums, and on a reopened trip the customer's earlier choice.
+
+The catalogue is built once for the turn, before its first request, so that every request of
+the turn shows the same fares though an offer lapses between them. The Trip's `present` reads
+the fares shown from it and refuses a fare on offer but not shown, `present` and
+`request_clarification` read the suggestions' codes from it, and the agent writes the request's
+text from it.
+
+The cut. The catalogue holds at most `cap` alternatives over all items, whatever their fares
+(`BOOKING_PROPOSING_CAP`, 150 by default). When the plans hold more, every item gets an equal
+share, an item with fewer alternatives than its share passes the remainder on, and an item's
+list is cut from the end of the Planner's order. The alternatives of code's four combinations,
+and on a reopened trip those of the earlier choice, are always kept with every fare on offer:
+they count within their item's share, and only where they alone pass it does the catalogue
+pass the cap. A fare is shown under the code of its place in the plan (`pricing.fare_code`),
+so a cut leaves gaps in the codes and changes none.
+"""
+
+import logging
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+
+from travel_agency.events.booking import Pick, Suggestion, TripRequirements
+from travel_agency.events.planning import Alternative
+
+from .combinations import Answers, Combination, Place
+from .pricing import Priced, Rejected, fare_code, offer_ids, price
+
+log = logging.getLogger(__name__)
+
+CAP = 150  # the most alternatives a proposing request shows, over all items
+
+# Code's four combinations, in the order shown, each by the name of its measure.
+CHEAPEST = "the cheapest"
+ON_DATES_ASKED = "the cheapest on the dates asked for"
+FASTEST = "the fastest"
+BEST_VALUE = "the one of best-value fares"
+
+
+@dataclass(frozen=True)
+class Shown:
+    """One alternative shown, by its place in its item's plan, with the fares shown of it."""
+
+    item: int
+    alternative: int  # its place in the plan, from 0
+    fares: tuple[int, ...]  # the places of the fares shown, from 0, in the plan's order
+
+    @property
+    def codes(self) -> tuple[str, ...]:
+        return tuple(fare_code(self.item, self.alternative, fare) for fare in self.fares)
+
+
+@dataclass(frozen=True)
+class Listed:
+    """A suggestion of the list, under its code."""
+
+    code: str  # S1, S2, ...
+    suggestion: Suggestion
+
+
+@dataclass(frozen=True)
+class Computed:
+    """A combination computed by code, shown already priced, under the name of every measure
+    answered by it."""
+
+    names: tuple[str, ...]  # of CHEAPEST, ON_DATES_ASKED, FASTEST and BEST_VALUE
+    priced: Priced
+
+
+@dataclass(frozen=True)
+class EarlierPick:
+    """A pick of the customer's earlier choice, with the place of the fare on offer holding its
+    supplier offer ids, or None when it is no longer offered."""
+
+    pick: Pick
+    place: Place | None
+
+    @property
+    def code(self) -> str | None:
+        """The code of that fare, or None."""
+        return None if self.place is None else fare_code(self.pick.item, *self.place)
+
+
+@dataclass(frozen=True)
+class Catalogue:
+    """What one proposing turn shows."""
+
+    shown: tuple[Shown, ...]  # by item, then in the Planner's order
+    suggestions: tuple[Listed, ...]
+    computed: tuple[Computed, ...]
+    earlier: tuple[EarlierPick, ...]  # empty unless the trip is reopened
+
+    def suggestion(self, code: str) -> Suggestion | None:
+        """The suggestion listed under a code, or None."""
+        return next((listed.suggestion for listed in self.suggestions if listed.code == code), None)
+
+
+def earlier_choice(
+    picks: Sequence[Pick],
+    plans: Mapping[int, Sequence[Alternative]],
+    on_offer: Mapping[int, Collection[Place]],
+) -> tuple[EarlierPick, ...]:
+    """Each pick of the earlier choice with the code of the first fare on offer, in the
+    Planner's order, holding its supplier offer ids, or with none."""
+    found = []
+    for pick in picks:
+        wanted = offer_ids(pick.fare)
+        places = sorted(on_offer.get(pick.item, ()))
+        alternatives = plans.get(pick.item, ())
+        same = (p for p in places if offer_ids(alternatives[p[0]].fares[p[1]]) == wanted)
+        found.append(EarlierPick(pick=pick, place=next(same, None)))
+    return tuple(found)
+
+
+def computed(
+    answers: Answers | None,
+    *,
+    requirements: TripRequirements,
+    plans: Mapping[int, Sequence[Alternative]],
+    on_offer: Mapping[int, Collection[Place]],
+    rejected: Rejected,
+    measures: Sequence[str] = (CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE),
+) -> tuple[Computed, ...]:
+    """Code's combinations of the measures named, in their order, each priced: one entry for
+    combinations coinciding, holding every name, and none for a rejected combination."""
+    if answers is None:
+        return ()
+    by_measure = {
+        CHEAPEST: answers.cheapest,
+        ON_DATES_ASKED: answers.cheapest_on_dates_asked,
+        FASTEST: answers.fastest,
+        BEST_VALUE: answers.best_value,
+    }
+    grouped: dict[tuple, list[str]] = {}
+    for name in measures:
+        combination: Combination | None = by_measure[name]
+        if combination is not None:
+            grouped.setdefault(combination.choices, []).append(name)
+    found = []
+    for choices, names in grouped.items():
+        codes = [fare_code(c.item, c.alternative, c.fare) for c in choices]
+        priced = price(
+            codes,
+            requirements=requirements,
+            plans=plans,
+            on_offer=on_offer,
+            rejected=rejected,
+        )
+        if isinstance(priced, Priced):
+            found.append(Computed(names=tuple(names), priced=priced))
+    return tuple(found)
+
+
+def shares(counts: Mapping[int, int], cap: int) -> dict[int, int]:
+    """Each item's share of the cap: equal, an item with fewer alternatives than its share
+    passing the remainder on, and a remainder left at the end going to the lowest numbers."""
+    left, room, share = dict(counts), cap, {}
+    while left:
+        each = room // len(left)
+        small = {item: count for item, count in left.items() if count <= each}
+        if not small:
+            break
+        for item, count in small.items():
+            share[item] = count
+            room -= count
+            del left[item]
+    if left:
+        each, extra = divmod(room, len(left))
+        for place, item in enumerate(sorted(left)):
+            share[item] = each + (1 if place < extra else 0)
+    return share
+
+
+def cut(
+    on_offer: Mapping[int, Collection[Place]],
+    *,
+    cap: int,
+    kept: Mapping[int, Collection[int]],
+) -> tuple[Shown, ...]:
+    """The alternatives shown, each with its fares on offer: an item's kept alternatives, and
+    then the others in the Planner's order up to its share."""
+    fares: dict[int, dict[int, list[int]]] = {}
+    for item, places in on_offer.items():
+        for alternative, fare in sorted(places):
+            fares.setdefault(item, {}).setdefault(alternative, []).append(fare)
+    share = shares({item: len(alternatives) for item, alternatives in fares.items()}, cap)
+    shown = []
+    for item in sorted(fares):
+        always = [a for a in fares[item] if a in set(kept.get(item, ()))]
+        others = [a for a in fares[item] if a not in always]
+        taken = set(always) | set(others[: max(share[item] - len(always), 0)])
+        shown += [Shown(item, a, tuple(fares[item][a])) for a in sorted(taken)]
+    return tuple(shown)
+
+
+def kept_alternatives(
+    earlier: Sequence[EarlierPick], combinations: Sequence[Computed] = ()
+) -> dict[int, set[int]]:
+    """The alternatives always kept, by item: those of the earlier choice still offered, and
+    those of the combinations computed by code."""
+    kept: dict[int, set[int]] = {}
+    for pick in earlier:
+        if pick.place is not None:
+            kept.setdefault(pick.pick.item, set()).add(pick.place[0])
+    for combination in combinations:
+        for choice in combination.priced.choices:
+            kept.setdefault(choice.item, set()).add(choice.alternative)
+    return kept
+
+
+def places_of(shown: Sequence[Shown]) -> dict[int, set[Place]]:
+    """The fares of a cut, by item."""
+    found: dict[int, set[Place]] = {}
+    for each in shown:
+        found.setdefault(each.item, set()).update((each.alternative, f) for f in each.fares)
+    return found
+
+
+def catalogue(
+    *,
+    on_offer: Mapping[int, Collection[Place]],
+    cap: int,
+    suggestions: Sequence[Suggestion],
+    computed: Sequence[Computed],
+    earlier: Sequence[EarlierPick],
+) -> Catalogue:
+    """The catalogue of a turn, from the fares on offer and what code computed."""
+    kept = kept_alternatives(earlier, computed)
+    shown = cut(on_offer, cap=cap, kept=kept)
+    counts = cut_words(on_offer, shown)
+    if counts:
+        log.info("the proposing request is cut to %d alternatives: %s", cap, counts)
+    return Catalogue(
+        shown=shown,
+        suggestions=tuple(Listed(f"S{n}", s) for n, s in enumerate(suggestions, 1)),
+        computed=tuple(computed),
+        earlier=tuple(earlier),
+    )
+
+
+def cut_words(on_offer: Mapping[int, Collection[Place]], shown: Sequence[Shown]) -> str:
+    """Each item cut, with how many of its alternatives on offer are shown, such as "item 1, 40
+    of 64 shown"; empty when the cap cut nothing."""
+    said = []
+    for item in sorted(on_offer):
+        offered = len({alternative for alternative, _ in on_offer[item]})
+        kept = sum(1 for each in shown if each.item == item)
+        if kept < offered:
+            said.append(f"item {item}, {kept} of {offered} shown")
+    return "; ".join(said)

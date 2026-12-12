@@ -73,9 +73,26 @@ def test_a_request_no_rule_fits_is_refused_and_recorded(client):
     assert refused.status_code == 500 and "no rule answers" in refused.text
     record = client.get("/requests").json()
     assert record["answered"] == []
-    assert record["unanswered"] == [
-        {"model": "booking-agent", "last_message": "The cheapest one, please.", "tools": []}
-    ]
+    (unanswered,) = record["unanswered"]
+    assert unanswered.pop("size") > 0
+    assert unanswered == {
+        "model": "booking-agent",
+        "last_message": "The cheapest one, please.",
+        "tools": [],
+        "messages": [{"role": "user", "content": "The cheapest one, please."}],
+    }
+
+
+def test_the_record_holds_every_message_and_the_requests_size_in_bytes(client):
+    client.put("/rules", json=[says("ok", model="a")])
+    messages = [{"role": "user", "content": "Café?"}, {"role": "user", "content": "Yes."}]
+    body = json.dumps({"model": "a", "messages": messages}, ensure_ascii=False).encode()
+
+    client.post("/v1/chat/completions", content=body, headers={"content-type": "application/json"})
+
+    (record,) = client.get("/requests").json()["answered"]
+    assert record["messages"] == messages
+    assert record["size"] == len(body)  # the bytes sent, not the characters
 
 
 def test_the_record_names_the_tools_a_component_offered(client):
@@ -122,3 +139,14 @@ def test_a_streamed_answer_is_refused(client):
     client.put("/rules", json=[says("ok", model="a")])
 
     assert ask(client, "a", "hello", stream=True).status_code == 400
+
+
+def test_a_rule_may_ask_for_a_text_in_the_last_message_only(client):
+    """A conversation's history repeats what was said before, so a rule about what is asked
+    now looks at the last message."""
+    client.put(
+        "/rules", json=[says("About the fee.", model="a", last_contains=["fee"], times=None)]
+    )
+
+    assert ask(client, "a", "What is your fee?").status_code == 200
+    assert ask(client, "a", "What is your fee?", "And the baggage?").status_code == 500

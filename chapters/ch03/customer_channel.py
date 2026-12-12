@@ -1,20 +1,24 @@
-"""The customer channel, as a script: it asks for a trip and replies in a customer's words.
+"""The customer channel, as a script: a request for a trip, and a typed request for each answer.
 
-Until the Front Desk arrives in chapter 4, this script writes `booking.TripRequested` and
-`booking.CustomerReplied` in booking's published language, and shows what booking publishes
-back. It speaks for one customer, whose id it states on every request and reply. The script
-generates the workflow's `correlationid` and matches every event by it; the trip's id it
-learns from `booking.TripCreated`, since the store assigns it, with the trip reference a
-customer is shown in place of the id.
+Until the Front Desk arrives in chapter 4, this script writes booking's requests in booking's
+published language (`booking.TripRequested`, then `booking.OptionSelectionRequested` or
+`booking.TripChangeRequested`) and shows what booking publishes back. It speaks for one
+customer, whose id it states on every request. The script generates the workflow's
+`correlationid` and matches every event by it; the trip's id it learns from
+`booking.TripCreated`, since the store assigns it, with the trip reference a customer is shown
+in place of the id. It also shows each `planning.PlanRequested` of the workflow, since the
+wishes of each item are the point of the first act.
 
-Run on its own, it is the demo's first act: one request, one proposal, one reply that approves
-an itinerary. The other acts import the channel from here and send their own replies.
+Run on its own, it is the demo's first act: the trip of Anna and David, five items with the
+wishes of both parties and a soft budget on everything, one proposal whose options say what
+they break, and a selection. The other acts import the channel and the trip from here.
 """
 
 import asyncio
 import sys
 from contextlib import suppress
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from uuid import uuid4
 
 from agentic_eda import console
@@ -23,75 +27,209 @@ from agentic_eda.connect import event_broker
 from agentic_eda.publishing import publish_fact
 from travel_agency import event_types
 from travel_agency.events.booking import (
-    CustomerReplied,
+    Budget,
+    Everything,
+    Items,
+    OptionSelectionRequested,
+    Participation,
+    Party,
     ProposalReady,
+    TripItem,
+    TripItinerary,
     TripRequested,
 )
-from travel_agency.events.planning import Money, OriginDestination, Stay
+from travel_agency.events.planning import (
+    FlightsWanted,
+    Money,
+    OriginDestination,
+    PlanRequested,
+    PriceLimit,
+    StayWanted,
+)
 
 SOURCE = "CustomerChannelScript"
 CUSTOMER_ID = 1  # the one customer every script speaks for
-PATIENCE = 300  # seconds to wait for one event; planning on a local model takes a while
+ANNA, DAVID = 1, 2  # the trip's two parties, one person each
+LISBON = 5  # the item of the stay in Lisbon
 
-# The events the channel reads, and the one that ends the conversation.
+# The wishes of both parties, in their own words: the scoping turn decides the items of each.
+WISHES = (
+    "Anna: I only fly nonstop, the flight we share included. David: the cheapest fare for "
+    "my own flights is fine. Both of us: a quiet hotel in Madrid, and a hotel with a pool in "
+    "Lisbon."
+)
+EVERYTHING_AT_MOST = 4500  # USD, a liking: a soft highest total on the whole trip
+# USD, a liking: the second act's highest total on the stay in Lisbon, below the price of every
+# hotel there with a pool on any date, so that the customer has a reason to raise it. The
+# integration gate checks both amounts on the simulators, on the trip of every week over two
+# years.
+LISBON_AT_MOST = 1000
+
+# The trip's days are counted from today, so the acts run on any day: booking refuses a trip
+# starting today or earlier, and the trip starts at least this many weeks ahead.
+WEEKS_AHEAD = 21
+SUNDAY = 6  # Anna's day of departure, as `date.weekday` numbers the days
+
+# How long the channel waits, in seconds, sized from the times measured on Claude Haiku 5.5:
+# a scoping turn took about 5 seconds; a plan about 12 seconds an item, the items planned at
+# once; a trip's scoping and proposing turns together 21 seconds at the median, 37 at the 90th
+# percentile, and 45 at the most (the run of the shipped prompts, 2026-12-12).
+TRIP_WITHIN = 60  # the request's answer, after the scoping turn
+PROPOSAL_WITHIN = 180  # a proposal, after the plans and the proposing turn
+ANSWER_WITHIN = 30  # an answer with no model turn: a selection, or a change
+TICK = 15  # seconds between two "still waiting" lines
+
+# The events the channel reads: booking's answers, and planning's requests and plans.
 TO_THE_CUSTOMER = [
     event_types.TRIP_CREATED,
     event_types.TRIP_REQUEST_REJECTED,
+    event_types.TRIP_CHANGED,
+    event_types.TRIP_ACTION_REFUSED,
     event_types.PROPOSAL_READY,
     event_types.CLARIFICATION_REQUESTED,
     event_types.ITINERARY_APPROVED,
-    event_types.ITINERARY_REJECTED,
-    event_types.TRIP_CHANGED,
+    event_types.PLAN_REQUESTED,
+    event_types.PLAN_PROPOSED,
 ]
-ENDS_THE_WORKFLOW = {event_types.TRIP_REQUEST_REJECTED, event_types.ITINERARY_APPROVED}
-# A rejection or a change sends the trip back to planning: the next thing to wait for is a proposal.
-BACK_TO_PLANNING = {event_types.ITINERARY_REJECTED, event_types.TRIP_CHANGED}
 
-# The customer's words that approve an itinerary by description rather than by number.
-APPROVAL = "The cheapest one, please."
-
-CITY_NAMES = {"NYC": "New York", "MAD": "Madrid", "LIS": "Lisbon"}
+CITY_NAMES = {"NYC": "New York", "LON": "London", "MAD": "Madrid", "LIS": "Lisbon"}
 
 # The demo's own output is the show; keep client libraries to real errors.
 console.quiet_client_logs()
 
 
-def lisbon_trip(conversation_id: str) -> TripRequested:
-    """The running example: New York to Lisbon for two, with three days in Madrid on the way."""
-    leaving = date.today() + timedelta(days=180)
-    return TripRequested(
+def the_trip(
+    conversation_id: str, *, lisbon_limit: bool = False, today: date | None = None
+) -> TripRequested:
+    """Anna, from New York, and David, from London, meet in Madrid and go on to Lisbon together,
+    each flying home eight days after Anna leaves: five items, every date fixed. The second act
+    adds a soft highest total on the stay in Lisbon alone."""
+    start = first_day(today)
+    trip = TripRequested(
         conversation_id=conversation_id,
         customer_id=CUSTOMER_ID,
-        origin_destinations=[
-            journey("NYC", "MAD", leaving),
-            journey("MAD", "LIS", leaving + timedelta(days=3)),
-            journey("LIS", "NYC", leaving + timedelta(days=7)),
+        parties=[
+            Party(party=ANNA, name="Anna", adults=1, children=[]),
+            Party(party=DAVID, name="David", adults=1, children=[]),
         ],
-        stays=[
-            Stay(city="MAD", check_in=leaving, check_out=leaving + timedelta(days=3), rooms=1),
-            Stay(city="LIS", check_in=leaving + timedelta(days=3), check_out=leaving + timedelta(days=7), rooms=1),  # fmt: skip
+        items=[
+            flights(1, [ANNA], journey("NYC", "MAD", start), journey("LIS", "NYC", start, 8)),
+            flights(2, [DAVID], journey("LON", "MAD", start, 1), journey("LIS", "LON", start, 8)),
+            flights(3, [ANNA, DAVID], journey("MAD", "LIS", start, 4)),
+            stay(4, "MAD", start, 1, 4),
+            stay(LISBON, "LIS", start, 4, 8),
         ],
-        adults=2,
-        children=[],
-        budget=Money(amount=3500, currency="USD"),
-        preferences="Quiet, walkable neighbourhoods. We would take a stop to save real money.",
-        car_class=None,
+        budgets=[budget(Everything(kind="everything"), EVERYTHING_AT_MOST)],
+        preferences=WISHES,
+    )
+    if lisbon_limit:
+        lisbon = budget(Items(kind="items", items=[LISBON]), LISBON_AT_MOST)
+        trip = trip.model_copy(update={"budgets": [*trip.budgets, lisbon]})
+    return trip
+
+
+def first_day(today: date | None = None) -> date:
+    """Anna's day of departure: the first Sunday at least `WEEKS_AHEAD` weeks from today. The
+    simulated prices change with the day and with the days of the week a trip covers (a
+    Saturday night lowers a return fare), so the trip keeps its days of the week."""
+    earliest = (today or datetime.now(UTC).date()) + timedelta(weeks=WEEKS_AHEAD)
+    return earliest + timedelta(days=(SUNDAY - earliest.weekday()) % 7)
+
+
+def journey(origin: str, destination: str, start: date, days: int = 0) -> OriginDestination:
+    """A journey departing the given number of days after the trip's first day."""
+    on = start + timedelta(days=days)
+    return OriginDestination(origin=origin, destination=destination, departure_date=on)
+
+
+def flights(number: int, parties: list[int], *journeys: OriginDestination) -> TripItem:
+    wanted = FlightsWanted(kind="flights", journeys=list(journeys))
+    return TripItem(item=number, wanted=wanted, parties=[Participation(party=p) for p in parties])
+
+
+def stay(number: int, city: str, start: date, check_in: int, check_out: int) -> TripItem:
+    """A stay for both parties, its nights counted in days after the trip's first day; booking
+    asks for a room for each party, as none is stated."""
+    wanted = StayWanted(
+        kind="stay",
+        city=city,
+        check_in=start + timedelta(days=check_in),
+        check_out=start + timedelta(days=check_out),
+    )
+    return TripItem(
+        item=number, wanted=wanted, parties=[Participation(party=ANNA), Participation(party=DAVID)]
     )
 
 
-def journey(origin: str, destination: str, on: date) -> OriginDestination:
-    return OriginDestination(origin=origin, destination=destination, departure_date=on)
+def budget(covers, at_most: int) -> Budget:
+    """A highest total in US dollars, a liking: an option may pass it, and says by how much."""
+    limit = PriceLimit(amount=Money(amount=Decimal(at_most), currency="USD"), firm=False)
+    return Budget(covers=covers, at_most=limit)
 
 
 def in_words(request: TripRequested) -> str:
     """The request as a customer would say it, before it becomes an event."""
-    legs = ", ".join(
-        f"{CITY_NAMES.get(j.origin, j.origin)} to {CITY_NAMES.get(j.destination, j.destination)}"
-        f" on {j.departure_date.day} {j.departure_date:%B %Y}"
-        for j in request.origin_destinations
+    names = {party.party: party.name for party in request.parties}
+    items = []
+    for item in request.items:
+        who = " and ".join(names[part.party] for part in item.parties)
+        wanted = item.wanted
+        if wanted.kind == "flights":
+            legs = ", then ".join(
+                f"{city(j.origin)} to {city(j.destination)} on {day_words(j.departure_date)}"
+                for j in wanted.journeys
+            )
+            items.append(f"  {item.item}. flights for {who}: {legs}")
+        else:
+            items.append(
+                f"  {item.item}. a stay in {city(wanted.city)} for {who}, "
+                f"{day_words(wanted.check_in)} to {day_words(wanted.check_out)}"
+            )
+    budgets = [
+        f"  budget {n}: {budget_words(request, b)}" for n, b in enumerate(request.budgets, 1)
+    ]
+    return "\n".join(
+        [
+            "the trip of Anna and David, five items:",
+            *items,
+            "Budgets:",
+            *budgets,
+            "Wishes:",
+            f"  {request.preferences}",
+        ]
     )
-    budget = f"{request.budget.amount:,.0f} {request.budget.currency}"
-    return f"{request.adults} adults, {legs}, with a budget of {budget}."
+
+
+def budget_words(request: TripRequested, budget: Budget) -> str:
+    covers = budget.covers
+    if covers.kind == "everything":
+        what = "everything"
+    else:
+        stays = {i.item: i.wanted for i in request.items if i.wanted.kind == "stay"}
+        what = ", ".join(
+            f"the stay in {city(stays[n].city)}" if n in stays else f"item {n}"
+            for n in covers.items
+        )
+    limit = budget.at_most
+    return (
+        f"at most {limit.amount.amount:,.0f} {limit.amount.currency} on {what}, {firmness(limit)}"
+    )
+
+
+def firmness(limit: PriceLimit) -> str:
+    return "a must" if limit.firm else "a liking"
+
+
+def city(code: str) -> str:
+    return CITY_NAMES.get(code, code)
+
+
+def day_words(on: date) -> str:
+    return f"{on.day} {on:%B %Y}"
+
+
+def money(value: Money) -> str:
+    return f"{value.amount:,.2f} {value.currency}"
 
 
 class Conversation:
@@ -101,6 +239,7 @@ class Conversation:
         self.broker = broker
         self.correlation_id = correlation_id or str(uuid4())
         self.arrived: asyncio.Queue[WireEvent] = asyncio.Queue()
+        self.passed: list[WireEvent] = []  # every event heard while waiting for another
 
     async def listen(self) -> None:
         for event_type in TO_THE_CUSTOMER:
@@ -118,73 +257,165 @@ class Conversation:
         console.show("PUBLISHED", event)
         return event
 
-    async def hear(self) -> WireEvent:
-        """The next event booking publishes for this workflow."""
-        waited = 0
+    async def hear(self, *wanted: str, within: float) -> WireEvent:
+        """The next event of the workflow of a type wanted. Every other event heard on the way
+        is shown, and a plan request with its wishes. Nothing wanted within the limit stops the
+        script, saying what it waited for: the system goes on, and the audit record has the
+        rest."""
+        waited = 0.0
         while True:
             try:
-                event = await asyncio.wait_for(self.arrived.get(), timeout=15)
+                event = await asyncio.wait_for(
+                    self.arrived.get(), timeout=min(TICK, within - waited)
+                )
             except TimeoutError:
-                waited += 15
-                if waited >= PATIENCE:
-                    console.success(f"nothing arrived in {PATIENCE} seconds; giving up.")
+                waited += TICK
+                if waited >= within:
+                    console.success(
+                        f"no {' or '.join(wanted)} arrived in {within:g} seconds; "
+                        "the script stops here."
+                    )
                     sys.exit(1)
                 print("Still waiting...", flush=True)
                 continue
             print(flush=True)
             console.show("RECEIVED", event)
-            return event
+            if event.type in wanted:
+                return event
+            self.passed.append(event)
+            if event.type == event_types.PLAN_REQUESTED:
+                print(
+                    "\n".join(plan_request_lines(PlanRequested.model_validate(event.data))),
+                    flush=True,
+                )
 
 
-def show_itineraries(ready: WireEvent) -> None:
-    proposal = ProposalReady.model_validate(ready.data)
-    print(f"  Proposal {proposal.proposal_reference}:")
-    for itinerary in proposal.itineraries:
-        total = itinerary.total
-        print(f"  {itinerary.rank}. {itinerary.label}: {total.amount:,.0f} {total.currency}")
+def plan_request_lines(request: PlanRequested) -> list[str]:
+    """A plan request as the script shows it: its item, its price range, and its wishes whole,
+    since the card clips them."""
+    lines = [f"  The plan request of item {request.item}:"]
+    if request.price is not None:
+        for name, limit in (
+            ("at least", request.price.at_least),
+            ("at most", request.price.at_most),
+        ):
+            if limit is not None:
+                lines.append(f"    price range: {name} {money(limit.amount)}, {firmness(limit)}")
+    lines += [f"    {line}" if line.strip() else "" for line in request.preferences.splitlines()]
+    return lines
 
 
-async def open_trip(conversation: Conversation) -> tuple[int, WireEvent] | None:
-    """Ask for the trip and wait for the first proposal; None when booking refused the request."""
-    request = lisbon_trip(conversation_id=str(uuid4()))
-    print(f"\nThe customer asks for: {in_words(request)}\n", flush=True)
+def proposal_lines(ready: ProposalReady) -> list[str]:
+    """A proposal as the script shows it: each option with its total, what it breaks, and its
+    picks, then the suggestions."""
+    lines = [f"  Proposal {ready.proposal_reference}:"]
+    for option in ready.itineraries:
+        lines.append(f"  {option.rank}. {option.label}: {money(option.total)}")
+        lines.append(f"       {option.rationale}")
+        if breaks_nothing(option):
+            lines.append("       breaks nothing")
+        if option.gives_up:
+            lines.append(f"       gives up: {'; '.join(option.gives_up)}")
+        for broken in option.broken_limits:
+            end = "at most" if broken.end == "at_most" else "at least"
+            lines.append(
+                f"       passes the soft limit of budget {broken.budget}, {end} "
+                f"{money(broken.limit)}, by {money(broken.by)}"
+            )
+        lines += [f"       {pick_words(pick)}" for pick in option.picks]
+    if ready.suggestions:
+        lines.append("  Suggestions:")
+        lines += [f"    {s.label}: {s.summary}" for s in ready.suggestions]
+    return lines
+
+
+def pick_words(pick) -> str:
+    """One pick in a line: the hotel or each journey's flights, the fare, and its total."""
+    offered, fare = pick.offered, pick.fare
+    if offered.kind == "stay":
+        hotel = f"{offered.hotel} ({offered.stars} stars)"
+        return f"item {pick.item}: {hotel}, {fare.rate_plan}, {money(fare.total)}"
+    journeys = []
+    for flown in offered.journeys:
+        first, last = flown.segments[0], flown.segments[-1]
+        stops = "nonstop" if len(flown.segments) == 1 else f"{len(flown.segments) - 1} stop(s)"
+        journeys.append(
+            f"{first.origin} {first.departs:%d %b %H:%M} to {last.destination}, {stops}"
+        )
+    return f"item {pick.item}: {'; '.join(journeys)}, {money(fare.total)}"
+
+
+def breaks_nothing(option: TripItinerary) -> bool:
+    return not option.gives_up and not option.broken_limits
+
+
+def choose(ready: ProposalReady) -> int:
+    """The rank of the first option breaking nothing. A model may propose none; the script then
+    says so and takes the first."""
+    for option in ready.itineraries:
+        if breaks_nothing(option):
+            return option.rank
+    print(
+        "  Every option of the proposal breaks something, so the customer takes the first.",
+        flush=True,
+    )
+    return ready.itineraries[0].rank
+
+
+def selection(ready: ProposalReady, rank: int) -> OptionSelectionRequested:
+    return OptionSelectionRequested(
+        trip_id=ready.trip_id, customer_id=CUSTOMER_ID, proposal=ready.proposal, rank=rank
+    )
+
+
+async def open_trip(conversation: Conversation, request: TripRequested) -> WireEvent | None:
+    """Ask for the trip; `booking.TripCreated`, or None when booking refused the request."""
+    print(f"\nThe customer asks for {in_words(request)}\n", flush=True)
     await conversation.say(request)
     print("\nNothing is blocked; waiting for booking's answer...\n", flush=True)
-    answer = await conversation.hear()
-    if answer.type == event_types.TRIP_REQUEST_REJECTED:
-        console.success("booking refused the request, and no itinerary was planned for it.")
-        return None
-    trip_id = answer.data["trip_id"]
-    reference = answer.data["trip_reference"]
-    console.success(f"the trip is {trip_id}, shown to the customer as {reference}: the store assigned the id, booking announced it.")  # fmt: skip
-    ready = await conversation.hear()
-    show_itineraries(ready)
-    return trip_id, ready
-
-
-async def converse(conversation: Conversation, trip_id: int, ready: WireEvent, replies: list[str]) -> WireEvent | None:  # fmt: skip
-    """Send the replies one by one, each once the previous outcome is in; the approval, or None."""
-    question = None  # the question the next reply answers, when booking asked one
-    for words in replies:
-        print(f'\nThe customer replies: "{words}"\n', flush=True)
-        reply = CustomerReplied(trip_id=trip_id, customer_id=CUSTOMER_ID, proposal_id=ready.data["proposal_id"], words=words, answering=question)  # fmt: skip
-        await conversation.say(reply, caused_by=ready.id)
-        outcome = await conversation.hear()
-        question = outcome.data["question"] if outcome.type == event_types.CLARIFICATION_REQUESTED else None  # fmt: skip
-        if outcome.type in BACK_TO_PLANNING:
-            print("\nBack to planning; waiting for the next proposal...\n", flush=True)
-            ready = await conversation.hear()
-            show_itineraries(ready)
-        if outcome.type in ENDS_THE_WORKFLOW:
-            return outcome
-    console.success("the customer ran out of replies before approving.")
-    return None
-
-
-def approved(outcome: WireEvent) -> None:
-    console.success(
-        f"itinerary {outcome.data['rank']} of proposal {outcome.data['proposal_id']} is approved."
+    answer = await conversation.hear(
+        event_types.TRIP_CREATED, event_types.TRIP_REQUEST_REJECTED, within=TRIP_WITHIN
     )
+    if answer.type == event_types.TRIP_REQUEST_REJECTED:
+        console.success(f"booking refused the request: {answer.data['reason']}.")
+        return None
+    console.success(
+        f"the trip is {answer.data['trip_id']}, shown to the customer as "
+        f"{answer.data['trip_reference']}: the store assigned the id, booking announced it."
+    )
+    return answer
+
+
+async def proposed(conversation: Conversation) -> ProposalReady | None:
+    """Wait for the next proposal, showing the plan requests and the plans on the way; None
+    when booking asks a question instead."""
+    print("\nWaiting for the plans and the proposal...\n", flush=True)
+    event = await conversation.hear(
+        event_types.PROPOSAL_READY, event_types.CLARIFICATION_REQUESTED, within=PROPOSAL_WITHIN
+    )
+    if event.type == event_types.CLARIFICATION_REQUESTED:
+        console.success(
+            f"booking asks a question ({event.data['cause']}): {event.data['question']}"
+        )
+        return None
+    ready = ProposalReady.model_validate(event.data)
+    print("\n".join(proposal_lines(ready)), flush=True)
+    return ready
+
+
+async def select(conversation: Conversation, ready: ProposalReady) -> WireEvent:
+    """Select an option of the proposal, and wait for booking's answer."""
+    rank = choose(ready)
+    print(f"\nThe customer selects option {rank} of {ready.proposal_reference}.\n", flush=True)
+    await conversation.say(selection(ready, rank))
+    answer = await conversation.hear(
+        event_types.ITINERARY_APPROVED, event_types.TRIP_ACTION_REFUSED, within=ANSWER_WITHIN
+    )
+    if answer.type == event_types.ITINERARY_APPROVED:
+        console.success(f"option {rank} of {answer.data['proposal_reference']} is approved.")
+    else:
+        console.success(f"booking refused the selection: {answer.data['reason']}.")
+    return answer
 
 
 async def hang_up(listening: asyncio.Task) -> None:
@@ -195,29 +426,27 @@ async def hang_up(listening: asyncio.Task) -> None:
 
 
 def row_command(trip_id: int) -> str:
-    return f"docker compose exec postgres psql -U agency -c \"select id, state->>'status' as status, version from trips where id = {trip_id}\""  # fmt: skip
+    query = f"select id, state->>'status' as status, version from trips where id = {trip_id}"
+    return f'docker compose exec postgres psql -U agency -c "{query}"'
 
 
 async def main() -> None:
-    # Booking answers a request within a second, before a fresh subscription has settled, so
+    # Booking answers a request within seconds, before a fresh subscription has settled, so
     # the channel asks for history: it then reads what was published while it was joining.
     async with event_broker(SOURCE, start="beginning") as broker:
         conversation = Conversation(broker)
         await conversation.listen()
         listening = asyncio.create_task(broker.run())
 
-        opened = await open_trip(conversation)
-        if opened is None:
-            return
-        trip_id, ready = opened
-        outcome = await converse(conversation, trip_id, ready, [APPROVAL])
-        if outcome is not None:
-            approved(outcome)
+        created = await open_trip(conversation, the_trip(conversation_id=str(uuid4())))
+        ready = None if created is None else await proposed(conversation)
+        if ready is not None:
+            await select(conversation, ready)
             print(
                 f"\nThe whole workflow, in the audit record:\n"
                 f"  grep {conversation.correlation_id} data/audit.log | wc -l\n"
-                f"\nThe trip, in PostgreSQL:\n"
-                f"  {row_command(trip_id)}\n",
+                f"\nThe trip, in PostgreSQL, with its version:\n"
+                f"  {row_command(ready.trip_id)}\n",
                 flush=True,
             )
         await hang_up(listening)

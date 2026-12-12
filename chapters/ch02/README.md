@@ -19,7 +19,7 @@ MCP), and the audit consumer ([components/audit_consumer](../../components/audit
 The demo scripts stand in for the Booking agent, planning's caller, until it arrives in
 chapter 3.
 
-Where to read the code, in the order the chapter teaches it:
+Where to read the code, in the chapter's order:
 
 - [agent.py](../../components/planner/planner/agent.py): the LangGraph
   graph, knowing nothing of events; and
@@ -37,8 +37,12 @@ Where to read the code, in the order the chapter teaches it:
 The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, follow
 [its Setup section](../ch01/README.md#setup) first.
 
+The acts' dates are counted from today: the running example starts on the first Monday at least
+21 weeks ahead, and the third act's trips on the first Friday at least 28 weeks ahead, so the
+dates are never past and keep their days of the week, on which the simulated prices depend.
+
 The Planner asks its model for a typed answer at most twice per request, for flights and
-for a stay alike: the translation of the travellers' wishes into filters and orderings for
+for a stay alike: the translation of the parties' wishes into filters and orderings for
 code to run, and the ranking of the choices left by code (choices of flights, or of a hotel
 and dates). Its model is the one named in `.env`: `PLANNER_MODEL`, or `LLM_MODEL` where it
 is not set. The book's measurements of the Planner's two steps were made on Claude Haiku 5.5
@@ -140,7 +144,7 @@ Observe in the watch terminal, in order:
    same fares, and groups them into choices of flights, each with every fare still open. The three journeys make
    about 4,700 candidates and 500 choices of flights, more than the 60 ranked well by an LLM
    (`PLANNER_RANK_ROWS`), so code keeps every choice beaten by no other: a choice is beaten
-   when another is as good on every concern of the travellers (the price, the time
+   when another is as good on every concern of the parties (the price, the time
    travelling, the stops, an early or late hour, the days moved, the nights, the fare's
    flexibility, and how far each of their likings is missed) and better on one. No liking is
    applied as a cutoff, so a flight half an hour outside a liking at a much lower price is
@@ -148,7 +152,7 @@ Observe in the watch terminal, in order:
    how many. The rank node
    asks the LLM to order them, best first, each in a fare of its choice, named by the
    code listed beside the fare (such as `R07b`, one code a choice of flights). Code lists them
-   in the travellers' own order where the wishes state one ("the cheaper the better", say),
+   in the parties' own order where the wishes state one ("the cheaper the better", say),
    so that the LLM never has to find the lowest of many totals, and by day otherwise. The LLM
    says in words what each of its choices gives up, and its words become the alternative's
    rationale; the flights, the times, and the prices beside them are code's. The stays
@@ -177,15 +181,15 @@ Observe in the watch terminal, in order:
    items, and a plan of near copies of its first alternative would give it nothing to choose
    from. An alternative is one choice of flights, stated once, with up to four of its fares,
    each with its own total. First comes the fare ranked by the LLM; for a choice placed by
-   code, the fare breaking the fewest of the travellers' likings, then the cheapest; for a
+   code, the fare breaking the fewest of the parties' likings, then the cheapest; for a
    choice placed for a mark below, the fare holding that mark. Then come any fares marked as
    the cheapest, the fastest, or the best value on the dates asked for (the best value is the
-   best price against the travel time, the stops, and a bad hour, whatever the travellers'
-   own ordering, and any of those three dismissed by the travellers costs nothing). Then come
+   best price against the travel time, the stops, and a bad hour, whatever the parties'
+   own ordering, and any of those three dismissed by the parties costs nothing). Then come
    the fares beaten by no other on the likings broken, the total, and the flexibility. Those three marks are always among the fares, and one
    fare may hold several, so a choice ranked in one fare and the cheapest in another is one
    alternative holding both. Each fare is
-   also marked with the travellers' likings broken by it and kept by another of its fares, and
+   also marked with the parties' likings broken by it and kept by another of its fares, and
    the alternative with those broken by all of them. A fare's flights are one ticket or
    several, and its journeys may be flown by different airlines: each airline's price
    changes from day to day, so the cheapest way to fly is often two airlines' tickets, such

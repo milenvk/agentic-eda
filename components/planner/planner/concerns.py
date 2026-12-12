@@ -1,4 +1,4 @@
-"""The travellers' concerns, and the cut keeping every choice beaten by no other.
+"""The parties' concerns, and the cut keeping every choice beaten by no other.
 
 Where more rows are open than PLANNER_RANK_ROWS, code chooses the rows shown to the ranking.
 A cutoff at a liking, or the best by one ordering, loses the choice worth a trade: a flight
@@ -8,9 +8,9 @@ by no other, where a choice is beaten when another is as good on every concern a
 one. The choices left are known as the skyline, or the Pareto front.
 
 The concerns, each measured so that lower is better: the specialist's own, the price first
-(`Facts.concerns`, without the terms dismissed by the travellers); one for each soft
+(`Facts.concerns`, without the terms dismissed by the parties); one for each soft
 predicate, measured by its miss, how far a choice is from passing it; and one for each order
-key of the travellers not repeating a concern of the specialist.
+key of the parties not repeating a concern of the specialist.
 
 A row is kept whole where one of its variants is beaten by no other. Where such rows number
 more than the limit, the limit is filled with the row of the best choice on each concern in
@@ -28,7 +28,7 @@ from .fields import ordinal
 from .wishes import OrderKey, Predicate, Wishes
 
 MISSED = "how far each soft requirement is missed"  # the name of each soft predicate's concern
-ORDERING = "the travellers' own ordering"  # the name of each order key's concern
+ORDERING = "the parties' own ordering"  # the name of each order key's concern
 
 
 @dataclass

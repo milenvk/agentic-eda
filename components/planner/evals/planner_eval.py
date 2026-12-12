@@ -1,7 +1,7 @@
 """How often the Planner's real graph puts the right answer first, on the simulators' offers
 and the model named by the environment.
 
-Each case of `planner_cases.py` is a traveller's words about one item, with the rule of the
+Each case of `planner_cases.py` is a party's words about one item, with the rule of the
 right answer and a judge in code. Before any model is asked, the evaluation fixes each case's
 right answers by brute force over every candidate offered by the simulators for the item:
 every way of flying the journeys built from every offer of the window (one ticket or several,
@@ -34,7 +34,7 @@ does not is a fault of the Planner's code or of the case. Chapter 2's gate runs 
 case.
 
 The gem cases (`planner_cases.GEMS`), chosen by `--set gems`, or by `--set all` with the
-others, have right answers just outside the travellers' liking or away from the cheapest,
+others, have right answers just outside the parties' liking or away from the cheapest,
 each with more rows open than ranked: a cutoff at the liking, or the best rows by one
 ordering, would lose them before the ranking. Chapter 2's gate checks that their dry run
 makes the cut in each and finds every right answer first. `--set cases`, the default, runs

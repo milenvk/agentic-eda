@@ -23,7 +23,7 @@ TRIP = {
     "kind": "flights",
     "origin": "New York (JFK)",
     "destination": "Lisbon",
-    "travelers": 2,
+    "people": 2,
     "duration": "one week",
     "departing": "in two weeks",
     "notes": "Three days in Madrid on the way out.",

@@ -6,12 +6,21 @@ pull one workflow out of the record afterwards.
 """
 
 import asyncio
-from datetime import date
+from datetime import date, timedelta
 
-from request_trip import SOURCE, at_most, journey, new_trip_id, plan_request, request_plans, show_plans, wishes
+from request_trip import FRIDAY, SOURCE, ahead, at_most, journey, new_trip_id, plan_request, request_plans, show_plans, wishes
 
 from agentic_eda.connect import event_broker
 from travel_agency.events.planning import Child, FlightsWanted, PlanRequested, StayWanted
+
+
+def first_day() -> date:
+    """The Friday the two trips are counted from, at least 28 weeks from today."""
+    return ahead(FRIDAY, weeks=28)
+
+
+def day(n: int) -> date:
+    return first_day() + timedelta(days=n)
 
 
 def nairobi_trip() -> list[PlanRequested]:
@@ -19,11 +28,11 @@ def nairobi_trip() -> list[PlanRequested]:
     flights = FlightsWanted(
         kind="flights",
         journeys=[
-            journey("SAO", "NBO", date(2027, 7, 2), window=2),  # the price matters, the day less
-            journey("NBO", "SAO", date(2027, 7, 9), window=2),
+            journey("SAO", "NBO", day(0), window=2),  # the price matters, the day less
+            journey("NBO", "SAO", day(7), window=2),
         ],
     )
-    stay = StayWanted(kind="stay", city="NBO", check_in=date(2027, 7, 2), check_out=date(2027, 7, 9), rooms=1)  # fmt: skip
+    stay = StayWanted(kind="stay", city="NBO", check_in=day(0), check_out=day(7), rooms=1)
     return [
         plan_request(trip_id, 1, flights, 1, wishes("Price matters more than speed."), []),
         plan_request(trip_id, 2, stay, 1, wishes("Close to wildlife, somewhere calm."), [], at_most(1500)),  # fmt: skip
@@ -36,13 +45,13 @@ def sydney_trip() -> list[PlanRequested]:
     flights = FlightsWanted(
         kind="flights",
         journeys=[
-            journey("TYO", "SYD", date(2027, 7, 3)),
-            journey("SYD", "AKL", date(2027, 7, 7)),
-            journey("AKL", "TYO", date(2027, 7, 11)),
+            journey("TYO", "SYD", day(1)),
+            journey("SYD", "AKL", day(5)),
+            journey("AKL", "TYO", day(9)),
         ],
     )
-    sydney = StayWanted(kind="stay", city="SYD", check_in=date(2027, 7, 3), check_out=date(2027, 7, 7), rooms=1)  # fmt: skip
-    auckland = StayWanted(kind="stay", city="AKL", check_in=date(2027, 7, 7), check_out=date(2027, 7, 11), rooms=1)  # fmt: skip
+    sydney = StayWanted(kind="stay", city="SYD", check_in=day(1), check_out=day(5), rooms=1)
+    auckland = StayWanted(kind="stay", city="AKL", check_in=day(5), check_out=day(9), rooms=1)
     return [
         plan_request(trip_id, 1, flights, 2, wishes("Nonstop flights only."), family),
         plan_request(trip_id, 2, sydney, 2, wishes("Near the water, nothing noisy at night."), family),  # fmt: skip

@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 unset KAFKA_NUM_PARTITIONS  # the gate checks the default count
 
 compose=(docker compose -f compose.integration.yaml)
-components=(booking-agent itinerary-planner audit-consumer scripted-llm)
+components=(booking-agent planner audit-consumer scripted-llm)
 
 finish() {
     status=$?
@@ -53,54 +53,88 @@ wait_until_subscribed() {
     done
 }
 
+now() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
+}
+
 "${compose[@]}" --profile tests build
 "${compose[@]}" up -d --wait
 wait_until_subscribed booking-agent BookingAgent
-wait_until_subscribed itinerary-planner ItineraryPlannerAgent
+wait_until_subscribed planner PlannerAgent
 wait_until_subscribed audit-consumer AuditConsumer
 
-echo "== the trip workflow"
+echo "== the four acts"
 phase workflow
 
-echo "== a replica paused past its session timeout, beside a second replica"
+echo "== the acts' fixed amounts on the trip of every week over two years"
+phase amounts
+
+echo "== five answers of one trip delivered at once"
+phase five_requested
+booking=$(replicas_of booking-agent)
+docker pause "$booking"  # the Planner answers while the agent is paused
+phase five_answered
+docker unpause "$booking"
+unpaused=$(now)
+phase five_settled
+# Whether the five activations met at the store depends on how the client handed them out
+# after the pause: one refused commit or several, or none. It is reported, not required.
+rerun="the activation runs again on the committed state"
+if docker logs --since "$unpaused" "$booking" 2>&1 | grep "$rerun" > /dev/null; then
+    echo "the store refused a commit of a settled answer, and its activation ran again"
+else
+    echo "the five answers were recorded one after another, with no commit refused"
+fi
+
+echo "== a replica paused past its session timeout in a proposing turn, beside a second replica"
 # The chapter runs one Booking agent. A second one joins here, after the first has created
 # the tables, so that the group has somebody to give the paused replica's partitions to.
 "${compose[@]}" up -d --no-recreate --scale booking-agent=2 --wait
 wait_until_subscribed booking-agent BookingAgent
 sleep 5  # the group settles on who reads which partition
-since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+phase before_the_change
+# `now` writes the time to the second: a second's wait keeps the plans of the phase before out
+# of the lines read below, so that only the change's plan can choose the replica.
+sleep 1
+since=$(now)
 phase before_the_pause
-sleep 3  # one replica has the reply by now and waits for its model
-reading=""
-for replica in $(replicas_of booking-agent); do
-    if docker logs --since "$since" "$replica" 2>&1 | grep "booking.CustomerReplied" > /dev/null; then
-        reading=$replica
-    fi
+# The change plans one item again, and its plan reaches one replica, which runs the turn.
+turning=""
+for _ in $(seq 1 30); do
+    for replica in $(replicas_of booking-agent); do
+        if docker logs --since "$since" "$replica" 2>&1 | grep "PlanProposed" > /dev/null; then
+            turning=$replica
+        fi
+    done
+    [ -n "$turning" ] && break
+    sleep 1
 done
-if [ -z "$reading" ]; then
-    echo "no Booking agent replica received the reply"
+if [ -z "$turning" ]; then
+    echo "no Booking agent replica received the plan of the change"
     exit 1
 fi
-docker pause "$reading"
+sleep 2  # the replica has the plan by now and waits for its model
+docker pause "$turning"
 sleep 30  # longer than the session timeout: the group gives its partitions to the other replica
-docker unpause "$reading"
-unpaused=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+docker unpause "$turning"
+unpaused=$(now)
 # Back from its pause, the replica finds the trip committed by the other one, runs the
-# activation again, and finds the reply handled.
-wait_for "$reading" "the activation runs again on the committed state"
-wait_for "$reading" "BookingAgent is subscribed and waiting for events" "$unpaused"
+# activation again, and finds the plan handled. Only its lines since the pause count: the
+# five answers above logged the same line.
+wait_for "$turning" "the activation runs again on the committed state" "$unpaused"
+wait_for "$turning" "BookingAgent is subscribed and waiting for events" "$unpaused"
 sleep 5  # the group settles on who reads which partition
 phase after_the_pause
 # The replica consumes again: a trip's booking and planning events reach different replicas,
 # so the trip opened by the last phase gave each replica something to receive.
-if ! docker logs --since "$unpaused" "$reading" 2>&1 | grep "RECEIVED" > /dev/null; then
+if ! docker logs --since "$unpaused" "$turning" 2>&1 | grep "RECEIVED" > /dev/null; then
     echo "the replica received nothing after its pause"
     exit 1
 fi
 # Whether the group also refused a commit of the replica depends on which came first once it
 # ran again: its finished activation or its return to the group. Either is fine, so it is
 # reported and not required.
-if docker logs --since "$unpaused" "$reading" 2>&1 | grep "could not commit its finished events" > /dev/null; then
+if docker logs --since "$unpaused" "$turning" 2>&1 | grep "could not commit its finished events" > /dev/null; then
     echo "the group refused the replica's commit, and its loop went on"
 else
     echo "the replica returned to the group before it had anything to commit"

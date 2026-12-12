@@ -11,7 +11,8 @@ items of a trip, like two trips, never wait for each other.
 
 import asyncio
 import time
-from datetime import date
+from collections.abc import Sequence
+from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
 from agentic_eda import console
@@ -35,6 +36,8 @@ from travel_agency.events.planning import (
 SOURCE = "RequestTripScript"
 SHOWN = 5  # the alternatives listed of each plan, each with its fares; the audit record holds every one
 
+MONDAY, FRIDAY = 0, 4  # as `date.weekday` numbers the days
+
 # The demo's own output is the show; keep client libraries to real errors.
 console.quiet_client_logs()
 
@@ -45,21 +48,31 @@ def lisbon_trip() -> list[PlanRequested]:
     Three items: the flights of three journeys, and a stay in each city.
     """
     trip_id = new_trip_id()
+    first = ahead(MONDAY, weeks=21)
+    madrid_day, lisbon_day, home_day = (first + timedelta(days=n) for n in (0, 3, 7))
     flights = FlightsWanted(
         kind="flights",
         journeys=[
-            journey("NYC", "MAD", date(2027, 5, 10)),
-            journey("MAD", "LIS", date(2027, 5, 13)),
-            journey("LIS", "NYC", date(2027, 5, 17)),
+            journey("NYC", "MAD", madrid_day),
+            journey("MAD", "LIS", lisbon_day),
+            journey("LIS", "NYC", home_day),
         ],
     )
-    madrid = StayWanted(kind="stay", city="MAD", check_in=date(2027, 5, 10), check_out=date(2027, 5, 13), rooms=1)  # fmt: skip
-    lisbon = StayWanted(kind="stay", city="LIS", check_in=date(2027, 5, 13), check_out=date(2027, 5, 17), rooms=1)  # fmt: skip
+    madrid = StayWanted(kind="stay", city="MAD", check_in=madrid_day, check_out=lisbon_day, rooms=1)  # fmt: skip
+    lisbon = StayWanted(kind="stay", city="LIS", check_in=lisbon_day, check_out=home_day, rooms=1)  # fmt: skip
     return [
         plan_request(trip_id, 1, flights, 2, wishes("We would take a stop to save real money."), []),  # fmt: skip
         plan_request(trip_id, 2, madrid, 2, wishes("Quiet, walkable neighbourhoods."), []),
         plan_request(trip_id, 3, lisbon, 2, wishes("Quiet, walkable neighbourhoods."), []),
     ]
+
+
+def ahead(weekday: int, weeks: int, today: date | None = None) -> date:
+    """The first day of this day of the week at least `weeks` weeks from today. A trip's days are
+    counted from today, so the demo runs on any day; the simulated prices change with the day
+    and with the days of the week a trip covers, so a trip keeps its days of the week."""
+    earliest = (today or datetime.now(UTC).date()) + timedelta(weeks=weeks)
+    return earliest + timedelta(days=(weekday - earliest.weekday()) % 7)
 
 
 def plan_request(trip_id, item, wanted, adults, preferences, children, price=None) -> PlanRequested:
@@ -80,11 +93,24 @@ def at_most(amount: int, currency: str = "USD") -> PriceRange:
     return PriceRange(at_most=PriceLimit(amount=Money(amount=amount, currency=currency), firm=False))
 
 
-def wishes(*for_the_item: str) -> str:
+def wishes(*for_the_item: str, across: Sequence[str] = ()) -> str:
     """The preferences text, composed as booking composes it from chapter 3: the wishes that
-    apply to this item, then the wishes judged across the whole trip."""
-    numbered = "\n".join(f"{n}. {wish}" for n, wish in enumerate(for_the_item, start=1))
-    return f"Wishes for this item:\n{numbered}\n\nWishes for the whole trip:\nNone."
+    apply to this item, numbered, or the sentence that none applies; then, where there are any,
+    the wishes judged across the whole trip."""
+    if for_the_item:
+        parts = ["The parties' wishes that apply to this item:\n" + numbered(for_the_item)]
+    else:
+        parts = ["No wish of the parties applies to this item."]
+    if across:
+        parts.append(
+            "The parties' wishes that are judged across the whole trip, not on one item "
+            "alone:\n" + numbered(across)
+        )
+    return "\n\n".join(parts)
+
+
+def numbered(wishes: Sequence[str]) -> str:
+    return "\n".join(f"  {n}. {wish}" for n, wish in enumerate(wishes, start=1))
 
 
 def journey(

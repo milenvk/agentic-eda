@@ -33,6 +33,6 @@ def test_the_running_example_is_the_trip_chapter_1_opens_with():
     assert "item" not in TRIP  # from chapter 2 on, `item` is the item's number within its trip
     assert TRIP["origin"] == "New York (JFK)"
     assert TRIP["destination"] == "Lisbon"
-    assert TRIP["travelers"] == 2
+    assert TRIP["people"] == 2
     assert TRIP["duration"] == "one week"
     assert "Madrid" in TRIP["notes"]

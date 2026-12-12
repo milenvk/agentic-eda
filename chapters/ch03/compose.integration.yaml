@@ -52,7 +52,7 @@ services:
       dockerfile: components/planner/Dockerfile
     environment:
       <<: *scripted-llm
-      LLM_MODEL: openai/itinerary-planner
+      LLM_MODEL: openai/planner
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
@@ -107,6 +107,9 @@ services:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
       SCRIPTED_LLM_URL: http://scripted-llm:8000
       AUDIT_LOG: /data/audit.log
+      # The simulators, asked directly for the acts' fixed amounts on the trips of many days.
+      AIRLINE_URL: http://airline-reservation-system:8000
+      HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
     volumes:
       - .:/chapter:ro
       - audit-record:/data:ro

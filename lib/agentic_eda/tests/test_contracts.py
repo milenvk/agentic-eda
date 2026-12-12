@@ -178,7 +178,7 @@ def test_a_contracts_meanings_are_its_docstrings_and_descriptions_as_text():
         amount: float
         currency: str = Field(description="ISO 4217 code, such as USD.")
 
-    class Traveller(BaseModel):  # nothing is said about it, so it has no lines of its own
+    class Person(BaseModel):  # nothing is said about it, so it has no lines of its own
         age: int
 
     @event("planning.Asked", order_per="trip_id")
@@ -188,12 +188,12 @@ def test_a_contracts_meanings_are_its_docstrings_and_descriptions_as_text():
         trip_id: str
         note: str | None  # a plain value with no description is left out
         budget: Budget | None = Field(description="Null means no limit.")
-        travellers: list[Traveller]
+        people: list[Person]
 
     assert meanings_of(Asked).splitlines() == [
         "Asked: Someone asks for a plan.",
         "  budget (Budget or null): Null means no limit.",
-        "  travellers (list of Traveller)",  # named, so the way to the class is stated
+        "  people (list of Person)",  # named, so the way to the class is stated
         "Budget: An amount in one currency.",
         "  currency: ISO 4217 code, such as USD.",
     ]

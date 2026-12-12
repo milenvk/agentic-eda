@@ -27,7 +27,7 @@ from ..event_types import (
     TRIP_REQUEST_REJECTED,
     TRIP_REQUESTED,
 )
-from .planning import Alternative, Child, Money, Wanted
+from .planning import Child, Fare, Money, Offered, PriceLimit, Wanted
 
 TRIP_ID = Field(description="Identifies the trip across all of its events. Assigned by the store.")
 CUSTOMER_ID = Field(description="The customer the trip belongs to.")
@@ -38,12 +38,12 @@ REQUIREMENTS_REVISION = Field(
 
 
 class Party(BaseModel):
-    """Travellers who always move together, numbered within the trip."""
+    """One or more people who always move together, numbered within the trip."""
 
     party: int = Field(ge=1, description="The party's number within the trip.")
     name: str = Field(description="A label for people to read, such as Anna.")
-    adults: int = Field(ge=1, description="Travellers of 18 or older.")
-    children: list[Child] = Field(description="Every traveller under 18. Empty when there is none.")
+    adults: int = Field(ge=1, description="People of 18 or older.")
+    children: list[Child] = Field(description="Every person under 18. Empty when there is none.")
 
     @model_validator(mode="after")
     def _every_held_infant_has_an_adult(self):
@@ -97,49 +97,103 @@ class Items(BaseModel):
 
 
 class Budget(BaseModel):
-    """A limit on everything, on one or more kinds, or on one or more items. Never per party."""
+    """A highest total, a lowest total, or both, on everything, on one or more kinds, or on one
+    or more items. Never per party.
 
-    limit: Money = Field(description="For all travellers of the items covered, together.")
+    The contract refuses none of the rules on budgets (among them at least one end, one
+    currency, and the lowest total not above the highest): the Booking agent checks them and
+    answers a request breaking one with the reason, so that the customer is told. Equal ends ask
+    for an exact price.
+    """
+
     covers: Annotated[Everything | Kinds | Items, Field(discriminator="kind")] = Field(
-        description="What the limit covers, told apart by `kind`."
+        description="What the budget covers, told apart by `kind`."
+    )
+    at_most: PriceLimit | None = Field(
+        default=None,
+        description="The highest total of the items covered, for all their parties together. "
+        "Null means none.",
+    )
+    at_least: PriceLimit | None = Field(
+        default=None,
+        description="The lowest total of the items covered, for all their parties together. "
+        "Null means none.",
     )
 
 
 class TripRequirements(BaseModel):
-    """The requirements of a trip: parties, items, budgets, and the travellers' wishes."""
+    """The requirements of a trip: parties, items, budgets, and the parties' wishes."""
 
     parties: list[Party] = Field(min_length=1)
     items: list[TripItem] = Field(min_length=1)
     budgets: list[Budget] = Field(description="Empty when no budget is set.")
-    preferences: str = Field(description="The travellers' wishes as one free text, in their own words.")
+    preferences: str = Field(
+        description="The parties' wishes as one free text, in their own words."
+    )
 
 
 class Pick(BaseModel):
-    """The alternative picked for one item, copied as planned."""
+    """The fare picked for one item, and the flights or the stay bought by it, as planned.
+
+    The alternative's label and rationale are not copied: they describe its first fare, and a
+    pick may hold another.
+    """
 
     item: int = Field(description="The item's number.")
-    alternative: Alternative
+    offered: Offered = Field(
+        description="The flights, or the hotel on its dates, as the plan states them, told apart "
+        "by `kind`."
+    )
+    fare: Fare = Field(
+        description="The fare picked, copied from the plan, its `breaks` holding every liking "
+        "broken by it: its own and those of its alternative."
+    )
+
+    @model_validator(mode="after")
+    def _the_fare_buys_what_is_offered(self):
+        if self.fare.kind != self.offered.kind:
+            raise ValueError(f"the fare is of the kind of what is offered, {self.offered.kind}")
+        return self
+
+
+class BrokenLimit(BaseModel):
+    """A soft limit of a budget passed by an option. Computed by code, never by a model."""
+
+    budget: int = Field(ge=1, description="The budget's position in the requirements, from 1.")
+    end: Literal["at_most", "at_least"] = Field(
+        description="The end passed: the highest total, or the lowest."
+    )
+    limit: Money = Field(description="The limit's amount.")
+    by: Money = Field(description="How far the option's sum for the budget is past the limit.")
 
 
 class TripItinerary(BaseModel):
-    """One option of a proposal: one alternative per item, and its total."""
+    """One option of a proposal: one fare of one alternative for each item, and its total."""
 
     rank: int = Field(ge=1, description="Position in the proposal. 1 is the recommended one.")
     label: str
     rationale: str = Field(description="What this option trades against the others.")
     picks: list[Pick] = Field(min_length=1, description="One per item of the requirements.")
-    total: Money = Field(description="The prices of the picks, added up by code.")
+    total: Money = Field(description="The totals of the picked fares, added up by code.")
     gives_up: list[str] = Field(
-        description="Each wish not met by this option, in a few words. Empty when it meets every wish."
+        description="Each wish not met by this option, in a few words. Empty when it meets "
+        "every wish."
+    )
+    broken_limits: list[BrokenLimit] = Field(
+        description="Every soft limit passed by this option, computed by code. Empty when it "
+        "passes none."
     )
 
 
-class TradeoffOption(BaseModel):
-    """A trade-off offered to the customer, with the requirements computed for it."""
+class Suggestion(BaseModel):
+    """A change of requirements offered to the customer, computed by code. Taking it is a change
+    like any other: the items with a brief changed by it are planned again."""
 
     label: str
     summary: str
-    requirements: TripRequirements = Field(description="The requirements as they would be, computed by code.")
+    requirements: TripRequirements = Field(
+        description="The whole requirements with the change made, computed by code."
+    )
 
 
 @event(TRIP_REQUESTED, order_per="customer_id")
@@ -200,7 +254,7 @@ class ProposalRejectionRequested(EventContract):
 
 @event(TRIP_CHANGE_REQUESTED, order_per="trip_id")
 class TripChangeRequested(EventContract):
-    """A request to change what the travellers want, written by whoever asks."""
+    """A request to change what the parties want, written by whoever asks."""
 
     trip_id: int = TRIP_ID
     customer_id: int = Field(description="The customer asking.")
@@ -222,8 +276,15 @@ class ProposalReady(EventContract):
         description="The proposal as shown to people: the trip reference, a dash, and the "
         "proposal's number within the trip, such as 4SZLCW-2."
     )
-    requirements_revision: int = Field(description="The requirements revision answered by this proposal.")
+    requirements_revision: int = Field(
+        description="The requirements revision answered by this proposal."
+    )
     itineraries: list[TripItinerary] = Field(min_length=1, max_length=10, description="Best first.")
+    suggestions: list[Suggestion] = Field(
+        max_length=5,
+        description="The changes of requirements named with the proposal, each with its "
+        "requirements. Empty when none is named.",
+    )
 
 
 @event(ITINERARY_APPROVED, order_per="trip_id")
@@ -233,7 +294,9 @@ class ItineraryApproved(EventContract):
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
     proposal: int = PROPOSAL
-    proposal_reference: str = Field(description="The proposal as shown to people, such as 4SZLCW-2.")
+    proposal_reference: str = Field(
+        description="The proposal as shown to people, such as 4SZLCW-2."
+    )
     rank: int = Field(ge=1, description="The chosen option's rank in the proposal.")
     requirements_revision: int = Field(
         description="The requirements revision now in force: choosing a past proposal puts "
@@ -269,11 +332,15 @@ class ClarificationRequested(EventContract):
     trip_id: int = TRIP_ID
     customer_id: int = CUSTOMER_ID
     requirements_revision: int = REQUIREMENTS_REVISION
-    cause: Literal["over a budget", "nothing found", "dates do not meet", "nothing further found"]
+    cause: Literal[
+        "nothing found", "dates do not meet", "firm budget not met", "nothing further found"
+    ] = Field(description="Why nothing is proposed, found by code.")
     items: list[int] = Field(description="The items concerned, by number.")
     question: str = Field(description="What booking needs to know, for the customer to read.")
-    options: list[TradeoffOption] = Field(
-        description="The trade-offs offered, each with its requirements. Empty when there is none."
+    suggestions: list[Suggestion] = Field(
+        max_length=5,
+        description="The changes of requirements offered, each with its requirements. Empty "
+        "when none is offered.",
     )
 
 

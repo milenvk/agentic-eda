@@ -43,7 +43,7 @@ class Money(BaseModel):
 
 
 class OriginDestination(BaseModel):
-    """One journey the travellers want to make, with or without connections."""
+    """One journey the parties want to make, with or without connections."""
 
     origin: str = Field(description="IATA city or airport code, such as NYC.")
     destination: str = Field(description="IATA city or airport code, such as MAD.")
@@ -93,7 +93,7 @@ class StayWanted(BaseModel):
 
 
 class Child(BaseModel):
-    """One traveller under 18."""
+    """One person under 18."""
 
     age: int = Field(ge=0, le=17, description="In years at the end of the trip.")
     own_seat: bool = Field(description="False only for an infant under 2 held by an adult.")
@@ -101,7 +101,7 @@ class Child(BaseModel):
     @model_validator(mode="after")
     def _only_an_infant_is_held(self):
         if not self.own_seat and self.age >= 2:
-            raise ValueError("a traveller of 2 or older has a seat of their own")
+            raise ValueError("a child of 2 or older has a seat of their own")
         return self
 
 
@@ -111,7 +111,7 @@ Wanted = Annotated[FlightsWanted | StayWanted, Field(discriminator="kind")]
 class PriceLimit(BaseModel):
     """One end of a price range: an amount, and whether it is a must."""
 
-    amount: Money = Field(description="For the whole item and all its travellers.")
+    amount: Money = Field(description="For all the parties together.")
     firm: bool = Field(
         description="True for a must. False for a liking: an alternative may break it."
     )
@@ -154,16 +154,16 @@ class PlanRequested(EventContract):
         "the plan answering it carries the same id."
     )
     wanted: Wanted = Field(description="The flights or the stay wanted, told apart by `kind`.")
-    adults: int = Field(ge=1, description="Travellers of 18 or older, over the item's parties.")
+    adults: int = Field(ge=1, description="People of 18 or older, over the item's parties.")
     children: list[Child] = Field(
-        description="Every traveller under 18, over the item's parties. Empty when there is none."
+        description="Every person under 18, over the item's parties. Empty when there is none."
     )
     price: PriceRange | None = Field(
-        description="The price range placed on this item alone, for all its travellers. Null "
+        description="The price range placed on this item alone, for all its parties. Null "
         "means none."
     )
     preferences: str = Field(
-        description="The travellers' wishes, composed by the requester as two headed lists: "
+        description="The parties' wishes, composed by the requester as two headed lists: "
         "the wishes that apply to this item, then the wishes judged across the whole trip."
     )
     reason: str | None = Field(
@@ -183,7 +183,7 @@ class Offer(BaseModel):
 
     supplier: str
     offer_id: str = Field(description="The supplier's own identifier for the quote.")
-    price: Money = Field(description="For all travellers together.")
+    price: Money = Field(description="For all the parties together.")
     valid_until: AwareDatetime = Field(
         description="With its time zone, so that expiry is compared the same way everywhere."
     )
@@ -232,7 +232,7 @@ class FareTicket(BaseModel):
         description="The fare's rules in words, such as 'exchange for 150, no refund'."
     )
     offer: Offer | None = Field(
-        description="The ticket's one quote, for every journey it covers and every traveller. "
+        description="The ticket's one quote, for every journey it covers and every person. "
         "Null when the ticket was planned without a quote."
     )
 
@@ -256,14 +256,14 @@ class FlightsFare(BaseModel):
         "journeys. Each ticket has an offer of its own: two tickets never share one.",
     )
     total: Money = Field(
-        description="The price of all the fare's tickets together, for all the travellers."
+        description="The price of all the fare's tickets together, for all the parties."
     )
     bases: list[Basis] = Field(
         description="Set by the Planner's code: the bases true of this fare, of the cheapest, "
         "the fastest, and the best value on the dates asked for. Empty when none is."
     )
     breaks: list[str] = Field(
-        description="The travellers' likings broken by this fare and kept by another fare of "
+        description="The parties' likings broken by this fare and kept by another fare of "
         "its alternative, each in the words of its reading. Empty when there is none."
     )
 
@@ -296,13 +296,13 @@ class StayFare(BaseModel):
     backup: "StayBackup | None" = Field(
         description="The stay to reserve when this one cannot be. Null means none."
     )
-    total: Money = Field(description="The price of the whole stay, for all the travellers.")
+    total: Money = Field(description="The price of the whole stay, for all the parties.")
     bases: list[Basis] = Field(
         description="Set by the Planner's code: the bases true of this fare, of the cheapest "
         "and the best value on the dates asked for. Empty when none is."
     )
     breaks: list[str] = Field(
-        description="The travellers' likings broken by this fare and kept by another fare of "
+        description="The parties' likings broken by this fare and kept by another fare of "
         "its alternative, each in the words of its reading. Empty when there is none."
     )
 
@@ -362,7 +362,7 @@ class Alternative(BaseModel):
     )
     offered: Offered = Field(description="The flights or the stay offered, told apart by `kind`.")
     breaks: list[str] = Field(
-        description="The travellers' likings broken by every fare of the alternative, each in "
+        description="The parties' likings broken by every fare of the alternative, each in "
         "the words of its reading. Empty when there is none."
     )
     fares: list[Fare] = Field(

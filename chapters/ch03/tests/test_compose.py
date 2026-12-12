@@ -12,9 +12,26 @@ import yaml
 
 CHAPTER = Path(__file__).parent.parent
 FRAGMENTS = Path("/compose")  # mounted by compose.tests.yaml
-FILES = [CHAPTER / "compose.yaml", CHAPTER / "compose.integration.yaml", *sorted(FRAGMENTS.glob("*.yaml"))]  # fmt: skip
+FILES = [
+    CHAPTER / "compose.yaml",
+    CHAPTER / "compose.integration.yaml",
+    *sorted(FRAGMENTS.glob("*.yaml")),
+]
 # What the integration gate sets in place of the reader's `.env`: the scripted LLM.
 MODEL_SETTINGS = {"LLM_MODEL", "OPENAI_API_BASE", "OPENAI_API_KEY"}
+# The reader's settings of the two agents, read from `.env` alone.
+READERS_SETTINGS = {
+    "LLM_MODEL",
+    "BOOKING_MODEL",
+    "PLANNER_MODEL",
+    "LLM_FALLBACK_MODEL",
+    "BOOKING_FALLBACK_MODEL",
+    "PLANNER_FALLBACK_MODEL",
+    "BOOKING_PROPOSING_CAP",
+    "PLANNER_RANK_ROWS",
+    "LLM_TEMPERATURE",
+    "LLM_REASONING_EFFORT",
+}
 
 
 def one_shot(name: str, service: dict) -> bool:
@@ -35,15 +52,67 @@ def test_long_running_services_restart_after_a_failure_and_one_shot_services_do_
 
 def test_the_integration_gate_runs_the_components_as_the_chapter_defines_them():
     """Apart from its model settings, a component is the same service in both files, so
-    what the gate certifies is the stack the reader runs."""
+    the gate certifies the stack run by the reader."""
     chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
     gate = yaml.safe_load((CHAPTER / "compose.integration.yaml").read_text())["services"]
     shared = sorted(set(chapter) & set(gate))
-    assert shared == ["airline-reservation-system", "audit-consumer", "booking-agent", "hotel-reservation-system", "itinerary-planner"]  # fmt: skip
+    assert shared == [
+        "airline-reservation-system",
+        "audit-consumer",
+        "booking-agent",
+        "hotel-reservation-system",
+        "planner",
+    ]
     for name in shared:
         ours, theirs = chapter[name], gate[name]
         for setting in ("build", "restart", "stop_grace_period", "command"):
             assert ours.get(setting) == theirs.get(setting), f"{name}: {setting}"
-        without_model = {k: v for k, v in theirs.get("environment", {}).items() if k not in MODEL_SETTINGS}  # fmt: skip
+        without_model = {
+            k: v for k, v in theirs.get("environment", {}).items() if k not in MODEL_SETTINGS
+        }
         assert without_model == ours.get("environment", {}), f"{name}: environment"
         assert not theirs.get("ports"), f"{name} publishes a host port in the gate"
+
+
+def test_the_gate_puts_the_scripted_llm_in_the_place_of_each_agents_model():
+    """Booking and the Planner each read the scripted LLM under a model name of their own, and
+    nothing of the reader's `.env`."""
+    gate = yaml.safe_load((CHAPTER / "compose.integration.yaml").read_text())["services"]
+    for name in ("booking-agent", "planner"):
+        environment = gate[name]["environment"]
+        assert MODEL_SETTINGS <= set(environment), name
+        assert environment["LLM_MODEL"] == f"openai/{name}"
+        assert environment["OPENAI_API_BASE"] == "http://scripted-llm:8000/v1"
+    assert not any("env_file" in service for service in gate.values())
+
+
+def test_the_readers_settings_reach_booking_and_the_planner_from_env():
+    """The model of each agent, its fallback, and the settings of Booking and the Planner
+    (`BOOKING_PROPOSING_CAP`, `PLANNER_RANK_ROWS`, `LLM_TEMPERATURE`, `LLM_REASONING_EFFORT`)
+    are read from the repository's `.env`, and no compose file sets one."""
+    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
+    for name in ("booking-agent", "planner"):
+        assert chapter[name]["env_file"] == [{"path": "../../.env", "required": False}], name
+        assert not READERS_SETTINGS & set(chapter[name].get("environment", {})), name
+
+
+def test_the_audit_record_is_written_to_a_directory_named_by_a_variable_data_by_default():
+    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
+    assert chapter["audit-consumer"]["volumes"] == ["${AUDIT_DIR:-./data}:/data"]
+
+
+def test_one_demo_service_runs_each_act():
+    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
+    acts = {
+        name: service["command"]
+        for name, service in chapter.items()
+        if "demo" in service.get("profiles", [])
+    }
+    assert acts == {
+        "demo": ["python", "customer_channel.py"],
+        "demo-change": ["python", "change_of_mind.py"],
+        "demo-redelivered": ["python", "redelivered_request.py"],
+        "demo-rejected": ["python", "rejected_request.py"],
+    }
+    for command in acts.values():
+        assert (CHAPTER / command[1]).is_file()

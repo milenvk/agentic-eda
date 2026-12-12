@@ -19,7 +19,7 @@ exhaustive, and the model is called at most twice for an item, whatever the numb
    the hard filter on the candidates, then the price check. For a stay: the hard filter on
    the offers. Then for both: the rows, the fork on PLANNER_RANK_ROWS, and above it the cut
    (`concerns.py`).
-5. The rank node asks the model to rank the rows, listed in the travellers' own order where
+5. The rank node asks the model to rank the rows, listed in the parties' own order where
    they gave one and by day otherwise, and code assembles the plan, one alternative a row:
    the ranked rows in the model's order, each with what the model says it gives up as its
    rationale, then the other rows shown in code's order, then the places left filled for

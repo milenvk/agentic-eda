@@ -45,7 +45,9 @@ REQUEST = {
     "adults": 2,
     "children": [],
     "price": {"at_most": {"amount": usd("2900.00"), "firm": False}},
-    "preferences": "Wishes for this item:\n1. nonstop only\n\nWishes for the whole trip:\n1. quiet",
+    "preferences": "The parties' wishes that apply to this item:\n  1. nonstop only\n\n"
+    "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
+    "  1. quiet",
 }
 STAY = {
     "kind": "stay",

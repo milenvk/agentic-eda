@@ -1,52 +1,79 @@
 # Chapter 3: The Business State and the Agent
 
-The demo script that stood in for booking gives way to the Booking agent, and the trip
-approval workflow runs end to end for the first time: a request, the trip, planning's
-proposal, the customer's replies in their own words, and the approval. The business's state
-is the Trip, one class in the Booking agent's component with the rules in code and one
-operation per business action, each returning the one event that says what happened. The
-Trip lives in a state store, PostgreSQL from this chapter, and the activator of chapter 2,
-extended by one declaration for the state, loads the Trip before every activation and
-commits it after. The agent is built on ADK, the book's second framework, and calls an LLM
-on one event only: the customer's reply.
+The demo script that stood in for booking gives way to the Booking agent, and the trip workflow
+runs end to end for the first time: a request for a trip of several items, one plan request
+for each item, the plans collected, a proposal of whole trips, and the customer's choice. The
+business's state is the Trip, one class in the Booking agent's component with the rules in code
+and one operation per business action, each returning the one event that says what happened.
+The Trip is kept in a state store, PostgreSQL from this chapter, and the activator of chapter 2,
+extended by one declaration for the state, loads the Trip before every activation and commits it
+after. The agent is built on ADK, the book's second framework, and its model has two turns: the
+scoping turn reads the parties' wishes and decides which items each one applies to, and the
+proposing turn chooses the options from the plans. Code checks and prices every option proposed
+by the model.
 
 Components in play: Kafka, PostgreSQL, the Booking agent
-([components/booking_agent](../../components/booking_agent)), the Itinerary Planner agent
-of chapter 2 with its two suppliers, and the audit consumer. The demo scripts stand in for
-the customer channel until the Front Desk arrives in chapter 4.
+([components/booking_agent](../../components/booking_agent)), the Planner of chapter 2 with its
+two suppliers, and the audit consumer. The demo scripts stand in for the customer channel until
+the Front Desk arrives in chapter 4.
 
-Where to read the code, in the order the chapter teaches it:
+Where to read the code, in the chapter's order:
 
-- [trip.py](../../components/booking_agent/booking_agent/trip.py): the Trip, its rules, and
-  its operations, plain Python that knows no store, broker, framework, or LLM.
-- [state.py](../../lib/agentic_eda/agentic_eda/state.py): the StateStore port, four calls;
+- [trip.py](../../components/booking_agent/booking_agent/trip.py): the Trip, its rules, and its
+  operations, plain Python with no store, broker, framework, or model in it.
+- [state.py](../../lib/agentic_eda/agentic_eda/state.py): the StateStore port;
   [postgres_state_store.py](../../lib/agentic_eda/agentic_eda/postgres_state_store.py) and
   [memory_state_store.py](../../lib/agentic_eda/agentic_eda/memory_state_store.py), its two
   adapters.
-- [app.py](../../components/booking_agent/booking_agent/app.py): the three declarations,
-  `consumes`, `produces`, and `state`, and the activator attached inside ADK's own app.
-- [agent.py](../../components/booking_agent/booking_agent/agent.py): the custom agent's
-  dispatch on the event's class, the four tools landing in the Trip's operations, and the
-  `LlmAgent` that reads the reply; [prompts/reply.v1.md](../../components/booking_agent/booking_agent/prompts/reply.v1.md),
-  what it is told, and [prompts/\_\_init\_\_.py](../../components/booking_agent/booking_agent/prompts/__init__.py),
-  how the Trip is written for it.
+- [app.py](../../components/booking_agent/booking_agent/app.py): the declarations, `consumes`,
+  `produces`, `state`, and `created` (the plans, stored beside the Trip), and the activator
+  attached inside ADK's own app.
+- [agent.py](../../components/booking_agent/booking_agent/agent.py): the custom agent's dispatch
+  on the event's class, and the two `LlmAgent`s holding the model's part, `scope` and `propose`,
+  each with operations of the Trip as its tools.
+- [requests.py](../../components/booking_agent/booking_agent/requests.py): how the Trip is
+  written for the model and for the Planner, and the three prompt files beside
+  [prompts/\_\_init\_\_.py](../../components/booking_agent/booking_agent/prompts/__init__.py):
+  `scope.v1.md`, `propose.v1.md`, and `item_wishes.v1.md`.
 - [events/booking.py](../../lib/travel_agency/travel_agency/events/booking.py): booking's
-  nine contracts.
+  contracts, the four requests and the Booking agent's facts.
 - [reference.py](../../lib/travel_agency/travel_agency/reference.py): the trip reference and
   the proposal reference, a trip's id as a customer is shown it.
 - The customer channel, one script per act: [customer_channel.py](customer_channel.py),
   [change_of_mind.py](change_of_mind.py), [redelivered_request.py](redelivered_request.py), and
   [rejected_request.py](rejected_request.py).
+- [evals/README.md](../../components/booking_agent/evals/README.md): how the two turns are
+  measured on a live model.
 
 ## Setup
 
 The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, follow
 [its Setup section](../ch01/README.md#setup) first.
 
-The Booking agent asks its model to read a reply and call one of four tools. The default
-model in `.env.example`, `qwen3:4b-instruct` on Ollama, reads every scripted reply as
-intended. Smaller models, `llama3.2` among them, ask a question where the words describe an
-itinerary or reject where they ask for a change, so keep the default or go larger.
+The Booking agent's model is the one named in `.env`: `BOOKING_MODEL`, or `LLM_MODEL` where it
+is not set. The book's default, Claude Haiku 5.5, is the model of every measurement below. A
+model with no name stops the Booking agent at start, with the reason in its log. Three more
+settings of the Booking agent are read from `.env`, and all three are optional.
+`BOOKING_PROPOSING_CAP` is the most alternatives shown to the proposing turn over all items,
+150 where it is unset: a plan holding more is cut by equal share from the end of the Planner's
+order. `LLM_TEMPERATURE` and `LLM_REASONING_EFFORT` are sent with every model call only when
+set, as for the Planner. A local model needs the request to fit its context, so the local
+example in `.env.example` sets the cap at 32, beside Ollama's context length of 32768; see
+[Local models with Ollama](../../README.md#local-models-with-ollama).
+
+The acts' dates are counted from today: Anna leaves on the first Sunday at least 21 weeks
+ahead, so the Trip, which refuses a trip starting today or earlier, never finds them past. The
+simulated prices change with the dates, so the amounts and hotels named below are those of one
+run, on 2026-12-12, for a trip from 9 to 17 May 2027; a run on another day shows others.
+
+The scripts wait for each answer, and stop with a message when none arrives in time: up to 60
+seconds for the request's answer, up to 180 seconds for a proposal, and up to 30 seconds for an
+answer with no model turn. These limits are sized from the times measured on Claude Haiku 5.5:
+a scoping turn about 5 seconds (2026-12-06); on 2026-12-12, a plan 12 seconds an item at the
+median and 30 at the most, the items planned at once; and on the same day, in the run of the
+shipped prompts (36 runs), a trip's scoping and proposing turns together 21 seconds at the
+median, 37 at the 90th percentile, and 45 at the most. A local model is slower, and a script
+may stop before its answer arrives. The agents go on, and the audit record holds the rest.
 
 ## The demo, in two terminals
 
@@ -75,17 +102,23 @@ anything:
 
 ```sh
 docker compose --profile demo logs -f demo demo-change demo-redelivered \
-    demo-rejected booking-agent itinerary-planner audit-consumer
+    demo-rejected booking-agent planner audit-consumer
 ```
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
-`ItineraryPlannerAgent` and `AuditConsumer` before the first act.
+`PlannerAgent` and `AuditConsumer` before the first act. Kafka's routine fresh-start reports,
+explained in chapter 1's README, may precede them.
 
-## Act 1: a trip, booked
+## Act 1: a trip of five items, proposed and selected
 
-In the second terminal, start the conversation: the running example's request, New York to
-Lisbon for two with three days in Madrid on the way, six months from today, followed by one
-reply that approves an itinerary:
+In the second terminal, start the first conversation. Anna flies from New York and David from
+London; they meet in Madrid, fly on to Lisbon together, and each flies home eight days after
+Anna leaves.
+The trip is five items: Anna's flights, David's flights, the flight they share, a stay in
+Madrid, and a stay in Lisbon, every date fixed. The application also takes flexible dates, a
+window of up to three days each way on a journey or on an end of a stay, shown by no act of
+this chapter. The request holds the wishes of both parties in their own words, and a budget on
+everything, at most 4,500 USD, as a liking:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo
@@ -93,72 +126,125 @@ docker compose --profile demo up -d --build --force-recreate demo
 
 Observe in the watch terminal, in order:
 
-1. `demo-1` prints the request in a customer's words, then a PUBLISHED card for
-   `booking.TripRequested`. Its `partitionkey` is the customer's id, `1` in every script, and
-   its data has no trip id: no trip exists yet.
-2. `booking-agent-1` receives it and, with no LLM call, publishes `booking.TripCreated` with
-   a `trip_id` of 1 (or the next free number: the store assigned it) and a `trip_reference`,
-   the same id in the form shown to a customer, `4SZLCW` for trip 1. `demo-1` prints both.
-3. `booking-agent-1` receives its own `booking.TripCreated` and publishes
-   `planning.ItineraryRequested` for the trip. Its `causationid` is the `TripCreated` event's
-   id: the agent reached its next step by consuming its own event.
-4. `itinerary-planner-1` plans as in chapter 2 and publishes `planning.ItineraryProposed`.
-   `booking-agent-1` records the proposal on the Trip and publishes `booking.ProposalReady`
-   with its `proposal_reference`, the trip reference and the proposal's number within the
-   trip (`4SZLCW-1`); `demo-1` lists the itineraries under it.
-5. The customer replies `The cheapest one, please.` `booking-agent-1` runs its LLM over the
-   reply and the proposal, logs `the LLM decided: ItineraryApproved`, and publishes
-   `booking.ItineraryApproved` with the rank the Trip accepted. `demo-1` prints a green ✔
-   and two commands.
+1. `demo-1` prints the request in words, then a PUBLISHED card for `booking.TripRequested`.
+   Its `partitionkey` is the customer's id, `1` in every script, and its data has no trip id:
+   no trip exists yet. The data holds two parties, Anna and David, five items, each naming its
+   parties, one budget, and the wishes as one text.
+2. `booking-agent-1` receives it. The Trip's `open` operation checks the rules in code, and
+   the scoping turn runs: one model request, answered by one call of the Trip's `scope`, which
+   records each wish with the items concerned by it. Then `booking-agent-1` publishes
+   `booking.TripCreated` with a `trip_id` of 1 (or the next free number: the store assigned
+   it) and a `trip_reference`, the same id in the form shown to a customer, `4SZLCW` for
+   trip 1. Five `planning.PlanRequested` are published with it, one for each item, from the
+   same activation.
+3. `demo-1` prints each plan request with its own wishes: Anna's wish to fly nonstop on items
+   1 and 3, her own flights and the flight shared by both parties; David's wish for the
+   cheapest fare on item 2; a quiet hotel on item 4, and a hotel with a pool on item 5. The
+   budget covers every item, so it is no item's, and no plan request carries a price range.
+4. `planner-1` plans the five items at once, and each plan arrives as `planning.PlanProposed`.
+   `booking-agent-1` records each answer on the Trip, in an activation of its own, and stores
+   the plan as a row of the `plans` table in the same transaction as the Trip. While other
+   answers are awaited, the activation publishes nothing and logs `answered nothing to ...:
+   answers of other items are awaited`.
+5. The five answers of one trip arrive within seconds of each other, under five keys, so their
+   activations run at once and each loads the Trip. Where two of them load the same version,
+   the store refuses the second commit, and `booking-agent-1` logs `the commit for
+   planning.PlanProposed ... was refused (...); the activation runs again on the committed
+   state`. This is the version check: a commit names the version read by its activation, and
+   the store refuses it when another commit came first. The activation then runs again on the
+   Trip as committed, finds the other answer recorded, and records its answer beside it.
+   Whether the line appears depends on how close together the plans arrive; the integration
+   gate delivers five answers at once on every run, and reports whether the line appeared.
+6. The activation recording the last answer combines: code computes whether any combination
+   of one fare an item is valid, its dates lining up, and computes the cheapest, the fastest,
+   and the one of best-value fares. Then the proposing turn runs: one model request holding
+   every item's alternatives with their fares, each fare under a code, and the model calls
+   the Trip's `present` with its options, each naming one fare for every item. Code checks
+   each option, adds up its total, and states every soft limit passed by it. `booking-agent-1`
+   publishes `booking.ProposalReady` with its `proposal_reference`, the trip reference and the
+   proposal's number within the trip (`4SZLCW-1`).
+7. `demo-1` lists the options, each with its total, its picks, and what it breaks: `gives up`
+   for a wish not met, in the model's words, and `passes the soft limit` for a budget
+   passed, with the amount computed by code. An option breaking neither says `breaks
+   nothing`. The suggestions follow, where the proposal names any.
+8. The customer selects the first option breaking nothing. A model may propose none; the
+   script then prints `Every option of the proposal breaks something` and selects the first.
+   `demo-1` prints a PUBLISHED card for `booking.OptionSelectionRequested`, and
+   `booking-agent-1` answers `booking.ItineraryApproved` with no model call. `demo-1` prints a
+   green ✔ and two commands.
 
 Every event from the request on carries the same `correlationid`, and from
-`booking.TripCreated` on, each one's `partitionkey` is the trip's id. The agent set none of
-them. Run the first printed command to count the workflow's events in the audit record:
+`booking.TripCreated` on, each one's `partitionkey` is the trip's id, or the trip's id and the
+item for planning's events. The agent set none of them. Run the first printed command to count
+the workflow's events in the audit record:
 
 ```sh
 grep <correlationid> data/audit.log | wc -l
 ```
 
-Run the second to read the Trip in PostgreSQL. The `version` is the number of activations
-that changed the trip, and the `state` column, left out here, is the Trip as the activator
-last committed it:
+Run the second to read the Trip in PostgreSQL. The `version` counts the commits of the trip:
+7, one for the request, one for each of the five answers, and one for the selection. A commit
+refused by the version check is not counted, since its activation ran again and committed once.
+The `state` column, left out here, is the Trip as the activator last committed it:
 
 ```sh
 docker compose exec postgres psql -U agency \
     -c "select id, state->>'status' as status, version from trips where id = <trip_id>"
 ```
 
-A different model may read the reply differently, and ask which itinerary instead of
-approving. The script follows whatever booking publishes, and ends unapproved when its one
-reply earns a question. Either way every event is in the audit record, and the Trip is in
-PostgreSQL where the conversation left it.
+A different model may read the wishes differently, or choose other options. The script follows
+booking's answers whatever they are, and every event is in the audit record.
 
-## Act 2: the customer changes their mind
+## Act 2: a limit passed, then raised
 
-A second conversation, with three replies:
+A second conversation, on the same trip with one more budget, a liking: a highest total of
+1,000 USD on the stay in Lisbon. Every hotel in Lisbon with a pool costs more than that for the
+trip's nights, on any day the act runs; the integration gate checks it on the trip of every
+week over two years. The customer knows no hotel's price in advance, and reads it from the
+proposal, as a real customer would:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo-change
 ```
 
-Observe in the watch terminal, after the request, the trip, and the first proposal as in
-Act 1:
+Observe in the watch terminal, after the request and the trip as in Act 1:
 
-1. The customer replies `Thanks, got it.` The words settle nothing, so the LLM calls
-   `request_clarification` and `booking.ClarificationRequested` comes back with a question
-   and two options.
-2. The customer replies `Could we leave a day later? The fares on that day are too high.`
-   The reply's `answering` field carries the question. The LLM calls `change` with every
-   journey's new date; the Trip moves the stays with their journeys, checks the dates as it
-   checked the request, and `booking.TripChanged` is published with the new requirements.
-   `booking-agent-1` consumes it and asks planning again, the reason in the request. A new
-   proposal arrives.
-3. The customer replies `The cheapest one, please.` `booking.ItineraryApproved` ends the
-   conversation.
+1. `demo-change-1` prints the plan request of item 5 with a price range, `at most 1,000.00
+   USD, a liking`. A budget covering exactly one item is that item's price range
+   and goes to the Planner with the item's wishes, so the Planner marks every hotel above it as
+   breaking it. The other four plan requests are those of Act 1.
+2. A soft limit decides nothing about validity: every combination is still valid, and the
+   proposal holds tradeoffs, each saying what it breaks. An option with a hotel with a pool
+   passes the soft limit of budget 2, with the amount; an option within the limit gives up the
+   pool. With fewer than three options breaking nothing, the model names suggestions of the
+   list computed by code, such as the dates a day earlier or a day later, or a wish left out.
+3. The customer reads the option with a hotel with a pool and how far it passes the limit,
+   and raises the limit by that amount, rounded up to the next hundred, in their own words. On
+   2026-12-12, the option with The Hidden Laranjeira, at 1,451.92 USD for the four nights and
+   the two rooms, passed the limit by 451.92 USD, and the customer wrote `We can spend 500 more
+   on the hotel in Lisbon: the pool matters to us.` `demo-change-1` prints a PUBLISHED card
+   for `booking.TripChangeRequested`, holding the whole requirements with the limit raised,
+   the number of the revision read when they were composed, and the customer's words as the
+   reason. A model may leave the pool out of every option passing the limit: the script then
+   says so and takes the option passing it by the least. With no option passing the limit, the
+   script says so and stops.
+4. `booking-agent-1` checks the change and publishes `booking.TripChanged` with one
+   `planning.PlanRequested`, for item 5 alone: the limit is item 5's price range, so only that
+   item's brief changed, and the plans of the other four items stand. The wishes are the same
+   text, so no scoping turn runs.
+5. The new plan of item 5 arrives, and the activation recording it combines with the four
+   plans kept and runs the proposing turn. `demo-change-1` prints `1 plan request(s) after the
+   change, for item(s) 5`, lists the options of the second proposal (a hotel with a pool now
+   within the raised limit, The Hidden Laranjeira within 1,500 USD on that run), and selects
+   one as in Act 1.
 
-If the LLM first calls `change` with one journey's date, the Trip refuses it and the log
-shows `the LLM's call of change was refused`; the LLM then calls again with every date. The
-refusal is in the log, never on the wire.
+The customer could have answered the first proposal otherwise. Approving a tradeoff as it is
+plans nothing: `booking.ItineraryApproved` follows at once, with the limit passed. Taking the
+suggestion of the dates a day earlier plans all five items again: the stays link every item
+to the others by their dates, so the suggestion moves them all, and every item's brief holds
+its dates. And since a budget covering exactly one item is that item's price range, a
+change adding or dropping an item can leave another budget covering one item alone, and that
+item is planned again with its new price range.
 
 ## Act 3: a request delivered twice
 
@@ -172,15 +258,15 @@ docker compose --profile demo up -d --build --force-recreate demo-redelivered
 Observe in the watch terminal:
 
 1. `demo-redelivered-1` prints two PUBLISHED cards with the same `id`.
-2. `booking-agent-1` prints two RECEIVED cards and one `booking.TripCreated`. For the
-   second delivery it logs `already handled`: the store keeps the request's event id under
-   a unique index, so the redelivery found the trip the first delivery created, and the
-   event's id was already recorded against it.
-3. The proposal arrives, the script lists the itineraries, prints a green ✔, and stops with
-   the command below.
+2. `booking-agent-1` prints two RECEIVED cards and one `booking.TripCreated`. For the second
+   delivery it logs `already handled`: the store keeps the request's event id under a unique
+   index, so the redelivery found the trip created by the first delivery, and the event's id was
+   already recorded against it. No second scoping turn runs.
+3. The plans and the proposal arrive as in Act 1, the script lists the options, prints a green
+   ✔, and stops with the command below.
 
-Read the trip's row: one trip, at status `proposed`, its `version` counting the activations
-that changed it:
+Read the trip's row: one trip, at status `proposed`, its `version` counting the commits of the
+trip:
 
 ```sh
 docker compose exec postgres psql -U agency \
@@ -189,7 +275,7 @@ docker compose exec postgres psql -U agency \
 
 ## Act 4: a request the Trip refuses
 
-Send a request whose journeys are out of order, the way home first:
+Send a request whose first item has its journeys out of order, the way home first:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo-rejected
@@ -197,17 +283,107 @@ docker compose --profile demo up -d --build --force-recreate demo-rejected
 
 Observe in the watch terminal:
 
-1. `demo-rejected-1` prints a PUBLISHED card. The event is valid against its contract, so
-   the activator lets it through to the agent.
-2. `booking-agent-1` publishes `booking.TripRequestRejected` under the customer's key,
-   its `reason` naming the broken rule. The Trip's `open` operation checked the rules in
-   code; no LLM was involved, no trip was opened, and planning was never asked.
+1. `demo-rejected-1` prints a PUBLISHED card. The event is valid against its contract, so the
+   activator lets it through to the agent.
+2. `booking-agent-1` publishes `booking.TripRequestRejected` under the customer's key, its
+   `reason` naming the broken rule: `journey 2 of item 1 departs before journey 1`. The Trip's
+   `open` operation checked the rules in code; no model was asked, no trip was opened, and
+   planning was never asked.
 
-Chapter 2's malformed request stopped at the boundary, where the contract is checked. This
-one passed the boundary and stopped at the Trip, where the rules are. The activator had
-created the trip's row before the activation, as it does for every request, so a row at
-status `new` remains, with the request's event id recorded against it: a redelivery of the
-refused request is refused once.
+Chapter 2's malformed request stopped at the boundary, where the contract is checked. This one
+passed the boundary and stopped at the Trip, where the rules are. The activator had created the
+trip's row before the activation, as it does for every request, so a row at status `new`
+remains, with the request's event id recorded against it: a redelivery of the refused request
+is refused once.
+
+## The refused commit
+
+Two activations of one trip can run at once: the answers of several items, as in Act 1, or a
+customer's request arriving while an answer is handled. Each loads the Trip with its version
+and commits with the version read. The store refuses a commit whose version has moved, so
+the later of the two changes nothing and publishes nothing; the activator waits a random time
+of up to 100 ms, loads the Trip again, and runs the activation again on the committed state, up
+to five times. When the other activation has already handled the same event, the rerun finds
+it handled and ends with no model call. The cost is the refused run: a model turn held by it
+is spent for nothing, and its rerun asks the model again where the committed Trip still needs
+a turn. Chapter 5 teaches this pattern.
+
+## The proposing turn in one pass
+
+The model chooses its options from one request and presents them in one call, and code checks
+and prices every option presented: on 2026-12-12, on Claude Haiku 5.5 and the same 36 runs,
+one pass put the right option first in 33 runs against 34 for a turn pricing its combinations
+first with a tool, worded no option as within a limit passed by it (against one), and cost about
+0.29 USD against 0.51, with a median of 18 seconds a run against 27, so the simpler turn was
+kept.
+
+## What it costs and how long it takes
+
+Measured on Claude Haiku 5.5 on 2026-12-12, on Anna and David's trip, in the run of the shipped
+prompts (36 runs): Booking's two turns, the scoping turn and the proposing turn, about 0.8 cents
+a trip (about 0.30 USD over the 36 runs), 21 seconds at the median, 37 at the 90th percentile,
+and 45 at the most; the Planner about a quarter of a cent and 12
+seconds an item at the median (182 plan requests, 74 of them planned, about 0.18 USD). A
+proposing request at the default cap of 150 held 72,000 to 147,000 characters, about 35,000 to
+68,500 input tokens. The four acts on that model cost a few cents in all. Chapter 11 weighs
+cost and time against each other.
+
+## What the design does not do
+
+- **The trip's shape is given by the caller.** The requirements name the items, and the
+  Booking agent composes one fare of one alternative for each item named, never a choice
+  between two shapes of the trip.
+- **A price spanning items is not modelled.** Each fare is priced on its own item, and an
+  option's total is the sum of its picks' fares.
+- **One currency.** A budget and a price are compared as amounts, with no conversion: the
+  simulated suppliers price in US dollars.
+- **Code verifies days and limits,** not times of day, places, or whether a wish is met. A
+  flight's landing time is not checked against a stay. Whether an option passes a soft limit
+  is code's, in `broken_limits`; whether it meets a wish is the model's reading, in `gives_up`.
+- **Windows of three days** each way at most, on a journey or on an end of a stay.
+- **Each proposing request shows at most 150 alternatives** by default, with their fares.
+  Plans holding more are cut to it by equal share from the end of the Planner's order.
+- **No budget per party.** A budget covers everything, kinds of items, or items.
+- **The cap can be passed on a very large trip.** The alternatives always kept (those of code's
+  combinations and, on a reopened trip, of the earlier choice) are up to five an item, so from
+  31 items they can pass 150.
+- **The earlier choice is kept by the model, not by code.** On a trip reopened after an
+  approval, the request names the earlier picks and the prompt asks for them; nothing refuses a
+  proposal leaving one out.
+- **A rejection's reason does not reach the Planner.** It is shown to every later proposing
+  turn of the trip. A reason meant as a lasting wish is sent as a change of the wishes text.
+- **Who shares a room is not modelled.** A stay states a number of rooms for all its
+  parties, one room a party where none is stated, and a plan holds stays of one number of
+  rooms.
+- **The Trip's record grows and is never trimmed.** Every proposal keeps a copy of each
+  option, and every revision, proposal, and rejected option stays for the life of the trip.
+- **A change after approval reopens the trip.** Nothing is reserved before chapter 7, so an
+  approval fixes nothing: after a change the customer chooses again, and an offer accepted
+  before may have expired or changed its price.
+
+## Built here, and not taught in this chapter
+
+- **How dates line up.** A stay checks in on the earliest first night of its parties and
+  checks out on the day the latest last night ends, each read from the flights at its ends;
+  code checks every combination this way, and a party's items not linked to each other are not
+  checked against each other.
+- **How combinations are computed and cut.** Code finds whether any combination is valid, the
+  cheapest, the cheapest on the dates asked for, the fastest, and the one of best-value fares,
+  exactly, by pruning; past a limit of work it cuts the alternatives by equal share, and "no
+  combination is valid" then holds of those examined.
+- **The cap of the proposing request.** `BOOKING_PROPOSING_CAP` bounds the alternatives shown,
+  and the request says, item by item, how many were cut.
+- **Planning again for expired offers.** An offer lapses after 30 minutes. A plan whose offers
+  lapsed is asked for again before a proposal, and a selection of an option with an expired
+  offer is refused, with its items planned again.
+- **How a rejected option is recognised.** A rejected option is kept with its fares' offer ids
+  and codes, and a later proposal on the same requirements may not present it again.
+- **A change after approval.** A change is accepted on an approved trip like any other, and the
+  trip leaves `approved`; the next proposal names the earlier choice.
+- **The fallback of a model turn.** A turn ending with no accepted call, or a model call
+  failing after its retries and its fallback model, ends by code's rule: the scoping turn
+  records the whole text as one wish judged across the trip, and the proposing turn presents
+  code's own combinations or asks code's question, saying that the wishes were not weighed.
 
 ## Shutting down
 
@@ -218,25 +394,25 @@ stored events, the trips in PostgreSQL, and Ollama's downloaded models:
 docker compose --profile demo down
 ```
 
-The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean.
+The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
+write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.
 
 ## Tests
 
-Run every chapter 3 test suite, each inside its component's own image, with no Kafka, no
-model, no API key, and no `.env`:
+Run every chapter 3 test suite, each inside its component's own image, with no Kafka, no model,
+no API key, and no `.env`:
 
 ```sh
 ./test.sh
 ```
 
-The Booking agent's suite runs the whole workflow through the activator on the in-memory
-broker and the in-memory state store, with a scripted LLM in place of a model and a plain
-function in place of the Planner: a request, the proposal, each kind of reply, and a
-redelivered request. The library's PostgreSQL adapter is tested against a database the test
-runner starts.
+The Booking agent's suite runs the workflow through the activator on the in-memory broker and
+the in-memory state store, with a scripted model and the scripted Planner's answers: each turn,
+each request, each answer and its refusals, and the version check. The library's PostgreSQL
+adapter is tested against a database started by the test runner.
 
 Run the integration gate: the chapter's components in their own images on Kafka and
-PostgreSQL, with a scripted LLM in the model provider's place, so it needs no API key and no
+PostgreSQL, with a scripted model in the model provider's place, so it needs no API key and no
 `.env`. It takes a few minutes, most of them the first build:
 
 ```sh
@@ -245,31 +421,41 @@ PostgreSQL, with a scripted LLM in the model provider's place, so it needs no AP
 
 The gate is a Compose project of its own, `ch03-integration`, and removes its containers and
 volumes when it ends, so the demo stack and its trips are left alone. Its tests stand in for
-the customer channel: a request to an approved itinerary, a request delivered twice, a request
-refused by the Trip, and the three partitions of each topic. Its last part adds a second
-Booking agent and pauses the one reading a reply for longer than Kafka waits for a consumer.
-The other replica reads the reply and commits the trip. The paused one wakes, has its own
-commit refused by the store, runs the activation again on the committed trip, finds the reply
-handled, and states nothing: one approval is published.
+the customer channel: the four acts; the acts' fixed amounts, checked on the trip of every
+week over two years by asking the two simulators as the Planner asks them (Act 1's budget holds
+the cheapest fare of each item meeting its wish, and every hotel in Lisbon with a pool passes
+Act 2's limit), in a few seconds; and the three partitions of each topic. Then it pauses the
+Booking agent while the Planner answers the five plan requests of one trip, so that the five
+answers are delivered at once: every answer is recorded, and exactly one proposal follows.
+Its last part adds a second Booking agent and pauses the one in a proposing turn for longer
+than Kafka waits for a consumer. The other replica runs the turn and commits the trip. The
+paused one wakes, has its own commit refused by the store, runs the activation again on the
+committed trip, finds the plan handled, and states nothing: one proposal is published.
 
 ## Troubleshooting
 
 - **The Booking agent fails on a database from an earlier run.** A trip stored by an earlier
-  version of the chapter holds no customer, and the table recording the handled events has
-  another shape. Discard the old database with `docker compose --profile demo down --volumes`
-  and start the stack again.
+  version of the chapter has another shape, and the tables recording the handled events and
+  the plans may be missing or differ. Stop the stack, delete the volume of its database (every
+  trip in it is lost; Ollama's downloaded models stay in their own volume), and start the
+  stack again:
+
+  ```sh
+  docker compose --profile demo down
+  docker volume rm ch03_postgres-data
+  ```
 - **Nothing follows the request.** Look at the `booking-agent-1` lines in the stream. A
-  database it cannot reach shows up at startup, and a model's refusal to call a tool shows
-  up as a failed activation, redelivered.
-- **The same reply is read again and again.** The LLM answers in prose every time. A larger
-  model in `.env` ends it; so does stopping the Booking agent, which leaves the trip where it
-  was in PostgreSQL.
+  database it cannot reach shows up at startup, and so does a model with no name.
+- **The options are chosen by rule.** A model call failing after its retries, or a turn ending
+  with no accepted call, ends in code's own answer, with a rationale saying the wishes were not
+  weighed, and `booking-agent-1` logs which turn ended so. Correct the model's settings in
+  `.env` and start the stack again.
 - **A component starts again and again.** Every long-running service runs under
   `restart: on-failure`, so a process that ends with a failure is started again. A component
-  failing at every start, for example on a setting missing from `.env`, repeats the same
-  error in the stream, with a longer pause before each new start. Stop it with
-  `docker compose stop` and the service's name, correct the cause named in its log, and
-  start it again.
-- **Ollama is slow.** A reply is one model call, a proposal several. See
-  [Local models with Ollama](../../README.md#local-models-with-ollama) in the repository
-  README for the GPU options.
+  failing at every start, for example on a setting missing from `.env`, repeats the same error
+  in the stream, with a longer pause before each new start. Stop it with `docker compose stop`
+  and the service's name, correct the cause named in its log, and start it again.
+- **Ollama is slow, or a proposal ignores the wishes.** A trip is several model calls, and the
+  proposing request is long. A request longer than Ollama's context length is cut with no
+  error. See [Local models with Ollama](../../README.md#local-models-with-ollama) in the
+  repository README for the GPU options and the context length.

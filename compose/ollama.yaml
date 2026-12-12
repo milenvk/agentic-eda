@@ -1,12 +1,15 @@
 # Free local models. Two flavors of the same service; at most one runs,
 # chosen by a single .env switch, and both answer on http://ollama:11434
 # inside the stack:
-#   OLLAMA_ENABLED=1  — CPU (works everywhere; on macOS Docker is CPU-only)
-#   OLLAMA_GPU=1      — NVIDIA GPUs (Linux / Windows WSL2 with the NVIDIA
-#                       container toolkit; startup fails without one)
+#   OLLAMA_ENABLED=1  (CPU: works everywhere; on macOS Docker is CPU-only)
+#   OLLAMA_GPU=1      (NVIDIA GPUs: Linux / Windows WSL2 with the NVIDIA
+#                      container toolkit; startup fails without one)
 # Chapters that mandate local models force OLLAMA_ENABLED=1 via their include
-# env-file. On first start the running service pulls its models itself;
-# nothing to run by hand.
+# env-file. On first start the running service pulls its models itself:
+# every local model named by the eight model variables (an `ollama_chat/` or
+# `ollama/` model in LLM_MODEL, BOOKING_MODEL, PLANNER_MODEL, FRONT_DESK_MODEL,
+# or a fallback of one), and the models listed in OLLAMA_MODELS. Nothing to
+# run by hand.
 
 x-ollama: &ollama
   image: ollama/ollama:0.32.14
@@ -15,13 +18,32 @@ x-ollama: &ollama
   # override file reaches the running container too.
   environment:
     LLM_MODEL: ${LLM_MODEL:-}
+    BOOKING_MODEL: ${BOOKING_MODEL:-}
+    PLANNER_MODEL: ${PLANNER_MODEL:-}
+    FRONT_DESK_MODEL: ${FRONT_DESK_MODEL:-}
+    LLM_FALLBACK_MODEL: ${LLM_FALLBACK_MODEL:-}
+    BOOKING_FALLBACK_MODEL: ${BOOKING_FALLBACK_MODEL:-}
+    PLANNER_FALLBACK_MODEL: ${PLANNER_FALLBACK_MODEL:-}
+    FRONT_DESK_FALLBACK_MODEL: ${FRONT_DESK_FALLBACK_MODEL:-}
     OLLAMA_MODELS: ${OLLAMA_MODELS:-}
+    # The context length of every request: without it a long request is cut
+    # with no error. 32768 holds a proposing request at the local example's
+    # BOOKING_PROPOSING_CAP and an answer of 16,000 tokens.
+    OLLAMA_CONTEXT_LENGTH: ${OLLAMA_CONTEXT_LENGTH:-32768}
   entrypoint:
     - /bin/sh
     - -c
     - |
+      models="$${OLLAMA_MODELS}"
+      for named in $${LLM_MODEL} $${BOOKING_MODEL} $${PLANNER_MODEL} \
+          $${FRONT_DESK_MODEL} $${LLM_FALLBACK_MODEL} $${BOOKING_FALLBACK_MODEL} \
+          $${PLANNER_FALLBACK_MODEL} $${FRONT_DESK_FALLBACK_MODEL}; do
+        case "$$named" in
+          ollama_chat/*|ollama/*) models="$$models $${named#*/}" ;;
+        esac
+      done
+      echo "$$models" > /tmp/models  # read by the healthcheck
       ollama serve &
-      models="$${OLLAMA_MODELS:-$${LLM_MODEL#ollama_chat/}}"
       for model in $$models; do
         until ollama pull "$$model"; do
           echo "pull of $$model failed; retrying..."
@@ -35,7 +57,8 @@ x-ollama: &ollama
     test:
       - CMD-SHELL
       - >
-        for model in $${OLLAMA_MODELS:-$${LLM_MODEL#ollama_chat/}};
+        test -f /tmp/models &&
+        for model in $$(cat /tmp/models);
         do ollama ls | grep -q "$$model" || exit 1; done
     interval: 10s
     timeout: 5s

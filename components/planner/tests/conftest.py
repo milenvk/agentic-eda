@@ -24,7 +24,11 @@ from travel_agency.events.planning import FlightSegment, Money, PlanRequested
 
 SOON = datetime.now(UTC) + timedelta(hours=2)
 GONE = datetime.now(UTC) - timedelta(hours=1)  # the end of an offer's validity, already past
-WISHES = "Wishes for this item:\n1. nonstop if we can\n\nWishes for the whole trip:\n1. quiet"
+WISHES = (
+    "The parties' wishes that apply to this item:\n  1. nonstop if we can\n\n"
+    "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
+    "  1. quiet"
+)
 
 
 def usd(amount) -> Money:
@@ -307,7 +311,7 @@ class FakeHotels:
         self.full: set[tuple[str, date]] = set()
         # the only days a stay on the FLEXIBLE rate begins, if set
         self.flexible_from: set[date] | None = None
-        self.fewest_rooms = 1  # fewer rooms than this are refused as too few for the travellers
+        self.fewest_rooms = 1  # fewer rooms than this are refused as too few for the parties
         # pairs of dates refused with a reason, as the hotels refuse a question
         self.refused: set[tuple[date, date]] = set()
         self.nothing = False

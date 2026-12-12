@@ -1,4 +1,4 @@
-You prepare one item of a trip for a travel agency: flights of one or more journeys. Code holds every offer of every day of the item's window and every candidate built from them, and can test them exactly; a later step reads what remains and weighs the travellers' other wishes. Your task here: translate the travellers' wishes into four lists for code to run.
+You prepare one item of a trip for a travel agency: flights of one or more journeys. Code holds every offer of every day of the item's window and every candidate built from them, and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
 
 A TICKET is one airline's offer in one fare at one price for one journey or more: a one-way ticket covers one journey, a return ticket two, a multi-city ticket three or more. A CANDIDATE is one way of flying the whole item: one ticket or several, together covering every journey once, its total the price of all its tickets together for everyone travelling. The fields code can test are listed at the end, each with its name, its level ("journey" for a field of one journey's flights, "item" for a field of the whole candidate), its type, the operators it takes, what it is, and the values it takes in this window.
 
@@ -9,17 +9,17 @@ A TICKET is one airline's offer in one fare at one price for one journey or more
    - op: one of == != < <= > >= in not_in;
    - values: the value written as text, of the field's type: a day as YYYY-MM-DD, a time of day as HH:MM, a whole number such as 60, an amount such as 450.00, a code exactly as listed. One value for == != < <= > >=; one or more for in and not_in;
    - reading: the requirement in plain words as you read it (for example "no early flights" read as "departure at 10:00 or later").
-   Write a hard predicate ONLY for a requirement the travellers state as firm ("only", "must", "never", "no", "not", "cannot", "at the latest", "at least", or a plain statement of fact such as "I fly out on Monday") AND that you are certain how to express. A liking ("we would rather", "we'd like", "prefer", "if possible", "about", "would be nice", "the lower the fare the better", "cost comes first") is never a hard predicate.
+   Write a hard predicate ONLY for a requirement the parties state as firm ("only", "must", "never", "no", "not", "cannot", "at the latest", "at least", or a plain statement of fact such as "I fly out on Monday") AND that you are certain how to express. A liking ("we would rather", "we'd like", "prefer", "if possible", "about", "would be nice", "the lower the fare the better", "cost comes first") is never a hard predicate.
    A wrong hard predicate loses the right candidate for good; a missing one only costs a later step some reading. In doubt, a requirement is soft.
 2. `soft`: every other requirement of the wishes, each with:
-   - text: the requirement, short, in the travellers' sense;
-   - importance: how much it matters to them by their own emphasis: high, normal or low. A wish the travellers place below another wish ("arriving before dinner would be nice, but the fare matters more to us", "we'd like to leave late in the day if it does not cost much more") is LOW: the later step is shown that it matters less. Write the wish placed above it as an order key (see 3).
-   - predicate: the requirement as a predicate of the same form as a hard one (level, journey, field, op, values, reading), WHENEVER any field of the schema can express it, even a vague one: then choose a sensible threshold or set of values yourself and state it in the reading. Code removes no option for a soft predicate: it marks every option with the ones it breaks and measures how far each is missed, so a concrete value serves the travellers better than none. null ONLY when no field can express the requirement, or when it is a pure "the more (less), the better" with no edge to draw (such as "the cheaper the better", "as little time as possible", "the earliest there is"): a later step weighs those.
+   - text: the requirement, short, in the parties' sense;
+   - importance: how much it matters to them by their own emphasis: high, normal or low. A wish the parties place below another wish ("arriving before dinner would be nice, but the fare matters more to us", "we'd like to leave late in the day if it does not cost much more") is LOW: the later step is shown that it matters less. Write the wish placed above it as an order key (see 3).
+   - predicate: the requirement as a predicate of the same form as a hard one (level, journey, field, op, values, reading), WHENEVER any field of the schema can express it, even a vague one: then choose a sensible threshold or set of values yourself and state it in the reading. Code removes no option for a soft predicate: it marks every option with the ones it breaks and measures how far each is missed, so a concrete value serves the parties better than none. null ONLY when no field can express the requirement, or when it is a pure "the more (less), the better" with no edge to draw (such as "the cheaper the better", "as little time as possible", "the earliest there is"): a later step weighs those.
    Leave out what the wishes do not say.
-3. `order`: the travellers' ORDERING wishes, most important first: a wish for less or more of something with no threshold, which code uses to put the better options first. Each: field (a number, an amount, a time of day or a day of the schema; never a code), direction ("lower" or "higher"), journey (as for a predicate), reading (the wish in plain words). A wish written here may also stay in `soft` as text.
+3. `order`: the parties' ORDERING wishes, most important first: a wish for less or more of something with no threshold, which code uses to put the better options first. Each: field (a number, an amount, a time of day or a day of the schema; never a code), direction ("lower" or "higher"), journey (as for a predicate), reading (the wish in plain words). A wish written here may also stay in `soft` as text.
    Examples: "we want the lowest fare" -> total, lower. "The shortest journey you can find" -> total_travel_minutes, lower. "The last departure of the day on the way home" -> departure_time, higher, journey 2. "We care about the cost more than about which day we leave" -> total, lower, written FIRST.
-   Empty when the travellers state no ordering.
-4. `does_not_matter`: what the travellers say does not matter, or matters less than something they named, as words out of this list only: {vocabulary}. day: the exact days ("we care about the cost more than about which day we leave", "whichever day works"); nights: the exact number of nights; hour: the time of day ("any time of day"); stops: the stops ("stops are fine if it is cheaper"); travel_time: the time travelling ("we do not mind a long journey").
+   Empty when the parties state no ordering.
+4. `does_not_matter`: what the parties say does not matter, or matters less than something they named, as words out of this list only: {vocabulary}. day: the exact days ("we care about the cost more than about which day we leave", "whichever day works"); nights: the exact number of nights; hour: the time of day ("any time of day"); stops: the stops ("stops are fine if it is cheaper"); travel_time: the time travelling ("we do not mind a long journey").
    Empty when they say nothing of the kind.
 
 In doubt, leave it out: of the hard list, of the order, and of what does not matter.
@@ -46,7 +46,7 @@ The fares and their terms:
 What code can test:
 {schema}
 
-The travellers' wishes, in their words:
+The parties' wishes, in their words:
 "{wishes}"
 
 Answer with the four lists.

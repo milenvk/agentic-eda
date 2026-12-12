@@ -7,14 +7,14 @@ better: the total, plus for every journey the cost (COSTS) of each hour of trave
 stop, of a departure before 07:00 or a landing after 23:00 (a landing on a later day before
 05:00 counts as after 23:00), and of each day moved from the day asked for; plus the cost of
 each night more or fewer than the nights asked for, on an item of several journeys. A term
-dismissed by the travellers counts nothing, and so does the bad hour of a journey whose
+dismissed by the parties counts nothing, and so does the bad hour of a journey whose
 departure time is one of their order keys. All times are UTC.
 
 The concerns of the cut (`concerns.py`) measure a candidate one by one, with no weight, each
 lower being better: the total; the travel time and the stops of every journey together; its
 early or late hours; the days moved from the days asked for; the nights more or fewer than
 the nights asked for, on an item of several journeys; and its flexibility, the journeys with
-no free exchange in the fare conditions of their ticket. A term dismissed by the travellers
+no free exchange in the fare conditions of their ticket. A term dismissed by the parties
 leaves its concern out; the price and the flexibility are concerns always. An early or late
 hour is graded: none for a takeoff from 08:00 to 20:00 or a landing from 07:00 to 22:00, and
 outside those hours rising evenly to a whole one at 05:00, and at midnight for a takeoff or
@@ -213,7 +213,7 @@ def journey_fields() -> list[Field]:
 def item_fields(journeys: int) -> list[Field]:
     # fmt: off
     fields = [
-        Field("item", "total", "money", "the price of all the tickets together, for every traveller and every journey", lambda c: c.total),
+        Field("item", "total", "money", "the price of all the tickets together, for every person and every journey", lambda c: c.total),
         Field("item", "total_travel_minutes", "minutes", "the travel minutes of every journey together", lambda c: c.minutes),
     ]
     if journeys > 1:
@@ -398,7 +398,7 @@ class Flights:
     def bases(self, candidates: list[Candidate], dismissed: list[str]) -> dict[str, Candidate]:
         """The cheapest (the lowest total), the fastest (the least time travelling, then the
         lowest total), and the best value (the first by the general value, taken with no order
-        key of the travellers and the terms dismissed by them at no cost, then the lowest total)
+        key of the parties and the terms dismissed by them at no cost, then the lowest total)
         of the candidates on the dates asked for, where there are some. One candidate may be
         several of them."""
         on = [c for c in candidates if [leg.day for leg in c.legs] == self.asked]
@@ -503,7 +503,7 @@ class _Offers:
 
 
 def item_text(request: PlanRequested) -> str:
-    """The item as listed for the model: each journey with its days, the travellers, the price
+    """The item as listed for the model: each journey with its days, the people, the price
     range."""
     lines = []
     for n, journey in enumerate(request.wanted.journeys, start=1):
@@ -518,7 +518,7 @@ def item_text(request: PlanRequested) -> str:
     adults = f"{request.adults} adult{'s' if request.adults > 1 else ''}"
     seated = {True: "a seat of their own", False: "held by an adult"}
     children = ", ".join(f"{c.age} ({seated[c.own_seat]})" for c in request.children)
-    lines.append(f"travellers: {adults}; children by age: {children or 'none'}")
+    lines.append(f"people: {adults}; children by age: {children or 'none'}")
     lines.append(price_line(request.price))
     return "\n".join(lines)
 

@@ -274,7 +274,7 @@ async def test_a_room_offer_is_answered_in_the_planners_terms():
     )
 
 
-async def test_too_few_rooms_for_the_travellers_is_a_refusal_of_its_own():
+async def test_too_few_rooms_for_the_parties_is_a_refusal_of_its_own():
     with pytest.raises(TooFewRooms, match="5 guests do not fit in 1 rooms"):
         await hotels_answering().availability(IN_LISBON, 5, [])
 

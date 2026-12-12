@@ -92,20 +92,24 @@ reaches Ollama at the same internal address, so switching between the options be
 nothing else, and none of them involves chapter-specific setup.
 
 **In Docker, on the CPU (zero install).** Uncomment the Ollama block with `OLLAMA_ENABLED=1`
-in `.env`. Works on every machine; the first start downloads the model (about 2 GB) into a
-volume. It is also the slowest option: on macOS in particular, Docker cannot use Apple GPUs,
-so containerized Ollama always runs on the CPU there.
+in `.env`. Works on every machine with the memory for the model; the first start downloads the
+model (about 35 GB) into a volume. It is also the slowest option: on macOS in particular,
+Docker cannot use Apple GPUs, so containerized Ollama always runs on the CPU there. The book's
+measurements of the local example, `qwen4:35b-a3b`, were made on Ollama on the host only, never
+in a container.
 
 **On a modern Mac, with the Apple GPU (recommended on Apple Silicon).** Run Ollama natively
 on the host, where it uses the GPU through Metal automatically, and let the containers call
-it. Install and start Ollama, then download the model once. (Installing the
+it. Install Ollama, give it the context length of the Ollama blocks (the variable must be set
+before the server starts), start it, then download the model once. (Installing the
 [desktop app](https://ollama.com) instead of using brew works the same; it runs the same
-server from the menu bar.)
+server from the menu bar, and reads the same variable when started after it.)
 
 ```sh
 brew install ollama
+launchctl setenv OLLAMA_CONTEXT_LENGTH 32768
 brew services start ollama
-ollama pull qwen3:4b-instruct
+ollama pull qwen4:35b-a3b
 ```
 
 Then use the host block in `.env` (`OLLAMA_API_BASE=http://host.docker.internal:11434`) and
@@ -131,8 +135,23 @@ set `OLLAMA_GPU=1` in place of `OLLAMA_ENABLED=1` in `.env` once the runtime is 
   docker run --rm --gpus all ubuntu nvidia-smi
   ```
 
-The default model is `qwen3:4b-instruct` (about 2.5 GB). A larger machine runs a larger model by
-changing the `LLM_MODEL` string in `.env`; the download happens automatically.
+The local example is `qwen4:35b-a3b` (about 35 GB), the local model of the book's
+measurements, with its reasoning off (`LLM_REASONING_EFFORT=none`), as it was measured; it
+needs a machine with more memory than its size. Another model is one change of the
+`LLM_MODEL` string in `.env`, and the download happens automatically; a smaller one runs on a
+smaller machine, and its answers are weaker (the measurements are in
+[design/04_implementation_design.adoc](design/04_implementation_design.adoc), under "What an
+Agent Requires of Its Model").
+
+Ollama reads a request up to its context length, and cuts a longer request with no error. The
+Ollama blocks set it to 32768 (`OLLAMA_CONTEXT_LENGTH`, read by the Ollama container; an
+Ollama on the host reads it from its own environment, as above). The longest
+request is the Booking agent's proposing request: at its default cap of 150 alternatives it
+held up to about 68,500 input tokens on the book's five-item trip. So the Ollama blocks also
+set `BOOKING_PROPOSING_CAP=32`, the largest cap whose request leaves room for an answer of
+16,000 tokens in 32768. A trip whose flights hold three or four journeys has longer
+alternatives, so its request at the same cap is longer. A machine with the memory for it may
+raise both together: the default cap needs a context length of 131072.
 
 Per-chapter setup instructions are in each chapter directory's README. Minimal web UIs join
 as the channels grow: Web Chat (`:8000`) in chapter 4, the self-service Web Portal (`:8001`)

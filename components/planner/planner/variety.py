@@ -22,7 +22,7 @@ a basis never takes the place of a row added; a row of a basis added by the fill
 own place. Whether a value is left out is decided with those rows placed.
 
 The balance of a row is that of its most balanced variant: the sum of the variant's measures
-on the travellers' concerns (`concerns.py`), each scaled from 0 at the best to 1 at the worst
+on the parties' concerns (`concerns.py`), each scaled from 0 at the best to 1 at the worst
 among every open choice. A row is added in its best variant by code's order.
 """
 

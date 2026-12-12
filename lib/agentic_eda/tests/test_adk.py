@@ -7,15 +7,18 @@ from typing import Annotated
 import pytest
 from examples import OFFER_MADE, OPTION_NOTED, PlanProposed, Offer, OfferMade, OptionNoted
 from google.adk.agents import BaseAgent, LlmAgent
-from google.adk.agents.invocation_context import InvocationContext
+from google.adk.agents.invocation_context import InvocationContext, LlmCallsLimitExceededError
+from google.adk.agents.run_config import RunConfig
 from google.adk.events import Event
 from google.adk.models import BaseLlm, LlmRequest, LlmResponse
-from google.adk.runners import InMemoryRunner
+from google.adk.runners import InMemoryRunner, Runner
 from google.genai import types
 from pydantic import BaseModel, Field
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activation, Activator, core
+from agentic_eda.activator.adapters import adk as adk_adapter
+from agentic_eda.activator.adapters.adk import AdkAdapter
 from agentic_eda.adk import StateOperations
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
@@ -246,3 +249,51 @@ async def test_two_calls_in_one_response_through_the_activator(system):
     assert published == ["A"]
     offer, _ = await system[1].state_store.load(1)
     assert (offer["noted"], offer["waiting"]) == (["A"], False)
+
+
+# --- the adapter's limit of model calls: none of the library's own, one an agent gives
+
+
+async def test_an_adapter_given_a_limit_fails_the_activation_past_it_with_nothing_committed(
+    system,
+):
+    broker, journal = system
+    # Code answers first, then the model keeps calling a tool it was not offered.
+    llm = FakeLlm(script=[calls("book", option="A")], requests=[])
+    agent = steps("code:first", "turn:0", scripts=[llm])
+    activator = Activator(
+        agent,
+        consumes=eda.consumes(OfferMade),
+        produces=eda.produces(OptionNoted),
+        state=eda.state(Offer, key="trip_id", created_by=[OfferMade]),
+        source="Offering",
+        adapter=AdkAdapter(max_llm_calls=3),
+    )
+    async with activator.running():
+        await broker.publish(OFFER_MADE, "Script", {"customer_id": 7})
+        await broker.settled()
+
+    assert len(llm.requests) == 3
+    ((_, error),) = broker.failed
+    assert isinstance(error, LlmCallsLimitExceededError)
+    assert broker.of_type(OPTION_NOTED) == []  # code's fact went down with the activation
+    assert await journal.state_store.load(1) == ({}, 0)  # the row as created, never committed
+
+
+async def test_the_modules_own_adapter_passes_no_limit_to_adk(monkeypatch):
+    """The model calls needed by an activation depend on the agent, unknown to the library, so
+    ADK's own default stands."""
+    given: list[RunConfig] = []
+
+    async def run_async(self, *, user_id, session_id, new_message, run_config):
+        given.append(run_config)
+        return
+        yield
+
+    monkeypatch.setattr(Runner, "run_async", run_async)
+    agent = LlmAgent(name="agent", model=FakeLlm(script=[says("hi")], requests=[]))
+    await adk_adapter.adapter.invoke(agent, OfferMade(customer_id=7), "thread")
+
+    assert adk_adapter.adapter.max_llm_calls is None
+    (config,) = given
+    assert config.max_llm_calls == RunConfig().max_llm_calls == 500

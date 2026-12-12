@@ -417,9 +417,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   wanted, its parties, and from Chapter 7 its active reservation where it holds one), the next
   number never used for an item and for a party of the trip, counted over every requirements
   revision, its budgets, its `requirements_revision` (the number of the requirements in
-  force, named by every change), its proposals by number with their proposal references and
-  options (each option's pick per item, its total, and the wishes given up), the open
-  clarification (its question, cause, items, typed trade-off options, and requirements revision) when the
+  force, named by every change), its proposals by number with their proposal references,
+  options (each option's pick per item, its total, the wishes given up, and the soft limits
+  passed with their amounts), and suggestions (each a label, a summary, and the whole
+  requirements computed for it), the open
+  clarification (its question, cause, items, suggestions, and requirements revision) when the
   trip awaits an answer, and the accepted option while its proposal names the requirements
   revision in force (the status `approved`, and from Chapter 7 the statuses following it)
   and at no other time: on a trip reopened by a change the earlier choice is not returned, so
@@ -643,7 +645,9 @@ types and keys.
     `ProposalReady`'s `proposal_reference: str` and `TripCreated`'s `trip_reference: str` are
     not additions of this chapter: both events carry them from Chapter 3
     (`01_system_overview.adoc`, Identifiers), and Chapter 4 is the first chapter to show them
-    to a customer, who names a proposal by its reference.
+    to a customer, who names a proposal by its reference. Nor are `ProposalReady`'s
+    `suggestions`, each option's `broken_limits`, and `ClarificationRequested`'s
+    `suggestions`: Booking's language holds them from Chapter 3.
   - A supplier offering nothing needs no addition either: `planning.PlanProposed` carries no
     alternative and an `unavailable_reason` from Chapter 3, and `BookingAgent` asks the
     customer with the cause `nothing found`.
@@ -693,8 +697,10 @@ anchoring the turn's derived ids).
    name, its adults, and its children's ages. `flights`: each a flights item, with the names of
    its parties and its journeys (origin, destination, date). `stays`: each with the names of
    its parties, the city, the check-in and check-out dates, and optionally the rooms.
-   `budgets`: each a limit and a currency for everything, for the flights, or for the stays.
-   `wishes`: the travellers' own words. The tool holds one list for each kind of item and no
+   `budgets`: each for everything, for the flights, or for the stays, with a currency and a
+   lowest total, a highest total, or both, as the customer requires, each end marked `firm`
+   only where the customer's words make that limit firm (a liking otherwise).
+   `wishes`: the parties' own words. The tool holds one list for each kind of item and no
    list mixing them, so the model fills no union (`04_implementation_design.adoc`, One tool,
    one shape). Python numbers the parties and the items from 1, the flights first, builds
    `TripRequirements`, validates them against the contract, and stages
@@ -710,8 +716,9 @@ anchoring the turn's derived ids).
    (each a name, its adults and children's ages, and the items joined by it), `add_flights`
    and `add_stays` (each shaped as in `request_trip`), `move_items` (each an item and a
    number of days), `widen_dates` (each an item and a number
-   of days), `set_rooms` (each an item and its rooms), and `set_budgets` (each a limit and a
-   currency for everything, for the flights, or for the stays); and `wishes`, the whole text
+   of days), `set_rooms` (each an item and its rooms), and `set_budgets` (each shaped as in
+   `request_trip`: a lowest total, a highest total, or both, each with its firmness, and a
+   currency, for everything, for the flights, or for the stays); and `wishes`, the whole text
    as it should now read, left out when unchanged. The parameters do not depend on each
    other: any of them may be filled, and no parameter chooses which of the others apply, so
    the tool keeps one shape (`04_implementation_design.adoc`, One tool, one shape). Python
@@ -732,7 +739,10 @@ anchoring the turn's derived ids).
    `TripsView` and never counted from the requirements in force, since an item dropped by an
    earlier change keeps its number; the number is given by Python and never by the model. A
    budget on single items is not offered in a
-   conversation: the portal, a script, or a trade-off taken states one. The `Trip` scopes the
+   conversation: the portal, a script, or a suggestion taken states one. A budget for the
+   flights or for the stays of a trip holding one item of that kind still covers that item
+   alone, and so is its price range
+   (`05_data_consistency_and_state_model.adoc`, What plans an item again). The `Trip` scopes the
    wishes again where the parties or the items changed, and plans only the items whose brief
    changed or whose offers lapsed, so an item added to a trip with offers still valid is
    planned alone and proposed beside the plans already held
@@ -740,11 +750,14 @@ anchoring the turn's derived ids).
    trip is accepted like any other and reopens the trip: the customer chooses again (Chapter 4
    and `BookingAgent`, below). The tool's result says when the trip was approved, and the
    prompt asks the model to tell the customer that the choice will be made again.
-8. `take_tradeoff(trip_reference: str, option: int) -> dict` (ch 4): Takes one option of the
-   trip's open clarification, read from `TripsView`. The option carries its whole
-   requirements, computed by `BookingAgent`'s code, and Python stages
-   `booking.TripChangeRequested` with those requirements, the clarification's `requirements_revision`, and
-   the option's label as the reason.
+8. `take_suggestion(trip_reference: str, suggestion: int) -> dict` (ch 4): Takes one
+   suggestion of the trip's latest proposal or question, read from `TripsView` by its number
+   in that list. The suggestion carries its whole requirements, computed and checked by
+   `BookingAgent`'s code, and Python stages `booking.TripChangeRequested` with those
+   requirements, the `requirements_revision` answered by that proposal or question, and the
+   suggestion's label as the reason. Taking a suggestion is a change of requirements: the
+   Booking agent plans again the items with a brief changed by it. Approving a tradeoff is a
+   selection (`propose_selection`), which plans nothing.
 9. `reject_proposal(proposal_reference: str, reason: str) -> dict` (ch 4): Stages
    `booking.ProposalRejectionRequested(trip_id, customer_id, proposal, reason)`. It is the tool for a
    "no" about these options alone ("show me others"). Where the customer's "no" states a wish
@@ -777,8 +790,8 @@ starting from the first's requirements. A turn run again after a refused commit:
 trip again and composes again, and the first run's requests were never published. A
 redelivered message: its request is sent once, under its generated id.
 
-A change, a rejection, and a trade-off alter no commitment, so their tools send the request
-directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
+A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
+request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
 
 An `@agent.output_validator` inspects the final prose reply against `deps.staged_requests` and
 raises `ModelRetry` whenever the reply claims a trip request, change, rejection, selection,
@@ -816,8 +829,8 @@ before.
 
 * **`propose_selection`** records on the `Customer` the pending selection (`trip_id`,
   `proposal`, `rank`) and the `seq` of the restatement. The turn's reply is the restatement as
-  code wrote it from `TripsView` (the proposal reference, the option's picks and total, and the
-  wishes given up), not the model's words.
+  code wrote it from `TripsView` (the proposal reference, the option's picks, what each pick
+  breaks, and its total, the wishes given up, and the soft limits passed with their amounts), not the model's words.
 * **`confirm_selection`** stages `booking.OptionSelectionRequested` only when all four hold:
   1. the `Customer` loaded at the start of this turn held a pending selection;
   2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
@@ -903,8 +916,10 @@ the requester as an event. What Customer Relations relies on:
 4. **A rejection:** `reject` refuses an unknown proposal, a past proposal, and a rejection while
    plan requests are awaited; otherwise `ProposalRejected` follows, and then a new proposal or
    a question.
-5. **A trip that does not exist:** a request naming one is parked by the activator, and its
-   caller hears nothing (`05_data_consistency_and_state_model.adoc`).
+5. **A trip that does not exist:** a request naming one is a poison pill to the activator,
+   acknowledged where no cap of attempts is set, as in Chapter 4, and parked where one is;
+   its caller hears nothing (`05_data_consistency_and_state_model.adoc`, Guards on every
+   request about a trip).
 
 An approved trip takes one request of the customer's from Chapter 3 on: a change. Before
 Chapter 7 nothing is reserved, so the change reopens the whole trip: it is planned where its
@@ -950,6 +965,14 @@ matrix are the facts as their owning contexts publish them.
   the same references on its pages and in its page addresses; its request and its calls to
   `TripsView` keep `trip_id` and the proposal's number, sent by a button or by code and typed by
   no person.
+* **What a proposal or a question tells:** A message delivering `ProposalReady` tells each
+  option with its picks and what each pick breaks, its total, the wishes given up, and every
+  soft limit passed by it
+  with the amount, and then the proposal's suggestions, each by its number in the list, its
+  label, and its summary; a message delivering `ClarificationRequested` tells the question and
+  its suggestions the same way. The customer approves an option (`propose_selection`, then
+  `confirm_selection`), which plans nothing, or takes a suggestion (`take_suggestion`), which
+  is a change of requirements (Conversational Tools, above).
 
 * **When originating channel is `"chat"`, `"email"`, or `"sms"`:**
   1. *Originating channel only:* conversational turn replies (a restatement included),
