@@ -1293,15 +1293,24 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   journey's (its day, times, stops, airline, fare) and the whole item's (the total, the whole
   travel time, and, for an item of more than one journey, the nights away and the tickets). The stays
   specialist follows the same steps over the hotels' offers on every pair of dates of the
-  range, a row being one hotel on one pair of dates with each of its rate plans. Three
+  range, a row being one hotel on one pair of dates with each of its rate plans. Four
   things are a stay's own. The price weighed by the general value is the price a night times
   the nights asked for, so that a shorter stay is not taken for a cheaper one. A stay's
   concerns are its price, the hotel's stars, the dates moved from the dates asked for, the
-  nights more or fewer, and the flexibility of its rate plan (a free cancellation counts
-  nothing), so a dearer hotel of more stars is never lost to the many dates of a cheaper
-  one. The rows added to its plan for variety are one for each hotel and each pair of dates
-  not yet in the plan, then the most balanced rows left, each saying so in its rationale
-  ("Added so that the plan covers more hotels and dates").
+  nights more or fewer, and the flexibility of its rate plan, graded by the last hour of its
+  free cancellation, in hours before arrival, as stated by the hotels beside the terms in
+  words (the fewer the more flexible, and a rate plan with no free cancellation the least),
+  so a dearer hotel of more stars is never lost to the many dates of a cheaper one, and no
+  rate plan of the hotels is beaten by another on the total and the flexibility together.
+  The rows added to its plan for variety are one for each hotel and each pair of dates not
+  yet in the plan, then the most balanced rows left, each saying so in its rationale ("Added
+  so that the plan covers more hotels and dates"). Each of the eight amenities is a field of
+  the schema of its own, a code of yes or no ("whether the hotel has a swimming pool"),
+  whether or not a hotel of the item has it, so that a wish for a pool is a predicate like
+  any other and a must for an amenity absent from every hotel of the item is set aside with
+  its note; a row shown to the ranking names its hotel's amenities beside its stars and area,
+  and the plan's Stay states them, while a wish about an area is read from the hotels' areas
+  in words.
   A plan holds at most 64 alternatives, including, where there is one on the dates asked for, the cheapest, the fastest, and the
   best value. The Planner guards its own search: a journey's window of more than three days either way,
   a stay's range at either end of more than seven days, or an item needing more than 600
@@ -1735,8 +1744,10 @@ first uses it, and a behaviour switch is a setting off by default. Through ch 3 
 simulator has every endpoint listed below, and the hotel simulator has its inventory over MCP.
 
 Every simulator draws on one world seed in the suppliers' shared package (`supplier_world`, outside the agency's code): about
-thirty cities on every inhabited continent, each with its IATA airports, a handful of hotels
-with their neighbourhoods and rate plans, and a route graph of direct and one-stop
+thirty cities on every inhabited continent, each with its IATA airports, twenty to thirty
+hotels by its size (each with an area in words naming its district, its character, and a
+landmark near it, its stars from 2 to 5, a nightly price fitting both, and its amenities from
+a fixed list of eight), and a route graph of direct and one-stop
 connections, so a request from São Paulo to Nairobi or Tokyo to Sydney resolves as well as
 New York to Lisbon. Offers, fares, and availability are generated for any dates from the seed
 by a seeded pseudo-random generator, so a run is reproducible and a later chapter picks a
@@ -1779,9 +1790,12 @@ code a flight search takes, so nearby airports (JFK and Newark) appear in one se
   (ch 2, taught beside REST in ch 4), one tool,
   `search_availability`, on the MCP SDK's streamable HTTP transport at `/mcp`, asked with the
   rooms wanted, the adults, and the children's ages: one offer per hotel and rate plan
-  (flexible, or advance purchase at a discount) with a rooms-left field, the rooms quoted and
-  their type (a family room where more than two guests share one), the plan's cancellation policy, and the
-  total for the stay; a hotel without rooms enough is left out. Its agent face over A2A
+  (flexible, free to cancel until 48 hours before arrival; semi-flexible, until 14 days
+  before, at 8 percent less; or advance purchase with no refund, at 15 percent less) with the
+  hotel's stars, area, and amenities, a rooms-left field, the rooms quoted and their type (a
+  family room where more than two guests share one), the plan's cancellation policy in words
+  with the last hour of its free cancellation as a number of hours before arrival (none for
+  no refund), and the total for the stay; a hotel without rooms enough is left out. Its agent face over A2A
   (ch 7): a hotel's LLM-backed agent that negotiates a rate, with deterministic mode switches
   where an act needs fixed timing or non-convergence (slow counter for ch 8, non-converging for
   ch 9's livelock). REST for the

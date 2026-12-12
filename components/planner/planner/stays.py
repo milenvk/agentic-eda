@@ -14,9 +14,15 @@ value on the dates asked for, then the real total.
 The concerns of the cut (`concerns.py`) measure a stay one by one, with no weight, each lower
 being better: the total; the hotel's stars, the more the better; the days moved by the
 check-in and by the check-out from the dates asked for; the nights more or fewer than the
-nights asked for; and its flexibility, 0 for cancellation terms beginning "free cancellation"
-and 1 for any other. A term dismissed by the travellers leaves its concern out; the price,
-the stars, and the flexibility are concerns always.
+nights asked for; and its flexibility, the last hour of its free cancellation in hours before
+arrival, as stated by the hotels beside the terms in words, fewer being more flexible, and
+NO_FREE_CANCELLATION hours for a rate plan with none. A term dismissed by the travellers
+leaves its concern out; the price, the stars, and the flexibility are concerns always.
+
+Each amenity of AMENITIES is a field of its own, a code of yes or no, whether or not a hotel
+of the item has it, and so is any other amenity found among the item's offers: a wish for a
+pool is a predicate like any other, and a must for an amenity absent from every hotel of the
+item is set aside with its note, never dropped as an unknown field.
 
 The axes of the plan's variety (`variety.py`), in the order of their turns: the hotel, and the
 pair of dates. A near copy of a stay is the same hotel on the same dates, so a row has none
@@ -43,6 +49,19 @@ COSTS = {
 }
 VOCABULARY = tuple(COSTS)  # the terms open to dismissal, in the order shown to the model
 STAR_VALUE = 50  # a star of the hotel, worth this much against the price
+# the flexibility of a rate plan with no free cancellation, in hours: more than any notice
+NO_FREE_CANCELLATION = 365 * 24
+# Each amenity's field in words; an amenity not listed is named as the hotels name it
+AMENITIES = {
+    "pool": "whether the hotel has a swimming pool",
+    "gym": "whether the hotel has a gym",
+    "spa": "whether the hotel has a spa",
+    "breakfast included": "whether breakfast is included in the price",
+    "laundry": "whether the hotel has a laundry service",
+    "airport shuttle": "whether the hotel runs a shuttle to the airport",
+    "parking": "whether the hotel has parking",
+    "restaurant": "whether the hotel has a restaurant",
+}
 
 
 # The search
@@ -166,6 +185,7 @@ class Stays:
             Field("item", "nights", "integer", "the nights of the stay", nights),
             Field("item", "hotel", "code", "the hotel, listed with its name, its stars, and its area", lambda o: self.codes[o.hotel], labels),
             Field("item", "stars", "integer", "the hotel's stars", lambda o: o.stars),
+            *self._amenities(),
             Field("item", "room", "code", "the kind of room, every room of the stay alike", lambda o: o.room),
             Field("item", "rate_plan", "code", "the rate plan, with its cancellation terms as listed", lambda o: o.rate_plan),
             Field("item", "rooms_left", "integer", "the rooms of this kind left at the hotel on these dates", lambda o: o.rooms_left),
@@ -173,14 +193,29 @@ class Stays:
         ]
         # fmt: on
 
+    def _amenities(self) -> list[Field]:
+        """A field for each amenity of AMENITIES, yes or no, in that order, then for any other
+        found among the offers, by its name."""
+        found = {amenity for offer in self.offers for amenity in offer.amenities}
+        known = list(AMENITIES)
+        return [
+            Field(
+                "item",
+                amenity.replace(" ", "_"),
+                "code",
+                AMENITIES.get(amenity, f"whether the hotel has {amenity}"),
+                lambda o, amenity=amenity: "yes" if amenity in o.amenities else "no",
+            )
+            for amenity in known + sorted(found - set(known))
+        ]
+
     def schema(self) -> Schema:
-        """The fields of the item, with the values found among its offers."""
+        """The fields of the item, with the values found among its offers; an amenity's field
+        takes both yes and no, whatever the offers hold."""
         fields = self.fields()
-        return Schema(
-            fields,
-            journeys=0,
-            values={(f.name, None): {f.get(o) for o in self.offers} for f in fields},
-        )
+        values = {(f.name, None): {f.get(o) for o in self.offers} for f in fields}
+        values |= {(f.name, None): {"yes", "no"} for f in self._amenities()}
+        return Schema(fields, journeys=0, values=values)
 
     def rows(self, offers: list[HotelOffer]) -> list[Row]:
         """The offers grouped by hotel and pair of dates, each rate plan a variant, cheapest
@@ -237,7 +272,10 @@ class Stays:
         return [concern for term, concern in by_term if term not in dismissed]
 
     def flexibility(self, offer: HotelOffer) -> int:
-        return _not_free_to_cancel(offer)
+        """The last hour of the free cancellation, in hours before arrival, fewer being more
+        flexible; NO_FREE_CANCELLATION where there is none."""
+        hours = offer.free_cancellation_until
+        return NO_FREE_CANCELLATION if hours is None else hours
 
     def variety(self, offer: HotelOffer) -> list[set]:
         """The hotel, and the pair of dates."""
@@ -280,11 +318,6 @@ def _hotel_and_dates(offer: HotelOffer) -> tuple:
     return (offer.hotel, offer.check_in, offer.check_out)
 
 
-def _not_free_to_cancel(offer: HotelOffer) -> int:
-    """0 for cancellation terms beginning "free cancellation", and 1 for any other."""
-    return 0 if offer.cancellation.lower().startswith("free cancellation") else 1
-
-
 # The text shown to the model
 
 
@@ -320,15 +353,16 @@ def rate_plans_text(offers: list[HotelOffer]) -> str:
 
 
 def row_line(code: str, row: Row, hotel_code: str, marks: str) -> str:
-    """One row as the ranking reads it: its dates and nights, the hotel with its stars and
-    area, the rooms and the rooms left, each rate plan led by its code with its total, then
-    code's marks."""
+    """One row as the ranking reads it: its dates and nights, the hotel with its stars, its
+    area, and its amenities where it has some, the rooms and the rooms left, each rate plan led
+    by its code with its total, then code's marks."""
     first = next(iter(row.variants.values()))
     head = (
         f"{with_weekday(first.check_in)} to {with_weekday(first.check_out)}, "
         f"{nights(first)} night{'s' if nights(first) != 1 else ''}"
     )
-    hotel = f"{hotel_code} {first.hotel} ({first.stars} stars; {first.area})"
+    amenities = f"; amenities: {', '.join(first.amenities)}" if first.amenities else ""
+    hotel = f"{hotel_code} {first.hotel} ({first.stars} stars; {first.area}{amenities})"
     rooms = {(o.rooms, o.room, o.rooms_left) for o in row.variants.values()}
     codes = variant_codes(code, row)
     if len(rooms) == 1:
@@ -355,16 +389,16 @@ def _rooms(offer: HotelOffer) -> str:
 
 
 def stay_item(offer: HotelOffer) -> tuple[Stay, StayFare]:
-    """The stay as the plan states it, and the one fare of the offer: its room, its rate plan,
-    its terms, its offer, and its total. The fare is marked with no basis and breaks nothing:
-    its marks are the plan's (`plan.py`)."""
+    """The stay as the plan states it, with the hotel's amenities, and the one fare of the
+    offer: its room, its rate plan, its terms, its offer, and its total. The fare is marked
+    with no basis and breaks nothing: its marks are the plan's (`plan.py`)."""
     stay = Stay(
         kind="stay",
         city=offer.city,
         hotel=offer.hotel,
         stars=offer.stars,
         area=offer.area,
-        amenities=[],
+        amenities=offer.amenities,
         rooms=offer.rooms,
         check_in=offer.check_in,
         check_out=offer.check_out,

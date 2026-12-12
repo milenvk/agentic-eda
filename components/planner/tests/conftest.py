@@ -313,6 +313,7 @@ class FakeHotels:
         self.nothing = False
         self.valid_until = SOON
         self.expired: set[str] = set()  # hotels with every offer already expired
+        self.amenities: dict[str, list[str]] = {}  # each hotel's amenities; none if not set
 
     async def availability(self, question, adults, children):
         self.asked.append(question)
@@ -348,6 +349,7 @@ class FakeHotels:
                         hotel=hotel,
                         area=area,
                         stars=stars,
+                        amenities=self.amenities.get(hotel, []),
                         rooms=question.rooms,
                         room="double",
                         check_in=question.check_in,
@@ -357,6 +359,7 @@ class FakeHotels:
                         cancellation="no refund"
                         if plan == "NONREF"
                         else "free cancellation until 48 hours before arrival",
+                        free_cancellation_until=None if plan == "NONREF" else 48,
                         total=usd((nightly + extra) * nights * question.rooms),
                         valid_until=GONE if hotel in self.expired else self.valid_until,
                     )

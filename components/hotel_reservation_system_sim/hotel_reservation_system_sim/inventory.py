@@ -16,10 +16,13 @@ MOST_ROOMS_LEFT = 6
 FAMILY_ROOM_MARKUP = 1.3  # a family room sleeps three or four
 OFFER_MINUTES = 30
 
-# Per rate plan: its markup, then its cancellation policy.
+# Per rate plan: its markup, its cancellation policy, and the last hour of its free
+# cancellation, in hours before arrival (None: no free cancellation). The cheaper the plan,
+# the earlier its free cancellation ends.
 RATE_PLANS = {
-    "FLEXIBLE": (1.0, "free cancellation until 48 hours before arrival"),
-    "ADVANCE": (0.85, "no refund once booked"),
+    "FLEXIBLE": (1.0, "free cancellation until 48 hours before arrival", 48),
+    "SEMI_FLEX": (0.92, "free cancellation until 14 days before arrival", 14 * 24),
+    "ADVANCE": (0.85, "no refund once booked", None),
 }
 
 
@@ -28,6 +31,7 @@ class RoomOffer(BaseModel):
     hotel: str
     area: str
     stars: int
+    amenities: list[str]
     check_in: date
     check_out: date
     rooms_left: int
@@ -35,6 +39,7 @@ class RoomOffer(BaseModel):
     room: str  # double or family
     rate_plan: str
     cancellation: str
+    free_cancellation_until: int | None  # hours before arrival; None: no free cancellation
     total: float  # for every room and every night together
     currency: str
     expires_at: datetime
@@ -58,13 +63,14 @@ def availability(
         if rooms_left < rooms:
             continue
         nightly = hotel.nightly * season * room_markup
-        for plan, (markup, cancellation) in RATE_PLANS.items():
+        for plan, (markup, cancellation, free_until) in RATE_PLANS.items():
             offers.append(
                 RoomOffer(
                     offer_id=f"{city.code}{number}-{asked}-{plan}-{rooms}R{guests}G",
                     hotel=hotel.name,
                     area=hotel.area,
                     stars=hotel.stars,
+                    amenities=list(hotel.amenities),
                     check_in=check_in,
                     check_out=check_out,
                     rooms_left=rooms_left,
@@ -72,6 +78,7 @@ def availability(
                     room="family" if family else "double",
                     rate_plan=plan,
                     cancellation=cancellation,
+                    free_cancellation_until=free_until,
                     total=round(nightly * markup * nights * rooms, 2),
                     currency=world.CURRENCY,
                     expires_at=expires_at,

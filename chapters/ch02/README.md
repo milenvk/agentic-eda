@@ -156,8 +156,9 @@ Observe in the watch terminal, in order:
    stay's range: one choice is one hotel on one pair of dates, with each of its rate plans,
    and where too many remain, code keeps the stays beaten by no other on the price, the
    hotel's stars, the dates, the nights, and the rate plan's flexibility, so that a dearer
-   hotel of more stars is never lost to the many dates of a cheaper one. The two stays of this trip have no range, so each
-   is a few choices, one a hotel with a room left on those dates, all ranked.
+   hotel of more stars is never lost to the many dates of a cheaper one. The two stays of
+   this trip have no range, so each holds one choice for each hotel with a room left on those
+   dates (twenty to thirty hotels a city, each on three rate plans), all shown to the LLM.
 3. `planner-1` prints a PUBLISHED card for `planning.PlanProposed` for each item. Its
    `correlationid` is the request's, its `causationid` is the request's event id, and its
    `partitionkey` is the request's, the trip and the item. The agent set none of them: the

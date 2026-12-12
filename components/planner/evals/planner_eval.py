@@ -150,7 +150,7 @@ def request_of(case: Case) -> PlanRequested:
         wanted=item.wanted,
         adults=item.adults,
         children=[],
-        price=None,
+        price=case.price,
         preferences=preferences(case.wishes),
     )
 
@@ -342,7 +342,7 @@ async def fix(cases: list[Case]) -> tuple[dict[str, Fixed], dict[str, str]]:
             if item.kind == "stays"
             else tuple(j.departure_date for j in request.wanted.journeys)
         )
-        right = sorted(case.judge(every, asked), key=lambda c: (total(c), ids_of(c)))
+        right = sorted(case.judge(every, asked, case.price), key=lambda c: (total(c), ids_of(c)))
         if not right:
             rejected[case.id] = "no right answer among the candidates"
             continue

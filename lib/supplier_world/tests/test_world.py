@@ -77,3 +77,59 @@ def test_an_airline_is_found_by_its_code_and_its_hubs_by_city():
     assert world.AIRLINES["WW"].kind == "full-service"
     assert world.hub_airline(CITIES["LIS"]).hub == "LIS"
     assert world.hub_airline(CITIES["OPO"]) is None  # Porto is no airline's hub
+
+
+def test_every_city_has_twenty_to_thirty_hotels_by_its_size_and_a_hub_at_least_twenty_five():
+    counts = {code: len(city.hotels) for code, city in CITIES.items()}
+    assert all(20 <= n <= 30 for n in counts.values()), counts
+    assert all(counts[code] >= 25 for code, city in CITIES.items() if city.hub)
+    assert 800 <= sum(counts.values()) <= 900
+    for city in CITIES.values():
+        names = [hotel.name for hotel in city.hotels]
+        assert len(names) == len(set(names)), city.code  # no two hotels of a city share a name
+
+
+def test_a_hotel_keeps_its_place_in_its_city_since_its_offers_are_named_by_it():
+    lisbon = [(h.name, h.stars, h.nightly) for h in CITIES["LIS"].hotels[:4]]
+    madrid = [h.name for h in CITIES["MAD"].hotels[:4]]
+
+    assert lisbon == [
+        ("Pátio das Andorinhas", 3, 140),
+        ("Bairro Alto Nights", 3, 110),
+        ("Grande Avenida Lisboa", 5, 380),
+        ("Miradouro Chiado", 4, 230),
+    ]
+    assert madrid == [
+        "Hostal de las Letras",
+        "Malasaña Verbena",
+        "Casa del Retiro",
+        "Gran Hotel Castellana",
+    ]
+
+
+def test_a_hotels_price_fits_its_stars():
+    bands = {2: (30, 150), 3: (50, 250), 4: (90, 450), 5: (200, 900)}
+    for city in CITIES.values():
+        by_stars: dict[int, list[float]] = {}
+        for hotel in city.hotels:
+            low, high = bands[hotel.stars]
+            assert low <= hotel.nightly <= high, (city.code, hotel.name)
+            by_stars.setdefault(hotel.stars, []).append(hotel.nightly)
+        medians = [sorted(p)[len(p) // 2] for _, p in sorted(by_stars.items())]
+        assert medians == sorted(medians), city.code  # more stars cost more, as a rule
+
+
+def test_a_hotels_amenities_are_of_the_fixed_list_each_once_in_its_order():
+    order = {amenity: n for n, amenity in enumerate(world.AMENITIES)}
+    every = [hotel for city in CITIES.values() for hotel in city.hotels]
+
+    assert len(world.AMENITIES) == 8
+    for hotel in every:
+        places = [order[amenity] for amenity in hotel.amenities]
+        assert places == sorted(set(places)), hotel.name
+    assert {amenity for hotel in every for amenity in hotel.amenities} == set(world.AMENITIES)
+
+
+def test_every_city_has_a_hotel_near_its_airport():
+    for city in CITIES.values():
+        assert any("airport" in hotel.area for hotel in city.hotels), city.code
