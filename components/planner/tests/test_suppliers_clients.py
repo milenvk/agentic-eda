@@ -239,6 +239,7 @@ def hotels_answering() -> HotelsClient:
             "hotel": "Pátio das Andorinhas",
             "area": "Alfama, quiet hillside lanes",
             "stars": 3,
+            "amenities": ["breakfast included", "laundry"],
             "check_in": check_in.isoformat(),
             "check_out": check_out.isoformat(),
             "rooms_left": 1,
@@ -246,6 +247,7 @@ def hotels_answering() -> HotelsClient:
             "room": "family" if guests > 2 else "double",
             "rate_plan": "FLEXIBLE",
             "cancellation": "free cancellation until 48 hours before arrival",
+            "free_cancellation_until": 48,
             "total": 397.36 * rooms,
             "currency": "USD",
             "expires_at": "2026-09-20T22:30:00Z",
@@ -265,6 +267,11 @@ async def test_a_room_offer_is_answered_in_the_planners_terms():
     assert (offer.total.amount, offer.total.currency) == (Decimal("397.36"), "USD")
     assert offer.supplier == "Hotel Reservation System"
     assert offer.stars == 3  # carried through, since wishes ask for it
+    assert offer.amenities == ["breakfast included", "laundry"]
+    assert (offer.cancellation, offer.free_cancellation_until) == (
+        "free cancellation until 48 hours before arrival",
+        48,
+    )
 
 
 async def test_too_few_rooms_for_the_travellers_is_a_refusal_of_its_own():

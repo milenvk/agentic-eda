@@ -19,7 +19,9 @@ the words ask for it.
 
 Each case also carries the translation written by a perfect model, for the dry run: the
 musts as hard predicates, the other wishes as soft ones, the ordering, and what does not
-matter. The perfect ranking is written by code from the right answers themselves.
+matter. The perfect ranking is written by code from the right answers themselves. A case may
+also place a price range on its item, as the Booking agent places one; code tests the range
+itself, so the perfect translation writes nothing from it, and the case's judge reads it.
 
 The gem cases (`GEMS`, at the end), a set of their own, have right answers just outside the
 travellers' liking or away from the cheapest: a flight half an hour outside a liking at a much
@@ -29,7 +31,8 @@ more rows open than ranked, so that the cut is made, and the cut must keep its r
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
 
 from planner.suppliers import FlightOffer, HotelOffer, Itinerary
 from planner.wishes import KeyText, PredicateText, SoftText, Translation
@@ -51,6 +54,17 @@ def journey(origin: str, destination: str, day: date, window: int = 3) -> dict:
         "departure_date": day.isoformat(),
         "days_before": window,
         "days_after": window,
+    }
+
+
+def four_nights(city: str, day: date) -> dict:
+    """A stay of four nights from a day, on those dates only."""
+    return {
+        "kind": "stay",
+        "city": city,
+        "check_in": day.isoformat(),
+        "check_out": (day + timedelta(days=4)).isoformat(),
+        "rooms": 1,
     }
 
 
@@ -128,6 +142,9 @@ ITEMS = {
             },
             adults=2,
         ),
+        Item("rome", four_nights("ROM", D10), adults=2),
+        Item("bangkok", four_nights("BKK", D10), adults=2),
+        Item("johannesburg", four_nights("JNB", date(2027, 6, 14)), adults=2),
         Item(
             "madrid",
             {
@@ -162,17 +179,17 @@ ITEMS = {
             },
         ),
         Item(
-            "a week in madrid",
+            "a week in lisbon in september",
             {
                 "kind": "stay",
-                "city": "MAD",
-                "check_in": "2027-05-10",
-                "check_out": "2027-05-17",
+                "city": "LIS",
+                "check_in": "2027-09-20",
+                "check_out": "2027-09-27",
                 "rooms": 1,
-                "earliest_check_in": "2027-05-07",
-                "latest_check_in": "2027-05-13",
-                "earliest_check_out": "2027-05-14",
-                "latest_check_out": "2027-05-20",
+                "earliest_check_in": "2027-09-17",
+                "latest_check_in": "2027-09-23",
+                "earliest_check_out": "2027-09-24",
+                "latest_check_out": "2027-09-30",
             },
             adults=2,
         ),
@@ -374,9 +391,25 @@ class Case:
     wishes: str  # the travellers' words
     rule: str  # the judge, in words
     covers: str
-    judge: Callable[[list, tuple], list]  # every candidate and the dates asked for: the right ones
+    # every candidate, the dates asked for, and the item's price range: the right ones
+    judge: Callable[[list, tuple, dict | None], list]
     # the hotels' codes by name: a perfect translation
     perfect: Callable[[dict[str, str]], Translation]
+    price: dict | None = None  # the item's price range, as a request holds it; None: none
+
+
+def usd(amount: int) -> dict:
+    return {"amount": f"{amount}.00", "currency": "USD"}
+
+
+def at_most(amount: int, firm: bool = False) -> dict:
+    """A price range of a highest total alone, a liking unless firm."""
+    return {"at_most": {"amount": usd(amount), "firm": firm}}
+
+
+def at_least(amount: int, firm: bool = False) -> dict:
+    """A price range of a lowest total alone, a liking unless firm."""
+    return {"at_least": {"amount": usd(amount), "firm": firm}}
 
 
 def preferences(words: str) -> str:
@@ -387,15 +420,15 @@ def preferences(words: str) -> str:
 # The judges, one a case
 
 
-def c1(c, asked):
+def c1(c, asked, price):
     return within((t for t in c if week(t) and nonstop(t)), 1.02)
 
 
-def c2(c, asked):
+def c2(c, asked, price):
     return within((t for t in c if nonstop(t) and days(t) == (D10, D14)), 1.02)
 
 
-def c3(c, asked):
+def c3(c, asked, price):
     weekly = [t for t in c if t.tickets == 1 and week(t)]
     return readings(
         window_or_asked(weekly, asked) + window_or_asked([t for t in weekly if nonstop(t)], asked),
@@ -403,13 +436,13 @@ def c3(c, asked):
     )
 
 
-def c4(c, asked):
+def c4(c, asked, price):
     first = min(t.legs[0].departs for t in c if t.legs[0].day == D10)
     base = [t for t in c if t.legs[0].departs == first and t.legs[1].fare == "FLEX"]
     return readings([base, [t for t in base if t.legs[1].day == D17]], 1.03)
 
 
-def c5(c, asked):
+def c5(c, asked, price):
     weekly = [t for t in c if week(t) and nonstop(t)]
     return readings(
         window_or_asked([t for t in weekly if departs(t, EIGHT)], asked)
@@ -425,25 +458,25 @@ def least_time(base: list[Way], slack: int) -> list[Way]:
     return [t for t in base if minutes(t) <= least + slack]
 
 
-def c6(c, asked):
+def c6(c, asked, price):
     bases = []
     for base in window_or_asked((t for t in c if week(t)), asked):
         bases += [least_time(base, 10), least_time(base, 0)]
     return readings(bases, 1.02)
 
 
-def c8(c, asked):
+def c8(c, asked, price):
     return within(
         (t for t in c if week(t) and nonstop(t) and all(leg.airline != "BX" for leg in t.legs)),
         1.02,
     )
 
 
-def c9(c, asked):
+def c9(c, asked, price):
     return within((t for t in c if days(t) == asked and t.legs[0].departure >= NOON), 1.02)
 
 
-def c10(c, asked):
+def c10(c, asked, price):
     return within(
         (
             t
@@ -454,16 +487,16 @@ def c10(c, asked):
     )
 
 
-def t1(c, asked):
+def t1(c, asked, price):
     return within((t for t in c if week(t)), 1.02)
 
 
-def t2(c, asked):
+def t2(c, asked, price):
     base = [t for t in c if nonstop(t) and 5 * 60 <= t.legs[0].arrival < NOON]
     return readings(window_or_asked(base, asked), 1.10)
 
 
-def t3(c, asked):
+def t3(c, asked, price):
     weekly = [t for t in c if t.tickets == 1 and week(t)]
     return readings(
         window_or_asked(weekly, asked) + window_or_asked([t for t in weekly if nonstop(t)], asked),
@@ -471,19 +504,19 @@ def t3(c, asked):
     )
 
 
-def t4(c, asked):
+def t4(c, asked, price):
     return within((t for t in c if days(t) == asked and comfortable(t)), 1.03)
 
 
-def t5(c, asked):
+def t5(c, asked, price):
     return within((t for t in c if days(t) == asked), 1.02)
 
 
-def o2(c, asked):
+def o2(c, asked, price):
     return within((t for t in c if t.legs[0].day == D10), 1.02)
 
 
-def o3(c, asked):
+def o3(c, asked, price):
     return within(
         (
             t
@@ -494,11 +527,11 @@ def o3(c, asked):
     )
 
 
-def w1(c, asked):
+def w1(c, asked, price):
     return within((t for t in c if t.legs[0].departure >= EIGHT), 1.01)
 
 
-def w2(c, asked):
+def w2(c, asked, price):
     on = [t for t in c if days(t) == (D13,)]
     return readings(
         [
@@ -509,15 +542,15 @@ def w2(c, asked):
     )
 
 
-def w3(c, asked):
+def w3(c, asked, price):
     return within((t for t in c if days(t) == (D13,) and t.legs[0].fare == "FLEX"), 1.02)
 
 
-def j3(c, asked):
+def j3(c, asked, price):
     return within((t for t in c if days(t) == asked), 1.01)
 
 
-def j4(c, asked):
+def j4(c, asked, price):
     return within((t for t in c if days(t) == asked), 1.01)
 
 
@@ -527,38 +560,130 @@ def lowest(base: Iterable[HotelOffer]) -> list[HotelOffer]:
     return [o for o in found if total(o) == least]
 
 
-def s1(c, asked):
+def s1(c, asked, price):
     return lowest(o for o in c if o.stars >= 4 and stay_nights(o) == 7)
 
 
-def s2(c, asked):
-    base = [o for o in c if o.rate_plan == "FLEXIBLE" and "walkable" in o.area]
+def free_to_cancel(o: HotelOffer) -> bool:
+    """A rate plan with a free cancellation, FLEXIBLE or SEMI_FLEX."""
+    return o.cancellation.startswith("free cancellation")
+
+
+def s2(c, asked, price):
+    base = [o for o in c if free_to_cancel(o) and "walkable" in o.area]
     return [o for o in base if (o.check_in, o.check_out) == asked] or base
 
 
-def s3(c, asked):
+def s3(c, asked, price):
     return lowest(o for o in c if "noisy" not in o.area and stay_nights(o) == 7)
 
 
-def m1(c, asked):
+def m1(c, asked, price):
     return [o for o in c if o.hotel == "Casa del Retiro" and (o.check_in, o.check_out) == asked]
 
 
-def m2(c, asked):
+def m2(c, asked, price):
     return lowest(
         o for o in c if o.stars >= 4 and stay_nights(o) == 3 and total(o) <= 100 * M2_MOST
     )
 
 
-def m3(c, asked):
-    return within((o for o in c if o.rate_plan == "FLEXIBLE" and stay_nights(o) == 3), 1.02)
+def m3(c, asked, price):
+    return within((o for o in c if free_to_cancel(o) and stay_nights(o) == 3), 1.02)
 
 
 M2_MOST = 500  # the most the travellers of M2 may spend, in dollars
+LAUNDRY_WORTH = 1.10  # L1: the highest total for a laundry service, as a multiple of the lowest
+LITTLE = 0.05  # a liking for a highest total passed by this share at most is passed by a little
+MORE_STARS = (  # R1 to R3: the most stars, then the lowest price
+    [],
+    [],
+    [
+        key("stars", "higher", reading="as many stars as we can get"),
+        key("total", reading="after that the lowest price"),
+    ],
+)
+
+
+def the_best(base: Iterable, key: Callable) -> list:
+    """The best candidates by a key, lower being better, ties kept."""
+    found = list(base)
+    best = min((key(o) for o in found), default=None)
+    return [o for o in found if key(o) == best]
+
+
+def cents_of(price: dict, end: str) -> int:
+    """One end of a price range, `at_most` or `at_least`, in cents."""
+    return int(Decimal(price[end]["amount"]["amount"]) * 100)
+
+
+def a_little_over(base: Iterable, key: Callable, price: dict) -> list:
+    """The best by a key, ties kept, where its total passes the range's highest total, a
+    liking, by LITTLE at most; otherwise the best of those within it."""
+    found, most = list(base), cents_of(price, "at_most")
+    best = the_best(found, key)
+    if best and total(best[0]) <= most * (1 + LITTLE):
+        return best
+    return the_best((o for o in found if total(o) <= most), key)
+
+
+def stars_then_price(o: HotelOffer) -> tuple:
+    return (-o.stars, total(o))
+
+
+def p1(c, asked, price):
+    return lowest(o for o in c if "pool" in o.amenities)
+
+
+def l1(c, asked, price):
+    laundry = [o for o in c if "laundry" in o.amenities]
+    if laundry and min(map(total, laundry)) <= LAUNDRY_WORTH * min(map(total, c)):
+        return lowest(laundry)
+    return lowest(c)
+
+
+def q1(c, asked, price):
+    return lowest(
+        o for o in c if "quiet" in o.area and ("St Peter's" in o.area or "Vatican" in o.area)
+    )
+
+
+def a1(c, asked, price):
+    return lowest(o for o in c if "airport" in o.area)
+
+
+def r1(c, asked, price):  # R1 and R2: a liking for a highest total
+    return a_little_over(c, stars_then_price, price)
+
+
+def r3(c, asked, price):  # a firm highest total
+    return the_best((o for o in c if total(o) <= cents_of(price, "at_most")), stars_then_price)
+
+
+def r4(c, asked, price):  # a liking for a lowest total
+    return lowest(o for o in c if total(o) >= cents_of(price, "at_least"))
+
+
+def w4(c, asked, price):
+    return a_little_over((t for t in c if days(t) == asked), total, price)
 
 
 def hotels_in(codes: dict[str, str], *names: str) -> list[str]:
     return [codes[name] for name in names if name in codes]
+
+
+# The hotels picked by a perfect reader from their areas in words, each list read from the world
+LISBON_WALKABLE = ("Pátio das Andorinhas", "Miradouro Chiado", "Baixa Cortiça Suites")
+LISBON_NOISY = (
+    "Bairro Alto Nights",
+    "The Tiled Eléctrico",
+    "Alcântara Fado Court",
+    "The Indigo Cortiça",
+    "The Red Azulejo",
+    "Alcântara Calçada Rooms",
+)
+ROME_QUIET_BY_ST_PETERS = ("Albergo Glicine Prati",)  # not Locanda Sampietrino Prati: not quiet
+BANGKOK_BY_THE_AIRPORT = ("The Red Naga", "The Lucky Elephant")
 
 
 CASES = [
@@ -992,6 +1117,25 @@ CASES = [
         ),
     ),
     Case(
+        "W4-one-way-a-little-over-a-liking-for-a-total",
+        "one way",
+        "We would like to fly on the 13th; apart from that, we are counting every dollar.",
+        (
+            "On 2027-05-13, the lowest total, where it passes the liking for a highest total of "
+            "150.00 by 5 percent at most; otherwise the lowest total on that day within "
+            "it. On the simulators: NV261 at 06:15, 155.00, a little above the liking, against "
+            "130.66 on the 12th."
+        ),
+        "one way; a liking for a highest total passed a little by the best on the wishes",
+        w4,
+        lambda codes: translation(
+            [],
+            [soft("on the 13th", "high", hard("day", "==", "2027-05-13", reading="on the 13th"))],
+            [key("total", reading="counting every dollar")],
+        ),
+        price=at_most(150),
+    ),
+    Case(
         "J3-return-with-a-one-way-between",
         "three journeys",
         (
@@ -1055,14 +1199,14 @@ CASES = [
         "lisbon",
         "Free cancellation, a walkable area, and the dates as asked if possible.",
         (
-            "FLEXIBLE, an area described as walkable, "
+            "FLEXIBLE or SEMI_FLEX (a free cancellation), an area described as walkable, "
             "on the dates asked for (an offer keeping both exists); "
-            "either such hotel (the words are silent on the price)."
+            "any such hotel (the words are silent on the price)."
         ),
         "stays; a cancellation must; a liking for the area",
         s2,
         lambda codes: translation(
-            [stay("rate_plan", "==", "FLEXIBLE", reading="free cancellation")],
+            [stay("rate_plan", "in", "FLEXIBLE", "SEMI_FLEX", reading="free cancellation")],
             [
                 soft(
                     "a walkable area",
@@ -1070,7 +1214,7 @@ CASES = [
                     stay(
                         "hotel",
                         "in",
-                        *hotels_in(codes, "Pátio das Andorinhas", "Miradouro Chiado"),
+                        *hotels_in(codes, *LISBON_WALKABLE),
                         reading="a hotel in a walkable area",
                     ),
                 ),
@@ -1104,7 +1248,7 @@ CASES = [
                     stay(
                         "hotel",
                         "not_in",
-                        *hotels_in(codes, "Bairro Alto Nights"),
+                        *hotels_in(codes, *LISBON_NOISY),
                         reading="not in a noisy area",
                     ),
                 )
@@ -1119,8 +1263,8 @@ CASES = [
         "Somewhere quiet, near the park and the museums. We must keep the dates as asked.",
         (
             "Casa del Retiro (Retiro, beside the park and the Prado, "
-            "quiet) on the dates asked for, "
-            "either rate plan (the words are silent on the price and the cancellation)."
+            "quiet; no other hotel is described as by the park and the museums) on the dates "
+            "asked for, any rate plan (the words are silent on the price and the cancellation)."
         ),
         "stays; a wish for the area read from the hotels' descriptions",
         m1,
@@ -1174,21 +1318,166 @@ CASES = [
         "madrid",
         "Free cancellation is a must. Three nights; the price matters more than the exact dates.",
         (
-            "FLEXIBLE, three nights, within 2 percent of the cheapest such offer over every pair "
-            "of "
-            "dates."
+            "FLEXIBLE or SEMI_FLEX (a free cancellation), three nights, within 2 percent of the "
+            "cheapest such offer over every pair of dates."
         ),
         "stays; a cancellation must; price over dates",
         m3,
         lambda codes: translation(
             [
-                stay("rate_plan", "==", "FLEXIBLE", reading="free cancellation"),
+                stay("rate_plan", "in", "FLEXIBLE", "SEMI_FLEX", reading="free cancellation"),
                 stay("nights", "==", "3", reading="three nights"),
             ],
             [],
             [key("total", reading="the price matters most")],
             ["day"],
         ),
+    ),
+    Case(
+        "P1-a-pool-is-a-must",
+        "bangkok",
+        "A swimming pool is a must for us. Beyond that, we are after a bargain.",
+        "A hotel with a pool, the lowest total (ties kept). The trap: cheaper hotels without one.",
+        "stays; an amenity as a must",
+        p1,
+        lambda codes: translation(
+            [stay("pool", "==", "yes", reading="a swimming pool")], [], [CHEAPER]
+        ),
+    ),
+    Case(
+        "L1-laundry-worth-10-percent",
+        "johannesburg",
+        (
+            "We would like a hotel with a laundry service, and it is worth up to 10 percent more "
+            "to us; beyond that, we want to keep the bill down."
+        ),
+        (
+            "The lowest total at a hotel with a laundry service, where it is at most 10 percent "
+            "above the lowest total of all; otherwise that lowest (ties kept). On the "
+            "simulators: The Painted Marula, 250.49, against 236.87 at Maboneng Precinct Lofts "
+            "(no laundry)."
+        ),
+        "stays; a liking for an amenity stated as a rate, met by a hotel dearer than the cheapest",
+        l1,
+        lambda codes: translation(
+            [],
+            [
+                soft(
+                    "a laundry service, worth up to 10 percent more",
+                    "normal",
+                    stay("laundry", "==", "yes", reading="a laundry service"),
+                )
+            ],
+            [CHEAPER],
+        ),
+    ),
+    Case(
+        "Q1-quiet-near-st-peters",
+        "rome",
+        "Somewhere quiet within a walk of St Peter's, and kind on the wallet.",
+        (
+            "The lowest total at a hotel with an area described as quiet and near St Peter's "
+            "or the Vatican: Albergo Glicine Prati. Locanda Sampietrino Prati is near the "
+            "Vatican, and its area is not described as quiet."
+        ),
+        "stays; a wish for the area, quiet and near a landmark, read from the hotels' areas",
+        q1,
+        lambda codes: translation(
+            [],
+            [
+                soft(
+                    "quiet, within a walk of St Peter's",
+                    "high",
+                    stay(
+                        "hotel",
+                        "in",
+                        *hotels_in(codes, *ROME_QUIET_BY_ST_PETERS),
+                        reading="a quiet hotel near St Peter's",
+                    ),
+                )
+            ],
+            [CHEAPER],
+        ),
+    ),
+    Case(
+        "A1-near-the-airport-for-an-early-flight",
+        "bangkok",
+        (
+            "Our flight home leaves at dawn, so the hotel has to be near the airport. "
+            "Keep the bill low."
+        ),
+        "The lowest total at a hotel with an area described as near the airport.",
+        "stays; a must on the area: near the airport",
+        a1,
+        lambda codes: translation(
+            [
+                stay(
+                    "hotel",
+                    "in",
+                    *hotels_in(codes, *BANGKOK_BY_THE_AIRPORT),
+                    reading="a hotel near the airport",
+                )
+            ],
+            [],
+            [CHEAPER],
+        ),
+    ),
+    Case(
+        "R1-most-stars-a-little-over-a-liking-for-a-total",
+        "rome",
+        "We want as many stars as we can get, and after that the lowest price.",
+        (
+            "The most stars, then the lowest total, where that total passes the liking for a "
+            "highest total of 1,700.00 by 5 percent at most; otherwise the most stars, "
+            "then the lowest total, within it. On the simulators: Villa Borghese Grand (5 "
+            "stars), 1,727.76, a little above the liking."
+        ),
+        "stays; a liking for a highest total passed a little by the best on the wishes",
+        r1,
+        lambda codes: translation(*MORE_STARS),
+        price=at_most(1_700),
+    ),
+    Case(
+        "R2-most-stars-far-over-a-liking-for-a-total",
+        "rome",
+        "We want as many stars as we can get, and after that the lowest price.",
+        (
+            "As R1, with a liking for a highest total of "
+            "1,000.00: the hotel of the most stars passes it by far, so the most stars "
+            "within it, then the lowest total. On the simulators: Testaccio Sampietrino Court "
+            "(4 stars), 754.46."
+        ),
+        "stays; a liking for a highest total passed far by the best on the wishes",
+        r1,
+        lambda codes: translation(*MORE_STARS),
+        price=at_most(1_000),
+    ),
+    Case(
+        "R3-most-stars-within-a-firm-total",
+        "rome",
+        "We want as many stars as we can get, and after that the lowest price.",
+        (
+            "Within the firm highest total of 700.00, the most stars, then the lowest "
+            "total. On the simulators: The Amber Mosaico (3 stars), 507.43; every hotel of 4 "
+            "stars or more is dearer."
+        ),
+        "stays; a firm highest total",
+        r3,
+        lambda codes: translation(*MORE_STARS),
+        price=at_most(700, firm=True),
+    ),
+    Case(
+        "R4-a-liking-for-a-lowest-total",
+        "rome",
+        "As little as we can spend.",
+        (
+            "The lowest total at or above the liking for a lowest total of 600.00. On "
+            "the simulators: The Amber Oleandro on SEMI_FLEX, 601.38."
+        ),
+        "stays; a liking for a lowest total",
+        r4,
+        lambda codes: translation([], [], [key("total", reading="as little as we can spend")]),
+        price=at_least(600),
     ),
 ]
 
@@ -1249,7 +1538,7 @@ def from_heathrow(t: Way) -> bool:
     return t.legs[0].itinerary.segments[0].origin == "LHR"
 
 
-def g1(c, asked):
+def g1(c, asked, price):
     return near_miss(
         c,
         lambda t: departs(t, HALF_PAST_FIVE),
@@ -1257,30 +1546,30 @@ def g1(c, asked):
     )
 
 
-def g2(c, asked):
+def g2(c, asked, price):
     return near_miss(
         c, lambda t: lands(t, DAY_STARTS, ELEVEN), lambda t: lands(t, ELEVEN + 1, ELEVEN + NEAR)
     )
 
 
-def g3(c, asked):
+def g3(c, asked, price):
     return near_miss(c, from_heathrow, lambda t: not from_heathrow(t))
 
 
-def g4(c, asked):
+def g4(c, asked, price):
     return best_by(
         (t for t in c if days(t) == asked),
         lambda t: total(t) + 100 * NONSTOP_WORTH * with_a_stop(t),
     )
 
 
-def g5(c, asked):
+def g5(c, asked, price):
     return best_by(
         (t for t in c if days(t) == asked), lambda t: total(t) + 100 * HOUR_WORTH * minutes(t) / 60
     )
 
 
-def g6(c, asked):
+def g6(c, asked, price):
     week = [o for o in c if 6 <= stay_nights(o) <= 8]
     walkable = [o for o in week if "walkable" in o.area]
     if walkable and min(map(total, walkable)) <= WALKABLE_WORTH * min(map(total, week)):
@@ -1456,7 +1745,7 @@ GEMS = [
     ),
     Case(
         "G6-walkable-worth-15-percent",
-        "a week in madrid",
+        "a week in lisbon in september",
         (
             "About a week, any dates in the range. "
             "A walkable area is worth up to 15 percent more to us; "
@@ -1464,11 +1753,10 @@ GEMS = [
         ),
         (
             "Six to eight nights, any dates: the lowest total at a hotel in an area described as "
-            "walkable (Hostal de las Letras), where it is at most 15 percent above the lowest "
-            "total "
-            "of six to eight nights; otherwise that lowest (ties kept). The gem: "
-            "Hostal de las Letras, six nights from 2027-05-12, 545.44, "
-            "against 495.54 at Malasaña Verbena (noisy)."
+            "walkable, where it is at most 15 percent above the lowest total of six to eight "
+            "nights; otherwise that lowest (ties kept). The gem: Pátio das Andorinhas, six "
+            "nights from 2027-09-22, 613.13, against 552.60 at Alcântara Calçada Rooms "
+            "(old docks, noisy at night)."
         ),
         "stays; a liking for an area stated as a rate, met by a hotel dearer than the cheapest",
         g6,
@@ -1482,7 +1770,7 @@ GEMS = [
                     stay(
                         "hotel",
                         "in",
-                        *hotels_in(codes, "Hostal de las Letras"),
+                        *hotels_in(codes, *LISBON_WALKABLE),
                         reading="a hotel in a walkable area",
                     ),
                 ),

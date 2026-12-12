@@ -322,6 +322,53 @@ async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_t
     assert "nonstop if we can" in text  # the preferences text, as composed by booking
 
 
+async def test_each_amenity_found_is_a_field_of_yes_or_no_and_a_wish_for_it_an_exact_predicate(
+    model, airline, hotels
+):
+    hotels.amenities = {
+        "Palácio Verde": ["pool", "breakfast included"],
+        "Casa do Bairro": ["breakfast included"],
+    }
+    model.stays_translation = translated(
+        hard=[predicate("pool", "==", "yes", reading="a swimming pool")]
+    )
+
+    plan = await planned_stay(graph(model, airline, hotels))
+
+    schema = model.variables("translate_stays")["schema"]
+    pool = (
+        "- pool (level item; a code; ops == != in not_in): "
+        "whether the hotel has a swimming pool. Values: no, yes."
+    )
+    breakfast = (
+        "- breakfast_included (level item; a code; ops == != in not_in): "
+        "whether breakfast is included in the price. Values: no, yes."
+    )
+    assert pool in schema and breakfast in schema
+    # after the stars, in the order of the hotels' list; an amenity absent from every hotel is a
+    # field too
+    assert schema.index("- stars ") < schema.index(pool) < schema.index(breakfast)
+    assert schema.index(breakfast) < schema.index("- room ")
+    assert (
+        "- gym (level item; a code; ops == != in not_in): "
+        "whether the hotel has a gym. Values: no, yes."
+    ) in schema
+    assert set(hotels_of(plan.alternatives)) == {"Palácio Verde"}
+    assert plan.alternatives[0].offered.amenities == ["pool", "breakfast included"]
+
+
+def test_an_amenity_of_no_known_words_is_a_field_named_as_the_hotels_name_it():
+    offer = offer_of("Casa A", 3, 70, *ASKED).model_copy(update={"amenities": ["rooftop bar"]})
+    specialist = stays_module.Stays(request(stay(), item=2), [offer])
+
+    (field,) = specialist.schema().named("rooftop_bar")
+    assert (field.kind, field.about, field.get(offer)) == (
+        "code",
+        "whether the hotel has rooftop bar",
+        "yes",
+    )
+
+
 # The hard filter
 
 
@@ -361,6 +408,26 @@ async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_not
     )
 
 
+async def test_a_must_for_an_amenity_absent_from_every_stay_is_set_aside_and_said_in_the_note(
+    model, airline, hotels
+):
+    """Every amenity is a field of the schema, whether any hotel of the item has it or not, so
+    a must for a pool, absent from every hotel, is kept and set aside, never dropped as an
+    unknown field."""
+    model.stays_translation = translated(
+        hard=[predicate("pool", "==", "yes", reading="a swimming pool")]
+    )
+
+    plan = await planned_stay(graph(model, airline, hotels))
+
+    assert len(plan.alternatives) == 4
+    assert (
+        "No stay met this must of the wishes, so it was set aside: "
+        "a swimming pool (pool == yes)." in plan.note
+    )
+    assert "dropped" not in plan.note
+
+
 async def test_predicates_dropped_as_invalid_are_counted_in_the_note(model, airline, hotels):
     model.stays_translation = translated(
         hard=[
@@ -393,6 +460,19 @@ async def test_a_row_is_one_hotel_on_one_pair_of_dates_with_each_rate_plan(model
         "Baixa, the centre) | 1 double room, 3 left | R04a NONREF 210.00; "
         "R04b FLEXIBLE 270.00 | breaks: nothing"
     )
+
+
+async def test_a_rows_hotel_is_shown_with_its_amenities_where_it_has_some(model, airline, hotels):
+    hotels.amenities = {"Palácio Verde": ["pool", "breakfast included"]}
+
+    await planned_stay(graph(model, airline, hotels))
+
+    lines = model.variables("rank_stays")["lines"]
+    assert (
+        " | H3 Palácio Verde (4 stars; Lapa, leafy and calm; amenities: pool, breakfast "
+        "included) | "
+    ) in line_of(lines, "R03")
+    assert " | H4 Pensão Central (2 stars; Baixa, the centre) | " in line_of(lines, "R04")
 
 
 async def test_a_soft_requirement_marks_the_rate_plans_breaking_it(model, airline, hotels):
@@ -501,8 +581,8 @@ async def test_a_stay_on_free_cancellation_terms_is_kept_where_its_other_rate_is
 ):
     """The flexible rate is sold for a stay beginning on 30 September only. On the other rate,
     a hotel's four nights from that day are beaten by its shortest stay, cheaper and as near
-    the dates asked for. On the flexible rate, its terms beginning "free cancellation", they
-    are beaten by no other: 4 rows more are kept, one a hotel, 12 of 24."""
+    the dates asked for. On the flexible rate, its free cancellation ending 48 hours before
+    arrival, they are beaten by no other: 4 rows more are kept, one a hotel, 12 of 24."""
     hotels.flexible_from = {date(2026, 9, 30)}
 
     await planned_stay(graph(model, airline, hotels, rank_rows=12), RANGED)
@@ -526,6 +606,7 @@ def offer_of(hotel: str, stars: int, nightly: int, check_in: date, check_out: da
         city="LIS",
         hotel=hotel,
         area="Lapa",
+        amenities=[],
         stars=stars,
         rooms=1,
         room="double",
@@ -534,6 +615,7 @@ def offer_of(hotel: str, stars: int, nightly: int, check_in: date, check_out: da
         rooms_left=2,
         rate_plan="NONREF",
         cancellation="no refund",
+        free_cancellation_until=None,
         total={"amount": f"{nightly * nights}.00", "currency": "USD"},
         valid_until=GONE,
     )
@@ -577,6 +659,7 @@ def test_the_concerns_of_a_stay_are_the_price_the_stars_the_dates_the_nights_and
         city="LIS",
         hotel="Palácio Verde",
         area="Lapa",
+        amenities=[],
         stars=4,
         rooms=1,
         room="double",
@@ -585,16 +668,26 @@ def test_the_concerns_of_a_stay_are_the_price_the_stars_the_dates_the_nights_and
         rooms_left=2,
         rate_plan="NONREF",
         cancellation="no refund",
+        free_cancellation_until=None,
         total={"amount": "750.00", "currency": "USD"},
         valid_until=GONE,
     )
     specialist = stays_module.Stays(asked, [offer])
-    free = offer.model_copy(
-        update={"rate_plan": "FLEXIBLE", "cancellation": "Free cancellation until 2026-09-28"}
+    flexible = offer.model_copy(
+        update={
+            "rate_plan": "FLEXIBLE",
+            "cancellation": "free cancellation until 48 hours before arrival",
+            "free_cancellation_until": 48,
+        }
     )
-    late = offer.model_copy(
-        update={"rate_plan": "FLEXIBLE", "cancellation": "free until 48 hours before arrival"}
+    semi_flex = offer.model_copy(
+        update={
+            "rate_plan": "SEMI_FLEX",
+            "cancellation": "free cancellation until 14 days before arrival",
+            "free_cancellation_until": 14 * 24,
+        }
     )
+    in_words_only = offer.model_copy(update={"cancellation": "free cancellation until 2026-09-28"})
 
     def names(dismissed=()) -> list[str]:
         return [concern.name for concern in specialist.concerns(list(dismissed))]
@@ -612,11 +705,13 @@ def test_the_concerns_of_a_stay_are_the_price_the_stars_the_dates_the_nights_and
         "stars": -4,
         "dates": 2,
         "nights": 2,
-        "flexibility": 1,
+        "flexibility": stays_module.NO_FREE_CANCELLATION,
     }
-    # terms beginning "free cancellation", in any case of letters
-    assert measured(free)["flexibility"] == 0
-    assert measured(late)["flexibility"] == 1
+    # graded by the last hour of a free cancellation, in hours before arrival, fewer being better
+    assert measured(flexible)["flexibility"] == 48 < measured(semi_flex)["flexibility"] == 336
+    assert 336 < stays_module.NO_FREE_CANCELLATION
+    # the number decides, never the words
+    assert measured(in_words_only)["flexibility"] == stays_module.NO_FREE_CANCELLATION
 
 
 def test_a_predicate_tests_the_whole_stay_and_an_order_key_on_the_lowest_total_or_the_most_stars_repeats_a_concern():
@@ -671,6 +766,7 @@ def test_the_general_value_weighs_the_price_a_night_the_days_moved_the_nights_an
         city="LIS",
         hotel="Palácio Verde",
         area="Lapa",
+        amenities=[],
         stars=4,
         rooms=1,
         room="double",
@@ -679,6 +775,7 @@ def test_the_general_value_weighs_the_price_a_night_the_days_moved_the_nights_an
         rooms_left=2,
         rate_plan="NONREF",
         cancellation="no refund",
+        free_cancellation_until=None,
         total={"amount": "750.00", "currency": "USD"},
         valid_until=GONE,
     )

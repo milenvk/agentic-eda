@@ -24,7 +24,7 @@ An OFFER is one hotel's rooms for one pair of check-in and check-out days in one
 
 In doubt, leave it out: of the hard list, of the order, and of what does not matter.
 
-The item may carry a budget. The budget is checked by another step against the whole trip: write no predicate and no order key from it. Write a limit on the price only where the wishes themselves state one.
+The item may carry a budget: a lowest total, a highest total, or both. Code tests it itself: write no predicate and no order key from it. Write a limit on the price only where the wishes themselves state one.
 
 Five examples:
 - "Three stars at least, and near the old town if possible." -> hard: stars >= 3. soft: "near the old town" (normal), predicate: hotel in the hotels whose areas are described as in or beside the old town, reading "a hotel near the old town".

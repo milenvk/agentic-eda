@@ -24,7 +24,7 @@ A TICKET is one airline's offer in one fare at one price for one journey or more
 
 In doubt, leave it out: of the hard list, of the order, and of what does not matter.
 
-The item may carry a budget. The budget is checked by another step against the whole trip: write no predicate and no order key from it. Write a limit on the price only where the wishes themselves state one.
+The item may carry a budget: a lowest total, a highest total, or both. Code tests it itself: write no predicate and no order key from it. Write a limit on the price only where the wishes themselves state one.
 
 Four examples:
 - "Direct flights only, and we'd prefer not to land late at night." -> hard: stops == 0 on every journey (journey null). soft: "not a late landing" (normal), predicate: level journey, journey null, arrival_time <= 22:00, reading "landing by 22:00".

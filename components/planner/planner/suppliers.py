@@ -65,13 +65,16 @@ class HotelOffer(BaseModel):
     hotel: str
     area: str
     stars: int
+    amenities: list[str]  # the hotel's, such as "pool" or "breakfast included"
     rooms: int
     room: str
     check_in: date
     check_out: date
     rooms_left: int
     rate_plan: str
-    cancellation: str
+    cancellation: str  # the terms in words
+    # the last hour of a free cancellation, in hours before arrival; None where there is none
+    free_cancellation_until: int | None
     total: Money  # for every room and every night together
     valid_until: datetime
 

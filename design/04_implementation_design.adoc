@@ -1778,6 +1778,26 @@ five items, with the answers fixed in code before any run):
    at most 8.0 seconds. New York and San Francisco: 16,738 offers in about 2.6 seconds, and
    at most 2.8 seconds in all. Every request completed inside the airline client's timeout of
    30 seconds.
+** Twenty to thirty hotels a city (2026-12-11, Claude Haiku 5.5, three runs a case). The
+   hotels' world grew from four hotels a city to twenty to thirty, each with an area in words,
+   its stars, and its amenities, under three rate plans, and nine cases joined the 28: eight
+   stays cases (an amenity as a must, and as a liking worth part of the price; a quiet area
+   near a landmark; a hotel near the airport; the item's price range as a liking for a highest
+   total, as a firm highest total, and as a liking for a lowest total) and one flights case
+   with a liking for a highest total. The translation prompts' sentence on the item's budget
+   now says that the item may carry a lowest total, a highest total, or both, and that code
+   tests it itself, since code reads the item's price range as predicates of its own. Measured
+   on one day, the same code with each sentence, the right answer first, in the first ten,
+   and in the plan: with the old sentence 95, 110, and 111 of 111 runs on the 37 cases, and 7,
+   18, and 18 of 18 on the six; with the new sentence 98, 111, and 111, and 5, 17, and 18. No
+   translation failed; one answer was invalid with the old sentence and none with the new;
+   about 13,700 input and 2,600 to 2,700 output tokens and 13.5 seconds an item. The new
+   sentence was kept by a limit fixed before the run: first place on the 37 cases at most 3.5
+   percent of the runs lower, and the six cases in the first ten at most 2 of 18 lower. These
+   counts are the Planner's baseline on the new world.
+*** First place moved both ways from case to case. One new case, a liking for a highest
+    total passed far by the hotel of the most stars, had its right answer second or third in
+    every run with either sentence, lost in the ranking's order.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

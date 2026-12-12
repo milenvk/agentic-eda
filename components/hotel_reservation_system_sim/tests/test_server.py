@@ -3,6 +3,7 @@
 from mcp import Client
 
 from hotel_reservation_system_sim.server import mcp
+from supplier_world import world
 
 THREE_NIGHTS = {
     "city": "LIS",
@@ -43,16 +44,56 @@ async def test_the_same_question_finds_the_same_rooms_at_the_same_rates():
 
 async def test_each_hotel_is_offered_under_each_rate_plan_with_its_cancellation_policy():
     found = await offers()
-    flexible = {o["hotel"]: o for o in found if o["rate_plan"] == "FLEXIBLE"}
-    advance = {o["hotel"]: o for o in found if o["rate_plan"] == "ADVANCE"}
+    by_plan = {
+        plan: {o["hotel"]: o for o in found if o["rate_plan"] == plan}
+        for plan in ("FLEXIBLE", "SEMI_FLEX", "ADVANCE")
+    }
+    flexible, semi_flex, advance = by_plan.values()
 
-    assert flexible and flexible.keys() == advance.keys()
+    assert {o["rate_plan"] for o in found} == set(by_plan)
+    assert flexible and flexible.keys() == semi_flex.keys() == advance.keys()
     for hotel, offer in flexible.items():
-        assert "free cancellation" in offer["cancellation"]
+        assert offer["cancellation"] == "free cancellation until 48 hours before arrival"
+        assert semi_flex[hotel]["cancellation"] == "free cancellation until 14 days before arrival"
         assert advance[hotel]["cancellation"] == "no refund once booked"
-        assert advance[hotel]["total"] < offer["total"]  # the price of flexibility
+        # the last hour of a free cancellation, as a number beside the words
+        assert offer["free_cancellation_until"] == 48
+        assert semi_flex[hotel]["free_cancellation_until"] == 14 * 24
+        assert advance[hotel]["free_cancellation_until"] is None
+        # the price of flexibility
+        assert advance[hotel]["total"] < semi_flex[hotel]["total"] < offer["total"]
         assert offer["currency"] == "USD"
         assert offer["area"]  # what a preference is judged against
+
+
+async def test_no_rate_plan_is_beaten_by_another_on_the_total_and_the_flexibility_together():
+    """A rate plan is as flexible as another where its free cancellation ends as late or later
+    (fewer hours before arrival); one with no free cancellation is the least flexible."""
+
+    def notice(offer) -> float:
+        hours = offer["free_cancellation_until"]
+        return float("inf") if hours is None else hours
+
+    def beats(one, other) -> bool:
+        as_good = one["total"] <= other["total"] and notice(one) <= notice(other)
+        return as_good and (one["total"], notice(one)) != (other["total"], notice(other))
+
+    for asked in ({}, {"child_ages": [7, 9]}, {"city": "TYO", "rooms": 2, "adults": 3}):
+        by_hotel: dict[str, list[dict]] = {}
+        for offer in await offers(**asked):
+            by_hotel.setdefault(offer["hotel"], []).append(offer)
+        for same in by_hotel.values():
+            assert len(same) == 3
+            assert not [(a["rate_plan"], b["rate_plan"]) for a in same for b in same if beats(a, b)]
+
+
+async def test_each_offer_states_its_hotels_amenities():
+    found = await offers()
+    andorinhas = next(o for o in found if o["hotel"] == "Pátio das Andorinhas")
+
+    assert all(set(o["amenities"]) <= set(world.AMENITIES) for o in found)
+    assert andorinhas["amenities"] == world.CITIES["LIS"].hotels[0].amenities
+    assert any(o["amenities"] for o in found) and any("pool" in o["amenities"] for o in found)
 
 
 async def test_a_hotel_without_rooms_enough_for_the_party_is_left_out():

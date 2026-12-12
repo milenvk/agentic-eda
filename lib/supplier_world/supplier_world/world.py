@@ -18,11 +18,26 @@ LONGEST_NONSTOP_KM = 14_000
 EARTH_RADIUS_KM = 6_371
 
 
+# A hotel's possible amenities, each listed by a hotel in this order
+AMENITIES = (
+    "pool",
+    "gym",
+    "spa",
+    "breakfast included",
+    "laundry",
+    "airport shuttle",
+    "parking",
+    "restaurant",
+)
+Amenity = Literal[AMENITIES]
+
+
 class Hotel(BaseModel):
     name: str
-    area: str  # the neighbourhood, and what staying there is like
+    area: str  # in words: the district, its character, and a landmark near it
     stars: int
     nightly: float  # a room's usual rate for one night
+    amenities: list[Amenity]
 
 
 class City(BaseModel):

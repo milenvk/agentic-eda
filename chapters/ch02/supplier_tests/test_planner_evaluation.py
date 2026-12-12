@@ -175,6 +175,17 @@ async def test_with_a_perfect_model_every_gem_case_makes_the_cut_and_finds_its_r
     assert [(r["case"], r["place"], r["lost_at"]) for r in records if not r["first"]] == []
 
 
+def test_a_cases_price_range_is_placed_on_the_request_of_its_item():
+    from travel_agency.events.planning import PriceRange
+
+    priced = [one for one in CASES + GEMS if one.price is not None]
+
+    assert len(priced) >= 5
+    for one in priced:
+        assert planner_eval.request_of(one).price == PriceRange.model_validate(one.price), one.id
+    assert planner_eval.request_of(CASES[0]).price is None  # a case with none places none
+
+
 def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():
     assert planner_eval.chosen("cases") == CASES
     assert planner_eval.chosen("gems") == GEMS
@@ -222,8 +233,8 @@ async def test_a_wrong_soft_predicate_loses_no_right_answer_before_the_ranking()
     puts it first."""
     one = case("S1-price-four-stars")
     fixed, _ = await planner_eval.fix([one])
-    chiado = fixed[one.id].codes["Miradouro Chiado"]  # the right hotel
-    wrong = translation([], [soft("not Chiado", "high", stay("hotel", "!=", chiado))])
+    right = fixed[one.id].signatures[0].row[2]  # the right hotel, by its code
+    wrong = translation([], [soft("not the right hotel", "high", stay("hotel", "!=", right))])
     perfect = planner_eval.PerfectModel(one, fixed[one.id])
 
     async def ask(name, answer, **variables):

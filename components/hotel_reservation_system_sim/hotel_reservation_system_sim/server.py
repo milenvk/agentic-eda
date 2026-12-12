@@ -30,10 +30,11 @@ def search_availability(
 ) -> Availability:
     """Rooms free in a city for the nights from check-in to check-out.
 
-    One offer per hotel and rate plan, each with the rooms left, the type of room, the
-    cancellation policy, and the total for the whole stay. A room sleeps four guests at
-    most, and an infant under 2 sleeps in a cot and is not counted. A hotel without rooms
-    enough is left out.
+    One offer per hotel and rate plan, each with the hotel's stars, area and amenities, the
+    rooms left, the type of room, the cancellation policy in words with the last hour of
+    its free cancellation as a number (hours before arrival; null where there is none), and
+    the total for the whole stay. A room sleeps four guests at most, and an infant under 2
+    sleeps in a cot and is not counted. A hotel without rooms enough is left out.
     """
     # A ToolError's message reaches the caller; any other exception's text stays here.
     if check_out <= check_in:

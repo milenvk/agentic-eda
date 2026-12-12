@@ -5,10 +5,16 @@ The evaluation measures the shipped prompts (`planner/prompts/`) and the code be
 a new prompt version, a new model, or a new value of `PLANNER_RANK_ROWS` is judged by it, on
 the same day as its baseline.
 
-- [planner_cases.py](planner_cases.py): 28 cases, each a traveller's words about one item
+- [planner_cases.py](planner_cases.py): 37 cases, each a traveller's words about one item
   (round trips with a window of three days either way, an open jaw, a one-way flight, flights
-  of three and of four journeys on their dates, and stays in Lisbon and Madrid with a range
-  of seven days at each end), the rule of the right answer in words, and a judge in code.
+  of three and of four journeys on their dates, stays in Lisbon and Madrid with a range of
+  seven days at each end, and stays of four nights in Rome, Bangkok, and Johannesburg on
+  their dates), the rule of the right answer in words, and a judge in code. The stays cases
+  ask for an area read from the hotels' descriptions (a walkable area, a quiet one near a
+  landmark, one near the airport), an amenity as a must or as a liking worth a stated part of
+  the price, free cancellation, and stars. A few cases of either kind place a price range on
+  the item (a highest total as a liking or as a must, or a lowest total), and code tests
+  the range itself.
 - [planner_eval.py](planner_eval.py): fixes each case's right answers, runs the Planner's
   real graph, records each run, and prints a summary table.
 
@@ -73,7 +79,7 @@ by one ordering, would lose such an answer before the ranking; the cut keeps it,
 2's gate checks that the dry run of the gem cases makes the cut in each and finds every right
 answer first. Against a model, the gem cases measure whether the ranking weighs the trade.
 `--set gems` chooses them (`--set all` chooses both sets, and `--set cases`, the default, the
-28 cases alone), as in this dry run of the gem cases from the repository root (the second
+37 cases alone), as in this dry run of the gem cases from the repository root (the second
 command stops the simulators):
 
 ```sh

@@ -214,6 +214,7 @@ def _hotel_offer(city: str, offer: dict) -> HotelOffer:
         hotel=offer["hotel"],
         area=offer["area"],
         stars=offer["stars"],
+        amenities=offer["amenities"],
         rooms=offer["rooms"],
         room=offer["room"],
         check_in=offer["check_in"],
@@ -221,6 +222,7 @@ def _hotel_offer(city: str, offer: dict) -> HotelOffer:
         rooms_left=offer["rooms_left"],
         rate_plan=offer["rate_plan"],
         cancellation=offer["cancellation"],
+        free_cancellation_until=offer["free_cancellation_until"],
         total=_money(offer["total"], offer["currency"]),
         valid_until=offer["expires_at"],
     )
