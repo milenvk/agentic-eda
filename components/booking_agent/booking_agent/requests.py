@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from travel_agency.events.booking import Party, Pick, TripItem, TripRequirements
+from travel_agency.events.booking import Budget, Party, Pick, TripItem, TripRequirements
 from travel_agency.events.planning import (
     Alternative,
     Fare,
@@ -36,7 +36,15 @@ from travel_agency.events.planning import (
 from .catalogue import CAP, Catalogue, Computed, EarlierPick, Shown, cut_words
 from .pricing import BudgetSum, choice_of, fare_code, offer_ids
 from .prompts import render, text
-from .requirements import covering_words, items_words, money_words, moved_limits, rooms
+from .requirements import (
+    budget_name,
+    budget_on,
+    items_words,
+    limit_passed,
+    money_words,
+    moved_limits,
+    rooms,
+)
 
 if TYPE_CHECKING:
     from .trip import Trip
@@ -104,7 +112,7 @@ def propose_request(trip: Trip) -> str:
         most_options=MOST_OPTIONS,
         most_suggestions=MOST_SUGGESTIONS,
         parties=_parties(requirements),
-        budgets=_block(_budget_line(requirements, n) for n in range(len(requirements.budgets))),
+        budgets=_block(_budget_line(budget) for budget in requirements.budgets),
         items="\n".join(_item_line(requirements, item, own=True) for item in requirements.items),
         text=requirements.preferences.strip() or "none",
         scoped=_block(_scoped_line(wish.text, wish.scope, wish.items) for wish in revision.wishes),
@@ -118,24 +126,24 @@ def propose_request(trip: Trip) -> str:
             f"{listed.code}: {listed.suggestion.label}. {listed.suggestion.summary}"
             for listed in catalogue.suggestions
         ),
-        computed=_block(_computed_line(requirements, each) for each in catalogue.computed),
+        computed=_block(_computed_line(each) for each in catalogue.computed),
         cut=cut_words(turn.on_offer, catalogue.shown),
         catalogue=_catalogue(requirements, catalogue, alternatives),
     )
 
 
-def _computed_line(requirements: TripRequirements, combination: Computed) -> str:
+def _computed_line(combination: Computed) -> str:
     """One combination computed by code, under the name of every measure answered by it: its
     fares' codes, its total, and each budget's sum with its distance from each limit."""
     found = combination.priced
     currency = found.total.currency
     parts = [f"total {money_words(found.total.amount, currency)}"]
-    parts += [_budget_sum(requirements, sums) for sums in found.budgets]
+    parts += [_budget_sum(sums) for sums in found.budgets]
     return f"{' and '.join(combination.names)}: {' '.join(found.codes)}: {'; '.join(parts)}"
 
 
-def _budget_sum(requirements: TripRequirements, sums: BudgetSum) -> str:
-    budget = requirements.budgets[sums.budget - 1]
+def _budget_sum(sums: BudgetSum) -> str:
+    """A budget's sum for a combination, the budget named by what it covers."""
     said = []
     for distance in sums.ends:
         currency = distance.limit.amount.currency
@@ -149,9 +157,8 @@ def _budget_sum(requirements: TripRequirements, sums: BudgetSum) -> str:
             said.append(f"past {limit} by {by}")
         else:
             said.append(f"{by} {'below' if distance.end == 'at_most' else 'above'} {limit}")
-    covering = covering_words(budget, requirements)
     amount = money_words(sums.sum.amount, sums.sum.currency)
-    return f"budget {sums.budget} ({covering}) {amount}, {', '.join(said)}"
+    return f"the budget on {budget_name(sums.covers)}, {amount}, {', '.join(said)}"
 
 
 def _cause(trip: Trip) -> str:
@@ -171,17 +178,10 @@ def _cause(trip: Trip) -> str:
     if turn.cause == "firm budget not met":
         nearest = turn.answers.nearest
         codes = " ".join(fare_code(c.item, c.alternative, c.fare) for c in nearest.choices)
-        passed = []
-        for move in moved_limits(requirements, nearest.sums).moves:
-            budget = requirements.budgets[move.budget - 1]
-            limit = getattr(budget, move.end)
-            currency = limit.amount.currency
-            word = "highest" if move.end == "at_most" else "lowest"
-            passed.append(
-                f"the firm {word} total of budget {move.budget} "
-                f"({covering_words(budget, requirements)}), "
-                f"{money_words(limit.amount.amount, currency)}, at {money_words(move.amount, currency)}"
-            )
+        passed = [
+            limit_passed(budget_on(requirements, move.coverage), move.end, move.amount)
+            for move in moved_limits(requirements, nearest.sums).moves
+        ]
         return (
             f"no combination whose dates line up keeps within every firm limit; the nearest, "
             f"{codes}, passes {'; '.join(passed)}"
@@ -401,7 +401,8 @@ def _item_line(requirements: TripRequirements, item: TripItem, *, own: bool) -> 
     else:
         count = rooms(item)
         what = (
-            f"check-in {_day_range(wanted.check_in, wanted.earliest_check_in, wanted.latest_check_in)}"
+            f"check-in "
+            f"{_day_range(wanted.check_in, wanted.earliest_check_in, wanted.latest_check_in)}"
             f", check-out "
             f"{_day_range(wanted.check_out, wanted.earliest_check_out, wanted.latest_check_out)}, "
             f"{count} room{'s' if count > 1 else ''}"
@@ -445,8 +446,8 @@ def _item_days(requirements: TripRequirements, number: int) -> str:
     return f"item {number} from {wanted.check_in} to {wanted.check_out}"
 
 
-def _budget_line(requirements: TripRequirements, place: int) -> str:
-    budget = requirements.budgets[place]
+def _budget_line(budget: Budget) -> str:
+    """A budget with its ends and their firmness, named by what it covers."""
     ends = []
     for end, word in (("at_most", "highest"), ("at_least", "lowest")):
         limit = getattr(budget, end)
@@ -454,7 +455,7 @@ def _budget_line(requirements: TripRequirements, place: int) -> str:
             firmness = "firm" if limit.firm else "soft"
             amount = money_words(limit.amount.amount, limit.amount.currency)
             ends.append(f"a {firmness} {word} total of {amount}")
-    return f"budget {place + 1}, on {covering_words(budget, requirements)}: {' and '.join(ends)}"
+    return f"the budget on {budget_name(budget.covers)}: {' and '.join(ends)}"
 
 
 def _scoped_line(wish: str, scope: str, items: Sequence[int]) -> str:

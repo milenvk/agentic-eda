@@ -52,6 +52,7 @@ from datetime import date, time
 from decimal import Decimal
 
 from booking_agent.pricing import offer_ids
+from booking_agent.requirements import coverage
 from booking_agent.trip import ItemAnswer, ScopedWish
 from judge import Check, FareTest, ItemTest, SoftLimit, Wish
 from travel_agency.events.booking import (
@@ -128,10 +129,13 @@ def _stay(number: int, city: str, check_in: int, check_out: int) -> TripItem:
     )
 
 
+EVERYTHING = Everything(kind="everything")  # what every case's one budget covers
+
+
 def budget(amount: int, *, firm: bool = False) -> Budget:
     """A highest total on everything, soft unless said firm."""
     limit = PriceLimit(amount=Money(amount=Decimal(amount), currency="USD"), firm=firm)
-    return Budget(covers=Everything(kind="everything"), at_most=limit, at_least=None)
+    return Budget(covers=EVERYTHING, at_most=limit, at_least=None)
 
 
 PARTIES = [
@@ -422,7 +426,7 @@ def find(alternatives: Sequence[Alternative], finder: Finder) -> tuple[int, int]
 
 
 def _budget_check(name: str = "the budget") -> SoftLimit:
-    return SoftLimit(name, 1, "at_most")
+    return SoftLimit(name, coverage(EVERYTHING), "at_most")
 
 
 @dataclass(frozen=True)

@@ -2,6 +2,7 @@
 comes back."""
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
@@ -17,11 +18,14 @@ from customer_channel import (
     EVERYTHING_AT_MOST,
     LISBON,
     LISBON_AT_MOST,
+    ON_EVERYTHING,
+    ON_LISBON,
     PROPOSAL_WITHIN,
     TRIP_WITHIN,
     WISHES,
     Conversation,
     choose,
+    coverage_words,
     day_words,
     first_day,
     in_words,
@@ -34,7 +38,7 @@ from rejected_request import out_of_order
 
 from agentic_eda.broker import WireEvent
 from travel_agency import event_types
-from travel_agency.events.booking import ProposalReady, TripCreated, TripRequested
+from travel_agency.events.booking import Budget, ProposalReady, TripCreated, TripRequested
 from travel_agency.events.planning import PlanRequested
 
 
@@ -152,11 +156,11 @@ PLAN_REQUEST = {
 NO_POOL = {**STAY, "hotel": "Pátio das Andorinhas", "amenities": ["parking"]}
 
 
-def passed(by: str, budget: int = 2) -> dict:
-    """A soft highest total passed: budget 2 is the limit on the Lisbon hotel, budget 1 the one
-    on everything."""
-    limit = usd("1000.00") if budget == 2 else usd("4500.00")
-    return {"budget": budget, "end": "at_most", "limit": limit, "by": usd(by)}
+def passed(by: str, covers=ON_LISBON) -> dict:
+    """A soft highest total passed, of the budget on the Lisbon hotel unless another is named:
+    the one on the whole trip."""
+    limit = usd("1000.00") if covers == ON_LISBON else usd("4500.00")
+    return {"covers": covers.model_dump(), "end": "at_most", "limit": limit, "by": usd(by)}
 
 
 PASSED = passed("451.92")
@@ -241,9 +245,9 @@ def test_an_amount_is_rounded_up_to_the_next_hundred(amount, hundreds):
 def test_the_customer_raises_the_limit_by_what_the_option_with_a_pool_passes_it_by(capsys):
     ready = proposal(
         option(1, gives_up=["a hotel with a pool in Lisbon"], stay=NO_POOL),
-        option(2, broken=[passed("130.00", budget=1), PASSED]),
+        option(2, broken=[passed("130.00", covers=ON_EVERYTHING), PASSED]),
     )
-    assert raise_by(ready) == 500  # 451.92 rounded up: budget 1's entry is not the hotel's
+    assert raise_by(ready) == 500  # 451.92 rounded up: the whole trip's entry is not the hotel's
     assert capsys.readouterr().out == ""
     assert reason(500) == "We can spend 500 more on the hotel in Lisbon: the pool matters to us."
     assert reason(1200).startswith("We can spend 1,200 more")
@@ -260,14 +264,16 @@ def test_with_no_option_with_a_pool_passing_the_limit_the_script_says_so_and_tak
     ready = proposal(
         option(1, broken=[passed("260.00")], stay=NO_POOL),
         option(2, broken=[passed("51.92")], stay=NO_POOL),
-        option(3, broken=[passed("700.00", budget=1)]),  # a pool, past budget 1 alone
+        option(3, broken=[passed("700.00", covers=ON_EVERYTHING)]),  # a pool, past the trip's
     )
     assert raise_by(ready) == 100
     assert "No option with a hotel with a pool in Lisbon passes" in capsys.readouterr().out
 
 
 def test_with_no_option_passing_the_limit_there_is_nothing_to_raise():
-    ready = proposal(option(1, stay=NO_POOL), option(2, broken=[passed("700.00", budget=1)]))
+    ready = proposal(
+        option(1, stay=NO_POOL), option(2, broken=[passed("700.00", covers=ON_EVERYTHING)])
+    )
     assert raise_by(ready) is None
 
 
@@ -537,7 +543,12 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
     assert "Proposal 4SZLCW-1" in shown and "1. option 1: 3,206.44 USD" in shown
     assert "breaks nothing" in shown
     assert "gives up: the pool in Lisbon" in shown
-    assert "passes the soft limit of budget 2, at most 1,000.00 USD, by 451.92 USD" in shown
+    assert "passes the soft limit on the stay in Lisbon, at most 1,000.00 USD, by 451.92 USD" in (
+        shown
+    )
+    trip_wide = proposal(option(1, broken=[passed("9.00", ON_EVERYTHING)]))
+    trip_wide = "\n".join(proposal_lines(trip_wide))
+    assert "passes the soft limit on the whole trip, at most 4,500.00 USD, by 9.00 USD" in trip_wide
     assert "item 5: Casa do Bairro (4 stars), ADVANCE, 1,451.92 USD" in shown
     assert "Every date a day earlier: Every item a day earlier." in shown
 
@@ -559,7 +570,20 @@ def test_the_request_in_words_names_the_parties_the_items_and_the_budgets():
     assert "Anna" in words and "David" in words
     assert "New York to Madrid on 9 May 2027" in words and "a stay in Lisbon" in words
     assert f"New York to Madrid on {day_words(first_day())}" in in_words(the_trip("c"))
-    # Numbered as the proposals name them: "passes the soft limit of budget 2".
-    assert "  budget 1: at most 4,500 USD on everything, a liking" in words
-    assert "  budget 2: at most 1,000 USD on the stay in Lisbon, a liking" in words
+    # Named by what each covers, as the proposals name them: "passes the soft limit on the stay
+    # in Lisbon".
+    assert "  at most 4,500 USD on the whole trip, a liking" in words
+    assert "  at most 1,000 USD on the stay in Lisbon, a liking" in words
+    assert not re.search(r"budget \d", words)
     assert LISBON_AT_MOST < EVERYTHING_AT_MOST
+
+
+def test_a_budget_is_named_by_what_it_covers_with_a_stay_named_by_its_city():
+    """A trip holds no two budgets on the same items, so what a budget covers names it."""
+    stays = {LISBON: "LIS", 3: "MAD"}
+    assert coverage_words(ON_EVERYTHING, stays) == "the whole trip"
+    assert coverage_words(ON_LISBON, stays) == "the stay in Lisbon"
+    both = ON_LISBON.model_copy(update={"items": [3, LISBON, 1]})
+    assert coverage_words(both, stays) == "item 1, the stay in Madrid and the stay in Lisbon"
+    kinds = {"kind": "kinds", "kinds": ["stay", "flights"]}
+    assert coverage_words(Budget(covers=kinds).covers, stays) == "the flights and the stays"

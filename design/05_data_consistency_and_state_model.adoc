@@ -800,7 +800,13 @@ The Trip's parts:
   field `covers`, holding one of three small classes told apart by `kind`: everything, kinds
   (with one or more kinds), or items (with one or more items); never a party. The items
   covered by a budget are the items of the requirements taken in by its `covers`, however
-  it is written
+  it is written. A budget has no number: no two budgets of a trip cover the same items, so its
+  coverage names it, in a soft limit passed (`broken_limits`), a reason, a suggestion, a
+  question, and a line of a model's request alike ("the budget on the stays", "the highest
+  total of the whole trip"). A budget is found and named by one key, its kind with its kinds or
+  items sorted and each taken once (items 5 and 4 name the budget on items 4 and 5); a kind and
+  the items covered by it are two keys, and a trip holding both is refused, as they cover the
+  same items
 
 | Item record
 | the item's number
@@ -833,9 +839,9 @@ The Trip's parts:
 | per item, one pick: the item's flights or its hotel and dates, as the alternative states
   them, and one fare of that alternative, copied with everything broken by it (its own likings
   broken and its alternative's); the total, added up by code; the wishes given up, in a few
-  words each (`gives_up`); every soft limit passed, each with its budget, its end, the limit,
-  and how far the option's sum for that budget passes it, computed by code
-  (`broken_limits`)
+  words each (`gives_up`); every soft limit passed, each with its budget (named by its
+  `covers`), its end, the limit, and how far the option's sum for that budget passes it,
+  computed by code (`broken_limits`)
 |===
 
 Numbers of parties and items are stated by the caller and checked by the Trip: a first

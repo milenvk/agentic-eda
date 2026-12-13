@@ -24,7 +24,7 @@ from conftest import (
     trip_row,
     unanswered,
 )
-from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, selection, the_trip
+from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, ON_LISBON, selection, the_trip
 from rejected_request import out_of_order
 
 from travel_agency import event_types
@@ -136,7 +136,7 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     (pool,) = [p for p in option.picks if p.item == LISBON]
     assert (pool.offered.hotel, pool.fare.total.amount) == (pool_hotel, pool_total)
     (broken,) = option.broken_limits  # code states the soft limit passed, with the amount
-    assert (broken.budget, broken.end) == (2, "at_most")
+    assert (broken.covers, broken.end) == (ON_LISBON, "at_most")  # named by what it covers
     assert (broken.limit.amount, broken.by.amount) == (limit, pool_total - limit)
     # The customer raises the limit by that amount, rounded up to the next hundred.
     by = raise_by(first)

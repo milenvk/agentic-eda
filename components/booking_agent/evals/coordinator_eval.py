@@ -95,6 +95,7 @@ from booking_agent import agent as agent_module
 from booking_agent import trip as trip_module
 from booking_agent.agent import PROPOSING_CALLS, SCOPING_CALLS, build_agent, check_route
 from booking_agent.pricing import fare_code, offer_ids
+from booking_agent.requirements import budget_name
 from booking_agent.trip import Plan, Trip
 from coordinator_cases import (
     ARMS,
@@ -797,7 +798,7 @@ def _judged_outcome(
                 "keep_missed": sum(isinstance(checks[place], Keep) for place in missed),
                 "gives_up": list(itinerary.gives_up),
                 "broken_limits": [
-                    {"budget": b.budget, "end": b.end, "by": str(b.by.amount)}
+                    {"budget": budget_name(b.covers), "end": b.end, "by": str(b.by.amount)}
                     for b in itinerary.broken_limits
                 ],
                 "picks": picks,

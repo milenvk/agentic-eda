@@ -14,9 +14,10 @@ request are another, since the model may name no fare cut by the cap. A combinat
 be shown gets every reason: a code of no fare on offer or of no fare shown, an item named twice
 or not at all, dates not lining up, a firm limit passed, and a combination rejected on the
 requirements in force (its fares known as `fare_key` states). Any other gets its total and, for
-each budget, the sum of the items covered by it and how far that sum is within or past each
-limit. The answer says nothing of wishes: what a fare or an alternative breaks is on its own
-line of the request, and its weight for the whole trip is for the model to judge.
+each budget, named by what it covers, the sum of the items covered by it and how far that sum
+is within or past each limit. The answer says nothing of wishes: what a fare or an alternative
+breaks is on its own line of the request, and its weight for the whole trip is for the model to
+judge.
 """
 
 import re
@@ -26,11 +27,11 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Literal
 
-from travel_agency.events.booking import BrokenLimit, Budget, TripRequirements
+from travel_agency.events.booking import BrokenLimit, Budget, Covers, TripRequirements
 from travel_agency.events.planning import Alternative, Fare, Money, PriceLimit
 
 from .combinations import Choice, Place
-from .requirements import covered, covering_words, money_words
+from .requirements import budget_name, covered, money_words
 from .timeline import days_of, links, problems
 
 LETTERS = "abcd"  # an alternative holds four fares at most
@@ -63,7 +64,7 @@ class Distance:
 class BudgetSum:
     """A budget's sum for one combination, and how far it is from each of its limits."""
 
-    budget: int  # the budget's position in the requirements, from 1
+    covers: Covers  # what the budget covers, which names it
     sum: Money
     ends: tuple[Distance, ...]  # the highest total first, where the budget has one
 
@@ -81,7 +82,7 @@ class Priced:
         """Every soft limit passed, with how far: the option's `broken_limits`."""
         return [
             BrokenLimit(
-                budget=sums.budget,
+                covers=sums.covers,
                 end=distance.end,
                 limit=distance.limit.amount,
                 by=Money(amount=distance.by, currency=distance.limit.amount.currency),
@@ -167,11 +168,10 @@ def price(
     lining_up = problems(requirements, links(requirements), days)
     reasons += [f"the dates do not line up: {why}" for why in lining_up]
     sums = tuple(_sums(requirements, fares))
-    for position, sums_of in enumerate(sums, 1):
-        budget = requirements.budgets[position - 1]
+    for budget, sums_of in zip(requirements.budgets, sums, strict=True):
         for distance in sums_of.ends:
             if distance.past and distance.limit.firm:
-                reasons.append(_firm_passed(position, budget, requirements, sums_of, distance))
+                reasons.append(_firm_passed(budget, sums_of, distance))
     codes = tuple(fare_code(c.item, c.alternative, c.fare) for c in choices)
     keys = tuple(
         fare_key(offer_ids(fares[c.item]), code) for c, code in zip(choices, codes, strict=True)
@@ -193,7 +193,7 @@ def price(
 
 def _sums(requirements: TripRequirements, fares: Mapping[int, Fare]) -> Iterator[BudgetSum]:
     """Each budget's sum, in the order of the budgets, a budget in the currency of its ends."""
-    for position, budget in enumerate(requirements.budgets, 1):
+    for budget in requirements.budgets:
         amounts = (fares[item].total.amount for item in covered(budget, requirements))
         total = sum(amounts, Decimal(0))
         limit = budget.at_most or budget.at_least
@@ -204,21 +204,17 @@ def _sums(requirements: TripRequirements, fares: Mapping[int, Fare]) -> Iterator
         if budget.at_least is not None:
             under = budget.at_least.amount.amount - total
             ends.append(Distance("at_least", budget.at_least, under > 0, abs(under)))
-        yield BudgetSum(position, Money(amount=total, currency=limit.amount.currency), tuple(ends))
+        currency = limit.amount.currency
+        yield BudgetSum(budget.covers, Money(amount=total, currency=currency), tuple(ends))
 
 
-def _firm_passed(
-    position: int,
-    budget: Budget,
-    requirements: TripRequirements,
-    sums: BudgetSum,
-    distance: Distance,
-) -> str:
-    """A firm limit passed: the limit, the sum, and the difference."""
+def _firm_passed(budget: Budget, sums: BudgetSum, distance: Distance) -> str:
+    """A firm limit passed: the budget by what it covers, the limit, the sum, and the
+    difference."""
     currency = distance.limit.amount.currency
     end, side = ("highest", "above") if distance.end == "at_most" else ("lowest", "below")
     return (
-        f"budget {position} ({covering_words(budget, requirements)}) sums to "
+        f"the budget on {budget_name(budget.covers)} sums to "
         f"{money_words(sums.sum.amount, currency)}, {money_words(distance.by, currency)} {side} "
         f"its firm {end} total of {money_words(distance.limit.amount.amount, currency)}"
     )

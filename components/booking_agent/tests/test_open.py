@@ -151,19 +151,19 @@ REFUSED = {
     ),
     "a budget naming an item absent from the trip": (
         lisbon(budgets=[budget([2, 5], at_most=limit(900))]),
-        "budget 1 names item 5, absent from the trip",
+        "the budget on items 2 and 5 names item 5, absent from the trip",
     ),
     "a budget covering no item": (
         trip(flights(1, [P(ANNA)], J(10), J(14)), budgets=[budget("stay", at_most=limit(900))]),
-        "budget 1 covers no item of the trip",
+        "the budget on the stays covers no item of the trip",
     ),
     "a budget with no end": (
         lisbon(budgets=[budget()]),
-        "budget 1 states neither a highest nor a lowest total",
+        "the budget on the whole trip states neither a highest nor a lowest total",
     ),
     "a budget's end of nothing": (
         lisbon(budgets=[budget(at_most=limit(0))]),
-        "budget 1's highest total, 0.00 USD, is not above zero",
+        "the highest total of the whole trip, 0.00 USD, is not above zero",
     ),
     "a budget's ends in two currencies": (
         lisbon(
@@ -171,7 +171,7 @@ REFUSED = {
                 Budget(covers=Everything(kind="everything"), at_least=limit(500), at_most=eur(900))
             ]
         ),
-        "budget 1 states its ends in two currencies, USD and EUR",
+        "the budget on the whole trip states its ends in two currencies, USD and EUR",
     ),
     "an item numbered twice": (
         trip(
@@ -184,17 +184,56 @@ REFUSED = {
     "two budgets covering no item": (
         trip(
             flights(1, [P(ANNA)], J(10), J(14)),
+            budgets=[budget("stay", at_most=limit(900)), budget([3], at_least=limit(100))],
+        ),
+        (
+            "the budget on the stays covers no item of the trip; the budget on item 3 names item "
+            "3, absent from the trip; the budget on item 3 covers no item of the trip"
+        ),
+    ),
+    "two budgets on the same coverage, covering no item": (
+        trip(
+            flights(1, [P(ANNA)], J(10), J(14)),
             budgets=[budget("stay", at_most=limit(900)), budget("stay", at_least=limit(100))],
         ),
-        "budget 1 covers no item of the trip; budget 2 covers no item of the trip",
+        (
+            "the budget on the stays covers no item of the trip; the trip holds more than one "
+            "budget on the stays"
+        ),
+    ),
+    "three budgets on the stays": (
+        lisbon(budgets=[budget("stay", at_most=limit(900 + n)) for n in range(3)]),
+        "the trip holds more than one budget on the stays",
+    ),
+    "two budgets on the same items written in two orders": (
+        lisbon(budgets=[budget([1, 2], at_most=limit(900)), budget([2, 1], at_most=limit(950))]),
+        "the trip holds more than one budget on items 1 and 2",
+    ),
+    "two budgets on the same kinds written in two orders": (
+        lisbon(
+            budgets=[
+                budget("flights and stay", at_most=limit(900)),
+                budget("stay and flights", at_most=limit(950)),
+            ]
+        ),
+        "the trip holds more than one budget on the flights and the stays",
+    ),
+    "a budget on the whole trip and one on every kind of it": (
+        lisbon(
+            budgets=[budget(at_most=limit(900)), budget("flights and stay", at_most=limit(950))]
+        ),
+        (
+            "the budget on the whole trip and the budget on the flights and the stays cover the "
+            "same items: items 1 and 2"
+        ),
     ),
     "two budgets naming only items absent from the trip": (
         lisbon(budgets=[budget([5], at_most=limit(900)), budget([6], at_least=limit(1000))]),
         (
-            "budget 1 names item 5, absent from the trip; "
-            "budget 1 covers no item of the trip; "
-            "budget 2 names item 6, absent from the trip; "
-            "budget 2 covers no item of the trip"
+            "the budget on item 5 names item 5, absent from the trip; "
+            "the budget on item 5 covers no item of the trip; "
+            "the budget on item 6 names item 6, absent from the trip; "
+            "the budget on item 6 covers no item of the trip"
         ),
     ),
 }
@@ -214,7 +253,9 @@ def test_two_budgets_covering_the_same_items_written_two_ways_are_refused():
     requirements = lisbon(
         budgets=[budget("stay", at_most=limit(900)), budget([2], at_most=limit(1000))]
     )
-    assert opening(requirements).reason == "budgets 1 and 2 cover the same items: item 2"
+    assert opening(requirements).reason == (
+        "the budget on the stays and the budget on item 2 cover the same items: item 2"
+    )
 
 
 def test_a_lowest_total_above_its_highest_is_refused_whatever_their_firmness():
@@ -222,7 +263,7 @@ def test_a_lowest_total_above_its_highest_is_refused_whatever_their_firmness():
         budgets=[budget([2], at_least=limit(900), at_most=limit(800, firm=False))]
     )
     assert opening(requirements).reason == (
-        "budget 1's lowest total, 900.00 USD, is above its highest, 800.00 USD"
+        "the lowest total of item 2, 900.00 USD, is above its highest total, 800.00 USD"
     )
 
 
@@ -231,8 +272,21 @@ def test_a_hotels_lowest_total_above_the_trips_highest_is_refused():
         budgets=[budget(at_most=limit(1500, firm=False)), budget([2], at_least=limit(1600))]
     )
     assert opening(requirements).reason == (
-        "budget 2's lowest total, 1,600.00 USD, is above the highest total of budget 1, "
-        "1,500.00 USD, which covers all of its items"
+        "the lowest total of item 2, 1,600.00 USD, is above the highest total of the whole "
+        "trip, 1,500.00 USD, and the budget on the whole trip covers all of its items"
+    )
+
+
+def test_a_stays_lowest_total_above_the_highest_total_of_the_stays_is_refused():
+    requirements = trip(
+        flights(1, [P(ANNA)], J(10), J(14)),
+        stay(2, [P(ANNA)], 10, 12),
+        stay(3, [P(ANNA)], 12, 14),
+        budgets=[budget([3], at_least=limit(900)), budget("stay", at_most=limit(800, firm=False))],
+    )
+    assert opening(requirements).reason == (
+        "the lowest total of item 3, 900.00 USD, is above the highest total of the stays, "
+        "800.00 USD, and the budget on the stays covers all of its items"
     )
 
 

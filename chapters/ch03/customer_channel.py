@@ -64,6 +64,10 @@ EVERYTHING_AT_MOST = 4500  # USD, a liking: a soft highest total on the whole tr
 # integration gate checks both amounts on the simulators, on the trip of every week over two
 # years.
 LISBON_AT_MOST = 1000
+# What each budget covers, which names it: a trip holds no two budgets on the same items, so a
+# proposal names a limit passed by the budget's coverage, never by a number.
+ON_EVERYTHING = Everything(kind="everything")
+ON_LISBON = Items(kind="items", items=[LISBON])
 
 # The trip's days are counted from today, so the acts run on any day: booking refuses a trip
 # starting today or earlier, and the trip starts at least this many weeks ahead.
@@ -119,11 +123,11 @@ def the_trip(
             stay(4, "MAD", start, 1, 4),
             stay(LISBON, "LIS", start, 4, 8),
         ],
-        budgets=[budget(Everything(kind="everything"), EVERYTHING_AT_MOST)],
+        budgets=[budget(ON_EVERYTHING, EVERYTHING_AT_MOST)],
         preferences=WISHES,
     )
     if lisbon_limit:
-        lisbon = budget(Items(kind="items", items=[LISBON]), LISBON_AT_MOST)
+        lisbon = budget(ON_LISBON, LISBON_AT_MOST)
         trip = trip.model_copy(update={"budgets": [*trip.budgets, lisbon]})
     return trip
 
@@ -185,9 +189,7 @@ def in_words(request: TripRequested) -> str:
                 f"  {item.item}. a stay in {city(wanted.city)} for {who}, "
                 f"{day_words(wanted.check_in)} to {day_words(wanted.check_out)}"
             )
-    budgets = [
-        f"  budget {n}: {budget_words(request, b)}" for n, b in enumerate(request.budgets, 1)
-    ]
+    budgets = [f"  {budget_words(request, b)}" for b in request.budgets]
     return "\n".join(
         [
             "the trip of Anna and David, five items:",
@@ -201,19 +203,29 @@ def in_words(request: TripRequested) -> str:
 
 
 def budget_words(request: TripRequested, budget: Budget) -> str:
-    covers = budget.covers
-    if covers.kind == "everything":
-        what = "everything"
-    else:
-        stays = {i.item: i.wanted for i in request.items if i.wanted.kind == "stay"}
-        what = ", ".join(
-            f"the stay in {city(stays[n].city)}" if n in stays else f"item {n}"
-            for n in covers.items
-        )
+    """A budget as the customer states it, named by what it covers."""
+    stays = {i.item: i.wanted.city for i in request.items if i.wanted.kind == "stay"}
+    what = coverage_words(budget.covers, stays)
     limit = budget.at_most
     return (
         f"at most {limit.amount.amount:,.0f} {limit.amount.currency} on {what}, {firmness(limit)}"
     )
+
+
+def coverage_words(covers, stays: dict[int, str]) -> str:
+    """What a budget covers, in words, which names the budget: "the whole trip", "the flights",
+    "the stays", or its items, each stay by its city ("the stay in Lisbon"). `stays` holds the
+    city of each stay, by the item's number."""
+    if covers.kind == "everything":
+        return "the whole trip"
+    if covers.kind == "kinds":
+        names = {"flights": "the flights", "stay": "the stays"}
+        return " and ".join(names[kind] for kind in sorted(set(covers.kinds)))
+    named = [
+        f"the stay in {city(stays[n])}" if n in stays else f"item {n}"
+        for n in sorted(set(covers.items))
+    ]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + f" and {named[-1]}"
 
 
 def firmness(limit: PriceLimit) -> str:
@@ -316,10 +328,11 @@ def proposal_lines(ready: ProposalReady) -> list[str]:
             lines.append("       breaks nothing")
         if option.gives_up:
             lines.append(f"       gives up: {'; '.join(option.gives_up)}")
+        stays = {p.item: p.offered.city for p in option.picks if p.offered.kind == "stay"}
         for broken in option.broken_limits:
             end = "at most" if broken.end == "at_most" else "at least"
             lines.append(
-                f"       passes the soft limit of budget {broken.budget}, {end} "
+                f"       passes the soft limit on {coverage_words(broken.covers, stays)}, {end} "
                 f"{money(broken.limit)}, by {money(broken.by)}"
             )
         lines += [f"       {pick_words(pick)}" for pick in option.picks]

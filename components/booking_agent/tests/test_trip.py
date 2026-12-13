@@ -660,7 +660,9 @@ def test_a_change_failing_a_check_of_open_is_refused_with_its_reason():
     trip, _ = opened(PAIR)
     trip.replanned_for_lapse = True
     refused = trip.change(change_requested(trip, PAIR.model_copy(update={"budgets": [budget()]})))
-    assert refused.reason == "budget 1 states neither a highest nor a lowest total"
+    assert refused.reason == (
+        "the budget on the whole trip states neither a highest nor a lowest total"
+    )
     assert trip.replanned_for_lapse  # a refused change clears nothing
 
 

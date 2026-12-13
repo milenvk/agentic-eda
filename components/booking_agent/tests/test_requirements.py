@@ -10,7 +10,11 @@ from booking_agent.requirements import (
     WiderJourney,
     WiderStayEnd,
     WithoutWish,
+    budget_name,
+    budget_on,
     covered,
+    coverage,
+    limit_passed,
     moved_limits,
     revised,
     rooms,
@@ -52,8 +56,8 @@ def changed(before, after) -> set[str]:
         or one.preferences != other.preferences
     }
     parts |= {
-        f"budget {position}"
-        for position, (one, other) in enumerate(zip(before.budgets, after.budgets, strict=True), 1)
+        f"the budget on {budget_name(one.covers)}"
+        for one, other in zip(before.budgets, after.budgets, strict=True)
         if one.model_dump() != other.model_dump()
     }
     if before.preferences != after.preferences:
@@ -66,7 +70,9 @@ def changed(before, after) -> set[str]:
 def test_every_suggestion_listed_changes_a_brief_or_a_limit():
     found = listed(LISBON, WISHES, sums=[Decimal("3100.00"), Decimal("900.00")])
     expected = {
-        "Raise the highest total of the trip to 3,100.00 USD": {"budget 1"},
+        "Raise the highest total of the whole trip to 3,100.00 USD": {
+            "the budget on the whole trip"
+        },
         "One room fewer in stay 2": {"item 2"},
         "Items 1 and 2 a day earlier": {"item 1", "item 2"},
         "Items 1 and 2 a day later": {"item 1", "item 2"},
@@ -85,7 +91,7 @@ def test_every_suggestion_listed_changes_a_brief_or_a_limit():
     flown = by_label["A day more either way for journey 2 of item 1"].items[0].wanted.journeys
     assert (flown[1].days_before, flown[1].days_after) == (3, 3)
     assert by_label["Without the wish: a quiet hotel"].preferences == "nonstop flights"
-    assert by_label["Raise the highest total of the trip to 3,100.00 USD"].budgets[
+    assert by_label["Raise the highest total of the whole trip to 3,100.00 USD"].budgets[
         0
     ].at_most.amount.amount == Decimal("3100.00")
 
@@ -93,7 +99,7 @@ def test_every_suggestion_listed_changes_a_brief_or_a_limit():
 def test_the_list_holds_each_kind_in_its_fixed_order():
     found = listed(LISBON, WISHES, sums=[Decimal("3100.00"), Decimal("900.00")])
     assert [s.label for s in found] == [
-        "Raise the highest total of the trip to 3,100.00 USD",
+        "Raise the highest total of the whole trip to 3,100.00 USD",
         "One room fewer in stay 2",
         "Items 1 and 2 a day earlier",
         "Items 1 and 2 a day later",
@@ -108,7 +114,7 @@ def test_the_list_holds_each_kind_in_its_fixed_order():
     ]
     assert (
         found[0].summary
-        == "The highest total of the trip raised from 3,000.00 USD to 3,100.00 USD."
+        == "The highest total of the whole trip raised from 3,000.00 USD to 3,100.00 USD."
     )
 
 
@@ -160,14 +166,14 @@ def test_the_first_suggestion_moves_every_firm_limit_passed_each_to_its_sum():
     sums = [Decimal("1100.00"), Decimal("600.00"), Decimal("500.00")]
     assert moved_limits(two, sums) == MovedLimits(
         (
-            MovedLimit(1, "at_most", Decimal("1100.00")),
-            MovedLimit(2, "at_least", Decimal("600.00")),
+            MovedLimit(coverage(two.budgets[0].covers), "at_most", Decimal("1100.00")),
+            MovedLimit(coverage(two.budgets[1].covers), "at_least", Decimal("600.00")),
         )
     )
     first = listed(two, sums=sums)[0]
     assert first.label == "Move 2 firm limits to the sums of the nearest trip"
     assert first.summary == (
-        "The highest total of the trip raised from 1,000.00 USD to 1,100.00 USD; "
+        "The highest total of the whole trip raised from 1,000.00 USD to 1,100.00 USD; "
         "the lowest total of the stays lowered from 700.00 USD to 600.00 USD."
     )
     moved = first.requirements.budgets
@@ -253,3 +259,118 @@ def test_one_room_fewer_states_the_rooms():
 )
 def test_the_items_covered_by_a_budget_however_it_is_written(covers, expected):
     assert covered(budget(covers, at_most=limit(1)), LISBON) == expected
+
+
+@pytest.mark.parametrize(
+    "covers, name",
+    [
+        ("everything", "the whole trip"),
+        ("flights", "the flights"),
+        ("stay", "the stays"),
+        ("stay and flights", "the flights and the stays"),
+        ([5], "item 5"),
+        ([5, 4], "items 4 and 5"),
+        ([3, 1, 2], "items 1, 2 and 3"),
+    ],
+)
+def test_a_budget_is_named_by_what_it_covers(covers, name):
+    """A trip holds no two budgets on the same items, so what a budget covers names it, written
+    as the parties would say it. Items are named as written, those absent from the trip too."""
+    assert budget_name(budget(covers, at_most=limit(1)).covers) == name
+
+
+def on(covers):
+    """The coverage of a budget on `covers`, written as `budget` takes it."""
+    return coverage(budget(covers, at_most=limit(1)).covers)
+
+
+def test_a_budget_is_found_by_what_it_covers():
+    assert budget_on(LISBON, on("stay")) is LISBON.budgets[1]
+    assert budget_on(LISBON, on("everything")) is LISBON.budgets[0]
+    with pytest.raises(ValueError, match="no budget on the flights"):
+        budget_on(LISBON, on("flights"))
+
+
+@pytest.mark.parametrize(
+    "written, asked",
+    [
+        ([1, 2], [2, 1]),
+        ([2, 1], [1, 2]),
+        ([2, 2, 1], [1, 2]),
+        ("stay and flights", "flights and stay"),
+        ("flights and stay and stay", "stay and flights"),
+    ],
+)
+def test_a_budget_is_found_by_its_coverage_in_any_order_and_with_repeats(written, asked):
+    """A budget's key is its kind and its items or kinds sorted, each once: the key of its name,
+    and of the rule of one budget on any set of items."""
+    one = LISBON.model_copy(update={"budgets": [budget(written, at_most=limit(2000))]})
+    assert on(written) == on(asked)
+    assert budget_on(one, on(asked)) is one.budgets[0]
+    assert budget_name(budget(written).covers) == budget_name(budget(asked).covers)
+
+
+def test_a_kind_and_the_items_covered_by_it_are_two_coverages():
+    """The key reads no item of the trip: a budget on the stays is not found as items 2 and 3,
+    though it covers them. The rule of one budget on any set of items refuses a trip holding
+    both (`checks.py`), so in a trip passing the rules each key names one set of items."""
+    assert covered(LISBON.budgets[1], LISBON) == [2, 3]
+    assert on("stay") != on([2, 3])
+    with pytest.raises(ValueError, match="no budget on items 2 and 3"):
+        budget_on(LISBON, on([2, 3]))
+    with pytest.raises(ValueError, match="no budget on the flights and the stays"):
+        budget_on(LISBON, on("flights and stay"))
+
+
+def test_two_coverages_have_one_name_exactly_when_they_have_one_key():
+    """A name is written from the key alone, and no two keys have one name, so a budget named
+    and a budget looked up are the same budget."""
+    written = [
+        "everything",
+        "flights",
+        "stay",
+        "stay and flights",
+        "flights and stay",
+        [1],
+        [1, 1],
+        [2],
+        [1, 2],
+        [2, 1],
+        [1, 2, 3],
+        [12],
+    ]
+    for one in written:
+        for other in written:
+            same_name = budget_name(budget(one).covers) == budget_name(budget(other).covers)
+            assert same_name == (on(one) == on(other)), (one, other)
+
+
+def test_a_coverage_is_a_hashable_key_and_a_moved_limit_hashes():
+    """A moved limit holds its budget's key, not the requirements' `covers` (a model holding a
+    list), so moves can be held in a set or as a dictionary's keys."""
+    assert hash(on([2, 1])) == hash(on([1, 2]))
+    moved = MovedLimit(on([2, 1]), "at_most", Decimal("900.00"))
+    assert moved in {MovedLimit(on([1, 2]), "at_most", Decimal("900.00"))}
+    assert hash(MovedLimits((moved,))) == hash(MovedLimits((moved,)))
+
+
+def test_a_firm_limit_passed_is_named_by_its_budget_with_the_sum():
+    assert limit_passed(LISBON.budgets[0], "at_most", Decimal("3100.00")) == (
+        "the firm highest total of the whole trip, 3,000.00 USD, at 3,100.00 USD"
+    )
+
+
+def test_a_moved_limit_is_made_on_the_budget_named_however_the_budgets_are_ordered():
+    """The budget moved is the one with the coverage named, not one at a place in the list."""
+    reordered = LISBON.model_copy(update={"budgets": list(reversed(LISBON.budgets))})
+    moved = MovedLimit(on("everything"), "at_most", Decimal(3200))
+    after = revised(reordered, MovedLimits((moved,)))
+    assert after.budgets[1].at_most.amount.amount == Decimal(3200)
+    assert after.budgets[0] == reordered.budgets[0]
+
+
+def test_a_moved_limit_is_made_on_the_budget_however_its_items_are_written():
+    written = LISBON.model_copy(update={"budgets": [budget([3, 2], at_most=limit(2000))]})
+    after = revised(written, MovedLimits((MovedLimit(on([2, 3]), "at_most", Decimal(2100)),)))
+    assert after.budgets[0].at_most.amount.amount == Decimal(2100)
+    assert after.budgets[0].covers == written.budgets[0].covers  # kept as written

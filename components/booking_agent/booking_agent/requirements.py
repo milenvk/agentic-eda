@@ -13,6 +13,12 @@ twelve, each with the whole requirements computed for it and checked by the rule
 request before it is listed, and each listed only when it changes an item's brief or a limit.
 A soft limit raised is never listed: an option passing it is already a tradeoff, and taking
 that option plans nothing.
+
+A budget has no number. No two budgets of a trip cover the same items (`checks.py`), so what a
+budget covers names it. One key serves as a budget's identity (`coverage`): its kind, with its
+kinds or items sorted and each taken once, however `covers` writes them. `budget_name` writes
+the name from the key in the party language, `budget_on` finds a budget by the key, and the
+rule of one budget on any set of items compares keys as well as the items covered.
 """
 
 from collections.abc import Callable, Iterator, Sequence
@@ -21,7 +27,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from travel_agency.events.booking import Budget, Suggestion, TripItem, TripRequirements
+from travel_agency.events.booking import Budget, Covers, Suggestion, TripItem, TripRequirements
 from travel_agency.events.planning import Money
 
 from .timeline import DAY, End, closure, links, links_of, own_window, window
@@ -30,6 +36,10 @@ MAX_WINDOW = 3  # days each way from the day asked for
 AT_MOST_LISTED = 12
 
 Limit = Literal["at_most", "at_least"]
+
+# A budget's key: its kind, with its kinds or items sorted and each taken once, as
+# ("items", (4, 5)) for a budget written on items 5, 4 and 4. A tuple, so it hashes.
+Coverage = tuple[Literal["everything", "kinds", "items"], tuple[str | int, ...]]
 
 
 @dataclass(frozen=True)
@@ -65,9 +75,9 @@ class FewerRooms:
 
 @dataclass(frozen=True)
 class MovedLimit:
-    """One end of a budget moved to an amount."""
+    """One end of a budget moved to an amount, the budget known by its key (`coverage`)."""
 
-    budget: int  # the budget's position in the requirements, from 1
+    coverage: Coverage
     end: Limit
     amount: Decimal
 
@@ -120,11 +130,12 @@ def revised(requirements: TripRequirements, change: Change) -> TripRequirements:
         case MovedLimits(moves=moves):
             budgets = list(requirements.budgets)
             for move in moves:
-                budget = budgets[move.budget - 1]
+                place = budgets.index(budget_on(requirements, move.coverage))
+                budget = budgets[place]
                 limit = getattr(budget, move.end)
                 amount = Money(amount=move.amount, currency=limit.amount.currency)
                 at = limit.model_copy(update={"amount": amount})
-                budgets[move.budget - 1] = budget.model_copy(update={move.end: at})
+                budgets[place] = budget.model_copy(update={move.end: at})
             return requirements.model_copy(update={"budgets": budgets})
         case WithoutWish(wishes=wishes, wish=wish):
             kept = [text for place, text in enumerate(wishes) if place != wish]
@@ -277,26 +288,26 @@ def moved_limits(requirements: TripRequirements, sums: Sequence[Decimal]) -> Mov
     """Every firm limit passed by a combination's sums, each moved to its sum: a highest total
     raised, a lowest total lowered."""
     moves = []
-    for position, (budget, total) in enumerate(zip(requirements.budgets, sums, strict=True), 1):
+    for budget, total in zip(requirements.budgets, sums, strict=True):
         most, least = budget.at_most, budget.at_least
         if most is not None and most.firm and total > most.amount.amount:
-            moves.append(MovedLimit(position, "at_most", total))
+            moves.append(MovedLimit(coverage(budget.covers), "at_most", total))
         if least is not None and least.firm and total < least.amount.amount:
-            moves.append(MovedLimit(position, "at_least", total))
+            moves.append(MovedLimit(coverage(budget.covers), "at_least", total))
     return MovedLimits(tuple(moves))
 
 
 def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[str, str]:
     said = []
     for move in moved.moves:
-        budget = requirements.budgets[move.budget - 1]
+        budget = budget_on(requirements, move.coverage)
         limit = getattr(budget, move.end)
         currency = limit.amount.currency
         end = "highest" if move.end == "at_most" else "lowest"
         verb = "raised" if move.end == "at_most" else "lowered"
         said.append(
             (
-                f"the {end} total of {covering_words(budget, requirements)}",
+                f"the {end} total of {budget_name(budget.covers)}",
                 verb,
                 money_words(limit.amount.amount, currency),
                 money_words(move.amount, currency),
@@ -312,15 +323,54 @@ def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[st
     return label, summary[0].upper() + summary[1:] + "."
 
 
-def covering_words(budget: Budget, requirements: TripRequirements) -> str:
-    """What a budget covers, in words: the trip, a kind, or the items by number."""
-    covers = budget.covers
+def coverage(covers: Covers) -> Coverage:
+    """A budget's key: its kind, with its kinds or items sorted and each taken once. The key
+    reads no item of the trip, so a budget on the stays and a budget on the items of the stays
+    have two keys; the rule of one budget on any set of items refuses a trip holding both."""
     if covers.kind == "everything":
-        return "the trip"
+        return ("everything", ())
     if covers.kind == "kinds":
+        return ("kinds", tuple(sorted(set(covers.kinds))))
+    return ("items", tuple(sorted(set(covers.items))))
+
+
+def budget_name(covers: Covers) -> str:
+    """A budget's name: its key (`coverage`) in words. "the whole trip"; "the flights", "the
+    stays", or "the flights and the stays"; or its items, "item 5" or "items 4 and 5", those
+    absent from the trip too, since a reason may name a budget naming one. No two keys have one
+    name, and a trip holds no two budgets on the same items, so the name names one budget."""
+    return _named(coverage(covers))
+
+
+def _named(key: Coverage) -> str:
+    kind, parts = key
+    if kind == "everything":
+        return "the whole trip"
+    if kind == "kinds":
         names = {"flights": "the flights", "stay": "the stays"}
-        return " and ".join(names[kind] for kind in sorted(covers.kinds))
-    return items_words(sorted(covered(budget, requirements)))
+        return " and ".join(names[part] for part in parts)
+    return items_words(list(parts))
+
+
+def budget_on(requirements: TripRequirements, key: Coverage) -> Budget:
+    """The budget of the requirements whose coverage has the key given, however its `covers`
+    orders or repeats its kinds or items. Raises `ValueError` where no budget has the key."""
+    for budget in requirements.budgets:
+        if coverage(budget.covers) == key:
+            return budget
+    raise ValueError(f"no budget on {_named(key)}")
+
+
+def limit_passed(budget: Budget, end: Limit, amount: Decimal) -> str:
+    """A firm limit passed by a combination, named by its budget, with the combination's sum:
+    "the firm highest total of the stays, 500.00 USD, at 580.00 USD"."""
+    limit = getattr(budget, end)
+    currency = limit.amount.currency
+    said = "highest" if end == "at_most" else "lowest"
+    return (
+        f"the firm {said} total of {budget_name(budget.covers)}, "
+        f"{money_words(limit.amount.amount, currency)}, at {money_words(amount, currency)}"
+    )
 
 
 def items_words(items: list[int]) -> str:

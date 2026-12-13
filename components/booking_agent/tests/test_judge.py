@@ -13,6 +13,7 @@ from decimal import Decimal
 import brute_force
 import generated
 import pytest
+from booking_agent.requirements import budget_name, coverage
 from conftest import flown, stayed
 from judge import ItemTest, Limits, NotJudged, SoftLimit, Wish, judge, largest, met
 
@@ -85,11 +86,12 @@ def checks_of(rng: random.Random, requirements, plans) -> list:
         named = rng.sample(numbers, rng.randint(1, len(numbers)))
         test = drawn(rng.choice([0.4, 0.7, 0.9]))
         checks.append(Wish(f"wish {n}", {item: test for item in named}))
-    for position, budget in enumerate(requirements.budgets, 1):
+    for budget in requirements.budgets:
         for end in ("at_most", "at_least"):
             limit = getattr(budget, end)
             if limit is not None and not limit.firm:
-                checks.append(SoftLimit(f"budget {position} {end}", position, end))
+                name = f"{budget_name(budget.covers)} {end}"
+                checks.append(SoftLimit(name, coverage(budget.covers), end))
     return checks
 
 
@@ -169,11 +171,44 @@ def test_a_soft_limit_is_a_check_and_a_firm_limit_is_validity():
 
     plans = {1: [flown([d(10)], [100, 300])]}
     soft = trip(flights(1, [P(ANNA)], J(10)), budgets=[budget(at_most=limit(200, firm=False))])
-    judged = judge(soft, plans, [SoftLimit("the budget", 1, "at_most")], limits=None)
+    check = SoftLimit("the budget", coverage(soft.budgets[0].covers), "at_most")
+    judged = judge(soft, plans, [check], limits=None)
     assert judged.sets == {frozenset({0})} and judged.valid
     firm = trip(flights(1, [P(ANNA)], J(10)), budgets=[budget(at_most=limit(50))])
     judged = judge(firm, plans, [], limits=None)
     assert not judged.valid and judged.sets == set()
+
+
+def test_a_soft_limit_is_the_limit_of_the_budget_covering_what_it_names():
+    """Two budgets, the soft limit on the second: it is found by what it covers, not by place.
+    Every combination passes the first budget's soft limit (the whole trip at most 350.00 USD,
+    the cheapest at 400.00 USD), and the cheap stay keeps within the second (at most 400.00
+    USD), so the check read against the first budget is never met."""
+    from conftest import ANNA, J, P, budget, d, flights, limit, stay, trip
+
+    plans = {1: [flown([d(10)], [100])], 2: [stayed(d(10), d(12), [300, 500])]}
+    on_stay = budget([2], at_most=limit(400, firm=False))
+    requirements = trip(
+        flights(1, [P(ANNA)], J(10)),
+        stay(2, [P(ANNA)], 10, 12),
+        budgets=[budget(at_most=limit(350, firm=False)), on_stay],
+    )
+    check = SoftLimit("the stay's budget", coverage(on_stay.covers), "at_most")
+    assert judge(requirements, plans, [check], limits=None).sets == {frozenset({0})}
+    on_trip = SoftLimit("the whole trip's budget", coverage(budget().covers), "at_most")
+    assert judge(requirements, plans, [on_trip], limits=None).sets == {frozenset()}
+    dear = {1: (plans[1][0].offered, plans[1][0].fares[0])}
+    dear[2] = (plans[2][0].offered, plans[2][0].fares[1])
+    assert met(requirements, [check], dear) == frozenset()  # 500 past the stay's 400
+    cheap = {**dear, 2: (plans[2][0].offered, plans[2][0].fares[0])}
+    assert met(requirements, [check], cheap) == frozenset({0})
+
+
+def test_a_soft_limit_holds_its_budgets_coverage_as_a_hashable_key():
+    from conftest import budget
+
+    check = SoftLimit("the stays' budget", coverage(budget("stay").covers), "at_most")
+    assert check in {SoftLimit("the stays' budget", coverage(budget("stay").covers), "at_most")}
 
 
 def test_a_build_past_its_limits_is_not_judged():

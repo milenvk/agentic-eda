@@ -96,6 +96,11 @@ class Items(BaseModel):
     items: list[int] = Field(min_length=1)
 
 
+# What a budget covers, told apart by `kind`. A budget has no number: no two budgets of a trip
+# cover the same items, so its coverage names it, on the budget and wherever it is named.
+Covers = Annotated[Everything | Kinds | Items, Field(discriminator="kind")]
+
+
 class Budget(BaseModel):
     """A highest total, a lowest total, or both, on everything, on one or more kinds, or on one
     or more items. Never per party.
@@ -106,8 +111,9 @@ class Budget(BaseModel):
     for an exact price.
     """
 
-    covers: Annotated[Everything | Kinds | Items, Field(discriminator="kind")] = Field(
-        description="What the budget covers, told apart by `kind`."
+    covers: Covers = Field(
+        description="What the budget covers, told apart by `kind`. No two budgets of a trip "
+        "cover the same items, so it names the budget."
     )
     at_most: PriceLimit | None = Field(
         default=None,
@@ -159,7 +165,10 @@ class Pick(BaseModel):
 class BrokenLimit(BaseModel):
     """A soft limit of a budget passed by an option. Computed by code, never by a model."""
 
-    budget: int = Field(ge=1, description="The budget's position in the requirements, from 1.")
+    covers: Covers = Field(
+        description="The budget passed, named by what it covers: its `covers`, as the "
+        "requirements write it."
+    )
     end: Literal["at_most", "at_least"] = Field(
         description="The end passed: the highest total, or the lowest."
     )

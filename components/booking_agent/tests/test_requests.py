@@ -126,8 +126,16 @@ def test_a_sentence_about_something_absent_is_left_out():
 def test_the_request_shows_every_budget_with_its_firmness_and_codes_combinations_priced():
     trip = proposing_turn(SIX, found_for(SIX))
     said = propose_request(trip)
-    assert "budget 1, on the trip: a firm highest total of 9,000.00 USD and a soft lowest " in said
-    assert "budget 3, on item 3: a firm highest total of 1,500.00 USD" in said
+    budgets = said.split("The budgets:")[1].split("The items:")[0]
+    assert budgets.splitlines()[1:4] == [
+        (
+            "  the budget on the whole trip: a firm highest total of 9,000.00 USD and a soft "
+            "lowest total of 2,000.00 USD"
+        ),
+        "  the budget on the stays: a soft highest total of 4,000.00 USD",
+        "  the budget on item 3: a firm highest total of 1,500.00 USD",
+    ]
+    assert not re.search(r"budget \d", said)  # a budget is named by what it covers
     computed = said.split("The combinations computed by code, already priced:")[1]
     assert re.search(r"  the cheapest[^:\n]*: (\d-\d\d[a-d] ){5}\d-\d\d[a-d]: total ", computed)
     assert said.rstrip().splitlines()[-1].startswith("    6-02")  # the catalogue last

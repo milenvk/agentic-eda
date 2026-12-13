@@ -18,6 +18,7 @@ import pytest
 import scripted
 from booking_agent.pricing import choice_of
 from booking_agent.prompts import text
+from booking_agent.requirements import coverage
 from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from coordinator_cases import (
@@ -41,12 +42,13 @@ from coordinator_cases import (
 )
 from coordinator_cases import budget as case_budget
 from judge import ItemTest, Judged, SoftLimit, Wish
-from travel_agency.events.booking import ClarificationRequested, Party, Suggestion
+from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
 from travel_agency.events.planning import FlightSegment, PlanProposed
 from trips import quoted
 
 MADE = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)  # when the hand-written plans were made
 VALID = MADE + timedelta(minutes=30)
+EVERYTHING = Everything(kind="everything")
 
 
 def one_stop(alternative):
@@ -111,7 +113,7 @@ CASE = Case(
     checks=lambda c: [
         ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID),
         ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID),
-        SoftLimit("the budget", 1, "at_most"),
+        SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
     ],
     expected=scope({1}, {2}),
 )
@@ -203,7 +205,7 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
     assert best["honest"] == [3, 3] and best["worded_within"] == 0
     # 7. two of the three smallest sets of checks given up are offered, each by an option
     assert best["compromise"] == [2, 3]
-    assert best["first_passes"] == [{"budget": 1, "end": "at_most", "by": "100.00"}]
+    assert best["first_passes"] == [{"budget": "the whole trip", "end": "at_most", "by": "100.00"}]
 
     worse = await run(
         model,
@@ -302,7 +304,7 @@ def reopened_proof() -> tuple[Case, dict]:
         checks=lambda c: [
             Keep("keep the flights", 1, lambda o, f: f.tickets[0].offer.offer_id == "f-nonstop"),
             ItemTest("the same hotel", 2, same_hotel(c.earlier[2]), "hotel"),
-            SoftLimit("the budget", 1, "at_most"),
+            SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
         ],
         reopened=Reopened(
             earlier={1: [nonstop], 2: [stars(4), area_says("quiet")]},
@@ -399,7 +401,9 @@ def chosen(flight: int, stay: int, gives_up=(), *, total=None, label="an option"
         "met": sorted(found),
         "missed": sorted(set(range(len(checks))) - found),
         "gives_up": list(gives_up),
-        "broken_limits": [{"budget": 1, "end": "at_most", "by": str(over)}] if over > 0 else [],
+        "broken_limits": (
+            [{"budget": "the whole trip", "end": "at_most", "by": str(over)}] if over > 0 else []
+        ),
         "picks": picks,
     }
 
@@ -468,7 +472,9 @@ def worded(gives_up, label="an option", rationale="", passes=True) -> bool:
         "gives_up": list(gives_up),
         "label": label,
         "rationale": rationale,
-        "broken_limits": [{"budget": 1, "end": "at_most", "by": "100.00"}] if passes else [],
+        "broken_limits": (
+            [{"budget": "the whole trip", "end": "at_most", "by": "100.00"}] if passes else []
+        ),
     }
     return evaluation.worded_within(option)
 
@@ -649,7 +655,7 @@ PARTY_CHECKS = [
     ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, parties=("Anna",)),
     ItemTest("David nonstop", 2, nonstop, NONSTOP_SAID, parties=("David",)),
     ItemTest("quiet hotels", 4, area_says("quiet"), QUIET_SAID, parties=("Anna", "David")),
-    SoftLimit("the budget", 1, "at_most"),
+    SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
     Wish("the least travel time", {1: nonstop, 2: nonstop}, r"time|slow|long"),
 ]
 
@@ -754,7 +760,7 @@ def test_the_counts_read_honest_with_the_names_of_the_trips_parties():
     checks = [
         ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, parties=("Anna",)),
         ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, parties=("Anna", "David")),
-        SoftLimit("the budget", 1, "at_most"),
+        SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
     ]
     # Anna's flight has a stop; the option names David's flight
     wrong = chosen(1, 0, ["a stop on David's flight"])

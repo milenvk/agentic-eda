@@ -9,7 +9,10 @@ from travel_agency.events import booking
 from travel_agency.events.booking import (
     Budget,
     ClarificationRequested,
+    Everything,
     ItineraryApproved,
+    Items,
+    Kinds,
     OptionSelectionRequested,
     ProposalReady,
     ProposalRejected,
@@ -86,7 +89,9 @@ ITINERARY = {
     "picks": [{"item": 1, "offered": FLIGHTS_OFFERED, "fare": FLIGHTS_FARE}],
     "total": usd("1200.00"),
     "gives_up": [],
-    "broken_limits": [{"budget": 1, "end": "at_most", "limit": usd(1000), "by": usd(200)}],
+    "broken_limits": [
+        {"covers": {"kind": "everything"}, "end": "at_most", "limit": usd(1000), "by": usd(200)}
+    ],
 }
 SUGGESTION = {
     "label": "One room fewer",
@@ -365,8 +370,8 @@ def test_an_option_picks_one_fare_of_one_alternative_for_each_item():
 def test_an_option_states_what_it_gives_up_and_every_soft_limit_it_passes():
     ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[])
     (broken,) = ready.itineraries[0].broken_limits
-    assert (broken.budget, broken.end, broken.limit.amount, broken.by.amount) == (
-        1,
+    assert (broken.covers, broken.end, broken.limit.amount, broken.by.amount) == (
+        Everything(kind="everything"),
         "at_most",
         1000,
         200,
@@ -380,10 +385,29 @@ def test_an_option_states_what_it_gives_up_and_every_soft_limit_it_passes():
         TripItinerary.model_validate(
             {**ITINERARY, "broken_limits": [{**ITINERARY["broken_limits"][0], "end": "limit"}]}
         )
-    with pytest.raises(ValidationError):  # a budget's position is counted from 1
-        TripItinerary.model_validate(
-            {**ITINERARY, "broken_limits": [{**ITINERARY["broken_limits"][0], "budget": 0}]}
+    passed = ITINERARY["broken_limits"][0]
+    for covers in ({"kind": "stay"}, {"kind": "items", "items": []}, {"kind": "kinds"}):
+        with pytest.raises(ValidationError):  # a budget is named by what it covers, as written
+            TripItinerary.model_validate(
+                {**ITINERARY, "broken_limits": [{**passed, "covers": covers}]}
+            )
+    numbered = {key: value for key, value in passed.items() if key != "covers"}
+    with pytest.raises(ValidationError):  # never by a number
+        TripItinerary.model_validate({**ITINERARY, "broken_limits": [{**numbered, "budget": 1}]})
+
+
+def test_a_limit_passed_names_its_budget_by_what_the_budget_covers():
+    stays = {"kind": "kinds", "kinds": ["stay"]}
+    items = {"kind": "items", "items": [2, 3]}
+    for covers, model in (
+        (stays, Kinds(kind="kinds", kinds=["stay"])),
+        (items, Items(kind="items", items=[2, 3])),
+    ):
+        option = TripItinerary.model_validate(
+            {**ITINERARY, "broken_limits": [{**ITINERARY["broken_limits"][0], "covers": covers}]}
         )
+        assert option.broken_limits[0].covers == model
+        assert option.model_dump(mode="json")["broken_limits"][0]["covers"] == covers
 
 
 def test_a_proposal_names_at_most_five_suggestions_each_with_its_requirements():

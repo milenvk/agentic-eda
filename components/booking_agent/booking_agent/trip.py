@@ -29,7 +29,6 @@ from collections import Counter
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import astuple, dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal
 from typing import Literal
 
 from agentic_eda.state import Refused
@@ -93,10 +92,10 @@ from .pricing import (
 )
 from .requests import item_preferences
 from .requirements import (
+    budget_on,
     covered,
-    covering_words,
     items_words,
-    money_words,
+    limit_passed,
     moved_limits,
     rooms,
     suggestions,
@@ -1002,7 +1001,7 @@ class Trip(BaseModel):
         items = {
             item
             for move in moved.moves
-            for item in covered(requirements.budgets[move.budget - 1], requirements)
+            for item in covered(budget_on(requirements, move.coverage), requirements)
         }
         return "firm budget not met", sorted(items)
 
@@ -1185,7 +1184,7 @@ class Trip(BaseModel):
         elif cause == "firm budget not met":
             nearest = turn.answers.nearest
             passed = [
-                _limit_passed(requirements, move.budget, move.end, move.amount)
+                limit_passed(budget_on(requirements, move.coverage), move.end, move.amount)
                 for move in moved_limits(requirements, nearest.sums).moves
             ]
             said = [
@@ -1368,18 +1367,6 @@ def _parties(requirements: TripRequirements, item: TripItem | None) -> list[Part
         return []
     taking = {part.party for part in item.parties}
     return [party for party in requirements.parties if party.party in taking]
-
-
-def _limit_passed(requirements: TripRequirements, position: int, end: str, amount: Decimal) -> str:
-    """A firm limit passed by a combination, with the combination's sum."""
-    budget = requirements.budgets[position - 1]
-    limit = getattr(budget, end)
-    currency = limit.amount.currency
-    said = "highest" if end == "at_most" else "lowest"
-    return (
-        f"the firm {said} total of {covering_words(budget, requirements)}, "
-        f"{money_words(limit.amount.amount, currency)}, at {money_words(amount, currency)}"
-    )
 
 
 def _written(code: str) -> str:

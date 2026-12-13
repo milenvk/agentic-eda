@@ -118,7 +118,7 @@ The trip is five items: Anna's flights, David's flights, the flight they share, 
 Madrid, and a stay in Lisbon, every date fixed. The application also takes flexible dates, a
 window of up to three days each way on a journey or on an end of a stay, shown by no act of
 this chapter. The request holds the wishes of both parties in their own words, and a budget on
-everything, at most 4,500 USD, as a liking:
+the whole trip, at most 4,500 USD, as a liking:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo
@@ -164,9 +164,10 @@ Observe in the watch terminal, in order:
    publishes `booking.ProposalReady` with its `proposal_reference`, the trip reference and the
    proposal's number within the trip (`4SZLCW-1`).
 7. `demo-1` lists the options, each with its total, its picks, and what it breaks: `gives up`
-   for a wish not met, in the model's words, and `passes the soft limit` for a budget
-   passed, with the amount computed by code. An option breaking neither says `breaks
-   nothing`. The suggestions follow, where the proposal names any.
+   for a wish not met, in the model's words, and `passes the soft limit on the whole trip`
+   for the budget passed, with the amount computed by code. A budget has no number: no two
+   budgets of a trip cover the same items, so a budget is named by what it covers. An option
+   breaking neither says `breaks nothing`. The suggestions follow, where the proposal names any.
 8. The customer selects the first option breaking nothing. A model may propose none; the
    script then prints `Every option of the proposal breaks something` and selects the first.
    `demo-1` prints a PUBLISHED card for `booking.OptionSelectionRequested`, and
@@ -215,9 +216,10 @@ Observe in the watch terminal, after the request and the trip as in Act 1:
    breaking it. The other four plan requests are those of Act 1.
 2. A soft limit decides nothing about validity: every combination is still valid, and the
    proposal holds tradeoffs, each saying what it breaks. An option with a hotel with a pool
-   passes the soft limit of budget 2, with the amount; an option within the limit gives up the
-   pool. With fewer than three options breaking nothing, the model names suggestions of the
-   list computed by code, such as the dates a day earlier or a day later, or a wish left out.
+   passes the soft limit on the stay in Lisbon, with the amount; an option within the limit
+   gives up the pool. With fewer than three options breaking nothing, the model names
+   suggestions of the list computed by code, such as the dates a day earlier or a day later,
+   or a wish left out.
 3. The customer reads the option with a hotel with a pool and how far it passes the limit,
    and raises the limit by that amount, rounded up to the next hundred, in their own words. On
    2026-12-12, the option with The Hidden Laranjeira, at 1,451.92 USD for the four nights and
