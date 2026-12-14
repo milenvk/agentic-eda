@@ -122,6 +122,8 @@ TRIP_RULES = [
     "people of the trip: people who always move together are one party, with its name, its "
     "adults and its children's ages.",
     "A date stated with no year is the first such date after today.",
+    "A journey that may depart a day or more earlier or later states those days on the "
+    "journey, in `days_before` and `days_after`.",
     "never remove an item and add it again for that, since an item keeps its wishes by its number.",
     "Where a party leaves, name the party alone in `remove_parties`: its items left with no "
     "party leave with it, and the agency's booking desk drops its wishes.",

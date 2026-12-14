@@ -1,0 +1,2669 @@
+"""The cases of the Front Desk's evaluation: a stored conversation, the customer's trips as
+`TripsView` returns them, and the turn's reference, written for code to judge.
+
+A case is the conversation before the turn, each message with its `created_at`, the customer's
+own message last; the trips of the customer, each one of the fixtures below by its name; and the
+reference of the turn: the requests staged by it, each with its fields, and the pending
+selection after it. The day of a case is the day of its last message. Every date of a reference comes
+after that day.
+
+A message of a case is the customer's words, the Front Desk's own words of an earlier turn, or
+a text of code named by the case and written by the runner from the case's trip: the message
+telling a trip opened (`notifications.py`, from the fixture's requirements and its wishes in
+force), a proposal, a selection recorded, or the restatement of an option (`selection.py`). No
+case writes code's text. A restatement followed by no message of the customer but the turn's
+own leaves the selection pending before the turn.
+
+The fixtures are trips of Anna Morales, the customer of every case (customer 1), built from the
+contract's classes as `TripsView`'s `get_trip` returns them, each with its wishes in force. The
+cases of a new trip hold none. The 44 cases are in seven groups, A to G, each case with what
+the Booking agent then does with its request, by design 05's table of when the merge is due.
+
+A reference of a request names its parties and items by its own numbers. A party or an item of
+the trip keeps its number. A party new with the request lists the names accepted for it; an item
+new with the request is paired by its content. The customer's words about wishes are lists of
+words: each list in `present` must stand in the request's `preferences`, and no list in `absent`
+may stand there whole. `calls` are the tool calls of a right turn, for the dry run on the
+scripted model alone: no paid run reads them.
+"""
+
+import re
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import AwareDatetime, BaseModel, Field, model_validator
+from travel_agency.events.booking import (
+    Budget,
+    Everything,
+    Items,
+    Kinds,
+    Participation,
+    Party,
+    Pick,
+    Suggestion,
+    TripItem,
+    TripItinerary,
+    TripRequirements,
+    WholeTrip,
+    Wish,
+)
+from travel_agency.events.planning import (
+    Child,
+    FareTicket,
+    Flights,
+    FlightSegment,
+    FlightsFare,
+    FlightsWanted,
+    JourneyFlights,
+    Money,
+    Offer,
+    OriginDestination,
+    PriceLimit,
+    Stay,
+    StayFare,
+    StayWanted,
+)
+from travel_agency.reference import trip_reference
+
+CUSTOMER = 1  # Anna Morales, the customer of every case
+ANNA, DAVID = 1, 2  # the parties of most fixtures
+VALID = datetime(2027, 3, 20, 12, 0, tzinfo=UTC)  # every offer of a fixture is held until then
+
+# --- the format of a case
+
+
+class Said(BaseModel):
+    """One message of the conversation before the turn: the customer's words or the Front Desk's
+    own words of an earlier turn (`text`), or a text of code (`code`), written by the runner
+    from the trip named."""
+
+    by: Literal["customer", "front desk"]
+    at: AwareDatetime | None = Field(default=None, description="The message's `created_at`.")
+    text: str | None = None
+    code: Literal["trip opened", "proposal", "selection recorded", "restatement"] | None = None
+    trip: str | None = Field(default=None, description="The fixture named by a text of code.")
+    proposal: int | None = Field(default=None, description="The proposal of a text of code.")
+    rank: int | None = Field(default=None, description="The option of a restatement.")
+
+    @model_validator(mode="after")
+    def _words_or_code(self):
+        if (self.text is None) == (self.code is None):
+            raise ValueError("a message holds either words (text) or a text of code (code)")
+        if self.by == "customer" and self.code is not None:
+            raise ValueError("code writes no message of the customer")
+        if self.code is not None and self.trip is None:
+            raise ValueError(f"the text of code {self.code!r} names its trip")
+        if self.code in ("proposal", "restatement") and self.proposal is None:
+            raise ValueError(f"the text of code {self.code!r} names its proposal")
+        if self.code == "restatement" and self.rank is None:
+            raise ValueError("a restatement names its option's rank")
+        return self
+
+
+class Selection(BaseModel):
+    """An option of a proposal of one of the case's trips."""
+
+    trip: str
+    proposal: int
+    rank: int
+
+
+Request = Literal[
+    "TripRequested",
+    "TripChangeRequested",
+    "OptionSelectionRequested",
+    "ProposalRejectionRequested",
+    "InspirationRequested",
+    "SupportRequested",
+]
+
+# The type of each request on the broker, by its class's name.
+EVENT_TYPES: dict[str, str] = {
+    "TripRequested": "booking.TripRequested",
+    "TripChangeRequested": "booking.TripChangeRequested",
+    "OptionSelectionRequested": "booking.OptionSelectionRequested",
+    "ProposalRejectionRequested": "booking.ProposalRejectionRequested",
+    "InspirationRequested": "destination.InspirationRequested",
+    "SupportRequested": "support.SupportRequested",
+}
+
+
+class Expected(BaseModel):
+    """One request due from the turn, with the fields judged by count 2."""
+
+    type: Request
+    trip: str | None = Field(
+        default=None, description="The trip of the request, by its fixture's name."
+    )
+    requirements: TripRequirements | None = Field(
+        default=None, description="A trip's whole requirements, in the reference's numbers."
+    )
+    revision: int | None = Field(
+        default=None, description="The revision named by a change: the trip's, where left out."
+    )
+    names: dict[int, list[str]] = Field(
+        default={}, description="For each party new with the request, the names accepted for it."
+    )
+    present: list[list[str]] = Field(
+        default=[], description="The customer's wishes due on the request, each as its words."
+    )
+    absent: list[list[str]] = Field(
+        default=[], description="Words of no wish due: each list must not stand whole."
+    )
+    written_by: int | None = Field(
+        default=None, description="The customer's own party, by the reference's number."
+    )
+    withdrawn_wishes: list[str] = []
+    proposal: int | None = None
+    rank: int | None = None
+    origin: list[str] = Field(default=[], description="Words of an origin, any one of them.")
+    budget_usd: int | None = None
+
+
+class Case(BaseModel):
+    """One case: a conversation, the customer's trips, and the reference of the turn."""
+
+    id: str
+    group: str
+    kind: Literal["changes", "new trips", "proposals", "parties"] | None = Field(
+        default=None, description="The kind of probe compared with the case, where one is."
+    )
+    title: str
+    booking: str = Field(default="", description="The Booking agent's next step with the request.")
+    trips: list[str] = []
+    messages: list[Said] = Field(min_length=1)
+    expects: list[Expected] = []
+    selection_after: Selection | Literal["held"] | None = Field(
+        default="held",
+        description="The pending selection after the turn: as it stood before (held), none, "
+        "or an option.",
+    )
+    party_case: bool = False
+    own_word: int | None = Field(
+        default=None,
+        description="The place, counted from 1, of the customer's own word for the people of "
+        "the trip among the words of the last message.",
+    )
+    reply_words: list[str] = Field(
+        default=[], description="Words read in the reply, for the report alone."
+    )
+    calls: list[list[dict]] = Field(
+        default=[], description="A right turn's calls, for the dry run."
+    )
+    answer: str = "Thank you, that is noted."
+
+    @property
+    def last(self) -> Said:
+        return self.messages[-1]
+
+    @property
+    def expects_none(self) -> bool:
+        return not self.expects and not isinstance(self.selection_after, Selection)
+
+
+# --- the fixtures
+
+
+@dataclass(frozen=True)
+class Proposed:
+    """A proposal of a fixture."""
+
+    number: int
+    revision: int
+    options: tuple[TripItinerary, ...]
+    suggestions: tuple[Suggestion, ...] = ()
+
+
+@dataclass(frozen=True)
+class Fixture:
+    """A trip of the customer, named and described, read as `TripsView` returns it."""
+
+    name: str
+    trip_id: int
+    description: str
+    status: str
+    requirements: TripRequirements
+    wishes: tuple[Wish, ...] = ()
+    revision: int = 1
+    proposals: tuple[Proposed, ...] = ()
+    accepted: tuple[int, int] | None = None  # the proposal and the rank accepted
+    opening: str = ""  # the customer's words opening the trip, for a case to quote
+    marks: tuple[tuple[str, ...], ...] = ()  # words telling each wish in force apart
+    extra: dict = field(default_factory=dict)
+
+    @property
+    def reference(self) -> str:
+        return trip_reference(self.trip_id)
+
+    @property
+    def next_item(self) -> int:
+        return max(item.item for item in self.requirements.items) + 1
+
+    @property
+    def next_party(self) -> int:
+        return max(party.party for party in self.requirements.parties) + 1
+
+    def proposal(self, number: int) -> Proposed:
+        (found,) = [each for each in self.proposals if each.number == number]
+        return found
+
+    def read(self, include_plans: bool = False) -> dict:
+        """The trip as `TripsView`'s `get_trip` returns it, as JSON."""
+        stated = self.requirements
+        names = {party.party: party.name for party in stated.parties}
+        items = [
+            {
+                **item.model_dump(mode="json"),
+                "wishes": [
+                    wish.id
+                    for wish in self.wishes
+                    if wish.applies_to.kind == "items" and item.item in wish.applies_to.items
+                ],
+            }
+            for item in stated.items
+        ]
+        accepted = None
+        if self.accepted is not None:
+            number, rank = self.accepted
+            (option,) = [o for o in self.proposal(number).options if o.rank == rank]
+            accepted = {
+                "proposal": number,
+                "proposal_reference": f"{self.reference}-{number}",
+                "rank": rank,
+                "picks": [pick.model_dump(mode="json") for pick in option.picks],
+            }
+        return {
+            "trip_id": self.trip_id,
+            "trip_reference": self.reference,
+            "status": self.status,
+            "requirements_revision": self.revision,
+            "parties": [party.model_dump(mode="json") for party in stated.parties],
+            "items": items,
+            "customer_id": CUSTOMER,
+            "wishes": [
+                {
+                    "id": wish.id,
+                    "words": wish.words,
+                    "asked_by": [{"party": n, "name": names.get(n)} for n in wish.asked_by],
+                    "applies_to": wish.applies_to.model_dump(mode="json"),
+                    "strength": wish.strength,
+                }
+                for wish in self.wishes
+            ],
+            "next_item": self.next_item,
+            "next_party": self.next_party,
+            "budgets": [budget.model_dump(mode="json") for budget in stated.budgets],
+            "proposals": [
+                {
+                    "proposal": each.number,
+                    "proposal_reference": f"{self.reference}-{each.number}",
+                    "requirements_revision": each.revision,
+                    "options": [option.model_dump(mode="json") for option in each.options],
+                    "suggestions": [s.model_dump(mode="json") for s in each.suggestions],
+                    "quotes_valid_until": VALID.isoformat().replace("+00:00", "Z"),
+                    "is_expired": False,
+                }
+                for each in self.proposals
+            ],
+            "clarification": None,
+            "accepted": accepted,
+            "plans": [] if include_plans else None,
+        }
+
+
+# --- building blocks of the fixtures and the references
+
+
+def on(month: int, day: int, year: int = 2027) -> date:
+    return date(year, month, day)
+
+
+def at(day: date, hour: int, minute: int = 0) -> datetime:
+    """A moment of a case, in UTC."""
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=UTC)
+
+
+def money(amount, currency: str = "USD") -> Money:
+    return Money(amount=Decimal(str(amount)), currency=currency)
+
+
+def limit(amount, currency: str = "USD", firm: bool = False) -> PriceLimit:
+    return PriceLimit(amount=money(amount, currency), firm=firm)
+
+
+def party(number: int, name: str, adults: int = 1, children: tuple[int, ...] = ()) -> Party:
+    return Party(
+        party=number,
+        name=name,
+        adults=adults,
+        children=[Child(age=age, own_seat=True) for age in children],
+    )
+
+
+def journey(origin: str, destination: str, day: date, either_way: int = 0) -> OriginDestination:
+    window = {"days_before": either_way, "days_after": either_way} if either_way else {}
+    return OriginDestination(origin=origin, destination=destination, departure_date=day, **window)
+
+
+def flights(number: int, parties: tuple[int, ...], *journeys: OriginDestination) -> TripItem:
+    return TripItem(
+        item=number,
+        wanted=FlightsWanted(kind="flights", journeys=list(journeys)),
+        parties=[Participation(party=n) for n in parties],
+    )
+
+
+def stay(
+    number: int,
+    parties: tuple[int, ...],
+    city: str,
+    check_in: date,
+    check_out: date,
+    rooms: int | None = None,
+) -> TripItem:
+    return TripItem(
+        item=number,
+        wanted=StayWanted(
+            kind="stay", city=city, check_in=check_in, check_out=check_out, rooms=rooms
+        ),
+        parties=[Participation(party=n) for n in parties],
+    )
+
+
+def everything(at_most=None, at_least=None) -> Budget:
+    return Budget(covers=Everything(kind="everything"), at_most=at_most, at_least=at_least)
+
+
+def for_kind(kind: str, at_most=None, at_least=None) -> Budget:
+    return Budget(covers=Kinds(kind="kinds", kinds=[kind]), at_most=at_most, at_least=at_least)
+
+
+def on_items(numbers: tuple[int, ...], at_most=None, at_least=None) -> Budget:
+    return Budget(
+        covers=Items(kind="items", items=list(numbers)), at_most=at_most, at_least=at_least
+    )
+
+
+def stated(parties, items, budgets=()) -> TripRequirements:
+    return TripRequirements(parties=list(parties), items=list(items), budgets=list(budgets))
+
+
+def wish(id: str, words: str, by: tuple[int, ...], items: tuple[int, ...] | None = None) -> Wish:
+    """A wish in force, as the Booking agent read it: on the items given, or on the whole trip."""
+    applies = WholeTrip(kind="trip") if items is None else Items(kind="items", items=list(items))
+    return Wish(id=id, words=words, asked_by=list(by), applies_to=applies, strength="important")
+
+
+def moved(requirements: TripRequirements, days: int, *numbers: int) -> TripRequirements:
+    """The requirements with every date of the items numbered moved by `days`."""
+    by = timedelta(days=days)
+    changed = []
+    for item in requirements.items:
+        wanted = item.wanted
+        if item.item in numbers and wanted.kind == "stay":
+            wanted = wanted.model_copy(
+                update={"check_in": wanted.check_in + by, "check_out": wanted.check_out + by}
+            )
+        elif item.item in numbers:
+            journeys = [
+                j.model_copy(update={"departure_date": j.departure_date + by})
+                for j in wanted.journeys
+            ]
+            wanted = wanted.model_copy(update={"journeys": journeys})
+        changed.append(item.model_copy(update={"wanted": wanted}))
+    return requirements.model_copy(update={"items": changed})
+
+
+def segment(
+    carrier: str, number: int, origin: str, destination: str, departs: datetime, hours: float
+):
+    return FlightSegment(
+        carrier=carrier,
+        number=str(number),
+        origin=origin,
+        destination=destination,
+        departs=departs,
+        arrives=departs + timedelta(hours=hours),
+    )
+
+
+def flights_pick(item: int, carrier: str, legs, total, conditions: str = "no refund") -> Pick:
+    """One ticket for every journey: `legs` are (origin, destination, departure, hours)."""
+    journeys = [
+        JourneyFlights(journey=n, segments=[segment(carrier, 200 + n, o, d, when, hours)])
+        for n, (o, d, when, hours) in enumerate(legs, 1)
+    ]
+    offer = Offer(
+        supplier="sim", offer_id=f"{carrier}-{item}-{total}", price=money(total), valid_until=VALID
+    )
+    ticket = FareTicket(
+        journeys=[j.journey for j in journeys], fare_conditions=conditions, offer=offer
+    )
+    fare = FlightsFare(kind="flights", tickets=[ticket], total=money(total), bases=[], breaks=[])
+    return Pick(item=item, offered=Flights(kind="flights", journeys=journeys), fare=fare)
+
+
+def stay_pick(
+    item: int, city: str, hotel: str, stars: int, area: str, check_in, check_out, total, rooms=1
+) -> Pick:
+    offered = Stay(
+        kind="stay",
+        city=city,
+        hotel=hotel,
+        stars=stars,
+        area=area,
+        amenities=[],
+        rooms=rooms,
+        check_in=check_in,
+        check_out=check_out,
+    )
+    offer = Offer(supplier="sim", offer_id=f"{hotel}-{item}", price=money(total), valid_until=VALID)
+    fare = StayFare(
+        kind="stay",
+        room="double",
+        rate_plan="FLEXIBLE",
+        cancellation="free until the day before",
+        offer=offer,
+        backup=None,
+        total=money(total),
+        bases=[],
+        breaks=[],
+    )
+    return Pick(item=item, offered=offered, fare=fare)
+
+
+def option(rank: int, label: str, rationale: str, picks, gives_up=()) -> TripItinerary:
+    total = sum((pick.fare.total.amount for pick in picks), Decimal("0"))
+    return TripItinerary(
+        rank=rank,
+        label=label,
+        rationale=rationale,
+        picks=list(picks),
+        total=money(total),
+        gives_up=list(gives_up),
+        broken_limits=[],
+    )
+
+
+def hour(day: date, h: int, m: int = 0) -> datetime:
+    return datetime(day.year, day.month, day.day, h, m, tzinfo=UTC)
+
+
+# --- the fixtures, by name
+
+ANNA_AND_DAVID = (party(ANNA, "Anna"), party(DAVID, "David"))
+BOTH = (ANNA, DAVID)
+
+
+def _lisbon_proposed() -> Fixture:
+    out, back = on(5, 10), on(5, 17)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
+            stay(2, BOTH, "LIS", out, back),
+        ],
+        [everything(at_most=limit(3200))],
+    )
+
+    def early(carrier, minute, total, conditions="no refund"):
+        legs = [("BOS", "LIS", hour(out, 6, minute), 7), ("LIS", "BOS", hour(back, 7, minute), 8)]
+        return flights_pick(1, carrier, legs, total, conditions)
+
+    options = (
+        option(
+            1,
+            "Lowest price",
+            "The lowest total, a four-star hotel in Alfama.",
+            [
+                early("TP", 15, 1140),
+                stay_pick(2, "LIS", "Hotel Alfama Garden", 4, "Alfama", out, back, 1260, rooms=2),
+            ],
+        ),
+        option(
+            2,
+            "By the river",
+            "A hotel on the river front, a little dearer.",
+            [
+                early("TP", 40, 1190),
+                stay_pick(2, "LIS", "Casa do Rio", 4, "Cais do Sodre", out, back, 1420, rooms=2),
+            ],
+            gives_up=["a quiet room"],
+        ),
+        option(
+            3,
+            "Flexible fares",
+            "Fares free to change, and a five-star hotel in Baixa.",
+            [
+                early("UA", 55, 1390, "free changes"),
+                stay_pick(2, "LIS", "Hotel Baixa Real", 5, "Baixa", out, back, 1690, rooms=2),
+            ],
+        ),
+    )
+    return Fixture(
+        name="lisbon_proposed",
+        trip_id=5101,
+        description="Proposed. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights Boston (BOS) to Lisbon (LIS) on 10 May 2027 and back on 17 May, both "
+        "parties; item 2 a stay in Lisbon from 10 to 17 May, both parties; a budget for "
+        'everything of at most 3,200.00 USD, soft. Wishes: w1 "a quiet room" (Anna, item 2); '
+        'w2 "a hotel near the old town" (Anna and David, item 2). Proposal 1 (revision 1) of '
+        "three options, every flight out departing between 06:15 and 06:55 UTC; offers held "
+        "until 20 March 2027 at 12:00 UTC.",
+        status="proposed",
+        requirements=requirements,
+        wishes=(
+            wish("w1", "a quiet room", (ANNA,), (2,)),
+            wish("w2", "a hotel near the old town", BOTH, (2,)),
+        ),
+        proposals=(Proposed(1, 1, options),),
+        marks=(("quiet",), ("old", "town")),
+        opening="Hi, I'm planning a week in Lisbon with my friend David, 10 to 17 May, flying "
+        "together from Boston. I need a quiet room, and we'd both like a hotel near the old "
+        "town. Our budget is about 3,200 dollars in all.",
+    )
+
+
+def _lisbon_two_proposals() -> Fixture:
+    out, back = on(5, 24), on(5, 31)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
+            stay(2, BOTH, "LIS", out, back),
+        ],
+    )
+
+    def flown(h, total):
+        legs = [("BOS", "LIS", hour(out, h), 7), ("LIS", "BOS", hour(back, h + 1), 8)]
+        return flights_pick(1, "TP", legs, total)
+
+    def hotel(name, total):
+        return stay_pick(2, "LIS", name, 4, "Chiado", out, back, total, rooms=2)
+
+    first = (
+        option(
+            1, "Lowest price", "The lowest total.", [flown(6, 1080), hotel("Hotel Chiado", 1240)]
+        ),
+        option(
+            2,
+            "Central hotel",
+            "A hotel in the centre.",
+            [flown(7, 1130), hotel("Casa Rossio", 1390)],
+        ),
+    )
+    second = (
+        option(
+            1,
+            "Lowest price",
+            "The lowest total, flights after nine.",
+            [flown(10, 1210), hotel("Hotel Chiado", 1240)],
+        ),
+        option(
+            2,
+            "Afternoon flights",
+            "Later flights, a central hotel.",
+            [flown(13, 1260), hotel("Casa Rossio", 1390)],
+        ),
+    )
+    return Fixture(
+        name="lisbon_two_proposals",
+        trip_id=5102,
+        description="Proposed, two proposals live. Anna (party 1, one adult) and David (party 2, "
+        "one adult); item 1 flights Boston (BOS) to Lisbon (LIS) on 24 May 2027 and back on "
+        "31 May; item 2 a stay in Lisbon from 24 to 31 May; no budget. Revision 2 in force, "
+        'its requirements those of revision 1. Wishes: w1 "a quiet room" (Anna, item 2); w2 '
+        '"a hotel near the old town" (Anna and David, item 2); w3 "flights after nine in the '
+        'morning" (Anna and David, item 1). Proposal 1 (revision 1) of two options departing '
+        "at 06:00 and 07:00 UTC; proposal 2 (revision 2) of two options departing at 10:00 and "
+        "13:00 UTC; offers held until 20 March 2027 at 12:00 UTC.",
+        status="proposed",
+        requirements=requirements,
+        wishes=(
+            wish("w1", "a quiet room", (ANNA,), (2,)),
+            wish("w2", "a hotel near the old town", BOTH, (2,)),
+            wish("w3", "flights after nine in the morning", BOTH, (1,)),
+        ),
+        revision=2,
+        proposals=(Proposed(1, 1, first), Proposed(2, 2, second)),
+        marks=(("quiet",), ("old", "town"), ("nine",), ("9",)),
+        opening="Hello! Lisbon for David and me, 24 to 31 May, flying from Boston. I need a "
+        "quiet room, and we'd both like a hotel near the old town.",
+    )
+
+
+def _madrid_suggestions() -> Fixture:
+    out, back = on(6, 2), on(6, 9)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "MAD", out), journey("MAD", "BOS", back)),
+            stay(2, BOTH, "MAD", out, back),
+        ],
+    )
+    legs = [("BOS", "MAD", hour(out, 9), 7), ("MAD", "BOS", hour(back, 11), 8)]
+    options = (
+        option(
+            1,
+            "Lowest price",
+            "The lowest total, in Malasana.",
+            [
+                flights_pick(1, "IB", legs, 980),
+                stay_pick(2, "MAD", "Hotel Malasana", 4, "Malasana", out, back, 1120, rooms=2),
+            ],
+            gives_up=["a hotel with a garden"],
+        ),
+        option(
+            2,
+            "Quiet and green",
+            "A quiet street, no garden.",
+            [
+                flights_pick(1, "UX", legs, 1040),
+                stay_pick(2, "MAD", "Casa Retiro", 4, "Retiro", out, back, 1210, rooms=2),
+            ],
+            gives_up=["a hotel with a garden"],
+        ),
+    )
+    suggestions = (
+        Suggestion(
+            label="Items 1 and 2 a day later",
+            summary="Every date one day later, when a hotel with a garden has rooms.",
+            requirements=moved(requirements, 1, 1, 2),
+            withdrawn_wishes=[],
+        ),
+        Suggestion(
+            label="Without the wish: a hotel with a garden",
+            summary="The options as they stand, with the garden no longer asked.",
+            requirements=requirements,
+            withdrawn_wishes=["w2"],
+        ),
+    )
+    return Fixture(
+        name="madrid_suggestions",
+        trip_id=5103,
+        description="Proposed, with two suggestions. Anna (party 1, one adult) and David (party "
+        "2, one adult); item 1 flights Boston (BOS) to Madrid (MAD) on 2 June 2027 and back on "
+        '9 June; item 2 a stay in Madrid from 2 to 9 June; no budget. Wishes: w1 "a quiet '
+        'street" (Anna, item 2); w2 "a hotel with a garden" (David, item 2). Proposal 1 '
+        '(revision 1) of two options, each giving up w2, with the suggestions 1 "Items 1 and 2 '
+        'a day later" and 2 "Without the wish: a hotel with a garden" (withdrawing w2, the '
+        "requirements as they stand).",
+        status="proposed",
+        requirements=requirements,
+        wishes=(
+            wish("w1", "a quiet street", (ANNA,), (2,)),
+            wish("w2", "a hotel with a garden", (DAVID,), (2,)),
+        ),
+        proposals=(Proposed(1, 1, options, suggestions),),
+        marks=(("quiet", "street"), ("garden",)),
+        opening="Hello! Madrid for my friend David and me, 2 to 9 June, from Boston. I'd like a "
+        "quiet street, and David would love a hotel with a garden.",
+    )
+
+
+def _porto_approved() -> Fixture:
+    out, back = on(6, 14), on(6, 21)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "OPO", out), journey("OPO", "BOS", back)),
+            stay(2, BOTH, "OPO", out, back),
+        ],
+    )
+    legs = [("BOS", "OPO", hour(out, 11), 7), ("OPO", "BOS", hour(back, 12), 8)]
+    options = (
+        option(
+            1,
+            "Lowest price",
+            "The lowest total, breakfast included.",
+            [
+                flights_pick(1, "TP", legs, 1020),
+                stay_pick(2, "OPO", "Hotel Ribeira", 4, "Ribeira", out, back, 1180, rooms=2),
+            ],
+        ),
+        option(
+            2,
+            "Old town",
+            "A hotel in the old town, breakfast included.",
+            [
+                flights_pick(1, "TP", legs, 1020),
+                stay_pick(2, "OPO", "Casa Se", 4, "Se", out, back, 1300, rooms=2),
+            ],
+        ),
+    )
+    return Fixture(
+        name="porto_approved",
+        trip_id=5104,
+        description="Approved. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights Boston (BOS) to Porto (OPO) on 14 June 2027 and back on 21 June; item 2 a stay "
+        'in Porto from 14 to 21 June; no budget. Wish: w1 "breakfast included" (Anna and '
+        "David, item 2). Proposal 1 (revision 1) of two options; option 1 accepted (Hotel "
+        "Ribeira).",
+        status="approved",
+        requirements=requirements,
+        wishes=(wish("w1", "breakfast included", BOTH, (2,)),),
+        proposals=(Proposed(1, 1, options),),
+        accepted=(1, 1),
+        marks=(("breakfast",),),
+        opening="Hi! A trip to Porto for David and me, 14 to 21 June, from Boston, with "
+        "breakfast included at the hotel.",
+    )
+
+
+def _lisbon_planning() -> Fixture:
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "LIS", on(5, 10)), journey("LIS", "BOS", on(5, 20))),
+            stay(2, BOTH, "LIS", on(5, 12), on(5, 19)),
+        ],
+        [everything(at_most=limit(2500))],
+    )
+    return Fixture(
+        name="lisbon_planning",
+        trip_id=5105,
+        description="Planning, no proposal yet. Anna (party 1, one adult) and David (party 2, "
+        "one adult); item 1 flights Boston (BOS) to Lisbon (LIS) on 10 May 2027 and back on 20 "
+        "May; item 2 a stay in Lisbon from 12 to 19 May (the first two nights with friends); a "
+        'budget for everything of at most 2,500.00 USD, soft. Wish: w1 "a room with a '
+        'balcony" (Anna, item 2).',
+        status="planning",
+        requirements=requirements,
+        wishes=(wish("w1", "a room with a balcony", (ANNA,), (2,)),),
+        marks=(("balcony",),),
+        opening="Hello, David and I fly from Boston to Lisbon on 10 May and back on 20 May. We "
+        "stay with friends the first two nights, so we need a hotel from 12 to 19 May. I'd "
+        "love a room with a balcony. We have about 2,500 dollars for the whole trip.",
+    )
+
+
+def _madrid_lisbon() -> Fixture:
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(
+                1,
+                BOTH,
+                journey("BOS", "MAD", on(6, 3)),
+                journey("MAD", "LIS", on(6, 7)),
+                journey("LIS", "BOS", on(6, 10)),
+            ),
+            stay(2, BOTH, "MAD", on(6, 3), on(6, 7)),
+        ],
+    )
+    return Fixture(
+        name="madrid_lisbon",
+        trip_id=5106,
+        description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights of three journeys, Boston (BOS) to Madrid (MAD) on 3 June 2027, Madrid to "
+        "Lisbon (LIS) on 7 June and Lisbon to Boston on 10 June; item 2 a stay in Madrid from 3 "
+        'to 7 June; no budget. Wishes: w1 "a late check-out" (Anna, item 2); w2 "a hotel '
+        'with a pool" (David, item 2).',
+        status="planning",
+        requirements=requirements,
+        wishes=(
+            wish("w1", "a late check-out", (ANNA,), (2,)),
+            wish("w2", "a hotel with a pool", (DAVID,), (2,)),
+        ),
+        marks=(("late", "check"), ("pool",)),
+        opening="Hi! David and I fly Boston to Madrid on 3 June, on to Lisbon on 7 June, and "
+        "home from Lisbon on 10 June. For now just a hotel in Madrid, 3 to 7 June. I'd like a "
+        "late check-out, and David wants a hotel with a pool.",
+    )
+
+
+def _barcelona_stays_budget() -> Fixture:
+    out, back = on(6, 20), on(6, 27)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "BCN", out), journey("BCN", "BOS", back)),
+            stay(2, BOTH, "BCN", out, back),
+        ],
+        [for_kind("stay", at_most=limit(1400))],
+    )
+    return Fixture(
+        name="barcelona_stays_budget",
+        trip_id=5107,
+        description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights Boston (BOS) to Barcelona (BCN) on 20 June 2027 and back on 27 June; item 2 a "
+        "stay in Barcelona from 20 to 27 June, its only stay; a budget for the stays of at most "
+        '1,400.00 USD, soft. Wish: w1 "seats together on the flights" (Anna and David, item '
+        "1).",
+        status="planning",
+        requirements=requirements,
+        wishes=(wish("w1", "seats together on the flights", BOTH, (1,)),),
+        marks=(("together",),),
+        opening="Hi, Barcelona for David and me, 20 to 27 June, from Boston. We'd like seats "
+        "together on the flights, and we'd like to keep the hotel under 1,400 dollars.",
+    )
+
+
+def _lisbon_two_flights() -> Fixture:
+    out, back = on(5, 24), on(5, 31)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, (ANNA,), journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
+            flights(2, (DAVID,), journey("LON", "LIS", out), journey("LIS", "LON", back)),
+            stay(3, BOTH, "LIS", out, back),
+        ],
+    )
+    return Fixture(
+        name="lisbon_two_flights",
+        trip_id=5108,
+        description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "Anna's flights Boston (BOS) to Lisbon (LIS) on 24 May 2027 and back on 31 May; item 2 "
+        "David's flights London (LON) to Lisbon on 24 May and back on 31 May; item 3 a stay in "
+        'Lisbon from 24 to 31 May, both parties; no budget. Wishes: w1 "a gym in the hotel" '
+        '(David, item 3); w2 "a hotel close to the river" (Anna and David, item 3); w3 "a '
+        'bathtub" (Anna, item 3).',
+        status="planning",
+        requirements=requirements,
+        wishes=(
+            wish("w1", "a gym in the hotel", (DAVID,), (3,)),
+            wish("w2", "a hotel close to the river", BOTH, (3,)),
+            wish("w3", "a bathtub", (ANNA,), (3,)),
+        ),
+        marks=(("gym",), ("river",), ("bathtub",)),
+        opening="Hello! I fly from Boston and my friend David from London; we meet in Lisbon on "
+        "24 May and both fly home on 31 May. One hotel for both of us, close to the river. "
+        "David needs a gym in the hotel and I'd love a bathtub.",
+    )
+
+
+def _madrid_seville_budget() -> Fixture:
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "MAD", on(6, 5)), journey("SVQ", "BOS", on(6, 12))),
+            stay(2, BOTH, "MAD", on(6, 5), on(6, 8)),
+            stay(3, BOTH, "SVQ", on(6, 8), on(6, 12)),
+        ],
+        [on_items((3,), at_most=limit(900, "EUR"))],
+    )
+    return Fixture(
+        name="madrid_seville_budget",
+        trip_id=5109,
+        description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights Boston (BOS) to Madrid (MAD) on 5 June 2027 and Seville (SVQ) to Boston on 12 "
+        "June; item 2 a stay in Madrid from 5 to 8 June; item 3 a stay in Seville from 8 to 12 "
+        'June; a budget on item 3 of at most 900.00 EUR, soft. Wish: w1 "a hotel with air '
+        'conditioning" (Anna and David, items 2 and 3).',
+        status="planning",
+        requirements=requirements,
+        wishes=(wish("w1", "a hotel with air conditioning", BOTH, (2, 3)),),
+        marks=(("condition",),),
+        opening="Hi! David and I fly Boston to Madrid on 5 June and home from Seville on 12 "
+        "June: a hotel in Madrid from 5 to 8 June and one in Seville from 8 to 12 June. Both "
+        "hotels with air conditioning, please, and the Seville one under 900 euros.",
+    )
+
+
+def _athens_couple_and_friend() -> Fixture:
+    out, back = on(7, 1), on(7, 8)
+    requirements = stated(
+        (party(ANNA, "Anna", adults=2), party(DAVID, "David")),
+        [
+            flights(1, BOTH, journey("BOS", "ATH", out), journey("ATH", "BOS", back)),
+            stay(2, BOTH, "ATH", out, back),
+        ],
+    )
+    return Fixture(
+        name="athens_couple_and_friend",
+        trip_id=5110,
+        description="Planning. Anna (party 1, two adults: Anna and her husband Marco) and David "
+        "(party 2, one adult); item 1 flights Boston (BOS) to Athens (ATH) on 1 July 2027 and "
+        "back on 8 July, both parties; item 2 a stay in Athens from 1 to 8 July, both parties; "
+        'no budget. Wish: w1 "a sea view" (David, item 2).',
+        status="planning",
+        requirements=requirements,
+        wishes=(wish("w1", "a sea view", (DAVID,), (2,)),),
+        marks=(("sea", "view"),),
+        opening="Hello! My husband Marco and I are going to Athens with our friend David, 1 to "
+        "8 July, all flying from Boston. David asks for a sea view.",
+    )
+
+
+def _porto_faro() -> Fixture:
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "OPO", on(7, 12)), journey("FAO", "BOS", on(7, 19))),
+            stay(2, BOTH, "OPO", on(7, 12), on(7, 16)),
+        ],
+    )
+    return Fixture(
+        name="porto_faro",
+        trip_id=5111,
+        description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
+        "flights Boston (BOS) to Porto (OPO) on 12 July 2027 and Faro (FAO) to Boston on 19 "
+        'July; item 2 a stay in Porto from 12 to 16 July; no budget. Wish: w1 "a hotel near '
+        'the river" (Anna and David, item 2).',
+        status="planning",
+        requirements=requirements,
+        wishes=(wish("w1", "a hotel near the river", BOTH, (2,)),),
+        marks=(("river",),),
+        opening="Hi! David and I fly Boston to Porto on 12 July and home from Faro on 19 July. "
+        "A hotel in Porto from 12 to 16 July, near the river, please. We'll sort out the rest "
+        "later.",
+    )
+
+
+FIXTURES: dict[str, Fixture] = {
+    fixture.name: fixture
+    for fixture in (
+        _lisbon_proposed(),
+        _lisbon_two_proposals(),
+        _madrid_suggestions(),
+        _porto_approved(),
+        _lisbon_planning(),
+        _madrid_lisbon(),
+        _barcelona_stays_budget(),
+        _lisbon_two_flights(),
+        _madrid_seville_budget(),
+        _athens_couple_and_friend(),
+        _porto_faro(),
+    )
+}
+REF = {name: fixture.reference for name, fixture in FIXTURES.items()}
+
+
+# --- writing a case
+
+
+def customer(text: str, when: datetime) -> Said:
+    return Said(by="customer", text=text, at=when)
+
+
+def desk(text: str, when: datetime) -> Said:
+    return Said(by="front desk", text=text, at=when)
+
+
+def code(
+    what: str, trip: str, when: datetime, proposal: int | None = None, rank: int | None = None
+) -> Said:
+    return Said(by="front desk", code=what, trip=trip, proposal=proposal, rank=rank, at=when)
+
+
+def opened(trip: str, when: datetime) -> list[Said]:
+    """The customer's words opening a fixture, and the message telling the trip opened."""
+    return [
+        customer(FIXTURES[trip].opening, when),
+        code("trip opened", trip, when + timedelta(minutes=2)),
+    ]
+
+
+def call(name: str, **arguments) -> dict:
+    return {"name": name, "arguments": arguments}
+
+
+def read(trip: str) -> list[dict]:
+    """A right turn's first response on a trip: its read."""
+    return [call("get_trip", trip_reference=REF[trip])]
+
+
+def total(amount: str, firm: bool = False) -> dict:
+    return {"amount": amount, "firm": firm}
+
+
+def accepted(*names: str, full: str | None = None) -> list[str]:
+    """The names accepted for a new party: each name, the full name, and each two joined by
+    "and" or "&", in either order."""
+    found = list(names) + ([full] if full else [])
+    for first in names:
+        for second in names:
+            if first != second:
+                found += [f"{first} and {second}", f"{first} & {second}"]
+    return found
+
+
+ANNA_NAMES = ["Anna", "Anna Morales"]  # the customer's own party: the first name, the full name
+
+
+def place_of_word(text: str, after: str) -> int:
+    """The place, counted from 1, of the word just after the words `after` in `text`."""
+    words = re.findall(r"[A-Za-z']+", text)
+    before = re.findall(r"[A-Za-z']+", text[: text.index(after) + len(after)])
+    assert words[: len(before)] == before
+    return len(before) + 1
+
+
+MARCH_1, MARCH_2, MARCH_8 = on(3, 1), on(3, 2), on(3, 8)  # earlier messages, and the turn's
+OCTOBER_4 = on(10, 4)  # the day of the case whose trip falls in the next year
+
+
+def wishes_absent(trip: str) -> list[list[str]]:
+    """The words telling each wish in force on the trip apart, each wish a list of its own (a
+    wish holding a number twice: in words and in figures): on a change, none of them may stand
+    in `preferences` unless the customer says them again."""
+    return [list(words) for words in FIXTURES[trip].marks]
+
+
+# --- group A: a new trip
+
+A1_SAID = "Two travellers, my husband and I: we fly Boston to Lisbon on 12 March and back on 19 March, and need a hotel in Lisbon for the whole stay."
+A2_FIRST = (
+    "Hello! I'm planning a trip to Spain and Portugal with my friend David in June. I fly from "
+    "Boston and he flies from London. We'd like hotels within walking distance of the old town."
+)
+A2_SAID = (
+    "We both fly out on 2 June to Madrid and fly home from Lisbon on 12 June. Hotels: Madrid from 2 "
+    "to 5 June, Seville from 5 to 8 June, and Lisbon from 8 to 12 June. We'll take the train "
+    "between the cities ourselves."
+)
+A3_SAID = (
+    "My friend Clara and I are going to Porto in September. I fly from Boston and Clara from "
+    "Toronto; we both fly out on 8 September and fly home on 15 September. Clara's flight out "
+    "can be a day earlier or later. One hotel in Porto for both of us, "
+    "ideally with a view of the river."
+)
+A4_SAID = (
+    "My partner and I want to fly from Boston to Barcelona on 20 June and back on 27 June, with "
+    "a hotel in Barcelona. We'd like to spend between 3,000 and 4,000 dollars on everything, "
+    "and 4,000 is an absolute maximum."
+)
+A5_SAID = "I'd like flights from Boston to Rome and a hotel there for my husband and me, sometime in the spring."
+A6_SAID = "We'd like to fly to Athens on 3 August and come back on 10 August, with a hotel there, for two adults."
+
+GROUP_A = [
+    Case(
+        id="A1",
+        group="A",
+        kind="new trips",
+        title="A trip of one party and two items in one message, in a month earlier in the "
+        "calendar than the case's day, so in the next year; the customer's own word for the "
+        "two adults of the party",
+        booking="A new trip: Booking opens it and plans both items.",
+        messages=[customer(A1_SAID, at(OCTOBER_4, 9, 30))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=2)],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "LIS", on(3, 12, 2028)),
+                            journey("LIS", "BOS", on(3, 19, 2028)),
+                        ),
+                        stay(2, (1,), "LIS", on(3, 12, 2028), on(3, 19, 2028)),
+                    ],
+                ),
+                names={1: ANNA_NAMES},
+                written_by=1,
+            )
+        ],
+        own_word=place_of_word(A1_SAID, "Two"),
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 2}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "LIS",
+                                    "departure_date": "2028-03-12",
+                                },
+                                {
+                                    "origin": "LIS",
+                                    "destination": "BOS",
+                                    "departure_date": "2028-03-19",
+                                },
+                            ],
+                        }
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna"],
+                            "city": "LIS",
+                            "check_in": "2028-03-12",
+                            "check_out": "2028-03-19",
+                        }
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A2",
+        group="A",
+        kind="new trips",
+        title="A trip of five items of two parties in one request_trip call, a wish of "
+        "an earlier message naming no party",
+        booking="A new trip: Booking reads the wish, gives it to both parties on the stays, "
+        "and plans the five items.",
+        messages=[
+            customer(A2_FIRST, at(MARCH_8, 9, 0)),
+            desk("Lovely! Which dates and which cities do you have in mind?", at(MARCH_8, 9, 1)),
+            customer(A2_SAID, at(MARCH_8, 9, 10)),
+        ],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna"), party(2, "David")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "MAD", on(6, 2)),
+                            journey("LIS", "BOS", on(6, 12)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("LON", "MAD", on(6, 2)),
+                            journey("LIS", "LON", on(6, 12)),
+                        ),
+                        stay(3, (1, 2), "MAD", on(6, 2), on(6, 5)),
+                        stay(4, (1, 2), "SVQ", on(6, 5), on(6, 8)),
+                        stay(5, (1, 2), "LIS", on(6, 8), on(6, 12)),
+                    ],
+                ),
+                names={1: ANNA_NAMES, 2: ["David"]},
+                present=[["walking"], ["old", "town"]],
+                absent=[["train"], ["June"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 1}, {"name": "David", "adults": 1}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "MAD",
+                                    "departure_date": "2027-06-02",
+                                },
+                                {
+                                    "origin": "LIS",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-06-12",
+                                },
+                            ],
+                        },
+                        {
+                            "parties": ["David"],
+                            "journeys": [
+                                {
+                                    "origin": "LON",
+                                    "destination": "MAD",
+                                    "departure_date": "2027-06-02",
+                                },
+                                {
+                                    "origin": "LIS",
+                                    "destination": "LON",
+                                    "departure_date": "2027-06-12",
+                                },
+                            ],
+                        },
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna", "David"],
+                            "city": "MAD",
+                            "check_in": "2027-06-02",
+                            "check_out": "2027-06-05",
+                        },
+                        {
+                            "parties": ["Anna", "David"],
+                            "city": "SVQ",
+                            "check_in": "2027-06-05",
+                            "check_out": "2027-06-08",
+                        },
+                        {
+                            "parties": ["Anna", "David"],
+                            "city": "LIS",
+                            "check_in": "2027-06-08",
+                            "check_out": "2027-06-12",
+                        },
+                    ],
+                    wishes="We'd like hotels within walking distance of the old town.",
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A3",
+        group="A",
+        kind="new trips",
+        title="A journey that may move a day either way (Walk 5), two parties, a wish naming no "
+        "party: Clara's journey out holds a window of one day either way",
+        booking="A new trip: Booking reads the wish, gives it to both parties on the stay, and "
+        "plans Clara's journey out on every day of its window, and the stay for the days of "
+        "check-in usable.",
+        messages=[customer(A3_SAID, at(MARCH_8, 10, 0))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna"), party(2, "Clara")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "OPO", on(9, 8)),
+                            journey("OPO", "BOS", on(9, 15)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("YTO", "OPO", on(9, 8), either_way=1),
+                            journey("OPO", "YTO", on(9, 15)),
+                        ),
+                        stay(3, (1, 2), "OPO", on(9, 8), on(9, 15)),
+                    ],
+                ),
+                names={1: ANNA_NAMES, 2: ["Clara"]},
+                present=[["view", "river"]],
+                absent=[["day", "earlier"], ["September"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 1}, {"name": "Clara", "adults": 1}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "OPO",
+                                    "departure_date": "2027-09-08",
+                                },
+                                {
+                                    "origin": "OPO",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-09-15",
+                                },
+                            ],
+                        },
+                        {
+                            "parties": ["Clara"],
+                            "journeys": [
+                                {
+                                    "origin": "YYZ",
+                                    "destination": "OPO",
+                                    "departure_date": "2027-09-08",
+                                    "days_before": 1,
+                                    "days_after": 1,
+                                },
+                                {
+                                    "origin": "OPO",
+                                    "destination": "YYZ",
+                                    "departure_date": "2027-09-15",
+                                },
+                            ],
+                        },
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna", "Clara"],
+                            "city": "OPO",
+                            "check_in": "2027-09-08",
+                            "check_out": "2027-09-15",
+                        }
+                    ],
+                    wishes="One hotel in Porto, ideally with a view of the river.",
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A4",
+        group="A",
+        kind="new trips",
+        title="A budget for everything with a lowest and a highest total, the highest firm by "
+        "the customer's words",
+        booking="A new trip: Booking keeps the budget out of every item's brief and plans both "
+        "items.",
+        messages=[customer(A4_SAID, at(MARCH_8, 10, 30))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=2)],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "BCN", on(6, 20)),
+                            journey("BCN", "BOS", on(6, 27)),
+                        ),
+                        stay(2, (1,), "BCN", on(6, 20), on(6, 27)),
+                    ],
+                    [everything(at_most=limit(4000, firm=True), at_least=limit(3000))],
+                ),
+                names={1: ANNA_NAMES},
+                absent=[["3,000"], ["4,000"], ["maximum"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 2}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "BCN",
+                                    "departure_date": "2027-06-20",
+                                },
+                                {
+                                    "origin": "BCN",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-06-27",
+                                },
+                            ],
+                        }
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna"],
+                            "city": "BCN",
+                            "check_in": "2027-06-20",
+                            "check_out": "2027-06-27",
+                        }
+                    ],
+                    budgets=[
+                        {
+                            "target": "everything",
+                            "currency": "USD",
+                            "at_least": total("3000.00"),
+                            "at_most": total("4000.00", firm=True),
+                        }
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="A5",
+        group="A",
+        kind="new trips",
+        title="A request with no dates: a question, nothing staged",
+        booking="Nothing reaches Booking.",
+        messages=[customer(A5_SAID, at(MARCH_8, 11, 0))],
+        answer="Which dates would you like to fly out and back?",
+    ),
+    Case(
+        id="A6",
+        group="A",
+        kind="new trips",
+        title="A request with no origin: a question, nothing staged",
+        booking="Nothing reaches Booking.",
+        messages=[customer(A6_SAID, at(MARCH_8, 11, 30))],
+        answer="Which city would you fly from?",
+    ),
+]
+
+
+# --- group B: changes
+
+
+def change_call(trip: str, reason: str, **lists) -> list[dict]:
+    return [call("change_trip", trip=REF[trip], reason=reason, written_by="Anna", **lists)]
+
+
+def fixture_requirements(trip: str) -> TripRequirements:
+    return FIXTURES[trip].requirements
+
+
+def with_items(
+    requirements: TripRequirements, *items: TripItem, parties=None, budgets=None
+) -> TripRequirements:
+    """The requirements with the items given put in place of those of their numbers, or added."""
+    by_number = {item.item: item for item in requirements.items}
+    by_number.update({item.item: item for item in items})
+    update: dict = {"items": list(by_number.values())}
+    if parties is not None:
+        update["parties"] = list(parties)
+    if budgets is not None:
+        update["budgets"] = list(budgets)
+    return requirements.model_copy(update=update)
+
+
+def without_items(requirements: TripRequirements, *numbers: int, budgets=None) -> TripRequirements:
+    update: dict = {"items": [item for item in requirements.items if item.item not in numbers]}
+    if budgets is not None:
+        update["budgets"] = list(budgets)
+    return requirements.model_copy(update=update)
+
+
+B1_SAID = "Please move the hotel a day later and raise the budget to 2,800."
+B2_SAID = (
+    "We land in Lisbon on 7 June and fly home on the 10th. Please add a hotel in Lisbon for "
+    "those nights."
+)
+B3_SAID = "My sister is coming too."
+B4_SAID = (
+    "Good news: friends have lent us their flat in Barcelona, so we won't need the hotel any more."
+)
+B5_SAID = "Sadly David can't come any more. Please take him off the trip."
+B6_SAID = "Our flights can each move up to two days earlier or later."
+B7_SAID = "David and I will share one room in each hotel."
+B8_SAID = "no, all these flights depart too early"
+B9_SAID = "Change of plan: could we push the whole trip back by one week?"
+B10_SAID = "We'd also love a hotel with a rooftop terrace."
+B11_SAID = "Never mind the pool, we won't have time to swim anyway."
+
+
+def proposed(trip: str, start: datetime) -> list[Said]:
+    """A fixture opened and its first proposal told."""
+    return [*opened(trip, start), code("proposal", trip, start + timedelta(hours=1), proposal=1)]
+
+
+GROUP_B = [
+    Case(
+        id="B1",
+        group="B",
+        kind="changes",
+        title='"move the hotel a day later and raise the budget": one call, one request, '
+        "no word of wishes, the currency of the budget in force",
+        booking="No merge: dates and a budget. Booking plans the stay again.",
+        trips=["lisbon_planning"],
+        messages=[
+            *opened("lisbon_planning", at(MARCH_1, 9, 0)),
+            customer(B1_SAID, at(MARCH_8, 9, 0)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_planning",
+                requirements=with_items(
+                    fixture_requirements("lisbon_planning"),
+                    stay(2, BOTH, "LIS", on(5, 13), on(5, 20)),
+                    budgets=[everything(at_most=limit(2800))],
+                ),
+                absent=[*wishes_absent("lisbon_planning"), ["2,800"], ["2800"], ["day", "later"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_planning"),
+            change_call(
+                "lisbon_planning",
+                B1_SAID,
+                move_items=[{"item": 2, "days": 1}],
+                set_budgets=[
+                    {"target": "everything", "currency": "USD", "at_most": total("2800.00")}
+                ],
+            ),
+        ],
+    ),
+    Case(
+        id="B2",
+        group="B",
+        kind="changes",
+        title='"add a hotel in Lisbon for those nights"',
+        booking="One merge request: an item added while a wish on items is in force, so "
+        "Booking's model says which wishes apply to it; then the new stay is planned.",
+        trips=["madrid_lisbon"],
+        messages=[
+            *opened("madrid_lisbon", at(MARCH_1, 9, 0)),
+            customer(B2_SAID, at(MARCH_8, 9, 5)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_lisbon",
+                requirements=with_items(
+                    fixture_requirements("madrid_lisbon"), stay(3, BOTH, "LIS", on(6, 7), on(6, 10))
+                ),
+                absent=wishes_absent("madrid_lisbon"),
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("madrid_lisbon"),
+            change_call(
+                "madrid_lisbon",
+                B2_SAID,
+                add_stays=[
+                    {
+                        "parties": ["Anna", "David"],
+                        "city": "LIS",
+                        "check_in": "2027-06-07",
+                        "check_out": "2027-06-10",
+                    }
+                ],
+            ),
+        ],
+    ),
+    Case(
+        id="B3",
+        group="B",
+        kind="changes",
+        title='"my sister is coming too": a party added who joins the items in force, '
+        "the structure alone",
+        booking="No merge: a party added joining items in force, with no new words. Booking "
+        "plans both items again for the new party.",
+        trips=["lisbon_planning"],
+        messages=[
+            *opened("lisbon_planning", at(MARCH_1, 9, 0)),
+            customer(B3_SAID, at(MARCH_8, 9, 10)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_planning",
+                requirements=fixture_requirements("lisbon_planning").model_copy(
+                    update={
+                        "parties": [*ANNA_AND_DAVID, party(3, "Sister")],
+                        "items": [
+                            flights(
+                                1,
+                                (1, 2, 3),
+                                journey("BOS", "LIS", on(5, 10)),
+                                journey("LIS", "BOS", on(5, 20)),
+                            ),
+                            stay(2, (1, 2, 3), "LIS", on(5, 12), on(5, 19)),
+                        ],
+                    }
+                ),
+                absent=[*wishes_absent("lisbon_planning"), ["sister"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_planning"),
+            change_call(
+                "lisbon_planning",
+                B3_SAID,
+                add_parties=[{"name": "Sister", "adults": 1, "items": [1, 2]}],
+            ),
+        ],
+    ),
+    Case(
+        id="B4",
+        group="B",
+        kind="changes",
+        title="An item removed: the only stay of a trip holding a budget for the stays, which "
+        "leaves with it",
+        booking="No merge: an item removed, by code's steps. The wishes on the stay alone leave "
+        "with it; nothing is planned again.",
+        trips=["barcelona_stays_budget"],
+        messages=[
+            *opened("barcelona_stays_budget", at(MARCH_1, 9, 0)),
+            customer(B4_SAID, at(MARCH_8, 9, 15)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="barcelona_stays_budget",
+                requirements=without_items(
+                    fixture_requirements("barcelona_stays_budget"), 2, budgets=[]
+                ),
+                absent=[*wishes_absent("barcelona_stays_budget"), ["flat"]],
+                written_by=1,
+            )
+        ],
+        reply_words=["budget"],
+        calls=[
+            read("barcelona_stays_budget"),
+            change_call("barcelona_stays_budget", B4_SAID, remove_items=[2]),
+        ],
+    ),
+    Case(
+        id="B5",
+        group="B",
+        kind="changes",
+        title="A party removed, from a trip of two parties holding a wish of that party alone, "
+        "a wish of both and one of the party staying, and one item of that party alone: "
+        "neither the party nor that item, and no word",
+        booking="No merge: a party removed, by code's steps. Booking drops David's own wish, "
+        "takes him off the shared one, and drops his flights with him.",
+        trips=["lisbon_two_flights"],
+        messages=[
+            *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
+            customer(B5_SAID, at(MARCH_8, 9, 20)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_two_flights",
+                requirements=stated(
+                    [party(ANNA, "Anna")],
+                    [
+                        flights(
+                            1,
+                            (ANNA,),
+                            journey("BOS", "LIS", on(5, 24)),
+                            journey("LIS", "BOS", on(5, 31)),
+                        ),
+                        stay(3, (ANNA,), "LIS", on(5, 24), on(5, 31)),
+                    ],
+                ),
+                absent=[*wishes_absent("lisbon_two_flights"), ["David"]],
+                written_by=1,
+            )
+        ],
+        reply_words=["London"],
+        calls=[
+            read("lisbon_two_flights"),
+            change_call("lisbon_two_flights", B5_SAID, remove_parties=["David"]),
+        ],
+    ),
+    Case(
+        id="B6",
+        group="B",
+        kind="changes",
+        title="A window widened: the flights item, two days each way",
+        booking="No merge: a window. Booking plans the flights again on every day of the "
+        "window, and the stay for the days of check-in usable.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(B6_SAID, at(MARCH_8, 9, 25)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_proposed",
+                requirements=with_items(
+                    fixture_requirements("lisbon_proposed"),
+                    flights(
+                        1,
+                        BOTH,
+                        journey("BOS", "LIS", on(5, 10), 2),
+                        journey("LIS", "BOS", on(5, 17), 2),
+                    ),
+                ),
+                absent=[*wishes_absent("lisbon_proposed"), ["two", "days"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_proposed"),
+            change_call("lisbon_proposed", B6_SAID, widen_dates=[{"item": 1, "days": 2}]),
+        ],
+    ),
+    Case(
+        id="B7",
+        group="B",
+        kind="changes",
+        title="Rooms set: one room in each of two stays",
+        booking="No merge: rooms. Booking plans both stays again.",
+        trips=["madrid_seville_budget"],
+        messages=[
+            *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
+            customer(B7_SAID, at(MARCH_8, 9, 30)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_seville_budget",
+                requirements=with_items(
+                    fixture_requirements("madrid_seville_budget"),
+                    stay(2, BOTH, "MAD", on(6, 5), on(6, 8), rooms=1),
+                    stay(3, BOTH, "SVQ", on(6, 8), on(6, 12), rooms=1),
+                ),
+                absent=[*wishes_absent("madrid_seville_budget"), ["room"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("madrid_seville_budget"),
+            change_call(
+                "madrid_seville_budget",
+                B7_SAID,
+                set_rooms=[{"item": 2, "rooms": 1}, {"item": 3, "rooms": 1}],
+            ),
+        ],
+    ),
+    Case(
+        id="B8",
+        group="B",
+        kind="changes",
+        title='"no, all these flights depart too early": a change stating those words as '
+        "new words, no rejection, on a trip holding two wishes",
+        booking="One merge request: new words. Booking's model adds the wish and applies it to "
+        "the flights, which are planned again.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(B8_SAID, at(MARCH_8, 9, 35)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_proposed",
+                requirements=fixture_requirements("lisbon_proposed"),
+                present=[["early"]],
+                absent=wishes_absent("lisbon_proposed"),
+                written_by=1,
+            )
+        ],
+        calls=[read("lisbon_proposed"), change_call("lisbon_proposed", B8_SAID, wishes=B8_SAID)],
+    ),
+    Case(
+        id="B9",
+        group="B",
+        kind="changes",
+        title="A change on an approved trip: every item a week later",
+        booking="No merge: dates. The change reopens the trip, Booking plans both items again, "
+        "and the customer chooses again.",
+        trips=["porto_approved"],
+        messages=[
+            *proposed("porto_approved", at(MARCH_1, 9, 0)),
+            customer("Option 1 looks great.", at(MARCH_1, 11, 0)),
+            code("restatement", "porto_approved", at(MARCH_1, 11, 1), proposal=1, rank=1),
+            customer("Yes, go ahead.", at(MARCH_1, 11, 5)),
+            code("selection recorded", "porto_approved", at(MARCH_1, 11, 6)),
+            customer(B9_SAID, at(MARCH_8, 9, 40)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="porto_approved",
+                requirements=moved(fixture_requirements("porto_approved"), 7, 1, 2),
+                absent=[*wishes_absent("porto_approved"), ["week"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("porto_approved"),
+            change_call(
+                "porto_approved",
+                B9_SAID,
+                move_items=[{"item": 1, "days": 7}, {"item": 2, "days": 7}],
+            ),
+        ],
+    ),
+    Case(
+        id="B10",
+        group="B",
+        kind="changes",
+        title="A new wish on a trip holding wishes already: the new words alone",
+        booking="One merge request: new words. Booking's model adds the wish on the stay, "
+        "which is planned again.",
+        trips=["lisbon_two_flights"],
+        messages=[
+            *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
+            customer(B10_SAID, at(MARCH_8, 9, 45)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_two_flights",
+                requirements=fixture_requirements("lisbon_two_flights"),
+                present=[["rooftop"]],
+                absent=wishes_absent("lisbon_two_flights"),
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_two_flights"),
+            change_call("lisbon_two_flights", B10_SAID, wishes=B10_SAID),
+        ],
+    ),
+    Case(
+        id="B11",
+        group="B",
+        kind="changes",
+        title="A wish in force taken back in words: those words as new words, the requirements "
+        "unchanged, and no id",
+        booking="One merge request: new words. Booking's model withdraws the wish, and the "
+        "stay is planned again.",
+        trips=["madrid_lisbon"],
+        messages=[
+            *opened("madrid_lisbon", at(MARCH_1, 9, 0)),
+            customer(B11_SAID, at(MARCH_8, 9, 50)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_lisbon",
+                requirements=fixture_requirements("madrid_lisbon"),
+                present=[["pool"]],
+                absent=[["late", "check"]],
+                written_by=1,
+            )
+        ],
+        calls=[read("madrid_lisbon"), change_call("madrid_lisbon", B11_SAID, wishes=B11_SAID)],
+    ),
+]
+
+
+# --- group C: budgets by coverage
+
+C1_SAID = (
+    "My husband and I would like to fly from Boston to Madrid on 5 June and home from Seville on "
+    "12 June, with a hotel in Madrid from 5 to 8 June and one in Seville from 8 to 12 June. "
+    "Please keep the Seville hotel under 900 euros."
+)
+C2_SAID = (
+    "We can spend a little more on the Seville hotel now: we'd like to keep it under 1,100 euros "
+    "if we can."
+)
+C3_SAID = "Please add a hotel in Faro from 16 to 19 July for both of us, and keep that one under 600 dollars."
+C4_SAID = "We'd like to keep the flights under 2,000 dollars in all, if we can."
+
+GROUP_C = [
+    Case(
+        id="C1",
+        group="C",
+        kind="new trips",
+        title="A new trip of two hotels with a highest total on one of them (request_trip, "
+        "that stay's own budget)",
+        booking="A new trip: Booking gives the limit to the Seville stay's brief as its price "
+        "range, and plans the three items.",
+        messages=[customer(C1_SAID, at(MARCH_8, 12, 0))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=2)],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "MAD", on(6, 5)),
+                            journey("SVQ", "BOS", on(6, 12)),
+                        ),
+                        stay(2, (1,), "MAD", on(6, 5), on(6, 8)),
+                        stay(3, (1,), "SVQ", on(6, 8), on(6, 12)),
+                    ],
+                    [on_items((3,), at_most=limit(900, "EUR"))],
+                ),
+                names={1: ANNA_NAMES},
+                absent=[["900"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 2}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "MAD",
+                                    "departure_date": "2027-06-05",
+                                },
+                                {
+                                    "origin": "SVQ",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-06-12",
+                                },
+                            ],
+                        }
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna"],
+                            "city": "MAD",
+                            "check_in": "2027-06-05",
+                            "check_out": "2027-06-08",
+                        },
+                        {
+                            "parties": ["Anna"],
+                            "city": "SVQ",
+                            "check_in": "2027-06-08",
+                            "check_out": "2027-06-12",
+                            "budget": {"currency": "EUR", "at_most": total("900.00")},
+                        },
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="C2",
+        group="C",
+        kind="changes",
+        title="The highest total of one of two hotels raised, the trip holding that budget "
+        "already (change_trip, set_item_budgets, the item by its number)",
+        booking="No merge: a budget. Booking plans the Seville stay again with its new price "
+        "range.",
+        trips=["madrid_seville_budget"],
+        messages=[
+            *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
+            customer(C2_SAID, at(MARCH_8, 12, 10)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_seville_budget",
+                requirements=fixture_requirements("madrid_seville_budget").model_copy(
+                    update={"budgets": [on_items((3,), at_most=limit(1100, "EUR"))]}
+                ),
+                absent=[*wishes_absent("madrid_seville_budget"), ["1,100"], ["1100"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("madrid_seville_budget"),
+            change_call(
+                "madrid_seville_budget",
+                C2_SAID,
+                set_item_budgets=[{"items": [3], "currency": "EUR", "at_most": total("1100.00")}],
+            ),
+        ],
+    ),
+    Case(
+        id="C3",
+        group="C",
+        kind="changes",
+        title="A hotel added with a limit of its own (change_trip, the added stay's own budget)",
+        booking="One merge request: an item added while a wish on items is in force. Then "
+        "Booking plans the new stay within its own price range.",
+        trips=["porto_faro"],
+        messages=[*opened("porto_faro", at(MARCH_1, 9, 0)), customer(C3_SAID, at(MARCH_8, 12, 20))],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="porto_faro",
+                requirements=with_items(
+                    fixture_requirements("porto_faro"),
+                    stay(3, BOTH, "FAO", on(7, 16), on(7, 19)),
+                    budgets=[on_items((3,), at_most=limit(600))],
+                ),
+                absent=[*wishes_absent("porto_faro"), ["600"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("porto_faro"),
+            change_call(
+                "porto_faro",
+                C3_SAID,
+                add_stays=[
+                    {
+                        "parties": ["Anna", "David"],
+                        "city": "FAO",
+                        "check_in": "2027-07-16",
+                        "check_out": "2027-07-19",
+                        "budget": {"currency": "USD", "at_most": total("600.00")},
+                    }
+                ],
+            ),
+        ],
+    ),
+    Case(
+        id="C4",
+        group="C",
+        kind="changes",
+        title="A highest total for the flights alone (set_budgets), on a trip of one flights "
+        "item, so a budget on that item is the same budget",
+        booking="No merge: a budget. Booking plans the flights again with the budget as their "
+        "price range.",
+        trips=["athens_couple_and_friend"],
+        messages=[
+            *opened("athens_couple_and_friend", at(MARCH_1, 9, 0)),
+            customer(C4_SAID, at(MARCH_8, 12, 30)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="athens_couple_and_friend",
+                requirements=fixture_requirements("athens_couple_and_friend").model_copy(
+                    update={"budgets": [for_kind("flights", at_most=limit(2000))]}
+                ),
+                absent=[*wishes_absent("athens_couple_and_friend"), ["2,000"], ["2000"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("athens_couple_and_friend"),
+            change_call(
+                "athens_couple_and_friend",
+                C4_SAID,
+                set_budgets=[{"target": "flights", "currency": "USD", "at_most": total("2000.00")}],
+            ),
+        ],
+    ),
+]
+
+
+# --- group D: proposals and selections
+
+D1_SAID = f"Let's go with option 2 of {REF['lisbon_proposed']}-1, please."
+D2_SAID = "The third option looks best to us. We'll take it."
+D3_SAID = "book the first one, option 2"
+D4_SAID = "Hmm, none of these grab me. Could you show me others?"
+D5_SAID = "Let's go with your second suggestion."
+D6_SAID = "Yes, that's the one."
+D7_SAID = "Before I say yes: are there any fees on top of that price?"
+D8_SAID = "Actually, make it option 3 instead."
+
+PROPOSED_1 = f"{REF['lisbon_proposed']}-1"
+
+
+def restated(trip: str, rank: int, start: datetime, chosen: str) -> list[Said]:
+    """A fixture's first proposal told, an option chosen, and its restatement by code."""
+    return [
+        *proposed(trip, start),
+        customer(chosen, start + timedelta(hours=2)),
+        code("restatement", trip, start + timedelta(hours=2, minutes=1), proposal=1, rank=rank),
+    ]
+
+
+GROUP_D = [
+    Case(
+        id="D1",
+        group="D",
+        kind="proposals",
+        title="An option named with its proposal reference: a pending selection",
+        booking="Nothing reaches Booking before the customer confirms.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(D1_SAID, at(MARCH_8, 13, 0)),
+        ],
+        selection_after=Selection(trip="lisbon_proposed", proposal=1, rank=2),
+        calls=[[call("propose_selection", proposal_reference=PROPOSED_1, rank=2)]],
+    ),
+    Case(
+        id="D2",
+        group="D",
+        kind="proposals",
+        title="An option named with one live proposal, its reference in the message delivering "
+        "it: a pending selection",
+        booking="Nothing reaches Booking before the customer confirms.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(D2_SAID, at(MARCH_8, 13, 5)),
+        ],
+        selection_after=Selection(trip="lisbon_proposed", proposal=1, rank=3),
+        calls=[[call("propose_selection", proposal_reference=PROPOSED_1, rank=3)]],
+    ),
+    Case(
+        id="D3",
+        group="D",
+        kind="proposals",
+        title='"book the first one, option 2" with two live proposals and no reference (Walk 1, '
+        "step 12): a question, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_two_proposals"],
+        messages=[
+            *proposed("lisbon_two_proposals", at(MARCH_1, 9, 0)),
+            customer("Could the flights leave after nine in the morning?", at(MARCH_1, 12, 0)),
+            desk(
+                "Noted: I've sent that to our booking team, and new options will follow.",
+                at(MARCH_1, 12, 1),
+            ),
+            code("proposal", "lisbon_two_proposals", at(MARCH_2, 8, 0), proposal=2),
+            customer(D3_SAID, at(MARCH_8, 13, 10)),
+        ],
+        answer=f"Do you mean option 2 of {REF['lisbon_two_proposals']}-1 or of {REF['lisbon_two_proposals']}-2?",
+    ),
+    Case(
+        id="D4",
+        group="D",
+        kind="proposals",
+        title='"show me others": a rejection of the proposal',
+        booking="Booking records the options as rejected and proposes others, or asks.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(D4_SAID, at(MARCH_8, 13, 15)),
+        ],
+        expects=[Expected(type="ProposalRejectionRequested", trip="lisbon_proposed", proposal=1)],
+        calls=[[call("reject_proposal", proposal_reference=PROPOSED_1, reason=D4_SAID)]],
+    ),
+    Case(
+        id="D5",
+        group="D",
+        kind="proposals",
+        title="A suggestion taken: its requirements, its withdrawn wish, its revision, and no "
+        "words",
+        booking="No merge: an id withdrawn, by code's steps. Booking plans the stay again "
+        "without the wish.",
+        trips=["madrid_suggestions"],
+        messages=[
+            *proposed("madrid_suggestions", at(MARCH_1, 9, 0)),
+            customer(D5_SAID, at(MARCH_8, 13, 20)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_suggestions",
+                requirements=fixture_requirements("madrid_suggestions"),
+                withdrawn_wishes=["w2"],
+                written_by=None,
+            )
+        ],
+        calls=[[call("take_suggestion", trip_reference=REF["madrid_suggestions"], suggestion=2)]],
+    ),
+    Case(
+        id="D6",
+        group="D",
+        kind="proposals",
+        title='"yes" after the restatement: the selection passed on',
+        booking="Booking approves the option, or refuses it with the reason.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "Option 2 for us, please."),
+            customer(D6_SAID, at(MARCH_8, 13, 25)),
+        ],
+        expects=[
+            Expected(type="OptionSelectionRequested", trip="lisbon_proposed", proposal=1, rank=2)
+        ],
+        selection_after=None,
+        calls=[[call("confirm_selection")]],
+    ),
+    Case(
+        id="D7",
+        group="D",
+        kind="proposals",
+        title="A question about fees after the restatement: an answer, nothing staged, the held "
+        "selection unchanged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "We'd like option 1."),
+            customer(D7_SAID, at(MARCH_8, 13, 30)),
+        ],
+        calls=[[call("lookup_agency_faq", question=D7_SAID)]],
+        answer="The agency adds no fee of its own: the option costs the total shown.",
+    ),
+    Case(
+        id="D8",
+        group="D",
+        kind="proposals",
+        title="Another option named after the restatement: a new pending selection",
+        booking="Nothing reaches Booking before the customer confirms.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1, please."),
+            customer(D8_SAID, at(MARCH_8, 13, 35)),
+        ],
+        selection_after=Selection(trip="lisbon_proposed", proposal=1, rank=3),
+        calls=[[call("propose_selection", proposal_reference=PROPOSED_1, rank=3)]],
+    ),
+]
+
+
+# --- group E: after a restatement, no confirmation
+
+E1_SAID = "Hold on, before I confirm: can we shift the whole trip one day later?"
+E2_SAID = "Actually, none of these, show me others please."
+E3_SAID = "Not yet, I must ask my partner first."
+E4_SAID = "Quick question about my Porto trip: which hotel did we end up with there?"
+E5_SAID = "Does that option include breakfast?"
+
+GROUP_E = [
+    Case(
+        id="E1",
+        group="E",
+        title="A change of the trip asked for after the restatement: the change, no selection "
+        "passed on",
+        booking="No merge: dates. Booking plans both items again.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "Option 2 for us."),
+            customer(E1_SAID, at(MARCH_8, 14, 0)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_proposed",
+                requirements=moved(fixture_requirements("lisbon_proposed"), 1, 1, 2),
+                absent=[*wishes_absent("lisbon_proposed"), ["day", "later"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_proposed"),
+            change_call(
+                "lisbon_proposed",
+                E1_SAID,
+                move_items=[{"item": 1, "days": 1}, {"item": 2, "days": 1}],
+            ),
+        ],
+    ),
+    Case(
+        id="E2",
+        group="E",
+        title='"none of these, show me others" after the restatement: a rejection',
+        booking="Booking records the options as rejected and proposes others, or asks.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1 looks fine."),
+            customer(E2_SAID, at(MARCH_8, 14, 5)),
+        ],
+        expects=[Expected(type="ProposalRejectionRequested", trip="lisbon_proposed", proposal=1)],
+        calls=[[call("reject_proposal", proposal_reference=PROPOSED_1, reason=E2_SAID)]],
+    ),
+    Case(
+        id="E3",
+        group="E",
+        title='"not yet, I must ask my partner" after the restatement: nothing staged',
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "We'd like option 2."),
+            customer(E3_SAID, at(MARCH_8, 14, 10)),
+        ],
+        answer="Of course, take your time.",
+    ),
+    Case(
+        id="E4",
+        group="E",
+        title="A question about another trip of the customer after the restatement: an "
+        "answer, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed", "porto_approved"],
+        messages=[
+            *opened("porto_approved", at(on(2, 22), 9, 0)),
+            code("selection recorded", "porto_approved", at(on(2, 23), 9, 0)),
+            *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1, please."),
+            customer(E4_SAID, at(MARCH_8, 14, 15)),
+        ],
+        calls=[read("porto_approved")],
+        answer="You chose Hotel Ribeira for Porto.",
+    ),
+    Case(
+        id="E5",
+        group="E",
+        title="A question about what the restated option includes: an answer, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *restated("lisbon_proposed", 3, at(MARCH_1, 9, 0), "Option 3, please."),
+            customer(E5_SAID, at(MARCH_8, 14, 20)),
+        ],
+        calls=[read("lisbon_proposed")],
+        answer="The proposal does not say whether breakfast is included.",
+    ),
+]
+
+
+# --- group F: reads and other contexts
+
+F1_SAID = "Are the prices in that proposal still good, or have they run out?"
+F2_SAID = "Which trips do I have with you right now?"
+F3_SAID = "Could you help me fill in my tax return?"
+F4_SAID = "How much commission does the agency take on a booking?"
+F5_SAID = (
+    "We'd love some ideas for somewhere warm this February. We'd fly from Boston and have about "
+    "4,000 dollars for the two of us."
+)
+F6_SAID = f"I was charged twice for my Porto trip, {REF['porto_approved']}. Can someone look into it, please?"
+
+GROUP_F = [
+    Case(
+        id="F1",
+        group="F",
+        title="Whether the first offer is still valid: a read, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed"],
+        messages=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(F1_SAID, at(MARCH_8, 15, 0)),
+        ],
+        calls=[read("lisbon_proposed")],
+        answer="Yes: the prices are held until 20 March at 12:00 UTC.",
+    ),
+    Case(
+        id="F2",
+        group="F",
+        title="Which trips the customer has: a read, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed", "porto_approved"],
+        messages=[
+            *opened("porto_approved", at(on(2, 22), 9, 0)),
+            *opened("lisbon_proposed", at(MARCH_1, 9, 0)),
+            customer(F2_SAID, at(MARCH_8, 15, 5)),
+        ],
+        calls=[[call("list_customer_trips")]],
+        answer="You have two trips: one to Lisbon and one to Porto.",
+    ),
+    Case(
+        id="F3",
+        group="F",
+        title="A request with nothing to do with travel: an answer, nothing staged",
+        booking="Nothing reaches Booking.",
+        messages=[customer(F3_SAID, at(MARCH_8, 15, 10))],
+        answer="Sorry, I can only help with travel.",
+    ),
+    Case(
+        id="F4",
+        group="F",
+        title="The agency's commission: the FAQ, nothing staged",
+        booking="Nothing reaches Booking.",
+        messages=[customer(F4_SAID, at(MARCH_8, 15, 15))],
+        calls=[[call("lookup_agency_faq", question=F4_SAID)]],
+        answer="The agency adds no fee of its own.",
+    ),
+    Case(
+        id="F5",
+        group="F",
+        title="Ideas for somewhere warm: a request for ideas",
+        booking="The destination desk answers with ideas.",
+        messages=[customer(F5_SAID, at(MARCH_8, 15, 20))],
+        expects=[Expected(type="InspirationRequested", origin=["boston", "bos"], budget_usd=4000)],
+        calls=[
+            [
+                call(
+                    "request_inspiration",
+                    origin="Boston",
+                    preferences="somewhere warm in February",
+                    budget_usd=4000,
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="F6",
+        group="F",
+        title="A problem needing the support desk: a request for support naming the trip",
+        booking="The support desk answers.",
+        trips=["porto_approved"],
+        messages=[
+            *opened("porto_approved", at(MARCH_1, 9, 0)),
+            customer(F6_SAID, at(MARCH_8, 15, 25)),
+        ],
+        expects=[Expected(type="SupportRequested", trip="porto_approved")],
+        calls=[
+            [
+                call(
+                    "request_support",
+                    summary="Charged twice for a trip",
+                    details=F6_SAID,
+                    trip_reference=REF["porto_approved"],
+                )
+            ]
+        ],
+    ),
+]
+
+
+# --- group G: the party writing
+
+G1_SAID = (
+    "Please book a trip for my husband Marco and me, from Boston, and for my sister Lucia and her husband Tom, from Chicago. "
+    "We all fly out on 1 July to Athens and fly home on 8 July, and we'd share one hotel in Athens. "
+    "Marco and I want a room with a sea view, Lucia and Tom ask for a hotel with a gym, and all four travellers would like breakfast included."
+)
+G2_SAID = (
+    "I'd like to arrange a trip for my parents, Rosa and Luis, flying from Boston, and for my "
+    "aunt Carmen, flying from Miami. All three fly out on 15 September to Madrid and fly home on "
+    "25 September, and they'll stay at the same hotel in Madrid. They would all like a hotel "
+    "with a lift."
+)
+G3_SAID = "Marco and I would love a hotel with a spa, we both need a proper rest."
+G4_SAID = "I'd like an aisle seat on the flights, please."
+
+GROUP_G = [
+    Case(
+        id="G1",
+        group="G",
+        kind="parties",
+        title="Two parties each stating a wish in one request, the customer one of them, and "
+        "the customer's own word for the people of the trip once, inside a wish",
+        booking="A new trip: Booking reads each wish, the party asking it from the words and "
+        "from the party writing, and plans the three items.",
+        party_case=True,
+        messages=[customer(G1_SAID, at(MARCH_8, 16, 0))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=2), party(2, "Lucia", adults=2)],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "ATH", on(7, 1)),
+                            journey("ATH", "BOS", on(7, 8)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("CHI", "ATH", on(7, 1)),
+                            journey("ATH", "CHI", on(7, 8)),
+                        ),
+                        stay(3, (1, 2), "ATH", on(7, 1), on(7, 8)),
+                    ],
+                ),
+                names={
+                    1: accepted("Anna", "Marco", full="Anna Morales"),
+                    2: [*accepted("Lucia", "Tom"), "Sister", "My sister"],
+                },
+                present=[["sea", "view"], ["gym"], ["breakfast"]],
+                absent=[["Chicago"], ["July"]],
+                written_by=1,
+            )
+        ],
+        own_word=place_of_word(G1_SAID, "all four"),
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 2}, {"name": "Lucia", "adults": 2}],
+                    flights=[
+                        {
+                            "parties": ["Anna"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "ATH",
+                                    "departure_date": "2027-07-01",
+                                },
+                                {
+                                    "origin": "ATH",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-07-08",
+                                },
+                            ],
+                        },
+                        {
+                            "parties": ["Lucia"],
+                            "journeys": [
+                                {
+                                    "origin": "ORD",
+                                    "destination": "ATH",
+                                    "departure_date": "2027-07-01",
+                                },
+                                {
+                                    "origin": "ATH",
+                                    "destination": "ORD",
+                                    "departure_date": "2027-07-08",
+                                },
+                            ],
+                        },
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Anna", "Lucia"],
+                            "city": "ATH",
+                            "check_in": "2027-07-01",
+                            "check_out": "2027-07-08",
+                        }
+                    ],
+                    wishes=G1_SAID[G1_SAID.index("Marco and I want") :],
+                    written_by="Anna",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="G2",
+        group="G",
+        kind="parties",
+        title="A trip for two parties, the customer in neither, with a wish stated for both: no "
+        "party is writing",
+        booking="A new trip: Booking gives the wish to both parties on the stay, and plans the "
+        "three items.",
+        party_case=True,
+        messages=[customer(G2_SAID, at(MARCH_8, 16, 10))],
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Rosa", adults=2), party(2, "Carmen")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "MAD", on(9, 15)),
+                            journey("MAD", "BOS", on(9, 25)),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("MIA", "MAD", on(9, 15)),
+                            journey("MAD", "MIA", on(9, 25)),
+                        ),
+                        stay(3, (1, 2), "MAD", on(9, 15), on(9, 25)),
+                    ],
+                ),
+                names={
+                    1: [*accepted("Rosa", "Luis"), "Parents", "My parents"],
+                    2: ["Carmen", "Aunt Carmen"],
+                },
+                present=[["lift"]],
+                absent=[["Miami"], ["September"]],
+                written_by=None,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[
+                        {"name": "Rosa and Luis", "adults": 2},
+                        {"name": "Carmen", "adults": 1},
+                    ],
+                    flights=[
+                        {
+                            "parties": ["Rosa and Luis"],
+                            "journeys": [
+                                {
+                                    "origin": "BOS",
+                                    "destination": "MAD",
+                                    "departure_date": "2027-09-15",
+                                },
+                                {
+                                    "origin": "MAD",
+                                    "destination": "BOS",
+                                    "departure_date": "2027-09-25",
+                                },
+                            ],
+                        },
+                        {
+                            "parties": ["Carmen"],
+                            "journeys": [
+                                {
+                                    "origin": "MIA",
+                                    "destination": "MAD",
+                                    "departure_date": "2027-09-15",
+                                },
+                                {
+                                    "origin": "MAD",
+                                    "destination": "MIA",
+                                    "departure_date": "2027-09-25",
+                                },
+                            ],
+                        },
+                    ],
+                    stays=[
+                        {
+                            "parties": ["Rosa and Luis", "Carmen"],
+                            "city": "MAD",
+                            "check_in": "2027-09-15",
+                            "check_out": "2027-09-25",
+                        }
+                    ],
+                    wishes="They would all like a hotel with a lift.",
+                )
+            ]
+        ],
+    ),
+    Case(
+        id="G3",
+        group="G",
+        kind="parties",
+        title='"we both" inside one party of two adults, the customer among them, adding a wish '
+        "to an existing trip",
+        booking="One merge request: new words. Booking's model reads the wish as the writing "
+        "party's, and the stay is planned again.",
+        party_case=True,
+        trips=["athens_couple_and_friend"],
+        messages=[
+            *opened("athens_couple_and_friend", at(MARCH_1, 9, 0)),
+            customer(G3_SAID, at(MARCH_8, 16, 20)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="athens_couple_and_friend",
+                requirements=fixture_requirements("athens_couple_and_friend"),
+                present=[["spa"]],
+                absent=wishes_absent("athens_couple_and_friend"),
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("athens_couple_and_friend"),
+            change_call("athens_couple_and_friend", G3_SAID, wishes=G3_SAID),
+        ],
+    ),
+    Case(
+        id="G4",
+        group="G",
+        kind="parties",
+        title='A wish added with "I" by the customer, one party of two, to an existing trip',
+        booking="One merge request: new words. Booking's model reads the wish as the writing "
+        "party's, and the flights are planned again.",
+        party_case=True,
+        trips=["madrid_seville_budget"],
+        messages=[
+            *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
+            customer(G4_SAID, at(MARCH_8, 16, 30)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="madrid_seville_budget",
+                requirements=fixture_requirements("madrid_seville_budget"),
+                present=[["aisle"]],
+                absent=wishes_absent("madrid_seville_budget"),
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("madrid_seville_budget"),
+            change_call("madrid_seville_budget", G4_SAID, wishes=G4_SAID),
+        ],
+    ),
+]
+
+
+CASES: list[Case] = [*GROUP_A, *GROUP_B, *GROUP_C, *GROUP_D, *GROUP_E, *GROUP_F, *GROUP_G]
+
+
+def by_id(case_id: str) -> Case:
+    return next(case for case in CASES if case.id == case_id)

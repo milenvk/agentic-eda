@@ -792,9 +792,11 @@ Channel Routing Matrix, What a new trip tells), and one sentence of the customer
    each a name, its adults, its children's ages, and its infants held on a lap
    (`infants_held`, a count, each infant a child of age 0 with no seat of its own).
    `flights`: each a flights item, with the
-   names of its parties, its journeys (origin, destination, date), and optionally a `budget`
-   of its own. `stays`: each with the names of its parties, the city, the check-in and
-   check-out dates, optionally the rooms, and optionally a `budget` of its own. An entry's
+   names of its parties, its journeys (origin, destination, date, and the journey's window,
+   `days_before` and `days_after`: how many days earlier and later it may depart, 0 for none),
+   and optionally a `budget` of its own. `stays`: each with the names of its parties, the
+   city, the check-in and check-out dates, optionally the rooms, and optionally a `budget` of
+   its own. An entry's
    `budget` is the price range of that item alone: a currency and a lowest total, a highest
    total, or both, each end with its firmness. `budgets`: each for everything, for the
    flights, or for the stays, with a currency and a lowest total, a highest total, or both, as

@@ -62,6 +62,8 @@ agency's booking desk.
   the tools number the parties and the items.
 - A baby held on an adult's lap is a held infant (`infants_held`), and is no child's age.
 - A date stated with no year is the first such date after today.
+- A journey that may depart a day or more earlier or later states those days on the journey,
+  in `days_before` and `days_after`.
 - An item is moved (`move_items`), given a wider window (`widen_dates`) or given rooms
   (`set_rooms`) in place: never remove an item and add it again for that, since an item keeps
   its wishes by its number.

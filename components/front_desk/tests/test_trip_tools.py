@@ -405,6 +405,92 @@ async def test_request_trip_naming_no_party_as_writing_stages_nothing(talking):
     assert staged(talking, REQUESTED) == []
 
 
+# --- a window on a journey, stated on a new trip and on flights added
+
+
+def windowed(origin: str, destination: str, day: int, **window: int) -> dict:
+    """A journey as the model states it, with how many days earlier or later it may depart."""
+    return {**journey(origin, destination, day), **window}
+
+
+async def test_a_window_stated_at_opening_reaches_the_trip_request(talking):
+    """Walk 5, step 1: a journey that may depart a day earlier or later states those days, each
+    side on its own; a side of no day holds no window, as a journey stating none."""
+    out = windowed("NYC", "LIS", 10, days_before=1, days_after=1)
+    back = windowed("LIS", "NYC", 17, days_before=0, days_after=2)
+    opened = call(
+        "request_trip",
+        parties=[party("Anna")],
+        flights=[flights("Anna", journeys=[out, back])],
+        stays=[stay("Anna")],
+    )
+
+    (answer,) = await a_turn(talking, [opened])
+
+    (request,) = staged(talking, REQUESTED)
+    flown = stated_of(request).items[0].wanted
+    assert [(j.days_before, j.days_after) for j in flown.journeys] == [(1, 1), (None, 2)]
+    assert "passed on" in answer["passed_on"]
+
+
+async def test_an_added_flights_items_window_reaches_the_change_request(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    added = flights("Anna", journeys=[windowed("LIS", "MAD", 14, days_before=2)])
+
+    await a_turn(talking, [change(add_flights=[added])])
+
+    (request,) = staged(talking, CHANGE)
+    journeys = [
+        OriginDestination(origin="LIS", destination="MAD", departure_date=d(14), days_before=2)
+    ]
+    assert stated_of(request) == with_items(
+        requirements(),
+        TripItem(
+            item=4, wanted=FlightsWanted(kind="flights", journeys=journeys), parties=both(ANNA)
+        ),
+    )
+
+
+async def test_the_front_desk_checks_no_largest_window(talking):
+    """The largest window is the Booking agent's rule, answered with the reason."""
+    out = windowed("NYC", "LIS", 10, days_before=4, days_after=5)
+    opened = call(
+        "request_trip", parties=[party("Anna")], flights=[flights("Anna", journeys=[out])]
+    )
+
+    await a_turn(talking, [opened])
+
+    (request,) = staged(talking, REQUESTED)
+    (flown,) = stated_of(request).items[0].wanted.journeys
+    assert (flown.days_before, flown.days_after) == (4, 5)
+
+
+@pytest.mark.parametrize("side", ["days_before", "days_after"])
+@pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
+async def test_a_window_below_0_stages_nothing_and_says_so(talking, trips, tool, side):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    stated = flights("Anna", journeys=[windowed("LIS", "MAD", 14, **{side: -1})])
+    if tool == "request_trip":
+        called = call("request_trip", parties=[party("Anna")], flights=[stated])
+    else:
+        called = change(add_flights=[stated])
+
+    (answer,) = await a_turn(talking, [called])
+
+    refused = answer["error"]
+    assert side in refused and "LIS to MAD" in refused and "0 for none" in refused
+    assert "contract" not in refused
+    assert staged(talking, REQUESTED) == [] and staged(talking, CHANGE) == []
+
+
+@pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
+def test_a_journeys_window_is_two_plain_counts_of_days(tool):
+    stated = schemas()[tool]["$defs"]["Journey"]["properties"]
+    for side, way in (("days_before", "earlier"), ("days_after", "later")):
+        assert (stated[side]["type"], stated[side]["default"]) == ("integer", 0)
+        assert way in stated[side]["description"] and "0 for none" in stated[side]["description"]
+
+
 # --- change_trip: the deltas
 
 
@@ -1731,9 +1817,9 @@ async def test_a_suggestion_and_a_change_for_two_trips_stage_two_requests(talkin
 
 
 def test_the_largest_trip_calls_stay_far_below_the_output_limit():
-    """A call opening a trip of four parties, two flights items of four journeys and four
-    stays, each with a limit, with long words; and a change filling every list. Measured at
-    the worst figure of design 04, 0.478 tokens a character."""
+    """A call opening a trip of four parties, two flights items of four journeys, each with a
+    window, and four stays, each with a limit, with long words; and a change filling every
+    list. Measured at the worst figure of design 04, 0.478 tokens a character."""
     from front_desk import model
 
     names = ["Anna", "David", "Lea", "Mia"]
@@ -1743,8 +1829,9 @@ def test_the_largest_trip_calls_stay_far_below_the_output_limit():
         "at_least": {"amount": "1200.00", "firm": False},
         "at_most": {"amount": "2400.00", "firm": True},
     }
-    many_journeys = [journey("NYC", "LIS", 10), journey("LIS", "OPO", 12)]
-    many_journeys += [journey("OPO", "MAD", 14), journey("MAD", "NYC", 17)]
+    window = {"days_before": 3, "days_after": 3}
+    many_journeys = [windowed("NYC", "LIS", 10, **window), windowed("LIS", "OPO", 12, **window)]
+    many_journeys += [windowed("OPO", "MAD", 14, **window), windowed("MAD", "NYC", 17, **window)]
     opening = {
         "parties": [party(n, adults=2, children=[4, 9]) for n in names],
         "flights": [

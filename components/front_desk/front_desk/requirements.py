@@ -5,9 +5,10 @@ from the requirements read, by `change_trip`'s literal edits, in a fixed order.
 The Front Desk checks no rule of the Trip: the Booking agent answers a request breaking one
 with the reason. What is refused here is a call naming something absent (a party, an item, a
 number), since no request can be composed from it, a party or an item named twice on one entry,
-an item named twice in one list of edits, a move of no day, and a limit stating neither end;
-the contract refuses the rest. The tool returns either to the model, with
-nothing staged.
+an item named twice in one list of edits, a move of no day, a window of a negative number of
+days, and a limit stating neither end; the contract refuses the rest. The tool returns either to
+the model, with nothing staged. No largest window is checked here: the Booking agent answers a
+window beyond its rule with the reason.
 
 The numbers. On a new trip the parties and the items are numbered from 1, the flights first.
 On a change, a new party or item takes the next number never used in the trip, read by the
@@ -138,6 +139,12 @@ class Journey(BaseModel):
     origin: str = Field(description="IATA city or airport code, such as NYC.")
     destination: str = Field(description="IATA city or airport code, such as LIS.")
     departure_date: date
+    days_before: int = Field(
+        default=0, description="How many days earlier the journey may depart. 0 for none."
+    )
+    days_after: int = Field(
+        default=0, description="How many days later the journey may depart. 0 for none."
+    )
 
 
 class FlightsStated(BaseModel):
@@ -235,8 +242,8 @@ class Changed:
 
 
 class Refused(Exception):
-    """A call naming something absent, or naming it twice, a move of no day, or a limit stating
-    neither end: what is wrong, for the model."""
+    """A call naming something absent, or naming it twice, a move of no day, a window of a
+    negative number of days, or a limit stating neither end: what is wrong, for the model."""
 
 
 def folded(name: str) -> str:
@@ -331,12 +338,27 @@ def item_of(number: int, entry: FlightsStated | StayStated, numbered: dict[str, 
             )
     parties = [{"party": party} for party in named]
     if isinstance(entry, FlightsStated):
-        journeys = [journey.model_dump() for journey in entry.journeys]
-        wanted = {"kind": "flights", "journeys": journeys}
+        wanted = {"kind": "flights", "journeys": [journey_of(each) for each in entry.journeys]}
     else:
         wanted = entry.model_dump(include={"city", "check_in", "check_out", "rooms"})
         wanted["kind"] = "stay"
     return {"item": number, "wanted": wanted, "parties": parties}
+
+
+def journey_of(journey: Journey) -> dict:
+    """A journey stated by a call, its window written as the contract's: a side of no day
+    holds none, as a journey stating no window."""
+    for side in ("days_before", "days_after"):
+        if getattr(journey, side) < 0:
+            raise Refused(
+                f"{side} of the journey {journey.origin} to {journey.destination} on "
+                f"{journey.departure_date} counts days, 0 for none."
+            )
+    return {
+        **journey.model_dump(include={"origin", "destination", "departure_date"}),
+        "days_before": journey.days_before or None,
+        "days_after": journey.days_after or None,
+    }
 
 
 def party_named(name: str, numbered: dict[str, int]) -> int:
