@@ -92,7 +92,7 @@ message of a known customer is one conversation turn.
   upgrade headers (`proxy_http_version 1.1;`, `Upgrade $http_upgrade`,
   `Connection $connection_upgrade`), and `proxy_read_timeout 3600s;` on `/ws/*` locations so idle
   browser sockets do not close at NGINX's 60-second default:
-  - `:8000` -> `chat-channel:8000` (Web Chat + Live Event View, ch 4+)
+  - `:8000` -> `chat-channel:8000` (Web Chat, ch 4+)
   - `:8001` -> `web-portal:8000` (Self-Service Trip Portal, ch 5+)
   - `:8002` -> `email-channel:8000` (Inbound Email Webhook, ch 5+)
   - `:8003` -> `sms-channel:8000` (Inbound SMS Webhook + Mock SMS Feed, ch 5+)
@@ -130,7 +130,7 @@ message of a known customer is one conversation turn.
   message's `seq` and short fixed fields, with no message text, so it fits every backend
   (PostgreSQL `NOTIFY` allows under 8,000 bytes) whatever a message's length.
 * **Routes:**
-  - `GET /`: Serves the plain-text Web Chat + Live Event View HTML shell.
+  - `GET /`: Serves the plain-text Web Chat HTML shell.
   - `GET /customers/{web_account_id}/messages?last=50`: Resolves `web_account_id` via
     read-only `CustomerDirectory` (`StateView(table="customers")` in `STATE_STORE_SCHEMA=customer`;
     returns `404` if unknown) and returns the customer's latest stored messages,

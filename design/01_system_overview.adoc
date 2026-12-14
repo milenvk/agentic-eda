@@ -32,7 +32,7 @@ decisions:
   deterministic work is done by deterministic code and simulated vendor services.
 * **Front door:** every entry into the *system* is a published event. Four channel components
   in Customer Relations terminate external transports without LLM dependencies: `ChatChannel`
-  (ch 4, Web Chat and Live Event View), `WebPortal` (ch 5, self-service trip pages publishing
+  (ch 4, Web Chat), `WebPortal` (ch 5, self-service trip pages publishing
   booking's typed requests directly), `EmailChannel` (ch 5, registered-sender admission onto
   `customer`, with automatic mail dropped and quoted text removed in code, and outbound SMTP to
   Mailpit), and `SmsChannel` (ch 5, registered-phone
@@ -1721,7 +1721,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 
 | ChatChannel
 | 4
-| Customer Relations' Web Chat and Live Event View gateway: resolves `web_account_id` via
+| Customer Relations' Web Chat gateway: resolves `web_account_id` via
   `StateView(table="customers")`, serves history from the customer's stored messages, read
   through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays `customer.ChatFrontDeskSent` bubbles across replicas
   over `LiveRelay` (`06_customer_relations.adoc`).
