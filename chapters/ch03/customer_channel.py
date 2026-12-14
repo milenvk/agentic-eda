@@ -6,8 +6,9 @@ published language (`booking.TripRequested`, then `booking.OptionSelectionReques
 customer, whose id it states on every request. The script generates the workflow's
 `correlationid` and matches every event by it; the trip's id it learns from
 `booking.TripCreated`, since the store assigns it, with the trip reference a customer is shown
-in place of the id. It also shows each `planning.PlanRequested` of the workflow, since the
-wishes of each item are the point of the first act.
+in place of the id. It also shows the list of wishes as booking read them, from
+`booking.TripCreated` and from every `booking.TripChanged`, and each `planning.PlanRequested` of
+the workflow, since the wishes of each item are the point of the first act.
 
 Run on its own, it is the demo's first act: the trip of Anna and David, five items with the
 wishes of both parties and a soft budget on everything, one proposal whose options say what
@@ -34,9 +35,12 @@ from travel_agency.events.booking import (
     Participation,
     Party,
     ProposalReady,
+    TripChanged,
+    TripCreated,
     TripItem,
     TripItinerary,
     TripRequested,
+    Wish,
 )
 from travel_agency.events.planning import (
     FlightsWanted,
@@ -64,6 +68,10 @@ EVERYTHING_AT_MOST = 4500  # USD, a liking: a soft highest total on the whole tr
 # integration gate checks both amounts on the simulators, on the trip of every week over two
 # years.
 LISBON_AT_MOST = 1000
+# What each budget covers, which names it: a trip holds no two budgets on the same items, so a
+# proposal names a limit passed by the budget's coverage, never by a number.
+ON_EVERYTHING = Everything(kind="everything")
+ON_LISBON = Items(kind="items", items=[LISBON])
 
 # The trip's days are counted from today, so the acts run on any day: booking refuses a trip
 # starting today or earlier, and the trip starts at least this many weeks ahead.
@@ -74,7 +82,7 @@ SUNDAY = 6  # Anna's day of departure, as `date.weekday` numbers the days
 # a scoping turn took about 5 seconds; a plan about 12 seconds an item, the items planned at
 # once; a trip's scoping and proposing turns together 21 seconds at the median, 37 at the 90th
 # percentile, and 45 at the most (the run of the shipped prompts, 2026-12-12).
-TRIP_WITHIN = 60  # the request's answer, after the scoping turn
+TRIP_WITHIN = 60  # an answer after a turn on the wishes: the scoping turn, or the merge turn
 PROPOSAL_WITHIN = 180  # a proposal, after the plans and the proposing turn
 ANSWER_WITHIN = 30  # an answer with no model turn: a selection, or a change
 TICK = 15  # seconds between two "still waiting" lines
@@ -93,6 +101,9 @@ TO_THE_CUSTOMER = [
 ]
 
 CITY_NAMES = {"NYC": "New York", "LON": "London", "MAD": "Madrid", "LIS": "Lisbon"}
+
+# Booking's facts of a trip carrying the list of wishes in force, as booking read them.
+WITH_THE_WISHES = {event_types.TRIP_CREATED: TripCreated, event_types.TRIP_CHANGED: TripChanged}
 
 # The demo's own output is the show; keep client libraries to real errors.
 console.quiet_client_logs()
@@ -119,11 +130,11 @@ def the_trip(
             stay(4, "MAD", start, 1, 4),
             stay(LISBON, "LIS", start, 4, 8),
         ],
-        budgets=[budget(Everything(kind="everything"), EVERYTHING_AT_MOST)],
+        budgets=[budget(ON_EVERYTHING, EVERYTHING_AT_MOST)],
         preferences=WISHES,
     )
     if lisbon_limit:
-        lisbon = budget(Items(kind="items", items=[LISBON]), LISBON_AT_MOST)
+        lisbon = budget(ON_LISBON, LISBON_AT_MOST)
         trip = trip.model_copy(update={"budgets": [*trip.budgets, lisbon]})
     return trip
 
@@ -185,9 +196,7 @@ def in_words(request: TripRequested) -> str:
                 f"  {item.item}. a stay in {city(wanted.city)} for {who}, "
                 f"{day_words(wanted.check_in)} to {day_words(wanted.check_out)}"
             )
-    budgets = [
-        f"  budget {n}: {budget_words(request, b)}" for n, b in enumerate(request.budgets, 1)
-    ]
+    budgets = [f"  {budget_words(request, b)}" for b in request.budgets]
     return "\n".join(
         [
             "the trip of Anna and David, five items:",
@@ -201,19 +210,29 @@ def in_words(request: TripRequested) -> str:
 
 
 def budget_words(request: TripRequested, budget: Budget) -> str:
-    covers = budget.covers
-    if covers.kind == "everything":
-        what = "everything"
-    else:
-        stays = {i.item: i.wanted for i in request.items if i.wanted.kind == "stay"}
-        what = ", ".join(
-            f"the stay in {city(stays[n].city)}" if n in stays else f"item {n}"
-            for n in covers.items
-        )
+    """A budget as the customer states it, named by what it covers."""
+    stays = {i.item: i.wanted.city for i in request.items if i.wanted.kind == "stay"}
+    what = coverage_words(budget.covers, stays)
     limit = budget.at_most
     return (
         f"at most {limit.amount.amount:,.0f} {limit.amount.currency} on {what}, {firmness(limit)}"
     )
+
+
+def coverage_words(covers, stays: dict[int, str]) -> str:
+    """What a budget covers, in words, which names the budget: "the whole trip", "the flights",
+    "the stays", or its items, each stay by its city ("the stay in Lisbon"). `stays` holds the
+    city of each stay, by the item's number."""
+    if covers.kind == "everything":
+        return "the whole trip"
+    if covers.kind == "kinds":
+        names = {"flights": "the flights", "stay": "the stays"}
+        return " and ".join(names[kind] for kind in sorted(set(covers.kinds)))
+    named = [
+        f"the stay in {city(stays[n])}" if n in stays else f"item {n}"
+        for n in sorted(set(covers.items))
+    ]
+    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + f" and {named[-1]}"
 
 
 def firmness(limit: PriceLimit) -> str:
@@ -259,9 +278,9 @@ class Conversation:
 
     async def hear(self, *wanted: str, within: float) -> WireEvent:
         """The next event of the workflow of a type wanted. Every other event heard on the way
-        is shown, and a plan request with its wishes. Nothing wanted within the limit stops the
-        script, saying what it waited for: the system goes on, and the audit record has the
-        rest."""
+        is shown, and a plan request with its wishes; booking's facts of a trip are shown with
+        the list of wishes as read. Nothing wanted within the limit stops the script, saying
+        what it waited for: the system goes on, and the audit record has the rest."""
         waited = 0.0
         while True:
             try:
@@ -280,6 +299,11 @@ class Conversation:
                 continue
             print(flush=True)
             console.show("RECEIVED", event)
+            if event.type in WITH_THE_WISHES:
+                fact = WITH_THE_WISHES[event.type].model_validate(event.data)
+                print(
+                    "\n".join(["  The wishes as booking read them:", *wish_lines(fact)]), flush=True
+                )
             if event.type in wanted:
                 return event
             self.passed.append(event)
@@ -288,6 +312,42 @@ class Conversation:
                     "\n".join(plan_request_lines(PlanRequested.model_validate(event.data))),
                     flush=True,
                 )
+
+
+def wish_lines(fact: TripCreated | TripChanged) -> list[str]:
+    """The wishes in force as booking read them, one a line: the id, the strength, the parties
+    asking, the items or the whole trip, and the words."""
+    names = party_names(fact.requirements.parties)
+    return [f"    {wish_words(wish, names)}" for wish in fact.wishes] or ["    none"]
+
+
+def wish_words(wish: Wish, names: dict[int, str]) -> str:
+    return (
+        f"{wish.id} ({wish.strength}), asked by {asking(wish, names)}, "
+        f"for {applies_words(wish)}: {wish.words}"
+    )
+
+
+def party_names(parties: list[Party]) -> dict[int, str]:
+    return {party.party: party.name for party in parties}
+
+
+def asking(wish: Wish, names: dict[int, str]) -> str:
+    """The names of the parties asking a wish."""
+    return joined([names.get(n, f"party {n}") for n in wish.asked_by])
+
+
+def applies_words(wish: Wish) -> str:
+    """Where a wish applies: "the whole trip", or its items by number."""
+    if wish.applies_to.kind == "trip":
+        return "the whole trip"
+    numbers = [str(n) for n in sorted(wish.applies_to.items)]
+    return f"item{'s' if len(numbers) > 1 else ''} {joined(numbers)}"
+
+
+def joined(words: list[str]) -> str:
+    """Words joined as a list is read: "a", "a and b", "a, b and c"."""
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" and {words[-1]}"
 
 
 def plan_request_lines(request: PlanRequested) -> list[str]:
@@ -316,10 +376,11 @@ def proposal_lines(ready: ProposalReady) -> list[str]:
             lines.append("       breaks nothing")
         if option.gives_up:
             lines.append(f"       gives up: {'; '.join(option.gives_up)}")
+        stays = {p.item: p.offered.city for p in option.picks if p.offered.kind == "stay"}
         for broken in option.broken_limits:
             end = "at most" if broken.end == "at_most" else "at least"
             lines.append(
-                f"       passes the soft limit of budget {broken.budget}, {end} "
+                f"       passes the soft limit on {coverage_words(broken.covers, stays)}, {end} "
                 f"{money(broken.limit)}, by {money(broken.by)}"
             )
         lines += [f"       {pick_words(pick)}" for pick in option.picks]

@@ -17,7 +17,7 @@ from booking_agent.pricing import (
     price,
 )
 from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed, trip, usd
-from travel_agency.events.booking import BrokenLimit
+from travel_agency.events.booking import BrokenLimit, Everything
 from trips import quoted
 
 # Anna flies from New York to Lisbon on the 10th and home on the 14th, staying between. The
@@ -78,12 +78,12 @@ def test_a_good_combination_has_its_total_and_each_budgets_sum_and_distances_to_
         total=usd("550.00"),
         budgets=(
             BudgetSum(
-                1,
+                ROUND.budgets[0].covers,
                 usd("550.00"),
                 (Distance("at_most", limit(600, firm=False), False, Decimal("50.00")),),
             ),
             BudgetSum(
-                2,
+                ROUND.budgets[1].covers,
                 usd("350.00"),
                 (
                     Distance("at_most", limit(450), False, Decimal("100.00")),
@@ -101,7 +101,9 @@ def test_a_combination_past_a_soft_limit_is_priced_with_the_limit_broken():
         Distance("at_most", limit(600, firm=False), True, Decimal("50.00")),
     )
     assert found.broken_limits() == [
-        BrokenLimit(budget=1, end="at_most", limit=usd(600), by=usd("50.00"))
+        BrokenLimit(
+            covers=Everything(kind="everything"), end="at_most", limit=usd(600), by=usd("50.00")
+        )
     ]
 
 
@@ -156,8 +158,8 @@ def test_a_combination_past_a_firm_limit_is_answered_with_the_limit_the_sum_and_
     assert priced("1-02a", "2-02a") == Unpriced(
         (
             (
-                "budget 2 (item 2) sums to 500.00 USD, 50.00 USD above its firm highest total of "
-                "450.00 USD"
+                "the budget on item 2 sums to 500.00 USD, 50.00 USD above its firm highest total "
+                "of 450.00 USD"
             ),
         )
     )
@@ -183,8 +185,8 @@ def test_a_firm_lowest_total_passed_is_answered_below_it():
     assert found == Unpriced(
         (
             (
-                "budget 1 (item 2) sums to 350.00 USD, 30.00 USD below its firm lowest total of "
-                "380.00 USD"
+                "the budget on item 2 sums to 350.00 USD, 30.00 USD below its firm lowest total "
+                "of 380.00 USD"
             ),
         )
     )
@@ -210,8 +212,8 @@ def test_a_combination_failing_every_check_of_meaning_gets_every_reason_in_order
                 "2027-03-10"
             ),
             (
-                "budget 2 (item 2) sums to 600.00 USD, 150.00 USD above its firm highest total "
-                "of 450.00 USD"
+                "the budget on item 2 sums to 600.00 USD, 150.00 USD above its firm highest "
+                "total of 450.00 USD"
             ),
             "the customer rejected this combination: the hotel is too far",
         )
@@ -239,3 +241,16 @@ def test_a_fare_planned_without_a_quote_is_known_by_its_code_and_never_by_no_id(
         rejected=rejected,
     )
     assert isinstance(other, Priced)
+
+
+def test_a_soft_limit_passed_names_its_budget_by_what_it_covers_whatever_its_place():
+    """The budgets in the other order: the limit passed is still the one on item 2."""
+    lower = budget([2], at_most=limit(300, firm=False))
+    requirements = ROUND.model_copy(update={"budgets": [lower, budget(at_most=limit(900))]})
+    found = price(
+        ["1-02a", "2-01b"], requirements=requirements, plans=PLANS, on_offer=EVERY_FARE, rejected={}
+    )
+    assert found.broken_limits() == [
+        BrokenLimit(covers=lower.covers, end="at_most", limit=usd(300), by=usd("50.00"))
+    ]
+    assert [sums.covers for sums in found.budgets] == [lower.covers, Everything(kind="everything")]

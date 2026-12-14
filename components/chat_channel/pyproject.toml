@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "chat-channel"
+version = "0.1.0"
+description = "ChatChannel: the web chat between a customer's browser and the agency, over HTTP and a WebSocket, with no model call and no trip read."
+requires-python = ">=3.13"
+# The two libraries in lib/ are installed alongside this package; see Dockerfile.
+dependencies = [
+    "fastapi==0.167.0",
+    "psycopg==3.3.10",  # the PostgreSQL relay; the version pinned by agentic_eda
+    "uvicorn==0.56.0",
+    "websockets==17.4",  # uvicorn serves the chat's WebSocket through it
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.29.0",  # FastAPI's test client calls the app through it
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["chat_channel"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["postgres: needs the database named by STATE_STORE_URL"]

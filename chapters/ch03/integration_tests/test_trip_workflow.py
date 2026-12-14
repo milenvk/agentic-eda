@@ -1,8 +1,9 @@
 """The trip workflow on the running stack: Kafka, PostgreSQL, and the components' own images.
 
-The four acts of the demo, each walked on the scripted model: the trip of Anna and David to an
+Acts 1 to 4 of the demo, each walked on the scripted model: the trip of Anna and David to an
 approved option; the same trip with a soft limit on the Lisbon hotel, raised by the customer;
-a request delivered twice; and a request refused by the Trip.
+a request delivered twice; and a request refused by the Trip. The fifth act is walked in
+`test_second_thoughts.py`.
 """
 
 from decimal import Decimal
@@ -12,10 +13,13 @@ import pytest
 from aiokafka import AIOKafkaConsumer
 from change_of_mind import raise_by, raised, reason
 from conftest import (
+    MERGING,
+    SCOPING,
     also,
     booking,
     booking_requests,
     flights_later,
+    holding,
     of_trip,
     planner,
     plans_of,
@@ -24,7 +28,7 @@ from conftest import (
     trip_row,
     unanswered,
 )
-from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, selection, the_trip
+from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, ON_LISBON, selection, the_trip
 from rejected_request import out_of_order
 
 from travel_agency import event_types
@@ -136,7 +140,7 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     (pool,) = [p for p in option.picks if p.item == LISBON]
     assert (pool.offered.hotel, pool.fare.total.amount) == (pool_hotel, pool_total)
     (broken,) = option.broken_limits  # code states the soft limit passed, with the amount
-    assert (broken.budget, broken.end) == (2, "at_most")
+    assert (broken.covers, broken.end) == (ON_LISBON, "at_most")  # named by what it covers
     assert (broken.limit.amount, broken.by.amount) == (limit, pool_total - limit)
     # The customer raises the limit by that amount, rounded up to the next hundred.
     by = raise_by(first)
@@ -147,6 +151,7 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     ]
 
     channel.passed.clear()
+    asked = (holding(SCOPING), holding(MERGING))  # the requests of the model before the change
     change = await channel.say(
         raised(TripCreated.model_validate(created.data), first, by), causationid=ready.id
     )
@@ -174,6 +179,8 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     requested = of_trip(trip_id, event_types.PLAN_REQUESTED)
     assert [e["data"]["item"] for e in requested if e["causationid"] == change.id] == [LISBON]
     assert len(of_trip(trip_id, event_types.PROPOSAL_READY)) == 2
+    # The change asked the model to read no wish: no scoping request and no merge request.
+    assert (holding(SCOPING), holding(MERGING)) == asked == (1, 0)
 
     await channel.say(selection(second, 1), causationid=again.id)
     approved = await channel.hear(event_types.ITINERARY_APPROVED, event_types.TRIP_ACTION_REFUSED)
@@ -181,7 +188,7 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     assert approved.data["requirements_revision"] == 2
     # The request, five answers, the change, one answer, the selection.
     assert await trip_row("id", trip_id) == (trip_id, "approved", 9)
-    assert booking_requests() == ["scope", "propose", "propose"]  # no scoping turn for a budget
+    assert booking_requests() == ["scope", "propose", "propose"]  # no turn on the wishes
     assert unanswered() == []
 
 

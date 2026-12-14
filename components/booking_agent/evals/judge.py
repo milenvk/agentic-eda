@@ -6,7 +6,8 @@ most checks met by one trip is found exactly:
 - a test of one item's chosen fare (`ItemTest`), such as a quiet hotel in Madrid;
 - a wish over several items (`Wish`), which holds when each named item's fare passes its test,
   such as every flight of Anna's nonstop;
-- a soft limit (`SoftLimit`): a budget's end, met when the budget's sum keeps within it.
+- a soft limit (`SoftLimit`): a budget's end, met when the budget's sum keeps within it. The
+  budget is known by its key (`coverage`): what it covers, however the requirements order it.
 
 A firm limit is no check: a combination passing one is not valid, as the Trip judges it. A
 test reads what is offered and the fare chosen, so the same check judges a combination of the
@@ -34,7 +35,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 
 from booking_agent.combinations import Limits, _Trip  # the agent's own build, read here
-from booking_agent.requirements import covered
+from booking_agent.requirements import Coverage, budget_on, covered, coverage
 from travel_agency.events.booking import TripRequirements
 from travel_agency.events.planning import Alternative, Fare
 
@@ -75,10 +76,11 @@ class Wish:
 
 @dataclass(frozen=True)
 class SoftLimit:
-    """A soft end of a budget, by the budget's position from 1: met when its sum keeps within."""
+    """A soft end of a budget, the budget known by its key (`coverage`): met when its sum
+    keeps within."""
 
     name: str
-    budget: int
+    coverage: Coverage
     end: str  # "at_most" or "at_least"
 
 
@@ -128,7 +130,7 @@ def met(
     found = set()
     for place, check in enumerate(checks):
         if isinstance(check, SoftLimit):
-            budget = requirements.budgets[check.budget - 1]
+            budget = budget_on(requirements, check.coverage)
             total = sum(
                 (picks[item][1].total.amount for item in covered(budget, requirements)),
                 Decimal(0),
@@ -179,7 +181,12 @@ def judge(
     clock = limits.clock if limits is not None else time.monotonic
     started = clock()
     budgets = [_budget(budget, trip, requirements) for budget in requirements.budgets]
-    soft = {place: check for place, check in enumerate(checks) if isinstance(check, SoftLimit)}
+    keys = [coverage(budget.covers) for budget in requirements.budgets]
+    soft = {
+        place: (keys.index(check.coverage), check.end)
+        for place, check in enumerate(checks)
+        if isinstance(check, SoftLimit)
+    }
     start = (1 << len(checks)) - 1  # every check met while nothing is placed
     for slot, budget in enumerate(budgets):  # a budget covering no item sums to nothing
         if not budget.steps:
@@ -269,19 +276,20 @@ def _budget(budget, trip: _Trip, requirements: TripRequirements) -> _Budget:
 
 
 def _closed(
-    bits: int, slot: int, subtotal: int, budget: _Budget, soft: Mapping[int, SoftLimit]
+    bits: int, slot: int, subtotal: int, budget: _Budget, soft: Mapping[int, tuple[int, str]]
 ) -> int | None:
     """The checks met once a budget's sum is whole: None where it passes a firm end, and
-    otherwise without each soft end of it passed."""
+    otherwise without each soft end of it passed. `soft` holds each soft limit's budget, by its
+    slot among the budgets, and its end, under the check's place."""
     if budget.firm_least and subtotal < budget.at_least:
         return None
     if budget.firm_most and subtotal > budget.at_most:
         return None
-    for place, check in soft.items():
-        if check.budget - 1 != slot:
+    for place, (of, end) in soft.items():
+        if of != slot:
             continue
-        limit = budget.at_most if check.end == "at_most" else budget.at_least
-        passed = subtotal > limit if check.end == "at_most" else subtotal < limit
+        limit = budget.at_most if end == "at_most" else budget.at_least
+        passed = subtotal > limit if end == "at_most" else subtotal < limit
         if passed:
             bits &= ~(1 << place)
     return bits

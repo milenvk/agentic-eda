@@ -24,6 +24,7 @@ from agentic_eda.contracts import (
     meanings_of,
 )
 
+
 def test_the_decorator_binds_a_class_to_its_type_and_its_ordering():
     binding = binding_of(PlanProposed)
     assert binding.type == PLAN_PROPOSED
@@ -118,12 +119,16 @@ def test_a_key_of_two_fields_with_a_field_serialized_under_an_alias():
         trip_id: int = Field(alias="tripId")
         day: date
 
-    assert key_of(Aliased(tripId=1, day=date(2027, 5, 10))) == '[1,"2027-05-10"]'  # a JSON value each
+    assert (
+        key_of(Aliased(tripId=1, day=date(2027, 5, 10))) == '[1,"2027-05-10"]'
+    )  # a JSON value each
 
 
 def test_a_key_of_several_fields_names_two_or_more_different_fields_each_with_a_value():
     for order_per in (("trip_id",), ("trip_id", "trip_id")):
-        with pytest.raises(TypeError, match="one field, or a tuple of two or more different fields"):
+        with pytest.raises(
+            TypeError, match="one field, or a tuple of two or more different fields"
+        ):
 
             @event("planning.Something", order_per=order_per)
             class Something(EventContract):
@@ -159,14 +164,14 @@ def test_an_unset_optional_field_is_left_out_of_the_published_data():
     class Asked(EventContract):
         trip_id: str
         budget: Budget | None  # required, so published, null included
-        car_class: str | None = None  # optional, so left out while unset
+        room_type: str | None = None  # optional, so left out while unset
 
     assert data_of(Asked(trip_id="t-1", budget=None)) == {"trip_id": "t-1", "budget": None}
-    stated = Asked(trip_id="t-1", budget=Budget(amount=2800), car_class="compact")
+    stated = Asked(trip_id="t-1", budget=Budget(amount=2800), room_type="double")
     assert data_of(stated) == {
         "trip_id": "t-1",
         "budget": {"amount": 2800.0},
-        "car_class": "compact",
+        "room_type": "double",
     }
     assert Asked.model_validate(data_of(stated)) == stated  # nothing is lost on the way
 

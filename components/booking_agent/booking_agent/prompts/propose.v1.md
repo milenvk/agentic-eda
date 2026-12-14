@@ -33,11 +33,14 @@ Choose and order the options from everything shown, and call `present` with at m
   give it up for another, and `gives_up` then names the party.
 - A fare or an alternative breaking a wish may be chosen as a compromise for a stronger wish;
   the option then names that wish in `gives_up`.
+- An option not meeting a must is a tradeoff, whatever else it keeps. Where no option shown
+  meets a must, name in `suggestions` the suggestion leaving that wish out.
 - With fewer than three options breaking nothing, name in `suggestions` the suggestions worth
   the parties' thought, by their codes, at most {most_suggestions}.
-- Weigh the wishes as the parties do: what they call a must comes before what they would
-  like, and an order of importance they state is kept. Where the wishes do not decide between
-  two options, the lower total comes first.
+- Weigh the wishes by the strength stated on each: a must comes before an important wish, and
+  an important wish before one that is nice to have. Among wishes of one strength, an order of
+  importance stated by the parties is kept. Where the wishes do not decide between two options,
+  the lower total comes first.
 - For each option, `label` is a short name, `rationale` one sentence on what it trades
   against the others, and `gives_up` lists the wishes it does not meet, a few words each (an
   empty list when it meets them all). Code adds up every total and states every soft limit
@@ -73,10 +76,10 @@ The budgets:{budgets}
 The items:
 {items}
 
-The parties' wishes, in their words:
+The parties' words about their wishes, in the order they were said. The list below is what is in force: a wish since withdrawn, or of a party no longer on the trip, may still stand in these words, and is no wish of the trip:
 {text}
 
-The wishes as read, each with the items it applies to:{scoped}
+The wishes in force, each under its id, with its strength, the parties asking it, and the items it applies to:{scoped}
 
 Why no combination can be shown, as code found it: {cause}
 The trip was too large for code to examine every combination, so code computed none; the alternatives shown: {unexamined}

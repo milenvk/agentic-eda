@@ -1,26 +1,30 @@
 """The Booking agent: an ADK custom agent, a dispatch in code around the Trip.
 
 Every activation is a request of the customer's or an answer of planning's. The dispatch is
-code: the Trip's checks, then the scoping turn where one is due, then the plan requests, or the
-combination and the proposing turn. Two `LlmAgent`s hold the model's part, each with operations
-of the Trip as its tools: `scope` has `Trip.scope`, and `propose` has `Trip.present` and
+code: the Trip's checks; then the scoping turn on a request, or the change's steps on the
+structure and the merge turn on a change, each where one is due; then the plan requests, or the
+combination and the proposing turn. One activation holds at most two turns, a merge turn and a
+proposing turn. Three `LlmAgent`s hold the model's part, each with operations of the Trip as its
+tools: `scope` has `Trip.scope`, `merge` has `Trip.merge`, and `propose` has `Trip.present` and
 `Trip.request_clarification`. Each operation's tool ends its turn when accepted; a refusal
 returns to the model as the tool's result, and the model may call again in the same turn. The
 model proposes in one pass: it chooses its options from the request, and the Trip checks and
 sums every option presented.
 
-Each turn runs on an ADK branch of its own, so a proposing turn never reads a scoping turn's
-events, and each model request holds the text built for its turn and no event's payload: a
-`before_model_callback` replaces the activating event's content with that text, and keeps the
-turn's earlier calls and their results, so a refusal and its reason reach the model. A
-proposing turn's text is built from the turn opened by `combine`, which reads the offers once,
+Each turn runs on an ADK branch of its own, so a proposing turn never reads the events of a
+turn on the wishes, and each model request holds the text built for its turn and no event's
+payload: a `before_model_callback` replaces the activating event's content with that text, and
+keeps the turn's earlier calls and their results, so a refusal and its reason reach the model.
+A proposing turn's text is built from the turn opened by `combine`, which reads the offers once,
 and a refused call changes nothing, so every request of the turn shows the same fares.
 
 How a turn is ended. A response holding no tool call ends it at once. The dispatch stops it at
 the third refused call of any tool, without an error. A turn ending with no accepted call falls
 back to code's rule, and so does a model call that raises when no fallback model answers: the
-scoping turn records the whole text as one wish judged across the trip, and the proposing turn
-ends in code's own proposal or question, saying that the wishes were not weighed.
+scoping turn records the whole text as one wish judged across the trip; the merge turn leaves
+the wishes as the change's steps left them, and records the new words, if any, as one such
+wish; and the proposing turn ends in code's own proposal or question, saying that the wishes
+were not weighed.
 
 Nothing here knows about the broker or the store: the events consumed and produced are
 declared where the agent is hosted, in `app.py`, the Trip under activation comes from the
@@ -48,15 +52,14 @@ from travel_agency.events.booking import (
     OptionSelectionRequested,
     ProposalRejected,
     ProposalRejectionRequested,
-    TripActionRefused,
     TripChangeRequested,
     TripRequested,
-    TripRequestRejected,
 )
 from travel_agency.events.planning import PlanProposed
 
 from .catalogue import CAP
-from .requests import propose_request, proposing_cap, scope_request
+from .requests import merge_request, propose_request, proposing_cap, scope_request
+from .requirements import items_words
 from .trip import Plan, Trip
 
 log = logging.getLogger("BookingAgent")
@@ -65,6 +68,7 @@ REFUSED_CALLS = 3  # the refused calls of any tool that end a turn
 # The most model calls of a turn: one request, and one more after each refused call but the
 # third, which ends the turn.
 SCOPING_CALLS = REFUSED_CALLS
+MERGING_CALLS = REFUSED_CALLS
 PROPOSING_CALLS = REFUSED_CALLS
 OUTPUT_TOKENS = 16_000  # the most tokens of an answer, reasoning included where a model reasons
 
@@ -81,6 +85,7 @@ class BookingAgent(BaseAgent):
     are read or options chosen."""
 
     scope: LlmAgent
+    merge: LlmAgent
     propose: LlmAgent
     plans: Any = None  # the view of the plans committed, handed over where the agent is hosted
     cap: int = CAP  # the most alternatives shown to a proposing turn
@@ -89,20 +94,21 @@ class BookingAgent(BaseAgent):
         activation = eda.activation()
         request, trip = activation.request, activation.state
         if isinstance(request, TripRequested):
-            opened = trip.open(request)
-            if isinstance(opened, TripRequestRejected):
-                activation.answer(opened)
+            rejected = trip.open(request)
+            if rejected is not None:
+                activation.answer(rejected)
                 return
             async for event in self._scoped(ctx, trip):
                 yield event
-            activation.answer(opened, *trip.request_planning())
+            activation.answer(trip.created(request), *trip.request_planning())
         elif isinstance(request, TripChangeRequested):
-            changed = trip.change(request)
-            activation.answer(changed)
-            if isinstance(changed, TripActionRefused):
+            refused = trip.change(request)
+            if refused is not None:
+                activation.answer(refused)
                 return
-            async for event in self._scoped(ctx, trip):
+            async for event in self._merged(ctx, trip):
                 yield event
+            activation.answer(trip.changed())
             plans = await self._plans(trip)
             made = trip.request_planning(plans, reason=request.reason)
             activation.answer(*made)
@@ -138,6 +144,22 @@ class BookingAgent(BaseAgent):
         if trip.scoping_due:
             log.info("the scoping turn ended with no accepted call: the whole text is one wish")
             trip.scope_unanswered()
+
+    async def _merged(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
+        """The merge turn, where one is due; with no accepted call, code's rule."""
+        if not trip.merge_due:
+            return
+        async for event in self._turn(self.merge, ctx, lambda: not trip.merge_due):
+            yield event
+        if trip.merge_due:
+            log.info("the merge turn ended with no accepted call: code's rule records the words")
+            if trip.merging.items:
+                log.warning(
+                    "the merge turn ended with no accepted call: the wishes in force are left "
+                    "unplaced on %s, new or changed",
+                    items_words(list(trip.merging.items)),
+                )
+            trip.merge_unanswered()
 
     async def _combined(
         self, ctx: InvocationContext, trip: Trip, plans: Sequence[Plan]
@@ -186,7 +208,15 @@ def _scoping_request(
     callback_context: CallbackContext, llm_request: LlmRequest
 ) -> LlmResponse | None:
     """Before every scoping request: the activating event's content becomes the built text."""
-    _in_place_of_the_event(llm_request, scope_request(eda.activation().state.requirements))
+    _in_place_of_the_event(llm_request, scope_request(eda.activation().state))
+    return None
+
+
+def _merging_request(
+    callback_context: CallbackContext, llm_request: LlmRequest
+) -> LlmResponse | None:
+    """Before every merge request: the activating event's content becomes the built text."""
+    _in_place_of_the_event(llm_request, merge_request(eda.activation().state))
     return None
 
 
@@ -301,6 +331,13 @@ def build_agent(model=None, *, plans=None) -> BookingAgent:
         before_model_callback=_scoping_request,
         **turns,
     )
+    merge = LlmAgent(
+        name="merge",
+        model=model,
+        tools=[StateOperations(Trip.merge)],
+        before_model_callback=_merging_request,
+        **turns,
+    )
     propose = LlmAgent(
         name="propose",
         model=model,
@@ -311,8 +348,9 @@ def build_agent(model=None, *, plans=None) -> BookingAgent:
     return BookingAgent(
         name="booking_agent",
         scope=scope,
+        merge=merge,
         propose=propose,
         plans=plans,
         cap=proposing_cap(),
-        sub_agents=[scope, propose],
+        sub_agents=[scope, merge, propose],
     )

@@ -1,15 +1,15 @@
-"""The four acts on the event dashboard: every event published, and every reception reported.
+"""The five acts on the event dashboard: every event published, and every reception reported.
 
 The dashboard reads from the beginning, so its history holds the acts' events. Each test
 reads `planning` and `booking` from the beginning, as its own consumer, and polls the
 dashboard's `/history` until each event read there has a published entry, each event of a type
 consumed by the Planner or the Booking agent has a received entry from that component, and a
-channel of the workflow phase, a short-lived client closed before this test, appears among the
+channel of the workflow or wishes phase, a short-lived client closed before this test, appears among the
 receivers of an event read. The test's own reader has a client name of another prefix, so its
 receptions (and those of the reader of an earlier phase) never stand in for a channel's.
 
 The `dashboard` phase runs on the dashboard started with the stack. The `dashboard_replay`
-phase runs on a dashboard started again after the four acts, as a new consumer: its history is
+phase runs on a dashboard started again after the five acts, as a new consumer: its history is
 the broker's history read again, and it comes in time order.
 """
 
@@ -48,11 +48,11 @@ SUBSCRIBED = {
     },
 }
 # The channels opened by `open_channel` in conftest.py (one or more a test, each closed when its
-# test ends). Only the workflow phase opens channels before the dashboard's phases.
+# test ends). Only the workflow and wishes phases open channels before the dashboard's phases.
 TESTS_CLIENT = "IntegrationTests-"
 # The reader below, one a phase: a prefix of its own, so it is never taken for a channel.
 READER_CLIENT = "DashboardReader-"
-# The types received by a channel of the workflow phase: `Channel.listen` in conftest.py subscribes
+# The types received by a channel of the workflow and wishes phases: `Channel.listen` in conftest.py subscribes
 # to `TO_THE_CUSTOMER`, read from customer_channel.py.
 TO_THE_CHANNELS = {
     event_types.TRIP_CREATED,
@@ -102,7 +102,7 @@ async def published_on_planning_and_booking() -> list[WireEvent]:
 
 def missing_from(entries: list[dict], read: list[WireEvent]) -> list[str]:
     """The entries absent from the history: an event's publication, a component's reception of
-    it, and a reception of an event read by a channel of the workflow phase, never by a reader
+    it, and a reception of an event read by a channel of the workflow or wishes phase, never by a reader
     of the dashboard's phases."""
     published = {entry["event"]["id"] for entry in entries if entry["kind"] == "published"}
     receptions = [entry for entry in entries if entry["kind"] == "received"]

@@ -25,6 +25,7 @@ from agentic_eda.broker import EventBroker, WireEvent  # noqa: E402
 from agentic_eda.connect import event_broker  # noqa: E402
 from agentic_eda.publishing import publish_fact  # noqa: E402
 from customer_channel import LISBON, TO_THE_CUSTOMER  # noqa: E402
+from second_thoughts import NEW_WORDS  # noqa: E402
 
 SCRIPTED_LLM = os.environ["SCRIPTED_LLM_URL"]
 PATIENCE = 90  # seconds to wait for one event
@@ -60,24 +61,25 @@ def planner(translation_seconds: float = 0) -> list[dict]:
     ]
 
 
-# The Booking agent's two prompts, `scope.v1.md` and `propose.v1.md`: the scoping prompt by its
-# first sentence, and the proposing prompt by a sentence of today's text alone, so that a request
-# built from an older text finds no rule.
+# The Booking agent's three prompts, `scope.v1.md`, `merge.v1.md` and `propose.v1.md`: the
+# scoping and merge prompts by their first sentences, and the proposing prompt by a sentence of
+# today's text alone, so that a request built from an older text finds no rule.
 SCOPING = "You read the wishes of the parties of a trip"
+MERGING = "You keep the list of the wishes of the parties of a trip"
 PROPOSING = "A wish held by several parties is each party's own"
 
 
-def wish(text: str, *items: int) -> dict:
+def wish(text: str, *items: int, by: list[int], strength: str = "important") -> dict:
     answers = [{"item": n, "applies": n in items, "reason": "as written"} for n in range(1, 6)]
-    return {"wish": text, "scope": "items", "items": answers}
+    return {"wish": text, "asked_by": by, "strength": strength, "scope": "items", "items": answers}
 
 
-# The scripts' wishes, scoped as a careful reader scopes them.
+# The scripts' wishes, read as a careful reader reads them: who asks each, how firm, and where.
 SCOPE = [
-    wish("Anna: I only fly nonstop, the flight we share included.", 1, 3),
-    wish("David: the cheapest fare for my own flights is fine.", 2),
-    wish("A quiet hotel in Madrid.", 4),
-    wish("A hotel with a pool in Lisbon.", LISBON),
+    wish("Anna: I only fly nonstop, the flight we share included.", 1, 3, by=[1], strength="must"),
+    wish("David: the cheapest fare for my own flights is fine.", 2, by=[2]),
+    wish("A quiet hotel in Madrid.", 4, by=[1, 2]),
+    wish("A hotel with a pool in Lisbon.", LISBON, by=[1, 2]),
 ]
 FIRST_FARES = ["1-01a", "2-01a", "3-01a", "4-01a", "5-01a"]  # the first fare of every item
 
@@ -109,6 +111,14 @@ def flights_later(seconds: float) -> list[dict]:
     """The Planner's translation of a flights item, taking the seconds given: the stays' plans
     come first."""
     return [says("planner", [TRANSLATE_FLIGHTS], NO_TRANSLATION, times=None, delay_seconds=seconds)]
+
+
+def merging() -> list[dict]:
+    """The Booking agent's merge rule for the fifth act: Anna's new words, that a stop is fine,
+    withdraw her wish to fly nonstop, `w1`, as a careful reader reads them. It matches the merge
+    request holding her words alone, once."""
+    withdrawn = {"added": [], "changed": [], "withdrawn": ["w1"]}
+    return [calls("booking-agent", [MERGING, NEW_WORDS], "merge", withdrawn)]
 
 
 def booking(proposing_seconds: float = 0) -> list[dict]:
@@ -150,8 +160,18 @@ def unanswered() -> list[dict]:
     return scripted("GET", "/requests")["unanswered"]
 
 
+def holding(prompt: str) -> int:
+    """How many requests of the Booking agent, answered or not, hold a prompt's sentence."""
+    record = scripted("GET", "/requests")
+    return sum(
+        any(prompt in str(message.get("content")) for message in r["messages"])
+        for r in [*record["answered"], *record["unanswered"]]
+        if r["model"] == "booking-agent"
+    )
+
+
 # The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
-TURNS = {("scope",): "scope", ("present", "request_clarification"): "propose"}
+TURNS = {("scope",): "scope", ("merge",): "merge", ("present", "request_clarification"): "propose"}
 
 
 def booking_requests() -> list[str]:

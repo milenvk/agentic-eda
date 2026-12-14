@@ -23,7 +23,7 @@ from travel_agency.events.booking import (
 )
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
-from .agent import PROPOSING_CALLS, SCOPING_CALLS, build_agent, check_route
+from .agent import MERGING_CALLS, PROPOSING_CALLS, build_agent, check_route
 from .trip import Plan, Trip
 
 PLANS = "plans"  # the table of the plans, states created with the Trip
@@ -48,7 +48,8 @@ app = get_fast_api_app(agents_dir=str(Path(__file__).parent), web=False, lifespa
 
 # Everything event-driven about this component: the events consumed and produced, the agent's
 # state with the plans created beside it, and the activator attached to the app hosting it.
-# The limit of model calls is the agent's own: the most of its two turns, added up.
+# The limit of model calls is the agent's own: the most of a merge turn and a proposing turn,
+# added up, the most one activation holds.
 activator = eda.attach(
     app,
     agent,
@@ -73,5 +74,5 @@ activator = eda.attach(
     ),
     state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
     created=eda.created(Plan, table=PLANS),
-    adapter=AdkAdapter(max_llm_calls=SCOPING_CALLS + PROPOSING_CALLS),
+    adapter=AdkAdapter(max_llm_calls=MERGING_CALLS + PROPOSING_CALLS),
 )

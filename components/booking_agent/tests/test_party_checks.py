@@ -6,6 +6,7 @@ clause about one kind of item (the flights, or the hotels) is a wish of its own 
 """
 
 import pytest
+from booking_agent.requirements import coverage
 from conftest import ANNA, BEA, CARL, DAVID, J, P, flights, stay
 from conftest import trip as trip_of
 from coordinator_cases import (
@@ -20,7 +21,7 @@ from coordinator_cases import (
     party_checks,
 )
 from judge import ItemTest, SoftLimit, Wish
-from travel_agency.events.booking import Party
+from travel_agency.events.booking import Everything, Party
 
 
 def named(requirements, *parties: Party):
@@ -147,7 +148,7 @@ def test_a_party_of_two_people_stating_a_wish_together_is_one_check():
 
 
 def test_a_wish_across_the_trip_a_soft_limit_and_a_kept_pick_stay_one_check_each():
-    limit = SoftLimit("the budget", 1, "at_most")
+    limit = SoftLimit("the budget", coverage(Everything(kind="everything")), "at_most")
     kept = Keep("keep item 2", 2, early)
     tests = {n: early for n in (1, 2, 3)}
     found = party_checks(
@@ -308,12 +309,16 @@ COUNTS = {
     "compromise-3": 3,
     "budget-1": 2,
     "budget-2": 1,
+    **{f"owners-{n}": 0 for n in range(1, 7)},
+    **{f"merge-{n}": 0 for n in range(1, 10)},
+    "after-1": 3,
+    "after-2": 3,
 }
 
 
 def test_every_case_has_its_number_of_checks_by_the_rule():
     assert {case.id: len(checks_of(case.id)) for case in CASES} == COUNTS
-    assert sum(COUNTS.values()) == 159
+    assert sum(COUNTS.values()) == 165
 
 
 def test_every_check_of_a_party_tests_the_items_of_its_parties_alone():

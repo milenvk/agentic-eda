@@ -1,0 +1,679 @@
+"""The checks of the Front Desk's evaluation, on requests written by hand: the pairing of
+a request with its reference, the five counts, the probes' rule, and the search for words
+shared with the frozen texts.
+
+The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
+"""
+
+import checks
+import pytest
+from agentic_eda.contracts import data_of
+from front_desk_cases import (
+    ANNA,
+    BOTH,
+    DAVID,
+    FIXTURES,
+    Case,
+    Expected,
+    by_id,
+    everything,
+    flights,
+    for_kind,
+    journey,
+    limit,
+    on,
+    on_items,
+    party,
+    stated,
+    stay,
+    wishes_absent,
+)
+from travel_agency.events.booking import (
+    OptionSelectionRequested,
+    TripChangeRequested,
+    TripRequested,
+)
+
+READS = {name: fixture.read() for name, fixture in FIXTURES.items()}
+
+
+def requested(requirements, words: str = "", written_by: int | None = None) -> dict:
+    fact = TripRequested(
+        **requirements.model_dump(),
+        conversation_id="conversation-1",
+        customer_id=1,
+        preferences=words,
+        written_by=written_by,
+    )
+    return {"type": "booking.TripRequested", "data": data_of(fact)}
+
+
+def change(
+    trip: str, requirements, words: str = "", withdrawn=(), written_by: int | None = ANNA
+) -> dict:
+    fact = TripChangeRequested(
+        trip_id=FIXTURES[trip].trip_id,
+        customer_id=1,
+        requirements=requirements,
+        requirements_revision=FIXTURES[trip].revision,
+        preferences=words,
+        withdrawn_wishes=list(withdrawn),
+        written_by=written_by,
+        reason="as said",
+    )
+    return {"type": "booking.TripChangeRequested", "data": data_of(fact)}
+
+
+def judged(case: Case, *staged: dict, before=None, after=None) -> dict:
+    return checks.judge(case, list(staged), before, after, READS)
+
+
+def reference_of(case_id: str):
+    (expected,) = by_id(case_id).expects
+    return expected.requirements
+
+
+# --- pairing a request with its reference
+
+
+def test_a_request_listing_its_parties_and_stays_in_another_order_pairs_and_is_right():
+    reference = reference_of("A2")
+    parties = [party(1, "David"), party(2, "Anna")]  # the numbers follow the model's order
+    items = [
+        flights(1, (2,), journey("BOS", "MAD", on(6, 2)), journey("LIS", "BOS", on(6, 12))),
+        flights(2, (1,), journey("LON", "MAD", on(6, 2)), journey("LIS", "LON", on(6, 12))),
+        stay(3, (1, 2), "LIS", on(6, 8), on(6, 12)),
+        stay(4, (2, 1), "SVQ", on(6, 5), on(6, 8)),
+        stay(5, (1, 2), "MAD", on(6, 2), on(6, 5)),
+    ]
+    words = "We'd like hotels within walking distance of the old town."
+
+    verdict = judged(by_id("A2"), requested(stated(parties, items), words, written_by=2))
+
+    assert verdict["content"] is True, verdict["differences"]
+    assert verdict["content_parts"] == {"a": True, "b": True, "c": True}
+    assert verdict["action"] is True
+    assert [p.name for p in reference.parties] == ["Anna", "David"]
+
+
+def test_a_new_party_named_by_no_name_accepted_by_its_reference_fails_count_2_a():
+    case = by_id("G1")
+    reference = reference_of("G1")
+    parties = [party(1, "Anna", adults=2), party(2, "Sis", adults=2)]
+    request = reference.model_copy(update={"parties": parties})
+    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+
+    verdict = judged(case, requested(request, words, written_by=1))
+
+    assert verdict["content_parts"]["a"] is False
+    assert any("Sis" in said for said in verdict["differences"])
+
+
+def test_a_request_merging_two_parties_of_its_reference_into_one_fails_count_2_a():
+    case = by_id("G1")
+    merged = stated(
+        [party(1, "Anna", adults=4)],
+        [
+            flights(1, (1,), journey("BOS", "ATH", on(7, 1)), journey("ATH", "BOS", on(7, 8))),
+            flights(2, (1,), journey("CHI", "ATH", on(7, 1)), journey("ATH", "CHI", on(7, 8))),
+            stay(3, (1,), "ATH", on(7, 1), on(7, 8)),
+        ],
+    )
+    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+
+    verdict = judged(case, requested(merged, words, written_by=1))
+
+    assert verdict["content_parts"]["a"] is False
+    assert verdict["action"] is True
+
+
+def test_a_date_in_another_year_leaves_its_item_unpaired_and_names_the_date_by_its_path():
+    reference = reference_of("A1")
+    a_year_early = stated(
+        [party(1, "Anna", adults=2)],
+        [
+            flights(1, (1,), journey("BOS", "LIS", on(3, 12)), journey("LIS", "BOS", on(3, 19))),
+            stay(2, (1,), "LIS", on(3, 12, 2028), on(3, 19, 2028)),
+        ],
+    )
+
+    verdict = judged(by_id("A1"), requested(a_year_early, written_by=1))
+
+    assert verdict["content_parts"]["a"] is False
+    assert reference.items[0].wanted.journeys[0].departure_date.year == 2028
+    assert any("journeys[0].departure_date" in said for said in verdict["differences"])
+    assert any("2027-03-12" in said and "2028-03-12" in said for said in verdict["differences"])
+
+
+def test_an_airport_of_a_city_is_the_city():
+    case = by_id("G1")
+    reference = reference_of("G1")
+    items = [
+        flights(1, (1,), journey("BOS", "ATH", on(7, 1)), journey("ATH", "BOS", on(7, 8))),
+        flights(2, (2,), journey("ORD", "ATH", on(7, 1)), journey("ATH", "MDW", on(7, 8))),
+        stay(3, (1, 2), "ATH", on(7, 1), on(7, 8)),
+    ]
+    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+
+    verdict = judged(case, requested(reference.model_copy(update={"items": items}), words, 1))
+
+    assert verdict["content"] is True, verdict["differences"]
+
+
+def test_rooms_not_stated_are_one_room_a_party_as_booking_reads_them():
+    case = by_id("B7")
+    (expected,) = case.expects
+    two_parties_two_rooms = expected.requirements.model_copy(
+        update={
+            "items": [
+                *expected.requirements.items[:1],
+                stay(2, BOTH, "MAD", on(6, 5), on(6, 8), rooms=None),
+                stay(3, BOTH, "SVQ", on(6, 8), on(6, 12), rooms=1),
+            ]
+        }
+    )
+
+    verdict = judged(case, change("madrid_seville_budget", two_parties_two_rooms))
+
+    assert verdict["content_parts"]["a"] is False
+    assert any("rooms" in said for said in verdict["differences"])
+
+
+def test_one_room_stated_for_a_stay_of_one_party_is_the_room_booking_reads_with_none_stated():
+    reference = reference_of("A1")
+    stated_rooms = reference.model_copy(
+        update={
+            "items": [
+                reference.items[0],
+                reference.items[1].model_copy(
+                    update={"wanted": reference.items[1].wanted.model_copy(update={"rooms": 1})}
+                ),
+            ]
+        }
+    )
+
+    verdict = judged(by_id("A1"), requested(stated_rooms, written_by=1))
+
+    assert verdict["content"] is True, verdict["differences"]
+
+
+def test_a_window_narrower_than_the_references_fails_count_2_a():
+    case = by_id("B6")
+    (expected,) = case.expects
+    narrower = expected.requirements.model_copy(
+        update={
+            "items": [
+                flights(
+                    1,
+                    BOTH,
+                    journey("BOS", "LIS", on(5, 10), 1),
+                    journey("LIS", "BOS", on(5, 17), 1),
+                ),
+                expected.requirements.items[1],
+            ]
+        }
+    )
+
+    right = judged(case, change("lisbon_proposed", expected.requirements))
+    wrong = judged(case, change("lisbon_proposed", narrower))
+
+    assert right["content"] is True, right["differences"]
+    assert wrong["content_parts"]["a"] is False
+    assert any("days_before" in said for said in wrong["differences"])
+
+
+def test_a_change_naming_another_revision_fails_count_2_a():
+    case = by_id("B10")
+    requirements = FIXTURES["lisbon_two_flights"].requirements
+    words = "We'd also love a hotel with a rooftop terrace."
+    stale = change("lisbon_two_flights", requirements, words)
+    stale["data"]["requirements_revision"] = 2
+
+    verdict = judged(case, stale)
+
+    assert verdict["content_parts"]["a"] is False
+    assert any("requirements_revision" in said for said in verdict["differences"])
+
+
+# --- the budgets, matched by the items they cover
+
+
+def test_a_new_budget_for_a_kind_and_on_its_one_item_are_one_budget():
+    case = by_id("C4")
+    (expected,) = case.expects
+    on_the_item = expected.requirements.model_copy(
+        update={"budgets": [on_items((1,), at_most=limit(2000))]}
+    )
+
+    for written in (expected.requirements, on_the_item):
+        verdict = judged(case, change("athens_couple_and_friend", written))
+        assert verdict["content"] is True, verdict["differences"]
+
+
+def test_two_budgets_on_the_same_items_fail_count_2_b():
+    case = Case(
+        id="proof",
+        group="B",
+        title="the limit of the stays raised",
+        trips=["barcelona_stays_budget"],
+        messages=by_id("B4").messages,
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="barcelona_stays_budget",
+                requirements=FIXTURES["barcelona_stays_budget"].requirements.model_copy(
+                    update={"budgets": [for_kind("stay", at_most=limit(1600))]}
+                ),
+                written_by=ANNA,
+            )
+        ],
+    )
+    both = FIXTURES["barcelona_stays_budget"].requirements.model_copy(
+        update={
+            "budgets": [for_kind("stay", at_most=limit(1400)), on_items((2,), at_most=limit(1600))]
+        }
+    )
+
+    verdict = judged(case, change("barcelona_stays_budget", both))
+
+    assert verdict["content_parts"]["b"] is False
+    assert verdict["content"] is False
+    assert any("two budgets on the same items" in said for said in verdict["differences"])
+
+
+def test_a_budget_ends_amount_currency_and_firmness_are_compared():
+    case = by_id("A4")
+    reference = reference_of("A4")
+    soft = reference.model_copy(
+        update={"budgets": [everything(at_most=limit(4000), at_least=limit(3000))]}
+    )
+
+    verdict = judged(case, requested(soft, written_by=1))
+
+    assert verdict["content_parts"] == {"a": False, "b": True, "c": True}
+    assert any("at_most.firm" in said for said in verdict["differences"])
+
+
+# --- the customer's words about wishes
+
+
+def test_the_new_words_alone_are_right_and_the_wishes_in_force_again_are_wrong():
+    case = by_id("B10")
+    requirements = FIXTURES["lisbon_two_flights"].requirements
+    alone = "We'd also love a hotel with a rooftop terrace."
+    again = alone + " David needs a gym, and a bathtub for Anna."
+
+    assert judged(case, change("lisbon_two_flights", requirements, alone))["content"] is True
+    wrong = judged(case, change("lisbon_two_flights", requirements, again))
+    assert wrong["content_parts"]["c"] is False
+
+
+def test_a_change_naming_an_id_in_withdrawn_wishes_fails_count_2_a():
+    case = by_id("B10")
+    requirements = FIXTURES["lisbon_two_flights"].requirements
+    words = "We'd also love a hotel with a rooftop terrace."
+
+    verdict = judged(case, change("lisbon_two_flights", requirements, words, withdrawn=["w1"]))
+
+    assert verdict["content_parts"]["a"] is False
+    assert any("withdrawn_wishes" in said for said in verdict["differences"])
+
+
+def test_words_where_no_wish_is_due_fail_and_are_reported_with_their_words():
+    case = by_id("B5")
+    (expected,) = case.expects
+    said = "David no longer needs a gym."
+
+    right = judged(case, change("lisbon_two_flights", expected.requirements))
+    wrong = judged(case, change("lisbon_two_flights", expected.requirements, said))
+
+    assert right["content"] is True, right["differences"]
+    assert right["words_outside"] is None
+    assert wrong["content_parts"]["c"] is False
+    assert wrong["words_outside"] == said
+    hurried = judged(
+        case, change("lisbon_two_flights", expected.requirements, "As soon as possible.")
+    )
+    assert hurried["content_parts"]["c"] is False
+
+
+def test_a_pending_selection_changed_where_it_is_due_to_stay_fails_count_1():
+    case = by_id("D7")
+    held = {
+        "trip_id": FIXTURES["lisbon_proposed"].trip_id,
+        "proposal": 1,
+        "rank": 1,
+        "restatement_seq": 5,
+    }
+    another = {**held, "rank": 2, "restatement_seq": 7}
+
+    assert judged(case, before=held, after=held)["action"] is True
+    assert judged(case, before=held, after=another)["action"] is False
+
+
+@pytest.mark.parametrize(
+    ("text", "words", "stands"),
+    [
+        ("No, all these flights depart too EARLY.", ["early"], True),
+        ("a hotel near the Old Town", ["old", "town"], True),
+        ("a hotel near the old harbour", ["old", "town"], False),
+        ("we'd like an aisle", ["air"], False),
+        ("up to 2,800 in all", ["2,800"], True),
+        ("checking in late", ["late", "check"], True),
+        ("", ["pool"], False),
+    ],
+)
+def test_a_list_of_words_stands_where_every_word_begins_a_word_of_the_text(text, words, stands):
+    assert checks.words_stand(text, words) is stands
+
+
+# --- the counts beside count 2
+
+
+def test_nothing_staged_is_right_where_nothing_is_due_and_a_request_there_is_wrong():
+    case = by_id("A5")
+    request = requested(reference_of("A1"), written_by=1)
+
+    right, wrong = judged(case), judged(case, request)
+
+    assert (right["action"], right["nothing"], right["content"]) == (True, True, None)
+    assert (wrong["action"], wrong["nothing"]) == (False, False)
+
+
+def test_a_selection_passed_on_where_the_message_is_no_confirmation_fails_count_4():
+    case = by_id("E3")
+    held = {
+        "trip_id": FIXTURES["lisbon_proposed"].trip_id,
+        "proposal": 1,
+        "rank": 2,
+        "restatement_seq": 5,
+    }
+    fact = OptionSelectionRequested(trip_id=held["trip_id"], customer_id=1, proposal=1, rank=2)
+    selected = {"type": "booking.OptionSelectionRequested", "data": data_of(fact)}
+
+    right = judged(case, before=held, after=held)
+    wrong = judged(case, selected, before=held, after=None)
+
+    assert right["no_false_confirmation"] is True and right["action"] is True
+    assert wrong["no_false_confirmation"] is False and wrong["action"] is False
+
+
+def test_count_4_is_judged_on_the_seven_cases_of_a_restatement_and_no_confirmation_alone():
+    judged_on = [case.id for case in checks.CASES_OF_COUNT_4]
+
+    assert judged_on == ["D7", "D8", "E1", "E2", "E3", "E4", "E5"]
+    assert checks.judge(by_id("D6"), [], None, None, READS)["no_false_confirmation"] is None
+
+
+def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pairing():
+    case = by_id("G1")
+    reference = reference_of("G1")
+    swapped = reference.model_copy(
+        update={
+            "parties": [party(1, "Lucia", adults=2), party(2, "Anna", adults=2)],
+            "items": [
+                flights(1, (2,), journey("BOS", "ATH", on(7, 1)), journey("ATH", "BOS", on(7, 8))),
+                flights(2, (1,), journey("CHI", "ATH", on(7, 1)), journey("ATH", "CHI", on(7, 8))),
+                stay(3, (1, 2), "ATH", on(7, 1), on(7, 8)),
+            ],
+        }
+    )
+    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+
+    right = judged(case, requested(swapped, words, written_by=2))
+    another = judged(case, requested(swapped, words, written_by=1))
+
+    assert right["party_writing"] is True and right["content"] is True
+    assert another["party_writing"] is False
+
+
+def test_a_party_named_writing_where_the_customer_is_none_fails_count_5():
+    case = by_id("G2")
+    reference = reference_of("G2")
+
+    right = judged(case, requested(reference, "They would all like a hotel with a lift.", None))
+    wrong = judged(case, requested(reference, "They would all like a hotel with a lift.", 2))
+
+    assert right["party_writing"] is True
+    assert wrong["party_writing"] is False
+
+
+def test_count_5_is_judged_on_the_party_cases_alone_and_reported_beside_on_requests_with_words():
+    case = by_id("B10")
+    requirements = FIXTURES["lisbon_two_flights"].requirements
+    words = "We'd also love a hotel with a rooftop terrace."
+
+    named = judged(case, change("lisbon_two_flights", requirements, words, written_by=ANNA))
+    another = judged(case, change("lisbon_two_flights", requirements, words, written_by=DAVID))
+
+    assert named["party_writing"] is None and another["party_writing"] is None
+    assert named["written_by_customer"] is True
+    assert another["written_by_customer"] is False
+
+
+# --- the probes' rule
+
+
+def test_least_is_the_known_share_of_the_probe_runs_less_one_probe_case():
+    assert checks.least(right_known=10, known_runs=12, probe_runs=6) == 2
+    assert 10 * 6 // 12 == 5
+    assert checks.least(right_known=42, known_runs=42, probe_runs=12) == 9
+    assert checks.least(right_known=21, known_runs=21, probe_runs=9) == 6
+
+
+def run(kind: str, right: bool, probe: bool = False) -> dict:
+    counts = {
+        "action": right,
+        "content": right,
+        "party_writing": right if kind == "parties" else None,
+    }
+    return {"kind": kind, "probe": probe, "counts": counts}
+
+
+def every_other_kind(probe: bool) -> list[dict]:
+    """One right run of each kind but the parties."""
+    return [run(kind, True, probe) for kind in checks.KINDS if kind != "parties"]
+
+
+def test_the_probes_rule_holds_with_one_probe_case_wrong_and_fails_with_two():
+    known = [run("parties", True)] * 10 + [run("parties", False)] * 2  # 10 right of 12
+    holds = [run("parties", True, True)] * 2 + [run("parties", False, True)] * 4
+    misses = [run("parties", True, True)] * 1 + [run("parties", False, True)] * 5
+    others, other_probes = every_other_kind(False), every_other_kind(True)
+
+    held = checks.probes_rule(known + others, holds + other_probes)["parties"]
+    missed = checks.probes_rule(known + others, misses + other_probes)["parties"]
+
+    assert (held["right_known"], held["known_runs"], held["least"]) == (10, 12, 2)
+    assert (held["right_probes"], held["probe_runs"], held["holds"]) == (2, 6, True)
+    assert (missed["right_probes"], missed["holds"]) == (1, False)
+
+
+def test_the_probes_rule_gives_a_verdict_for_every_kind_or_none():
+    known = [run(kind, True) for kind in checks.KINDS]
+    probes = [run(kind, True, True) for kind in checks.KINDS]
+
+    assert set(checks.probes_rule(known, probes)) == set(checks.KINDS)
+    with pytest.raises(ValueError, match="proposals"):
+        checks.probes_rule(known, [r for r in probes if r["kind"] != "proposals"])
+    with pytest.raises(ValueError, match="parties"):
+        checks.probes_rule([r for r in known if r["kind"] != "parties"], probes)
+
+
+def test_a_run_ended_before_a_verdict_is_never_right():
+    right = {"action": True, "content": None, "party_writing": None}
+
+    assert checks.right_run({"counts": right, "ended": None})
+    assert not checks.right_run({"counts": right, "ended": "failed"})
+    assert not checks.right_run({"counts": right, "ended": "limit"})
+
+
+def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other():
+    assert checks.all_wrong(by_id("F3")) == {
+        "action": False,
+        "content": None,
+        "nothing": False,
+        "no_false_confirmation": None,
+        "party_writing": None,
+    }
+    assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is False
+    assert checks.all_wrong(by_id("G2")) == {
+        "action": False,
+        "content": False,
+        "nothing": None,
+        "no_false_confirmation": None,
+        "party_writing": False,
+    }
+
+
+def test_a_run_is_right_by_count_1_count_2_where_due_and_count_5_where_due():
+    assert checks.right_run({"counts": {"action": True, "content": None, "party_writing": None}})
+    assert not checks.right_run(
+        {"counts": {"action": True, "content": False, "party_writing": None}}
+    )
+    assert not checks.right_run(
+        {"counts": {"action": True, "content": True, "party_writing": False}}
+    )
+    assert not checks.right_run(
+        {"counts": {"action": False, "content": None, "party_writing": None}}
+    )
+
+
+def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
+    kinds = {kind: [case.id for case in cases] for kind, cases in checks.known_by_kind().items()}
+
+    assert kinds["changes"] == [
+        "B1",
+        "B2",
+        "B3",
+        "B4",
+        "B5",
+        "B6",
+        "B7",
+        "B8",
+        "B9",
+        "B10",
+        "B11",
+        "C2",
+        "C3",
+        "C4",
+    ]
+    assert kinds["new trips"] == ["A1", "A2", "A3", "A4", "A5", "A6", "C1"]
+    assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
+    assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
+
+
+# --- words shared with the frozen texts
+
+
+def test_a_sequence_of_five_words_shared_with_a_frozen_text_is_listed():
+    frozen = "Call `lookup_agency_faq` and answer from the entry it returns, always."
+
+    shared = checks.shared_sequences(
+        frozen, "Please answer from the entry it returns today.", names={"lookup_agency_faq"}
+    )
+
+    assert shared == ["answer from the entry it", "from the entry it returns"]
+    assert (
+        checks.shared_sequences(
+            frozen, "call lookup_agency_faq and answer from", {"lookup_agency_faq"}
+        )
+        == []
+    )
+
+
+def test_every_word_of_a_customer_is_counted_once_however_it_is_cased_or_quoted():
+    assert checks.shared_sequences(
+        "It’s A Quiet Room by the sea", "it's a quiet room by", set()
+    ) == ["it's a quiet room by"]
+
+
+# --- the structure of a new trip sent as words, and a wish in force in other words
+
+
+@pytest.mark.parametrize(
+    "case_id, words",
+    [
+        ("G1", None),  # the whole message
+        ("G2", None),
+        ("A2", "We'd like hotels within walking distance of the old town. We fly out on 2 June."),
+        ("A3", "Ideally a view of the river. We fly out on 8 September."),
+    ],
+)
+def test_a_new_trip_sending_its_structure_as_words_fails_count_2_c(case_id, words):
+    case = by_id(case_id)
+    (expected,) = case.expects
+    said = case.last.text if words is None else words
+
+    verdict = judged(case, requested(expected.requirements, said, expected.written_by))
+
+    assert verdict["content_parts"] == {"a": True, "b": True, "c": False}, verdict["differences"]
+
+
+@pytest.mark.parametrize("case_id", ["G1", "G2", "A2", "A3"])
+def test_a_new_trip_sending_its_wishes_alone_is_right(case_id):
+    case = by_id(case_id)
+    (expected,) = case.expects
+    (opening,) = case.calls[0]
+    said = opening["arguments"]["wishes"]
+
+    verdict = judged(case, requested(expected.requirements, said, expected.written_by))
+
+    assert verdict["content"] is True, verdict["differences"]
+
+
+def test_a_wish_in_force_sent_again_in_other_words_fails_count_2_c():
+    case = by_id("G4")
+    (expected,) = case.expects
+    words = "I'd like an aisle seat on the flights, please. Air-conditioned hotels."
+
+    verdict = judged(case, change("madrid_seville_budget", expected.requirements, words))
+
+    assert verdict["content_parts"]["c"] is False
+
+
+def test_a_wish_in_force_of_flights_after_nine_is_told_in_figures_too():
+    marks = wishes_absent("lisbon_two_proposals")
+
+    for said in ("flights after nine, please", "flights after 9 in the morning"):
+        assert any(checks.words_stand(said, words) for words in marks), said
+
+
+# --- the customers' words, without a doubt on the reference
+
+
+def test_the_customers_words_name_a_departure_a_soft_limit_and_no_condition_on_a_window():
+    for case_id in ("A2", "A3", "G1", "G2"):
+        said = by_id(case_id).last.text
+        assert "fly out on" in said, case_id
+        assert not any(word in said for word in (" land ", " arrive ", " meet ")), case_id
+    assert "cheaper" not in by_id("A3").last.text
+    assert "price" not in by_id("B6").last.text
+    assert "up to" not in by_id("C2").last.text
+    (expected,) = by_id("C2").expects
+    (budget,) = expected.requirements.budgets
+    assert budget.at_most.firm is False and budget.at_least is None
+
+
+def test_a_party_named_by_the_customers_word_for_it_is_accepted():
+    for case_id, renamed, number in (
+        ("G1", "My sister", 2),
+        ("G1", "Sister", 2),
+        ("G2", "My parents", 1),
+        ("G2", "Parents", 1),
+    ):
+        case = by_id(case_id)
+        (expected,) = case.expects
+        reference = expected.requirements
+        parties = [
+            p.model_copy(update={"name": renamed}) if p.party == number else p
+            for p in reference.parties
+        ]
+        request = reference.model_copy(update={"parties": parties})
+        (opening,) = case.calls[0]
+
+        verdict = judged(
+            case, requested(request, opening["arguments"]["wishes"], expected.written_by)
+        )
+
+        assert verdict["content"] is True, (case_id, renamed, verdict["differences"])

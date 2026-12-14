@@ -1,0 +1,568 @@
+"""The seven tools of the turn other than the trip tools, each called by the scripted model in a
+turn of the running Front Desk, its answer read back from the model's next request (design 06,
+Conversational Tools 1 to 5, 9 and 12):
+
+- `get_trip` and `list_customer_trips` show trips by reference, never by id; a reference of
+  another customer's trip, or a string that is no reference, is a tool message; a `TripsView`
+  that does not answer in time, or answers with an error other than a trip not found, is a
+  tool observation, and the turn goes on;
+- the trip shown to the model holds each budget and each limit passed with its coverage in
+  the form of its key, the budgets of every suggestion too, joins no limit to a budget in
+  force, and numbers no budget; it holds the wishes in force, each under its id;
+  and a plan is shown apart from every option;
+- `lookup_agency_faq` answers with no model call of its own, and states no fee and no term
+  not shown by the agency's messages; `reject_proposal`,
+  `request_inspiration` and `request_support` stage their requests, or stage nothing and say
+  what is wrong.
+"""
+
+import json
+
+import pytest
+import scripted
+from agentic_eda.publishing import derived_id
+from conftest import ANNA, DAVID, SOURCE
+from facts import (
+    TRIP_ID,
+    everything,
+    items,
+    kinds,
+    option,
+    passed,
+    requirements,
+    suggestion,
+    the_picks,
+    wish,
+)
+from front_desk import agent
+from front_desk import trips as shown
+from scripted import call
+from travel_agency.reference import trip_reference
+from trips_read import REFERENCE, budget, limit, plan, proposal, trip_read
+
+RECEIVED = "customer.ChatCustomerReceived"
+SAID = "Hello, a question about my trips."
+
+
+def answer_of(message: dict):
+    """A tool's answer as the model read it: JSON where it is JSON, else the text."""
+    try:
+        return json.loads(message["content"])
+    except json.JSONDecodeError:
+        return message["content"]
+
+
+async def a_turn(talking, *calls, said: str = SAID, id: str = "chat-1") -> list:
+    """One message of Anna's: the scripted model calls the tools given in one response, then
+    answers with text. Returns the tools' answers, in order, as the model read them."""
+    scripted.script(
+        scripted.answers(*calls, last_contains=[said]),
+        scripted.says("Here is what I found."),
+    )
+    await talking.say(ANNA, said, id)
+    await talking.settled()
+    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    first, second = scripted.requests()
+    return [answer_of(m) for m in second["messages"] if m.get("role") == "tool"]
+
+
+def received(talking) -> str:
+    (event,) = talking.broker.of_type(RECEIVED)
+    return event.id
+
+
+def staged(talking, event_type: str) -> list:
+    return [event for event in talking.broker.of_type(event_type)]
+
+
+# --- list_customer_trips and get_trip
+
+
+async def test_list_customer_trips_returns_each_trip_by_its_reference_and_status_with_no_id(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    trips.add(ANNA, 4818, trip_read(trip_id=4818, status="planning"))
+    trips.add(DAVID, 4819, trip_read(trip_id=4819, customer_id=DAVID))
+
+    (listed,) = await a_turn(talking, call("list_customer_trips"))
+
+    assert [(t["trip_reference"], t["status"]) for t in listed["trips"]] == [
+        (REFERENCE, "proposed"),
+        (trip_reference(4818), "planning"),
+    ]
+    text = json.dumps(listed)
+    assert "trip_id" not in text and str(TRIP_ID) not in text and "customer_id" not in text
+    assert listed["trips"][0]["parties"] == ["Anna", "David"]
+    assert [item["item"] for item in listed["trips"][0]["items"]] == [1, 2, 3]
+    assert trips.calls == [("list_customer_trips", ANNA)]
+
+
+async def test_get_trip_shows_the_trip_under_its_reference_with_no_id_and_no_next_number(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, [option(1, the_picks())])]))
+
+    (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    assert trip["trip_reference"] == REFERENCE and trip["status"] == "proposed"
+    for absent in ("trip_id", "customer_id", "next_item", "next_party"):
+        assert absent not in trip
+    (shown_proposal,) = trip["proposals"]
+    assert shown_proposal["proposal_reference"] == f"{REFERENCE}-1"
+    assert [item["item"] for item in trip["items"]] == [1, 2, 3]
+    assert trips.calls == [("get_trip", ANNA, TRIP_ID, False)]
+
+
+async def test_get_trip_with_another_customers_reference_returns_a_tool_message(talking, trips):
+    trips.add(DAVID, TRIP_ID, trip_read(customer_id=DAVID))
+
+    (answer,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    assert answer == {"error": f"No trip of this customer has the reference {REFERENCE}."}
+    assert talking.broker.of_type("customer.ChatFrontDeskSent")
+
+
+async def test_get_trip_with_a_string_that_is_no_reference_returns_a_tool_message(talking, trips):
+    (answer,) = await a_turn(talking, call("get_trip", trip_reference="my Lisbon trip"))
+
+    assert "is no trip reference" in answer["error"]
+    assert trips.calls == []
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [("get_trip", {"trip_reference": REFERENCE}), ("list_customer_trips", {})],
+)
+async def test_a_trips_view_not_answering_in_time_is_a_tool_observation_and_the_turn_goes_on(
+    talking, trips, monkeypatch, tool, arguments
+):
+    monkeypatch.setattr(shown, "TIMEOUT", 0.05)
+    trips.delay = 0.5
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    (answer,) = await a_turn(talking, call(tool, **arguments))
+
+    assert answer == {"error": "TripsView did not answer in time. Try again, or tell the customer."}
+    (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
+    assert sent.data["text"] == "Here is what I found."
+
+
+@pytest.mark.parametrize(
+    "tool,arguments",
+    [
+        ("get_trip", {"trip_reference": REFERENCE}),
+        ("list_customer_trips", {}),
+        ("reject_proposal", {"proposal_reference": f"{REFERENCE}-1", "reason": "No."}),
+        ("request_support", {"summary": "A", "details": "B", "trip_reference": REFERENCE}),
+    ],
+)
+async def test_a_trips_view_error_other_than_a_trip_not_found_is_a_tool_observation(
+    talking, trips, tool, arguments
+):
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, [])]))
+    trips.failure = shown.Unread("the store is not reachable")
+
+    (answer,) = await a_turn(talking, call(tool, **arguments))
+
+    assert answer == {
+        "error": "TripsView could not read the trip now. Try again, or tell the customer."
+    }
+    assert "has the reference" not in json.dumps(answer)
+    (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
+    assert sent.data["text"] == "Here is what I found."
+    assert talking.broker.of_type("booking.ProposalRejectionRequested") == []
+    assert talking.broker.of_type("support.SupportRequested") == []
+
+
+async def test_the_trip_shown_holds_a_limit_passed_by_its_coverage_and_numbers_no_budget(
+    talking, trips
+):
+    """An earlier proposal passed the soft limit on the stays, a budget no longer in force; the
+    budgets in force are one for everything and one stored on items 5, 4, 5."""
+    earlier = option(1, the_picks(), broken=[passed(kinds("stay", "stay"), 800, 70)])
+    trips.add(
+        ANNA,
+        TRIP_ID,
+        trip_read(
+            budgets=[budget(everything(), at_most=limit(3000)), budget(items(5, 4, 5), limit(900))],
+            proposals=[proposal(1, [earlier])],
+        ),
+    )
+
+    (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    assert [b["covers"] for b in trip["budgets"]] == [
+        {"kind": "everything"},
+        {"kind": "items", "items": [4, 5]},
+    ]
+    (limit_passed,) = trip["proposals"][0]["options"][0]["broken_limits"]
+    assert limit_passed["covers"] == {"kind": "kinds", "kinds": ["stay"]}
+    assert (limit_passed["end"], limit_passed["limit"]["amount"]) == ("at_most", "800.00")
+    for budget_shown in trip["budgets"]:
+        assert set(budget_shown) == {"covers", "at_most", "at_least"}
+    assert "budget" not in json.dumps(trip["proposals"])
+
+
+def with_budgets(*budgets):
+    """The requirements of `facts`, with the budgets given."""
+    return requirements().model_copy(update={"budgets": list(budgets)})
+
+
+async def test_the_budgets_of_every_suggestion_are_shown_in_the_form_of_their_key(talking, trips):
+    """A proposal's suggestion and the open question's suggestion each carry whole
+    requirements, a budget among them stored on items 5, 4, 5."""
+    stored_so = budget(items(5, 4, 5), limit(900))
+    offered = suggestion("Cheaper stays", "Stays under 900 USD.", with_budgets(stored_so))
+    question = {
+        "requirements_revision": 1,
+        "cause": "firm budget not met",
+        "items": [2],
+        "question": "May the stays cost more?",
+        "suggestions": [offered.model_dump(mode="json")],
+    }
+    trips.add(
+        ANNA,
+        TRIP_ID,
+        trip_read(
+            proposals=[proposal(1, [], suggestions=[offered])],
+            clarification=question,
+        ),
+    )
+
+    (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    (in_proposal,) = trip["proposals"][0]["suggestions"]
+    (in_question,) = trip["clarification"]["suggestions"]
+    for shown_suggestion in (in_proposal, in_question):
+        (shown_budget,) = shown_suggestion["requirements"]["budgets"]
+        assert shown_budget["covers"] == {"kind": "items", "items": [4, 5]}
+        assert shown_suggestion["label"] == "Cheaper stays"
+    assert trip["clarification"]["question"] == "May the stays cost more?"
+
+
+async def test_the_trip_shown_holds_the_wishes_in_force_each_under_its_id(talking, trips):
+    wishes = [
+        wish("w1", "a quiet room", by=[ANNA, DAVID], items=[2, 3], strength="must"),
+        wish("w2", "no early starts", by=[DAVID], strength="nice to have"),
+    ]
+    trips.add(ANNA, TRIP_ID, trip_read(wishes=wishes))
+
+    (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    assert trip["wishes"] == [
+        {
+            "id": "w1",
+            "words": "a quiet room",
+            "asked_by": ["Anna", "David"],
+            "applies_to": {"kind": "items", "items": [2, 3]},
+            "strength": "must",
+        },
+        {
+            "id": "w2",
+            "words": "no early starts",
+            "asked_by": ["David"],
+            "applies_to": {"kind": "trip"},
+            "strength": "nice to have",
+        },
+    ]
+    assert [(item["item"], item["wishes"]) for item in trip["items"]] == [
+        (1, []),
+        (2, ["w1"]),
+        (3, ["w1"]),
+    ]
+
+
+async def test_plans_asked_for_are_shown_apart_from_every_option(talking, trips):
+    """A plan recorded last for an item may answer an earlier revision's brief: it is
+    shown under its own key, as found and not proposed, and no proposal's options change."""
+    options = [option(1, the_picks())]
+    alternative = {"rank": 1, "note": "found by an earlier planning"}
+    trips.add(
+        ANNA,
+        TRIP_ID,
+        trip_read(proposals=[proposal(1, options)], plans=[plan(2, [alternative])]),
+    )
+
+    (with_plans,) = await a_turn(
+        talking, call("get_trip", trip_reference=REFERENCE, include_plans=True)
+    )
+
+    (found,) = with_plans["found_by_planning"]
+    assert found == {
+        "item": 2,
+        "alternatives": [alternative],
+        "unavailable_reason": None,
+        "note": None,
+    }
+    assert "plans" not in with_plans
+    assert (
+        with_plans["proposals"]
+        == shown.shown_trip(trip_read(proposals=[proposal(1, options)]))["proposals"]
+    )
+    assert trips.calls == [("get_trip", ANNA, TRIP_ID, True)]
+
+
+# --- lookup_agency_faq
+
+
+async def test_the_faq_returns_the_entry_of_a_known_question_with_no_model_call_of_its_own(
+    talking,
+):
+    (answer,) = await a_turn(talking, call("lookup_agency_faq", question="How much baggage?"))
+
+    assert answer.startswith("Baggage:")
+    assert len(scripted.requests()) == 2  # the turn's own two, and none of the tool's
+
+
+async def test_the_faq_says_so_when_it_holds_no_entry(talking):
+    (answer,) = await a_turn(talking, call("lookup_agency_faq", question="Do you sell umbrellas?"))
+
+    assert answer == "The agency's FAQ holds no entry on that question."
+
+
+def test_the_faq_states_no_fee_of_the_agency():
+    """No fee exists anywhere in the system, and no total holds one."""
+    for _, entry in agent.FAQ:
+        assert "USD" not in entry and not any(character.isdigit() for character in entry)
+        assert "service fee of" not in entry
+
+
+async def test_the_faq_on_cancellations_names_the_stays_terms_and_nothing_of_the_flights(talking):
+    """A proposal shows the cancellation terms of each stay, and not the flights' fare rules."""
+    (answer,) = await a_turn(talking, call("lookup_agency_faq", question="Can I cancel?"))
+
+    assert answer.startswith("Cancellation:")
+    assert "stay" in answer
+    for unsaid in ("ticket", "flight", "fare"):
+        assert unsaid not in answer.lower()
+
+
+# --- reject_proposal
+
+
+async def test_reject_proposal_stages_the_rejection_with_the_trip_the_proposal_and_the_reason(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, [option(1, the_picks())])]))
+
+    (answer,) = await a_turn(
+        talking,
+        call("reject_proposal", proposal_reference=f"{REFERENCE}-1", reason="Show me others."),
+    )
+
+    (rejection,) = staged(talking, "booking.ProposalRejectionRequested")
+    assert rejection.data == {
+        "trip_id": TRIP_ID,
+        "customer_id": ANNA,
+        "proposal": 1,
+        "reason": "Show me others.",
+    }
+    assert answer["passed_on"].startswith(f"The rejection of proposal {REFERENCE}-1 is passed on")
+
+
+ANNAS = trip_reference(4818)  # a trip of Anna's, holding one proposal
+
+
+NO_PROPOSAL_REFERENCE = (
+    "is no proposal reference. A proposal reference is a trip reference, a dash and the "
+    "proposal's number, such as ABC234-2."
+)
+
+
+@pytest.mark.parametrize(
+    "reference,error",
+    [
+        (f"{REFERENCE}-1", f"No proposal of this customer has the reference {REFERENCE}-1."),
+        (f"{ANNAS}-2", f"No proposal of this customer has the reference {ANNAS}-2."),
+        (f"{ANNAS}-0", f"'{ANNAS}-0' {NO_PROPOSAL_REFERENCE}"),
+        ("option 2 of the first one", f"'option 2 of the first one' {NO_PROPOSAL_REFERENCE}"),
+    ],
+)
+async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_nothing(
+    talking, trips, reference, error
+):
+    """Proposal 1 of David's trip; proposal 2 of Anna's trip, which holds one; a number held by
+    no proposal; and a string that is no reference."""
+    trips.add(DAVID, TRIP_ID, trip_read(customer_id=DAVID, proposals=[proposal(1, [])]))
+    trips.add(ANNA, 4818, trip_read(trip_id=4818, proposals=[proposal(1, [])]))
+
+    (answer,) = await a_turn(
+        talking, call("reject_proposal", proposal_reference=reference, reason="No.")
+    )
+
+    assert answer == {"error": error}
+    assert staged(talking, "booking.ProposalRejectionRequested") == []
+
+
+# --- request_inspiration
+
+
+@pytest.mark.parametrize(
+    "origin,budget_usd,wrong",
+    [
+        ("unknown", 2000, "origin"),
+        ("", 2000, "origin"),
+        ("n/a", 2000, "origin"),
+        ("TBD", 2000, "origin"),
+        ("?", 2000, "origin"),
+        ("New York", 0, "budget"),
+    ],
+)
+async def test_request_inspiration_refuses_a_placeholder_origin_and_a_budget_of_zero(
+    talking, origin, budget_usd, wrong
+):
+    (answer,) = await a_turn(
+        talking,
+        call(
+            "request_inspiration",
+            origin=origin,
+            preferences="somewhere warm",
+            budget_usd=budget_usd,
+        ),
+    )
+
+    assert wrong in answer["error"]
+    assert staged(talking, "destination.InspirationRequested") == []
+
+
+async def test_three_inspiration_calls_of_one_response_stage_three_requests_of_their_own(talking):
+    asked = [
+        call("request_inspiration", origin="New York", preferences=kind, budget_usd=2000)
+        for kind in ("beaches", "mountains", "old towns")
+    ]
+
+    answers = await a_turn(talking, *asked)
+
+    requests = staged(talking, "destination.InspirationRequested")
+    anchor = received(talking)
+    conversations = [derived_id(SOURCE, anchor, "conversation", n) for n in range(3)]
+    assert [r.data["conversation_id"] for r in requests] == conversations
+    assert [r.data["preferences"] for r in requests] == ["beaches", "mountains", "old towns"]
+    assert {r.data["customer_id"] for r in requests} == {ANNA}
+    assert all(answer["passed_on"] for answer in answers)
+
+
+# --- request_support
+
+
+async def test_request_supports_ticket_id_is_generated_from_the_turn_and_holds_no_customer_id(
+    talking,
+):
+    await a_turn(
+        talking,
+        call("request_support", summary="A refund", details="The second stay was cancelled."),
+    )
+
+    (ticket,) = staged(talking, "support.SupportRequested")
+    expected = "sup-" + derived_id(SOURCE, received(talking), "support.ticket", 0)
+    assert ticket.data == {  # a trip of none is left out of the event's data
+        "ticket_id": expected,
+        "customer_id": ANNA,
+        "summary": "A refund",
+        "details": "The second stay was cancelled.",
+    }
+
+
+async def test_request_support_on_a_trip_of_another_customer_stages_nothing(talking, trips):
+    trips.add(DAVID, TRIP_ID, trip_read(customer_id=DAVID))
+
+    (answer,) = await a_turn(
+        talking,
+        call("request_support", summary="A refund", details="Hm.", trip_reference=REFERENCE),
+    )
+
+    assert answer == {"error": f"No trip of this customer has the reference {REFERENCE}."}
+    assert staged(talking, "support.SupportRequested") == []
+
+
+async def test_request_support_on_the_customers_own_trip_names_the_trip(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    await a_turn(
+        talking,
+        call("request_support", summary="A refund", details="Hm.", trip_reference=REFERENCE),
+    )
+
+    (ticket,) = staged(talking, "support.SupportRequested")
+    assert ticket.data["trip_id"] == TRIP_ID
+
+
+def test_the_tools_are_the_twelve_of_design_06_by_name():
+    """Design 06, Conversational Tools 1 to 12."""
+    assert set(agent.tools.tools) == {
+        "lookup_agency_faq",
+        "list_customer_trips",
+        "get_trip",
+        "request_inspiration",
+        "request_support",
+        "request_trip",
+        "change_trip",
+        "take_suggestion",
+        "reject_proposal",
+        "propose_selection",
+        "confirm_selection",
+        "read_earlier_messages",
+    }
+
+
+def test_each_tool_staging_a_request_runs_alone_and_no_reading_tool_does():
+    """A tool reading and then staging, or setting the pending selection, runs alone."""
+    tools = agent.tools.tools
+    assert {name for name, tool in tools.items() if tool.sequential} == {
+        "request_inspiration",
+        "request_support",
+        "reject_proposal",
+        "request_trip",
+        "change_trip",
+        "take_suggestion",
+        "propose_selection",
+        "confirm_selection",
+    }
+
+
+# --- the client of TripsView, over MCP
+
+
+async def test_the_client_reads_both_tools_over_mcp_and_a_trip_not_found_is_a_lookup_error():
+    from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server = MCPServer("TripsView")
+
+    @server.tool()
+    async def get_trip(customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
+        if customer_id != ANNA:
+            raise ToolError(f"customer {customer_id} has no trip {trip_id}")
+        return {"trip_reference": trip_reference(trip_id), "include_plans": include_plans}
+
+    @server.tool()
+    async def list_customer_trips(customer_id: int) -> dict:
+        return {"trips": [{"trip_reference": REFERENCE}]}
+
+    client = shown.TripsViewClient(server)
+
+    assert await client.get_trip(ANNA, TRIP_ID, True) == {
+        "trip_reference": REFERENCE,
+        "include_plans": True,
+    }
+    assert await client.list_customer_trips(ANNA) == {"trips": [{"trip_reference": REFERENCE}]}
+    with pytest.raises(LookupError, match=f"customer {DAVID} has no trip {TRIP_ID}"):
+        await client.get_trip(DAVID, TRIP_ID)
+
+
+async def test_the_client_raises_another_error_of_trips_view_as_unread_and_not_as_not_found():
+    from mcp.server import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    server = MCPServer("TripsView")
+
+    @server.tool()
+    async def get_trip(customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
+        raise ToolError("the store is not reachable")
+
+    client = shown.TripsViewClient(server)
+
+    with pytest.raises(shown.Unread, match="the store is not reachable") as raised:
+        await client.get_trip(ANNA, TRIP_ID)
+    assert not isinstance(raised.value, LookupError)

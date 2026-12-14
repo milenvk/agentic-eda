@@ -4,6 +4,7 @@ table of how a turn ends is driven by calls of the Trip's operations, and each e
 one event of the turn, with the cause filled by code. Every expected value is written by hand.
 Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027."""
 
+import re
 import signal
 from datetime import timedelta
 
@@ -21,6 +22,7 @@ from test_combinations import NO_VALID
 from travel_agency.events.booking import (
     BrokenLimit,
     ClarificationRequested,
+    Everything,
     ProposalReady,
     ProposalRejected,
     TripRequestRejected,
@@ -39,6 +41,8 @@ from trips import (
     rejected,
     requested,
 )
+
+EVERYTHING = Everything(kind="everything")
 
 
 class Clock:
@@ -129,7 +133,7 @@ def test_a_valid_combination_ends_in_the_models_proposal():
     assert [first.total, second.total] == [usd("550.00"), usd("700.00")]
     assert first.broken_limits == []
     assert second.broken_limits == [
-        BrokenLimit(budget=1, end="at_most", limit=usd(600), by=usd("100.00"))
+        BrokenLimit(covers=EVERYTHING, end="at_most", limit=usd(600), by=usd("100.00"))
     ]
     flights_pick, stay_pick = second.picks
     assert (flights_pick.item, flights_pick.offered) == (1, FASTER.offered)
@@ -153,7 +157,7 @@ def test_a_valid_combination_ends_in_codes_proposal_when_the_turn_is_unanswered(
     )
     assert [i.gives_up for i in ready.itineraries] == [[], [], []]
     assert [i.broken_limits for i in ready.itineraries][2] == [
-        BrokenLimit(budget=1, end="at_most", limit=usd(600), by=usd("100.00"))
+        BrokenLimit(covers=EVERYTHING, end="at_most", limit=usd(600), by=usd("100.00"))
     ]
     assert ready.suggestions == [] and trip.status == "proposed"
 
@@ -298,23 +302,23 @@ FIRM = {
     "two firm limits each passed by every combination, a trip's and its flights'": (
         [1, 2, 3, 4],
         (
-            "the firm highest total of the trip, 1,200.00 USD, at 1,300.00 USD; the firm highest "
-            "total of the flights, 650.00 USD, at 720.00 USD"
+            "the firm highest total of the whole trip, 1,200.00 USD, at 1,300.00 USD; the firm "
+            "highest total of the flights, 650.00 USD, at 720.00 USD"
         ),
         (
-            "The highest total of the trip raised from 1,200.00 USD to 1,300.00 USD; the highest "
-            "total of the flights raised from 650.00 USD to 720.00 USD."
+            "The highest total of the whole trip raised from 1,200.00 USD to 1,300.00 USD; the "
+            "highest total of the flights raised from 650.00 USD to 720.00 USD."
         ),
     ),
     "two firm limits each met by some combination and by none together": (
         [1, 2, 3, 4],
         (
             "the firm lowest total of the stays, 700.00 USD, at 690.00 USD; the firm highest total "
-            "of the trip, 1,400.00 USD, at 1,410.00 USD"
+            "of the whole trip, 1,400.00 USD, at 1,410.00 USD"
         ),
         (
             "The lowest total of the stays lowered from 700.00 USD to 690.00 USD; the highest "
-            "total of the trip raised from 1,400.00 USD to 1,410.00 USD."
+            "total of the whole trip raised from 1,400.00 USD to 1,410.00 USD."
         ),
     ),
 }
@@ -344,6 +348,18 @@ def test_no_combination_within_the_firm_limits_ends_in_the_models_question_with_
     asked = trip.request_clarification("Could the budget move?", ["S1"])
     assert (asked.cause, asked.items) == ("firm budget not met", items)
     assert [s.summary for s in asked.suggestions] == [moved]
+
+
+def test_the_models_request_names_each_firm_limit_passed_by_what_its_budget_covers():
+    name = "two firm limits each passed by every combination, a trip's and its flights'"
+    requirements, plans, _ = NO_VALID[name]
+    trip, _ = proposing(requirements, plans)
+    said = " ".join(requests_module.propose_request(trip).split())
+    assert (
+        "passes the firm highest total of the whole trip, 1,200.00 USD, at 1,300.00 USD; the firm "
+        "highest total of the flights, 650.00 USD, at 720.00 USD"
+    ) in said
+    assert not re.search(r"budget \d", said)  # a budget is named by what it covers
 
 
 def test_a_firm_limit_never_reads_as_nothing_found():
@@ -485,8 +501,8 @@ def test_present_refuses_every_bad_option_with_its_reasons_by_the_trips_own_chec
             "night is 2027-03-10"
         ),
         (
-            "option 5: budget 2 (item 2) sums to 500.00 USD, 50.00 USD above its firm highest "
-            "total of 450.00 USD"
+            "option 5: the budget on item 2 sums to 500.00 USD, 50.00 USD above its firm "
+            "highest total of 450.00 USD"
         ),
         "option 6: the customer rejected this combination: too dear",
     ]
@@ -599,7 +615,7 @@ def test_combining_refuses_to_run_while_an_answer_is_awaited_or_a_scope_is_due()
     with pytest.raises(RuntimeError, match="an answer is awaited"):
         trip.combine([])
     texted = Trip(trip_id=2)
-    texted.open(requested(ROUND.model_copy(update={"preferences": "a quiet hotel"})))
+    texted.open(requested(ROUND, preferences="a quiet hotel"))
     with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
         texted.combine([])
 
@@ -630,7 +646,9 @@ def test_combining_plans_lapsed_items_again_once_then_proposes_from_the_plans_at
 NEW_WORDING = (
     "Wishes of the parties for this item:\n{applying}\n\n"
     "The parties state no wish for this item.\n\n"
-    "Wishes judged over the whole trip:\n{across}\n"
+    "Wishes judged over the whole trip:\n{across}\n\n"
+    "{wish}, a must\n\n"
+    "{wish}, nice to have\n"
 )
 
 

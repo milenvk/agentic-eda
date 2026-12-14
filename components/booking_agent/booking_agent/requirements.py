@@ -13,6 +13,12 @@ twelve, each with the whole requirements computed for it and checked by the rule
 request before it is listed, and each listed only when it changes an item's brief or a limit.
 A soft limit raised is never listed: an option passing it is already a tradeoff, and taking
 that option plans nothing.
+
+A budget has no number. No two budgets of a trip cover the same items (`checks.py`), so what a
+budget covers names it. One key serves as a budget's identity (`coverage`): its kind, with its
+kinds or items sorted and each taken once, however `covers` writes them. `budget_name` writes
+the name from the key in the party language, `budget_on` finds a budget by the key, and the
+rule of one budget on any set of items compares keys as well as the items covered.
 """
 
 from collections.abc import Callable, Iterator, Sequence
@@ -21,7 +27,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from travel_agency.events.booking import Budget, Suggestion, TripItem, TripRequirements
+from travel_agency.events.booking import (
+    Budget,
+    Covers,
+    Suggestion,
+    TripItem,
+    TripRequirements,
+    Wish,
+)
 from travel_agency.events.planning import Money
 
 from .timeline import DAY, End, closure, links, links_of, own_window, window
@@ -30,6 +43,10 @@ MAX_WINDOW = 3  # days each way from the day asked for
 AT_MOST_LISTED = 12
 
 Limit = Literal["at_most", "at_least"]
+
+# A budget's key: its kind, with its kinds or items sorted and each taken once, as
+# ("items", (4, 5)) for a budget written on items 5, 4 and 4. A tuple, so it hashes.
+Coverage = tuple[Literal["everything", "kinds", "items"], tuple[str | int, ...]]
 
 
 @dataclass(frozen=True)
@@ -65,9 +82,9 @@ class FewerRooms:
 
 @dataclass(frozen=True)
 class MovedLimit:
-    """One end of a budget moved to an amount."""
+    """One end of a budget moved to an amount, the budget known by its key (`coverage`)."""
 
-    budget: int  # the budget's position in the requirements, from 1
+    coverage: Coverage
     end: Limit
     amount: Decimal
 
@@ -81,10 +98,9 @@ class MovedLimits:
 
 @dataclass(frozen=True)
 class WithoutWish:
-    """The parties' free text without one of the wishes scoped from it."""
+    """One wish in force withdrawn by its id: the requirements stay as they are."""
 
-    wishes: tuple[str, ...]  # the wishes scoped from the free text, as recorded, in order
-    wish: int  # the place of the wish left out, from 0
+    wish: str  # the wish's id
 
 
 Change = Shift | WiderJourney | WiderStayEnd | FewerRooms | MovedLimits | WithoutWish
@@ -120,15 +136,15 @@ def revised(requirements: TripRequirements, change: Change) -> TripRequirements:
         case MovedLimits(moves=moves):
             budgets = list(requirements.budgets)
             for move in moves:
-                budget = budgets[move.budget - 1]
+                place = budgets.index(budget_on(requirements, move.coverage))
+                budget = budgets[place]
                 limit = getattr(budget, move.end)
                 amount = Money(amount=move.amount, currency=limit.amount.currency)
                 at = limit.model_copy(update={"amount": amount})
-                budgets[move.budget - 1] = budget.model_copy(update={move.end: at})
+                budgets[place] = budget.model_copy(update={move.end: at})
             return requirements.model_copy(update={"budgets": budgets})
-        case WithoutWish(wishes=wishes, wish=wish):
-            kept = [text for place, text in enumerate(wishes) if place != wish]
-            return requirements.model_copy(update={"preferences": "; ".join(kept)})
+        case WithoutWish():
+            return requirements
     raise TypeError(f"no such change: {change!r}")
 
 
@@ -189,47 +205,54 @@ def _wider_end(item: TripItem, end: End) -> TripItem:
     return _wanted(item, earliest_check_out=low, latest_check_out=high)
 
 
-def changes_a_brief_or_a_limit(before: TripRequirements, after: TripRequirements) -> bool:
+def changes_a_brief_or_a_limit(
+    before: TripRequirements, after: TripRequirements, withdrawn: Sequence[str] = ()
+) -> bool:
     """Whether a change of requirements changes an item's brief, or a limit: the items as
-    wanted, with their parties and their own wishes; the parties' free text, since taking a
-    change of it means scoping again; or a budget."""
-    return (
-        before.items != after.items
-        or before.preferences != after.preferences
-        or before.budgets != after.budgets
-    )
+    wanted, with their parties; a wish withdrawn, since its items lose it (every item, for a
+    wish judged across the trip); or a budget."""
+    return bool(withdrawn) or before.items != after.items or before.budgets != after.budgets
 
 
 def suggestions(
     requirements: TripRequirements,
     *,
-    wishes: Sequence[str],
+    wishes: Sequence[Wish],
     nearest_sums: Sequence[Decimal] | None,
     check: Callable[[TripRequirements], str | None],
 ) -> list[Suggestion]:
     """The list of suggestions, in its fixed order, at most twelve.
 
-    `wishes` are the wishes scoped from the free text, as recorded, in order. `nearest_sums`
-    holds each budget's sum for the nearest combination, given when no combination is valid
-    for the firm limits. `check` holds the rules of a request: None when requirements pass
-    them, otherwise the reason. A suggestion failing them, changing no brief and no limit, or
-    equal to one listed before it is not listed.
+    `wishes` are the wishes in force, in order. `nearest_sums` holds each budget's sum for the
+    nearest combination, given when no combination is valid for the firm limits. `check` holds
+    the rules of a request: None when requirements pass them, otherwise the reason. Every
+    suggestion states its ids withdrawn: the one id of the wish left out, and none for any
+    other. A suggestion failing the rules, changing no brief and no limit, or equal to one
+    listed before it in its requirements and its ids withdrawn is not listed.
     """
     listed: list[Suggestion] = []
     for label, summary, change in _candidates(requirements, wishes, nearest_sums):
         after = revised(requirements, change)
-        if not changes_a_brief_or_a_limit(requirements, after) or check(after) is not None:
+        withdrawn = [change.wish] if isinstance(change, WithoutWish) else []
+        if not changes_a_brief_or_a_limit(requirements, after, withdrawn):
             continue
-        if any(earlier.requirements == after for earlier in listed):
+        if check(after) is not None:
             continue
-        listed.append(Suggestion(label=label, summary=summary, requirements=after))
+        if any(
+            earlier.requirements == after and earlier.withdrawn_wishes == withdrawn
+            for earlier in listed
+        ):
+            continue
+        listed.append(
+            Suggestion(label=label, summary=summary, requirements=after, withdrawn_wishes=withdrawn)
+        )
         if len(listed) == AT_MOST_LISTED:
             break
     return listed
 
 
 def _candidates(
-    requirements: TripRequirements, wishes: Sequence[str], nearest_sums: Sequence[Decimal] | None
+    requirements: TripRequirements, wishes: Sequence[Wish], nearest_sums: Sequence[Decimal] | None
 ) -> Iterator[tuple[str, str, Change]]:
     if nearest_sums is not None:
         moved = moved_limits(requirements, nearest_sums)
@@ -267,36 +290,36 @@ def _candidates(
                 label = f"A day more either way to {verb} at stay {item.item}"
                 summary = f"Stay {item.item} may {verb} from {first} to {last}."
                 yield label, summary, WiderStayEnd(item.item, end)
-    for place, text in enumerate(wishes):
-        label = f"Without the wish: {text}"
-        summary = f'The parties\' wishes without "{text}".'
-        yield label, summary, WithoutWish(tuple(wishes), place)
+    for wish in wishes:
+        label = f"Without the wish: {wish.words}"
+        summary = f'The parties\' wishes without "{wish.words}".'
+        yield label, summary, WithoutWish(wish.id)
 
 
 def moved_limits(requirements: TripRequirements, sums: Sequence[Decimal]) -> MovedLimits:
     """Every firm limit passed by a combination's sums, each moved to its sum: a highest total
     raised, a lowest total lowered."""
     moves = []
-    for position, (budget, total) in enumerate(zip(requirements.budgets, sums, strict=True), 1):
+    for budget, total in zip(requirements.budgets, sums, strict=True):
         most, least = budget.at_most, budget.at_least
         if most is not None and most.firm and total > most.amount.amount:
-            moves.append(MovedLimit(position, "at_most", total))
+            moves.append(MovedLimit(coverage(budget.covers), "at_most", total))
         if least is not None and least.firm and total < least.amount.amount:
-            moves.append(MovedLimit(position, "at_least", total))
+            moves.append(MovedLimit(coverage(budget.covers), "at_least", total))
     return MovedLimits(tuple(moves))
 
 
 def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[str, str]:
     said = []
     for move in moved.moves:
-        budget = requirements.budgets[move.budget - 1]
+        budget = budget_on(requirements, move.coverage)
         limit = getattr(budget, move.end)
         currency = limit.amount.currency
         end = "highest" if move.end == "at_most" else "lowest"
         verb = "raised" if move.end == "at_most" else "lowered"
         said.append(
             (
-                f"the {end} total of {covering_words(budget, requirements)}",
+                f"the {end} total of {budget_name(budget.covers)}",
                 verb,
                 money_words(limit.amount.amount, currency),
                 money_words(move.amount, currency),
@@ -312,15 +335,54 @@ def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[st
     return label, summary[0].upper() + summary[1:] + "."
 
 
-def covering_words(budget: Budget, requirements: TripRequirements) -> str:
-    """What a budget covers, in words: the trip, a kind, or the items by number."""
-    covers = budget.covers
+def coverage(covers: Covers) -> Coverage:
+    """A budget's key: its kind, with its kinds or items sorted and each taken once. The key
+    reads no item of the trip, so a budget on the stays and a budget on the items of the stays
+    have two keys; the rule of one budget on any set of items refuses a trip holding both."""
     if covers.kind == "everything":
-        return "the trip"
+        return ("everything", ())
     if covers.kind == "kinds":
+        return ("kinds", tuple(sorted(set(covers.kinds))))
+    return ("items", tuple(sorted(set(covers.items))))
+
+
+def budget_name(covers: Covers) -> str:
+    """A budget's name: its key (`coverage`) in words. "the whole trip"; "the flights", "the
+    stays", or "the flights and the stays"; or its items, "item 5" or "items 4 and 5", those
+    absent from the trip too, since a reason may name a budget naming one. No two keys have one
+    name, and a trip holds no two budgets on the same items, so the name names one budget."""
+    return _named(coverage(covers))
+
+
+def _named(key: Coverage) -> str:
+    kind, parts = key
+    if kind == "everything":
+        return "the whole trip"
+    if kind == "kinds":
         names = {"flights": "the flights", "stay": "the stays"}
-        return " and ".join(names[kind] for kind in sorted(covers.kinds))
-    return items_words(sorted(covered(budget, requirements)))
+        return " and ".join(names[part] for part in parts)
+    return items_words(list(parts))
+
+
+def budget_on(requirements: TripRequirements, key: Coverage) -> Budget:
+    """The budget of the requirements whose coverage has the key given, however its `covers`
+    orders or repeats its kinds or items. Raises `ValueError` where no budget has the key."""
+    for budget in requirements.budgets:
+        if coverage(budget.covers) == key:
+            return budget
+    raise ValueError(f"no budget on {_named(key)}")
+
+
+def limit_passed(budget: Budget, end: Limit, amount: Decimal) -> str:
+    """A firm limit passed by a combination, named by its budget, with the combination's sum:
+    "the firm highest total of the stays, 500.00 USD, at 580.00 USD"."""
+    limit = getattr(budget, end)
+    currency = limit.amount.currency
+    said = "highest" if end == "at_most" else "lowest"
+    return (
+        f"the firm {said} total of {budget_name(budget.covers)}, "
+        f"{money_words(limit.amount.amount, currency)}, at {money_words(amount, currency)}"
+    )
 
 
 def items_words(items: list[int]) -> str:

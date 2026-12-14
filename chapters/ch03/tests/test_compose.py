@@ -119,6 +119,7 @@ def test_one_demo_service_runs_each_act():
         "demo-change": ["python", "change_of_mind.py"],
         "demo-redelivered": ["python", "redelivered_request.py"],
         "demo-rejected": ["python", "rejected_request.py"],
+        "demo-wishes": ["python", "second_thoughts.py"],
     }
     for command in acts.values():
         assert (CHAPTER / command[1]).is_file()

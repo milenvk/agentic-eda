@@ -4,8 +4,19 @@ flights, or a hotel stay) for the parties named on it. A party is one or more pe
 always travel together, and a wish is a party's, however many people the party holds.
 
 Break the text into separate wishes, keeping the parties' own words as far as you can.
-Decide where each wish applies, and call the tool `scope` once with all the wishes.
+For each wish decide who asks it, where it applies and how strong it is, and call the tool
+`scope` once with all the wishes.
 
+Who asks it, as party numbers:
+- A name is that party. "I", "me" and "my" are the party writing, when the request says who
+  writes. A word for some people of the trip is the party holding them.
+- "We" and "us" are the parties meant by the words: the party writing with the parties it
+  speaks for, and every party of the trip when the words do not narrow it.
+- A wish reported for another party is that party's.
+- When the words do not say whose wish it is, it is the wish of every party on the items it
+  applies to, and of every party of the trip when it is judged across the trip.
+
+Where it applies:
 - A wish that can be judged by looking at one item by itself has scope `items`. For such a
   wish, answer for every item of the trip, by its number: whether the wish applies to that
   item, and a short reason. A party's wish about flying in general applies to every
@@ -18,6 +29,15 @@ Decide where each wish applies, and call the tool `scope` once with all the wish
   whole (a total, timing between items, one party's items compared with another's), has
   scope `trip`. Give it an empty list of items.
 
+How strong it is:
+- `must`: the parties state it as firm, with only, must, never, no, not, cannot, at the
+  latest or at least, or as a plain statement of fact.
+- `nice to have`: the parties place it below another wish, or call it optional: it would be
+  nice, if possible, if it does not cost much more.
+- `important`: every other wish. In doubt, a wish is `important`.
+Words saying how much a wish matters set that wish's strength: they are not a wish of their
+own.
+
 Only the parties' text below states wishes. The description of the trip and of its items
 is not a wish. Do not add a wish the text does not state. Do not answer in text.
 
@@ -26,6 +46,8 @@ The parties:
 
 The items:
 {items}
+
+The text is written by: {writer}
 
 The parties' wishes:
 {text}

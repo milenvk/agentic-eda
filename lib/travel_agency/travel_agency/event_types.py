@@ -22,3 +22,17 @@ TRIP_ACTION_REFUSED = "booking.TripActionRefused"
 # planning: the request for a plan of one item, written by whoever asks, and its answer
 PLAN_REQUESTED = "planning.PlanRequested"
 PLAN_PROPOSED = "planning.PlanProposed"
+
+# customer: a customer's message on the web chat, its storing by the Front Desk, and the Front
+# Desk's message to the customer
+CHAT_CUSTOMER_SENT = "customer.ChatCustomerSent"
+CHAT_CUSTOMER_RECEIVED = "customer.ChatCustomerReceived"
+CHAT_FRONT_DESK_SENT = "customer.ChatFrontDeskSent"
+
+# destination: a request for destination ideas, written by whoever asks, and its answer
+INSPIRATION_REQUESTED = "destination.InspirationRequested"
+SUGGESTION_PACK_READY = "destination.SuggestionPackReady"
+
+# support: a customer's request for help, written by whoever asks, and its resolution
+SUPPORT_REQUESTED = "support.SupportRequested"
+SUPPORT_TICKET_RESOLVED = "support.SupportTicketResolved"

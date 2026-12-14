@@ -19,6 +19,7 @@ from customer_channel import (
     ANSWER_WITHIN,
     CUSTOMER_ID,
     LISBON,
+    ON_LISBON,
     SOURCE,
     Conversation,
     hang_up,
@@ -38,7 +39,6 @@ from travel_agency.events.booking import (
     TripItinerary,
 )
 
-LISBON_BUDGET = 1  # the place of the Lisbon limit among the trip's budgets, from 0
 STEP = 100  # USD: the customer raises the limit by whole hundreds
 
 
@@ -47,13 +47,13 @@ def raise_by(ready: ProposalReady) -> int | None:
     with a hotel with a pool in Lisbon passes the limit, rounded up to the next hundred (the
     least, where several options have one). A model may leave the pool out of every option
     passing the limit: the script then says so and takes the option passing it by the least.
-    None when no option passes the limit."""
-    number = LISBON_BUDGET + 1  # a proposal numbers the trip's budgets from 1
+    None when no option passes the limit. A limit passed names its budget by what the budget
+    covers, so the Lisbon limit is the one on the stay in Lisbon alone."""
     passing = [
         (broken.by.amount, with_a_pool(option))
         for option in ready.itineraries
         for broken in option.broken_limits
-        if broken.budget == number and broken.end == "at_most"
+        if broken.covers == ON_LISBON and broken.end == "at_most"
     ]
     if not passing:
         return None
@@ -90,13 +90,15 @@ def raised(created: TripCreated, ready: ProposalReady, by: int) -> TripChangeReq
     """The whole requirements with the Lisbon limit raised by the amount given, read from the
     revision answered by the proposal: a change names the revision read when it was composed."""
     requirements = created.requirements.model_copy(deep=True)
-    limit = requirements.budgets[LISBON_BUDGET].at_most
-    limit.amount.amount += Decimal(by)
+    (lisbon,) = [b for b in requirements.budgets if b.covers == ON_LISBON]
+    lisbon.at_most.amount.amount += Decimal(by)
     return TripChangeRequested(
         trip_id=ready.trip_id,
         customer_id=CUSTOMER_ID,
         requirements=requirements,
         requirements_revision=ready.requirements_revision,
+        preferences="",
+        withdrawn_wishes=[],
         reason=reason(by),
     )
 

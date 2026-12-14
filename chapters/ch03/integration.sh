@@ -21,9 +21,10 @@ finish() {
 }
 trap finish EXIT
 
-# Run the tests carrying one marker: a phase of the gate.
+# Run the tests carrying one marker: a phase of the gate. Its summary names every test with
+# its outcome (`-rA`), so the output shows which tests ran.
 phase() {
-    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -p no:cacheprovider -m "$1"
+    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
 }
 
 # Wait until a container's log holds a line, or give up after two minutes. A third argument
@@ -67,13 +68,16 @@ wait_until_subscribed audit-consumer AuditConsumer
 # its subscription line shows it is up before the tests read its history.
 wait_until_subscribed event-dashboard "EventDashboard-[0-9a-f]\{8\}"
 
-echo "== the four acts"
+echo "== Acts 1 to 4 of the trip workflow"
 phase workflow
 
-echo "== every event of the four acts on the dashboard, published and received"
+echo "== Act 5: second thoughts on the wishes"
+phase wishes
+
+echo "== every event of the five acts on the dashboard, published and received"
 phase dashboard
 
-echo "== the four acts replayed by a dashboard started after them, in time order"
+echo "== the five acts replayed by a dashboard started after them, in time order"
 # A new container has a new client name and a fresh log, so it reads the broker's history from
 # the beginning as a new consumer, and the wait below reads its own subscription line alone.
 before=$(replicas_of event-dashboard)

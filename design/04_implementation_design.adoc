@@ -28,8 +28,9 @@ what any agentic event-driven application needs and what only a travel agency ne
   adapter loading nothing, the agent activator with its LangGraph, ADK, and plain-function
   adapters, the ADK face (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
   the `eda` face imported by a developer, the `console` event renderer, and `reports`, the
-  receive report written by the Kafka adapter (Topic Mapping, below). Added in their
-  chapters: the PydanticAI and CrewAI adapters (ch 4), the LlamaIndex adapter,
+  receive report written by the Kafka adapter (Topic Mapping, below). Held already and first
+  used by the application in ch 4: the PydanticAI adapter and context-prefix matching. Added in their
+  chapters: the CrewAI adapter (ch 4), the LlamaIndex adapter,
   `SemanticViewStore`, and `BlobStore` (ch 6), the bound
   publish tools and the transactional `LaneInbox` with its interrupting lane drains (ch 7), the scheduler, the outbox,
   and the remaining stores (ch 7 to 10), the replay module (ch 7), the supplier client's
@@ -63,7 +64,11 @@ aggregate and the aggregate's operations (the Booking agent's Trip, in
 tools, its supplier clients, its store schema. The test: would another component have to
 import this module to exchange events with this one? If yes it is shared; if no it is the
 component's, and putting it in `travel_agency` would publish an implementation detail as if
-it were a contract. An event class is the contract; the model behind it is not.
+it were a contract. An event class is the contract; the model behind it is not. A stored
+state is its owner's as well: a component reading another's stored state through `StateView`
+reads plain values, as `ChatChannel` reads the Front Desk's `Customer` and `Message`, or
+declares reading classes of its own, proved by a suite against the owner's code, as
+`TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
 
 The dependency runs one way. `travel_agency` and every component import `agentic_eda`, and
 `agentic_eda` imports neither. The rule is kept by construction, not by review: the
@@ -151,15 +156,16 @@ class EventBroker(Protocol):
   event. Extension values are `str | int | bool` because the spec allows integer and boolean
   extensions and a producer outside the book may send one; the book's own are strings.
 * Deferred capabilities carried by the frozen surface: `attributes` is exercised from ch 2
-  (CloudEvents, `correlationid`, `causationid`, and `partitionkey`), and the `"<context>.*"`
-  context prefix is taught in ch 4. One shared `_handlers_for(event_type)` matcher across
-  `KafkaEventBroker` and `InMemoryBroker` resolves exact `event_type` matches and the context
-  prefix from ch 1. Ch 1's chapter code uses neither `attributes` nor
+  (CloudEvents, `correlationid`, `causationid`, and `partitionkey`), and one shared
+  `_handlers_for(event_type)` matcher across `KafkaEventBroker` and `InMemoryBroker`, held by
+  the library already and first used with a prefix by the application in ch 4, resolves exact `event_type`
+  matches and the `"<context>.*"` context
+  prefix. Ch 1 code uses neither `attributes` nor
   wildcards, and the adapter underneath is already the production-shaped one (one topic per
   context, per-key lanes): ch 1 prints none of its internals, so nothing in the chapter changes
-  when they are taught. Through ch 3 the application's components subscribe by exact event
-  type only: the audit consumer subscribes to each type by its constant until ch 4 switches
-  on `"<context>.*"`. The event dashboard, a tool beside the application
+  when they are taught. Through ch 3 no subscription of the application names a prefix: the audit
+  consumer subscribes to each type by its constant until ch 4 switches on `"<context>.*"`.
+  The event dashboard, a tool beside the application
   (`components/event_dashboard/DESIGN.adoc`), subscribes by context in every chapter.
 * The port has no subscription mode. A component is one consumer group under its own name:
   its replicas share its subscription, and every other component receives every event
@@ -312,8 +318,10 @@ only SQL written in a component.
   holding each value under its key, with the same JSON type, at the top of their documents,
   in creation order;
   with `last`, only the newest `last` of them, still in creation order, so a reader asks for
-  the end of a long list without a range (`find(customer_id=..., last=20)`, the Front Desk's
-  latest messages; `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
+  the end of a long list without a range (`find(customer_id=..., last=n)`, the Front Desk's
+  window of a turn: the latest 20 messages up to its own, with every message of the
+  Front Desk after it, `06_customer_relations.adoc`, What a model turn answers and reads;
+  `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
   the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
   committed plans only, so a plan staged by the reading activation is handed to it
   directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
@@ -481,22 +489,27 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   conditions, all of an aggregate's events on one topic (`05_data_consistency_and_state_model.adoc`). Ch 1 shows the mapping in one listing
   and says why in one sentence; the record key is null until the ch 2 practical introduces
   `partitionkey`.
-* **Context-prefix subscription** (in the shared matcher from ch 1, taught in ch 4):
-  `"<context>.*"` subscribes to every event
-  type of one context, which is one topic. `AuditConsumer` subscribes to eight prefixes from ch 4
-  (the seven business contexts and `system`), so every domain event and every `system` event
-  lands in the audit log, a type added in a later chapter included. The receive reports are not
-  among them: `log` is never one of its prefixes, since a report records a delivery, not a fact
-  of the business or of the platform. The Kafka
+* **Context-prefix subscription** (held by the library, first used by the application in ch 4): `"<context>.*"`
+  subscribes to every event type of one context, which is one topic. `AuditConsumer`
+  subscribes by a setting of the chapter's compose file, `AUDIT_CONTEXTS`, a list of contexts
+  separated by commas. Set, it subscribes to one prefix for each context named and to no
+  exact type, so every event of those contexts lands in the audit log, a type added in a later
+  chapter included: ch 4 names the five contexts holding an event type, and a later chapter
+  adds the contexts brought by it, eight in all, `system` among them. `log` is never one of
+  them, since a receive report records a delivery, not a fact of the business or of the
+  platform. Unset, through ch 3, it
+  subscribes to each type by its constant, so the consumer of Chapters 1 to 3 is unchanged.
+  A name that is no context of the event-type constants stops it at start with an error
+  naming it. The Kafka
   adapter resolves a prefix to its topic by name, as `topic_for` resolves an exact type, so the
   topic list is fixed when the subscription is made, and the dead-letter topics
   (`dlq.<context>`) and Kafka's internal topics are never matched. The port has no
   subscribe-all (`"*"`): it would need a pattern subscription over
   topics and a rule for a topic found after the subscriber started (measured: a
-  subscriber starting at `"now"` lost the first two seconds of a new topic), and the eight
-  prefixes give the audit consumer the same events without either. Every other consumer of the
-  application, the ch 6 `Observer` included, subscribes by exact event type, so a consumer's
-  inputs are a list open to a reader's check. The event dashboard, a tool beside the
+  subscriber starting at `"now"` lost the first two seconds of a new topic), and one prefix a
+  context gives the audit consumer the same events without either. Every other consumer, the
+  ch 6 `Observer` included, subscribes by exact event type, so a consumer's inputs are a list
+  open to a reader's check. The event dashboard, a tool beside the
   application, subscribes in every chapter to the prefixes named by its `DASHBOARD_CONTEXTS`
   and to `"log.*"`.
   Through ch 3 the adapter subscribes to the context topics behind exact subscribed types and
@@ -947,9 +960,9 @@ model an adapter concern. The activator owns five things.
    may run is the operation's own rule, and a model may call several in one response. An
    operation's tool ends its turn after the calls of that response have run, also with no
    event, when its operation returns none (the
-   Booking agent's `Trip.scope`, which records state only), after which the activation's code
-   goes on: one activation may hold a scoping turn, facts answered by code, and a proposing
-   turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
+   Booking agent's `Trip.scope` and `Trip.merge`, which record state only), after which the
+   activation's code goes on: one activation may hold a merge turn, facts answered by code,
+   and a proposing turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
    or `booking.ProposalRejected` together with the `planning.PlanRequested` events caused by it, from
    the one activation committing the Trip, and consumes none of its own facts, so no request
    reaches the Trip between a fact and its planning (`05_data_consistency_and_state_model.adoc`,
@@ -998,8 +1011,8 @@ model an adapter concern. The activator owns five things.
 ** *Framework adapters*, one module each under `agentic_eda.activator.adapters`, selected by
    the module of the agent object's class or of one of its bases, so a developer's own
    subclass of a framework's agent class is matched too (`langgraph`, `google.adk`, or a
-   plain coroutine function through ch 3; `pydantic_ai` and `crewai` from ch 4; `llama_index`
-   from ch 6), so no
+   plain coroutine function through ch 3; `pydantic_ai`, held by the library already and first
+   used in ch 4; `crewai` in ch 4; `llama_index` from ch 6), so no
    framework is imported until it is matched and a
    component's image still carries only its own. The frameworks disagree on exactly two
    things, how an agent is invoked and how its answer is read out of the result, so an
@@ -1038,7 +1051,7 @@ model an adapter concern. The activator owns five things.
   experimental flag, off by default). Each such tool hands its operation's returned event to
   `answer` and sets ADK's `skip_summarization`, which ends the LLM's turn without another
   call, since nothing said after the decision is read; the tool of an operation
-  returning no event (`Trip.scope`) sets it too, ending its turn with no event (without it ADK
+  returning no event (`Trip.scope`, `Trip.merge`) sets it too, ending its turn with no event (without it ADK
   calls the model again); a second call in one response runs too, and is accepted or refused
   by its operation's own rule; and a tool returns the library's `Refused` or a validation
   error to the LLM as the tool's result. The second are the framework's own tools, written in
@@ -1056,9 +1069,9 @@ model an adapter concern. The activator owns five things.
   library sets no limit of LLM calls, since its uses are not known: the ADK adapter takes one
   as an option (`AdkAdapter(max_llm_calls=...)`), handed to `attach` through its `adapter`
   parameter, and with none ADK's own `RunConfig` default of five hundred stands. The Booking
-  agent attaches with a limit of six calls an activation, shared by its two turns and the sum of
-  their most: its dispatch stops a turn at its third refused call, without an error, so each
-  turn makes at most three calls. An LLM that keeps calling tools past the limit fails its
+  agent attaches with a limit of six calls an activation, the most of a merge turn and a
+  proposing turn added up, the most one activation holds: its dispatch stops a turn at its
+  third refused call, without an error, so each turn makes at most three calls. An LLM that keeps calling tools past the limit fails its
   activation and the event is redelivered (`llama3.2` did exactly that in testing, under a
   limit of ten), with nothing committed or published, code's facts included
 
@@ -1169,18 +1182,18 @@ promised.
    An agent's framework session is its private
    working memory and the activation's trace, never an aggregate's state. The Booking agent's
    ADK session, keyed by the trip like every activation's, accumulates each activation's events
-   as the trip's reasoning trace. Its two `LlmAgent` sub-agents, `scope` (the tool
-   `Trip.scope`) and `propose` (the tools `Trip.present` and `Trip.request_clarification`),
-   are each sent a text built for every activation from the Trip loaded by the activator,
+   as the trip's reasoning trace. Its three `LlmAgent` sub-agents, `scope` (the tool
+   `Trip.scope`), `merge` (the tool `Trip.merge`), and `propose` (the tools `Trip.present`
+   and `Trip.request_clarification`), are each sent a text built for every activation from the Trip loaded by the activator,
    which is ch 6's stateless rule applied to a
    framework that would otherwise re-send the history. Whatever event activated the agent, a
-   request of either model holds the text built for it and no event's payload, and
+   request of any of the three holds the text built for it and no event's payload, and
    `include_contents="none"` alone does not give that: it drops earlier turns only, and ADK
    still sends the current input, set by the adapter to the activating event's whole
-   JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the two agents
-   has a `before_model_callback` replacing, in the request, only the content of the
+   JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the three
+   sub-agents has a `before_model_callback` replacing, in the request, only the content of the
    activating event with the text built by one function of the component,
-   `scope_request(requirements)` or `propose_request(trip)`, the latter reading the proposing
+   `scope_request(trip)`, `merge_request(trip)`, or `propose_request(trip)`, the last reading the proposing
    turn opened by `combine` (the plans drawn on, the cause found by code, and the catalogue)
    (Prompts as Configuration, below). ADK runs the callback before every model call of the turn, and from
    the second call on the request also holds the model's earlier calls of the turn and their
@@ -1368,14 +1381,16 @@ code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
 files are the Planner's, for its two model steps (the translation and the ranking), and
-the Booking agent's three, each at `v1`: `scope.v1.md` for the scoping turn,
+the Booking agent's four, each at `v1`: `scope.v1.md` for the scoping turn (the first
+reading of the wishes), `merge.v1.md` for the merge turn (new words of a change),
 `propose.v1.md` for the proposing turn, and `item_wishes.v1.md`, the template holding the two
-headings of an item's preferences text (the wishes applying to this item, numbered, or the
-sentence that none applies; then the wishes judged across the whole trip, numbered), so that
-no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
+headings of an item's preferences text (the words of the wishes applying to this item,
+numbered, or the sentence that none applies; then the words of the wishes judged across the
+whole trip, numbered) and the label carried after its words by a must or a nice to have, so
+that no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
 `DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
 as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
-`requests.py` holds `scope_request`, `propose_request`, the composition of an item's
+`requests.py` holds `scope_request`, `merge_request`, `propose_request`, the composition of an item's
 preferences text, and the catalogue as text, each alternative under a code
 `<item>-<two digits>` and each of its fares under that code and a letter
 (`<item>-<two digits><letter>`), the codes named by the model, so
@@ -1417,8 +1432,9 @@ last, so that every provider's prefix cache matches the longest unchanged run of
 Inside the variable text, the data of the decision goes last, nearest the
 answer: the proposing prompt ends on the catalogue, since every option is composed from the
 fares of its alternatives and their dates, and the parties, the budgets, the items, the parties'
-wishes as they wrote them, the wishes as scoped, the suggestions, and code's combinations
-already priced come before it. A model reads the same words differently under another
+words about their wishes in the order said, the wishes in force (each under its id, with its
+strength, the parties asking it, and its items), the suggestions, and code's
+combinations already priced come before it. A model reads the same words differently under another
 order, so a reordering is measured by the component's eval (the Booking agent's
 `evals/coordinator_eval.py`) like any other new version. A
 measurement is a same-day A/B on the eval's cases, the baseline commit against the
@@ -1567,8 +1583,9 @@ what each agent requires of a model, and which models were measured on which ste
   for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
   tell, and starts. The Planner refuses to start with no model named (`PLANNER_MODEL` or
-  `LLM_MODEL`) and on a route without `response_format`, and the Booking agent with no model
-  named (`BOOKING_MODEL` or `LLM_MODEL`); each checks its model, never its fallback. The
+  `LLM_MODEL`) and on a route without `response_format`, the Booking agent with no model
+  named (`BOOKING_MODEL` or `LLM_MODEL`), and `FrontDesk` with no model named
+  (`FRONT_DESK_MODEL` or `LLM_MODEL`); each checks its model, never its fallback. The
   check is a lookup and not an observation: an argument listed for a route may still be
   left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
@@ -1602,7 +1619,8 @@ what each agent requires of a model, and which models were measured on which ste
   model: a dead first model costs its retries on each call, which is ch 11's subject. When that fails
   too, or none is set, the Booking agent and the Planner answer by their rule and say in the
   answer that the wishes were not weighed: the scoping turn records the whole text as one
-  wish judged across the trip; the proposing turn presents the combinations computed by
+  wish judged across the trip, asked by every party, `important`; the merge turn leaves the
+  wishes as code left them and records the new words, if any, as one such wish; the proposing turn presents the combinations computed by
   code, their rationale saying that they were chosen by rule, or asks code's question; the
   Planner,
   when its translation fails, writes no filter and no order key and still asks for the
@@ -1626,7 +1644,12 @@ what each agent requires of a model, and which models were measured on which ste
   list of flights and a list of stays, never one list holding either, and `change_trip`
   takes one list for each kind of change, any of them empty), so two tools state a trip and
   change one. Values of one shape share a parameter with an enum (a budget for everything,
-  for the flights, or for the stays). The contracts keep their unions, built by code. Where
+  for the flights, or for the stays). A budget on items takes two forms, each one shape: a
+  budget on one item stated on that item's own entry, an optional `budget` and a plain value,
+  with the item's number written by code; and a budget on items of the trip naming them by
+  number, in a parameter of its own, `change_trip`'s `set_item_budgets`. So the model writes
+  an item's number only where the item has one, and no parameter chooses which budget list
+  applies. The contracts keep their unions, built by code. Where
   a model must pick among things listed by code, it names them by their codes, as the
   proposing turn names fares and suggestions. A tool's code builds the event and hands
   it to the activation; the model never writes an event. The active set of an agent stays
@@ -1641,9 +1664,11 @@ What each agent asks of its model, and its largest request:
 | Agent | What it asks | Its largest request
 
 | Booking agent (ADK)
-| Two turns, each ended by one accepted call of an operation with arguments holding lists of
-  objects: the scoping turn's `scope` (each wish with its items; the tool ends its turn and
-  adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
+| Three turns, each ended by one accepted call of an operation with arguments holding lists of
+  objects: the scoping turn's `scope` (each wish with the parties asking it, its strength,
+  and its items; the tool ends its turn and adds no event), the merge turn's `merge` (the
+  wishes added, the wishes changed under their ids, and the ids withdrawn; the tool ends its
+  turn and adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
   for every item by its code, with what it gives up, and up to five suggestions named by
   their codes) or `request_clarification` (a question, and suggestions named by their codes).
   A turn ends at its first accepted call of an operation; a response holding no tool call, or a
@@ -1652,7 +1677,8 @@ What each agent asks of its model, and its largest request:
 | The proposing request: about 15,400 input tokens for the 82 alternatives measured, each of
   one fare; with fares, at its cap of 150, up to about 68,500 input tokens; with room for an
   answer of 16,000 tokens. A later request of a turn holds the first and the refusals
-  answered. A scoping request is about 1,300 input tokens.
+  answered. On Anna and David's trip a scoping request is about 2,300 input tokens, and a
+  merge request of one new sentence about 3,300.
 
 | Planner (LangGraph)
 | At most two steps per item, the translation and the ranking (none for a single row), each a structured answer through
@@ -1664,7 +1690,8 @@ What each agent asks of its model, and its largest request:
 
 | `FrontDesk` (PydanticAI)
 | Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
-| The latest 20 messages of the customer and the turn's tools.
+| The turn's window of messages (the latest 20 messages up to its own, with every message of
+  the Front Desk after it) and the turn's tools.
 |===
 
 *Which models were measured on which step* (2026-12-06, on the trip of Anna and David,
@@ -1935,6 +1962,45 @@ five items, with the answers fixed in code before any run):
   the outside customer's own word is translated at the front desk. The measurement showed no
   harm to the first option and better honesty. The scoping and proposing prompts, their tools'
   words, the suggestions' summaries, and the Planner's rationales now say "parties" too.
+* *Structured wishes* (2026-12-13 and 2026-12-14, Claude Haiku 5.5). The texts of the scoping,
+  merge, and proposing turns and the template of an item's wishes were written on 2026-12-13 by
+  the model designing the change, Claude Fable 5.2, before any case or probe, and amended on the
+  same day, before any run (the rule showing the writer's line, and the merge
+  prompt's rules for an item new or changed and for a wish applying to no item any more). The
+  label of strength in a plan request's words, on the Planner alone: the 34 plan requests of the
+  evaluation holding a must or a nice to have, planned once with the label and once without,
+  gave a sum over the cases of the largest count of checks met by a valid combination of 147
+  with the labels and 146 without (one case moved, from 9 to 10), and no check of a must lost,
+  so the labels were kept by the rule fixed before the run (no lower than without, less 2, and
+  no must lost). This measures the label on Booking's plan requests, one plan a request; the
+  Planner's own 43 cases, stating every must in its own words with no label, measure the Planner
+  on unlabelled musts and say nothing of the label. Booking as committed before the change and
+  as changed, on the same plans, 66 runs each (the 36 runs of the base and hard cases, and the
+  reopened and lapsed cases three times each), and as changed the 17 new cases three times each
+  and 16 probes written blind five times each, read by limits fixed before the run, each of them
+  stopping the change: who asks a wish and its strength right in 20 of 20 base runs judged,
+  against at least five in six (a base run is judged where its wishes apply rightly, and 4 of 24
+  were not); the first readings on who asks 16 of 18, against at least 15; the merges 27 of 27,
+  against at least 22; the probes 76 of 80, against at least 68; after a party leaving or a wish
+  withdrawn, 0 of 6 runs with a wrong first option or an option giving up a wish no longer in
+  force, against at most 1; and the first option right in 36 and 36 of 36 runs and in 24 and 25
+  of the 30 reopened and lapsed runs, against no more than 2 fewer as changed. Reported with no
+  limit: the scope right by the strict judge in 18 and 20 of 24; the twelve earlier probes 60 of
+  60 on both; no first option giving up a must kept by some valid trip, in 72 runs; the options
+  honest in 169 of 200 and 184 of 218, every option honest in 52 and 47 runs, a drop of five:
+  six cases losing one run each, and one case gaining one. The runs cost about 1.47 USD (0.19
+  for the Planner, 1.28 for Booking). As a disclosure of the blind control: of the texts' cue
+  words of strength, "only", "must", "never", "no", "not", and "cannot" stand in 1 to 7 of the
+  49 cases each and "no" in one probe, "would be nice" in one case, and "at the latest", "at
+  least", "if possible", and "if it does not cost much more" in none; the pronouns deciding who
+  asks ("I", "me", "my", "we", "us") stand in most cases, "we" in 30; no sentence of the texts
+  of six words or more stands in a case or a probe. Who asks was read right for 166 of 170
+  reference wishes and the strength for 163 of 170, and over the wishes decided by no cue word
+  of the texts, 82 of 86 and 153 of 160. The new cases and their reference readings were written
+  after the texts by an agent with sight of them; the probes, by a fresh agent from a brief of
+  its own, with no sight of the texts or the cases, the brief sharing no run of six words or
+  more with the texts outside the rule of where a wish applies (six runs within it, words of the
+  shipped rule).
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -2043,14 +2109,23 @@ sent no context size, and a proposing request is cut with no error.
   `depends_on` with `condition: service_completed_successfully`. A demo
   script is a service of its own under the `demo` profile, one per act (`demo`,
   `demo-change`, and so on), run in the `python.Dockerfile` image with the chapter's
-  directory mounted. The event dashboard is a service of its own, `event-dashboard`, under the
+  directory mounted; the image holds LiteLLM too, the model client of ch 4's goal-prompted
+  customer script. From ch 3 on, every date sent to the running stack by an act, a scripted
+  rule, a goal file, or a test of the chapter's gate is computed from the day of the run, and
+  none of them reads the simulated world or rests on an amount of one day: the simulators' dice
+  are seeded by the calendar date, so a trip's offers and prices differ from one day to the
+  next. A script or a test of the stack reads events, the stores, and the simulators' public
+  routes, and imports neither `supplier_world` nor a simulator; an act ends on a fact (an
+  approval, a proposal) and never on an amount, and an amount in a goal file is a liking; and a
+  step resting on a price states its amount with a margin holding on every day, and asserts its
+  premise on the plans of its own run. Ch 2's suite of the Planner against the simulators keeps
+  fixed dates and reads the simulated world. The event dashboard is a service of its own, `event-dashboard`, under the
   `dashboard` profile in every chapter's compose file and in the starter's, its port published
   as `127.0.0.1:8088:8000` (on this machine only, since the page shows whole payloads); every
   component and every demo script service carries `REPORT_RECEIVED_EVENTS: "1"`, and the audit
   consumer does not, since it is not drawn. Every long-running service carries
-  `restart: on-failure` from ch 1, in
-  the chapters' compose files and in the shared fragments (this is not a
-  book on operations). A component
+  `restart: on-failure` from ch 1, in the chapters' compose files and in the shared fragments
+  (this is not a book on operations). A component
   ending its process on a stopped delivery loop (Subscription Mechanics, above) therefore
   comes back by itself. The policy is never put on a one-shot service (a `<component>-prepare`
   step, a demo script): a failing one-shot service would otherwise run again without end.
@@ -2063,8 +2138,9 @@ sent no context size, and a proposing request is cut with no error.
   `compose.yaml` and the shared fragments and fails where a long-running service lacks the
   policy or a one-shot service carries it.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
-  image with the three shared packages, used by demo scripts, the replay script, the suites
-  of `travel_agency` and `supplier_world`, and chapter-level tests; and
+  image with the three shared packages and LiteLLM (the model client of ch 4's customer
+  script), used by demo scripts, the replay script, the suites of `travel_agency` and
+  `supplier_world`, and chapter-level tests; and
   `agentic_eda.Dockerfile`, the image with the library alone and its `adk` extra, used by
   the library's suite.
 * `.env` at the repository root: one required file of reader configuration for the whole
@@ -2111,17 +2187,21 @@ sent no context size, and a proposing request is cut with no error.
      its subscription and the first run of the tests does not matter for completeness. The
      script still waits for its subscription line before that run, as for the components',
      since the line shows the dashboard is up before the tests read its history. The
-     `dashboard` marker runs right after the `workflow` one and polls the dashboard's
+     `dashboard` marker runs right after the `wishes` one and polls the dashboard's
      `/history` until every event on `planning` and `booking` has its published entry and
      its expected receptions. The script then recreates the dashboard's container, waits for
      its new subscription line, and runs the `dashboard_replay` marker: the same check on a
-     dashboard started after the four acts, as a new consumer replaying the broker's history,
+     dashboard started after the five acts, as a new consumer replaying the broker's history,
      and `/history` in time order (`components/event_dashboard/DESIGN.adoc`, Tests).
      `tests-integration` and the shared components carry `REPORT_RECEIVED_EVENTS: "1"`, so the
      test client's own receptions are reported too.
-  ** The tests stand in for the customer channel, as the demo scripts do. They load the
-     simulator's rules, publish and read through the port, and read the store and the audit
-     record. A request no rule answers is refused by the simulator and listed for the test.
+  ** Through ch 3 the tests take the customer channel's place, as the demo scripts do. From
+     ch 4 the chat channel is a component of the stack, and the tests reach the system
+     through its HTTP routes, and through the port only where a test needs a redelivery, a
+     backlog under one id, or a trip opened by a script. They load the simulator's rules,
+     read through the port, the store, and the audit record, and publish through the port
+     where the chapter allows it. A request
+     answered by no rule is refused by the simulator and listed for the test.
   ** What a gate on Kafka cannot make happen every time is tested where it can be forced:
      the version conflict of two replicas on a PostgreSQL store with two activators (the
      library's PostgreSQL suite), and the delivery loop's exit in a served process (the

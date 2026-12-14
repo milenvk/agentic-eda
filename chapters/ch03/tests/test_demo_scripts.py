@@ -2,6 +2,7 @@
 comes back."""
 
 import asyncio
+import re
 from contextlib import asynccontextmanager
 from datetime import date
 from decimal import Decimal
@@ -9,19 +10,25 @@ from decimal import Decimal
 import change_of_mind
 import customer_channel
 import pytest
+import second_thoughts
 from change_of_mind import raise_by, raised, reason, rounded_up
 from customer_channel import (
+    ANNA,
     ANSWER_WITHIN,
     CITY_NAMES,
     CUSTOMER_ID,
+    DAVID,
     EVERYTHING_AT_MOST,
     LISBON,
     LISBON_AT_MOST,
+    ON_EVERYTHING,
+    ON_LISBON,
     PROPOSAL_WITHIN,
     TRIP_WITHIN,
     WISHES,
     Conversation,
     choose,
+    coverage_words,
     day_words,
     first_day,
     in_words,
@@ -29,12 +36,23 @@ from customer_channel import (
     proposal_lines,
     selection,
     the_trip,
+    wish_lines,
 )
 from rejected_request import out_of_order
+from second_thoughts import LEAVING, NEW_WORDS, david_leaves, differences, new_words, without
 
 from agentic_eda.broker import WireEvent
 from travel_agency import event_types
-from travel_agency.events.booking import ProposalReady, TripCreated, TripRequested
+from travel_agency.events.booking import (
+    Budget,
+    Items,
+    ProposalReady,
+    TripChanged,
+    TripChangeRequested,
+    TripCreated,
+    TripRequested,
+    Wish,
+)
 from travel_agency.events.planning import PlanRequested
 
 
@@ -82,6 +100,20 @@ class AnsweringBroker(RecordingBroker):
 
     async def run(self) -> None:
         await asyncio.Event().wait()  # reads until the script hangs up
+
+
+class TurnByTurnBroker(AnsweringBroker):
+    """A broker answering the requests of one type in turn: the first with the first list of
+    events given for the type, the second with the second, and so on."""
+
+    def __init__(self, turns: dict) -> None:
+        super().__init__({})
+        self.turns = {event_type: list(lists) for event_type, lists in turns.items()}
+
+    async def publish(self, event_type, source, data, id=None, attributes=None) -> WireEvent:
+        waiting = self.turns.get(event_type)
+        self.answers = {event_type: waiting.pop(0)} if waiting else {}
+        return await super().publish(event_type, source, data, id=id, attributes=attributes)
 
 
 def usd(amount) -> dict:
@@ -152,14 +184,60 @@ PLAN_REQUEST = {
 NO_POOL = {**STAY, "hotel": "Pátio das Andorinhas", "amenities": ["parking"]}
 
 
-def passed(by: str, budget: int = 2) -> dict:
-    """A soft highest total passed: budget 2 is the limit on the Lisbon hotel, budget 1 the one
-    on everything."""
-    limit = usd("1000.00") if budget == 2 else usd("4500.00")
-    return {"budget": budget, "end": "at_most", "limit": limit, "by": usd(by)}
+def passed(by: str, covers=ON_LISBON) -> dict:
+    """A soft highest total passed, of the budget on the Lisbon hotel unless another is named:
+    the one on the whole trip."""
+    limit = usd("1000.00") if covers == ON_LISBON else usd("4500.00")
+    return {"covers": covers.model_dump(), "end": "at_most", "limit": limit, "by": usd(by)}
 
 
 PASSED = passed("451.92")
+
+
+def on_items(id: str, words: str, items: list[int], by: list[int], strength="important") -> dict:
+    applies = {"kind": "items", "items": items}
+    return {"id": id, "words": words, "asked_by": by, "applies_to": applies, "strength": strength}
+
+
+def across(id: str, words: str, by: list[int], strength="important") -> dict:
+    applies = {"kind": "trip"}
+    return {"id": id, "words": words, "asked_by": by, "applies_to": applies, "strength": strength}
+
+
+# The first act's wishes as a careful reader reads them, and one judged across the trip.
+NONSTOP = on_items(
+    "w1", "Anna: I only fly nonstop, the flight we share included.", [1, 3], [ANNA], "must"
+)
+CHEAPEST = on_items("w2", "David: the cheapest fare for my own flights is fine.", [2], [DAVID])
+QUIET = on_items("w3", "a quiet hotel in Madrid", [4], [ANNA, DAVID])
+POOL = on_items("w4", "a hotel with a pool in Lisbon", [LISBON], [ANNA, DAVID])
+RESTED = across("w5", "arriving rested", [ANNA, DAVID], "nice to have")
+READ = [NONSTOP, CHEAPEST, QUIET, POOL]
+
+
+def created_fact(request: TripRequested, wishes=READ, trip_id: int = 1) -> dict:
+    """Booking's `booking.TripCreated` for a request, with the wishes given as read."""
+    return TripCreated(
+        trip_id=trip_id,
+        customer_id=CUSTOMER_ID,
+        trip_reference="4SZLCW",
+        conversation_id=request.conversation_id,
+        requirements=request,
+        requirements_revision=1,
+        wishes=wishes,
+    ).model_dump(mode="json")
+
+
+def changed_fact(change: TripChangeRequested, wishes=READ) -> dict:
+    """Booking's `booking.TripChanged` for a change, with the wishes given as now in force."""
+    return TripChanged(
+        trip_id=change.trip_id,
+        customer_id=CUSTOMER_ID,
+        requirements=change.requirements,
+        requirements_revision=change.requirements_revision + 1,
+        wishes=wishes,
+        reason=change.reason,
+    ).model_dump(mode="json")
 
 
 def test_the_trip_starts_on_the_first_sunday_twenty_one_weeks_or_more_from_today():
@@ -241,9 +319,9 @@ def test_an_amount_is_rounded_up_to_the_next_hundred(amount, hundreds):
 def test_the_customer_raises_the_limit_by_what_the_option_with_a_pool_passes_it_by(capsys):
     ready = proposal(
         option(1, gives_up=["a hotel with a pool in Lisbon"], stay=NO_POOL),
-        option(2, broken=[passed("130.00", budget=1), PASSED]),
+        option(2, broken=[passed("130.00", covers=ON_EVERYTHING), PASSED]),
     )
-    assert raise_by(ready) == 500  # 451.92 rounded up: budget 1's entry is not the hotel's
+    assert raise_by(ready) == 500  # 451.92 rounded up: the whole trip's entry is not the hotel's
     assert capsys.readouterr().out == ""
     assert reason(500) == "We can spend 500 more on the hotel in Lisbon: the pool matters to us."
     assert reason(1200).startswith("We can spend 1,200 more")
@@ -260,14 +338,16 @@ def test_with_no_option_with_a_pool_passing_the_limit_the_script_says_so_and_tak
     ready = proposal(
         option(1, broken=[passed("260.00")], stay=NO_POOL),
         option(2, broken=[passed("51.92")], stay=NO_POOL),
-        option(3, broken=[passed("700.00", budget=1)]),  # a pool, past budget 1 alone
+        option(3, broken=[passed("700.00", covers=ON_EVERYTHING)]),  # a pool, past the trip's
     )
     assert raise_by(ready) == 100
     assert "No option with a hotel with a pool in Lisbon passes" in capsys.readouterr().out
 
 
 def test_with_no_option_passing_the_limit_there_is_nothing_to_raise():
-    ready = proposal(option(1, stay=NO_POOL), option(2, broken=[passed("700.00", budget=1)]))
+    ready = proposal(
+        option(1, stay=NO_POOL), option(2, broken=[passed("700.00", covers=ON_EVERYTHING)])
+    )
     assert raise_by(ready) is None
 
 
@@ -281,6 +361,7 @@ def test_the_change_raises_the_lisbon_limit_by_the_amount_and_changes_nothing_el
         conversation_id="conv-1",
         requirements=request,
         requirements_revision=1,
+        wishes=[],
     )
     ready = proposal(option(1, broken=[PASSED])).model_copy(
         update={"trip_id": 7, "requirements_revision": 1}
@@ -303,15 +384,10 @@ async def test_the_second_act_counts_the_plan_requests_following_the_change(monk
     published on different topics: the act counts it all the same, and none of the first five."""
 
     def created(request: WireEvent) -> dict:
-        trip = TripRequested.model_validate(request.data)
-        return TripCreated(
-            trip_id=1,
-            customer_id=CUSTOMER_ID,
-            trip_reference="4SZLCW",
-            conversation_id=trip.conversation_id,
-            requirements=trip,
-            requirements_revision=1,
-        ).model_dump(mode="json")
+        return created_fact(TripRequested.model_validate(request.data))
+
+    def changed(request: WireEvent) -> dict:
+        return changed_fact(TripChangeRequested.model_validate(request.data))
 
     first = proposal(option(1, broken=[PASSED]))
     second = first.model_copy(
@@ -333,7 +409,7 @@ async def test_the_second_act_counts_the_plan_requests_following_the_change(monk
             ],
             event_types.TRIP_CHANGE_REQUESTED: [
                 (event_types.PLAN_REQUESTED, {**PLAN_REQUEST, "trip_id": 1, "request_id": "1-6"}),
-                (event_types.TRIP_CHANGED, {"trip_id": 1}),
+                (event_types.TRIP_CHANGED, changed),
                 (event_types.PROPOSAL_READY, second.model_dump(mode="json")),
             ],
             event_types.OPTION_SELECTION_REQUESTED: [
@@ -371,6 +447,7 @@ async def test_with_no_option_passing_the_limit_the_second_act_stops_and_changes
             conversation_id=trip.conversation_id,
             requirements=trip,
             requirements_revision=1,
+            wishes=[],
         ).model_dump(mode="json")
 
     first = proposal(option(1, stay=NO_POOL))
@@ -454,7 +531,7 @@ async def test_the_channel_hears_booking_and_planning_for_its_own_workflow_only(
             id="c",
             type=event_types.TRIP_CREATED,
             source="BookingAgent",
-            data={"trip_id": 1},
+            data=created_fact(the_trip(conversation_id="conv-1")),
             correlationid=correlation,
         )
 
@@ -523,8 +600,9 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
         "label": "Every date a day earlier",
         "summary": "Every item a day earlier.",
         "requirements": the_trip(conversation_id="c").model_dump(
-            include={"parties", "items", "budgets", "preferences"}
+            include={"parties", "items", "budgets"}
         ),
+        "withdrawn_wishes": [],
     }
     ready = proposal(
         option(1),
@@ -537,7 +615,12 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
     assert "Proposal 4SZLCW-1" in shown and "1. option 1: 3,206.44 USD" in shown
     assert "breaks nothing" in shown
     assert "gives up: the pool in Lisbon" in shown
-    assert "passes the soft limit of budget 2, at most 1,000.00 USD, by 451.92 USD" in shown
+    assert "passes the soft limit on the stay in Lisbon, at most 1,000.00 USD, by 451.92 USD" in (
+        shown
+    )
+    trip_wide = proposal(option(1, broken=[passed("9.00", ON_EVERYTHING)]))
+    trip_wide = "\n".join(proposal_lines(trip_wide))
+    assert "passes the soft limit on the whole trip, at most 4,500.00 USD, by 9.00 USD" in trip_wide
     assert "item 5: Casa do Bairro (4 stars), ADVANCE, 1,451.92 USD" in shown
     assert "Every date a day earlier: Every item a day earlier." in shown
 
@@ -559,7 +642,275 @@ def test_the_request_in_words_names_the_parties_the_items_and_the_budgets():
     assert "Anna" in words and "David" in words
     assert "New York to Madrid on 9 May 2027" in words and "a stay in Lisbon" in words
     assert f"New York to Madrid on {day_words(first_day())}" in in_words(the_trip("c"))
-    # Numbered as the proposals name them: "passes the soft limit of budget 2".
-    assert "  budget 1: at most 4,500 USD on everything, a liking" in words
-    assert "  budget 2: at most 1,000 USD on the stay in Lisbon, a liking" in words
+    # Named by what each covers, as the proposals name them: "passes the soft limit on the stay
+    # in Lisbon".
+    assert "  at most 4,500 USD on the whole trip, a liking" in words
+    assert "  at most 1,000 USD on the stay in Lisbon, a liking" in words
+    assert not re.search(r"budget \d", words)
     assert LISBON_AT_MOST < EVERYTHING_AT_MOST
+
+
+def test_a_budget_is_named_by_what_it_covers_with_a_stay_named_by_its_city():
+    """A trip holds no two budgets on the same items, so what a budget covers names it."""
+    stays = {LISBON: "LIS", 3: "MAD"}
+    assert coverage_words(ON_EVERYTHING, stays) == "the whole trip"
+    assert coverage_words(ON_LISBON, stays) == "the stay in Lisbon"
+    both = ON_LISBON.model_copy(update={"items": [3, LISBON, 1]})
+    assert coverage_words(both, stays) == "item 1, the stay in Madrid and the stay in Lisbon"
+    kinds = {"kind": "kinds", "kinds": ["stay", "flights"]}
+    assert coverage_words(Budget(covers=kinds).covers, stays) == "the flights and the stays"
+
+
+# --- the wishes as booking read them
+
+
+def test_the_wishes_as_read_are_shown_one_a_line_with_how_strong_who_asks_and_where():
+    fact = TripCreated.model_validate(
+        created_fact(the_trip(conversation_id="c"), wishes=[*READ, RESTED])
+    )
+    assert wish_lines(fact) == [
+        "    w1 (must), asked by Anna, for items 1 and 3: "
+        "Anna: I only fly nonstop, the flight we share included.",
+        "    w2 (important), asked by David, for item 2: "
+        "David: the cheapest fare for my own flights is fine.",
+        "    w3 (important), asked by Anna and David, for item 4: a quiet hotel in Madrid",
+        "    w4 (important), asked by Anna and David, for item 5: a hotel with a pool in Lisbon",
+        "    w5 (nice to have), asked by Anna and David, for the whole trip: arriving rested",
+    ]
+    nothing = TripCreated.model_validate(created_fact(the_trip(conversation_id="c"), wishes=[]))
+    assert wish_lines(nothing) == ["    none"]
+
+
+@pytest.mark.parametrize("fact_type", [event_types.TRIP_CREATED, event_types.TRIP_CHANGED])
+async def test_hearing_a_fact_of_the_trip_shows_the_wishes_as_read(fact_type, capsys):
+    broker = RecordingBroker()
+    conversation = Conversation(broker)
+    await conversation.listen()
+    request = the_trip(conversation_id="c")
+    data = created_fact(request)
+    if fact_type == event_types.TRIP_CHANGED:
+        data = changed_fact(new_words(TripCreated.model_validate(data)))
+    fact = WireEvent(
+        id="f",
+        type=fact_type,
+        source="BookingAgent",
+        data=data,
+        correlationid=conversation.correlation_id,
+    )
+    await broker.handler(fact)
+
+    await conversation.hear(fact_type, within=1)
+
+    shown = capsys.readouterr().out
+    assert (
+        "  The wishes as booking read them:\n    w1 (must), asked by Anna, for items 1 and 3"
+        in (shown)
+    )
+    assert "    w4 (important), asked by Anna and David, for item 5" in shown
+
+
+# --- the fifth act: second thoughts on the wishes
+
+
+def created_trip(today: date | None = None) -> TripCreated:
+    return TripCreated.model_validate(
+        created_fact(the_trip(conversation_id="c", today=today), trip_id=7)
+    )
+
+
+def test_annas_new_words_are_the_whole_change_written_by_her():
+    created = created_trip()
+
+    change = new_words(created)
+
+    assert (change.trip_id, change.customer_id, change.requirements_revision) == (7, CUSTOMER_ID, 1)
+    assert change.requirements == created.requirements  # the structure as it stands
+    assert (change.preferences, change.withdrawn_wishes, change.written_by) == (
+        NEW_WORDS,
+        [],
+        ANNA,
+    )
+    assert "stop" in NEW_WORDS and "Anna" not in NEW_WORDS  # her own words: the field says who
+    assert change.reason == NEW_WORDS
+    assert TripChangeRequested.model_validate(change.model_dump(mode="json")) == change
+
+
+def test_when_david_leaves_his_flights_go_and_the_items_he_shared_are_annas_alone():
+    created = created_trip(today=date(2026, 12, 12))
+    changed = TripChanged.model_validate(changed_fact(new_words(created), wishes=READ[1:]))
+
+    change = david_leaves(changed)
+
+    assert (change.trip_id, change.requirements_revision) == (7, 2)  # the revision read
+    after = change.requirements
+    assert [(p.party, p.name) for p in after.parties] == [(ANNA, "Anna")]
+    assert [item.item for item in after.items] == [1, 3, 4, LISBON]  # numbers kept
+    assert all([p.party for p in item.parties] == [ANNA] for item in after.items)
+    before = {item.item: item for item in changed.requirements.items}
+    for item in after.items:  # the same journeys and nights, on the same dates
+        assert item.wanted == before[item.item].wanted
+    assert after.budgets == changed.requirements.budgets
+    assert (change.preferences, change.withdrawn_wishes, change.written_by) == ("", [], None)
+    assert change.reason == LEAVING
+    assert TripChangeRequested.model_validate(change.model_dump(mode="json")) == change
+
+
+def test_a_budget_on_items_keeps_the_items_left_and_one_on_none_of_them_is_dropped():
+    trip = the_trip(conversation_id="c", lisbon_limit=True)
+    on_two = Budget(covers=Items(kind="items", items=[2]), at_most=trip.budgets[1].at_most)
+    on_two_and_five = Budget(
+        covers=Items(kind="items", items=[2, LISBON]), at_most=trip.budgets[1].at_most
+    )
+    requirements = trip.model_copy(update={"budgets": [*trip.budgets, on_two]})
+
+    left = without(requirements, DAVID)
+
+    assert left.budgets == trip.budgets  # the budget on David's flights alone is gone
+    shared = trip.model_copy(update={"budgets": [on_two_and_five]})
+    (kept,) = without(shared, DAVID).budgets
+    assert kept.covers.items == [LISBON]
+
+
+def wishes(*read: dict) -> list[Wish]:
+    return [Wish.model_validate(wish) for wish in read]
+
+
+NAMES = {ANNA: "Anna", DAVID: "David"}
+
+
+def test_what_a_change_did_to_the_list_is_shown_wish_by_wish_by_id():
+    before = wishes(NONSTOP, CHEAPEST, QUIET, POOL)
+    weaker = {**NONSTOP, "strength": "nice to have"}
+    annas = {**QUIET, "asked_by": [ANNA]}
+    worded = {**POOL, "words": "a pool, or a beach nearby", "applies_to": {"kind": "trip"}}
+    after = wishes(weaker, annas, worded, RESTED)
+
+    assert differences(before, after, NAMES) == [
+        "    w1 is now nice to have",
+        "    w2 is no longer in force",
+        "    w3 is now asked by Anna",
+        '    w4 is now for the whole trip, worded "a pool, or a beach nearby"',
+        "    w5 is new",
+    ]
+    assert differences(before, before, NAMES) == ["    The list is unchanged."]
+
+
+async def test_the_plan_requests_after_a_change_are_counted_by_item_in_order(capsys):
+    """Each plan request is keyed by its trip and its item, so the requests of one change may
+    arrive in any order: the count names their items in order all the same."""
+    broker = RecordingBroker()
+    conversation = Conversation(broker)
+    await conversation.listen()
+    for item in (5, 3, 4):
+        await broker.handler(
+            WireEvent(
+                id=f"p{item}",
+                type=event_types.PLAN_REQUESTED,
+                source="BookingAgent",
+                data={**PLAN_REQUEST, "item": item},
+                correlationid=conversation.correlation_id,
+            )
+        )
+    await broker.handler(
+        WireEvent(
+            id="r",
+            type=event_types.PROPOSAL_READY,
+            source="BookingAgent",
+            data=proposal(option(1)).model_dump(mode="json"),
+            correlationid=conversation.correlation_id,
+        )
+    )
+
+    await second_thoughts.replanned(conversation)
+
+    assert "3 plan request(s) after the change, for item(s) 3, 4, 5." in capsys.readouterr().out
+
+
+async def test_the_fifth_act_sends_annas_words_then_davids_leaving_and_shows_what_each_did(
+    monkeypatch, capsys
+):
+    """Anna's words withdraw her wish to fly nonstop and plan her two flights again; David's
+    leaving drops his own wish, takes his name off the shared ones, and plans again the three
+    items whose people changed."""
+
+    def created(request: WireEvent) -> dict:
+        return created_fact(TripRequested.model_validate(request.data))
+
+    def changed_by(after: list[dict]):
+        def changed(request: WireEvent) -> dict:
+            return changed_fact(TripChangeRequested.model_validate(request.data), wishes=after)
+
+        return changed
+
+    def planned(*items: int) -> list:
+        return [
+            (event_types.PLAN_REQUESTED, {**PLAN_REQUEST, "trip_id": 1, "item": n}) for n in items
+        ]
+
+    first = proposal(option(1))
+    later = [
+        first.model_copy(
+            update={"proposal": n, "proposal_reference": f"4SZLCW-{n}", "requirements_revision": n}
+        )
+        for n in (2, 3)
+    ]
+    annas = [{**wish, "asked_by": [ANNA]} for wish in (QUIET, POOL)]
+    broker = TurnByTurnBroker(
+        {
+            event_types.TRIP_REQUESTED: [
+                [
+                    (event_types.TRIP_CREATED, created),
+                    *planned(1, 2, 3, 4, 5),
+                    (event_types.PROPOSAL_READY, first.model_dump(mode="json")),
+                ]
+            ],
+            event_types.TRIP_CHANGE_REQUESTED: [
+                [
+                    *planned(1, 3),
+                    (event_types.TRIP_CHANGED, changed_by([CHEAPEST, QUIET, POOL])),
+                    (event_types.PROPOSAL_READY, later[0].model_dump(mode="json")),
+                ],
+                [
+                    (event_types.TRIP_CHANGED, changed_by(annas)),
+                    *planned(3, 4, 5),
+                    (event_types.PROPOSAL_READY, later[1].model_dump(mode="json")),
+                ],
+            ],
+            event_types.OPTION_SELECTION_REQUESTED: [
+                [(event_types.ITINERARY_APPROVED, {"proposal_reference": "4SZLCW-3"})]
+            ],
+        }
+    )
+
+    @asynccontextmanager
+    async def connected(*_, **__):
+        yield broker
+
+    monkeypatch.setattr(second_thoughts, "event_broker", connected)
+
+    await second_thoughts.main()
+
+    shown = capsys.readouterr().out
+    words, leaving = [
+        TripChangeRequested.model_validate(e.data)
+        for e in broker.published
+        if e.type == event_types.TRIP_CHANGE_REQUESTED
+    ]
+    assert (words.preferences, words.written_by, words.requirements_revision) == (
+        NEW_WORDS,
+        ANNA,
+        1,
+    )
+    assert [p.party for p in leaving.requirements.parties] == [ANNA]
+    assert (leaving.preferences, leaving.requirements_revision) == ("", 2)
+    assert f'Anna writes: "{NEW_WORDS}"' in shown
+    assert shown.count("The wishes in force before the change:") == 2
+    assert "    w1 is no longer in force" in shown
+    assert "2 plan request(s) after the change, for item(s) 1, 3." in shown
+    assert (
+        "    w2 is no longer in force\n    w3 is now asked by Anna\n    w4 is now asked by Anna"
+        in (shown)
+    )
+    assert "No model was asked" in shown
+    assert "3 plan request(s) after the change, for item(s) 3, 4, 5." in shown
+    assert "option 1 of 4SZLCW-3 is approved" in shown

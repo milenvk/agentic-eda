@@ -19,7 +19,7 @@ from itertools import pairwise
 from travel_agency.events.booking import Budget, TripItem, TripRequirements
 from travel_agency.events.planning import PriceLimit
 
-from .requirements import MAX_WINDOW, covered
+from .requirements import MAX_WINDOW, budget_name, covered, coverage
 from .timeline import DAY, Ambiguous, links, own_window, window
 
 ENDS = (("arriving", "check-in"), ("leaving", "check-out"))
@@ -155,53 +155,64 @@ def _links(requirements: TripRequirements) -> list[str]:
 
 
 def _budgets(requirements: TripRequirements) -> list[str]:
+    """The rules on budgets, each budget named by what it covers (`budget_name`): a trip holds
+    no two budgets on one key (`coverage`) and no two on the same items of the trip, so that
+    a name and a key each name one budget."""
     reasons = []
     numbers = {item.item for item in requirements.items}
     covering = [set(covered(budget, requirements)) for budget in requirements.budgets]
-    for position, budget in enumerate(requirements.budgets, 1):
+    keys = [coverage(budget.covers) for budget in requirements.budgets]
+    for place, budget in enumerate(requirements.budgets):
+        named = f"the budget on {budget_name(budget.covers)}"
         if budget.covers.kind == "items":
             for absent in sorted(set(budget.covers.items) - numbers):
-                reasons.append(f"budget {position} names item {absent}, absent from the trip")
-        if not covering[position - 1]:
-            reasons.append(f"budget {position} covers no item of the trip")
-        reasons += _ends(position, budget)
+                reasons.append(f"{named} names item {absent}, absent from the trip")
+        if not covering[place]:
+            reasons.append(f"{named} covers no item of the trip")
+        reasons += _ends(budget)
     for first, second in _pairs(len(requirements.budgets)):
-        if covering[first] and covering[first] == covering[second]:
+        one, other = (budget_name(requirements.budgets[n].covers) for n in (first, second))
+        if keys[first] == keys[second]:
+            reasons.append(f"the trip holds more than one budget on {one}")
+        elif covering[first] and covering[first] == covering[second]:
             items = _numbers(sorted(covering[first]))
-            reasons.append(f"budgets {first + 1} and {second + 1} cover the same items: {items}")
+            reasons.append(
+                f"the budget on {one} and the budget on {other} cover the same items: {items}"
+            )
     for part, budget in enumerate(requirements.budgets):
         for whole, other in enumerate(requirements.budgets):
             if part != whole and covering[part] and covering[part] <= covering[whole]:
-                reason = _part_above_whole(part + 1, budget, whole + 1, other)
+                reason = _part_above_whole(budget, other)
                 if reason is not None:
                     reasons.append(reason)
-    return reasons
+    return list(dict.fromkeys(reasons))  # budgets of one key break a rule in one reason
 
 
-def _ends(position: int, budget: Budget) -> list[str]:
+def _ends(budget: Budget) -> list[str]:
     least, most = budget.at_least, budget.at_most
+    name = budget_name(budget.covers)
     if least is None and most is None:
-        return [f"budget {position} states neither a highest nor a lowest total"]
+        return [f"the budget on {name} states neither a highest nor a lowest total"]
     reasons = [
-        f"budget {position}'s {name} total, {_money(limit)}, is not above zero"
-        for name, limit in (("lowest", least), ("highest", most))
+        f"the {end} total of {name}, {_money(limit)}, is not above zero"
+        for end, limit in (("lowest", least), ("highest", most))
         if limit is not None and limit.amount.amount <= 0
     ]
     if least is not None and most is not None:
         lowest, highest = least.amount.currency, most.amount.currency
         if lowest != highest:
             reasons.append(
-                f"budget {position} states its ends in two currencies, {lowest} and {highest}"
+                f"the budget on {name} states its ends in two currencies, {lowest} and {highest}"
             )
         elif least.amount.amount > most.amount.amount:
             reasons.append(
-                f"budget {position}'s lowest total, {_money(least)}, is above its highest, "
+                f"the lowest total of {name}, {_money(least)}, is above its highest total, "
                 f"{_money(most)}"
             )
     return reasons
 
 
-def _part_above_whole(part: int, budget: Budget, whole: int, other: Budget) -> str | None:
+def _part_above_whole(budget: Budget, other: Budget) -> str | None:
     """A part may not be asked to cost more than the whole may cost. Ends in two currencies
     are not compared."""
     least, most = budget.at_least, other.at_most
@@ -209,9 +220,11 @@ def _part_above_whole(part: int, budget: Budget, whole: int, other: Budget) -> s
         return None
     if least.amount.amount <= most.amount.amount:
         return None
+    whole = budget_name(other.covers)
     return (
-        f"budget {part}'s lowest total, {_money(least)}, is above the highest total of budget "
-        f"{whole}, {_money(most)}, which covers all of its items"
+        f"the lowest total of {budget_name(budget.covers)}, {_money(least)}, is above the "
+        f"highest total of {whole}, {_money(most)}, and the budget on {whole} covers all of its "
+        f"items"
     )
 
 
