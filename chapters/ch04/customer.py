@@ -6,9 +6,11 @@ the new trip wanted, how to answer the agency, and the two answers. Its days are
 run from `days.py`, so the trip wanted lies after the day of the run on every run.
 
 The script opens the customer's socket, then asks its model at the start and after each message
-of the agency (the messages arriving together read in one request) for one of two answers: a
-message to send, posted over HTTP under a `client_msg_id` generated for it in this run, or the
-word for waiting. The model never ends the act: code does, in one of four ways.
+of the agency (the messages arriving together read in one request) for one of two answers, each
+a call of a tool: `send`, with a message posted over HTTP under a `client_msg_id` generated for
+it in this run, or `wait`. Code reads which tool was called, never the answer's words. An answer
+calling no tool, or both, is asked again once, then taken as waiting, and the script says so.
+The model never ends the act: code does, in one of four ways.
 
 - The act's awaited fact, read through the port, for the trip created in this run:
   `booking.ItineraryApproved` for Act 1 and the first `booking.ProposalReady` for Act 2. The
@@ -26,8 +28,8 @@ call, with `drop_params`, so a route taking neither leaves it out.
 """
 
 import asyncio
+import json
 import os
-import re
 import sys
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -45,13 +47,41 @@ from travel_agency import event_types as types
 
 GOALS = Path(__file__).parent / "goals"
 CAP = 12  # the most messages the customer sends in one run of an act
-WAITING = "WAIT"  # the customer's word for waiting, named in each goal file
 # The first request's one message besides the goal, before the agency has written anything.
 OPENING = "The chat is open, and the agency has written nothing yet."
 NAMES = {ANNA: "Anna"}
 DAY = timedelta(days=1)
 
-Ask = Callable[[list[dict]], Awaitable[str]]
+# The customer's two answers, as the tools of its model call: the model calls one of them.
+TOOLS = [
+    {
+        "type": "function",
+        "function": {
+            "name": "send",
+            "description": "Send the customer's next message to the agency in the chat.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {
+                        "type": "string",
+                        "description": "The message, exactly as the customer types it in the chat.",
+                    }
+                },
+                "required": ["text"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "wait",
+            "description": "Send nothing, and wait for the agency's next message.",
+            "parameters": {"type": "object", "properties": {}},
+        },
+    },
+]
+
+Ask = Callable[[list[dict]], Awaitable[object]]  # the model's message, as LiteLLM returns it
 
 
 @dataclass(frozen=True)
@@ -139,21 +169,35 @@ class Spent:
 spent = Spent()
 
 
-async def ask_model(messages: list[dict]) -> str:
-    """One answer of the customer's model, its text."""
-    response = await litellm.acompletion(messages=messages, **settings())
+async def ask_model(messages: list[dict]):
+    """One answer of the customer's model: its message, with the tools called."""
+    response = await litellm.acompletion(messages=messages, tools=TOOLS, **settings())
     spent.add(response)
-    return response.choices[0].message.content or ""
+    return response.choices[0].message
 
 
-def waits(answer: str) -> bool:
-    """Whether the answer is the word for waiting: an answer holding no word, or one whose first
-    word is the word for waiting in any case, followed by no comma. "Wait, one more thing"
-    opens a message, as a customer writing "hold on" does."""
-    first = re.search(r"\w+", answer)
-    if first is None:
-        return True
-    return first[0].upper() == WAITING and not answer[first.end() :].lstrip().startswith(",")
+@dataclass(frozen=True)
+class Answer:
+    text: str | None  # the message to send, or None for waiting
+
+
+def answer_of(message) -> Answer | None:
+    """The customer's answer, read from the one tool called: `send` with its text, or `wait`.
+    An answer calling no tool, more than one, or another tool, or calling `send` with no text,
+    is neither: None. The answer's own text is never read."""
+    calls = getattr(message, "tool_calls", None) or []
+    if len(calls) != 1:
+        return None
+    name, arguments = calls[0].function.name, calls[0].function.arguments
+    if name == "wait":
+        return Answer(None)
+    if name != "send":
+        return None
+    try:
+        text = json.loads(arguments or "{}").get("text")
+    except (ValueError, AttributeError):
+        return None
+    return Answer(text) if isinstance(text, str) and text.strip() else None
 
 
 @dataclass(frozen=True)
@@ -219,12 +263,12 @@ class Conversation:
                 if self._awaited() is not None:
                     return self._ends()
                 try:
-                    answer = await self.ask(self.messages())
+                    answer = await self._answer()
                 except Exception as error:
                     return self._stops(f"on a failed model call: {error!r}")
                 if self._awaited() is not None:
                     return self._ends()  # code ends the act, whatever the model said
-                if waits(answer):
+                if answer.text is None:
                     print(f"\n{self.who} waits.", flush=True)
                 elif self.sent == self.cap:
                     return self._stops(
@@ -232,9 +276,25 @@ class Conversation:
                         f"one more"
                     )
                 else:
-                    await self._post(answer)
+                    await self._post(answer.text)
                 if not await self._agency_writes(frames):
                     return self._ends()
+
+    async def _answer(self) -> Answer:
+        """The model's answer, asked once more where it calls neither tool alone, and taken as
+        waiting where the second answer does not either."""
+        answer = answer_of(await self.ask(self.messages()))
+        if answer is not None:
+            return answer
+        print(
+            "\nThe customer's model gave no single call of send or wait: asked once more.",
+            flush=True,
+        )
+        answer = answer_of(await self.ask(self.messages()))
+        if answer is not None:
+            return answer
+        print("Again no single call of send or wait: taken as waiting.", flush=True)
+        return Answer(None)
 
     async def _post(self, text: str) -> None:
         print(f"\n{self.who} writes: {text}", flush=True)

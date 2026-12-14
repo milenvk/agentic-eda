@@ -59,8 +59,9 @@ The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, 
 Every model of the chapter is the one named in `.env`. The Front Desk's is `FRONT_DESK_MODEL`,
 or `LLM_MODEL` where it is not set, and the Booking agent and the Planner read theirs as in
 chapter 3. The customer of Acts 1 and 2 is played by a model too: `LLM_MODEL`, with no variable
-of its own. `LLM_TEMPERATURE` and `LLM_REASONING_EFFORT` are sent with every model call only
-when set, the customer's calls included. The book's default, Claude Haiku 5.5, is the model of
+of its own. It answers through two tools, so it must be able to call tools: a model unable to
+call them only waits, and its act stops at its time limit. `LLM_TEMPERATURE` and
+`LLM_REASONING_EFFORT` are sent with every model call only when set, the customer's calls included. The book's default, Claude Haiku 5.5, is the model of
 every measurement below, and the two conversational acts were measured on it alone: on a slower
 model, such as four models sharing one local Ollama, an act may stop at its time limit, and it
 says where it stopped. A model with no name stops the Front Desk at start, with the reason in
@@ -128,10 +129,10 @@ is customer 1 already`.
 In the second terminal, start the first conversation. The customer is a model playing Anna,
 with the goal in [goals/a_trip_in_one_chat.md](goals/a_trip_in_one_chat.md): a trip for
 herself from New York to Lisbon and back a week later, a hotel near the river if possible, and
-a rough budget. It reads every message of the agency and answers with Anna's next message or
-with the word for waiting. It never ends the act: code does, on `booking.ItineraryApproved`
-for the trip created in the run, read through the port. The script sends at most twelve
-messages, and stops after eight minutes:
+a rough budget. It reads every message of the agency and answers by calling one of two tools:
+`send`, with Anna's next message, or `wait`. It never ends the act: code does, on
+`booking.ItineraryApproved` for the trip created in the run, read through the port. The script
+sends at most twelve messages, and stops after eight minutes:
 
 ```sh
 docker compose --profile demo up -d --build --force-recreate demo

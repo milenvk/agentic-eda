@@ -3,11 +3,12 @@ and the in-memory broker in Kafka's place.
 
 - The customer of Acts 1 and 2: its loop ends in four ways, decided by code. The awaited fact
   of the trip created in the run ends it with exit code 0; the cap of twelve messages, the act's
-  time limit and a failed model call each end it with an error, saying where it stopped. A model
-  that only waits ends at the time limit, an answer opening with the word for waiting posts
-  nothing, and no message is posted twice under one id.
-- The customer's model call: the reader's model, and each of the two settings of every model
-  call only when it is set.
+  time limit and a failed model call each end it with an error, saying where it stopped. The
+  model answers by a tool call: `send` posts its text, and `wait` posts nothing. An answer
+  calling no tool, or both, is asked again once, then taken as waiting. A model that only waits
+  ends at the time limit, and no message is posted twice under one id.
+- The customer's model call: the reader's model, the two tools, and each of the two settings of
+  every model call only when it is set.
 - Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
   one `customer.ChatCustomerReceived` and one reply, counted a few seconds after the reply;
   Act 4 has David name Anna's latest trip, and says whether any request of the workflow reached
@@ -20,6 +21,7 @@ date out.
 """
 
 import asyncio
+import json
 import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime
@@ -31,7 +33,7 @@ import customer
 import delivered_twice
 import pytest
 import web_chat
-from customer import ACTS, CAP, WAITING, Conversation
+from customer import ACTS, CAP, Conversation
 from web_chat import Heard
 
 from agentic_eda.memory_broker import InMemoryBroker
@@ -85,15 +87,36 @@ class StandInChat:
         self.frames.put_nowait({"seq": self.seq, "text": text})
 
 
+def called(*calls: tuple[str, str], content: str | None = None) -> SimpleNamespace:
+    """A message of the model as LiteLLM returns one: its text, and a call of each tool given with
+    its arguments, written as JSON."""
+    tool_calls = [
+        SimpleNamespace(
+            id=f"call_{n}",
+            type="function",
+            function=SimpleNamespace(name=name, arguments=arguments),
+        )
+        for n, (name, arguments) in enumerate(calls)
+    ]
+    return SimpleNamespace(content=content, tool_calls=tool_calls or None)
+
+
+def send(text: str) -> SimpleNamespace:
+    return called(("send", json.dumps({"text": text})))
+
+
+WAITS = called(("wait", "{}"))
+
+
 class StandInModel:
     """The customer's model: the answer of the first rule whose words stand in the last message,
-    or `otherwise`. It records every request."""
+    or `otherwise`, each answer a message calling a tool. It records every request."""
 
-    def __init__(self, rules: list[tuple[str, str]], otherwise: str = WAITING) -> None:
+    def __init__(self, rules: list[tuple[str, SimpleNamespace]], otherwise=WAITS) -> None:
         self.rules, self.otherwise = rules, otherwise
         self.asked: list[list[dict]] = []
 
-    async def __call__(self, messages: list[dict]) -> str:
+    async def __call__(self, messages: list[dict]) -> SimpleNamespace:
         self.asked.append(messages)
         last = messages[-1]["content"]
         return next((answer for words, answer in self.rules if words in last), self.otherwise)
@@ -165,9 +188,9 @@ def a_whole_trip(*, approves: bool = True):
 def the_customer() -> StandInModel:
     return StandInModel(
         [
-            ("agency has written nothing yet", REQUEST),
-            ("is ready, with", SELECT),
-            ("Please confirm your choice", YES),
+            ("agency has written nothing yet", send(REQUEST)),
+            ("is ready, with", send(SELECT)),
+            ("Please confirm your choice", send(YES)),
         ]
     )
 
@@ -225,7 +248,7 @@ async def test_the_model_is_given_the_goal_the_opening_and_the_conversation_by_r
 async def test_at_the_cap_of_twelve_messages_the_act_stops_saying_where(capsys):
     async with listening() as (broker, heard):
         chat = StandInChat(broker, answer=a_whole_trip())
-        model = StandInModel([], otherwise="Tell me more about the hotels.")
+        model = StandInModel([], otherwise=send("Tell me more about the hotels."))
         ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
 
     assert ending.status == 1
@@ -249,15 +272,70 @@ async def test_at_the_time_limit_the_act_stops_saying_where(capsys):
     assert "Could you say a little more?" in shown.split("time limit")[1]  # the last message
 
 
+async def test_send_posts_its_text_as_the_customers_message(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = StandInModel([("agency has written nothing yet", send(REQUEST))])
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
+
+    assert ending.status == 1 and [text for text, _ in chat.posted] == [REQUEST]
+    assert f"Anna writes: {REQUEST}" in capsys.readouterr().out
+
+
 async def test_a_model_that_only_waits_ends_at_the_time_limit_having_posted_nothing(capsys):
     async with listening() as (broker, heard):
         chat = StandInChat(broker, answer=a_whole_trip())
-        model = StandInModel([], otherwise="WAIT")
+        model = StandInModel([])
         ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
 
     assert ending.status == 1 and chat.posted == []
     assert len(model.asked) == 1  # asked at the start, and no frame came after
-    assert "time limit" in capsys.readouterr().out
+    shown = capsys.readouterr().out
+    assert "Anna waits." in shown and "time limit" in shown
+
+
+# Answers calling neither tool alone: a text and no call; both tools; one tool twice; a tool of
+# no such name; `send` with no text, with an empty text, with arguments not JSON.
+NEITHER = {
+    "a text alone": called(content="WAIT"),
+    "no call and no text": called(),
+    "both tools": called(("send", json.dumps({"text": REQUEST})), ("wait", "{}")),
+    "send twice": called(("send", json.dumps({"text": REQUEST})), ("send", '{"text": "Hi"}')),
+    "another tool": called(("reply", json.dumps({"text": REQUEST}))),
+    "send with no text": called(("send", "{}")),
+    "send with an empty text": called(("send", '{"text": "  "}')),
+    "send with arguments not JSON": called(("send", "Hello")),
+}
+
+
+@pytest.mark.parametrize("neither", NEITHER.values(), ids=NEITHER.keys())
+async def test_an_answer_calling_neither_tool_alone_is_asked_again_once_then_waits(capsys, neither):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = StandInModel([], otherwise=neither)
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
+
+    assert ending.status == 1 and chat.posted == []
+    # Asked at the start and once again, with the same request, and no frame came after.
+    assert len(model.asked) == 2 and model.asked[0] == model.asked[1]
+    shown = capsys.readouterr().out
+    assert shown.count("asked once more") == 1
+    assert "taken as waiting" in shown and "Anna waits." in shown
+
+
+async def test_an_answer_calling_neither_tool_then_send_posts_the_second_answer(capsys):
+    answers = iter([NEITHER["both tools"], send(REQUEST)])
+
+    async def model(messages):
+        return next(answers, WAITS)
+
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
+
+    assert [text for text, _ in chat.posted] == [REQUEST]
+    shown = capsys.readouterr().out
+    assert "asked once more" in shown and "taken as waiting" not in shown
 
 
 async def test_a_failed_model_call_ends_the_act_with_its_error_and_no_retry(capsys):
@@ -274,46 +352,6 @@ async def test_a_failed_model_call_ends_the_act_with_its_error_and_no_retry(caps
     assert ending.status == 1 and len(calls) == 1 and chat.posted == []
     shown = capsys.readouterr().out
     assert "the provider refused the key" in shown and "0 messages sent" in shown
-
-
-@pytest.mark.parametrize("answer", ["WAIT", " wait ", "Wait.", '"WAIT"', "**Wait**", "", "..."])
-def test_the_word_for_waiting_in_any_case_and_an_empty_answer_post_nothing(answer):
-    assert customer.waits(answer)
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "WAIT (the agency is working on it)",
-        "wait: the proposal is not ready yet.",
-        "(Wait.) Nothing to add.",
-    ],
-)
-def test_an_answer_whose_first_word_is_the_word_for_waiting_posts_nothing(answer):
-    assert customer.waits(answer)
-
-
-@pytest.mark.parametrize(
-    "answer",
-    [
-        "Waiting is fine, but a sea view, please.",
-        "I am done, thanks.",
-        "I will wait.",
-        "Wait, one more thing: a sea view.",
-    ],
-)
-def test_any_other_answer_is_a_message_and_the_model_never_ends_the_act(answer):
-    assert not customer.waits(answer)
-
-
-async def test_an_answer_opening_with_the_word_for_waiting_is_never_posted(capsys):
-    async with listening() as (broker, heard):
-        chat = StandInChat(broker, answer=a_whole_trip())
-        model = StandInModel([], otherwise="WAIT (the agency is working on it)")
-        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
-
-    assert ending.status == 1 and chat.posted == []
-    assert "Anna waits." in capsys.readouterr().out
 
 
 async def test_two_runs_of_the_loop_post_no_client_msg_id_twice():
@@ -353,7 +391,7 @@ async def test_act_2_ends_on_the_first_proposal_of_the_trip_created_in_this_run(
 
     async with listening() as (broker, heard):
         chat = StandInChat(broker, answer=answer)
-        model = StandInModel([("agency has written nothing yet", REQUEST)])
+        model = StandInModel([("agency has written nothing yet", send(REQUEST))])
         ending = await Conversation(ACT_2, "the goal", model, chat, heard, within=10).run()
 
     assert ending.status == 0 and len(chat.posted) == 1
@@ -374,7 +412,7 @@ async def test_a_fact_arriving_while_the_model_is_asked_ends_the_act_with_nothin
 
         async def slow(messages):
             await asyncio.sleep(0.2)  # the proposal is heard meanwhile
-            return REQUEST if len(messages) == 2 else "One more question."
+            return send(REQUEST) if len(messages) == 2 else send("One more question.")
 
         ending = await Conversation(ACT_2, "the goal", slow, chat, heard, within=10).run()
 
@@ -396,9 +434,8 @@ class Recorded:
 
     async def __call__(self, **arguments):
         self.calls.append(arguments)
-        message = SimpleNamespace(content="WAIT")
         usage = SimpleNamespace(prompt_tokens=100, completion_tokens=5)
-        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+        return SimpleNamespace(choices=[SimpleNamespace(message=WAITS)], usage=usage)
 
 
 @pytest.mark.parametrize(
@@ -421,14 +458,42 @@ async def test_the_model_call_sends_each_setting_only_when_it_is_set(monkeypatch
             monkeypatch.setenv(name, value)
     messages = [{"role": "user", "content": "hello"}]
 
-    assert await customer.ask_model(messages) == "WAIT"
+    assert await customer.ask_model(messages) is WAITS
     (call,) = recorded.calls
+    # The two tools, and no tool_choice: the model chooses whether to call one.
     assert call == {
         "model": "anthropic/claude-haiku-5-5",
         "messages": messages,
+        "tools": customer.TOOLS,
         "drop_params": True,
         **extra,
     }
+
+
+def test_the_two_tools_are_send_with_its_text_and_wait_with_nothing():
+    send_tool, wait_tool = (tool["function"] for tool in customer.TOOLS)
+    assert all(tool["type"] == "function" for tool in customer.TOOLS)
+    assert send_tool["name"] == "send" and wait_tool["name"] == "wait"
+    sent = send_tool["parameters"]
+    assert sent["type"] == "object" and sent["required"] == ["text"]
+    assert list(sent["properties"]) == ["text"] and sent["properties"]["text"]["type"] == "string"
+    assert wait_tool["parameters"] == {"type": "object", "properties": {}}
+    assert send_tool["description"] and wait_tool["description"]
+
+
+@pytest.mark.parametrize(
+    ("message", "answer"),
+    [
+        (send(REQUEST), customer.Answer(REQUEST)),
+        (send(" Yes. "), customer.Answer(" Yes. ")),  # the text as written
+        (WAITS, customer.Answer(None)),
+        (called(("wait", '{"why": "the options follow"}')), customer.Answer(None)),
+        (called(("wait", "{}"), content="I will wait."), customer.Answer(None)),
+        *[(neither, None) for neither in NEITHER.values()],
+    ],
+)
+def test_the_answer_is_read_from_the_tool_called_never_from_the_text(message, answer):
+    assert customer.answer_of(message) == answer
 
 
 def test_with_no_model_named_the_customer_stops_at_start_saying_so(monkeypatch):
@@ -617,10 +682,11 @@ def test_no_day_is_written_out_in_a_goal_file_and_every_variable_is_filled():
         assert "$" not in customer.goal(name, RUN_DAYS[0]), name
 
 
-def test_each_goal_names_the_two_answers_and_every_amount_in_it_is_a_liking():
+def test_each_goal_names_the_two_tools_and_no_word_for_waiting_and_every_amount_is_a_liking():
     for name in ACTS:
         text = customer.goal(name, RUN_DAYS[0])
-        assert WAITING in text, name
+        assert "`send`" in text and "`wait`" in text, name
+        assert "WAIT" not in text, name
         amounts = re.findall(r"(\w+) [\d,]+ USD", text)
         assert amounts, name
         assert set(amounts) <= {"about", "roughly", "around"}, (name, amounts)
