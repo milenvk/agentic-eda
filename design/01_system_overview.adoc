@@ -148,7 +148,8 @@ The business evolves in four phases that track the book's parts:
 
 The business divides into seven subdomains, each held one-to-one with a bounded context and a
 domain event prefix (`customer`, `planning`, `booking`, `policy`, `servicing`, `support`,
-`destination`), alongside the technical `system` prefix. The one-to-one hold is a
+`destination`), alongside the technical `system` prefix and the library's own technical
+`log` prefix, of the receive reports. The one-to-one hold is a
 deliberate simplification: where DDD would split a subdomain into several contexts (a language
 that diverges inside it, or an external system's own model), this design answers with
 aggregates inside one context and with edge adapters at the vendor's boundary. Each aggregate
@@ -824,6 +825,10 @@ The map's rules:
   `system` facts and hold their state in platform-owned stores, and when one publishes a
   business-prefixed event it relays it for the owning component and sets the CloudEvents
   `source` to that owner.
+* **`log` is the library's technical namespace, beside `system` and outside the map.** Its one
+  type, `log.EventReceived`, reports a component's reception of an event for the event
+  dashboard (`04_implementation_design.adoc`, Topic Mapping); it is no fact of the business or
+  of the platform, and the audit consumer never records it.
 * **Scheduled events carry the prefix of the asserted fact.** ApprovalTimedOut is `booking`,
   the workflow's expired wait, though the scheduler fires it, as is CustomerFollowUpDue; a wake
   with no business meaning (DutyOfCareSweepDue) is `system`.
@@ -841,7 +846,8 @@ store.
 
 | Audit Consumer
 | 1
-| Appends every event to a durable audit record.
+| Appends every event of the business contexts and `system` to a durable audit record, never
+  the receive reports on `log`.
 | none
 
 | Observer/Reflector agent
@@ -1679,7 +1685,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 
 | Audit Consumer
 | 1
-| Appends every event to a durable audit record, upgrading in ch 4 to one context-prefix
+| Appends every event of the business contexts and `system` to a durable audit record, never
+  the receive reports on `log`, upgrading in ch 4 to one context-prefix
   subscription (`"<context>.*"`) for each of the seven domain topics and `system`. Permanent: auditing is deterministic work,
   so it never becomes an agent and is never replaced; the Observer agent (ch 6, on
   exact event types) is a separate component projecting semantic views with
@@ -1905,12 +1912,14 @@ the intersection floor across backends, never arbitrary regex and never a subscr
 exactly as it resolves an exact type, and needs no pattern subscription and no rule for topics
 found late; on GCP (ch 15) the mechanism moves into infrastructure, where a Pub/Sub push
 subscription with message ordering on the context's topic pushes to the consumer's ingestion
-endpoint, so the consumer does not subscribe at all. The prefix is built in ch 4 for `AuditConsumer`, which subscribes to the eight prefixes
-(the seven domain contexts and `system`), and the ch 6 `Observer` subscribes by
-exact event type; until ch 4 the audit consumer subscribes to each type by its constant. From
+endpoint, so the consumer does not subscribe at all. The prefix is taught in ch 4 with `AuditConsumer`, which subscribes to the eight prefixes
+(the seven domain contexts and `system`, never `log`), and the ch 6 `Observer` subscribes by
+exact event type; until ch 4 the audit consumer subscribes to each type by its constant. The
+event dashboard, a tool beside the application, subscribes by prefix in every chapter. From
 ch 1 the adapter maps one topic per
-prefix and hands each record to the handlers of its exact type; from ch 4 that dispatch is the
-shared `_handlers_for(event_type)` matcher, which adds the context prefix. Agents see neither. Consumers
+prefix and hands each record to the handlers of its exact type and of its context prefix,
+through the shared `_handlers_for(event_type)` matcher; ch 1's chapter code uses no wildcard,
+and ch 4 teaches the context prefix. Agents see neither. Consumers
 therefore come in both invocation models the activator supports: a pull loop, or a push
 endpoint the infrastructure delivers into (`ch02_agent_activator` promises the second; a chapter before ch 15 teaches it and builds it
 locally with scale to zero, that chapter being open; ch 15 moves it to a
@@ -1969,4 +1978,7 @@ MinIO, Mailpit (local SMTP capture), NGINX (`nginx:alpine` reverse proxy in `com
 fronting multi-replica HTTP and WebSocket channels from ch 5), Redis (the cloud `LiveRelay`
 adapter only; Redis Streams is not a broker of the book), Ollama, LiteLLM (SDK in-process), APScheduler relay process, OTel +
 Jaeger, Docker Compose (each chapter's compose file *is* that chapter's stack), Terraform
-(ch 15).
+(ch 15). Beside them, the event dashboard (`components/event_dashboard/`, from ch 1, behind
+the `dashboard` profile): a tool of the repository and not a component of the application,
+showing on one page each event as published and each reception of it, from the context topics
+and the receive reports on `log` (`components/event_dashboard/DESIGN.adoc`).

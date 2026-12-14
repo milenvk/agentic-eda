@@ -437,8 +437,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   hotels' agents), red-team script (the forged `booking.TripConfirmed`)
 | `identitytoken` (per-component keys, the registry, verification at the boundary), Kafka
   principals and topic write ACLs in compose (each component writing only its own context topic,
-  declared open-host/edge-observation `produces` topics, and
-  `dlq.<consumed_topic>`), Policy Gate hardening, contextual data segregation (a party's
+  declared open-host/edge-observation `produces` topics,
+  `dlq.<consumed_topic>`, and `log` for a component reporting its receptions), Policy Gate hardening, contextual data segregation (a party's
   people named, with segregated `TravelDocument` entities beside `Customer`; the
   Negotiator's bounded brief and the leakage finding as the reason)
 | Zero trust, agent identity, asynchronous prompt injection defense, confused deputy and the

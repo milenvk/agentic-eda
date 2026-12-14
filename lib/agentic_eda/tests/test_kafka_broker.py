@@ -4,6 +4,7 @@ aiokafka is replaced with fakes: no broker, no network.
 """
 
 import asyncio
+import gc
 import json
 import logging
 import uuid
@@ -12,7 +13,7 @@ from contextlib import asynccontextmanager, suppress
 from types import SimpleNamespace
 
 import pytest
-from aiokafka.errors import CommitFailedError, IllegalStateError
+from aiokafka.errors import CommitFailedError, IllegalStateError, KafkaError
 from aiokafka.structs import TopicPartition
 
 from agentic_eda import kafka_broker
@@ -31,6 +32,7 @@ class FakeProducer:
     def __init__(self, **config: object) -> None:
         self.config = config
         self.sent: list[tuple[str, bytes, bytes | None, list]] = []
+        self.deliveries: list[asyncio.Future] = []  # one per send, for a test to settle
         FakeProducer.last = self
 
     async def start(self) -> None:
@@ -43,6 +45,15 @@ class FakeProducer:
         self, topic: str, value: bytes, key: bytes | None = None, headers: list | None = None
     ) -> None:
         self.sent.append((topic, value, key, headers or []))
+
+    async def send(
+        self, topic: str, value: bytes, key: bytes | None = None, headers: list | None = None
+    ) -> asyncio.Future:
+        """Queue the record, as the real producer does, and return its pending delivery."""
+        self.sent.append((topic, value, key, headers or []))
+        delivery = asyncio.get_running_loop().create_future()
+        self.deliveries.append(delivery)
+        return delivery
 
 
 class FakeConsumer:
@@ -874,3 +885,204 @@ async def test_a_full_consumer_pauses_fetching_and_resumes_when_a_lane_frees(fak
         await until(lambda: handler.started == ["a", "b", "c"])
         assert fake_kafka.last.calls.index("resume") > fake_kafka.last.calls.index("pause")
         handler.release("b", "c")
+
+
+# Receive reports: with ``report_received``, the adapter queues a ``log.EventReceived`` for
+# each event handed to its handlers, and never awaits its delivery.
+
+
+def sent_record(sent: tuple) -> SimpleNamespace:
+    """A record sent through the fake producer, in the shape read by ``decode``."""
+    topic, value, key, headers = sent
+    return SimpleNamespace(topic=topic, offset=0, key=key, value=value, headers=headers)
+
+
+def broker_warnings(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "EventBroker" and r.levelno == logging.WARNING
+    ]
+
+
+async def test_without_the_setting_nothing_is_reported(fake_kafka, monkeypatch):
+    called = []
+
+    async def report(*args) -> None:
+        called.append(args)
+
+    monkeypatch.setattr(kafka_broker.reports, "report", report)
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner")
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.id)
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event())]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert handled == ["event-1"]
+    assert called == []
+    assert FakeProducer.last.sent == []
+
+
+async def test_a_received_event_is_reported_on_log_before_its_handlers_run(fake_kafka, monkeypatch):  # fmt: skip
+    monkeypatch.setattr(kafka_broker.reports.socket, "gethostname", lambda: "planner-7f9c")
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner", report_received=True)
+    seen_by_handler: list[list] = []
+
+    async def handler(event: WireEvent) -> None:
+        seen_by_handler.append(list(FakeProducer.last.sent))
+
+    await broker.subscribe("booking.TripRequested", handler)
+    event = make_event(correlationid="journey-1", partitionkey="trip-1", identitytoken="signed")
+    fake_kafka.prepared.append({BOOKING: [record(4, event, key=b"trip-1")]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    ((sent,),) = seen_by_handler  # queued before the handler was called
+    topic, _value, key, _headers = sent
+    report = decode(sent_record(sent))
+    assert topic == "log"
+    assert key == b"trip-1"  # the received event's partition key orders its reports
+    uuid.UUID(report.id)  # generated
+    assert report.type == "log.EventReceived"
+    assert report.source == "Planner"
+    assert report.causationid == "event-1"
+    assert report.correlationid == "journey-1"  # the received event's own
+    assert report.partitionkey == "trip-1"
+    assert report.data == {
+        "event": event.model_dump(mode="json", exclude_none=True, exclude={"identitytoken"}),
+        "receiver": "Planner",
+        "replica": "planner-7f9c",
+    }  # nothing of the broker: no topic, partition or offset
+    assert "identitytoken" not in report.data["event"]
+    assert report.data["event"]["correlationid"] == "journey-1"
+
+
+async def test_a_report_of_an_event_without_a_correlation_or_a_key_starts_one(fake_kafka):
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner", report_received=True)
+
+    async def handler(event: WireEvent) -> None:
+        pass
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event())]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    (sent,) = FakeProducer.last.sent
+    report = decode(sent_record(sent))
+    assert sent[2] is None  # no key: the received event has no partition key
+    assert report.correlationid == "event-1"  # the received event's id starts the correlation
+    assert report.causationid == "event-1"
+    assert "partitionkey" not in report.model_dump(exclude_none=True)
+
+
+@pytest.fixture(params=["build", "send"])
+def failing_report(request, monkeypatch):
+    """A report that fails before it is queued: built, or handed to the producer."""
+
+    def refused(*args, **kwargs):
+        raise RuntimeError("no report this time")
+
+    async def unreachable(self, *args, **kwargs):
+        raise KafkaError("Kafka is unreachable")
+
+    if request.param == "build":
+        monkeypatch.setattr(kafka_broker.reports, "received", refused)
+    else:
+        monkeypatch.setattr(FakeProducer, "send", unreachable)
+
+
+async def test_a_report_that_fails_to_be_queued_leaves_the_event_handled(fake_kafka, failing_report, caplog):  # fmt: skip
+    caplog.set_level(logging.INFO)
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner", report_received=True)
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.id)
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event())]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert handled == ["event-1"]
+    assert fake_kafka.last.commits == [{BOOKING: 1}]  # acknowledged
+    (warning,) = broker_warnings(caplog)
+    assert "Planner" in warning and "event-1" in warning
+    assert "TripRequested" not in warning
+
+
+async def test_a_report_lost_on_delivery_is_one_warning_and_its_failure_is_retrieved(fake_kafka, caplog):  # fmt: skip
+    caplog.set_level(logging.INFO)
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner", report_received=True)
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.id)
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event())]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+        (delivery,) = FakeProducer.last.deliveries
+        FakeProducer.last.deliveries.clear()
+        delivery.set_exception(KafkaError("the leader is gone"))
+        await asyncio.sleep(0)  # the done-callback runs
+    del delivery
+    gc.collect()  # a failure never retrieved is logged here, when the future is collected
+
+    assert handled == ["event-1"]
+    assert fake_kafka.last.commits == [{BOOKING: 1}]
+    (warning,) = broker_warnings(caplog)
+    assert "Planner" in warning and "event-1" in warning
+    assert [r for r in caplog.records if r.name == "asyncio"] == []
+
+
+async def test_a_cancelled_report_passes_the_cancellation_on():
+    async def cancelled(event: WireEvent) -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await kafka_broker.reports.report(make_event(), "Planner", cancelled)
+
+
+async def test_an_event_of_the_log_context_is_never_reported(fake_kafka):
+    broker = KafkaEventBroker("kafka:9092", client_name="Dashboard", report_received=True)
+    handled = []
+
+    async def handler(event: WireEvent) -> None:
+        handled.append(event.type)
+
+    await broker.subscribe("log.*", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event(type="log.EventReceived"))]})
+    async with broker:
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert handled == ["log.EventReceived"]
+    assert FakeProducer.last.sent == []
+
+
+async def test_publish_still_waits_and_prints_its_card_while_a_report_prints_none(fake_kafka, caplog):  # fmt: skip
+    caplog.set_level(logging.INFO, logger="EventBroker")
+    broker = KafkaEventBroker("kafka:9092", client_name="Planner", report_received=True)
+
+    async def handler(event: WireEvent) -> None:
+        pass
+
+    await broker.subscribe("booking.TripRequested", handler)
+    fake_kafka.prepared.append({BOOKING: [record(0, make_event())]})
+    async with broker:
+        await broker.publish("booking.SomethingHappened", "Planner", {"a": 1})
+        await run_until(broker, lambda: fake_kafka.last and fake_kafka.last.commits)
+
+    assert [topic for topic, *_ in FakeProducer.last.sent] == ["booking", "log"]
+    assert len(FakeProducer.last.deliveries) == 1  # only the report went through send
+    messages = [r.getMessage() for r in caplog.records if r.name == "EventBroker"]
+    assert sum("PUBLISHED" in m for m in messages) == 1
+    assert sum("RECEIVED" in m for m in messages) == 1
+    assert not any("log.EventReceived" in m for m in messages)

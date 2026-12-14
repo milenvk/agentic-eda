@@ -1,0 +1,670 @@
+= The Event Dashboard: Design
+:toc:
+
+// Design of the event dashboard, a tool of this repository beside the Travel Agency
+// application. It is the authority for the tool and for its build. The
+// repository's conventions are in ../../design/04_implementation_design.adoc, which also
+// fixes the receive report read here (Topic Mapping, The receive report).
+
+== The Tool and Its Place
+
+The event dashboard shows, on one page, each event with its publisher, its receivers, and its
+content on both sides of each delivery. A reader starts one more container and follows the
+events among a chapter's components in one place instead of one terminal per component.
+
+It is a tool of this repository's event-driven toolkit, located in `components/event_dashboard/`
+beside the application's components, and it is neither part of the library nor part of the
+travel agency:
+
+* It is not part of `agentic_eda`. The library ships ports and adapters for an application's
+  components; a viewer of a whole stack is no part of a component.
+* It is not part of the travel agency. It names no business, never imports `travel_agency`,
+  and its image does not hold it. Inside this repository the starter runs it as the chapters
+  do. It builds from this repository's tree, so the starter's walkthrough for taking the
+  starter out of the repository removes it (Running It, below).
+* It uses `agentic_eda` as a reader's own tool would: it is an ordinary consumer of the
+  `EventBroker` port, opened by `connect.event_broker` and run by `agentic_eda.delivery`, like
+  any component, and its entries are built from the `WireEvent` handed to its handler. It
+  imports no Kafka client and names no broker concept (no topic, partition, or offset), since
+  not every broker has them: an event is known by its `id`, and a reception by the
+  `causationid` of its report.
+
+=== Origin
+
+It is adapted from Google's Eventarc agentic workflows sample, the `log_events` service
+(`GoogleCloudPlatform/eventarc-samples`, directory
+`eventarc-agentic-workflows/services/log_events`, Apache License 2.0, commit
+`aa5796bed700e8b1c8c44ea1be79f213b9c26c29`).
+
+Kept from the sample:
+
+* the three views (Graph, Logs, Split) and the resizable split;
+* the bus column in the middle of the graph, with components as rectangles on either side;
+* one bubble per event on the bus, labelled with its type, stacked down the column;
+* a solid publish arrow from a component to an event's bubble, and a dashed, animated consume
+  arrow from a bubble to each receiver;
+* the layout: a D3 force simulation, with the sample's sizes and draggable components;
+* the step slider, a replay hiding everything past the chosen step and following live
+  entries while it sits at the end;
+* the log cards, newest first, with the time in local time to the millisecond and the payload
+  in a block to expand;
+* the late match of a reception to its publication (the sample's `pendingConsumers`).
+
+Changed from the sample:
+
+* **The server is Python** (Starlette and uvicorn) in place of Express, and it consumes the
+  `EventBroker` port in place of receiving HTTP pushes from Eventarc.
+* **The history is kept and replayed.** At each start the server reads the history held by
+  the broker, keeps the newest entries within a bound, and sends them to every tab on
+  connection, so a tab opened late, a reload, and a reconnection all receive the entries made
+  before them. The sample keeps nothing and loses every event delivered while no tab is open.
+* **Entries are in time order.** Each entry carries a time, and the server and the page order
+  the entries by it, since a replay reads each topic on its own. The sample stacks its
+  bubbles in arrival order.
+* **Rendering is text only.** Event content reaches the page only as text (The Page, Text
+  only). The sample writes event content as markup in four places.
+* **D3 is vendored.** One exact release of D3 v7 is located in `static/vendor/`, in place of
+  an unpinned script tag on a CDN, so the page loads with no network.
+* **The transport is ours.** A reception is reported by the receiving component's adapter as
+  a `log.EventReceived`, in place of an HTTP middleware publishing `log.request.received` to
+  the bus.
+* **A bubble sits at its slot.** Nothing moves a bubble from its slot down the bus column,
+  neither a force nor a drag, so no two bubbles overlap. In the sample, a bubble can be
+  dragged.
+* **A repetition is a mark.** An event published again is a mark on its bubble, and an
+  event received again is a mark on its arrow, never a second bubble or a second arrow; the
+  sample draws a duplicate node for every repeated delivery.
+* **The page's logic is split from its drawing** (`graph.js` and `draw.js`), so the logic is
+  tested without a browser.
+* **A filter scopes the page** to one workflow by its `correlationid`, to the events from a
+  starting time, or to any attributes, kept in the URL (The Page, Filter). The sample has no
+  filter.
+
+The sample's simulation player, its `/config` route, its colour and subtitle extension
+attributes, and its error colouring of `error.*` types are not carried over.
+
+== The Two Sides, and Their Sources
+
+The dashboard shows two sides of every delivery, each as it is:
+
+* **Published:** every event of the contexts named by `DASHBOARD_CONTEXTS`, as published.
+* **Received:** every `log.EventReceived`. Each one is the event as one receiver got it,
+  reported by that receiver's adapter.
+
+The two sides are shown side by side and never compared: a bubble shows the published event,
+an arrow shows the event as that receiver got it, and the log list holds separate published
+and received cards. The page marks no difference between them; the reader sees both.
+
+The receive report's contract (its type, fields, envelope, where and when it is written, and
+why it is best effort) is fixed by `04_implementation_design.adoc`, Topic Mapping, The receive
+report. The dashboard reads these parts of it:
+
+* the report's `causationid`, the id of the received event;
+* from its `data`: `event` (the received event, whole, less `identitytoken`), `receiver` (the
+  receiving component's client name), and `replica` (the receiving container's hostname);
+* its own `id` and `time`.
+
+A report is best effort: a lost report is a missing arrow, never a wrong one. The dashboard
+draws the arrived reports and adds no arrow of its own.
+
+== Reading the Events
+
+The dashboard consumes the port as a component does, through one connection, in
+`event_dashboard/reader.py`.
+
+* **Opened at the beginning, under a new name.** It opens the broker with
+  `connect.event_broker(client_name, start="beginning")` and reads the history held by the
+  broker, then each event as it is published. The client name is generated at each start,
+  `EventDashboard-` and eight hexadecimal digits, so every start is a new consumer, with no
+  position, and replays what the broker holds: a fixed name would resume from the previous
+  run's position, and a new process, beginning with an empty history, would hold only the
+  events published after that position. `DASHBOARD_HISTORY` bounds what is held (Entries and
+  History). The dashboard therefore needs no start before the events of interest. Each start
+  leaves one finished consumer group behind on Kafka. That is harmless: the group holds
+  nothing but its positions, and Kafka's data ends with the broker's container.
+* **Subscribed by context.** It subscribes to `"<context>.*"` for each context of
+  `DASHBOARD_CONTEXTS`, for the published events, and to `"log.*"`, for the reports
+  (`04_implementation_design.adoc`, Topic Mapping: Context-prefix subscription).
+* **Never reported, never publishing.** `REPORT_RECEIVED_EVENTS` is never set on the
+  dashboard, so it is not drawn and adds nothing to `log`; set there, it is refused at start
+  (below). It publishes nothing.
+* **Refused at start.** The process refuses to start, with an error naming the setting, where
+  `DASHBOARD_CONTEXTS` is unset or names no context, or names `log`: the dashboard would then
+  take the reports for published events. It refuses a `DASHBOARD_HISTORY` other than a
+  positive integer the same way (empty or blank counts as unset, as the library treats an
+  empty setting), and a `REPORT_RECEIVED_EVENTS` set to anything but empty or `"0"`, since
+  a shared setting would otherwise draw the dashboard as a receiver of every event.
+* **The handler never raises.** A raising handler would have the event delivered again
+  after a pause (`04_implementation_design.adoc`, Subscription Mechanics), so the handler only
+  builds an entry and returns. A `log.EventReceived` lacking a field listed above, or holding a
+  value of the wrong kind, is a malformed report: skipped, with one WARNING naming its `id`. An
+  event of any other `log.*` type is passed by without a line, so a later kind of report
+  changes nothing here.
+* **The port's business stays the port's.** A topic missing at start, a record not
+  decodable as a CloudEvent, and a delivery loop ending are handled as for every component.
+  The loop runs inside `agentic_eda.delivery.delivering`, as the activator's does, so a loop
+  ending for any reason other than the server's shutdown ends the process, and the
+  container's restart policy starts it again with an empty history.
+* **Its log is left as it is.** The adapter logs a card for every event received by the
+  dashboard, as it does for every component, together with its subscription line and Kafka's
+  routine fresh-start reports. The cards repeat the page's entries, but they are the port's
+  ordinary output, and a reader comparing the dashboard's log with a component's sees the same
+  cards. The dashboard is no demo participant, so no walkthrough's `docker compose logs`
+  names it.
+
+== Entries and History
+
+The handler turns each event into one entry, from the `WireEvent` alone
+(`event_dashboard/entries.py`). An entry is a JSON object of one of two kinds. Neither kind
+carries an `identitytoken`: a credential is not shown on the page.
+
+A **published entry**, from an event of a context named by `DASHBOARD_CONTEXTS`:
+
+[cols="1,3", options="header"]
+|===
+| Field | Content
+
+| `step` | the entry's step number (below)
+| `at` | the entry's time (below): the event's `time`
+| `kind` | `"published"`
+| `event` | the event, whole, as published, less `identitytoken` (the `WireEvent` dumped as JSON, without null attributes)
+|===
+
+A **received entry**, from a `log.EventReceived`:
+
+[cols="1,3", options="header"]
+|===
+| Field | Content
+
+| `step` | the entry's step number (below)
+| `at` | the entry's time (below): the report's `time`
+| `kind` | `"received"`
+| `event` | the report's `data.event`: the event as the receiver got it
+| `causationid` | the report's `causationid`: the received event's id
+| `receiver`, `replica` | the report's `data.receiver` and `data.replica`
+| `report` | the report's own `id` and `time`: `{"id": ..., "time": ...}`, the time in RFC 3339, as every event's `time`
+|===
+
+A received entry's `causationid` equals the `event.id` of its published entry.
+
+**Time.** Every entry has a time, `at`, set by the server when the entry is built, in ISO 8601
+UTC to the microsecond (`2026-12-14T09:30:05.123000Z`): the event's `time` for a published
+entry, the report's `time` for a received entry, and the server's clock on reading the entry
+where that time is missing. Both adapters set the `time` of every event published through
+them, and a report without one is malformed (Reading the Events), so the clock stands in only
+for an event published from outside the library. `at` orders the entries. It is no
+filter's value: the `from` chip judges the event's own `time` (The Page, Filter).
+
+**History.** The server keeps the entries read since its start in a bounded history: 5,000
+entries by default (`DASHBOARD_HISTORY`). It holds them in `(at, step)` order, since a replay
+reads each topic (`planning`, `booking`, `log`) on its own, and arrival order is then no time
+order. When the history is full, the entry with the oldest `at` is dropped, and a new entry
+older than every entry of a full history is neither kept nor sent. So the history holds the
+newest entries of the broker's history. A new process begins with an empty history and fills
+it again from the broker.
+
+**Steps.** The server numbers the kept entries in the order of the handler's calls, from 1
+in each process: a step is an entry's arrival number, a unique key given to a kept entry
+alone, so the steps sent run from 1 with no gap. Every tab receives the same numbers. The
+port orders events per key only (`04_implementation_design.adoc`, Ordering), so events of
+different keys or contexts arrive interleaved, and the page orders them by time, not by step
+(The Page, Views and the slider).
+
+**Dropped entries.** A tab holds at most `DASHBOARD_HISTORY` entries too, and drops the entry
+with the oldest `at` the same way. In the server and in a tab alike, a dropped published entry
+leaves its later received entries waiting (The Page, Matching), never drawn.
+
+== The Server
+
+`event_dashboard/app.py`: Starlette routes and the stream, served by uvicorn on port 8000 in
+the container, started with
+`uvicorn event_dashboard.app:app --host 0.0.0.0 --port 8000 --timeout-graceful-shutdown 2`,
+so an open stream does not hold up a stop. The image is built from the dashboard's
+`Dockerfile` (`python:3.14-slim`, built from the repository's root, installing `agentic_eda`
+from the tree and the dashboard with exact pins; Starlette and uvicorn at the versions of the
+library's own pins).
+
+Routes:
+
+* `GET /`: the page, `event_dashboard/static/index.html`, sent with a Content Security Policy
+  (`default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none';
+  frame-ancestors 'none'; require-trusted-types-for 'script'`, plus `style-src 'self'` and the
+  hash of the page's one inline style block, computed at start, so no `'unsafe-inline'` is
+  needed): the browser itself refuses
+  markup written into a script sink and any script not served by the dashboard, a backstop
+  behind the text-only rule (The Page, Text only).
+* Every route answers only a request whose `Host` is `localhost`, `127.0.0.1`, or
+  `event-dashboard` (the service's name in a stack), and refuses any other with 400. A page
+  of another site in the reader's browser therefore cannot read the history through a name
+  resolved to this machine (DNS rebinding), which the binding to `127.0.0.1` alone does not
+  prevent.
+* `GET /static/...`: the files of `event_dashboard/static/` and nothing else. No route serves
+  the server's own source, its `Dockerfile`, or its pyproject.
+* `GET /stream`: Server-Sent Events. The first message of every stream is a message named
+  `bound` (`event: bound`), its data `{"bound": <DASHBOARD_HISTORY>, "now": <instant>}`:
+  the history's bound, and the server's current instant in the form of an entry's `at`
+  (`2026-12-14T09:30:05.123000Z`). Every later message is
+  unnamed and carries one entry as JSON in one `data:` field: first the whole history, in
+  `(at, step)` order, then each new entry as it is kept, in the order of arrival. A comment
+  line (`: heartbeat`) is sent every 15 seconds, so a proxy or a browser does not close an
+  idle stream. The history and the live entries reach a
+  tab without a gap and without a repeat: the tab's snapshot of the history and its place
+  among the receivers of new entries are taken together, with no wait between them. A tab too
+  slow to take its entries (its queue holding `DASHBOARD_HISTORY` entries) has its stream
+  closed; the browser reconnects and receives the history again.
+* `GET /history`: the history as a JSON array of entries, in `(at, step)` order, for the tests
+  and the integration gate.
+
+Settings, read at start:
+
+* `KAFKA_BOOTSTRAP_SERVERS`: the broker's address, read by `connect.event_broker` as for
+  every component.
+* `DASHBOARD_CONTEXTS`: the context names to show, comma-separated (`planning,booking`).
+  Surrounding spaces are ignored.
+* `DASHBOARD_HISTORY`: the bound on the history, 5,000 when unset: the newest entries of the
+  broker's history are kept.
+
+== The Page
+
+Four files in `event_dashboard/static/`:
+
+* `index.html`: the markup and the styles, loading D3 and `draw.js`.
+* `graph.js`: a plain ES module with no DOM and no D3. Entries go in; components, bubbles,
+  arrows, steps, and marks come out. It is the page's logic, and it is tested with Node alone.
+* `draw.js`: the D3 and DOM work only, an ES module importing `graph.js`. It opens the stream,
+  feeds the entries to `graph.js`, and draws its output.
+* `vendor/d3.v7.min.js`: the vendored D3, with its license beside it.
+
+The page opens `EventSource("stream")`, relative to its own path. On every `open` event (the
+first connection and each reconnection) it discards its entries and its graph, since the
+server sends the whole history again, and it takes its bound from the stream's `bound`
+message. A reload starts again from the server's history.
+
+**Now is the server's clock.** Event times come from the containers' clocks, and a browser's
+clock can be ahead of them or behind (after a laptop's sleep, for one). On each `bound`
+message the page keeps the difference between the message's `now` and the browser's clock at
+its receipt, and "now" on the page, for the opening `from` chip and for "Start from now"
+(Filter), is the browser's clock plus that difference. A `bound` message with no readable
+`now` leaves the difference at 0.
+
+=== Graph
+
+* **Components** are rectangles, 140 by 80, on either side of the bus column, pinned left and
+  right of it, alternating in order of appearance, labelled with their name. A name longer
+  than its rectangle is shortened to fit, ending in an ellipsis, as text; the full name stays
+  in the log cards and the details. A rectangle is
+  keyed by name: the published event's `source` on the publish side, and the report's
+  `receiver` on the receive side. A component publishing under one name and receiving under
+  another shows as two rectangles, as the integration tests' client does (`source`
+  `IntegrationTests`, receiver `IntegrationTests-<hex>`). Replicas of a component share its
+  rectangle. A component appears at the earliest step of an arrow touching it, so it appears
+  when it first publishes or receives.
+* **Bubbles** are circles of radius 20 on the bus, one per event `id`, labelled with the
+  event's type and stacked down the column in step order (time order, Views and the slider),
+  at the step of the event's first publication. Each sits at its slot: the column's middle,
+  with its row's place down it, 80 pixels below the slot above. Nothing moves a bubble from
+  its slot, neither a force nor a drag, so no two bubbles overlap. The bus reaches 120 pixels
+  below its last slot, so every bubble lies within it; a bus taller than the pane makes the
+  graph scroll.
+* **Publish arrows** are solid, one per bubble, from the component of the event's first
+  publication to its bubble, at the bubble's step. A publication of the same `id` under
+  another `source` adds no arrow: it is a "published again" mark, and the bubble's detail
+  lists each publication with its own `source`.
+* **Consume arrows** are dashed, from a bubble to a receiver, one per bubble and receiver.
+* **Layout** is the sample's for the components: a D3 force simulation, with the components
+  pinned to their sides. A component can be dragged, and a double click returns it to its
+  side. The bubbles are fixed at their slots, so the forces move the components alone.
+
+=== Matching
+
+A received entry belongs to the bubble of the event whose `id` equals the entry's
+`causationid`. Nothing else is used: an id is unique across the system
+(`01_system_overview.adoc`, Identifiers).
+
+A received entry arriving before its published entry waits, as the sample's
+`pendingConsumers` does, and is drawn when that entry arrives. Its arrow's step is the later
+of the two entries' steps, so the slider never shows an arrow without its bubble. A received
+entry with no published entry (dropped, or of a context not shown) waits for as long as the
+tab holds it and is never drawn; its received card still shows it.
+
+=== Marks
+
+A repetition is a mark on an existing bubble or arrow, never a new bubble and never a second
+arrow:
+
+* **Published again:** a second published entry with the `id` of a bubble is a mark on that
+  bubble, shown from the second entry's step, and a second published card. Chapter 3's
+  request published twice with one id appears this way.
+* **Received again:** a second received entry with the `receiver` and `causationid` of an
+  arrow is a mark on that arrow, shown from the second entry's step, and a second received
+  card. Receptions are told apart per receiver only, so a second reception by another replica
+  of the same component counts as a repetition too.
+
+A mark is a badge reading `×2`, `×3`, and so on: the number of publications of the bubble's
+event, or of receptions on the arrow, up to the current step.
+
+=== Clicks
+
+* **A bubble** shows its published event: the event as JSON, two-space indented, with its
+  step and time. Where the bubble carries a mark, the detail lists each publication up to the
+  current step, in step order, each with its time and its own event as published.
+* **A consume arrow** shows the event as that receiver got it, with its receiver, replica,
+  step, and the report's time. Where the arrow carries a mark, the detail lists each reception
+  up to the current step, in step order, each with its time, its replica, and its own event as
+  received.
+* A publish arrow takes no click. The detail closes on a click elsewhere or on Escape.
+
+The replica appears in the received card and in an arrow's detail only, never on the graph.
+
+=== Views and the slider
+
+* **Graph**, **Logs**, and **Split**, chosen by a switch; Split shows both panes with a
+  draggable divider between them. The page opens on Graph, as the sample does.
+* **Steps:** the page holds its entries in `(at, step)` order, putting each live entry at its
+  place by a binary search, so an entry arriving late lands among the earlier ones. A step on
+  the page (a view step) is an entry's place in that order among the entries passed by the
+  filter, from 1, with a filter or without one; the server's step only breaks a tie of `at`.
+  The slider, the bubbles' rows from top to bottom, the log cards, and every frame follow the
+  view step.
+* **Logs:** one card per entry, newest first. A published card shows the type, the source,
+  the id, and the event's time, with the event in a block to expand. A received card is
+  styled apart from a published one and shows the receiver, the replica, the received event's
+  type and id, and the report's time, with the event as received in a block to expand. Every
+  time on a card is in local time, to the millisecond, as in the sample. The card of a second
+  publication or reception says so.
+* **Slider:** its minimum is the first view step, and its maximum the last. It hides every
+  bubble, arrow, component, and mark of a later step than the chosen one, without laying the
+  graph out again. While it sits at the maximum it follows new entries. Moved back, it keeps
+  its frame by an anchor: the entry at its value, known by its key (the server's step). After
+  any change to the view (passing entries inserted, dropped, or both: a live entry arriving
+  late, an entry passing a `receiver` chip once its reception arrives, the oldest entry
+  dropped from a full tab), its value is the anchored entry's new place, so the frame ends on
+  the same entry as before. Where the anchored entry has been dropped, the value is the place
+  of the first passing entry ordered after it, or the last step where none is, and that entry
+  becomes the anchor. A live entry after the anchored one changes the maximum alone. After a
+  reconnection or a filter change it returns to the maximum and follows new entries. As in the sample, the slider governs the
+  graph only, and the log list shows every entry passed by the filter.
+
+=== Filter
+
+A filter scopes the whole page, graph and log list alike, to the entries matching it. It hides
+entries and never drops one: clearing it shows every held entry again. The filter is applied
+by `graph.js`, before the components, bubbles, arrows, steps, and marks are built, so the
+server is unchanged and the filter is tested with Node alone.
+
+* **A filter is a set of chips**, each `name = value`, and an entry passes when it matches
+  every chip. No chip means no filter.
+  ** `name` is any attribute of a CloudEvent, core or extension (`type`, `source`,
+     `subject`, `correlationid`, `causationid`, `partitionkey`, and the rest), `receiver`,
+     which only a received entry carries, or `from`, the time filter (below).
+  ** A `receiver` chip applies to received entries only. A received entry passes when its
+     event passes the other chips and its receiver matches. A published entry passes when its
+     event passes every chip other than `receiver`, and, where a `receiver` chip is set, when
+     at least one received entry of its event passes too. `receiver = BookingAgent` thus shows
+     the events received by the Booking agent, with their bubbles and their arrows to it.
+  ** A received entry is judged by the event it carries, the event as received, never by the
+     report's own envelope: `type = planning.PlanRequested` passes the bubble of that event
+     and every arrow from it. Only `receiver` is read from the report.
+  ** A value matches exactly, apart from one form: a `type` value ending in `.*` matches every
+     type of that context, as a context-prefix subscription does (`type = booking.*`).
+  ** An event with no `correlationid` takes its own `id` as its correlation, as the activator
+     and the receive report do for its effects (`04_implementation_design.adoc`, Topic
+     Mapping, the receive report). In Chapter 1,
+     before `correlationid` exists, a request and its reply are therefore two correlations.
+* **The `from` chip ("start from")** is the time filter. Its value is an ISO 8601 UTC instant
+  to the millisecond (`from=2026-12-14T09:30:05.123Z`). An entry passes when its event's `time`
+  is at or after the value: for a received entry, the time of its carried event, not the
+  report's, so a bubble and its arrows pass or fail together. An event with no readable `time`
+  is judged by its entry's `at`. Like every chip but `receiver`, it judges an entry's event,
+  and it combines with the other chips by AND.
+  ** Times compare to the millisecond: a fraction finer than the millisecond, in an event's
+     `time` or in the value, is cut, never rounded. A time with no offset is UTC, as the server
+     reads it (Entries and History), never the browser's local time.
+  ** A `from` value read from the URL is held cut to the millisecond and in UTC, in the chip
+     and in the URL written back: `2026-12-14T11:30:05.123456+02:00` becomes
+     `2026-12-14T09:30:05.123Z`.
+  ** `from` is no CloudEvents core attribute. A click on an event's `time` adds an exact
+     `time = ...` chip, as for any attribute, and no click adds a `from` chip: an extension
+     attribute named `from` is shown as plain text, not as a control.
+  ** The chip shows its value in local time to the second, after the date where the value
+     falls on a day other than today, and holds the full value in its tooltip, a `title` set
+     as text (Text only).
+  ** A `from` value of the URL not readable as an instant is dropped when the page opens, and
+     the URL is written again without it. A query left with no chip by the drop opens as a
+     query naming none (Opening the page).
+* **"Start from now"** is a button in the filter bar beside the correlation switch. It sets
+  the `from` chip to the current instant by the server's clock (The Page), replacing any
+  `from` chip, and changes no other chip.
+* **Opening the page.** A URL whose query names no chip opens with `from` set to the instant
+  of opening by the server's clock, the `now` of the stream's first `bound` message, written
+  into the URL with `history.replaceState` when that message arrives, so the page shows the
+  newest events by default and every earlier workflow is one choice away. Until then the page
+  has no chip and shows its held entries unfiltered, and it holds none, since the `bound`
+  message comes first in the stream. A chip set by the reader before then stands in place of
+  the opening one, and a reconnection's `bound` message adds no `from` chip. A URL naming any
+  chip opens with exactly those chips, so a shared or reloaded filtered link keeps its view.
+  Removing every chip leaves an empty query, so a reload of that address starts from the
+  moment of the reload again.
+* **The correlation switch** is a list at the top of the page: "All events" first, then each
+  correlation held, newest first by the `at` of its first entry in time order. It lists every
+  correlation held, whatever the chips, so a workflow hidden by `from` can still be chosen.
+  Each correlation is labelled with the type and the local
+  time of its first entry (`booking.TripRequested · 10:15:02`), never with its id alone,
+  with one exception: a correlation named by the URL before any of its entries is held reads
+  `correlationid <id>` until its first entry arrives.
+  Choosing one sets the `correlationid` chip, replacing any other `correlationid` chip, and
+  removes the `from` chip, so the workflow is shown whole, even one run before the page
+  opened. "All events" removes the `correlationid` chip alone and leaves `from` as it is.
+* **Adding a chip by a click:** in a bubble's or an arrow's detail and on a log card, every
+  attribute value, and the receiver, is a control. Clicking it adds that `name = value` chip,
+  replacing a chip of the same name. A click on a `correlationid` value is thus one click to
+  scope the page to that workflow, and it removes the `from` chip, as a choice in the switch
+  does.
+* **Chips** are shown in a row under the switch, each with a control removing it, and one
+  control removing them all.
+* **Components** appear only where an arrow of a passing entry touches them.
+* **Steps and the slider:** the slider steps through the passing entries only, so a filtered
+  workflow replays from its first step. Changing the filter returns the slider to its maximum,
+  and the passing bubbles stack down the column from its top, in view step order, as an
+  unfiltered graph does.
+  A bubble whose published entries all fail the filter is not drawn, and a passing received
+  entry waits for it as it waits for a published entry not yet arrived.
+* **The URL** holds the filter as its query, one parameter per chip
+  (`?correlationid=...&type=booking.*`, `?from=...`), read with `URLSearchParams` when the
+  page opens and written back with `history.replaceState` at every change, so a reload keeps
+  the filter and a filtered view can be bookmarked or linked from a README. A parameter of the
+  query is a chip's name and value, and nothing else.
+* New entries arriving while a filter is set are filtered as they arrive. The correlation
+  switch gains each new correlation.
+
+=== Text only
+
+Event content (every attribute and every value of `data`, the receiver, and the replica,
+wherever shown, chips, the correlation switch, and values read from the URL included)
+reaches the DOM only as text: through `textContent`, `createTextNode`, or D3's `.text()`. It is
+never markup and never an attribute's value, apart from one: the `from` chip's `title`, set as
+a property holding text and only ever a readable instant. The page's own source (not
+`static/vendor/`) uses none of the routes from content to markup listed below, and a static
+check fails on any of them:
+
+* `.html(` on any selection;
+* `innerHTML`, `outerHTML`, and `insertAdjacentHTML`;
+* `srcdoc`;
+* `DOMParser` and `createContextualFragment`;
+* `setAttribute`, `setAttributeNS`, or `.attr(` with a name beginning `on`, or with a first
+  argument other than a string literal;
+* `setHTMLUnsafe` and `parseHTMLUnsafe`;
+* any `.write(` or `.writeln(` call, `eval(`, and `Function(`;
+* in `index.html`, an inline script or an inline `on...=` attribute.
+
+The check reads each file whole, with its whitespace collapsed, so a call split over lines is
+read as one; it carries a list of known evasions, each of which it must flag. The Content
+Security Policy of `/` (The Server) stops in the browser what a pattern cannot see, such as a
+property name built at run time.
+
+An event with no `type` shows "unknown type" as plain text, which is no filter control.
+
+Every number of an entry is finite: a `NaN` or an infinity in an event, possible only from a
+publisher outside the library, becomes `null` when the entry is built, so the history and the
+stream always carry valid JSON.
+
+== Running It
+
+Every chapter's `compose.yaml` and the starter's carry the dashboard as the service
+`event-dashboard`, behind the profile `dashboard`, so it starts only when the profile is
+named:
+
+* it is built from `components/event_dashboard/Dockerfile` with the repository's root as its
+  context, carries `restart: on-failure`, and waits for Kafka through `depends_on` with
+  `condition: service_healthy`;
+* its port is published as `127.0.0.1:8088:8000`, reachable from this machine only, since
+  the page shows whole payloads;
+* `DASHBOARD_CONTEXTS` names that stack's contexts: `planning` in Chapters 1 and 2,
+  `planning,booking` in Chapter 3, and `reviews` in the starter.
+
+The dashboard reads from the beginning, so a reader starts it at any time: it holds the newest
+5,000 entries of the broker's history, opens on the events from the moment of opening,
+and shows an earlier workflow whole once chosen in the correlation switch.
+
+Every component and every demo script service carries `REPORT_RECEIVED_EVENTS: "1"`, whether
+or not the dashboard runs. The audit consumer does not: it is not drawn. A component without
+the setting is drawn as a publisher only.
+
+To turn the dashboard off, do not start the profile. To remove it from a stack, delete the
+service and the settings.
+
+The starter's walkthrough for taking the starter out of this repository removes the
+`event-dashboard` service, the `REPORT_RECEIVED_EVENTS` settings, and the two dashboard
+suites, since the dashboard builds from this repository's tree. Inside the repository the
+starter runs it as the chapters do.
+
+The `log` topic grows by one event per reception while reporting is on. Kafka's data is on no
+named volume in any stack, so the topic ends with the broker's container, and the dashboard's
+history is bounded.
+
+== Tests
+
+* **Python** (`tests-event-dashboard`, in the dashboard's own image):
+  ** `test_entries.py`: events to entries, both kinds, `identitytoken` left out of both, each
+     kind's `at` and the clock's in place of a missing time, a malformed report skipped and
+     another `log.*` type passed by, a handler that never raises, and the bounded history in
+     `(at, step)` order, dropping the entry of the oldest `at` and keeping no entry too old
+     for it;
+  ** `test_reader.py`: the settings and their refusals, a client name generated per start,
+     the broker opened at the beginning, and the subscriptions made, with the broker stood in
+     for;
+  ** `test_app.py`: the routes, the stream opening with its `bound` message, its `now` the
+     server's instant in the form of `at`, and then sending the history and the live entries
+     with no gap and no repeat (an entry made at the snapshot and older than every other, so
+     the snapshot's last entry is not its greatest step), the history in time order and
+     a live entry sent as it arrives, an entry too old for a full history neither kept nor
+     sent, the heartbeat, a slow tab's stream closed, `/history`, and no route serving the
+     server's source;
+  ** `test_attribution.py`: attribution (below).
+* **Node** (`tests-event-dashboard-page`, in the image of `page.Dockerfile`, on a pinned
+  `node:<version>-slim`), in `page_tests/`:
+  ** `graph.test.mjs`: `node --test` on `graph.js`, with no npm package. It covers one bubble
+     per event `id`, matching by `causationid` alone, a reception waiting for its publication,
+     an event published again and an event received again as marks (`×2`) and never a second
+     bubble or a second arrow, one rectangle per name (two for a client publishing and
+     receiving under two names), steps, the slider's bounds and hiding, the bound on a tab's
+     entries, and components appearing. For time order: a tab's entries put at their place
+     and trimmed by the oldest `at`, view steps in time order with a filter and without one,
+     the slider anchored on its entry (an entry inserted before it and after it, an entry
+     dropped before it, a drop and an insertion in one change, the anchored entry itself
+     dropped, every entry before it dropped, and an entry newly passing a `receiver` chip),
+     and a time with no offset read as UTC in another time zone.
+     For the filter: chips combined, a received entry
+     judged by its carried event and by its receiver, the `.*` form of `type`, an event
+     with no `correlationid` taking its own `id`, the correlations listed newest first by the
+     `at` of their first entry with their labels, steps numbered over the passing entries,
+     and a passing reception waiting for a bubble hidden by the filter. For `from`: the
+     event's time judged for both kinds, a bubble and its arrows passing together, the
+     fallback to `at`, `from` combined with `correlationid` and with `receiver`, the
+     correlations listing a workflow hidden by it, an unreadable value dropped, a
+     `correlationid` chip added by the reader removing it, "Start from now", its label (in a
+     time zone where the local date and the UTC date differ too), a value with six fractional
+     digits or an offset cut to the millisecond, comparisons to the millisecond, and the
+     difference of the server's clock and the browser's.
+  ** `page.test.mjs`: the whole page in jsdom, pinned and locked by `package-lock.json`, with
+     stand-ins for `EventSource` and `getBBox` (absent from jsdom), fed by
+     `recorded_stream.jsonl`. Its assertions are on structure and text, and on coordinates
+     only for the bubbles' slots: once the layout's ticks have run, each shown bubble is at
+     its slot, with no two closer than two radii, unfiltered and under a `correlationid`
+     filter, and a bubble takes no drag.
+     One payload holds markup (`<img src=x onerror=...>`, `<b>`, `<script>`); on every render
+     path (log cards, details, and the lists of a bubble's publications and an arrow's
+     receptions) its text is present verbatim and no element or attribute is created from it.
+     The filter: choosing a correlation and "All events", a click on an attribute value adding
+     its chip, removing one chip and all chips, the graph and the log list scoped alike, the
+     query written at each change and read when the page opens, and a query value holding
+     markup shown as text. Time and `from`: a late entry landing at its place, with the slider
+     keeping its frame, and a full tab's oldest entry dropped, with the slider keeping its
+     frame too; the page opened with no query adding `from` of the server's `now` and
+     writing the URL when the `bound` message arrives, and opened with a query keeping it as
+     is; a server clock an hour behind the browser's, the opening `from` equal to the
+     server's instant and "Start from now" following it; a `from` value cut to the
+     millisecond in the chip and the URL; the "Start from now" button replacing
+     `from` and keeping the other chips; choosing a workflow and a click on a `correlationid`
+     value each removing `from`, "All events" keeping it; the switch listing the workflows
+     hidden by `from`; a click on `time` adding an exact chip; an unreadable `from` dropped;
+     and the chip's label and tooltip as text.
+  ** `static_check.test.mjs`: the static check of the page's own source (The Page, Text only),
+     never of `static/vendor/`.
+* Both suites run in every chapter's gate and in the starter's (`compose.tests.yaml` and
+  `test.sh`), with no Kafka, no model, and no `.env`.
+* **Chapter 3's integration gate** runs the dashboard on real data:
+  ** `compose.integration.yaml` runs the dashboard with no profile and no port.
+     `integration.sh` waits for its `subscribed` line before the first run of the tests, as
+     it waits for the components'. The dashboard reads from the beginning, so the order of its
+     subscription and the first run does not matter for completeness; the wait shows the
+     dashboard is up before the tests read its history.
+  ** Two markers run as runs of their own of `tests-integration`
+     (`chapters/ch03/integration_tests/test_dashboard.py`). `dashboard` runs right after the
+     `workflow` run, on the dashboard started with the stack. `dashboard_replay` runs after
+     the script recreates the dashboard's container (`up -d --force-recreate --no-deps
+     event-dashboard`) and waits for its new subscription line: the new container is a new
+     consumer started after the four acts, so its history is the broker's history read
+     again. The script compares the dashboard's container id before and after the recreation,
+     and fails where they are equal. The phase checks the same entries as `dashboard`, and
+     checks `/history` in non-decreasing `at` order with its steps running from 1 with no gap.
+  ** The test reads `http://event-dashboard:8000/history`, polling every 0.5 seconds with a
+     30-second deadline, until the expected entries are present.
+  ** Expected published entries: each test's own consumer reads `planning` and `booking` with
+     `start="beginning"`, as the existing tests open it, and every event read has at least one
+     published entry with its `id`. Each phase runs in a fresh test container and learns the
+     events this way, from the broker, so the replay phase needs nothing kept from the
+     `workflow` phase.
+  ** Expected received entries: for each such event of a type subscribed to by the Planner
+     or the Booking agent, at least one received entry from that receiver with the event's
+     `id` as its `causationid`. The test writes the two lists of subscribed types out, since
+     its image holds no component package. At least one received entry comes from a receiver
+     with a name starting `IntegrationTests-`: a channel of the `workflow` phase, which opens
+     and closes a connection per test, so a short-lived receiver is shown to be reported. Each
+     phase's own reader has a client name starting `DashboardReader-`, so its receptions,
+     reported too, never stand in for a channel's, in the `dashboard` phase or in the
+     replay.
+  ** The run stays far below `DASHBOARD_HISTORY` (5,000 entries), so no expected entry is
+     dropped.
+
+== License and Attribution
+
+The directory holds:
+
+* `LICENSE`: the Apache License 2.0, the sample's license.
+* `NOTICE`: the origin (the sample's repository, directory, and commit), the changes
+  (Origin, above), and the vendored D3's version, source URL, and sha256.
+* `static/vendor/LICENSE-d3`: D3's ISC license, beside `d3.v7.min.js`.
+
+The files derived from the sample are `event_dashboard/static/index.html`, `graph.js`,
+`draw.js`, and `event_dashboard/app.py` (its routes take the place of the sample's
+`server.js`). The first line of each, in that file's comment syntax (`<!-- -->` in
+`index.html`, before `<!DOCTYPE html>`, `//` in a `.js` file, `#` in a `.py` file), is
+exactly:
+
+----
+Modified from GoogleCloudPlatform/eventarc-samples (eventarc-agentic-workflows/services/log_events, Apache License 2.0) for this repository.
+----
+
+`test_attribution.py` checks that exact text on each of the four files, and checks that
+`NOTICE` records D3's version, source URL, and sha256, the last against the vendored file.

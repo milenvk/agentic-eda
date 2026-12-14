@@ -17,11 +17,13 @@ class FakeBroker:
         client_name: str,
         start: str = "now",
         max_attempts: int | None = None,
+        report_received: bool = False,
     ) -> None:
         self.bootstrap_servers = bootstrap_servers
         self.client_name = client_name
         self.start = start
         self.max_attempts = max_attempts
+        self.report_received = report_received
         self.closed = False
 
     async def __aenter__(self) -> "FakeBroker":
@@ -60,6 +62,23 @@ async def test_the_retry_cap_comes_from_the_environment_and_is_unbounded_without
     monkeypatch.setenv("MAX_ATTEMPTS", "5")
     async with connect.event_broker("BookingAgent") as capped:
         assert capped.max_attempts == 5
+
+
+@pytest.mark.parametrize("value, on", [(None, False), ("", False), ("0", False), ("1", True)])
+async def test_receive_reports_come_from_the_environment_and_are_off_without(fake_adapter, monkeypatch, value, on):  # fmt: skip
+    if value is None:
+        monkeypatch.delenv("REPORT_RECEIVED_EVENTS", raising=False)
+    else:
+        monkeypatch.setenv("REPORT_RECEIVED_EVENTS", value)
+    async with connect.event_broker("Planner") as broker:
+        assert broker.report_received is on
+
+
+async def test_a_receive_report_setting_other_than_1_or_0_is_refused(fake_adapter, monkeypatch):
+    monkeypatch.setenv("REPORT_RECEIVED_EVENTS", "yes")
+    with pytest.raises(ValueError, match='REPORT_RECEIVED_EVENTS must be "1", "0" or empty'):
+        async with connect.event_broker("Planner"):
+            pass
 
 
 async def test_broker_is_closed_on_the_way_out(fake_adapter):

@@ -25,7 +25,9 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   for the chapter that first uses it and grows by addition: a later chapter adds behaviour
   behind a setting that is off by default, so every earlier chapter's stack still runs from
   the same tree. Where a chapter replaces a component, as chapter 2 replaces chapter 1's
-  Planner, the earlier one stays in the tree beside it.
+  Planner, the earlier one stays in the tree beside it. Beside the components,
+  `components/event_dashboard/` holds a tool rather than a component: the event dashboard,
+  showing on one page each event, its publisher, and its receivers.
 - **`lib/agentic_eda/`**: the library, holding the `EventBroker` and `StateStore` ports and
   their adapters, the `@event` contracts, and the agent activator. It never imports the application, and its
   test suite runs in an image without it. It is the book's reference implementation, taught
