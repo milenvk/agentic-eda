@@ -85,6 +85,14 @@ def holding(model: str, *texts: str) -> list[dict]:
 
 # --- the Front Desk
 
+
+def turns_of(text: str, among: str = "answered") -> list[dict]:
+    """The first requests of the Front Desk's turns answering a customer's message, answered or
+    refused: each request ending with the message itself. A turn's later requests end with a
+    tool's answer."""
+    return [r for r in record()[among] if r["model"] == FRONT_DESK and r["last_message"] == text]
+
+
 # The Front Desk's reply after a tool's answer: a sentence claiming nothing, so the output
 # validator sends it as it is. A restating turn sends code's restatement in its place.
 REPLY = "Thank you. The answer follows in a later message."

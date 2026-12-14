@@ -2226,7 +2226,9 @@ sent no context size, and a proposing request is cut with no error.
   ** Through ch 3 the tests take the customer channel's place, as the demo scripts do. From
      ch 4 the chat channel is a component of the stack, and the tests reach the system
      through its HTTP routes, and through the port only where a test needs a redelivery, a
-     backlog under one id, or a trip opened by a script. They load the simulator's rules,
+     backlog under one id, a trip opened by a script, or an answer of a component not yet
+     built (in ch 4, the answers of `DestinationInspirationAgent` and `SupportAdapter`, each
+     published under its request's correlation id). They load the simulator's rules,
      read through the port, the store, and the audit record, and publish through the port
      where the chapter allows it. A request
      answered by no rule is refused by the simulator and listed for the test.

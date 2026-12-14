@@ -17,9 +17,14 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from chat import Chat  # noqa: E402
 
-ANNA_ID = 1  # the first of the two seeded customers
+ANNA_ID, DAVID_ID = 1, 2  # the two seeded customers
 
 
 @pytest.fixture
 def anna() -> Chat:
     return Chat("anna")
+
+
+@pytest.fixture
+def david() -> Chat:
+    return Chat("david")

@@ -27,12 +27,13 @@ phase() {
     "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
 }
 
-# Wait until a container's log holds a line, or give up after two minutes.
+# Wait until a container's log holds a line, or give up after two minutes. A third argument
+# is a time of the container runtime's clock: only lines logged since then count.
 wait_for() {
     for _ in $(seq 1 60); do
         # grep reads the whole log: leaving at the first match would break the pipe, and
         # `pipefail` would then report the line as missing.
-        if docker logs "$1" 2>&1 | grep "$2" > /dev/null; then
+        if docker logs --since "${3:-0}" "$1" 2>&1 | grep "$2" > /dev/null; then
             return 0
         fi
         sleep 2
@@ -48,6 +49,23 @@ wait_until_subscribed() {
     done
 }
 
+# The same wait for a component started again: only a subscription since each replica's last
+# start counts. The start's time is read from the container runtime, so the host's clock is
+# never compared with the runtime's.
+wait_until_subscribed_again() {
+    for replica in $("${compose[@]}" ps -q "$1"); do
+        local started
+        started=$(docker inspect --format '{{.State.StartedAt}}' "$replica")
+        wait_for "$replica" "$2 is subscribed and waiting for events" "$started"
+    done
+}
+
+# The check that nothing is lost and nothing told twice, at the end of every phase.
+nothing_lost() {
+    echo "== Nothing lost and nothing told twice, read from the audit record and the stored messages"
+    phase nothing_lost
+}
+
 "${compose[@]}" --profile tests build
 "${compose[@]}" up -d --wait
 wait_until_subscribed booking-agent BookingAgent
@@ -58,8 +76,32 @@ wait_until_subscribed audit-consumer AuditConsumer
 
 echo "== Walks 1, 5 and 6 of design 07, and their premises on the trips of two years of days"
 phase walks
+nothing_lost
 
-echo "== Nothing lost and nothing told twice, read from the audit record and the stored messages"
-phase nothing_lost
+echo "== Around a turn: a message stored first, redeliveries, a trip opened by a script, and changes"
+phase around
+nothing_lost
+
+echo "== A backlog: messages published while the Front Desk is stopped"
+phase backlog_opened
+"${compose[@]}" stop front-desk
+phase backlog_published
+"${compose[@]}" start front-desk
+wait_until_subscribed_again front-desk FrontDesk
+phase backlog_answered
+nothing_lost
+
+echo "== A stale change: two changes composed from one revision while the Booking agent is stopped"
+phase stale_opened
+"${compose[@]}" stop booking-agent
+phase stale_sent
+"${compose[@]}" start booking-agent
+wait_until_subscribed_again booking-agent BookingAgent
+phase stale_settled
+nothing_lost
+
+echo "== A failing model: the message kept, the event delivered again, and answered once a rule answers"
+phase failing
+nothing_lost
 
 echo "Chapter 4's integration gate passed."

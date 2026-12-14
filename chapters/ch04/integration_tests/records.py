@@ -16,10 +16,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import psycopg
+from agentic_eda.journal import handled_label
 
 from travel_agency import event_types
 
 from chat import Chat
+
+# The label of the Front Desk's notes of handled events, on its table of customers.
+FRONT_DESK_HANDLED = handled_label("FrontDesk", "customers")
 
 PATIENCE = 90  # seconds to wait for one event, row or request
 EVERY = 0.5  # seconds between two readings
@@ -75,6 +79,16 @@ def events(event_type: str, **attributes) -> list[dict]:
             seen.add(event["id"])
             found.append(event)
     return found
+
+
+def receipts(sent_id: str) -> list[dict]:
+    """Every record of a `ChatCustomerReceived` caused by the `ChatCustomerSent` of the id given,
+    each record counted, so a receipt published twice under one id is counted twice."""
+    return [
+        e
+        for e in audit_record()
+        if e["type"] == event_types.CHAT_CUSTOMER_RECEIVED and e["causationid"] == sent_id
+    ]
 
 
 def of_trip(trip_id: int, event_type: str, caused_by: dict | None = None) -> list[dict]:
@@ -165,6 +179,17 @@ def messages_of(customer_id: int) -> list[tuple[dict, int]]:
     return sorted(found, key=lambda row: row[0]["seq"])
 
 
+def handled(customer_id: int, event_id: str) -> bool:
+    """Whether the Front Desk committed an activation of the event for the customer: the commit of
+    the `Customer` records the event's id, and an event acknowledged as never to be handled leaves
+    no record."""
+    query = (
+        "SELECT 1 FROM customer.handled_events"
+        " WHERE namespace = %s AND scope_id = %s AND event_id = %s"
+    )
+    return bool(rows(query, FRONT_DESK_HANDLED, str(customer_id), event_id))
+
+
 def trip_read(customer_id: int, trip_id: int) -> dict:
     """A trip as TripsView's REST route returns it."""
     address = f"{os.environ['TRIPS_VIEW_URL']}/customers/{customer_id}/trips/{trip_id}"
@@ -176,7 +201,8 @@ def trip_read(customer_id: int, trip_id: int) -> dict:
 
 
 def nothing_lost_and_nothing_told_twice() -> list[str]:
-    """Every breach of the rule in the audit record and the store, as words; none where it holds.
+    """Every breach of "nothing lost and nothing told twice" in the audit record and the store,
+    as words; none where it holds.
 
     Every `ChatCustomerSent`, counted once by its event's id, has one inbound message and one
     reply; every fact of the eight classes in a workflow begun by a stored message has one
