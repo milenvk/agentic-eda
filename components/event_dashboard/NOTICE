@@ -1,0 +1,47 @@
+Event dashboard
+This directory is part of the companion code repository for the book Event-Driven Agentic
+Architecture, and is distributed under the Apache License 2.0 (LICENSE, beside this file).
+
+Origin
+------
+Adapted from Google's Eventarc agentic workflows sample, the log_events service:
+
+  Repository: https://github.com/GoogleCloudPlatform/eventarc-samples
+  Directory:  eventarc-agentic-workflows/services/log_events
+  Commit:     aa5796bed700e8b1c8c44ea1be79f213b9c26c29
+  License:    Apache License 2.0
+
+The files derived from the sample are event_dashboard/static/index.html,
+event_dashboard/static/graph.js, event_dashboard/static/draw.js, and event_dashboard/app.py
+(its routes take the place of the sample's server.js). Each opens with a line naming its origin.
+
+Changes from the sample:
+
+  * The server is Python (Starlette and uvicorn) in place of Express, and it consumes the
+    EventBroker port of this repository's library in place of receiving HTTP pushes from
+    Eventarc.
+  * The server keeps a bounded history from its start and sends it to every tab on
+    connection, so a tab opened late, a reload, and a reconnection all receive the earlier
+    entries.
+  * Event content reaches the page only as text, never as markup.
+  * D3 is vendored at one exact release (below), in place of an unpinned script tag on a CDN.
+  * A reception is reported by the receiving component's adapter as a log.EventReceived, in
+    place of an HTTP middleware publishing log.request.received.
+  * An event published again, or received again, is a mark on its bubble or its arrow, never
+    a second bubble or a second arrow.
+  * The page's logic (graph.js) is split from its drawing (draw.js), and both have tests.
+  * A filter scopes the page to one workflow by its correlationid, or to any attributes, and
+    is kept in the URL.
+  * The sample's simulation player, its /config route, its colour and subtitle extension
+    attributes, and its error colouring of error.* types are not carried over.
+
+D3
+--
+event_dashboard/static/vendor/d3.v7.min.js is D3, unmodified, under the ISC License
+(event_dashboard/static/vendor/LICENSE-d3, beside it).
+
+  Version: 7.9.0
+  Source:  https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js
+  License: https://raw.githubusercontent.com/d3/d3/v7.9.0/LICENSE
+  SHA-256: f2094bbf6141b359722c4fe454eb6c4b0f0e42cc10cc7af921fc158fceb86539
+  Copyright 2010-2023 Mike Bostock

@@ -1,0 +1,4 @@
+# Read by BuildKit for this Dockerfile alone; the build context is the repository's root.
+components/event_dashboard/node_modules
+**/__pycache__
+**/.pytest_cache
