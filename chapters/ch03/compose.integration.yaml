@@ -36,6 +36,7 @@ services:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
       STATE_STORE_TABLE: trips
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
     depends_on:
       kafka:
         condition: service_healthy
@@ -57,6 +58,7 @@ services:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -95,6 +97,19 @@ services:
       kafka:
         condition: service_healthy
 
+  # The chapter's dashboard with no profile and no host port: the tests read its history.
+  event-dashboard:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DASHBOARD_CONTEXTS: planning,booking
+    depends_on:
+      kafka:
+        condition: service_healthy
+
   # The tests, standing in for the customer channel. Behind a profile, so `up` leaves them
   # out and `integration.sh` runs them one phase at a time.
   tests-integration:
@@ -107,6 +122,8 @@ services:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
       SCRIPTED_LLM_URL: http://scripted-llm:8000
       AUDIT_LOG: /data/audit.log
+      REPORT_RECEIVED_EVENTS: "1"  # the tests' own receptions are reported too
+      DASHBOARD_URL: http://event-dashboard:8000
       # The simulators, asked directly for the acts' fixed amounts on the trips of many days.
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp

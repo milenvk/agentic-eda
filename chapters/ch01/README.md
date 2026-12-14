@@ -83,7 +83,10 @@ reports before the stack settles, such as `Topic ... not found in cluster
 metadata` and `Group Coordinator Request failed`. They are routine: a topic
 exists only once the first event is published to it, and a brand-new Kafka
 elects its group coordinator on first contact. They resolve within seconds;
-a real failure would stop the demo, not precede it.
+a real failure would stop the demo, not precede it. A
+`Topic log not found in cluster metadata` line may also follow the first
+RECEIVED card, when the first report of a received event creates the `log`
+topic. It is routine, like the others.
 
 ## Act 1: the decoupled fix
 
@@ -180,14 +183,55 @@ exactly as before; neither changed by a single line, and neither knows the
 audit consumer exists. (The extra envelope fields in the log, `specversion`,
 `time`, and friends, are chapter 2's subject.)
 
+## The event dashboard
+
+The demo is followed on the Docker logs, and the event dashboard adds a view
+beside them: every event on one page, with its publisher and its receivers. It
+reads the history held by the broker (the newest 5,000 entries), so it can be
+started at any time, in the second terminal:
+
+```sh
+docker compose --profile dashboard up -d --build event-dashboard
+```
+
+Then open <http://localhost:8088>. The port is published on this machine only,
+since the page shows whole payloads.
+
+- **Graph Only** draws one bubble per event, labelled with its type, with a
+  solid arrow from its publisher and a dashed arrow to each receiver. An event
+  published again, or received again, carries a `×2` mark in place of a second
+  bubble or arrow. A click on a bubble shows the event as published, and a
+  click on a dashed arrow shows it as that receiver got it.
+- **Logs Only** holds one card per event published and one per event
+  received, newest first.
+- **Split View** shows both, with a divider to drag.
+
+The slider replays the graph one step at a time and follows new events while
+it sits at its end.
+
+The **Workflow** list at the top scopes the page to one workflow by its
+`correlationid`. A click on any value of an event, on a card or in a detail,
+adds a filter chip for it, and the filter is kept in the URL, so a reload or a
+bookmark keeps it. In this chapter a request and its reply show as two
+workflows: an event with no `correlationid` is a workflow of its own, until
+chapter 2 adds the attribute. The page opens on the events from the moment of
+opening, and **Start from now** does that again; choosing a workflow in the
+list shows it whole, even one run earlier.
+
+The Planner and the demo script carry `REPORT_RECEIVED_EVENTS: "1"` in
+`compose.yaml`: each event received by them is reported on the `log` topic, so
+the dashboard draws them as receivers. The audit consumer carries no such
+setting and is not drawn. More about the dashboard is in
+[its README](../../components/event_dashboard/README.md).
+
 ## Shutting down
 
 Stop and remove all of the chapter's containers, including the optional
-profile ones. Add `--volumes` to also discard Kafka's stored events and
-Ollama's downloaded models:
+profile ones and the dashboard. Add `--volumes` to also discard Kafka's stored
+events and Ollama's downloaded models:
 
 ```sh
-docker compose --profile demo --profile audit down
+docker compose --profile demo --profile audit --profile dashboard down
 ```
 
 ## Tests

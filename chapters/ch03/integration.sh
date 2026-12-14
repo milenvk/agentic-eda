@@ -8,7 +8,7 @@ cd "$(dirname "$0")"
 unset KAFKA_NUM_PARTITIONS  # the gate checks the default count
 
 compose=(docker compose -f compose.integration.yaml)
-components=(booking-agent planner audit-consumer scripted-llm)
+components=(booking-agent planner audit-consumer scripted-llm event-dashboard)
 
 finish() {
     status=$?
@@ -62,9 +62,30 @@ now() {
 wait_until_subscribed booking-agent BookingAgent
 wait_until_subscribed planner PlannerAgent
 wait_until_subscribed audit-consumer AuditConsumer
+# The dashboard's client name is generated at each start, `EventDashboard-` and eight hexadecimal
+# digits. It reads from the beginning, so it misses nothing published before it subscribes;
+# its subscription line shows it is up before the tests read its history.
+wait_until_subscribed event-dashboard "EventDashboard-[0-9a-f]\{8\}"
 
 echo "== the four acts"
 phase workflow
+
+echo "== every event of the four acts on the dashboard, published and received"
+phase dashboard
+
+echo "== the four acts replayed by a dashboard started after them, in time order"
+# A new container has a new client name and a fresh log, so it reads the broker's history from
+# the beginning as a new consumer, and the wait below reads its own subscription line alone.
+before=$(replicas_of event-dashboard)
+"${compose[@]}" up -d --force-recreate --no-deps event-dashboard
+after=$(replicas_of event-dashboard)
+if [ "$after" = "$before" ]; then
+    echo "the dashboard's container was not recreated: it is still $before"
+    exit 1
+fi
+echo "the dashboard's container was recreated: ${before:0:12} became ${after:0:12}"
+wait_until_subscribed event-dashboard "EventDashboard-[0-9a-f]\{8\}"
+phase dashboard_replay
 
 echo "== the acts' fixed amounts on the trip of every week over two years"
 phase amounts

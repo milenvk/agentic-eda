@@ -1,8 +1,13 @@
-"""The chapter's compose file and the shared fragments, against the rule on restarts.
+"""The chapter's compose file and the shared fragments, against the rule on restarts, and the
+event dashboard's wiring.
 
 A long-running service is started again after a failure, so a component that ends its
 process on a stopped delivery loop comes back by itself. A one-shot service never carries
 the policy: a failing demo script or preparation step would otherwise run again without end.
+
+The event dashboard runs behind its profile, its port published on this machine only, and
+every service opening the broker reports each event received, apart from the audit consumer
+and the dashboard, neither of them drawn.
 """
 
 from pathlib import Path
@@ -60,6 +65,7 @@ def test_the_integration_gate_runs_the_components_as_the_chapter_defines_them():
         "airline-reservation-system",
         "audit-consumer",
         "booking-agent",
+        "event-dashboard",
         "hotel-reservation-system",
         "planner",
     ]
@@ -116,3 +122,43 @@ def test_one_demo_service_runs_each_act():
     }
     for command in acts.values():
         assert (CHAPTER / command[1]).is_file()
+
+
+# The event dashboard: behind its profile, on this machine only, showing the chapter's contexts.
+CONTEXTS = "planning,booking"
+# Every service opening the broker and drawn as a receiver on the dashboard. The audit consumer
+# and the dashboard open the broker too, and are left without the setting: neither is drawn.
+REPORTING = [
+    "booking-agent",
+    "planner",
+    "demo",
+    "demo-change",
+    "demo-redelivered",
+    "demo-rejected",
+]
+NOT_REPORTING = ["audit-consumer", "event-dashboard"]
+
+
+def test_the_event_dashboard_runs_behind_its_profile_on_this_machine_only():
+    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
+    dashboard = chapter["event-dashboard"]
+    assert dashboard["profiles"] == ["dashboard"]
+    assert dashboard["ports"] == ["127.0.0.1:8088:8000"]
+    assert dashboard["environment"]["DASHBOARD_CONTEXTS"] == CONTEXTS
+
+
+@pytest.mark.parametrize("name", REPORTING)
+def test_a_service_opening_the_broker_reports_each_event_received(name):
+    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
+    assert chapter[name].get("environment", {}).get("REPORT_RECEIVED_EVENTS") == "1", name
+
+
+@pytest.mark.parametrize("name", NOT_REPORTING)
+def test_the_audit_consumer_and_the_dashboard_report_nothing(name):
+    """Neither carries the setting in its environment, and neither reads an `env_file`, where
+    the setting could be set out of this file's sight."""
+    service = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"][name]
+    environment = service.get("environment", {})
+    assert isinstance(environment, dict), f"{name}: environment is not a mapping"
+    assert "REPORT_RECEIVED_EVENTS" not in environment, name
+    assert "env_file" not in service, name

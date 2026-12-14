@@ -1,6 +1,6 @@
 # Chapter 1: the decoupled booking workflow.
-# Kafka, the Planner agent, and (per demo act) the audit consumer.
-# See README.md for the walkthrough.
+# Kafka, the Planner agent, (per demo act) the audit consumer, and, behind its
+# profile, the event dashboard. See README.md for the walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -18,6 +18,7 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
     env_file:
       - path: ../../.env
         required: false
@@ -52,6 +53,23 @@ services:
       kafka:
         condition: service_healthy
 
+  # The event dashboard, started at any time with:
+  #   docker compose --profile dashboard up -d --build event-dashboard
+  event-dashboard:
+    restart: on-failure  # a process that ends with a failure is started again
+    profiles: [dashboard]
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    ports:
+      - "127.0.0.1:8088:8000"  # on this machine only: the page shows whole payloads
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DASHBOARD_CONTEXTS: planning
+    depends_on:
+      kafka:
+        condition: service_healthy
+
   # The customer's seat, triggered per act:
   #   docker compose --profile demo up -d --force-recreate demo
   demo:
@@ -62,6 +80,7 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     volumes:
       - .:/chapter
     working_dir: /chapter

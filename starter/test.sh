@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
-# Runs the starter's tests inside its own image, with no Kafka, no model, and no .env.
-# Equivalent by hand: docker compose -f compose.tests.yaml run --build --rm tests
+# Runs the starter's suite inside its own image, and the event dashboard's two suites inside
+# theirs, with no Kafka, no model, and no .env.
+# Equivalent by hand: docker compose -f compose.tests.yaml run --build --rm <suite>
 set -euo pipefail
 cd "$(dirname "$0")"
 
-docker compose -f compose.tests.yaml run --build --rm tests
+suites=(
+    tests
+    tests-event-dashboard
+    tests-event-dashboard-page
+)
 
-echo "The starter's suite passed."
+for suite in "${suites[@]}"; do
+    echo "== ${suite}"
+    docker compose -f compose.tests.yaml run --build --rm "${suite}"
+done
+
+echo "All the starter's suites passed."

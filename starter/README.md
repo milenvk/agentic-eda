@@ -39,7 +39,9 @@ docker compose --profile demo logs -f review-triage send-review
 ```
 
 Wait for `ReviewTriageAgent is subscribed and waiting for events`. Kafka's routine
-fresh-start reports, explained in chapter 1's README, may precede it.
+fresh-start reports, explained in chapter 1's README, may precede it. On a fresh broker a
+`Topic log not found in cluster metadata` line may also follow the first RECEIVED card, when
+the first report of a received event creates the `log` topic. It is routine, like the others.
 
 In the second terminal, send a review:
 
@@ -62,14 +64,54 @@ docker compose --profile demo run --rm send-review python send_review.py The lac
 Stop and remove the containers when you are done:
 
 ```sh
-docker compose --profile demo down
+docker compose --profile demo --profile dashboard down
 ```
 
-Run the test, which needs no Kafka, no model, and no `.env`:
+Run the tests, the starter's own and the event dashboard's two suites, which need no Kafka, no
+model, and no `.env`:
 
 ```sh
 ./test.sh
 ```
+
+## The event dashboard
+
+The demo is followed on the Docker logs, and the event dashboard adds a view beside them: every
+event on one page, with its publisher and its receivers. It reads the history held by the
+broker (the newest 5,000 entries). On the next run, once `docker compose up -d --build` has
+started the stack, start it at any time, before or after sending a review:
+
+```sh
+docker compose --profile dashboard up -d --build event-dashboard
+```
+
+Then open <http://localhost:8088>. The port is published on this machine only, since the page
+shows whole payloads.
+
+- **Graph Only** draws one bubble per event, labelled with its type, with a solid arrow from its
+  publisher and a dashed arrow to each receiver. An event published again, or received again,
+  carries a `×2` mark in place of a second bubble or arrow. A click on a bubble shows the event
+  as published, and a click on a dashed arrow shows it as that receiver got it.
+- **Logs Only** holds one card per event published and one per event received, newest
+  first.
+- **Split View** shows both, with a divider to drag.
+
+The slider replays the graph one step at a time and follows new events while it sits at its
+end. The **Workflow** list at the top scopes the page to one review by its `correlationid`. A
+click on any value of an event, on a card or in a detail, adds a filter chip for it, and the
+filter is kept in the URL, so a reload or a bookmark keeps it. The page opens on the events
+from the moment of opening, and **Start from now** does that again; choosing a review in the
+list shows it whole, even one sent earlier.
+
+`review-triage` and `send-review` carry `REPORT_RECEIVED_EVENTS: "1"` in `compose.yaml`: each
+event received by them is reported on the `log` topic, so the dashboard draws them as
+receivers. The `down` command of "Run it" stops the dashboard with the rest. More about the
+dashboard is in [its README](../components/event_dashboard/README.md).
+
+The dashboard is a tool beside the application, and the starter runs without it. To turn it
+off, do not start the `dashboard` profile. To remove it, delete the `event-dashboard` service
+and the `REPORT_RECEIVED_EVENTS` setting from `compose.yaml`, and the `tests-event-dashboard`
+and `tests-event-dashboard-page` suites from `compose.tests.yaml` and `test.sh`.
 
 ## Make it your own
 
@@ -85,7 +127,8 @@ Work in this order, running `./test.sh` and the demo after each step.
    order, a ticket, a patient) has several events and their order matters, name the field
    holding the subject's id, as in `@event(ORDER_SHIPPED, order_per="order_id")`: one
    subject's events are then handled in publish order, one at a time, while different
-   subjects never wait for each other.
+   subjects never wait for each other. Name your context in the dashboard's
+   `DASHBOARD_CONTEXTS` in `compose.yaml` too, in place of `reviews`.
 3. **Replace the agent.** Keep its shape: one consumed class in, one produced class out.
    Let the model judge and let code carry the facts, as `triage` does with `review_id`:
    a model asked to retype an id or an amount will sometimes retype it wrong.
@@ -118,10 +161,14 @@ from the tree. To move it into a repository of your own:
 1. Copy this directory, and copy [compose/kafka.yaml](../compose/kafka.yaml) beside it.
    Copy `compose/ollama.yaml` too if you use a local model, or delete its `include` entry
    and the two `ollama` entries under `depends_on`.
-2. In `compose.yaml` and `compose.tests.yaml`, set the build `context` to `.` and the
+2. In your copy, remove the event dashboard, since it builds from this repository's tree:
+   delete the `event-dashboard` service and the `REPORT_RECEIVED_EVENTS` setting from
+   `compose.yaml`, and the `tests-event-dashboard` and `tests-event-dashboard-page` suites
+   from `compose.tests.yaml` and `test.sh`.
+3. In `compose.yaml` and `compose.tests.yaml`, set the build `context` to `.` and the
    `dockerfile` to `Dockerfile`, and point the `include` and `env_file` paths at your own
    copies.
-3. In the `Dockerfile`, replace the two `COPY` lines and the `RUN` line with these, which
+4. In the `Dockerfile`, replace the two `COPY` lines and the `RUN` line with these, which
    install the library from GitHub instead of from the tree:
 
    ```dockerfile

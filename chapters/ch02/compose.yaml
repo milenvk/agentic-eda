@@ -1,6 +1,7 @@
 # Chapter 2: the round trip on a real Planner, contracted, correlated, and keyed.
 # Kafka, the LangGraph Planner agent in place of chapter 1's, its two
-# suppliers, and the audit consumer. See README.md for the walkthrough.
+# suppliers, the audit consumer, and, behind its profile, the event dashboard.
+# See README.md for the walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -16,6 +17,7 @@ x-demo: &demo
   environment:
     KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     FORCE_COLOR: "1"
+    REPORT_RECEIVED_EVENTS: "1"
   volumes:
     - .:/chapter
   working_dir: /chapter
@@ -36,6 +38,7 @@ services:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
     # The reader's settings: the model (PLANNER_MODEL or LLM_MODEL, and their fallbacks) and
     # PLANNER_RANK_ROWS, the most rows ranked by the model for an item (60 where unset).
     env_file:
@@ -86,6 +89,23 @@ services:
       FORCE_COLOR: "1"
     volumes:
       - ./data:/data
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The event dashboard, started at any time with:
+  #   docker compose --profile dashboard up -d --build event-dashboard
+  event-dashboard:
+    restart: on-failure  # a process that ends with a failure is started again
+    profiles: [dashboard]
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    ports:
+      - "127.0.0.1:8088:8000"  # on this machine only: the page shows whole payloads
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DASHBOARD_CONTEXTS: planning
     depends_on:
       kafka:
         condition: service_healthy

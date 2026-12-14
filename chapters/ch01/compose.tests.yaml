@@ -32,6 +32,19 @@ services:
       dockerfile: components/audit_consumer/Dockerfile
     command: ["pytest", "component/tests", "-q"]
 
+  # The event dashboard, a tool beside the application: its server in its own image, and its
+  # page's Node suites in theirs.
+  tests-event-dashboard:
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    command: ["pytest", "component/tests", "-q"]
+
+  tests-event-dashboard-page:
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/page.Dockerfile
+
   tests-chapter:
     build:
       context: ../..
