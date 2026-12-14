@@ -191,8 +191,9 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   check-in and check-out with an optional range of days at each end, and the rooms), the
   people counted over the item's parties, a price range only where one is placed on that
   item alone (a lowest total, a highest, or both, in one currency, each end a liking or firm),
-  and one preferences text composed by booking from the item's wishes and the wishes judged
-  across the trip. Planning's answer, the plan, names the `request_id` of its request and
+  and one preferences text composed by booking from the words of the wishes applying to the
+  item and of the wishes judged across the trip, a must or a nice to have labelled so after its
+  words. Planning's answer, the plan, names the `request_id` of its request and
   holds at most 64 alternatives, each one way to provide the whole item: what is offered,
   stated once (for flights every journey's flights, one segment per flight number; for a
   stay a Stay: the hotel with its stars, its area and its amenities, the number of rooms, and
@@ -212,8 +213,8 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 
 | Booking (supporting; the book's spine)
 | `booking`
-| trip request, trip, requirements, requirements revision, party, item, participation, budget, wish,
-  scope, plan, combination, lining up the dates, lapsed offer, proposal, option (the trip's
+| trip request, trip, requirements, requirements revision, party, item, participation, budget, wish
+  (asked by, applies to, strength), scope, merge, plan, combination, lining up the dates, lapsed offer, proposal, option (the trip's
   itinerary), what an option gives up, tradeoff, suggestion, validation, selection, action
   refusal, clarification, approval, rejection, change, negotiated rate, reservation, hold, confirmation (a
   supplier's, then the trip's), cancellation, follow-up, approval wait, handoff, payment
@@ -231,12 +232,13 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   announced by `TripCreated`,
   holding `customer_id` (a fixed `1` stated by the ch 3 scripts, the customer's own from ch
   4); its requirements revisions by number, never edited, and which of them is in force
-  (`requirements_revision`), each holding the requirements as stated (parties, items, budgets,
-  and the parties' preferences in their own words), the time of the statement, the wishes
-  as scoped, and the options rejected by the customer while it was in force, with the reason
-  and the time; per
+  (`requirements_revision`), each holding the requirements as stated (parties, items,
+  budgets), the parties' words about their wishes said up to it in the order said, the list
+  of wishes read from those words, the time of the statement, and the options rejected by the
+  customer while it was in force, with the reason and the time; per
   item one record (the plan request awaited with its brief, the plan recorded with the brief answered by it, and from ch 7 the item's reservations); the
-  count of the plan requests made, which numbers each request; its
+  count of the plan requests made, which numbers each request; the count of the wishes read,
+  which numbers each wish's id (`w1`, `w2`, never used twice in a trip); its
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options and its suggestions; the open question, asked
   and followed by no proposal or approval since; the accepted option and a copy of its picks;
@@ -336,15 +338,15 @@ classDiagram
         customer_id
         requirements_revision
         status
+        wishes_read
     }
     class RequirementsRevision {
         number
         stated_at
+        said
         rejected_options
     }
-    class Requirements {
-        preferences
-    }
+    class Requirements
     class Party {
         party
         name
@@ -354,7 +356,6 @@ classDiagram
     class TripItem {
         item
         wanted
-        preferences
     }
     class Participation {
         party
@@ -367,9 +368,11 @@ classDiagram
         covers
     }
     class Wish {
-        text
-        scope
-        items
+        id
+        words
+        asked_by
+        applies_to
+        strength
     }
     class Proposal {
         number
@@ -394,6 +397,7 @@ classDiagram
         label
         summary
         requirements
+        withdrawn_wishes
     }
     class Plan {
         request_id
@@ -456,6 +460,8 @@ classDiagram
     Trip "1" *-- "1..*" RequirementsRevision
     RequirementsRevision "1" *-- "1" Requirements
     RequirementsRevision "1" *-- "0..*" Wish
+    Wish "0..*" ..> "1..*" Party : asked by
+    Wish "0..*" ..> "0..*" TripItem : applies to, or the whole trip
     Requirements "1" *-- "1..*" Party
     Requirements "1" *-- "1..*" TripItem
     Requirements "1" *-- "0..*" Budget
@@ -485,8 +491,9 @@ classDiagram
 
 Requirements are numbered within the trip and never edited: a change adds a new requirements
 revision and puts it in force, and the number in force is the trip's `requirements_revision`.
-A requirements revision holds the requirements as stated, the time of the statement, the
-wishes scoped from them, and the options rejected while it was in force. Choosing an option of
+A requirements revision holds the requirements as stated, the parties' words about their
+wishes said up to it, the list of wishes read from those words, the time of the statement,
+and the options rejected while it was in force. Choosing an option of
 a past proposal puts that proposal's revision back in force. Parties and items are
 numbered within the trip as well (Identifiers, below). A party is one or more people who always move
 together, and its name is a label; a party's participation in an item may carry dates of its
@@ -495,10 +502,15 @@ or more kinds, or on one or more items (its `covers` names which), never on a pa
 highest total, a lowest total, or both, each a liking open to being broken by an option
 unless the customer says it is firm. Booking composes and checks the budgets on every option, and
 planning sees only the price range of its own item: the ends of the one budget covering that
-item and no other, however that budget is written. The wishes are the parties' free text
-as scoped by the Booking agent's model, each applying to some items or judged across the
-trip (its `scope` names which), and each recorded on the requirements revision of its
-scoping.
+item and no other, however that budget is written. A request states the parties' wishes as
+free text, with no format asked, and the Booking agent's model reads the text once into a list
+of wishes, held by the Trip on each requirements revision. A wish has an id generated by code
+(`w1`, `w2`, never used twice in a trip), its words, the parties asking it (`asked_by`, by
+number, never by name), where it applies (`applies_to`: some items, or the whole trip), and a
+strength (`must`, `important`, or `nice to have`). Where a wish applies is stored once, on the
+wish, and an item's wishes are derived wherever an item is shown. A change states the
+structure whole and, for the wishes, only what is new: new words, read into the list by the
+model, and the ids of wishes withdrawn, dropped by code.
 
 A Plan is identified by the `request_id` of its plan request and holds the trip, the item, the
 brief asked for, and the alternatives, each covering the whole item with its dates and its fares.
@@ -599,7 +611,7 @@ book.
   journey from one place to another with its date and, where the customer is flexible, an
   optional window of up to three days before and after it; or a stay in a city, with its
   nights and, where the customer states them, the rooms wanted), each item for some of the parties, the budgets (none means no
-  limit), and the parties' preferences in their own words. The fact that creates a trip.
+  limit); and beside them the parties' wishes in their own words. The fact that creates a trip.
 
 | trip
 | booking
@@ -643,10 +655,11 @@ book.
 
 | requirements
 | booking
-| One numbered version of what the trip asks for: parties, items, budgets, and the parties'
-  preferences. Never edited: a change adds new requirements and puts them in force, and the
-  number in force is the trip's `requirements_revision`. The Trip records each with its time,
-  its scoped wishes, and its rejected options as one requirements revision.
+| One numbered version of what the trip asks for: parties, items, budgets. Never edited: a
+  change adds new requirements and puts them in force, and the number in force is the trip's
+  `requirements_revision`. The Trip records each with its time, the parties' words about their
+  wishes said up to it, the wishes read from them, and its rejected options as one
+  requirements revision.
 
 | party
 | booking
@@ -658,7 +671,8 @@ book.
 | One part of the trip planned, chosen, and reserved as one unit, numbered within the trip,
   for some of the trip's parties, each party optionally with dates of its own inside the
   item's: flights (one or more journeys, bought as one ticket or as several) or a stay. Activity and car are kinds named by the design and
-  added when something can plan them. Planning plans one item per request.
+  added when something can plan them. Planning plans one item per request. An item holds no
+  wishes of its own: the wishes applying to it name it, and are shown on it by their ids.
 
 | budget
 | booking
@@ -671,9 +685,13 @@ book.
 
 | wish
 | booking
-| One wish of the parties' free text, as scoped by the Booking agent's model: it applies to
-  some of the trip's items, or it is judged across the whole trip. Each plan request carries its
-  item's wishes and the trip-wide ones.
+| One wish of the parties, as read by the Booking agent's model from their free text and held
+  by the Trip on the requirements revision: an id generated by code (`w1`, `w2`, never used
+  twice in a trip), its words, the parties asking it (one or more, by number), where it
+  applies (some of the trip's items, or the whole trip), and a strength (`must`, `important`,
+  or `nice to have`). A must is a weight read by the models and a filter in the Planner where a
+  field expresses it, never a check of code. Each plan request carries the words of its item's
+  wishes and of the trip-wide ones. `TripCreated` and `TripChanged` publish the list in force.
 
 | confirmation
 | booking
@@ -706,7 +724,9 @@ book.
 | A change of the requirements computed and checked by Booking's code, named by its model in
   a proposal or a question; code's own question offers the first listed (one room fewer, a day earlier, a window wider, a wish left out,
   or a firm limit moved to the nearest combination's sum). Taking it is a change of
-  requirements, which plans again the items with a brief changed by it, and no other.
+  requirements, which plans again the items with a brief changed by it, and no other. A wish
+  left out keeps the requirements as they are and names the wish's id in `withdrawn_wishes`
+  (empty for every other suggestion), so taking it asks no model.
 
 | plan
 | planning
@@ -1114,8 +1134,9 @@ Identity conventions, in the book's order of introduction:
 
 Agents exist only where non-deterministic reasoning is genuinely needed: where inputs are
 unstructured or the decision is open-ended. That is conversational dialogue and open-host
-delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's scoping of the parties' free-text
-wishes to the trip's items and its composition of whole-trip options from every item's
+delegation (`FrontDesk`), the routing of support tickets by meaning (`SemanticRouter`, tentatively ch 8), the Booking agent's reading of the parties' free-text
+wishes into a list (who asks each, where it applies, how strong it is), its merging of new
+words into that list, and its composition of whole-trip options from every item's
 alternatives, weighing several parties' wishes against each other, and later its approval
 brief, the Planner's translation of an item's wishes into filters and its ranking of
 the rows left, the Negotiator's argument with a hotel's agent, the crew's
@@ -1414,10 +1435,12 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   it has no HTTP surface of its own beyond the ADK host's, and consumes booking's requests
   (`TripRequested`, `TripChangeRequested`, `ProposalRejectionRequested`, `OptionSelectionRequested`) and
   planning's answers, never its own facts. It is an ADK custom agent with a dispatch in code:
-  the checks, then the scoping turn where one is due, then the plan requests, or the
-  combination and the proposing turn. Two `LlmAgent` sub-agents hold the model's part. Their
+  the checks, then the reading of the wishes (the scoping turn, on a request) or the merging of
+  new words (the merge turn, on a change, where it is due), then the plan requests, or the
+  combination and the proposing turn. Three `LlmAgent` sub-agents hold the model's part. Their
   tools are the Trip's intent-named operations, each ending its turn when accepted (`scope`
-  calls the operation `scope`, and `propose` calls `present` or `request_clarification`).
+  calls the operation `scope`, `merge` calls `merge`, and `propose` calls `present` or
+  `request_clarification`).
   The Trip decides (an operation checks
   its invariants in memory and returns its events), the store writes (the activator loads the
   Trip before the activation and commits it after, with any Plan created in the activation, so
@@ -1433,14 +1456,16 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   ends above nothing and in order, no two budgets covering the same items, no part's lowest
   total above the whole's highest, a window of at most three days each way, no ambiguous link between a stay and its
   journeys); the contract's checks are made at the activator's boundary before the agent runs.
-  A request that fails the checks gets `TripRequestRejected`. Otherwise, where the
-  requirements hold free text, the scoping turn runs: the model breaks the parties' text
-  into wishes and decides, for each wish and each item, whether the wish applies to that item,
-  or marks the wish as judged across the trip. The Trip is recorded under a store-assigned id
-  (the `StateStore`, a PostgreSQL row from ch 3), and `TripCreated` is published together
+  A request that fails the checks gets `TripRequestRejected`. Otherwise, where the request
+  states words about wishes, the scoping turn reads them: the model breaks the parties' text
+  into wishes and decides, for each wish, the parties asking it, its strength, and for each
+  item whether the wish applies to that item, or marks the wish as judged across the trip;
+  code generates each wish's id. The Trip is recorded under a store-assigned id
+  (the `StateStore`, a PostgreSQL row from ch 3), and `TripCreated`, carrying the list of
+  wishes as read, is published together
   with one `planning.PlanRequested` per item, in the same activation, each request carrying
-  its item's wishes and the trip-wide wishes as its preferences text, so no request about the
-  trip can arrive between a fact and the planning caused by it. On `planning.PlanProposed` it
+  the words of its item's wishes and of the trip-wide wishes as its preferences text, so no
+  request about the trip can arrive between a fact and the planning caused by it. On `planning.PlanProposed` it
   records the answer as a Plan, a state of its own, and waits while answers of other items are
   awaited; answers for several items of one trip run at once, and the version check with its
   rerun settles them. With no answer awaited it combines: an item with a lapsed offer in its
@@ -1449,8 +1474,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   passed), the cheapest, the cheapest on the dates asked for, the fastest, and the one of
   best-value fares, and lists the suggestions; then the proposing turn is shown every item's
   alternatives with their fares in the Planner's order (at most 150 alternatives in all, the
-  cap a setting of the Booking agent), what each breaks, the wishes as scoped, the parties'
-  own text, code's four combinations already priced, and the suggestions. In one pass it
+  cap a setting of the Booking agent), what each breaks, the wishes in force with their ids,
+  strengths and parties, the parties' words about their wishes in the order said, code's four
+  combinations already priced, and the suggestions. In one pass it
   names up to ten options, each one fare of one alternative for each item, best first, each
   saying which wishes it gives up: options breaking nothing first, three being enough, then
   tradeoffs, and with fewer than three breaking nothing the suggestions worth the customer's
@@ -1468,9 +1494,15 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `ProposalRejectionRequested` it records the rejected options with the customer's reason, publishes
   `ProposalRejected`, and runs a new proposing turn, told the rejected options; a rejection
   plans nothing again except items holding lapsed offers. On `TripChangeRequested` it refuses a
-  change composed against an older revision, puts the new requirements in force (scoped again
-  where the free text, the parties, or the items change), and publishes `TripChanged` together
-  with the plan requests of every item with a changed brief or lapsed offers. Every request about a trip is
+  change composed against an older revision or withdrawing an id not in force, and puts the
+  new requirements in force. Code then works on the structure: the wishes of a removed party
+  lose that party and are dropped when no party is left, the wishes on a removed item lose it
+  and are dropped when no item is left, and the ids of `withdrawn_wishes` are dropped, with no
+  model asked. The merge turn runs only where it is due (new words, or an item new or changed
+  while a wish on items is in force): the model answers with the wishes added, the wishes
+  changed by id, and the ids withdrawn, and code checks every id and every wish. Then it
+  publishes `TripChanged`, carrying the list in force, together with the plan requests of
+  every item with a changed brief or lapsed offers. Every request about a trip is
   refused with `TripActionRefused` when its `customer_id` is not the trip's, and then when the
   trip is approved, except a change, which reopens the trip: every item is open to planning
   until it holds an active reservation (ch 7). A

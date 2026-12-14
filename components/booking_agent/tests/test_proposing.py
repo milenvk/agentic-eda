@@ -615,7 +615,7 @@ def test_combining_refuses_to_run_while_an_answer_is_awaited_or_a_scope_is_due()
     with pytest.raises(RuntimeError, match="an answer is awaited"):
         trip.combine([])
     texted = Trip(trip_id=2)
-    texted.open(requested(ROUND.model_copy(update={"preferences": "a quiet hotel"})))
+    texted.open(requested(ROUND, preferences="a quiet hotel"))
     with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
         texted.combine([])
 
@@ -646,7 +646,9 @@ def test_combining_plans_lapsed_items_again_once_then_proposes_from_the_plans_at
 NEW_WORDING = (
     "Wishes of the parties for this item:\n{applying}\n\n"
     "The parties state no wish for this item.\n\n"
-    "Wishes judged over the whole trip:\n{across}\n"
+    "Wishes judged over the whole trip:\n{across}\n\n"
+    "{wish}, a must\n\n"
+    "{wish}, nice to have\n"
 )
 
 

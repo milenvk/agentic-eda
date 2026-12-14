@@ -21,9 +21,10 @@ finish() {
 }
 trap finish EXIT
 
-# Run the tests carrying one marker: a phase of the gate.
+# Run the tests carrying one marker: a phase of the gate. Its summary names every test with
+# its outcome (`-rA`), so the output shows which tests ran.
 phase() {
-    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -p no:cacheprovider -m "$1"
+    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
 }
 
 # Wait until a container's log holds a line, or give up after two minutes. A third argument
@@ -63,8 +64,11 @@ wait_until_subscribed booking-agent BookingAgent
 wait_until_subscribed planner PlannerAgent
 wait_until_subscribed audit-consumer AuditConsumer
 
-echo "== the four acts"
+echo "== Acts 1 to 4 of the trip workflow"
 phase workflow
+
+echo "== Act 5: second thoughts on the wishes"
+phase wishes
 
 echo "== the acts' fixed amounts on the trip of every week over two years"
 phase amounts

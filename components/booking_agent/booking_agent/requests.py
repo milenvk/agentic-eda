@@ -1,14 +1,17 @@
 """The Trip's state written as a model or the Planner reads it.
 
 An item's preferences text is composed by code from the template `item_wishes`, so that no
-word of instruction is in code. The template holds three paragraphs, in this order: the
-heading of the wishes applying to the item, the sentence that none applies, and the heading of
-the wishes judged across the whole trip. The text holds the first, with the wishes numbered,
-or else the second; then, when there are any, the third, with those wishes numbered.
+word of instruction is in code. The template holds five paragraphs, in this order: the heading
+of the wishes applying to the item, the sentence that none applies, the heading of the wishes
+judged across the whole trip, and the two lines of a wish's words with the label of its
+strength, a must and a nice to have. The text holds the first, with the wishes numbered, or
+else the second; then, when there are any, the third, with those wishes numbered. A wish of
+ordinary strength is its words alone, and a must or a nice to have is written in its line.
 
-The two requests of the Booking agent's model are written here too, each by rendering its
-prompt file with values formatted by code: `scope_request` for the scoping turn, and
-`propose_request` for the proposing turn, from the catalogue built for the turn by `combine`.
+The three requests of the Booking agent's model are written here too, each by rendering its
+prompt file with values formatted by code: `scope_request` for the scoping turn,
+`merge_request` for the merge turn, and `propose_request` for the proposing turn, from the
+catalogue built for the turn by `combine`.
 The proposing request names every fare by its code, `<item>-<two digits><letter>`, and the
 model names fares by those codes alone.
 """
@@ -21,7 +24,7 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
-from travel_agency.events.booking import Budget, Party, Pick, TripItem, TripRequirements
+from travel_agency.events.booking import Budget, Party, Pick, TripItem, TripRequirements, Wish
 from travel_agency.events.planning import (
     Alternative,
     Fare,
@@ -50,18 +53,26 @@ if TYPE_CHECKING:
     from .trip import Trip
 
 
-def item_preferences(applying: Sequence[str], across: Sequence[str]) -> str:
+def item_preferences(applying: Sequence[Wish], across: Sequence[Wish]) -> str:
     """An item's preferences text: the wishes applying to it, in their recorded wording and
-    order, then the wishes judged across the whole trip."""
-    heading, none_applies, trip_wide = text("item_wishes").strip().split("\n\n")
-    parts = [heading.format(applying=_numbered(applying)) if applying else none_applies]
+    order, then the wishes judged across the whole trip, each with the label of its strength
+    where it is a must or a nice to have."""
+    heading, none_applies, trip_wide, must, nice = text("item_wishes").strip().split("\n\n")
+    labelled = {"must": must, "nice to have": nice}
+
+    def numbered(wishes: Sequence[Wish]) -> str:
+        lines = [
+            labelled[wish.strength].format(wish=wish.words)
+            if wish.strength in labelled
+            else wish.words
+            for wish in wishes
+        ]
+        return "\n".join(f"  {number}. {line}" for number, line in enumerate(lines, 1))
+
+    parts = [heading.format(applying=numbered(applying)) if applying else none_applies]
     if across:
-        parts.append(trip_wide.format(across=_numbered(across)))
+        parts.append(trip_wide.format(across=numbered(across)))
     return "\n\n".join(parts)
-
-
-def _numbered(wishes: Sequence[str]) -> str:
-    return "\n".join(f"  {number}. {wish}" for number, wish in enumerate(wishes, 1))
 
 
 def proposing_cap() -> int:
@@ -81,15 +92,56 @@ def proposing_cap() -> int:
 # --- the scoping request
 
 
-def scope_request(requirements: TripRequirements) -> str:
-    """The scoping turn's request: the parties, the items by number, and the parties'
-    text. No budget is sent: a budget in a trip's description was read as a wish."""
+def scope_request(trip: Trip) -> str:
+    """The scoping turn's request: the parties, the items by number, the party writing where
+    the request names one, and the request's words. No budget is sent: a budget in a trip's
+    description was read as a wish."""
+    turn, requirements = trip.scoping, trip.requirements
+    if turn is None:
+        raise RuntimeError("the trip is not waiting for a scope")
     return render(
         "scope",
         parties=_parties(requirements),
-        items="\n".join(_item_line(requirements, item, own=False) for item in requirements.items),
-        text=requirements.preferences.strip(),
+        items="\n".join(_item_line(requirements, item) for item in requirements.items),
+        writer=_writer(requirements, turn.writer),
+        text=trip.revision.said[0].strip(),
     )
+
+
+# --- the merge request
+
+
+def merge_request(trip: Trip) -> str:
+    """The merge turn's request: the parties, the items by number, the wishes in force as the
+    change's steps left them, each under its id, the items new or changed, the party writing
+    where it is on the trip after the change, and the change's new words, or `none`. No budget
+    is sent, as in the scoping request."""
+    turn, requirements = trip.merging, trip.requirements
+    if turn is None:
+        raise RuntimeError("the trip is not waiting for a merge")
+    in_force = sorted(trip.revision.wishes, key=lambda wish: int(wish.id[1:]))
+    return render(
+        "merge",
+        parties=_parties(requirements),
+        items="\n".join(_item_line(requirements, item) for item in requirements.items),
+        wishes="\n".join(_merged_line(requirements, wish) for wish in in_force) or "  none",
+        changed_items=items_words(list(turn.items)) if turn.items else "",
+        writer=_writer(requirements, turn.writer),
+        text=turn.words.strip() or "none",
+    )
+
+
+def _merged_line(requirements: TripRequirements, wish: Wish) -> str:
+    """A wish in force as the merge turn reads it: its id, its strength, the numbers and the
+    names of the parties asking it, where it applies, and its words."""
+    names = {party.party: party.name for party in requirements.parties}
+    numbers = sorted(wish.asked_by)
+    said = _joined([str(number) for number in numbers])
+    asking = f"part{'y' if len(numbers) == 1 else 'ies'} {said}"
+    asking += f", {_joined([names[number] for number in numbers])}"
+    where = wish.applies_to
+    scope = "scope trip" if where.kind == "trip" else f"scope items: {items_words(where.items)}"
+    return f"  {wish.id} ({wish.strength}; asked by {asking}; {scope}): {wish.words}"
 
 
 # --- the proposing request
@@ -113,9 +165,9 @@ def propose_request(trip: Trip) -> str:
         most_suggestions=MOST_SUGGESTIONS,
         parties=_parties(requirements),
         budgets=_block(_budget_line(budget) for budget in requirements.budgets),
-        items="\n".join(_item_line(requirements, item, own=True) for item in requirements.items),
-        text=requirements.preferences.strip() or "none",
-        scoped=_block(_scoped_line(wish.text, wish.scope, wish.items) for wish in revision.wishes),
+        items="\n".join(_item_line(requirements, item) for item in requirements.items),
+        text=_said(revision.said),
+        scoped=_block(_scoped_line(requirements, wish) for wish in revision.wishes),
         cause=_cause(trip),
         unexamined=len(catalogue.shown) if turn.answers is None else "",
         rejected=_block(_rejected_lines(trip)),
@@ -382,8 +434,7 @@ def _party(party: Party) -> str:
 
 def _names(requirements: TripRequirements, item: TripItem) -> str:
     names = {party.party: party.name for party in requirements.parties}
-    taking = [names[part.party] for part in item.parties]
-    return taking[0] if len(taking) == 1 else ", ".join(taking[:-1]) + f" and {taking[-1]}"
+    return _joined([names[part.party] for part in item.parties])
 
 
 def _item_kind(requirements: TripRequirements, item: TripItem) -> str:
@@ -392,9 +443,9 @@ def _item_kind(requirements: TripRequirements, item: TripItem) -> str:
     return f"a stay in {item.wanted.city} for {_names(requirements, item)}"
 
 
-def _item_line(requirements: TripRequirements, item: TripItem, *, own: bool) -> str:
+def _item_line(requirements: TripRequirements, item: TripItem) -> str:
     """An item by number: its kind, its route or city, its dates, and the names of its parties,
-    with any party's own dates; with `own`, also the item's own wishes."""
+    with any party's own dates."""
     wanted = item.wanted
     if wanted.kind == "flights":
         what = "; ".join(_journey_wanted(n, j) for n, j in enumerate(wanted.journeys, 1))
@@ -415,8 +466,6 @@ def _item_line(requirements: TripRequirements, item: TripItem, *, own: bool) -> 
                 f"; {names[part.party]} from {part.from_date or 'the first day'} "
                 f"to {part.to_date or 'the last day'}"
             )
-    if own and item.preferences and item.preferences.strip():
-        line += f"; their wishes for this item alone: {item.preferences.strip()}"
     return line
 
 
@@ -458,9 +507,40 @@ def _budget_line(budget: Budget) -> str:
     return f"the budget on {budget_name(budget.covers)}: {' and '.join(ends)}"
 
 
-def _scoped_line(wish: str, scope: str, items: Sequence[int]) -> str:
-    applies = "the whole option" if scope == "trip" else items_words(list(items))
-    return f"{wish}: {applies}"
+def _writer(requirements: TripRequirements, number: int | None) -> str:
+    """The party writing, by number and name; empty where none is named, or where that party is
+    not on the trip, so that the line is left out."""
+    names = {party.party: party.name for party in requirements.parties}
+    if number not in names:
+        return ""
+    return f"party {number}, {names[number]}"
+
+
+def _joined(said: Sequence[str]) -> str:
+    """Words joined as a list is read: "a", "a and b", "a, b and c"."""
+    if len(said) == 1:
+        return said[0]
+    return ", ".join(said[:-1]) + f" and {said[-1]}"
+
+
+def _scoped_line(requirements: TripRequirements, wish: Wish) -> str:
+    """A wish in force: its id, its strength, the names of the parties asking it in the order
+    of their numbers, its words, and the items it applies to, or the whole option."""
+    names = {party.party: party.name for party in requirements.parties}
+    asking = _joined([names[party] for party in sorted(wish.asked_by)])
+    where = wish.applies_to
+    applies = "the whole option" if where.kind == "trip" else items_words(list(where.items))
+    return f"{wish.id} ({wish.strength}; asked by {asking}): {wish.words}: {applies}"
+
+
+def _said(said: Sequence[str]) -> str:
+    """The parties' words about their wishes: the one text said, or each text said on a line
+    of its own, numbered in the order said; `none` where none was said."""
+    if not said:
+        return "none"
+    if len(said) == 1:
+        return said[0].strip()
+    return "\n".join(f"  {number}. {text.strip()}" for number, text in enumerate(said, 1))
 
 
 def _block(lines) -> str:

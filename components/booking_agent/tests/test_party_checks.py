@@ -309,12 +309,16 @@ COUNTS = {
     "compromise-3": 3,
     "budget-1": 2,
     "budget-2": 1,
+    **{f"owners-{n}": 0 for n in range(1, 7)},
+    **{f"merge-{n}": 0 for n in range(1, 10)},
+    "after-1": 3,
+    "after-2": 3,
 }
 
 
 def test_every_case_has_its_number_of_checks_by_the_rule():
     assert {case.id: len(checks_of(case.id)) for case in CASES} == COUNTS
-    assert sum(COUNTS.values()) == 159
+    assert sum(COUNTS.values()) == 165
 
 
 def test_every_check_of_a_party_tests_the_items_of_its_parties_alone():

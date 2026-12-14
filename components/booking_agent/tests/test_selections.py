@@ -82,7 +82,9 @@ ADDED = {3: [quoted(stayed(d(11), d(12), [90]), "h9")]}
 NEW_WORDING = (
     "Wishes of the parties for this item:\n{applying}\n\n"
     "The parties state no wish for this item.\n\n"
-    "Wishes judged over the whole trip:\n{across}\n"
+    "Wishes judged over the whole trip:\n{across}\n\n"
+    "{wish}, a must\n\n"
+    "{wish}, nice to have\n"
 )
 
 
@@ -102,9 +104,9 @@ def approved_trip(plans=None) -> tuple[Trip, list]:
 
 
 def changed(trip: Trip, requirements, **options) -> TripChanged:
-    found = trip.change(change_requested(trip, requirements, **options))
-    assert isinstance(found, TripChanged), found
-    return found
+    refusal = trip.change(change_requested(trip, requirements, **options))
+    assert refusal is None, refusal
+    return trip.changed()
 
 
 def with_added(requirements):
@@ -305,15 +307,11 @@ def test_the_mark_is_set_by_the_planning_for_a_lapsed_offer_never_by_a_reasons_w
     assert trip.combine(recorded) == []
     trip.present([option("1-02a", "2-01b")])
     clock.at = minutes(10)  # nothing has lapsed
-    aisle = ROUND.model_copy(
-        update={
-            "items": [
-                ROUND.items[0].model_copy(update={"preferences": "an aisle seat"}),
-                ROUND.items[1],
-            ]
-        }
+    from_boston = J(10).model_copy(update={"origin": "BOS"})  # a change of item 1 alone
+    boston = ROUND.model_copy(
+        update={"items": [flights(1, [P(ANNA)], from_boston, J(14)), ROUND.items[1]]}
     )
-    changed(trip, aisle, reason="an offer of its plan lapsed")
+    changed(trip, boston, reason="an offer of its plan lapsed")
     (request,) = trip.request_planning(recorded, reason="an offer of its plan lapsed")
     assert request.item == 1 and not trip.replanned_for_lapse
     clock.at = minutes(16)  # the stay's offer, valid until minute 20, has lapsed
@@ -740,6 +738,9 @@ def test_every_operation_is_synchronous():
         "open",
         "scope",
         "scope_unanswered",
+        "created",
+        "changed",
+        "merge_unanswered",
         "request_planning",
         "record_answer",
         "change",

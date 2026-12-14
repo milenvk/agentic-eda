@@ -1,7 +1,7 @@
 """Unit tests for the booking context's contracts: their keys, and what they carry."""
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from agentic_eda.contracts import binding_of, data_of, key_of
 from travel_agency import event_types
@@ -25,6 +25,7 @@ from travel_agency.events.booking import (
     TripRequested,
     TripRequestRejected,
     TripRequirements,
+    Wish,
 )
 
 PARTIES = [
@@ -64,8 +65,8 @@ REQUIREMENTS = {
         },
         {"covers": {"kind": "items", "items": [1]}, "at_most": {"amount": usd(1400), "firm": True}},
     ],
-    "preferences": "quiet and walkable",
 }
+WORDS = "quiet and walkable"  # the parties' words, stated on a request beside the requirements
 SEGMENT = {
     "carrier": "WW",
     "number": "421",
@@ -97,6 +98,14 @@ SUGGESTION = {
     "label": "One room fewer",
     "summary": "stay 2 in one room",
     "requirements": REQUIREMENTS,
+    "withdrawn_wishes": [],
+}
+WISH = {
+    "id": "w1",
+    "words": "a quiet hotel",
+    "asked_by": [1, 2],
+    "applies_to": {"kind": "items", "items": [2]},
+    "strength": "important",
 }
 TRIP = {"trip_id": 42, "customer_id": 1}
 READY = {"proposal": 2, "proposal_reference": "QX5V9L-2", "requirements_revision": 1}
@@ -128,7 +137,9 @@ def test_booking_has_the_twelve_events_of_its_catalogue_and_no_reply_in_words():
 
 
 def test_a_request_is_keyed_by_the_customer_since_no_trip_exists_yet():
-    request = TripRequested(conversation_id="conv-7", customer_id=1, **REQUIREMENTS)
+    request = TripRequested(
+        conversation_id="conv-7", customer_id=1, preferences=WORDS, **REQUIREMENTS
+    )
     assert binding_of(request).type == event_types.TRIP_REQUESTED
     assert key_of(request) == "1"  # one customer's requests are handled in order
     assert "trip_id" not in TripRequested.model_fields
@@ -162,13 +173,20 @@ def test_the_references_are_data_on_the_events_that_introduce_them():
                 "trip_reference": "QX5V9L",
                 "requirements": REQUIREMENTS,
                 "requirements_revision": 1,
+                "wishes": [WISH],
             },
         ),
         (OptionSelectionRequested, {"proposal": 2, "rank": 1}),
         (ProposalRejectionRequested, {"proposal": 2, "reason": "too early"}),
         (
             TripChangeRequested,
-            {"requirements": REQUIREMENTS, "requirements_revision": 1, "reason": "a day later"},
+            {
+                "requirements": REQUIREMENTS,
+                "requirements_revision": 1,
+                "preferences": "",
+                "withdrawn_wishes": [],
+                "reason": "a day later",
+            },
         ),
         (ProposalReady, {**READY, "itineraries": [ITINERARY], "suggestions": []}),
         (
@@ -183,7 +201,12 @@ def test_the_references_are_data_on_the_events_that_introduce_them():
         (ProposalRejected, {"proposal": 2, "reason": "too early"}),
         (
             TripChanged,
-            {"requirements": REQUIREMENTS, "requirements_revision": 2, "reason": "a day later"},
+            {
+                "requirements": REQUIREMENTS,
+                "requirements_revision": 2,
+                "wishes": [],
+                "reason": "a day later",
+            },
         ),
         (ClarificationRequested, {**QUESTION, "cause": "firm budget not met", "suggestions": []}),
         (TripActionRefused, {"reason": "another customer's trip"}),
@@ -220,7 +243,8 @@ def test_the_revision_in_force_is_named_requirements_revision():
         assert "revision" not in cls.model_fields, cls.__name__
 
 
-def test_the_requirements_are_parties_items_budgets_and_the_parties_words():
+def test_the_requirements_are_parties_items_and_budgets():
+    assert set(TripRequirements.model_fields) == {"parties", "items", "budgets"}
     requirements = TripRequirements.model_validate(REQUIREMENTS)
     flights, stay = requirements.items
     assert (flights.wanted.kind, stay.wanted.kind) == ("flights", "stay")
@@ -241,7 +265,9 @@ def test_a_budget_has_a_highest_total_a_lowest_or_both_each_firm_or_a_liking():
     assert "limit" not in Budget.model_fields
     with pytest.raises(ValidationError):  # whether an end is firm is always stated
         Budget.model_validate({"covers": {"kind": "everything"}, "at_most": {"amount": usd(9)}})
-    data = data_of(TripRequested(conversation_id="conv-7", customer_id=1, **REQUIREMENTS))
+    data = data_of(
+        TripRequested(conversation_id="conv-7", customer_id=1, preferences=WORDS, **REQUIREMENTS)
+    )
     assert "at_least" not in data["budgets"][0]  # an end left out is null, and none is sent
 
 
@@ -332,7 +358,9 @@ EVERYTHING = {"kind": "everything"}
 def test_a_request_breaking_a_rule_of_the_trip_is_a_valid_event(requirements):
     """The contracts hold no rule of the Trip, so such a request reaches the Booking agent, which
     answers it with `TripRequestRejected` and the reason."""
-    TripRequested.model_validate({**requirements, "conversation_id": "conv-7", "customer_id": 1})
+    TripRequested.model_validate(
+        {**requirements, "conversation_id": "conv-7", "customer_id": 1, "preferences": WORDS}
+    )
 
 
 def test_a_party_keeps_the_rule_on_held_infants():
@@ -443,4 +471,100 @@ def test_a_question_names_its_cause_and_offers_suggestions_with_their_requiremen
 
 def test_a_change_of_requirements_is_a_suggestion_and_no_trade_off():
     assert not hasattr(booking, "TradeoffOption")
-    assert set(booking.Suggestion.model_fields) == {"label", "summary", "requirements"}
+    assert set(booking.Suggestion.model_fields) == {
+        "label",
+        "summary",
+        "requirements",
+        "withdrawn_wishes",
+    }
+
+
+# --- the parties' words and the wishes read from them
+
+
+def _classes_of_the_module() -> list[type[BaseModel]]:
+    return [
+        cls
+        for cls in vars(booking).values()
+        if isinstance(cls, type)
+        and issubclass(cls, BaseModel)
+        and cls.__module__ == booking.__name__
+    ]
+
+
+def test_only_the_two_requests_hold_free_text():
+    holding = {
+        cls.__name__ for cls in _classes_of_the_module() if "preferences" in cls.model_fields
+    }
+    assert holding == {"TripRequested", "TripChangeRequested"}
+
+
+def test_every_new_field_is_required_or_null():
+    """Importing the module passed `@event`, which refuses any default but null; the fields of
+    the wishes are stated on every event, and the party writing alone defaults to null."""
+    required = [
+        (TripChangeRequested, "preferences"),
+        (TripChangeRequested, "withdrawn_wishes"),
+        (booking.Suggestion, "withdrawn_wishes"),
+        (TripCreated, "wishes"),
+        (TripChanged, "wishes"),
+        (TripRequested, "preferences"),
+        *((Wish, name) for name in Wish.model_fields),
+    ]
+    for cls, name in required:
+        assert cls.model_fields[name].is_required(), (cls.__name__, name)
+    for cls in (TripRequested, TripChangeRequested):
+        field = cls.model_fields["written_by"]
+        assert not field.is_required() and field.default is None and field.default_factory is None
+
+
+def test_a_request_with_no_writer_has_the_keys_of_06aff02():
+    request = TripRequested(
+        conversation_id="conv-7", customer_id=1, preferences=WORDS, **REQUIREMENTS
+    )
+    assert set(data_of(request)) == {
+        "parties",
+        "items",
+        "budgets",
+        "preferences",
+        "conversation_id",
+        "customer_id",
+    }
+    assert data_of(request.model_copy(update={"written_by": 2}))["written_by"] == 2
+
+
+def test_a_wish_names_its_id_its_words_its_parties_where_it_applies_and_its_strength():
+    wish = Wish.model_validate(WISH)
+    assert (wish.id, wish.asked_by, wish.applies_to.items) == ("w1", [1, 2], [2])
+    across = Wish.model_validate({**WISH, "id": "w12", "applies_to": {"kind": "trip"}})
+    assert across.applies_to.kind == "trip"
+    for strength in ("must", "important", "nice to have"):
+        Wish.model_validate({**WISH, "strength": strength})
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"asked_by": []},
+        {"id": "1"},
+        {"id": "w0"},
+        {"id": "wish-1"},
+        {"id": "w01"},
+        {"applies_to": {"kind": "items", "items": []}},
+        {"applies_to": {"kind": "everything"}},
+        {"strength": "firm"},
+    ],
+    ids=[
+        "no party",
+        "an id with no w",
+        "an id numbered 0",
+        "an id of another form",
+        "an id with a leading zero",
+        "items holding no item",
+        "a budget's coverage",
+        "a strength of no level",
+    ],
+)
+def test_a_wish_breaking_its_shape_is_invalid(changed):
+    with pytest.raises(ValidationError):
+        Wish.model_validate({**WISH, **changed})

@@ -9,7 +9,7 @@ provider down.
 import json
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import Self
 
 import uvicorn
@@ -76,12 +76,39 @@ def scope(*wishes: dict) -> dict:
     return call("scope", wishes=list(wishes))
 
 
-def wish(text: str, applies: dict[int, bool] | None = None) -> dict:
-    """A scoped wish: by item, whether it applies; or judged across the trip."""
+def wish(
+    text: str | None,
+    applies: dict[int, bool] | None = None,
+    *,
+    by: Sequence[int] = (1, 2),
+    strength: str = "important",
+) -> dict:
+    """A wish as read, asked by the parties given: by item, whether it applies; or judged across
+    the trip."""
+    asked = {"wish": text, "asked_by": list(by), "strength": strength}
     if applies is None:
-        return {"wish": text, "scope": "trip", "items": []}
+        return {**asked, "scope": "trip", "items": []}
     items = [{"item": n, "applies": yes, "reason": "read"} for n, yes in applies.items()]
-    return {"wish": text, "scope": "items", "items": items}
+    return {**asked, "scope": "items", "items": items}
+
+
+def merge(
+    added: Sequence[dict] = (), changed: Sequence[dict] = (), withdrawn: Sequence[str] = ()
+) -> dict:
+    return call("merge", added=list(added), changed=list(changed), withdrawn=list(withdrawn))
+
+
+def restated(
+    id: str,
+    applies: dict[int, bool] | None = None,
+    *,
+    by: Sequence[int] = (1, 2),
+    strength: str = "important",
+    words: str | None = None,
+) -> dict:
+    """A wish in force as the merge states it under its id, as it now stands: null words keep
+    its words."""
+    return {"id": id, **wish(words, applies, by=by, strength=strength)}
 
 
 def present(*options: list[str], suggestions: list[str] = ()) -> dict:
@@ -99,10 +126,15 @@ def ask(question: str = "What would you like to change?", suggestions: list[str]
     return call("request_clarification", question=question, suggestions=list(suggestions))
 
 
+# The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
+TURNS = {("scope",): "scope", ("merge",): "merge", ("present", "request_clarification"): "propose"}
+
+
 def by_turn(records: list[dict]) -> Iterator[str]:
-    """The turn of each request, read from the tools offered in it."""
+    """The turn of each request, read from the tools offered in it; a request offering other
+    tools is named by them."""
     for record in records:
-        yield "scope" if record["tools"] == ["scope"] else "propose"
+        yield TURNS.get(tuple(sorted(record["tools"])), f"tools {record['tools']}")
 
 
 def tool_answers(record: dict) -> list[dict]:

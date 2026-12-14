@@ -20,7 +20,9 @@ def clock(monkeypatch):
 
 
 def opening(requirements):
-    return Trip(trip_id=1).open(requested(requirements))
+    """The answer to a request: the fact of the trip opened, or the rejection."""
+    trip, request = Trip(trip_id=1), requested(requirements)
+    return trip.open(request) or trip.created(request)
 
 
 def eur(amount) -> PriceLimit:

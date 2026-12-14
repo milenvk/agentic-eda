@@ -164,7 +164,8 @@ class PlanRequested(EventContract):
     )
     preferences: str = Field(
         description="The parties' wishes, composed by the requester as two headed lists: "
-        "the wishes that apply to this item, then the wishes judged across the whole trip."
+        "the wishes that apply to this item, then the wishes judged across the whole trip. "
+        "A wish the parties made a must or called nice to have says so after its words."
     )
     reason: str | None = Field(
         default=None, description="On a request made again, why the item is planned again."

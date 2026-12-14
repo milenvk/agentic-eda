@@ -27,7 +27,14 @@ from datetime import date
 from decimal import Decimal
 from typing import Literal
 
-from travel_agency.events.booking import Budget, Covers, Suggestion, TripItem, TripRequirements
+from travel_agency.events.booking import (
+    Budget,
+    Covers,
+    Suggestion,
+    TripItem,
+    TripRequirements,
+    Wish,
+)
 from travel_agency.events.planning import Money
 
 from .timeline import DAY, End, closure, links, links_of, own_window, window
@@ -91,10 +98,9 @@ class MovedLimits:
 
 @dataclass(frozen=True)
 class WithoutWish:
-    """The parties' free text without one of the wishes scoped from it."""
+    """One wish in force withdrawn by its id: the requirements stay as they are."""
 
-    wishes: tuple[str, ...]  # the wishes scoped from the free text, as recorded, in order
-    wish: int  # the place of the wish left out, from 0
+    wish: str  # the wish's id
 
 
 Change = Shift | WiderJourney | WiderStayEnd | FewerRooms | MovedLimits | WithoutWish
@@ -137,9 +143,8 @@ def revised(requirements: TripRequirements, change: Change) -> TripRequirements:
                 at = limit.model_copy(update={"amount": amount})
                 budgets[place] = budget.model_copy(update={move.end: at})
             return requirements.model_copy(update={"budgets": budgets})
-        case WithoutWish(wishes=wishes, wish=wish):
-            kept = [text for place, text in enumerate(wishes) if place != wish]
-            return requirements.model_copy(update={"preferences": "; ".join(kept)})
+        case WithoutWish():
+            return requirements
     raise TypeError(f"no such change: {change!r}")
 
 
@@ -200,47 +205,54 @@ def _wider_end(item: TripItem, end: End) -> TripItem:
     return _wanted(item, earliest_check_out=low, latest_check_out=high)
 
 
-def changes_a_brief_or_a_limit(before: TripRequirements, after: TripRequirements) -> bool:
+def changes_a_brief_or_a_limit(
+    before: TripRequirements, after: TripRequirements, withdrawn: Sequence[str] = ()
+) -> bool:
     """Whether a change of requirements changes an item's brief, or a limit: the items as
-    wanted, with their parties and their own wishes; the parties' free text, since taking a
-    change of it means scoping again; or a budget."""
-    return (
-        before.items != after.items
-        or before.preferences != after.preferences
-        or before.budgets != after.budgets
-    )
+    wanted, with their parties; a wish withdrawn, since its items lose it (every item, for a
+    wish judged across the trip); or a budget."""
+    return bool(withdrawn) or before.items != after.items or before.budgets != after.budgets
 
 
 def suggestions(
     requirements: TripRequirements,
     *,
-    wishes: Sequence[str],
+    wishes: Sequence[Wish],
     nearest_sums: Sequence[Decimal] | None,
     check: Callable[[TripRequirements], str | None],
 ) -> list[Suggestion]:
     """The list of suggestions, in its fixed order, at most twelve.
 
-    `wishes` are the wishes scoped from the free text, as recorded, in order. `nearest_sums`
-    holds each budget's sum for the nearest combination, given when no combination is valid
-    for the firm limits. `check` holds the rules of a request: None when requirements pass
-    them, otherwise the reason. A suggestion failing them, changing no brief and no limit, or
-    equal to one listed before it is not listed.
+    `wishes` are the wishes in force, in order. `nearest_sums` holds each budget's sum for the
+    nearest combination, given when no combination is valid for the firm limits. `check` holds
+    the rules of a request: None when requirements pass them, otherwise the reason. Every
+    suggestion states its ids withdrawn: the one id of the wish left out, and none for any
+    other. A suggestion failing the rules, changing no brief and no limit, or equal to one
+    listed before it in its requirements and its ids withdrawn is not listed.
     """
     listed: list[Suggestion] = []
     for label, summary, change in _candidates(requirements, wishes, nearest_sums):
         after = revised(requirements, change)
-        if not changes_a_brief_or_a_limit(requirements, after) or check(after) is not None:
+        withdrawn = [change.wish] if isinstance(change, WithoutWish) else []
+        if not changes_a_brief_or_a_limit(requirements, after, withdrawn):
             continue
-        if any(earlier.requirements == after for earlier in listed):
+        if check(after) is not None:
             continue
-        listed.append(Suggestion(label=label, summary=summary, requirements=after))
+        if any(
+            earlier.requirements == after and earlier.withdrawn_wishes == withdrawn
+            for earlier in listed
+        ):
+            continue
+        listed.append(
+            Suggestion(label=label, summary=summary, requirements=after, withdrawn_wishes=withdrawn)
+        )
         if len(listed) == AT_MOST_LISTED:
             break
     return listed
 
 
 def _candidates(
-    requirements: TripRequirements, wishes: Sequence[str], nearest_sums: Sequence[Decimal] | None
+    requirements: TripRequirements, wishes: Sequence[Wish], nearest_sums: Sequence[Decimal] | None
 ) -> Iterator[tuple[str, str, Change]]:
     if nearest_sums is not None:
         moved = moved_limits(requirements, nearest_sums)
@@ -278,10 +290,10 @@ def _candidates(
                 label = f"A day more either way to {verb} at stay {item.item}"
                 summary = f"Stay {item.item} may {verb} from {first} to {last}."
                 yield label, summary, WiderStayEnd(item.item, end)
-    for place, text in enumerate(wishes):
-        label = f"Without the wish: {text}"
-        summary = f'The parties\' wishes without "{text}".'
-        yield label, summary, WithoutWish(tuple(wishes), place)
+    for wish in wishes:
+        label = f"Without the wish: {wish.words}"
+        summary = f'The parties\' wishes without "{wish.words}".'
+        yield label, summary, WithoutWish(wish.id)
 
 
 def moved_limits(requirements: TripRequirements, sums: Sequence[Decimal]) -> MovedLimits:

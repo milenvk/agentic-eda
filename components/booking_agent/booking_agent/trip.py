@@ -1,22 +1,27 @@
 """The Trip: the business state of one trip, its rules, and the operations changing it.
 
 One class, whose fields are the trip's state and whose methods are its operations, one per
-business action, each guarded by the checks keeping the trip consistent and each returning its
-events. The Trip decides, the store writes, and the activator publishes: the class never meets
-the store, the broker, the framework, or the model, so it is tested as plain Python, and its
-operations can be handed to a model as tools. An operation called by the model (`scope`,
-`present`, `request_clarification`) raises `Refused`, which returns to the model; an operation
-called on a request (`approve`, `reject`, `change`) answers every refusal of its own with
-`TripActionRefused`; `open` answers a request breaking a rule with `TripRequestRejected`; and
-`record_answer` ignores an answer to no awaited request. Every operation is synchronous, so
-the calls of one model response run one after another in their order.
+business action, each guarded by the checks keeping the trip consistent. The Trip decides, the
+store writes, and the activator publishes: the class never meets the store, the broker, the
+framework, or the model, so it is tested as plain Python, and its operations can be handed to
+a model as tools. An operation called by the model (`scope` and `merge` on the wishes,
+`present` and `request_clarification` on a proposal) raises `Refused`, which returns to the
+model; an operation called on a request (`approve`, `reject`, `change`) answers every refusal of
+its own with `TripActionRefused`; `open` answers a request breaking a rule with
+`TripRequestRejected`; and `record_answer` ignores an answer to no awaited request. `open` and
+`change` return nothing when they accept: the fact of the request or of the change is composed
+once its turn on the wishes, the scoping turn or the merge turn, has ended (`created`,
+`changed`), while `approve`, `reject` and the operations on a proposal return their events.
+Every operation is synchronous, so the calls of one model response run one after another in
+their order.
 
 Requirements are never edited. Each statement of them is a revision, with its time, the
-customer's words given with it, the wishes scoped from its free text, and the options rejected
-while it was in force, and the number of the revision in force is a pointer. The Trip keeps one
-record per item: the plan request awaited, with its brief, and the plan recorded, with the
-brief answered by it. An item is planned again when its brief in force differs from the brief
-asked for, or when its plan holds a lapsed offer, and for no other cause.
+customer's words given with it, the parties' words about their wishes said up to it, the wishes
+read from those words, and the options rejected while it was in force, and the number of the
+revision in force is a pointer. The Trip keeps one record per item: the plan request awaited,
+with its brief, and the plan recorded, with the brief answered by it. An item is planned again
+when its brief in force differs from the brief asked for, or when its plan holds a lapsed
+offer, and for no other cause.
 
 Once no answer is awaited, `combine` either plans items again, by the rule of
 `request_planning`, or opens the proposing turn, which ends in one event: the model's accepted
@@ -36,12 +41,14 @@ from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr
 from travel_agency.events.booking import (
     ClarificationRequested,
     ItineraryApproved,
+    Items,
     OptionSelectionRequested,
     Party,
     Pick,
     ProposalReady,
     ProposalRejected,
     ProposalRejectionRequested,
+    Strength,
     Suggestion,
     TripActionRefused,
     TripChanged,
@@ -52,6 +59,8 @@ from travel_agency.events.booking import (
     TripRequested,
     TripRequestRejected,
     TripRequirements,
+    WholeTrip,
+    Wish,
 )
 from travel_agency.events.planning import (
     Alternative,
@@ -125,17 +134,6 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-class Wish(BaseModel):
-    """One wish read from the parties' free text, kept on its requirements revision."""
-
-    text: str = Field(description="The wish, in the parties' words as far as possible.")
-    scope: Literal["items", "trip"] = Field(
-        description="`items`: it applies to the items named; `trip`: it is judged across the "
-        "whole trip."
-    )
-    items: list[int] = Field(description="The items it applies to. Empty for scope `trip`.")
-
-
 class RejectedOption(BaseModel):
     """An option rejected by the customer while its revision was in force. A fare is known by
     its supplier offer ids, and a fare planned without a quote, holding none, by its code in
@@ -159,7 +157,11 @@ class RequirementsRevision(BaseModel):
         description="The customer's words given with the change stating it. Null for the first."
     )
     requirements: TripRequirements
-    wishes: list[Wish] = Field(description="The wishes scoped from the free text, in order.")
+    said: list[str] = Field(
+        description="The parties' words about their wishes stated up to this revision, in the "
+        "order said: the first request's, then each change's new words."
+    )
+    wishes: list[Wish] = Field(description="The wishes in force with this revision, in order.")
     rejected: list[RejectedOption] = Field(
         description="The options rejected while this revision was in force."
     )
@@ -257,10 +259,14 @@ class ItemAnswer(BaseModel):
     reason: str = Field(description="Why, in a few words.")
 
 
-class ScopedWish(BaseModel):
+class ReadWish(BaseModel):
     """One wish of the parties, scoped item by item or judged across the whole trip."""
 
     wish: str = Field(description="One wish, in the parties' words as far as possible.")
+    asked_by: list[int] = Field(
+        description="The numbers of the parties asking the wish. At least one."
+    )
+    strength: Strength = Field(description="`must`, `important`, or `nice to have`.")
     scope: Literal["items", "trip"] = Field(
         description="`items` when the wish is about some items; `trip` when it is judged only "
         "across the whole trip."
@@ -269,6 +275,21 @@ class ScopedWish(BaseModel):
         description="For scope `items`: one answer for every item of the trip. For scope "
         "`trip`: empty."
     )
+
+
+class ChangedWish(BaseModel):
+    """One wish in force, under its id, as it now stands: scoped item by item or judged across
+    the whole trip."""
+
+    id: str = Field(description="The id of a wish in force, such as w2.")
+    wish: str | None = Field(
+        default=None,
+        description="New words for the wish, where what it asks has changed. Null keeps its words.",
+    )
+    asked_by: list[int] = Field(description=ReadWish.model_fields["asked_by"].description)
+    strength: Strength = Field(description=ReadWish.model_fields["strength"].description)
+    scope: Literal["items", "trip"] = Field(description=ReadWish.model_fields["scope"].description)
+    items: list[ItemAnswer] = Field(description=ReadWish.model_fields["items"].description)
 
 
 class Option(BaseModel):
@@ -300,6 +321,25 @@ class ProposingTurn:
     rejected: Rejected = field(default_factory=dict)  # the options rejected on these requirements
 
 
+@dataclass(frozen=True)
+class ScopingTurn:
+    """The scoping turn due on a request: the party writing it, where the request names one.
+    Never stored, since the turn ends in the activation opening the trip."""
+
+    writer: int | None
+
+
+@dataclass(frozen=True)
+class MergeTurn:
+    """A merge due on a change: the change's new words, the items new or changed by it, and the
+    party writing it, where the change names one. Never stored, since the turn ends in the
+    activation of the change."""
+
+    words: str
+    items: tuple[int, ...]
+    writer: int | None = None
+
+
 class Trip(BaseModel):
     """One trip: its state, and its operations, each guarded by the Trip's rules."""
 
@@ -320,12 +360,17 @@ class Trip(BaseModel):
         "accepted a request of the customer.",
     )
     plan_requests: int = Field(default=0, description="How many plan requests were made.")
+    wishes_read: int = Field(
+        default=0, description="How many wishes were read: a wish's id is w and its count."
+    )
     proposals: list[Proposal] = []
     clarification: Clarification | None = None
     accepted: AcceptedOption | None = None
-    # Whether the running activation waits for the scoping turn: never stored, since the turn
+    # The scoping turn due on the running activation's request: never stored, since the turn
     # ends in the activation opening it.
-    _scoping: bool = PrivateAttr(default=False)
+    _scoping: ScopingTurn | None = PrivateAttr(default=None)
+    # The merge due on the running activation's change, never stored, for the same reason.
+    _merging: MergeTurn | None = PrivateAttr(default=None)
     # The proposing turn of the running activation, never stored, for the same reason.
     _proposing: ProposingTurn | None = PrivateAttr(default=None)
 
@@ -351,7 +396,22 @@ class Trip(BaseModel):
     @property
     def scoping_due(self) -> bool:
         """Whether the Trip waits for the parties' free text to be scoped."""
+        return self._scoping is not None
+
+    @property
+    def scoping(self) -> ScopingTurn | None:
+        """The scoping turn due on a request, or None."""
         return self._scoping
+
+    @property
+    def merge_due(self) -> bool:
+        """Whether the Trip waits for a change's merge of the wishes."""
+        return self._merging is not None
+
+    @property
+    def merging(self) -> MergeTurn | None:
+        """The merge due on a change, or None."""
+        return self._merging
 
     @property
     def awaiting(self) -> bool:
@@ -411,29 +471,35 @@ class Trip(BaseModel):
         item = next(each for each in requirements.items if each.item == number)
         parties = {party.party: party for party in requirements.parties}
         taking = [parties[part.party] for part in item.parties]
-        applying = [w.text for w in revision.wishes if w.scope == "items" and number in w.items]
-        if item.preferences and item.preferences.strip():
-            applying.append(item.preferences)
+        applying = [
+            w
+            for w in revision.wishes
+            if w.applies_to.kind == "items" and number in w.applies_to.items
+        ]
+        across = [w for w in revision.wishes if w.applies_to.kind == "trip"]
         return Brief(
             wanted=_wanted(requirements, item),
             adults=sum(party.adults for party in taking),
             children=[child for party in taking for child in party.children],
             price=_price_range(requirements, number),
-            preferences=item_preferences(
-                applying, [w.text for w in revision.wishes if w.scope == "trip"]
-            ),
+            preferences=item_preferences(applying, across),
         )
 
     # --- the operations
 
-    def open(self, request: TripRequested) -> TripCreated | TripRequestRejected:
-        """Record a customer's request as the trip's first requirements, or say what is wrong
-        with it. A refused request leaves the blank trip as it was, with no requirements."""
+    def open(self, request: TripRequested) -> TripRequestRejected | None:
+        """Record a customer's request as the trip's first requirements, with the parties' words
+        about their wishes, or say what is wrong with it. A refused request leaves the blank trip
+        as it was, with no requirements. Words stated call for the scoping turn; the fact of the
+        request is composed once it has ended (`created`)."""
         if self.revisions:
             raise RuntimeError(f"trip {self.trip_id} is already open")
         fields = set(TripRequirements.model_fields)
         requirements = TripRequirements.model_validate(request.model_dump(include=fields))
         reasons = [*_numbered_from_one(requirements), *problems(requirements, today=_today())]
+        writer = request.written_by
+        if writer is not None and writer not in _party_numbers(requirements):
+            reasons.append(f"the request is written by party {writer}, absent from the trip")
         if reasons:
             return TripRequestRejected(
                 conversation_id=request.conversation_id,
@@ -441,38 +507,106 @@ class Trip(BaseModel):
                 reason="; ".join(reasons),
             )
         self.customer_id = request.customer_id
-        self._put_in_force(requirements, _stated_at(request), reason=None, wishes=None)
+        said = _said_words([], request.preferences)
+        self._put_in_force(requirements, _stated_at(request), reason=None, said=said, wishes=[])
+        self._scoping = ScopingTurn(writer=writer) if said else None
+        return None
+
+    def created(self, request: TripRequested) -> TripCreated:
+        """The fact of the request, with the wishes read from its words: composed once the
+        scoping turn has ended, from the request opening the trip."""
+        if self._scoping is not None:
+            raise RuntimeError("the scoping turn has not ended: record a scope first")
         return TripCreated(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
             trip_reference=self.reference,
             conversation_id=request.conversation_id,
-            requirements=requirements,
+            requirements=self.requirements,
             requirements_revision=self.requirements_revision,
+            wishes=list(self.revision.wishes),
         )
 
-    def scope(self, wishes: list[ScopedWish]) -> None:
-        """Record the parties' wishes, read from their words. Each wish either says, for
-        every item of the trip, whether it applies to that item and why, or is marked as
-        judged across the whole trip; a text holding no wish is answered with none. Called
-        once, before the items are planned."""
-        if not self._scoping:
+    def scope(self, wishes: list[ReadWish]) -> None:
+        """Record the parties' wishes, read from their words. Each wish says who asks it and
+        how strong it is, and either says, for every item of the trip, whether it applies to
+        that item and why, or is marked as judged across the whole trip; a text holding no wish
+        is answered with none. Called once, before the items are planned."""
+        # Code generates each wish's id, in the order of the call, once every wish passes.
+        if self._scoping is None:
             raise Refused("the trip is not waiting for a scope")
-        numbers = _item_numbers(self.requirements)
-        reasons = [reason for wish in wishes for reason in _scope_problems(wish, numbers)]
+        requirements = self.requirements
+        numbers, parties = _item_numbers(requirements), _party_numbers(requirements)
+        reasons = [reason for wish in wishes for reason in _problems(wish, parties, numbers)]
         if reasons:
             raise Refused("; ".join(reasons))
-        self.revision.wishes = [_recorded(wish) for wish in wishes]
-        self._scoping = False
+        self.revision.wishes = [self._read(wish) for wish in wishes]
+        self._scoping = None
 
     def scope_unanswered(self) -> None:
-        """End a scoping turn with no accepted call: the whole free text is recorded as one
-        wish judged across the trip, so that every plan request and the proposing turn read
-        it all."""
-        if not self._scoping:
+        """End a scoping turn with no accepted call: the whole free text, without the spaces at
+        its ends, is recorded as one wish asked by every party, judged across the trip, of
+        ordinary strength, so that every plan request and the proposing turn read it all."""
+        if self._scoping is None:
             raise RuntimeError("the trip is not waiting for a scope")
-        self.revision.wishes = [Wish(text=self.requirements.preferences, scope="trip", items=[])]
-        self._scoping = False
+        self.revision.wishes = [self._whole(self.revision.said[0].strip())]
+        self._scoping = None
+
+    def merge(
+        self, added: list[ReadWish], changed: list[ChangedWish], withdrawn: list[str]
+    ) -> None:
+        """Bring the parties' wishes up to date with their new words: wishes added, wishes in
+        force changed under their ids, and the ids of wishes withdrawn. A wish in force named in
+        none of the three stays as it is. Called once, before the items are planned again."""
+        # In force means after the change's steps of code. Code generates the id of each wish
+        # added, in the order of the call, once the whole call passes.
+        turn = self._merging
+        if turn is None:
+            raise Refused("the trip is not waiting for a merge")
+        requirements, in_force = self.requirements, self.revision.wishes
+        numbers, parties = _item_numbers(requirements), _party_numbers(requirements)
+        restated = {wish.id for wish in changed}
+        named = Counter([*(wish.id for wish in changed), *withdrawn])
+        reasons = []
+        for each in named:
+            if each not in {wish.id for wish in in_force}:
+                reasons.append(f"no wish {each} is in force")
+            elif each in restated and each in withdrawn:
+                reasons.append(f"the wish {each} is both changed and withdrawn")
+            elif named[each] > 1:
+                reasons.append(f"the wish {each} is named twice")
+        reasons += [
+            reason for wish in [*added, *changed] for reason in _problems(wish, parties, numbers)
+        ]
+        if turn.items:
+            for wish in in_force:
+                if wish.applies_to.kind != "items" or wish.id in restated or wish.id in withdrawn:
+                    continue
+                reasons.append(
+                    f"the wish {wish.id} is not in `changed` saying whether it applies to "
+                    f"{items_words(list(turn.items))}, new or changed"
+                )
+        if reasons:
+            raise Refused("; ".join(reasons))
+        by_id = {wish.id: wish for wish in changed}
+        kept = [
+            self._restated(wish, by_id[wish.id]) if wish.id in by_id else wish
+            for wish in in_force
+            if wish.id not in withdrawn
+        ]
+        self.revision.wishes = [*kept, *(self._read(wish) for wish in added)]
+        self._merging = None
+
+    def merge_unanswered(self) -> None:
+        """End a merge with no accepted call: the wishes stand as the change's steps left them,
+        and the change's new words, if any, are recorded without the spaces at their ends as one
+        wish asked by every party, judged across the trip, of ordinary strength."""
+        turn = self._merging
+        if turn is None:
+            raise RuntimeError("the trip is not waiting for a merge")
+        if turn.words.strip():
+            self.revision.wishes = [*self.revision.wishes, self._whole(turn.words.strip())]
+        self._merging = None
 
     def request_planning(
         self,
@@ -506,8 +640,7 @@ class Trip(BaseModel):
         at: datetime,
     ) -> list[PlanRequested]:
         """`request_planning`, reading the lapse of an offer at the time given."""
-        if self._scoping:
-            raise RuntimeError("the scoping turn has not ended: record a scope first")
+        self._no_turn_of_the_wishes_open()
         by_request = {plan.request_id: plan for plan in plans}
         made, lapse = [], items is not None
         for number in self.open_items():
@@ -563,17 +696,24 @@ class Trip(BaseModel):
             note=answer.note,
         )
 
-    def change(self, request: TripChangeRequested) -> TripChanged | TripActionRefused:
-        """Put the customer's whole revised requirements in force, or refuse with the reason.
+    def change(self, request: TripChangeRequested) -> TripActionRefused | None:
+        """Put the customer's whole revised requirements in force, with the wishes in force as
+        code leaves them, or refuse with the reason.
 
         Refused for another customer (first, so that the refusal tells nothing of the trip),
-        for requirements composed from a revision not in force, and for requirements failing
-        the checks of a request; a refusal changes nothing. Accepted on an approved trip, and
-        the trip is then reopened. A number once given to a party or an item is never given to
-        another. Requests awaited for items still in force are kept; those of dropped items are
-        no longer awaited. The wishes are kept unless the free text, the parties or the items
-        change, which calls for a scope. An accepted change clears the mark of a re-plan for
-        lapsed offers.
+        for requirements composed from a revision not in force, for requirements failing the
+        checks of a request, for a party writing neither on the trip before the change nor
+        stated by it, and for an id withdrawn naming no wish in force; a refusal changes
+        nothing. Accepted on an approved trip, and the trip is then reopened. A number once
+        given to a party or an item is never given to another. Requests awaited for items still
+        in force are kept; those of dropped items are no longer awaited. The new words are added
+        after the words said before. Then the wishes in force, in this order: a party removed
+        leaves every wish, and a wish left with no party is dropped; an item removed leaves
+        every wish on items, and a wish left with no item is dropped, while a wish judged
+        across the trip stays; the ids withdrawn are dropped. Where the merge is due (new words,
+        or an item new or changed with a wish on items in force), the Trip waits for it, and the
+        fact is composed once it has ended (`changed`). An accepted change clears the mark of a
+        re-plan for lapsed offers.
         """
         if request.customer_id != self.customer_id:
             reason = f"customer {request.customer_id} has no trip {self.reference}"
@@ -584,27 +724,53 @@ class Trip(BaseModel):
                 f"revision {self.requirements_revision} is in force"
             )
             return self._refused(request, reason)
-        requirements = request.requirements
+        requirements, before = request.requirements, self.revision
         reasons = [*self._numbered_since(requirements), *problems(requirements, today=_today())]
         fixed = self._fixed_problem(requirements)
         if fixed is not None:
             reasons.append(fixed)
+        writer = request.written_by
+        writing = {*_party_numbers(before.requirements), *_party_numbers(requirements)}
+        if writer is not None and writer not in writing:
+            reasons.append(
+                f"the change is written by party {writer}, neither on the trip before it nor "
+                f"stated by it"
+            )
+        in_force = {wish.id for wish in before.wishes}
+        for named in dict.fromkeys(request.withdrawn_wishes):
+            if named not in in_force:
+                reasons.append(f"no wish {named} is in force")
         if reasons:
             return self._refused(request, "; ".join(reasons))
-        before = self.revision
-        kept = None if _scoped_again(before.requirements, requirements) else before.wishes
+        wishes = _kept(before.wishes, before.requirements, requirements, request.withdrawn_wishes)
         self.replanned_for_lapse = False
-        in_force = {item.item for item in requirements.items}
+        numbers = set(_item_numbers(requirements))
         for record in self.items:
-            if record.item not in in_force:
+            if record.item not in numbers:
                 record.awaited = None
-        self._put_in_force(requirements, _stated_at(request), reason=request.reason, wishes=kept)
+        said = _said_words(before.said, request.preferences)
+        stated_at, reason = _stated_at(request), request.reason
+        self._put_in_force(requirements, stated_at, reason=reason, said=said, wishes=wishes)
+        new = _new_or_changed(before.requirements, requirements)
+        on_items = any(wish.applies_to.kind == "items" for wish in wishes)
+        if request.preferences.strip() or (new and on_items):
+            self._merging = MergeTurn(
+                words=request.preferences, items=tuple(new), writer=request.written_by
+            )
+        return None
+
+    def changed(self) -> TripChanged:
+        """The fact of a change, with the wishes in force: composed once the merge, where it was
+        due, has ended."""
+        self._no_turn_of_the_wishes_open()
+        revision = self.revision
         return TripChanged(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
-            requirements=requirements,
+            requirements=revision.requirements,
             requirements_revision=self.requirements_revision,
-            reason=request.reason,
+            wishes=list(revision.wishes),
+            reason=revision.reason,
         )
 
     def combine(
@@ -626,8 +792,7 @@ class Trip(BaseModel):
         for `present` or `request_clarification`, or for `propose_unanswered`. The builds of
         code's answers run here, so the agent runs this operation off the event loop.
         """
-        if self._scoping:
-            raise RuntimeError("the scoping turn has not ended: record a scope first")
+        self._no_turn_of_the_wishes_open()
         if self.awaiting:
             raise RuntimeError("an answer is awaited: the trip waits for it before combining")
         if self.status_due() == "approved":
@@ -656,7 +821,7 @@ class Trip(BaseModel):
         rejected = self._rejected(drawn)
         listed = suggestions(
             requirements,
-            wishes=[wish.text for wish in self.revision.wishes],
+            wishes=self.revision.wishes,
             nearest_sums=found.nearest.sums if cause == "firm budget not met" else None,
             check=self._suggestion_problem,
         )
@@ -1251,23 +1416,64 @@ class Trip(BaseModel):
         stated_at: datetime,
         *,
         reason: str | None,
-        wishes: list[Wish] | None,
+        said: list[str],
+        wishes: list[Wish],
     ) -> None:
-        """Add a revision and put it in force. With no wishes kept, free text waits for a
-        scope."""
-        due = wishes is None and bool(requirements.preferences.strip())
+        """Add a revision and put it in force."""
         revision = RequirementsRevision(
             number=len(self.revisions) + 1,
             stated_at=stated_at,
             reason=reason,
             requirements=requirements,
-            wishes=list(wishes or []),
+            said=said,
+            wishes=wishes,
             rejected=[],
         )
         self.revisions.append(revision)
         self.requirements_revision = revision.number
-        self._scoping = due
         self._settle()
+
+    def _read(self, wish: ReadWish) -> Wish:
+        """A wish read by the model, under the next id never used in the trip."""
+        return Wish(
+            id=self._next_id(),
+            words=wish.wish,
+            asked_by=sorted(wish.asked_by),
+            applies_to=_applies_to(wish),
+            strength=wish.strength,
+        )
+
+    def _restated(self, wish: Wish, stated: ChangedWish) -> Wish:
+        """A wish in force as the model states it now, under its id: its words kept where the
+        model gives none."""
+        return Wish(
+            id=wish.id,
+            words=wish.words if stated.wish is None else stated.wish,
+            asked_by=sorted(stated.asked_by),
+            applies_to=_applies_to(stated),
+            strength=stated.strength,
+        )
+
+    def _whole(self, words: str) -> Wish:
+        """Words read by no model: one wish of every party, judged across the trip, of ordinary
+        strength, under the next id never used in the trip."""
+        return Wish(
+            id=self._next_id(),
+            words=words,
+            asked_by=sorted(_party_numbers(self.requirements)),
+            applies_to=WholeTrip(kind="trip"),
+            strength="important",
+        )
+
+    def _next_id(self) -> str:
+        self.wishes_read += 1
+        return f"w{self.wishes_read}"
+
+    def _no_turn_of_the_wishes_open(self) -> None:
+        if self._scoping is not None:
+            raise RuntimeError("the scoping turn has not ended: record a scope first")
+        if self._merging is not None:
+            raise RuntimeError("the merge turn has not ended: record a merge first")
 
     def _due(
         self,
@@ -1455,8 +1661,39 @@ def _said(numbers: list[int]) -> str:
     return ", ".join(str(n) for n in numbers[:-1]) + f" and {numbers[-1]}"
 
 
-def _scope_problems(wish: ScopedWish, numbers: list[int]) -> Iterator[str]:
-    said = f"the wish '{wish.wish}'"
+def _named(wish: ReadWish | ChangedWish) -> str:
+    """A wish as a refusal names it: a wish in force by its id, a wish read by its words."""
+    return f"the wish {wish.id}" if isinstance(wish, ChangedWish) else f"the wish '{wish.wish}'"
+
+
+def _applies_to(wish: ReadWish | ChangedWish) -> WholeTrip | Items:
+    """Where a wish stated by the model applies: the whole trip, or the items it applies to."""
+    if wish.scope == "trip":
+        return WholeTrip(kind="trip")
+    return Items(kind="items", items=sorted(answer.item for answer in wish.items if answer.applies))
+
+
+def _problems(
+    wish: ReadWish | ChangedWish, parties: list[int], numbers: list[int]
+) -> Iterator[str]:
+    """Every reason to refuse a wish read or changed by the model: its words, its parties, and
+    where it applies. Each is a reason of the refusal, never a check of the contract, so a wish
+    refused uses up no id."""
+    yield from _words_problems(wish)
+    yield from _asking_problems(wish, parties)
+    yield from _scope_problems(wish, numbers)
+
+
+def _words_problems(wish: ReadWish | ChangedWish) -> Iterator[str]:
+    if isinstance(wish, ChangedWish):
+        if wish.wish is not None and not wish.wish.strip():
+            yield f"the wish {wish.id} gives empty words: leave `wish` null to keep its words"
+    elif not wish.wish.strip():
+        yield "an added wish gives empty words"
+
+
+def _scope_problems(wish: ReadWish | ChangedWish, numbers: list[int]) -> Iterator[str]:
+    said = _named(wish)
     answered = Counter(answer.item for answer in wish.items)
     for item in sorted(set(answered) - set(numbers)):
         yield f"{said} answers for item {item}, absent from the trip"
@@ -1471,34 +1708,83 @@ def _scope_problems(wish: ScopedWish, numbers: list[int]) -> Iterator[str]:
         if not answered[item]:
             yield f"{said} does not say whether it applies to item {item}"
     if not any(answer.applies and answer.item in numbers for answer in wish.items):
-        yield f"{said} applies to no item: mark it as judged across the trip"
-
-
-def _recorded(wish: ScopedWish) -> Wish:
-    if wish.scope == "trip":
-        return Wish(text=wish.wish, scope="trip", items=[])
-    items = sorted(answer.item for answer in wish.items if answer.applies)
-    return Wish(text=wish.wish, scope="items", items=items)
-
-
-def _scoped_again(before: TripRequirements, after: TripRequirements) -> bool:
-    """Whether a change calls for the free text to be scoped again: the text, the parties, or
-    the items changed (their kinds, routes, cities or parties). Dates, windows, rooms and
-    budgets alone keep the recorded wishes."""
-    return (
-        before.preferences != after.preferences
-        or before.parties != after.parties
-        or _scoped_shape(before) != _scoped_shape(after)
-    )
-
-
-def _scoped_shape(requirements: TripRequirements) -> dict[int, tuple]:
-    shape = {}
-    for item in requirements.items:
-        wanted = item.wanted
-        if wanted.kind == "flights":
-            place = tuple((journey.origin, journey.destination) for journey in wanted.journeys)
+        if isinstance(wish, ChangedWish):
+            yield (
+                f"{said} applies to no item: name it in `withdrawn` if it applies nowhere now, "
+                "or mark it as judged across the trip"
+            )
         else:
-            place = wanted.city
-        shape[item.item] = (wanted.kind, place, sorted(part.party for part in item.parties))
-    return shape
+            yield f"{said} applies to no item: mark it as judged across the trip"
+
+
+def _asking_problems(wish: ReadWish | ChangedWish, parties: list[int]) -> Iterator[str]:
+    said = _named(wish)
+    if not wish.asked_by:
+        yield f"{said} names no party asking it"
+    named = Counter(wish.asked_by)
+    for party in sorted(named):
+        if party not in parties:
+            yield f"{said} names party {party}, absent from the trip"
+        elif named[party] > 1:
+            yield f"{said} names party {party} twice"
+
+
+def _said_words(said: list[str], words: str) -> list[str]:
+    """The words said up to a revision: those said before, then the words given, unless they
+    hold nothing but spaces."""
+    return [*said, words] if words.strip() else list(said)
+
+
+def _kept(
+    wishes: list[Wish],
+    before: TripRequirements,
+    after: TripRequirements,
+    withdrawn: Sequence[str],
+) -> list[Wish]:
+    """The wishes in force after a change's steps of code: a party removed leaves every wish,
+    and a wish left with no party is dropped; an item removed leaves every wish on items, and a
+    wish left with no item is dropped, while a wish judged across the trip stays; the ids
+    withdrawn are dropped. A wish kept keeps its id, its words and its strength."""
+    parties, items = set(_party_numbers(after)), set(_item_numbers(after))
+    kept = []
+    for wish in wishes:
+        if wish.id in withdrawn:
+            continue
+        asking = [party for party in wish.asked_by if party in parties]
+        if not asking:
+            continue
+        update: dict = {"asked_by": asking}
+        if wish.applies_to.kind == "items":
+            left = [item for item in wish.applies_to.items if item in items]
+            if not left:
+                continue
+            update["applies_to"] = Items(kind="items", items=left)
+        kept.append(wish.model_copy(update=update))
+    return kept
+
+
+def _new_or_changed(before: TripRequirements, after: TripRequirements) -> list[int]:
+    """The items of a change that are new, or changed: of another kind, route or city, or
+    joined or left by a party on the trip before and after the change. An item that only lost
+    a party removed, or only gained a party added, is not changed."""
+    staying = set(_party_numbers(before)) & set(_party_numbers(after))
+    was = {item.item: item for item in before.items}
+    found = []
+    for item in after.items:
+        earlier = was.get(item.item)
+        if earlier is None:
+            found.append(item.item)
+            continue
+        taking = {part.party for part in item.parties} & staying
+        took = {part.party for part in earlier.parties} & staying
+        if _place(earlier) != _place(item) or taking != took:
+            found.append(item.item)
+    return found
+
+
+def _place(item: TripItem) -> tuple:
+    """An item's kind, with its route or its city."""
+    wanted = item.wanted
+    if wanted.kind == "flights":
+        return wanted.kind, tuple((j.origin, j.destination) for j in wanted.journeys)
+    return wanted.kind, wanted.city

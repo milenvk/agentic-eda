@@ -97,6 +97,8 @@ def raised(created: TripCreated, ready: ProposalReady, by: int) -> TripChangeReq
         customer_id=CUSTOMER_ID,
         requirements=requirements,
         requirements_revision=ready.requirements_revision,
+        preferences="",
+        withdrawn_wishes=[],
         reason=reason(by),
     )
 

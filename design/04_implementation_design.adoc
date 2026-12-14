@@ -893,9 +893,9 @@ model an adapter concern. The activator owns five things.
    may run is the operation's own rule, and a model may call several in one response. An
    operation's tool ends its turn after the calls of that response have run, also with no
    event, when its operation returns none (the
-   Booking agent's `Trip.scope`, which records state only), after which the activation's code
-   goes on: one activation may hold a scoping turn, facts answered by code, and a proposing
-   turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
+   Booking agent's `Trip.scope` and `Trip.merge`, which record state only), after which the
+   activation's code goes on: one activation may hold a merge turn, facts answered by code,
+   and a proposing turn, its accepted call adding its event last. The Booking agent publishes `booking.TripCreated`, `booking.TripChanged`
    or `booking.ProposalRejected` together with the `planning.PlanRequested` events caused by it, from
    the one activation committing the Trip, and consumes none of its own facts, so no request
    reaches the Trip between a fact and its planning (`05_data_consistency_and_state_model.adoc`,
@@ -984,7 +984,7 @@ model an adapter concern. The activator owns five things.
   experimental flag, off by default). Each such tool hands its operation's returned event to
   `answer` and sets ADK's `skip_summarization`, which ends the LLM's turn without another
   call, since nothing said after the decision is read; the tool of an operation
-  returning no event (`Trip.scope`) sets it too, ending its turn with no event (without it ADK
+  returning no event (`Trip.scope`, `Trip.merge`) sets it too, ending its turn with no event (without it ADK
   calls the model again); a second call in one response runs too, and is accepted or refused
   by its operation's own rule; and a tool returns the library's `Refused` or a validation
   error to the LLM as the tool's result. The second are the framework's own tools, written in
@@ -1002,9 +1002,9 @@ model an adapter concern. The activator owns five things.
   library sets no limit of LLM calls, since its uses are not known: the ADK adapter takes one
   as an option (`AdkAdapter(max_llm_calls=...)`), handed to `attach` through its `adapter`
   parameter, and with none ADK's own `RunConfig` default of five hundred stands. The Booking
-  agent attaches with a limit of six calls an activation, shared by its two turns and the sum of
-  their most: its dispatch stops a turn at its third refused call, without an error, so each
-  turn makes at most three calls. An LLM that keeps calling tools past the limit fails its
+  agent attaches with a limit of six calls an activation, the most of a merge turn and a
+  proposing turn added up, the most one activation holds: its dispatch stops a turn at its
+  third refused call, without an error, so each turn makes at most three calls. An LLM that keeps calling tools past the limit fails its
   activation and the event is redelivered (`llama3.2` did exactly that in testing, under a
   limit of ten), with nothing committed or published, code's facts included
 
@@ -1115,18 +1115,18 @@ promised.
    An agent's framework session is its private
    working memory and the activation's trace, never an aggregate's state. The Booking agent's
    ADK session, keyed by the trip like every activation's, accumulates each activation's events
-   as the trip's reasoning trace. Its two `LlmAgent` sub-agents, `scope` (the tool
-   `Trip.scope`) and `propose` (the tools `Trip.present` and `Trip.request_clarification`),
-   are each sent a text built for every activation from the Trip loaded by the activator,
+   as the trip's reasoning trace. Its three `LlmAgent` sub-agents, `scope` (the tool
+   `Trip.scope`), `merge` (the tool `Trip.merge`), and `propose` (the tools `Trip.present`
+   and `Trip.request_clarification`), are each sent a text built for every activation from the Trip loaded by the activator,
    which is ch 6's stateless rule applied to a
    framework that would otherwise re-send the history. Whatever event activated the agent, a
-   request of either model holds the text built for it and no event's payload, and
+   request of any of the three holds the text built for it and no event's payload, and
    `include_contents="none"` alone does not give that: it drops earlier turns only, and ADK
    still sends the current input, set by the adapter to the activating event's whole
-   JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the two agents
-   has a `before_model_callback` replacing, in the request, only the content of the
+   JSON, possibly a `planning.PlanProposed` of up to 64 alternatives. So each of the three
+   sub-agents has a `before_model_callback` replacing, in the request, only the content of the
    activating event with the text built by one function of the component,
-   `scope_request(requirements)` or `propose_request(trip)`, the latter reading the proposing
+   `scope_request(trip)`, `merge_request(trip)`, or `propose_request(trip)`, the last reading the proposing
    turn opened by `combine` (the plans drawn on, the cause found by code, and the catalogue)
    (Prompts as Configuration, below). ADK runs the callback before every model call of the turn, and from
    the second call on the request also holds the model's earlier calls of the turn and their
@@ -1313,14 +1313,16 @@ code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
 files are the Planner's, for its two model steps (the translation and the ranking), and
-the Booking agent's three, each at `v1`: `scope.v1.md` for the scoping turn,
+the Booking agent's four, each at `v1`: `scope.v1.md` for the scoping turn (the first
+reading of the wishes), `merge.v1.md` for the merge turn (new words of a change),
 `propose.v1.md` for the proposing turn, and `item_wishes.v1.md`, the template holding the two
-headings of an item's preferences text (the wishes applying to this item, numbered, or the
-sentence that none applies; then the wishes judged across the whole trip, numbered), so that
-no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
+headings of an item's preferences text (the words of the wishes applying to this item,
+numbered, or the sentence that none applies; then the words of the wishes judged across the
+whole trip, numbered) and the label carried after its words by a must or a nice to have, so
+that no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
 `DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
 as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
-`requests.py` holds `scope_request`, `propose_request`, the composition of an item's
+`requests.py` holds `scope_request`, `merge_request`, `propose_request`, the composition of an item's
 preferences text, and the catalogue as text, each alternative under a code
 `<item>-<two digits>` and each of its fares under that code and a letter
 (`<item>-<two digits><letter>`), the codes named by the model, so
@@ -1362,8 +1364,9 @@ last, so that every provider's prefix cache matches the longest unchanged run of
 Inside the variable text, the data of the decision goes last, nearest the
 answer: the proposing prompt ends on the catalogue, since every option is composed from the
 fares of its alternatives and their dates, and the parties, the budgets, the items, the parties'
-wishes as they wrote them, the wishes as scoped, the suggestions, and code's combinations
-already priced come before it. A model reads the same words differently under another
+words about their wishes in the order said, the wishes in force (each under its id, with its
+strength, the parties asking it, and its items), the suggestions, and code's
+combinations already priced come before it. A model reads the same words differently under another
 order, so a reordering is measured by the component's eval (the Booking agent's
 `evals/coordinator_eval.py`) like any other new version. A
 measurement is a same-day A/B on the eval's cases, the baseline commit against the
@@ -1547,7 +1550,8 @@ what each agent requires of a model, and which models were measured on which ste
   model: a dead first model costs its retries on each call, which is ch 11's subject. When that fails
   too, or none is set, the Booking agent and the Planner answer by their rule and say in the
   answer that the wishes were not weighed: the scoping turn records the whole text as one
-  wish judged across the trip; the proposing turn presents the combinations computed by
+  wish judged across the trip, asked by every party, `important`; the merge turn leaves the
+  wishes as code left them and records the new words, if any, as one such wish; the proposing turn presents the combinations computed by
   code, their rationale saying that they were chosen by rule, or asks code's question; the
   Planner,
   when its translation fails, writes no filter and no order key and still asks for the
@@ -1586,9 +1590,11 @@ What each agent asks of its model, and its largest request:
 | Agent | What it asks | Its largest request
 
 | Booking agent (ADK)
-| Two turns, each ended by one accepted call of an operation with arguments holding lists of
-  objects: the scoping turn's `scope` (each wish with its items; the tool ends its turn and
-  adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
+| Three turns, each ended by one accepted call of an operation with arguments holding lists of
+  objects: the scoping turn's `scope` (each wish with the parties asking it, its strength,
+  and its items; the tool ends its turn and adds no event), the merge turn's `merge` (the
+  wishes added, the wishes changed under their ids, and the ids withdrawn; the tool ends its
+  turn and adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
   for every item by its code, with what it gives up, and up to five suggestions named by
   their codes) or `request_clarification` (a question, and suggestions named by their codes).
   A turn ends at its first accepted call of an operation; a response holding no tool call, or a
@@ -1597,7 +1603,8 @@ What each agent asks of its model, and its largest request:
 | The proposing request: about 15,400 input tokens for the 82 alternatives measured, each of
   one fare; with fares, at its cap of 150, up to about 68,500 input tokens; with room for an
   answer of 16,000 tokens. A later request of a turn holds the first and the refusals
-  answered. A scoping request is about 1,300 input tokens.
+  answered. On Anna and David's trip a scoping request is about 2,300 input tokens, and a
+  merge request of one new sentence about 3,300.
 
 | Planner (LangGraph)
 | At most two steps per item, the translation and the ranking (none for a single row), each a structured answer through
@@ -1880,6 +1887,45 @@ five items, with the answers fixed in code before any run):
   the outside customer's own word is translated at the front desk. The measurement showed no
   harm to the first option and better honesty. The scoping and proposing prompts, their tools'
   words, the suggestions' summaries, and the Planner's rationales now say "parties" too.
+* *Structured wishes* (2026-12-13 and 2026-12-14, Claude Haiku 5.5). The texts of the scoping,
+  merge, and proposing turns and the template of an item's wishes were written on 2026-12-13 by
+  the model designing the change, Claude Fable 5.2, before any case or probe, and amended on the
+  same day, before any run (the rule showing the writer's line, and the merge
+  prompt's rules for an item new or changed and for a wish applying to no item any more). The
+  label of strength in a plan request's words, on the Planner alone: the 34 plan requests of the
+  evaluation holding a must or a nice to have, planned once with the label and once without,
+  gave a sum over the cases of the largest count of checks met by a valid combination of 147
+  with the labels and 146 without (one case moved, from 9 to 10), and no check of a must lost,
+  so the labels were kept by the rule fixed before the run (no lower than without, less 2, and
+  no must lost). This measures the label on Booking's plan requests, one plan a request; the
+  Planner's own 43 cases, stating every must in its own words with no label, measure the Planner
+  on unlabelled musts and say nothing of the label. Booking as committed before the change and
+  as changed, on the same plans, 66 runs each (the 36 runs of the base and hard cases, and the
+  reopened and lapsed cases three times each), and as changed the 17 new cases three times each
+  and 16 probes written blind five times each, read by limits fixed before the run, each of them
+  stopping the change: who asks a wish and its strength right in 20 of 20 base runs judged,
+  against at least five in six (a base run is judged where its wishes apply rightly, and 4 of 24
+  were not); the first readings on who asks 16 of 18, against at least 15; the merges 27 of 27,
+  against at least 22; the probes 76 of 80, against at least 68; after a party leaving or a wish
+  withdrawn, 0 of 6 runs with a wrong first option or an option giving up a wish no longer in
+  force, against at most 1; and the first option right in 36 and 36 of 36 runs and in 24 and 25
+  of the 30 reopened and lapsed runs, against no more than 2 fewer as changed. Reported with no
+  limit: the scope right by the strict judge in 18 and 20 of 24; the twelve earlier probes 60 of
+  60 on both; no first option giving up a must kept by some valid trip, in 72 runs; the options
+  honest in 169 of 200 and 184 of 218, every option honest in 52 and 47 runs, a drop of five:
+  six cases losing one run each, and one case gaining one. The runs cost about 1.47 USD (0.19
+  for the Planner, 1.28 for Booking). As a disclosure of the blind control: of the texts' cue
+  words of strength, "only", "must", "never", "no", "not", and "cannot" stand in 1 to 7 of the
+  49 cases each and "no" in one probe, "would be nice" in one case, and "at the latest", "at
+  least", "if possible", and "if it does not cost much more" in none; the pronouns deciding who
+  asks ("I", "me", "my", "we", "us") stand in most cases, "we" in 30; no sentence of the texts
+  of six words or more stands in a case or a probe. Who asks was read right for 166 of 170
+  reference wishes and the strength for 163 of 170, and over the wishes decided by no cue word
+  of the texts, 82 of 86 and 153 of 160. The new cases and their reference readings were written
+  after the texts by an agent with sight of them; the probes, by a fresh agent from a brief of
+  its own, with no sight of the texts or the cases, the brief sharing no run of six words or
+  more with the texts outside the rule of where a wish applies (six runs within it, words of the
+  shipped rule).
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

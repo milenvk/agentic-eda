@@ -7,10 +7,12 @@ business's state is the Trip, one class in the Booking agent's component with th
 and one operation per business action, each returning the one event that says what happened.
 The Trip is kept in a state store, PostgreSQL from this chapter, and the activator of chapter 2,
 extended by one declaration for the state, loads the Trip before every activation and commits it
-after. The agent is built on ADK, the book's second framework, and its model has two turns: the
-scoping turn reads the parties' wishes and decides which items each one applies to, and the
-proposing turn chooses the options from the plans. Code checks and prices every option proposed
-by the model.
+after. The agent is built on ADK, the book's second framework, and its model has three turns:
+the scoping turn reads the parties' words into a list of wishes, each with the parties asking
+it, its strength, and where it applies; the merge turn brings the list up to date with a
+change's new words, and places the wishes in force on an item new or changed; and the proposing
+turn chooses the options from the plans. Code checks every wish read, and checks and prices
+every option proposed by the model.
 
 Components in play: Kafka, PostgreSQL, the Booking agent
 ([components/booking_agent](../../components/booking_agent)), the Planner of chapter 2 with its
@@ -29,20 +31,20 @@ Where to read the code, in the chapter's order:
   `produces`, `state`, and `created` (the plans, stored beside the Trip), and the activator
   attached inside ADK's own app.
 - [agent.py](../../components/booking_agent/booking_agent/agent.py): the custom agent's dispatch
-  on the event's class, and the two `LlmAgent`s holding the model's part, `scope` and `propose`,
-  each with operations of the Trip as its tools.
+  on the event's class, and the three `LlmAgent`s holding the model's part, `scope`, `merge`,
+  and `propose`, each with operations of the Trip as its tools.
 - [requests.py](../../components/booking_agent/booking_agent/requests.py): how the Trip is
-  written for the model and for the Planner, and the three prompt files beside
+  written for the model and for the Planner, and the four prompt files beside
   [prompts/\_\_init\_\_.py](../../components/booking_agent/booking_agent/prompts/__init__.py):
-  `scope.v1.md`, `propose.v1.md`, and `item_wishes.v1.md`.
+  `scope.v1.md`, `merge.v1.md`, `propose.v1.md`, and `item_wishes.v1.md`.
 - [events/booking.py](../../lib/travel_agency/travel_agency/events/booking.py): booking's
   contracts, the four requests and the Booking agent's facts.
 - [reference.py](../../lib/travel_agency/travel_agency/reference.py): the trip reference and
   the proposal reference, a trip's id as a customer is shown it.
 - The customer channel, one script per act: [customer_channel.py](customer_channel.py),
-  [change_of_mind.py](change_of_mind.py), [redelivered_request.py](redelivered_request.py), and
-  [rejected_request.py](rejected_request.py).
-- [evals/README.md](../../components/booking_agent/evals/README.md): how the two turns are
+  [change_of_mind.py](change_of_mind.py), [redelivered_request.py](redelivered_request.py),
+  [rejected_request.py](rejected_request.py), and [second_thoughts.py](second_thoughts.py).
+- [evals/README.md](../../components/booking_agent/evals/README.md): how the three turns are
   measured on a live model.
 
 ## Setup
@@ -67,9 +69,10 @@ simulated prices change with the dates, so the amounts and hotels named below ar
 run, on 2026-12-12, for a trip from 9 to 17 May 2027; a run on another day shows others.
 
 The scripts wait for each answer, and stop with a message when none arrives in time: up to 60
-seconds for the request's answer, up to 180 seconds for a proposal, and up to 30 seconds for an
-answer with no model turn. These limits are sized from the times measured on Claude Haiku 5.5:
-a scoping turn about 5 seconds (2026-12-06); on 2026-12-12, a plan 12 seconds an item at the
+seconds for an answer after a turn on the wishes (the request's, or that of a change stating new
+words), up to 180 seconds for a proposal, and up to 30 seconds for an answer with no model
+turn. These limits are sized from the times measured on Claude Haiku 5.5: a scoping turn
+about 5 seconds (2026-12-06); on 2026-12-12, a plan 12 seconds an item at the
 median and 30 at the most, the items planned at once; and on the same day, in the run of the
 shipped prompts (36 runs), a trip's scoping and proposing turns together 21 seconds at the
 median, 37 at the 90th percentile, and 45 at the most. A local model is slower, and a script
@@ -102,12 +105,16 @@ anything:
 
 ```sh
 docker compose --profile demo logs -f demo demo-change demo-redelivered \
-    demo-rejected booking-agent planner audit-consumer
+    demo-rejected demo-wishes booking-agent planner audit-consumer
 ```
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
 `PlannerAgent` and `AuditConsumer` before the first act. Kafka's routine fresh-start reports,
-explained in chapter 1's README, may precede them.
+explained in chapter 1's README, may precede them. An act started before the three lines appear
+stops after a minute with a line such as `no booking.TripCreated or booking.TripRequestRejected
+arrived in 60 seconds`: a component reads only what is published after it first subscribes, so
+the act's request never reaches the Booking agent, and running the act again once the three
+lines appear is enough.
 
 ## Act 1: a trip of five items, proposed and selected
 
@@ -132,14 +139,20 @@ Observe in the watch terminal, in order:
    parties, one budget, and the wishes as one text.
 2. `booking-agent-1` receives it. The Trip's `open` operation checks the rules in code, and
    the scoping turn runs: one model request, answered by one call of the Trip's `scope`, which
-   records each wish with the items concerned by it. Then `booking-agent-1` publishes
-   `booking.TripCreated` with a `trip_id` of 1 (or the next free number: the store assigned
-   it) and a `trip_reference`, the same id in the form shown to a customer, `4SZLCW` for
-   trip 1. Five `planning.PlanRequested` are published with it, one for each item, from the
-   same activation.
-3. `demo-1` prints each plan request with its own wishes: Anna's wish to fly nonstop on items
-   1 and 3, her own flights and the flight shared by both parties; David's wish for the
-   cheapest fare on item 2; a quiet hotel on item 4, and a hotel with a pool on item 5. The
+   records the list of wishes read from the text. Each wish holds its words, the parties
+   asking it, its strength (`must`, `important`, or `nice to have`), and the items it applies
+   to, or the whole trip. Code checks every wish and generates its id: `w1`, `w2`, and on, never
+   used twice in a trip. Then `booking-agent-1` publishes `booking.TripCreated` with a
+   `trip_id` of 1 (or the next free number: the store assigned it), a `trip_reference`, the
+   same id in the form shown to a customer, `4SZLCW` for trip 1, and the list of wishes as
+   read. Five `planning.PlanRequested` are published with it, one for each item, from the same
+   activation.
+3. `demo-1` prints the list, one wish a line: its id, its strength, the parties asking it, where
+   it applies, and its words. A careful reader reads four wishes: `w1`, Anna's wish to fly
+   nonstop, a must, asked by Anna, on items 1 and 3, her own flights and the flight shared by
+   both parties; `w2`, David's wish for the cheapest fare, on item 2; and `w3`, a quiet hotel
+   on item 4, and `w4`, a hotel with a pool on item 5, each asked by both parties. Then
+   `demo-1` prints each plan request with its own wishes, a must followed by `(a must)`. The
    budget covers every item, so it is no item's, and no plan request carries a price range.
 4. `planner-1` plans the five items at once, and each plan arrives as `planning.PlanProposed`.
    `booking-agent-1` records each answer on the Trip, in an activation of its own, and stores
@@ -193,8 +206,10 @@ docker compose exec postgres psql -U agency \
     -c "select id, state->>'status' as status, version from trips where id = <trip_id>"
 ```
 
-A different model may read the wishes differently, or choose other options. The script follows
-booking's answers whatever they are, and every event is in the audit record.
+A different model may read the wishes differently, or choose other options. A different model
+may also read who asks a wish, or its strength, differently: the list printed by `demo-1` shows
+what it read. The script follows booking's answers whatever they are, and every event is in the
+audit record.
 
 ## Act 2: a limit passed, then raised
 
@@ -232,8 +247,9 @@ Observe in the watch terminal, after the request and the trip as in Act 1:
    script says so and stops.
 4. `booking-agent-1` checks the change and publishes `booking.TripChanged` with one
    `planning.PlanRequested`, for item 5 alone: the limit is item 5's price range, so only that
-   item's brief changed, and the plans of the other four items stand. The wishes are the same
-   text, so no scoping turn runs.
+   item's brief changed, and the plans of the other four items stand. The change states no new
+   words and adds or changes no item, so no model turn runs before the planning, and
+   `demo-change-1` prints the list of wishes unchanged.
 5. The new plan of item 5 arrives, and the activation recording it combines with the four
    plans kept and runs the proposing turn. `demo-change-1` prints `1 plan request(s) after the
    change, for item(s) 5`, lists the options of the second proposal (a hotel with a pool now
@@ -298,6 +314,58 @@ trip's row before the activation, as it does for every request, so a row at stat
 remains, with the request's event id recorded against it: a redelivery of the refused request
 is refused once.
 
+## Act 5: second thoughts on the wishes
+
+A fifth conversation, on the trip of Act 1. Two changes follow its first proposal. First Anna
+writes that a stop on her flights is fine after all: the change states her new words alone,
+with the requirements as they stand, and names Anna as the party writing them. Then David
+cannot come: the change states the requirements without him and without his own flights, and
+no words. The words go to the model, and the structure goes to code:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo-wishes
+```
+
+Observe in the watch terminal, after the request, the trip, and the first proposal as in Act 1.
+The ids below are those of a careful reading of Act 1's words; the script prints the list read
+by your model:
+
+1. `demo-wishes-1` prints the list in force before the change, as `booking.TripCreated`
+   carried it, then a PUBLISHED card for `booking.TripChangeRequested`. Its data holds the
+   whole requirements as they stood, the number of the revision read, Anna's words in
+   `preferences`, `written_by` naming party 1, and an empty `withdrawn_wishes`.
+2. `booking-agent-1` runs the merge turn: one model request holding the wishes in force, each
+   under its id, and Anna's new words, answered by one call of the Trip's `merge` with three
+   lists: the wishes added, the wishes changed under their ids, and the ids withdrawn. Code
+   checks every id and every wish. A careful reader withdraws `w1`, Anna's wish to fly
+   nonstop, since her words say its contrary, and every other wish stands with its id.
+   `booking-agent-1` publishes `booking.TripChanged` with the list in force, and a
+   `planning.PlanRequested` for each item whose wishes changed: items 1 and 3, Anna's own
+   flights and the flight shared by both parties.
+3. `demo-wishes-1` prints the list after the change, what the change did to it by id
+   (`w1 is no longer in force`), the seconds from the change to `booking.TripChanged`, the
+   plan requests, the second proposal, and `2 plan request(s) after the change, for item(s)
+   1, 3`. A model may also read the words as making `w1` nice to have, and change it under its
+   id: items 1 and 3 are planned again all the same, their briefs now saying `(nice to have)`.
+4. `demo-wishes-1` prints the list again, then a PUBLISHED card for the second
+   `booking.TripChangeRequested`: one party, Anna, and four items, numbered 1, 3, 4, and 5 as
+   before, with Anna alone on the flight to Lisbon and on both stays. Its `preferences` is
+   empty, and so is its `withdrawn_wishes`.
+5. `booking-agent-1` publishes `booking.TripChanged` with no model request: the change states
+   no new words, and an item losing only a party who left needs no wish placed again, so no
+   merge turn is due. The Trip's code drops `w2`, David's wish for the cheapest fare, asked by
+   him alone, and takes David's name off `w3` and `w4`, each keeping its id and its words.
+   Three plan requests follow, for items 3, 4, and 5, whose people changed; item 1, Anna's own
+   flights, keeps its plan.
+6. `demo-wishes-1` prints the list after the change, what the change did to it (`w2 is no
+   longer in force`, `w3 is now asked by Anna`, `w4 is now asked by Anna`), `No model was
+   asked` with the seconds of both changes, the plan requests, the third proposal, and `3 plan
+   request(s) after the change, for item(s) 3, 4, 5`, then selects an option as in Act 1.
+
+The two changes differ in kind, not in size. Words about wishes must be read, so they go to the
+model, and code checks its answer. Who takes part is structure, so code alone brings the list
+up to date, the same way on every run and with no model request.
+
 ## The refused commit
 
 Two activations of one trip can run at once: the answers of several items, as in Act 1, or a
@@ -322,13 +390,19 @@ kept.
 ## What it costs and how long it takes
 
 Measured on Claude Haiku 5.5 on 2026-12-12, on Anna and David's trip, in the run of the shipped
-prompts (36 runs): Booking's two turns, the scoping turn and the proposing turn, about 0.8 cents
-a trip (about 0.30 USD over the 36 runs), 21 seconds at the median, 37 at the 90th percentile,
-and 45 at the most; the Planner about a quarter of a cent and 12
-seconds an item at the median (182 plan requests, 74 of them planned, about 0.18 USD). A
-proposing request at the default cap of 150 held 72,000 to 147,000 characters, about 35,000 to
-68,500 input tokens. The four acts on that model cost a few cents in all. Chapter 11 weighs
-cost and time against each other.
+prompts (36 runs): of Booking's three turns, the scoping turn and the proposing turn together
+about 0.8 cents a trip (about 0.30 USD over the 36 runs), 21 seconds at the median, 37 at the
+90th percentile, and 45 at the most; the Planner about a quarter of a cent and 12 seconds an
+item at the median (182 plan requests, 74 of them planned, about 0.18 USD). A proposing request
+at the default cap of 150 held 72,000 to 147,000 characters, about 35,000 to 68,500 input
+tokens. The merge turn runs only where it is due, on a change stating new words or adding or
+changing an item while a wish on items is in force. In the run of Act 5 on 2026-12-14,
+`booking.TripChanged` came 1.3 seconds after the change stating Anna's words, against 0.0
+seconds after the change removing David; over the 27 runs of the evaluation's merge cases on the
+same day, a merge turn took about 3,200 input and 570 output tokens and 2.5 seconds at the
+median, about 0.06 cents. The five acts on that model cost about 12 cents in all, an estimate
+from the measured cost of each turn and each plan, since the stack keeps no token record.
+Chapter 11 weighs cost and time against each other.
 
 ## What the design does not do
 
@@ -342,6 +416,8 @@ cost and time against each other.
 - **Code verifies days and limits,** not times of day, places, or whether a wish is met. A
   flight's landing time is not checked against a stay. Whether an option passes a soft limit
   is code's, in `broken_limits`; whether it meets a wish is the model's reading, in `gives_up`.
+  A must on a wish is a weight for the models and a filter in the Planner, never a check of
+  code.
 - **Windows of three days** each way at most, on a journey or on an end of a stay.
 - **Each proposing request shows at most 150 alternatives** by default, with their fares.
   Plans holding more are cut to it by equal share from the end of the Planner's order.
@@ -353,7 +429,8 @@ cost and time against each other.
   approval, the request names the earlier picks and the prompt asks for them; nothing refuses a
   proposal leaving one out.
 - **A rejection's reason does not reach the Planner.** It is shown to every later proposing
-  turn of the trip. A reason meant as a lasting wish is sent as a change of the wishes text.
+  turn of the trip. A reason meant as a lasting wish is sent as new words in a change, and the
+  merge turn adds it to the list.
 - **Who shares a room is not modelled.** A stay states a number of rooms for all its
   parties, one room a party where none is stated, and a plan holds stays of one number of
   rooms.
@@ -384,8 +461,10 @@ cost and time against each other.
   trip leaves `approved`; the next proposal names the earlier choice.
 - **The fallback of a model turn.** A turn ending with no accepted call, or a model call
   failing after its retries and its fallback model, ends by code's rule: the scoping turn
-  records the whole text as one wish judged across the trip, and the proposing turn presents
-  code's own combinations or asks code's question, saying that the wishes were not weighed.
+  records the whole text as one wish asked by every party, judged across the trip, of strength
+  `important`; the merge turn keeps the wishes as code left them and records the new words, if
+  any, as one such wish; and the proposing turn presents code's own combinations or asks code's
+  question, saying that the wishes were not weighed.
 
 ## Shutting down
 
@@ -423,7 +502,7 @@ PostgreSQL, with a scripted model in the model provider's place, so it needs no 
 
 The gate is a Compose project of its own, `ch03-integration`, and removes its containers and
 volumes when it ends, so the demo stack and its trips are left alone. Its tests stand in for
-the customer channel: the four acts; the acts' fixed amounts, checked on the trip of every
+the customer channel: the five acts; the acts' fixed amounts, checked on the trip of every
 week over two years by asking the two simulators as the Planner asks them (Act 1's budget holds
 the cheapest fare of each item meeting its wish, and every hotel in Lisbon with a pool passes
 Act 2's limit), in a few seconds; and the three partitions of each topic. Then it pauses the

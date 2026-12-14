@@ -1,7 +1,8 @@
 """The Trip's operations inside the library's activations, on its in-memory adapters: the facts
 handed to `answer` are published in that order after the commit, a plan is created with the
 Trip under an id generated from the answer's event id and its position, and a rejected
-request leaves its blank row: a redelivery of the request is found already handled.
+request leaves its blank row: a redelivery of the request is found already handled, and the
+fact of a request holds the wishes read in the run committed.
 
 The agent here is the code path of a request and of an answer, the scoping turn scripted: no
 model is called, and combining is not part of it. Nothing in it calls `eda.publish`."""
@@ -15,7 +16,7 @@ from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.publishing import derived_id, publish_fact
 from booking_agent import trip as trip_module
-from booking_agent.trip import ItemAnswer, Option, Plan, ScopedWish, Trip
+from booking_agent.trip import ItemAnswer, Option, Plan, ReadWish, Trip
 from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, stay, stayed, trip
 from travel_agency.events.booking import (
     ClarificationRequested,
@@ -31,14 +32,13 @@ SOURCE = "BookingAgent"
 
 # Anna and David fly out on the 10th and home on the 14th, and share a stay between; the hotel
 # is to be quiet.
-PAIR = trip(
-    flights(1, [P(ANNA), P(DAVID)], J(10), J(14)),
-    stay(2, [P(ANNA), P(DAVID)], 10, 14),
-    preferences="a quiet hotel",
-)
+PAIR = trip(flights(1, [P(ANNA), P(DAVID)], J(10), J(14)), stay(2, [P(ANNA), P(DAVID)], 10, 14))
+WORDS = "a quiet hotel"
 SCOPED = [
-    ScopedWish(
+    ReadWish(
         wish="a quiet hotel",
+        asked_by=[ANNA, DAVID],
+        strength="important",
         scope="items",
         items=[
             ItemAnswer(item=1, applies=False, reason="flights"),
@@ -53,13 +53,13 @@ async def booking(request) -> None:
     activation = eda.activation()
     trip = activation.state
     if isinstance(request, TripRequested):
-        opened = trip.open(request)
-        activation.answer(opened)
-        if isinstance(opened, TripRequestRejected):
+        rejected = trip.open(request)
+        if rejected is not None:
+            activation.answer(rejected)
             return
         if trip.scoping_due:
             trip.scope(SCOPED)
-        activation.answer(*trip.request_planning())
+        activation.answer(trip.created(request), *trip.request_planning())
         return
     plan = trip.record_answer(request)
     if plan is None:
@@ -117,7 +117,7 @@ def answered_since(broker, cause: str) -> list[str]:
 
 async def test_a_trip_is_created_with_its_plan_requests_handed_to_answer_in_order(broker, journal):
     async with activator().running():
-        await send(broker, requested(PAIR), "request-1")
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
         await broker.settled()
 
     assert answered_since(broker, "request-1") == [
@@ -140,7 +140,7 @@ async def test_a_trip_is_created_with_its_plan_requests_handed_to_answer_in_orde
 async def test_a_rejected_request_leaves_its_blank_row_and_its_redelivery_is_recognised(
     broker, journal
 ):
-    refused = requested(PAIR.model_copy(update={"budgets": [budget()]}))
+    refused = requested(PAIR.model_copy(update={"budgets": [budget()]}), preferences=WORDS)
     async with activator().running():
         await send(broker, refused, "request-1")
         await send(broker, refused, "request-1")  # the same event, delivered again
@@ -160,7 +160,7 @@ async def test_a_plan_is_created_under_an_id_generated_from_the_answers_id_and_i
     broker, journal
 ):
     async with activator().running():
-        await send(broker, requested(PAIR), "request-1")
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
         await broker.settled()
         request = PlanRequested.model_validate(broker.of_type("planning.PlanRequested")[1].data)
         await send(broker, answered(request), "answer-1")
@@ -180,7 +180,7 @@ async def test_a_plan_is_created_under_an_id_generated_from_the_answers_id_and_i
 
 async def test_an_answer_to_no_awaited_request_answers_nothing(broker, journal):
     async with activator().running():
-        await send(broker, requested(PAIR), "request-1")
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
         await broker.settled()
         before, _ = await journal.state_store.load(1)
         request = PlanRequested.model_validate(broker.of_type("planning.PlanRequested")[0].data)
@@ -237,7 +237,7 @@ async def test_a_rerun_after_a_refused_commit_sees_none_of_the_refused_runs_call
     )
     found = {1: flown([d(10), d(14)], [300]), 2: stayed(d(10), d(14), [400, 350])}
     async with proposing_activator.running():
-        await send(broker, requested(PAIR), "request-1")
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
         await broker.settled()
         for n, event in enumerate(broker.of_type("planning.PlanRequested")):
             request = PlanRequested.model_validate(event.data)
@@ -248,4 +248,58 @@ async def test_a_rerun_after_a_refused_commit_sees_none_of_the_refused_runs_call
     assert answered_since(broker, "answer-1") == ["booking.ProposalReady"]
     document, _ = await journal.state_store.load(1)
     assert len(document["proposals"]) == 1 and document["status"] == "proposed"
+    assert broker.failed == []
+
+
+async def test_a_redelivered_request_publishes_one_fact_holding_the_wishes_of_the_trip(
+    broker, journal
+):
+    async with activator().running():
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")  # delivered again
+        await broker.settled()
+
+    (created,) = broker.of_type("booking.TripCreated")
+    document, _ = await journal.state_store.load(1)
+    trip = Trip.model_validate(document)
+    assert TripCreated.model_validate(created.data).wishes == trip.revision.wishes
+    assert [wish["id"] for wish in created.data["wishes"]] == ["w1"]
+    assert trip.wishes_read == 1
+    assert broker.failed == []
+
+
+async def test_a_rerun_after_a_refused_commit_publishes_the_fact_composed_by_the_first_run(
+    broker, journal
+):
+    """The ids of the wishes are generated in the run: a run whose commit is refused leaves no
+    count behind, so its rerun generates the same ids and composes the same fact."""
+    composed: list[TripCreated] = []
+
+    async def refused_once(request) -> None:
+        activation = eda.activation()
+        trip = activation.state
+        trip.open(request)
+        trip.scope(SCOPED)
+        composed.append(trip.created(request))
+        activation.answer(composed[-1], *trip.request_planning())
+        if len(composed) == 1:  # another replica commits the trip first, once
+            journal.state_store.rows[trip.trip_id]["version"] += 1
+
+    refusing = Activator(
+        refused_once,
+        consumes=eda.consumes(TripRequested),
+        produces=eda.produces(TripCreated, TripRequestRejected, PlanRequested, eda.Nothing),
+        state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
+        created=eda.created(Plan, table="plans"),
+        source=SOURCE,
+    )
+    async with refusing.running():
+        await send(broker, requested(PAIR, preferences=WORDS), "request-1")
+        await broker.settled()
+
+    first, second = composed
+    assert first == second
+    (created,) = broker.of_type("booking.TripCreated")
+    assert TripCreated.model_validate(created.data) == first
+    assert [wish.id for wish in first.wishes] == ["w1"]
     assert broker.failed == []

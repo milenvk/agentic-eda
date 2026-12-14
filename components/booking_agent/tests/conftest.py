@@ -82,15 +82,12 @@ def stay(
     return TripItem(item=item, wanted=wanted, parties=list(parties))
 
 
-def trip(
-    *items: TripItem, budgets: Sequence[Budget] = (), preferences: str = ""
-) -> TripRequirements:
+def trip(*items: TripItem, budgets: Sequence[Budget] = ()) -> TripRequirements:
     numbers = sorted({part.party for item in items for part in item.parties})
     return TripRequirements(
         parties=[Party(party=n, name=f"Party {n}", adults=1, children=[]) for n in numbers],
         items=list(items),
         budgets=list(budgets),
-        preferences=preferences,
     )
 
 

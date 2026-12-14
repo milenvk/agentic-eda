@@ -6,7 +6,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from agentic_eda.envelope import ContextAttributes
-from booking_agent.trip import Option, Plan, ScopedWish, Trip
+from booking_agent.trip import Option, Plan, ReadWish, Trip
 from conftest import fare_of_stay, stayed, usd
 from travel_agency.events.booking import (
     OptionSelectionRequested,
@@ -35,15 +35,19 @@ def attributes(event_type: str, id: str, at: datetime = STATED) -> ContextAttrib
 def requested(
     requirements: TripRequirements,
     *,
+    preferences: str = "",
+    written_by: int | None = None,
     customer: int = CUSTOMER,
     at: datetime = STATED,
     id: str = "request-1",
 ) -> TripRequested:
-    """A customer's request for a trip, as the activator hands it over."""
+    """A customer's request for a trip, with the parties' words, as the activator hands it over."""
     return TripRequested(
         **requirements.model_dump(),
         conversation_id="conversation-1",
         customer_id=customer,
+        preferences=preferences,
+        written_by=written_by,
         attributes_=attributes("booking.TripRequested", id, at),
     )
 
@@ -53,17 +57,24 @@ def change_requested(
     requirements: TripRequirements,
     *,
     revision: int | None = None,
+    preferences: str = "",
+    withdrawn: Sequence[str] = (),
+    written_by: int | None = None,
     reason: str = "a change",
     customer: int = CUSTOMER,
     at: datetime = STATED,
     id: str = "change",
 ) -> TripChangeRequested:
-    """A request to change the trip, composed from the revision in force unless told."""
+    """A request to change the trip, composed from the revision in force unless told: no new
+    words and no wish withdrawn unless told."""
     return TripChangeRequested(
         trip_id=trip.trip_id,
         customer_id=customer,
         requirements=requirements,
         requirements_revision=trip.requirements_revision if revision is None else revision,
+        preferences=preferences,
+        withdrawn_wishes=list(withdrawn),
+        written_by=written_by,
         reason=reason,
         attributes_=attributes("booking.TripChangeRequested", id, at),
     )
@@ -90,12 +101,13 @@ def quoted_stay(valid_until: datetime) -> Alternative:
 
 
 def opened(
-    requirements: TripRequirements, wishes: Sequence[ScopedWish] | None = None, trip_id: int = 1
+    requirements: TripRequirements, wishes: Sequence[ReadWish] | None = None, trip_id: int = 1
 ) -> tuple[Trip, list[PlanRequested]]:
-    """A trip opened on a request: scoped with the wishes given where its free text needs it,
-    and planned."""
+    """A trip opened on a request and planned: the request states the words of the wishes given,
+    in one text, and the scoping turn, where the words call for one, answers with those wishes."""
+    words = "; ".join(wish.wish for wish in wishes or [])
     trip = Trip(trip_id=trip_id)
-    trip.open(requested(requirements))
+    trip.open(requested(requirements, preferences=words))
     if trip.scoping_due:
         trip.scope(list(wishes or []))
     return trip, trip.request_planning()
@@ -155,7 +167,7 @@ def answer_with(
 def planned(
     requirements: TripRequirements,
     alternatives: Mapping[int, Sequence[Alternative]],
-    wishes: Sequence[ScopedWish] | None = None,
+    wishes: Sequence[ReadWish] | None = None,
 ) -> tuple[Trip, list[Plan]]:
     """A trip opened, and every item's request answered with its alternatives."""
     trip, requests = opened(requirements, wishes)

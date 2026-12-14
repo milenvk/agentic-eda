@@ -9,6 +9,7 @@ import sys
 import pytest
 from booking_agent import agent as agent_module
 from booking_agent.agent import (
+    MERGING_CALLS,
     OUTPUT_TOKENS,
     PROPOSING_CALLS,
     SCOPING_CALLS,
@@ -47,11 +48,12 @@ def test_a_model_call_carries_the_agents_own_settings_and_no_temperature_unless_
 
 
 def test_the_agents_model_holds_its_own_settings(monkeypatch):
-    """Both turns share one model, built with the agent's settings and nothing more."""
+    """The three turns share one model, built with the agent's settings and nothing more."""
     monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
     agent = build_agent()
     model = agent.propose.model
-    assert agent.scope.model is model and model.model == "openai/booking-agent"
+    assert agent.scope.model is model and agent.merge.model is model
+    assert model.model == "openai/booking-agent"
     given = model._additional_args  # what LiteLLM is handed with every call
     assert (given["num_retries"], given["max_tokens"], given["drop_params"]) == (2, 16_000, True)
     assert "temperature" not in given and "parallel_tool_calls" not in given
@@ -136,11 +138,14 @@ def test_the_cap_of_the_proposing_request_is_read_from_its_setting(monkeypatch):
         proposing_cap()
 
 
-def test_the_app_attaches_the_agent_with_the_most_of_its_two_turns_as_its_limit(monkeypatch):
+def test_the_app_attaches_the_agent_with_the_most_of_a_merge_and_a_proposing_turn_as_its_limit(
+    monkeypatch,
+):
     monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
     monkeypatch.setenv("COMPONENT_NAME", "BookingAgent")
     sys.modules.pop("booking_agent.app", None)
     app = importlib.import_module("booking_agent.app")
 
-    assert (SCOPING_CALLS, PROPOSING_CALLS) == (3, 3)
-    assert app.activator._adapter.max_llm_calls == SCOPING_CALLS + PROPOSING_CALLS == 6
+    assert (SCOPING_CALLS, MERGING_CALLS, PROPOSING_CALLS) == (3, 3, 3)
+    # One activation holds at most two turns: a merge turn and a proposing turn.
+    assert app.activator._adapter.max_llm_calls == MERGING_CALLS + PROPOSING_CALLS == 6

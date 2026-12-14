@@ -21,6 +21,7 @@ from booking_agent.requirements import (
     suggestions,
 )
 from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, trip
+from travel_agency.events.booking import Items, WholeTrip, Wish
 
 
 def no_check(requirements):
@@ -41,9 +42,23 @@ LISBON = trip(
         budget(at_most=limit(3000)),
         budget("stay", at_least=limit(800, firm=False)),
     ],
-    preferences="a quiet hotel; nonstop flights",
 )
-WISHES = ["a quiet hotel", "nonstop flights"]
+WISHES = [
+    Wish(
+        id="w1",
+        words="a quiet hotel",
+        asked_by=[ANNA, DAVID],
+        applies_to=Items(kind="items", items=[2, 3]),
+        strength="important",
+    ),
+    Wish(
+        id="w2",
+        words="nonstop flights",
+        asked_by=[ANNA, DAVID],
+        applies_to=WholeTrip(kind="trip"),
+        strength="must",
+    ),
+]
 
 
 def changed(before, after) -> set[str]:
@@ -51,17 +66,13 @@ def changed(before, after) -> set[str]:
     parts = {
         f"item {one.item}"
         for one, other in zip(before.items, after.items, strict=True)
-        if one.wanted.model_dump() != other.wanted.model_dump()
-        or one.parties != other.parties
-        or one.preferences != other.preferences
+        if one.wanted.model_dump() != other.wanted.model_dump() or one.parties != other.parties
     }
     parts |= {
         f"the budget on {budget_name(one.covers)}"
         for one, other in zip(before.budgets, after.budgets, strict=True)
         if one.model_dump() != other.model_dump()
     }
-    if before.preferences != after.preferences:
-        parts.add("the free text")
     if before.parties != after.parties:
         parts.add("the parties")
     return parts
@@ -82,15 +93,19 @@ def test_every_suggestion_listed_changes_a_brief_or_a_limit():
         "A day more either way for journey 2 of item 1": {"item 1"},
         "A day more either way to check in at stay 3": {"item 3"},
         "A day more either way to check out at stay 3": {"item 3"},
-        "Without the wish: a quiet hotel": {"the free text"},
-        "Without the wish: nonstop flights": {"the free text"},
+        "Without the wish: a quiet hotel": set(),
+        "Without the wish: nonstop flights": set(),
     }
     assert {s.label: changed(LISBON, s.requirements) for s in found} == expected
+    withdrawn = {s.label: s.withdrawn_wishes for s in found if s.withdrawn_wishes}
+    assert withdrawn == {
+        "Without the wish: a quiet hotel": ["w1"],
+        "Without the wish: nonstop flights": ["w2"],
+    }
     by_label = {s.label: s.requirements for s in found}
     assert by_label["One room fewer in stay 2"].items[1].wanted.rooms == 1
     flown = by_label["A day more either way for journey 2 of item 1"].items[0].wanted.journeys
     assert (flown[1].days_before, flown[1].days_after) == (3, 3)
-    assert by_label["Without the wish: a quiet hotel"].preferences == "nonstop flights"
     assert by_label["Raise the highest total of the whole trip to 3,100.00 USD"].budgets[
         0
     ].at_most.amount.amount == Decimal("3100.00")
@@ -241,12 +256,18 @@ def test_an_unlinked_end_a_day_wider_never_passes_three_days():
     assert (wanted.earliest_check_out, wanted.latest_check_out) == (d(12), d(14))
 
 
-def test_without_a_wish_the_free_text_holds_the_other_wishes():
-    found = revised(LISBON, WithoutWish(tuple(WISHES), 0))
-    assert found.preferences == "nonstop flights"
-    assert found.items == LISBON.items
-    three = revised(LISBON, WithoutWish(("a", "b", "c"), 1))
-    assert three.preferences == "a; c"
+def test_without_a_wish_the_requirements_stay_as_they_are():
+    assert revised(LISBON, WithoutWish("w1")) == LISBON
+
+
+def test_a_suggestion_is_listed_twice_only_with_the_same_requirements_and_the_same_ids():
+    """Every suggestion leaving a wish out holds the requirements in force: the ids withdrawn
+    tell them apart, so none is dropped as a suggestion listed before."""
+    found = [s for s in listed(LISBON, WISHES) if s.withdrawn_wishes]
+    assert [s.withdrawn_wishes for s in found] == [["w1"], ["w2"]]
+    assert found[0].requirements == found[1].requirements == LISBON
+    twice = listed(LISBON, [WISHES[0], WISHES[0]])
+    assert [s.withdrawn_wishes for s in twice if s.withdrawn_wishes] == [["w1"]]
 
 
 def test_one_room_fewer_states_the_rooms():
