@@ -4,10 +4,12 @@ Companion code for *Event-Driven Agentic Architecture: Building enterprise-grade
 systems* by Milen Kovachev. Two things are here, kept apart on purpose:
 
 - **`agentic_eda`, a library** for attaching an agent of any framework to an event broker:
-  a swappable `EventBroker` port with Kafka as the first adapter, a `StateStore` port with
-  PostgreSQL as the first adapter for an agent's business state, event contracts as code,
-  and an activator that validates what comes in and what goes out and keeps the state
-  between activations. It names no business.
+  a swappable `EventBroker` port with Kafka as the first adapter; three store ports with
+  PostgreSQL as the first adapter, the `StateStore` for an agent's business state, the
+  `Journal` committing that state and the states created with it in one transaction, and the
+  `StateView` for read-only views of committed states; event contracts as code; and an
+  activator that validates what comes in and what goes out and keeps the state between
+  activations. It names no business.
 - **The Travel Agency**, one application built on it chapter by chapter: autonomous agents
   from five frameworks (LangGraph, Google ADK, PydanticAI, CrewAI, LlamaIndex), traditional
   deterministic services, and simulated suppliers.
@@ -26,8 +28,8 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   behind a setting that is off by default, so every earlier chapter's stack still runs from
   the same tree. Where a chapter replaces a component, as chapter 2 replaces chapter 1's
   Planner, the earlier one stays in the tree beside it.
-- **`lib/agentic_eda/`**: the library, holding the `EventBroker` and `StateStore` ports and
-  their adapters, the `@event` contracts, and the agent activator. It never imports the application, and its
+- **`lib/agentic_eda/`**: the library, holding the `EventBroker`, `StateStore`, `Journal`, and
+  `StateView` ports and their adapters, the `@event` contracts, and the agent activator. It never imports the application, and its
   test suite runs in an image without it. It is the book's reference implementation, taught
   one part per chapter, with no promise of a release cycle.
 - **`lib/travel_agency/`**: the application's shared code, holding the event-type constants
@@ -47,7 +49,9 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   PostgreSQL, Ollama), included by the chapters that need it, and the two shared images for
   demo scripts and tests.
 
-Chapters 1 to 3 are built so far. The design covers the whole book.
+Chapters 1 to 4 are built so far, chapter 4 without its destination and support components,
+so nothing answers the Front Desk's requests for ideas and for support yet. The design covers
+the whole book.
 
 Working in a chapter's directory brings up exactly that chapter's stack:
 

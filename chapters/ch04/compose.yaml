@@ -19,6 +19,28 @@ x-llm: &llm
   extra_hosts:
     - "host.docker.internal:host-gateway"  # host-Ollama variant works on Linux too
 
+# An act of the demo: a script run once in the Python image, with the chapter's directory
+# mounted, at the chat channel's routes and on the broker.
+x-act: &act
+  profiles: [demo]
+  build:
+    context: ../..
+    dockerfile: docker/python.Dockerfile
+  volumes:
+    - .:/chapter
+  working_dir: /chapter
+
+x-act-environment: &act-environment
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  CHAT_CHANNEL_URL: http://chat-channel:8000
+  FORCE_COLOR: "1"
+
+x-act-waits: &act-waits
+  kafka:
+    condition: service_healthy
+  chat-channel:
+    condition: service_healthy
+
 services:
   # The Booking agent's preparation step: run once before the agent and TripsView start, it
   # creates the schema `booking` and the tables of the trips, their plans and the events
@@ -215,4 +237,50 @@ services:
       - ${AUDIT_DIR:-./data}:/data  # the audit record's directory, ./data unless AUDIT_DIR is set
     depends_on:
       kafka:
+        condition: service_healthy
+
+  # The demo's four acts, one service each, each started with:
+  #   docker compose --profile demo up -d --build --force-recreate <service>
+  # Acts 1 and 2: the customer, a model of its own with the goal of its act. Its model is the
+  # reader's LLM_MODEL, with LLM_TEMPERATURE and LLM_REASONING_EFFORT each sent only when set,
+  # all read from .env.
+  demo:
+    <<: [*act, *llm]
+    command: ["python", "customer.py", "a_trip_in_one_chat"]
+    environment: &customer-environment
+      <<: *act-environment
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+    depends_on: &customer-waits
+      <<: *act-waits
+      # Waits for the local model only when an Ollama flavor is enabled in .env.
+      ollama:
+        condition: service_healthy
+        required: false
+      ollama-gpu:
+        condition: service_healthy
+        required: false
+
+  demo-parties:
+    <<: [*act, *llm]
+    command: ["python", "customer.py", "two_parties"]
+    environment: *customer-environment
+    depends_on: *customer-waits
+
+  # Acts 3 and 4: fixed messages, with no model and nothing read from .env.
+  demo-redelivered:
+    <<: *act
+    command: ["python", "delivered_twice.py"]
+    environment: *act-environment
+    depends_on: *act-waits
+
+  demo-other-trip:
+    <<: *act
+    command: ["python", "another_customers_trip.py"]
+    environment:
+      <<: *act-environment
+      TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, read by David's act
+    depends_on:
+      <<: *act-waits
+      trips-view:
         condition: service_healthy

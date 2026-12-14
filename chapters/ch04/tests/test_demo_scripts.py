@@ -1,0 +1,630 @@
+"""The demo's four acts, with stand-ins for the chat channel, TripsView and the customer's model,
+and the in-memory broker in Kafka's place.
+
+- The customer of Acts 1 and 2: its loop ends in four ways, decided by code. The awaited fact
+  of the trip created in the run ends it with exit code 0; the cap of twelve messages, the act's
+  time limit and a failed model call each end it with an error, saying where it stopped. A model
+  that only waits ends at the time limit, an answer opening with the word for waiting posts
+  nothing, and no message is posted twice under one id.
+- The customer's model call: the reader's model, and each of the two settings of every model
+  call only when it is set.
+- Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
+  one `customer.ChatCustomerReceived` and one reply, counted a few seconds after the reply;
+  Act 4 has David name Anna's latest trip, and says whether any request of the workflow reached
+  booking.
+- The days: every day of the goal files and of the fixed acts' messages lies after the day of the
+  run and keeps its day of the week, whatever that day; and every amount of a goal is a liking.
+
+The tests fix the day of a run, to test the computing: no other file of the chapter writes a
+date out.
+"""
+
+import asyncio
+import re
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from pathlib import Path
+from types import SimpleNamespace
+
+import another_customers_trip
+import customer
+import delivered_twice
+import pytest
+import web_chat
+from customer import ACTS, CAP, WAITING, Conversation
+from web_chat import Heard
+
+from agentic_eda.memory_broker import InMemoryBroker
+from agentic_eda.publishing import derived_id
+from travel_agency import event_types as types
+
+GOALS = Path(__file__).parent.parent / "goals"
+ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
+# Two days of a run, a Monday and a Wednesday, the second years ahead of any day of a run of the
+# suite: a day of the run left unread would show.
+RUN_DAYS = (date(2026, 12, 14), date(2031, 6, 11))
+WEEKDAYS = "Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday"
+MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December"
+SAID = re.compile(rf"\b({WEEKDAYS}) (\d{{1,2}}) ({MONTHS}) (\d{{4}})\b")
+
+
+# --- the stand-ins
+
+
+class StandInChat:
+    """The chat channel as a script sees it. A message posted is published as the chat channel
+    publishes it, under an id generated from the customer and the `client_msg_id`, and handed to
+    `answer`, which plays the agency: it may put frames on the socket and publish facts."""
+
+    def __init__(self, broker: InMemoryBroker, account: str = "anna", answer=None) -> None:
+        self.broker, self.account, self.answer = broker, account, answer
+        self.posted: list[tuple[str, str]] = []  # (text, client_msg_id)
+        self.frames: asyncio.Queue[dict] = asyncio.Queue()
+        self.seq = 0
+
+    async def post(self, text: str, client_msg_id: str) -> str:
+        self.posted.append((text, client_msg_id))
+        customer_id = web_chat.CUSTOMER_IDS[self.account]
+        id = derived_id(
+            "ChatChannel", f"{customer_id}:{client_msg_id}", types.CHAT_CUSTOMER_SENT, 0
+        )
+        data = {"customer_id": customer_id, "client_msg_id": client_msg_id, "text": text}
+        await self.broker.publish(types.CHAT_CUSTOMER_SENT, "ChatChannel", data, id=id, attributes={"correlationid": id})  # fmt: skip
+        if self.answer is not None:
+            await self.answer(self, text, id)
+        return id
+
+    @asynccontextmanager
+    async def socket(self):
+        yield self.frames
+
+    def tell(self, text: str) -> None:
+        """A message of the Front Desk, as the socket's frame `{seq, text}`, after a typing frame."""
+        self.seq += 1
+        self.frames.put_nowait({"typing": True})
+        self.frames.put_nowait({"seq": self.seq, "text": text})
+
+
+class StandInModel:
+    """The customer's model: the answer of the first rule whose words stand in the last message,
+    or `otherwise`. It records every request."""
+
+    def __init__(self, rules: list[tuple[str, str]], otherwise: str = WAITING) -> None:
+        self.rules, self.otherwise = rules, otherwise
+        self.asked: list[list[dict]] = []
+
+    async def __call__(self, messages: list[dict]) -> str:
+        self.asked.append(messages)
+        last = messages[-1]["content"]
+        return next((answer for words, answer in self.rules if words in last), self.otherwise)
+
+
+async def publish(broker, event_type: str, correlation_id: str, **data) -> None:
+    await broker.publish(event_type, "BookingAgent", data, attributes={"correlationid": correlation_id})  # fmt: skip
+
+
+@asynccontextmanager
+async def listening():
+    """The in-memory broker delivering to a `Heard`, as the scripts listen on Kafka."""
+    broker, heard = InMemoryBroker(), Heard()
+    await heard.listen(broker)
+    running = asyncio.create_task(broker.run())
+    try:
+        yield broker, heard
+    finally:
+        running.cancel()
+
+
+REQUEST = "Hello! I would like a trip to Lisbon."
+SELECT = "Option 1 of AB12CD-1, please."
+YES = "Yes."
+TRIP = {"trip_id": 7, "trip_reference": "AB12CD"}
+WISHES = [
+    {
+        "id": "w1",
+        "words": "A hotel near the river",
+        "asked_by": [1],
+        "strength": "important",
+        "applies_to": {"kind": "items", "items": [2]},
+    }
+]
+REQUIREMENTS = {"parties": [{"party": 1, "name": "Anna", "adults": 1, "children": []}]}
+
+
+def a_whole_trip(*, approves: bool = True):
+    """The agency's side of Act 1: the trip opened and proposed after the request, the option
+    restated after the selection, and the approval after the "yes"."""
+
+    async def answer(chat: StandInChat, text: str, id: str) -> None:
+        if text == REQUEST:
+            await publish(
+                chat.broker,
+                types.TRIP_REQUESTED,
+                id,
+                customer_id=1,
+                parties=REQUIREMENTS["parties"],
+                preferences="A hotel near the river would be lovely.",
+                written_by=1,
+            )
+            await publish(chat.broker, types.TRIP_CREATED, id, **TRIP, requirements=REQUIREMENTS, wishes=WISHES)  # fmt: skip
+            await publish(chat.broker, types.PROPOSAL_READY, id, trip_id=7, proposal_reference="AB12CD-1")  # fmt: skip
+            chat.tell("Thank you. Your request is passed on.")
+            chat.tell("Your trip is open, under the reference AB12CD.")
+            chat.tell("Proposal AB12CD-1 is ready, with 1 option.")
+        elif text == SELECT:
+            chat.tell("Please confirm your choice: option 1 of proposal AB12CD-1.")
+        elif text == YES and approves:
+            await publish(chat.broker, types.ITINERARY_APPROVED, id, trip_id=7, proposal_reference="AB12CD-1", rank=1)  # fmt: skip
+            chat.tell("Your selection is recorded: option 1 of proposal AB12CD-1.")
+        else:
+            chat.tell("Could you say a little more?")
+
+    return answer
+
+
+def the_customer() -> StandInModel:
+    return StandInModel(
+        [
+            ("agency has written nothing yet", REQUEST),
+            ("is ready, with", SELECT),
+            ("Please confirm your choice", YES),
+        ]
+    )
+
+
+# --- the customer of Acts 1 and 2: its four endings
+
+
+async def test_the_act_ends_with_exit_code_0_when_code_sees_the_awaited_fact(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = the_customer()
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
+
+    assert ending.status == 0
+    assert [text for text, _ in chat.posted] == [REQUEST, SELECT, YES]
+    shown = capsys.readouterr().out
+    assert "booking.ItineraryApproved" in shown and "AB12CD" in shown
+    assert "3 messages sent" in shown
+    # The agency's messages arriving together are read in one request, and the typing frames
+    # are no message.
+    assert model.asked[1][-1]["content"] == (
+        "Thank you. Your request is passed on.\n\n"
+        "Your trip is open, under the reference AB12CD.\n\n"
+        "Proposal AB12CD-1 is ready, with 1 option."
+    )
+
+
+async def test_the_customers_request_and_the_trip_are_shown_as_booking_read_them(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        await Conversation(ACT_1, "the goal", the_customer(), chat, heard, within=10).run()
+
+    shown = capsys.readouterr().out
+    assert "1 party: Anna" in shown
+    assert "written by Anna" in shown
+    assert "A hotel near the river would be lovely." in shown
+    assert "w1 (important), asked by Anna, for item 2: A hotel near the river" in shown
+
+
+async def test_the_model_is_given_the_goal_the_opening_and_the_conversation_by_role():
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = the_customer()
+        await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
+
+    first, second = model.asked[0], model.asked[1]
+    assert first == [
+        {"role": "system", "content": "the goal"},
+        {"role": "user", "content": customer.OPENING},
+    ]
+    assert [m["role"] for m in second] == ["system", "user", "assistant", "user"]
+    assert second[2]["content"] == REQUEST
+
+
+async def test_at_the_cap_of_twelve_messages_the_act_stops_saying_where(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = StandInModel([], otherwise="Tell me more about the hotels.")
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
+
+    assert ending.status == 1
+    assert CAP == 12 and len(chat.posted) == 12  # a thirteenth message is never posted
+    shown = capsys.readouterr().out
+    assert "cap of 12 messages" in shown
+    assert "12 messages sent" in shown and "no trip created in this run" in shown
+    assert "booking.ItineraryApproved" in shown  # what it was waiting for
+
+
+async def test_at_the_time_limit_the_act_stops_saying_where(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip(approves=False))
+        ending = await Conversation(ACT_1, "the goal", the_customer(), chat, heard, within=1).run()
+
+    assert ending.status == 1
+    assert [text for text, _ in chat.posted] == [REQUEST, SELECT, YES]
+    shown = capsys.readouterr().out
+    assert "time limit of 1 seconds" in shown
+    assert "trip AB12CD created in this run" in shown and "AB12CD-1" in shown
+    assert "Could you say a little more?" in shown.split("time limit")[1]  # the last message
+
+
+async def test_a_model_that_only_waits_ends_at_the_time_limit_having_posted_nothing(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = StandInModel([], otherwise="WAIT")
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
+
+    assert ending.status == 1 and chat.posted == []
+    assert len(model.asked) == 1  # asked at the start, and no frame came after
+    assert "time limit" in capsys.readouterr().out
+
+
+async def test_a_failed_model_call_ends_the_act_with_its_error_and_no_retry(capsys):
+    calls = []
+
+    async def failing(messages):
+        calls.append(messages)
+        raise RuntimeError("the provider refused the key")
+
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        ending = await Conversation(ACT_1, "the goal", failing, chat, heard, within=10).run()
+
+    assert ending.status == 1 and len(calls) == 1 and chat.posted == []
+    shown = capsys.readouterr().out
+    assert "the provider refused the key" in shown and "0 messages sent" in shown
+
+
+@pytest.mark.parametrize("answer", ["WAIT", " wait ", "Wait.", '"WAIT"', "**Wait**", "", "..."])
+def test_the_word_for_waiting_in_any_case_and_an_empty_answer_post_nothing(answer):
+    assert customer.waits(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "WAIT (the agency is working on it)",
+        "wait: the proposal is not ready yet.",
+        "(Wait.) Nothing to add.",
+    ],
+)
+def test_an_answer_whose_first_word_is_the_word_for_waiting_posts_nothing(answer):
+    assert customer.waits(answer)
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "Waiting is fine, but a sea view, please.",
+        "I am done, thanks.",
+        "I will wait.",
+        "Wait, one more thing: a sea view.",
+    ],
+)
+def test_any_other_answer_is_a_message_and_the_model_never_ends_the_act(answer):
+    assert not customer.waits(answer)
+
+
+async def test_an_answer_opening_with_the_word_for_waiting_is_never_posted(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip())
+        model = StandInModel([], otherwise="WAIT (the agency is working on it)")
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=0.5).run()
+
+    assert ending.status == 1 and chat.posted == []
+    assert "Anna waits." in capsys.readouterr().out
+
+
+async def test_two_runs_of_the_loop_post_no_client_msg_id_twice():
+    ids = []
+    for _ in range(2):  # two runs of the script, each reading the port anew
+        async with listening() as (broker, heard):
+            chat = StandInChat(broker, answer=a_whole_trip())
+            await Conversation(ACT_1, "the goal", the_customer(), chat, heard, within=10).run()
+        ids += [client_msg_id for _, client_msg_id in chat.posted]
+
+    assert len(ids) == 6 and len(set(ids)) == 6
+    assert all(id.startswith("anna-") for id in ids)  # the customer is held in every id
+
+
+async def test_act_2_ends_on_the_first_proposal_of_the_trip_created_in_this_run(capsys):
+    async def answer(chat, text, id):
+        await publish(
+            chat.broker,
+            types.TRIP_REQUESTED,
+            id,
+            customer_id=1,
+            parties=[{"party": 1, "name": "Anna"}, {"party": 2, "name": "David"}],
+            preferences="I would like an aisle seat.",
+            written_by=1,
+        )
+        # A trip and its proposal of an earlier run, read from the broker's history, end nothing.
+        await publish(chat.broker, types.TRIP_CREATED, "an-earlier-run", trip_id=4, trip_reference="ZZ99ZZ")  # fmt: skip
+        await publish(chat.broker, types.PROPOSAL_READY, "an-earlier-run", trip_id=4, proposal_reference="ZZ99ZZ-1")  # fmt: skip
+        await publish(chat.broker, types.TRIP_CREATED, id, trip_id=9, trip_reference="EF34GH")
+        chat.tell("Your trip is open, under the reference EF34GH.")
+
+        async def later():
+            await asyncio.sleep(0.3)
+            await publish(chat.broker, types.PROPOSAL_READY, id, trip_id=9, proposal_reference="EF34GH-1")  # fmt: skip
+
+        asyncio.create_task(later())
+
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=answer)
+        model = StandInModel([("agency has written nothing yet", REQUEST)])
+        ending = await Conversation(ACT_2, "the goal", model, chat, heard, within=10).run()
+
+    assert ending.status == 0 and len(chat.posted) == 1
+    shown = capsys.readouterr().out
+    assert "booking.ProposalReady" in shown and "EF34GH-1" in shown
+    assert "2 parties: Anna, David" in shown
+    assert "ZZ99ZZ" not in shown
+
+
+async def test_a_fact_arriving_while_the_model_is_asked_ends_the_act_with_nothing_posted():
+    async def answer(chat, text, id):
+        await publish(chat.broker, types.TRIP_CREATED, id, **TRIP)
+        await publish(chat.broker, types.PROPOSAL_READY, id, trip_id=7, proposal_reference="AB12CD-1")  # fmt: skip
+        chat.tell("Proposal AB12CD-1 is ready, with 1 option.")
+
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=answer)
+
+        async def slow(messages):
+            await asyncio.sleep(0.2)  # the proposal is heard meanwhile
+            return REQUEST if len(messages) == 2 else "One more question."
+
+        ending = await Conversation(ACT_2, "the goal", slow, chat, heard, within=10).run()
+
+    assert ending.status == 0 and [text for text, _ in chat.posted] == [REQUEST]
+
+
+def test_each_act_names_its_awaited_fact_and_its_customer():
+    assert (ACT_1.account, ACT_1.awaited) == ("anna", types.ITINERARY_APPROVED)
+    assert (ACT_2.account, ACT_2.awaited) == ("anna", types.PROPOSAL_READY)
+    assert ACT_1.within > ACT_2.within > 0
+
+
+# --- the customer's model call
+
+
+class Recorded:
+    def __init__(self) -> None:
+        self.calls: list[dict] = []
+
+    async def __call__(self, **arguments):
+        self.calls.append(arguments)
+        message = SimpleNamespace(content="WAIT")
+        usage = SimpleNamespace(prompt_tokens=100, completion_tokens=5)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=usage)
+
+
+@pytest.mark.parametrize(
+    ("temperature", "effort", "extra"),
+    [
+        (None, None, {}),
+        ("0.3", None, {"temperature": 0.3}),
+        (None, "low", {"reasoning_effort": "low"}),
+        ("0", "none", {"temperature": 0.0, "reasoning_effort": "none"}),
+    ],
+)
+async def test_the_model_call_sends_each_setting_only_when_it_is_set(monkeypatch, temperature, effort, extra):  # fmt: skip
+    recorded = Recorded()
+    monkeypatch.setattr(customer.litellm, "acompletion", recorded)
+    monkeypatch.setenv("LLM_MODEL", "anthropic/claude-haiku-5-5")
+    for name, value in (("LLM_TEMPERATURE", temperature), ("LLM_REASONING_EFFORT", effort)):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    messages = [{"role": "user", "content": "hello"}]
+
+    assert await customer.ask_model(messages) == "WAIT"
+    (call,) = recorded.calls
+    assert call == {
+        "model": "anthropic/claude-haiku-5-5",
+        "messages": messages,
+        "drop_params": True,
+        **extra,
+    }
+
+
+def test_with_no_model_named_the_customer_stops_at_start_saying_so(monkeypatch):
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    with pytest.raises(SystemExit, match="LLM_MODEL"):
+        customer.settings()
+
+
+# --- the fixed acts: Act 3
+
+
+def the_front_desk(text: str, *, replies: bool = True, stores_once: bool = True, late: float = 0):
+    """The Front Desk's side of Act 3: a message stored once, whatever its deliveries, and
+    answered once. With `stores_once` False, each delivery is stored and answered; with `late`,
+    a second reply follows the first after that many seconds."""
+    stored = set()
+
+    async def reply(chat, id, seq):
+        received = await chat.broker.publish(types.CHAT_CUSTOMER_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": seq}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
+        data = {"customer_id": 2, "seq": seq + 1, "text": text}
+        await chat.broker.publish(types.CHAT_FRONT_DESK_SENT, "FrontDesk", data, attributes={"correlationid": id, "causationid": received.id})  # fmt: skip
+
+    async def answer(chat, said, id):
+        if (id in stored and stores_once) or not replies:
+            return
+        stored.add(id)
+        await reply(chat, id, 2 * len(stored) - 1)
+        if late:
+
+            async def again():
+                await asyncio.sleep(late)
+                data = {"customer_id": 2, "seq": 9, "text": text}
+                await chat.broker.publish(types.CHAT_FRONT_DESK_SENT, "FrontDesk", data, attributes={"correlationid": id})  # fmt: skip
+
+            asyncio.create_task(again())
+
+    return answer
+
+
+async def test_act_3_posts_one_message_twice_under_one_client_msg_id(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Free until 30 days before."))
+        done = await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.2)
+
+    assert done
+    (first, client_msg_id), (second, again) = chat.posted
+    assert first == second == delivered_twice.message() and client_msg_id == again
+    assert client_msg_id.startswith("david-")
+    shown = capsys.readouterr().out
+    assert "the same id" in shown
+    assert "2 deliveries" in shown and "1 customer.ChatCustomerReceived" in shown
+    assert "and 1 reply," in shown and "stored once and answered once" in shown
+    assert "Free until 30 days before." in shown
+
+
+async def test_act_3_fails_when_the_second_delivery_is_stored_and_answered_again(capsys):
+    async with listening() as (broker, heard):
+        front_desk = the_front_desk("Free until 30 days before.", stores_once=False)
+        chat = StandInChat(broker, "david", front_desk)
+        done = await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.2)
+
+    assert not done
+    shown = capsys.readouterr().out
+    assert "2 customer.ChatCustomerReceived" in shown and "2 replies" in shown
+    assert "stored once and answered once" not in shown
+
+
+async def test_act_3_counts_a_second_reply_arriving_within_its_grace(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Free.", late=0.1))
+        done = await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.5)
+
+    assert not done
+    shown = capsys.readouterr().out
+    assert "1 customer.ChatCustomerReceived" in shown and "2 replies" in shown
+
+
+async def test_act_3_with_no_reply_within_its_limit_says_what_it_waited_for(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("", replies=False))
+        done = await delivered_twice.deliver_twice(chat, heard, within=0.5)
+
+    assert not done
+    assert "no reply" in capsys.readouterr().out
+
+
+async def test_two_runs_of_act_3_generate_two_client_msg_ids():
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Free until 30 days before."))
+        for _ in range(2):
+            await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.1)
+
+    assert len({client_msg_id for _, client_msg_id in chat.posted}) == 2
+
+
+# --- the fixed acts: Act 4
+
+
+def annas(*trips: tuple[int, str]):
+    async def read(customer_id: int) -> list[dict]:
+        assert customer_id == 1  # Anna's trips, read from TripsView
+        return [{"trip_id": n, "trip_reference": ref} for n, ref in trips]
+
+    return read
+
+
+async def test_act_4_has_david_name_annas_latest_trip_and_nothing_reaches_booking(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("No trip of yours has that reference."))
+        trips = annas((3, "AAA111"), (5, "BBB222"))
+        done = await another_customers_trip.name_annas_trip(chat, heard, trips, within=5, grace=0.2)
+
+    assert done
+    ((text, client_msg_id),) = chat.posted
+    assert text == another_customers_trip.message("BBB222")
+    assert client_msg_id.startswith("david-")
+    shown = capsys.readouterr().out
+    assert "No trip of yours has that reference." in shown
+    assert "no request of this workflow reached booking" in shown
+
+
+async def test_act_4_says_so_when_a_request_of_the_workflow_reaches_booking(capsys):
+    async def misbehaving(chat, text, id):
+        await the_front_desk("Done.")(chat, text, id)
+        await publish(chat.broker, types.TRIP_CHANGE_REQUESTED, id, trip_id=5, customer_id=2)
+
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", misbehaving)
+        done = await another_customers_trip.name_annas_trip(chat, heard, annas((5, "BBB222")), within=5, grace=0.5)  # fmt: skip
+
+    assert not done
+    assert "booking.TripChangeRequested" in capsys.readouterr().out
+
+
+async def test_act_4_with_no_trip_of_annas_posts_nothing_and_says_which_act_to_run(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Hello."))
+        done = await another_customers_trip.name_annas_trip(chat, heard, annas(), within=5, grace=0.2)  # fmt: skip
+
+    assert not done and chat.posted == []
+    assert "Act 1" in capsys.readouterr().out
+
+
+# --- the days, and the amounts
+
+
+def days_said(text: str) -> list[tuple[str, date]]:
+    """Every day written in a text, as the scripts write one ("Sunday 16 May 2027"), with the name
+    of its day of the week."""
+    return [
+        (weekday, datetime.strptime(f"{day} {month} {year}", "%d %B %Y").date())
+        for weekday, day, month, year in SAID.findall(text)
+    ]
+
+
+def texts_of_a_run(today: date) -> dict[str, str]:
+    return {
+        "a_trip_in_one_chat": customer.goal("a_trip_in_one_chat", today),
+        "two_parties": customer.goal("two_parties", today),
+        "act 3": delivered_twice.message(today),
+        "act 4": another_customers_trip.message("AB12CD", today),
+    }
+
+
+def test_every_day_of_the_goals_and_the_fixed_acts_lies_after_the_day_of_the_run():
+    weekdays = []
+    for today in RUN_DAYS:
+        found = {}
+        for name, text in texts_of_a_run(today).items():
+            said = days_said(text)
+            assert said, f"{name} names no day"
+            for weekday, day in said:
+                assert day > today, (name, day, today)
+                assert day.strftime("%A") == weekday, (name, day)  # each day is named rightly
+            found[name] = [weekday for weekday, _ in said]
+        weekdays.append(found)
+    # The same days of the week, whatever the day of the run.
+    assert weekdays[0] == weekdays[1]
+
+
+def test_no_day_is_written_out_in_a_goal_file_and_every_variable_is_filled():
+    for path in sorted(GOALS.glob("*.md")):
+        assert not days_said(path.read_text()), path.name
+        assert not re.search(r"20\d\d", path.read_text()), path.name
+    for name in ACTS:
+        assert "$" not in customer.goal(name, RUN_DAYS[0]), name
+
+
+def test_each_goal_names_the_two_answers_and_every_amount_in_it_is_a_liking():
+    for name in ACTS:
+        text = customer.goal(name, RUN_DAYS[0])
+        assert WAITING in text, name
+        amounts = re.findall(r"(\w+) [\d,]+ USD", text)
+        assert amounts, name
+        assert set(amounts) <= {"about", "roughly", "around"}, (name, amounts)
+
+
+def test_every_goal_file_belongs_to_an_act():
+    assert sorted(path.stem for path in GOALS.glob("*.md")) == sorted(ACTS)

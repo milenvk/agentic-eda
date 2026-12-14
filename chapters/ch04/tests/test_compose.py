@@ -10,6 +10,10 @@
 - The audit consumer's contexts are one list, set alike in both compose files, each name a
   context of the event types. A later chapter adding a context keeps these properties.
 - Every suite of `compose.tests.yaml` runs in `test.sh`.
+- The demo's four acts are one-shot services of the `demo` profile in the Python image. The
+  customer of Acts 1 and 2 reads the reader's model from `.env` as the agents do, and LiteLLM
+  asks the network for nothing at import, there and in the chapter's own tests; the two fixed
+  acts read no `.env`.
 """
 
 import re
@@ -221,3 +225,71 @@ def test_every_suite_of_the_tests_file_runs_in_the_test_script():
     script = (CHAPTER / "test.sh").read_text()
     listed = set(re.findall(r"^ +(tests-[a-z-]+)$", script, flags=re.MULTILINE))
     assert listed == tests
+
+
+# The demo's four acts, each a service of its own under the `demo` profile: the customer of
+# Acts 1 and 2 with its goal, and the two fixed acts.
+ACTS = {
+    "demo": ["python", "customer.py", "a_trip_in_one_chat"],
+    "demo-parties": ["python", "customer.py", "two_parties"],
+    "demo-redelivered": ["python", "delivered_twice.py"],
+    "demo-other-trip": ["python", "another_customers_trip.py"],
+}
+CUSTOMERS = ("demo", "demo-parties")  # the two acts whose customer asks a model
+# LiteLLM's two tables read from its package, so that an import asks the network for nothing.
+LITELLM_LOCAL = {
+    "LITELLM_LOCAL_MODEL_COST_MAP": "True",
+    "LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS": "True",
+}
+
+
+def test_each_act_is_a_one_shot_service_of_the_demo_profile_in_the_python_image():
+    services = services_of(CHAPTER / "compose.yaml")
+    demos = {name for name, service in services.items() if "demo" in service.get("profiles", [])}
+    assert demos == set(ACTS)
+    for name, command in ACTS.items():
+        act = services[name]
+        assert act["profiles"] == ["demo"], name
+        assert act["build"] == {"context": "../..", "dockerfile": "docker/python.Dockerfile"}, name
+        assert act["command"] == command, name
+        assert (act["volumes"], act["working_dir"]) == ([".:/chapter"], "/chapter"), name
+        assert "restart" not in act, name
+        environment = act["environment"]
+        assert environment["KAFKA_BOOTSTRAP_SERVERS"] == "kafka:9092", name
+        assert environment["CHAT_CHANNEL_URL"] == "http://chat-channel:8000", name
+        assert act["depends_on"]["chat-channel"] == {"condition": "service_healthy"}, name
+
+
+def test_the_customers_acts_read_the_readers_model_from_env_as_the_agents_do():
+    """The customer's model is `LLM_MODEL`, with the reader's key and base address, from `.env`
+    alone; it waits for a local model where one is enabled, and LiteLLM reads its tables from
+    its package."""
+    services = services_of(CHAPTER / "compose.yaml")
+    for name in CUSTOMERS:
+        act = services[name]
+        assert act["env_file"] == [{"path": "../../.env", "required": False}], name
+        assert act["extra_hosts"] == services["front-desk"]["extra_hosts"], name
+        assert not READERS_SETTINGS & set(act["environment"]), name
+        assert LITELLM_LOCAL.items() <= act["environment"].items(), name
+        for model in ("ollama", "ollama-gpu"):
+            waits = act["depends_on"][model]
+            assert waits == {"condition": "service_healthy", "required": False}, (name, model)
+
+
+def test_the_fixed_acts_read_no_env_and_name_no_model():
+    services = services_of(CHAPTER / "compose.yaml")
+    for name in set(ACTS) - set(CUSTOMERS):
+        act = services[name]
+        assert "env_file" not in act, name
+        assert not (READERS_SETTINGS | MODEL_SETTINGS) & set(act["environment"]), name
+        assert not {"ollama", "ollama-gpu"} & set(act["depends_on"]), name
+    # Act 4 reads Anna's trips from TripsView.
+    assert services["demo-other-trip"]["environment"]["TRIPS_VIEW_URL"] == "http://trips-view:8000"
+    assert services["demo-other-trip"]["depends_on"]["trips-view"] == {
+        "condition": "service_healthy"
+    }
+
+
+def test_the_chapters_own_tests_import_litellm_with_no_network():
+    tests = services_of(CHAPTER / "compose.tests.yaml")["tests-chapter"]
+    assert LITELLM_LOCAL.items() <= tests["environment"].items()

@@ -25,7 +25,7 @@ carries the narrative. Components grow by addition (01_system_overview.adoc, gro
 the column "Selected for the first time" lists the components whose code first runs in that
 chapter, and "Switched on" the behaviour the chapter adds to components already running
 and enables in its compose file. The environment variable behind each Customer Relations switch is named in the
-flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 3 are built; every later row is the plan. Event types debut in the chapter
+flag table of 06_customer_relations.adoc, the one place fixing those names; the other switches are named in 04_implementation_design.adoc. Chapters 1 to 4 are built; every later row is the plan. Event types debut in the chapter
 named in the catalog (02_workflows_and_events.adoc); the fixed points of the spine are the
 customer's decision in ch 3, the trip reference assigned at creation in ch 3 and repeated by
 `booking.TripConfirmed` in ch 8, and payment offstage until ch 10. Six key scenarios of the

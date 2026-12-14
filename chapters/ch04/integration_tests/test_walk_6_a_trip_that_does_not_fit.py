@@ -373,7 +373,7 @@ def test_a_plain_rejection_in_place_of_the_lasting_no(anna):
     # Nothing planned again since the trip opened: a plan request of the rejection would be
     # answered before the proposing turn asks, so none can still be in flight once it is told.
     planned = [e["data"]["item"] for e in of_trip(trip_id, types.PLAN_REQUESTED)]
-    assert planned == [1, 2]
+    assert sorted(planned) == [1, 2]  # the plan requests of two items, in any order of arrival
     # The reason stored with the second proposal's options, among the rejected options of
     # revision 3.
     _, _, state = trip_row(trip_id)
