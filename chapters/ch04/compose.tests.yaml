@@ -150,6 +150,16 @@ services:
       postgres:
         condition: service_healthy
 
+  # The chapter's own tests: its compose files against the stack's rules, and its days.
+  tests-chapter:
+    build:
+      context: ../..
+      dockerfile: docker/python.Dockerfile
+    volumes:
+      - .:/chapter
+      - ../../compose:/compose:ro  # the shared fragments, read by the compose test
+    command: ["pytest", "/chapter/tests", "-q"]
+
   trips-view:
     build:
       context: ../..

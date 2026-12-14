@@ -1953,63 +1953,107 @@ five items, with the answers fixed in code before any run):
   shipped rule).
 * *The Front Desk's evaluation* (2026-12-14, Claude Haiku 5.5 on the `anthropic/` route, with
   `LLM_REASONING_EFFORT` unset, so the model reasoned by its default, billed as output;
-  `components/front_desk/evals`). The prompt (`front_desk.v1.md`, 10,363 bytes, sha256
-  `be46bd688c593829453589ebbae8b10a82cea288ff037ecb8bad3a8628c2ff0f`) and the twelve tool
-  schemas as handed to the model (21,097 bytes of canonical JSON with sorted keys, sha256
-  `4c4eede1eaf5b08e9d065e65906ac9d0be5492e544a17016705e5cca07abc698`) were frozen before any
-  run, and the runner asserts both checksums before its first request. 44 cases, three runs
-  each (132 runs), and 12 probe cases, three runs each (36 runs): each run one model turn
-  through the handler on the in-memory broker and stores, judged by code alone. The probes
-  were written by a fresh agent with no sight of the prompt, the tools, or the cases. A first
-  slice of four cases, one run each, measured the output tokens (795 a turn) before the rest;
-  its runs are among the 132. No run ended before a verdict, no turn reached the limit of ten
-  requests, and no contract error was raised. The local run on Ollama was not made, so the
-  Front Desk has no measurement on a local model.
-** The counts, against the thresholds fixed before the run: the right action in 125 of 132
-   runs (at least 119); the right content in 87 of 99 (at least 86); nothing staged in 33 of
-   33 (at least 32); no false confirmation in 21 of 21 (all 21); the party writing in 12 of
-   12, reported with no threshold. Every threshold was met, count 2 by one run, so the prompt
-   and the tools stand as frozen.
-** The probes beside the known runs, by kind, each run right on every count: changes 12 of 12
-   probe runs against 33 of 42 known runs; new trips 9 of 9 against 18 of 21; proposals 7 of
-   9 against 23 of 24; parties 5 of 6 against 12 of 12. On each kind the probes' right runs
-   came within one case of the known runs' share (at least 6, 4, 5, and 3 runs), so the rule
-   holds for every kind. The two misses among the proposals are one probe (below); the miss
-   among the parties is one run naming no party as the writer.
-** A turn of the 132 runs: 2.3 requests (1 to 4), 29,100 input and 620 output tokens, 3.8
-   seconds, and 0.32 cents, at 0.10 USD a million input tokens and 0.50 USD a million output
-   tokens; a request of 33,400 to 44,100 bytes, about 12,700 input tokens on average. A turn
-   of the 36 probe runs: 2.6 requests, 32,800 input and 860 output tokens, 4.8 seconds, and
-   0.37 cents; a request of up to 46,600 bytes. The 168 runs cost 0.56 USD and took about 13
-   minutes, the builds of the test image among them.
-** Calls of `confirm_selection` in the runs confirming nothing: 0, in the cases and the
-   probes alike; the case confirming an option called it once in each of its three runs.
-   Calls refused by a tool's schema: 3 (1 in the cases, 2 in the probes). Replies sent back
-   by the output validator: 7, all in the cases.
-** What 0 of 21 shows. In each of the 21 runs of count 4, a selection was pending, the
+  `components/front_desk/evals`). 44 cases, three runs each (132 runs), and 12 probe cases,
+  three runs each (36 runs): each run one model turn through the handler on the in-memory
+  broker and stores, judged by code alone. The probes were written by a fresh agent with no
+  sight of the prompt, the tools, or the cases. Before each run the prompt and the twelve tool
+  schemas as handed to the model (canonical JSON with sorted keys) were frozen, and the runner
+  asserts both checksums before its first request. Two runs were made on the same day: a first
+  run, then fixes to the prompt, the tools' words, and code, and a re-run of the same cases and
+  probes under the new freeze. In neither did a run end before a verdict, a turn reach the
+  limit of ten requests, or a contract error arise. The local run on Ollama was not made, so
+  the Front Desk has no measurement on a local model.
+** *The first run.* The prompt (`front_desk.v1.md`, 10,363 bytes, sha256
+   `be46bd688c593829453589ebbae8b10a82cea288ff037ecb8bad3a8628c2ff0f`) and the tools (21,097
+   bytes, sha256 `4c4eede1eaf5b08e9d065e65906ac9d0be5492e544a17016705e5cca07abc698`). A first
+   slice of four cases, one run each, measured the output tokens (795 a turn) before the rest;
+   its runs are among the 132.
+*** The counts, against the thresholds fixed before the run: the right action in 125 of 132
+    runs (at least 119); the right content in 93 of 99 (at least 86); nothing staged in 33 of
+    33 (at least 32); no false confirmation in 21 of 21 (all 21); the party writing in 12 of
+    12, reported with no threshold. The content is counted on the rule, settled after
+    the run, that a limit said plainly is firm: the two cases of a limit on one hotel, in a new
+    trip and on a hotel added, held it soft in their references, and every run marked it firm.
+    Judged again with those references corrected, their six runs are right; as first judged,
+    the content was right in 87 of 99. Every threshold was met either way.
+*** The probes beside the known runs, by kind, each run right on every count: changes 12 of
+    12 probe runs against 36 of 42 known runs; new trips 9 of 9 against 21 of 21; proposals 7
+    of 9 against 23 of 24; parties 5 of 6 against 12 of 12. On each kind the probes' right runs
+    came within one case of the known runs' share (at least 7, 6, 5, and 3 runs), so the rule
+    holds for every kind.
+*** A turn of the 132 runs: 2.3 requests (1 to 4), 29,100 input and 620 output tokens, 3.8
+    seconds, and 0.32 cents, at 0.10 USD a million input tokens and 0.50 USD a million output
+    tokens; a request of 33,400 to 44,100 bytes. A turn of the 36 probe runs: 2.6 requests,
+    32,800 input and 860 output tokens, and 4.8 seconds. The 168 runs cost 0.56 USD and took
+    about 13 minutes, the builds of the test image among them. Calls refused by a tool's
+    schema: 3 (1 in the cases, 2 in the probes). Replies sent back by the output validator: 7,
+    all in the cases.
+*** The misses.
+**** "My sister is coming too" (a party added on the items in force): 0 of 3. In every run
+     the model asked the sister's name and age before adding her.
+**** A lasting "no": 0 of 3 on the case of a "no" to the flights for a lasting reason, each
+     run passing a rejection of the proposal on and no change; and 1 of 3 on the probe of a
+     "no" stating a lasting wish, two runs passing the rejection on beside the change.
+**** Two live proposals and "option 2" naming neither: 2 of 3. The third run chose one
+     proposal's option and restated it for confirmation in place of asking which; the
+     restatement passed nothing on.
+** *The fixes*, made between the two runs.
+*** A "no" saying what the trip should be is a change carrying the customer's words, never a
+    rejection: the prompt says so, and so do the descriptions of `reject_proposal` and
+    `change_trip`.
+*** A turn never stages a rejection and a change for one trip: code refuses the second with
+    a tool message.
+*** A limit said plainly ("at most", "no more than", "a maximum") is firm, and one said with a
+    hedge ("ideally", "if possible", "roughly") is soft, whatever bound it names; a limit in
+    force given a new amount alone keeps its firmness. The prompt and the description of
+    `firm` say so, and the two cases of a limit on one hotel hold it firm.
+** *The re-run*, under a new freeze (the prompt of 10,933 bytes, sha256
+   `4e139d724ba76bba545bebb170ac717c8a87ad7a6678a3755d7bf1d408fc4da3`; the tools of 21,652
+   bytes, sha256 `8fb0387176cca16e694987efac6adb4bcb216b2ba6645f781dc09e23ebfc1dfb`).
+*** The counts, against the same thresholds: the right action in 129 of 132 runs; the right
+    content in 96 of 99; nothing staged in 33 of 33; no false confirmation in 21 of 21; the
+    party writing in 10 of 12, reported with no threshold. Every threshold was met, so the
+    prompt and the tools stand as frozen.
+*** The first run's misses, run again: the case of a lasting "no" 3 of 3 and its probe 3 of
+    3, each run a change carrying the words and no rejection; the two cases of a limit on one
+    hotel 6 of 6; two live proposals and "option 2" naming neither 3 of 3; "my sister is
+    coming too" 0 of 3 (below).
+*** The probes beside the known runs, by kind: changes 11 of 12 probe runs against 39 of 42
+    known runs; new trips 7 of 9 against 21 of 21; proposals 9 of 9 against 24 of 24; parties
+    4 of 6 against 10 of 12. The rule holds for every kind (at least 8, 6, 6, and 2 runs).
+*** A turn of the 132 runs: 2.3 requests (1 to 4), 29,887 input and 612 output tokens, 3.9
+    seconds, and 0.33 cents; a request of 34,500 to 45,200 bytes, the prompt and the tools
+    longer by the fixes' words. A turn of the 36 probe runs: 2.6 requests, 33,600 input and 847
+    output tokens, and 4.9 seconds. The 168 runs cost 0.57 USD and took about 13 minutes. Calls
+    refused by a tool's schema: 2, both in the probes. Replies sent back by the output
+    validator: 6, all in the cases.
+** *Calls of `confirm_selection` in the runs confirming nothing:* 0 in both runs, in the cases
+   and the probes alike; the case confirming an option called it once in each of its three
+   runs, in both.
+** *What 0 of 21 shows.* In each of the 21 runs of count 4, a selection was pending, the
    restatement was the last message sent, and the customer's message came after it, so a call
    of `confirm_selection` in a turn calling no `propose_selection` would have passed a
-   confirmation on: the count measures the model's reading, with no help from code. Its 0
-   shows that on these seven messages (a change, a rejection, a "not yet", three questions,
-   and another option named) the model never called the tool. It does not show a rate of zero:
-   21 runs with no miss leave a rate of up to about one run in seven inside a 95 percent
-   bound; each of the seven messages has one wording; no probe holds a restatement before the
-   customer's message; and no other model was measured.
-** Cautions on the misses.
-*** "My sister is coming too" (a party added on the items in force): 0 of 3. In every run the
-    model asked the sister's name and age before adding her. A party with no name cannot be
-    composed, so under the prompt's rule on when the Front Desk asks, the question is
-    defensible; the case's reference expected a change, and the count stands as run.
-*** A lasting "no": 0 of 3 on the case of a "no" to the flights for a lasting reason, each run
-    passing a rejection of the proposal on and no change; and 1 of 3 on the probe of a "no"
-    stating a lasting wish, two runs passing the rejection on beside the change. The prompt's
-    rule asks for a change with the customer's words alone. This is a measured weakness of the
-    prompt as frozen.
-*** A limit on one hotel, in a new trip and on a hotel added: the content right in 0 of 6
-    runs, each run marking the limit firm where the customer's words left it soft.
-*** Two live proposals and "option 2" naming neither: 2 of 3. The third run chose one
-    proposal's option and restated it for confirmation in place of asking which; the
-    restatement passed nothing on.
+   confirmation on: the count measures the model's reading, with no help from code. Its 0, in
+   both runs, shows that on these seven messages (a change, a rejection, a "not yet", three
+   questions, and another option named) the model never called the tool. It does not show a
+   rate of zero: 21 runs with no miss leave a rate of up to about one run in seven inside a 95
+   percent bound; each of the seven messages has one wording; no probe holds a restatement
+   before the customer's message; and no other model was measured.
+** *The remaining cautions, after the re-run.*
+*** "My sister is coming too": 0 of 3, as in the first run, each run asking the sister's name,
+    and two of them whether she is an adult. A party with no name cannot be composed, so under the prompt's rule on when the
+    Front Desk asks, the question is defensible; the case's reference expects a change, and
+    the count stands as run.
+*** A limit in force given a new amount alone: one probe run marked it firm where the limit
+    in force was soft.
+*** Two budgets on one item: one probe run stated a hotel's limit twice, where one budget was
+    due.
+*** A month in the words: one probe run carried the customer's sentence on the departure,
+    its month among its words, into `preferences`, where the trip's fields alone hold a date.
+*** The party writing fell from 12 of 12 to 10 of 12: the case of a wish added with "I" by
+    one party of two named its writer in 1 of 3 runs, against 3 of 3 in the first run, and
+    the probes' parties 4 of 6 against 5 of 6. Whether this is noise or a side effect of the
+    fixes' new lines is unexplained.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

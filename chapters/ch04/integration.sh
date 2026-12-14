@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Runs chapter 4's integration gate: the chapter's components on Kafka and PostgreSQL, with
+# the scripted LLM in the model's place. It needs no .env, no key, and no host port.
+# The stack is a Compose project of its own (ch04-integration), removed with its volumes
+# however the run ends, so the demo stack and its data are left alone.
+set -euo pipefail
+cd "$(dirname "$0")"
+unset KAFKA_NUM_PARTITIONS  # the gate checks the default count
+
+compose=(docker compose -f compose.integration.yaml)
+components=(booking-agent planner front-desk chat-channel trips-view audit-consumer scripted-llm)
+
+finish() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        echo "== the gate failed; the components' last lines follow"
+        "${compose[@]}" logs --no-color --tail 80 "${components[@]}" || true
+    fi
+    "${compose[@]}" --profile tests down --volumes --remove-orphans
+    exit "$status"
+}
+trap finish EXIT
+
+# Run the tests carrying one marker: a phase of the gate. Its summary names every test with
+# its outcome (`-rA`), so the output shows which tests ran.
+phase() {
+    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
+}
+
+# Wait until a container's log holds a line, or give up after two minutes.
+wait_for() {
+    for _ in $(seq 1 60); do
+        # grep reads the whole log: leaving at the first match would break the pipe, and
+        # `pipefail` would then report the line as missing.
+        if docker logs "$1" 2>&1 | grep "$2" > /dev/null; then
+            return 0
+        fi
+        sleep 2
+    done
+    echo "$(docker inspect --format '{{.Name}}' "$1") never logged: $2"
+    return 1
+}
+
+# A component receives what is published after it has subscribed, so the tests wait for that.
+wait_until_subscribed() {
+    for replica in $("${compose[@]}" ps -q "$1"); do
+        wait_for "$replica" "$2 is subscribed and waiting for events"
+    done
+}
+
+"${compose[@]}" --profile tests build
+"${compose[@]}" up -d --wait
+wait_until_subscribed booking-agent BookingAgent
+wait_until_subscribed planner PlannerAgent
+wait_until_subscribed front-desk FrontDesk
+wait_until_subscribed chat-channel ChatChannel
+wait_until_subscribed audit-consumer AuditConsumer
+
+echo "== Walks 1, 5 and 6 of design 07, and their premises on the trips of two years of days"
+phase walks
+
+echo "== Nothing lost and nothing told twice, read from the audit record and the stored messages"
+phase nothing_lost
+
+echo "Chapter 4's integration gate passed."

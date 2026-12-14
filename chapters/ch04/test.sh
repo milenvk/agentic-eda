@@ -22,6 +22,7 @@ suites=(
     tests-chat-channel-postgres
     tests-front-desk
     tests-front-desk-postgres
+    tests-chapter
 )
 
 # Four suites start the database, and one of them TripsView beside it; stop them however
