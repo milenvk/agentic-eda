@@ -184,8 +184,9 @@ an approval is walked in Walks 3 and 4.
   limits passed. Nothing is sent
   to booking (`06`, Confirming a Selection).
 . *Anna confirms.* Her next message ("yes") gets a turn of its own, and `confirm_selection`
-  stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id generated from
-  her message, because the four conditions hold: a pending selection, the restatement as the
+  stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id
+  derived through the turn's `customer.ChatCustomerReceived`, whose own id is derived from the
+  event of her message, because the four conditions hold: a pending selection, the restatement as the
   last message sent to Anna, no `propose_selection` in this turn, and her message sent after
   the restatement was saved (`06`, Confirming a Selection). The Booking agent's guards pass.
   Proposal 1 answers revision 1, so it is a past proposal; its option holds no expired offer,

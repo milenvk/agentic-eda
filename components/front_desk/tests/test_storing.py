@@ -1,0 +1,107 @@
+"""The storing activation, on in-memory ports with the model turn left out: a customer's chat
+message becomes a `Message` with the next `seq`, the event's `time` and its correlation id, and
+`ChatCustomerReceived` answers it; a message delivered again is stored once and answered once;
+and a storing refused at its commit runs again and stores the message once, under the
+next `seq` of the committed `Customer`.
+"""
+
+from agentic_eda.publishing import derived_id
+from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
+
+RECEIVED = "customer.ChatCustomerReceived"
+
+
+async def test_a_message_is_stored_with_the_next_seq_and_the_events_time(desk):
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")
+    await desk.settled()
+
+    (stored,) = desk.messages(ANNA)
+    assert stored == {
+        "customer_id": ANNA,
+        "seq": 1,
+        "created_at": iso(desk.clock.readings[0]),
+        "channel": "chat",
+        "direction": "inbound",
+        "content": "Lisbon in March?",
+        "correlation_id": "chat-1",
+    }
+    (customer, _) = await desk.customer(ANNA)
+    assert customer["message_count"] == 1
+
+
+async def test_the_message_is_answered_by_chat_customer_received_with_its_seq(desk):
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")
+    await desk.say(ANNA, "For two.", "chat-2")
+    await desk.settled()
+
+    first, second = (desk.answered(cause)[0] for cause in ("chat-1", "chat-2"))
+    assert (first.type, first.data) == (RECEIVED, {"customer_id": ANNA, "seq": 1})
+    assert second.data == {"customer_id": ANNA, "seq": 2}
+    assert first.id == derived_id(SOURCE, "chat-1", RECEIVED, 0)
+    assert (first.correlationid, first.partitionkey) == ("chat-1", str(ANNA))
+    assert [m["seq"] for m in desk.messages(ANNA)] == [1, 2]
+
+
+async def test_each_customer_counts_the_messages_of_their_own_conversation(desk):
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")
+    await desk.say(DAVID, "Rome in May?", "chat-2")
+    await desk.settled()
+
+    assert [(m["customer_id"], m["seq"]) for m in desk.messages(ANNA) + desk.messages(DAVID)] == [
+        (ANNA, 1),
+        (DAVID, 1),
+    ]
+
+
+async def test_a_message_delivered_again_is_stored_once_and_answered_once(desk):
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")
+    await desk.settled()
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")  # the same event, delivered again
+    await desk.settled()
+
+    assert [m["content"] for m in desk.messages(ANNA)] == ["Lisbon in March?"]
+    assert len(desk.broker.of_type(RECEIVED)) == 1
+    assert desk.broker.failed == [] and desk.broker.poisoned == []
+
+
+async def test_three_messages_stored_in_turn_each_publish_their_own_seq(desk):
+    for n in (1, 2, 3):
+        await desk.say(ANNA, f"Message number {n}.", f"chat-{n}")
+        await desk.settled()
+
+    received = desk.broker.of_type(RECEIVED)
+    assert [event.data["seq"] for event in received] == [1, 2, 3]
+    assert [m["seq"] for m in desk.messages(ANNA)] == [1, 2, 3]
+
+
+async def test_a_storing_refused_at_its_commit_runs_again_and_stores_the_message_once(
+    desk, monkeypatch
+):
+    """A fact told on chat commits the `Customer` while the message is being stored: the
+    storing's commit is refused, and its rerun stores the message after the fact's message."""
+
+    async def told_meanwhile():
+        await desk.store_message(
+            ANNA,
+            created_at=iso(desk.clock.now()),
+            channel="chat",
+            direction="outbound",
+            content="Your selection is recorded.",
+            correlation_id="flow-0",
+        )
+
+    refused = committed_meanwhile(monkeypatch, desk.journal, "chat-1", told_meanwhile)
+    await desk.say(ANNA, "Lisbon in March?", "chat-1")
+    await desk.settled()
+
+    assert refused == ["chat-1"]
+    assert [(m["seq"], m["direction"]) for m in desk.messages(ANNA)] == [
+        (1, "outbound"),
+        (2, "inbound"),
+    ]
+    (received,) = desk.broker.of_type(RECEIVED)
+    assert received.data == {"customer_id": ANNA, "seq": 2}
+    assert received.id == derived_id(SOURCE, "chat-1", RECEIVED, 0)
+    (customer, _) = await desk.customer(ANNA)
+    assert customer["message_count"] == 2
+    assert desk.broker.failed == [] and desk.broker.poisoned == []

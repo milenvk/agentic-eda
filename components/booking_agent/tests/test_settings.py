@@ -1,6 +1,7 @@
 """The Booking agent's settings of its own: its model and the arguments of every model call, the
-check of the route at start, the cap of the proposing request, and the limit of model calls
-given where the agent is attached."""
+check of the route at start, the cap of the proposing request, the limit of model calls given
+where the agent is attached, and the table of the plans, named alike by the app and by its
+preparation step."""
 
 import importlib
 import logging
@@ -8,6 +9,7 @@ import sys
 
 import pytest
 from booking_agent import agent as agent_module
+from booking_agent import prepare
 from booking_agent.agent import (
     MERGING_CALLS,
     OUTPUT_TOKENS,
@@ -149,3 +151,12 @@ def test_the_app_attaches_the_agent_with_the_most_of_a_merge_and_a_proposing_tur
     assert (SCOPING_CALLS, MERGING_CALLS, PROPOSING_CALLS) == (3, 3, 3)
     # One activation holds at most two turns: a merge turn and a proposing turn.
     assert app.activator._adapter.max_llm_calls == MERGING_CALLS + PROPOSING_CALLS == 6
+
+
+def test_the_preparation_step_creates_the_table_of_the_plans_written_by_the_app(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
+    monkeypatch.setenv("COMPONENT_NAME", "BookingAgent")
+    sys.modules.pop("booking_agent.app", None)
+    app = importlib.import_module("booking_agent.app")
+
+    assert app.PLANS == prepare.PLANS

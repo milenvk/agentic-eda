@@ -194,10 +194,13 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `customer.ChatFrontDeskSent`, `destination.InspirationRequested` and
   `destination.SuggestionPackReady`, `support.SupportRequested` and
   `support.SupportTicketResolved`, the Audit Consumer upgraded to context-prefix subscriptions
-  (`subscribe("<context>.*")`), per-context `STATE_STORE_SCHEMA` isolation (`booking` vs
+  (`subscribe("<context>.*")`), one for each context named by the compose file's setting
+  `AUDIT_CONTEXTS` (the five contexts holding an event type in ch 4), per-context
+  `STATE_STORE_SCHEMA` isolation (`booking` vs
   `customer`); no flag, prompt, or operation on `BookingAgent`, whose Trip answers the typed
   requests of `FrontDesk` with its own guards and refusals of ch 3; the multi-turn chat path
-  end to end
+  end to end, in four acts, every act on dates counted from today, at least 21 weeks ahead
+  and on the same days of the week, as are the dates of the chapter's gate
 | Headless conversational agent behind thin channel adapters (PydanticAI `FrontDesk` separated
   from `ChatChannel`; greetings, guardrails, slot gathering, local policy FAQs, and
   read-only `TripsView` `/mcp` lookups answered in one turn); a message stored by one

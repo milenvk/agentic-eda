@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "front-desk"
+version = "0.1.0"
+description = "The Front Desk: the agency's side of a customer's conversation, a PydanticAI agent hosted by a FastAPI app with the agent activator attached, storing each message and telling the customer the facts of other contexts."
+requires-python = ">=3.13"
+# The two libraries in lib/ are installed alongside this package; see Dockerfile.
+dependencies = [
+    "fastapi==0.167.0",
+    "litellm==1.106.2",
+    "mcp==2.3.0",
+    "pydantic-ai-slim==2.80.0",
+    "tenacity==9.2.1",  # without it LiteLLM retries nothing, and still reports its retries
+    "uvicorn==0.56.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["front_desk"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["postgres: needs the database named by STATE_STORE_URL"]

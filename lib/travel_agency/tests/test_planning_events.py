@@ -5,7 +5,7 @@ from decimal import Decimal
 import pytest
 from pydantic import ValidationError
 
-from agentic_eda.contracts import binding_of, data_of, key_of
+from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 from travel_agency.events import planning
 from travel_agency.events.planning import (
@@ -123,7 +123,13 @@ def alternative(offered: dict, *fares: dict, breaks: list | None = None) -> dict
 
 
 def plan(*alternatives: dict, **more) -> dict:
-    return {"trip_id": 42, "item": 1, "request_id": "42-1", "alternatives": list(alternatives), **more}
+    return {
+        "trip_id": 42,
+        "item": 1,
+        "request_id": "42-1",
+        "alternatives": list(alternatives),
+        **more,
+    }
 
 
 def test_each_contract_is_bound_to_its_type_and_ordered_within_one_item_of_one_trip():
@@ -137,7 +143,9 @@ def test_the_key_of_both_events_is_the_trip_and_the_item_together():
     """The items of one trip are planned side by side; one item's requests stay in order."""
     assert key_of(PlanRequested.model_validate(REQUEST)) == "[42,1]"
     assert key_of(PlanProposed.model_validate(plan(alternative(ONE_WAY)))) == "[42,1]"
-    second = PlanRequested.model_validate({**REQUEST, "item": 2, "wanted": {**STAY_WANTED, "rooms": 1}})
+    second = PlanRequested.model_validate(
+        {**REQUEST, "item": 2, "wanted": {**STAY_WANTED, "rooms": 1}}
+    )
     assert key_of(second) == "[42,2]"
 
 
@@ -160,14 +168,19 @@ def test_a_stay_may_state_no_rooms_and_a_range_of_days_at_each_end():
     stay = PlanRequested.model_validate({**REQUEST, "wanted": wanted}).wanted
     assert stay.rooms is None
     assert (stay.earliest_check_in.day, stay.latest_check_in) == (30, None)  # null: the day itself
-    assert "rooms" not in data_of(PlanRequested.model_validate({**REQUEST, "wanted": wanted}))["wanted"]
+    assert (
+        "rooms"
+        not in data_of(PlanRequested.model_validate({**REQUEST, "wanted": wanted}))["wanted"]
+    )
 
 
 def test_a_stay_with_its_dates_out_of_order_is_a_valid_event():
     # Dates in order are the Trip's check, answered with TripRequestRejected.
     PlanRequested.model_validate({**REQUEST, "wanted": {**STAY_WANTED, "check_out": "2026-10-01"}})
     # A range holding the day asked for is the Trip's check, answered with TripRequestRejected.
-    PlanRequested.model_validate({**REQUEST, "wanted": {**STAY_WANTED, "earliest_check_in": "2026-10-02"}})
+    PlanRequested.model_validate(
+        {**REQUEST, "wanted": {**STAY_WANTED, "earliest_check_in": "2026-10-02"}}
+    )
 
 
 def test_a_journey_may_start_earlier_or_later_and_never_a_negative_number_of_days():
@@ -199,7 +212,17 @@ def test_an_infant_has_a_seat_or_is_held_and_an_older_child_always_has_a_seat():
 
 def test_the_request_carries_no_car_and_a_reason_only_when_given():
     request = PlanRequested.model_validate(REQUEST)
-    assert "car_class" not in PlanRequested.model_fields
+    assert set(PlanRequested.model_fields) - NOT_DATA == {
+        "trip_id",
+        "item",
+        "request_id",
+        "wanted",
+        "adults",
+        "children",
+        "price",
+        "preferences",
+        "reason",
+    }  # exactly these: a field added under any name fails
     assert "reason" not in data_of(request)
     again = PlanRequested.model_validate({**REQUEST, "reason": "a day later"})
     assert data_of(again)["reason"] == "a day later"
@@ -216,16 +239,21 @@ def test_the_request_places_a_price_range_on_the_item_and_no_budget():
     at_most = request.price.at_most
     assert (at_most.amount.amount, at_most.firm, request.price.at_least) == (Decimal("2900.00"), False, None)  # fmt: skip
     none = PlanRequested.model_validate({**REQUEST, "price": None})
-    assert none.price is None and data_of(none)["price"] is None  # required, so there, null included
+    # required, so there, null included
+    assert none.price is None and data_of(none)["price"] is None
     with pytest.raises(ValidationError, match="price"):
-        PlanRequested.model_validate({key: value for key, value in REQUEST.items() if key != "price"})
+        PlanRequested.model_validate(
+            {key: value for key, value in REQUEST.items() if key != "price"}
+        )
 
 
 def test_a_price_range_has_an_end_or_two_in_one_currency_the_lower_not_above_the_higher():
     def limit(amount: str, currency: str = "USD", firm: bool = False) -> dict:
         return {"amount": usd(amount, currency), "firm": firm}
 
-    both = PriceRange.model_validate({"at_least": limit("300.00", firm=True), "at_most": limit("600.00")})
+    both = PriceRange.model_validate(
+        {"at_least": limit("300.00", firm=True), "at_most": limit("600.00")}
+    )
     assert (both.at_least.firm, both.at_most.firm) == (True, False)  # a must, and a liking
     exact = PriceRange.model_validate({"at_least": limit("450.00"), "at_most": limit("450.00")})
     assert exact.at_least.amount == exact.at_most.amount  # equal ends ask for an exact price
@@ -235,7 +263,8 @@ def test_a_price_range_has_an_end_or_two_in_one_currency_the_lower_not_above_the
         PriceRange.model_validate({"at_least": limit("300.00", "EUR"), "at_most": limit("600.00")})
     with pytest.raises(ValidationError, match="above"):
         PriceRange.model_validate({"at_least": limit("700.00"), "at_most": limit("600.00")})
-    with pytest.raises(ValidationError, match="at least one end"):  # an event holding one is invalid
+    # an event holding one is invalid
+    with pytest.raises(ValidationError, match="at least one end"):
         PlanRequested.model_validate({**REQUEST, "price": {}})
     with pytest.raises(ValidationError, match="firm"):  # a limit says whether it is a must
         PriceRange.model_validate({"at_most": {"amount": usd("600.00")}})
@@ -244,10 +273,14 @@ def test_a_price_range_has_an_end_or_two_in_one_currency_the_lower_not_above_the
 def test_money_is_exact_to_the_cent_and_text_on_the_wire():
     assert Money(amount=412.3, currency="USD").amount == Decimal("412.30")
     assert Money(amount="412.3", currency="USD").model_dump(mode="json") == {"amount": "412.30", "currency": "USD"}  # fmt: skip
-    assert Money.model_validate_json('{"amount": 2900, "currency": "USD"}').amount == Decimal("2900.00")
+    assert Money.model_validate_json('{"amount": 2900, "currency": "USD"}').amount == Decimal(
+        "2900.00"
+    )
     with pytest.raises(ValidationError, match="two decimal places"):
         Money(amount="412.301", currency="USD")
-    added = Money(amount="0.10", currency="USD").amount + Money(amount="0.20", currency="USD").amount
+    added = (
+        Money(amount="0.10", currency="USD").amount + Money(amount="0.20", currency="USD").amount
+    )
     assert added == Decimal("0.30")  # a float would give 0.30000000000000004
 
 
@@ -258,7 +291,9 @@ def test_an_amount_too_large_to_be_exact_to_the_cent_is_refused_as_invalid():
         with pytest.raises(ValidationError, match="too large"):
             Money(amount=amount, currency="USD")
     with pytest.raises(ValidationError):  # an inbound request with such a limit never validates
-        PlanRequested.model_validate({**REQUEST, "price": {"at_most": {"amount": usd("1e30"), "firm": True}}})
+        PlanRequested.model_validate(
+            {**REQUEST, "price": {"at_most": {"amount": usd("1e30"), "firm": True}}}
+        )
 
 
 def test_an_alternative_offers_flights_or_a_stay_told_apart_by_its_kind():
@@ -277,14 +312,18 @@ def test_the_old_shape_is_gone_from_the_contract():
 
 def test_a_fare_holds_its_own_total_and_the_bases_and_likings_marked_on_it():
     marked = fare(ticket("O-1", 1), total="410.00", bases=["cheapest", "best value"], breaks=["nonstop"])  # fmt: skip
-    proposed = PlanProposed.model_validate(plan(alternative(ONE_WAY, marked, breaks=["before noon"])))
+    proposed = PlanProposed.model_validate(
+        plan(alternative(ONE_WAY, marked, breaks=["before noon"]))
+    )
     (alt,) = proposed.alternatives
     (first,) = alt.fares
     assert (first.total.amount, first.bases, first.breaks) == (Decimal("410.00"), ["cheapest", "best value"], ["nonstop"])  # fmt: skip
     assert alt.breaks == ["before noon"]
     assert data_of(proposed)["alternatives"][0]["fares"][0]["total"] == usd("410.00")
     with pytest.raises(ValidationError):  # "other" is no basis: no basis is an empty list
-        PlanProposed.model_validate(plan(alternative(ONE_WAY, fare(ticket(None, 1), bases=["other"]))))
+        PlanProposed.model_validate(
+            plan(alternative(ONE_WAY, fare(ticket(None, 1), bases=["other"])))
+        )
 
 
 def test_an_alternative_holds_one_to_four_fares_of_the_kind_of_what_it_offers():
@@ -336,7 +375,15 @@ def test_the_tickets_of_a_fare_may_cover_journeys_apart_one_ticket_between_the_t
         ([ticket("R-2", 2, 3), ticket("O-1", 1)], "in the order of their first journeys"),
         ([ticket("SAME", 1), ticket("SAME", 2)], "one offer is one ticket"),
     ],
-    ids=["a journey missing", "a journey covered twice", "out of order inside a ticket", "counted from 0", "tickets out of order", "a return after its one-way ticket", "two tickets of one offer"],  # fmt: skip
+    ids=[
+        "a journey missing",
+        "a journey covered twice",
+        "out of order inside a ticket",
+        "counted from 0",
+        "tickets out of order",
+        "a return after its one-way ticket",
+        "two tickets of one offer",
+    ],
 )
 def test_the_tickets_of_a_fare_cover_every_journey_from_one_exactly_once_and_rise_inside_a_ticket(tickets, why):  # fmt: skip
     with pytest.raises(ValidationError, match=why):
@@ -385,13 +432,18 @@ def test_a_plan_with_no_alternative_says_why_and_a_plan_with_some_does_not():
 
 def test_a_note_is_left_out_of_the_wire_when_there_is_none():
     assert "note" not in data_of(PlanProposed.model_validate(plan(alternative(ONE_WAY))))
-    noted = PlanProposed.model_validate(plan(alternative(ONE_WAY), note="No nonstop flight was found."))
+    noted = PlanProposed.model_validate(
+        plan(alternative(ONE_WAY), note="No nonstop flight was found.")
+    )
     assert data_of(noted)["note"] == "No nonstop flight was found."
 
 
 def test_a_stay_fare_may_have_a_backup_and_the_backup_one_of_its_own():
     second = {"offered": {**STAY, "hotel": "Grand Avenida"}, "fare": STAY_FARE}
-    first = {"offered": {**STAY, "hotel": "Pensão Central"}, "fare": {**STAY_FARE, "backup": second}}
+    first = {
+        "offered": {**STAY, "hotel": "Pensão Central"},
+        "fare": {**STAY_FARE, "backup": second},
+    }
     proposed = PlanProposed.model_validate(plan(alternative(STAY, {**STAY_FARE, "backup": first})))
     backup = proposed.alternatives[0].fares[0].backup
     assert (backup.offered.hotel, backup.fare.backup.offered.hotel) == ("Pensão Central", "Grand Avenida")  # fmt: skip

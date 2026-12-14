@@ -1,0 +1,174 @@
+# Chapter 4 test runners, deliberately separate from compose.yaml: tests need
+# no Kafka, no model, and no `.env`. `./test.sh` loops over these.
+# A Compose project of its own, so a test run neither adopts nor removes the demo
+# stack's containers.
+name: ch04-tests
+
+services:
+  tests-agentic-eda:
+    build:
+      context: ../..
+      dockerfile: docker/agentic_eda.Dockerfile
+    command: ["pytest", "lib/agentic_eda/tests", "-q"]
+
+  # The library's PostgreSQL adapters against a running database: every test marked
+  # `postgres`, and a run in which one of them is skipped fails.
+  tests-agentic-eda-postgres:
+    build:
+      context: ../..
+      dockerfile: docker/agentic_eda.Dockerfile
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+    command: ["pytest", "lib/agentic_eda/tests", "-m", "postgres", "-q"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  tests-travel-agency:
+    build:
+      context: ../..
+      dockerfile: docker/python.Dockerfile
+    command: ["pytest", "lib/travel_agency/tests", "-q"]
+
+  tests-supplier-world:
+    build:
+      context: ../..
+      dockerfile: docker/python.Dockerfile
+    command: ["pytest", "lib/supplier_world/tests", "-q"]
+
+  tests-booking-agent:
+    build:
+      context: ../..
+      dockerfile: components/booking_agent/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+    command: ["pytest", "tests", "-q"]
+
+  tests-planner:
+    build:
+      context: ../..
+      dockerfile: components/planner/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+    command: ["pytest", "tests", "-q"]
+
+  tests-airline-reservation-system:
+    build:
+      context: ../..
+      dockerfile: components/airline_reservation_system_sim/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  tests-hotel-reservation-system:
+    build:
+      context: ../..
+      dockerfile: components/hotel_reservation_system_sim/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  tests-scripted-llm-sim:
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  tests-audit-consumer:
+    build:
+      context: ../..
+      dockerfile: components/audit_consumer/Dockerfile
+    command: ["pytest", "component/tests", "-q"]
+
+  tests-trips-view:
+    build:
+      context: ../..
+      dockerfile: components/trips_view/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  # Where TripsView and the Booking agent meet: Trip documents committed by the Booking
+  # agent's own code, in its own image, read through a running TripsView's REST routes and
+  # MCP tools.
+  tests-trips-view-on-booking:
+    build:
+      context: ../..
+      dockerfile: components/booking_agent/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: booking
+      STATE_STORE_TABLE: trips
+      TRIPS_VIEW_URL: http://trips-view:8000
+    volumes:
+      - .:/chapter
+    command: ["pytest", "/chapter/trips_view_tests", "-q"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      trips-view:
+        condition: service_healthy
+
+  tests-chat-channel:
+    build:
+      context: ../..
+      dockerfile: components/chat_channel/Dockerfile
+    command: ["pytest", "tests", "-q"]
+
+  # The chat channel's PostgreSQL relay against a running database: every test marked
+  # `postgres`, and a skipped one fails the run.
+  tests-chat-channel-postgres:
+    build:
+      context: ../..
+      dockerfile: components/chat_channel/Dockerfile
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+    command: ["pytest", "tests", "-m", "postgres", "-q"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  tests-front-desk:
+    build:
+      context: ../..
+      dockerfile: components/front_desk/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+    command: ["pytest", "tests", "-q"]
+
+  # The Front Desk's stores and its preparation step against a running database: every test
+  # marked `postgres`, and a skipped one fails the run.
+  tests-front-desk-postgres:
+    build:
+      context: ../..
+      dockerfile: components/front_desk/Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+    command: ["pytest", "tests", "-m", "postgres", "-q"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  trips-view:
+    build:
+      context: ../..
+      dockerfile: components/trips_view/Dockerfile
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: booking
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18.6-alpine
+    environment:
+      POSTGRES_USER: agency
+      POSTGRES_PASSWORD: agency
+      POSTGRES_DB: agency
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agency -d agency"]
+      interval: 5s
+      timeout: 5s
+      retries: 12

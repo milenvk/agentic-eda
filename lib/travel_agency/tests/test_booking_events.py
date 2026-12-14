@@ -3,7 +3,7 @@
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agentic_eda.contracts import binding_of, data_of, key_of
+from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
 from travel_agency import event_types
 from travel_agency.events import booking
 from travel_agency.events.booking import (
@@ -127,13 +127,43 @@ EVERY_EVENT = [
 ]
 
 
-def test_booking_has_the_twelve_events_of_its_catalogue_and_no_reply_in_words():
+# The classes of booking's module holding no event: the parts of its events.
+EVERY_PART = [
+    booking.Party,
+    booking.Participation,
+    booking.TripItem,
+    booking.Everything,
+    booking.Kinds,
+    booking.Items,
+    booking.Budget,
+    booking.TripRequirements,
+    booking.WholeTrip,
+    booking.Wish,
+    booking.Pick,
+    booking.BrokenLimit,
+    booking.TripItinerary,
+    booking.Suggestion,
+]
+
+
+def test_booking_has_exactly_the_twelve_events_of_its_catalogue():
+    """A class or a booking type added under any name, or a type declared twice, fails the two
+    equalities."""
     assert len(EVERY_EVENT) == 12
     for cls in EVERY_EVENT:
         assert binding_of(cls).type == f"booking.{cls.__name__}"
-    assert not hasattr(booking, "CustomerReplied")
-    assert not hasattr(event_types, "CUSTOMER_REPLIED")
-    assert not hasattr(event_types, "ITINERARY_REJECTED")
+    declared = {
+        cls
+        for cls in vars(booking).values()
+        if isinstance(cls, type) and cls.__module__ == booking.__name__
+    }
+    assert declared == set(EVERY_EVENT) | set(EVERY_PART)
+    in_booking = [
+        value
+        for name, value in vars(event_types).items()
+        if name.isupper() and isinstance(value, str) and value.partition(".")[0] == "booking"
+    ]
+    assert sorted(in_booking) == sorted(binding_of(cls).type for cls in EVERY_EVENT)
 
 
 def test_a_request_is_keyed_by_the_customer_since_no_trip_exists_yet():
@@ -217,16 +247,20 @@ def test_every_event_about_a_trip_is_keyed_by_the_trip(cls, fields):
 
 
 def test_a_proposal_is_named_by_its_number_within_the_trip_and_never_by_an_id():
-    naming = [
-        OptionSelectionRequested,
-        ProposalRejectionRequested,
-        ProposalReady,
-        ItineraryApproved,
-        ProposalRejected,
-    ]
-    for cls in naming:
+    """The fields of each class naming a proposal are exactly these, so a field added under
+    any name fails."""
+    proposal = {"trip_id", "customer_id", "proposal"}
+    naming = {
+        OptionSelectionRequested: proposal | {"rank"},
+        ProposalRejectionRequested: proposal | {"reason"},
+        ProposalReady: proposal
+        | {"proposal_reference", "requirements_revision", "itineraries", "suggestions"},
+        ItineraryApproved: proposal | {"proposal_reference", "rank", "requirements_revision"},
+        ProposalRejected: proposal | {"reason"},
+    }
+    for cls, fields in naming.items():
         assert cls.model_fields["proposal"].annotation is int, cls.__name__
-        assert "proposal_id" not in cls.model_fields, cls.__name__
+        assert set(cls.model_fields) - NOT_DATA == fields, cls.__name__
 
 
 def test_the_revision_in_force_is_named_requirements_revision():

@@ -36,14 +36,14 @@ def test_a_rule_answers_the_component_it_names_with_text():
 
 
 def test_a_tool_call_is_answered_in_the_providers_shape(client):
-    approve = {"name": "approve", "arguments": {"proposal_id": "p-1", "rank": 2}}
+    approve = {"name": "approve", "arguments": {"proposal_reference": "p-1", "rank": 2}}
     client.put("/rules", json=[{"model": "booking-agent", "answer": {"tool_calls": [approve]}}])
 
     choice = ask(client, "booking-agent", "The second one.").json()["choices"][0]
 
     (call,) = choice["message"]["tool_calls"]
     assert call["type"] == "function" and call["function"]["name"] == "approve"
-    assert json.loads(call["function"]["arguments"]) == {"proposal_id": "p-1", "rank": 2}
+    assert json.loads(call["function"]["arguments"]) == {"proposal_reference": "p-1", "rank": 2}
     assert choice["finish_reason"] == "tool_calls" and choice["message"]["content"] is None
 
 

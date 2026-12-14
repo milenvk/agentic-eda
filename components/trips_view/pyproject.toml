@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "trips-view"
+version = "0.1.0"
+description = "TripsView: a read-only view over the Booking agent's committed trips and plans, served over REST and MCP, with no subscription, no write, and no model call."
+requires-python = ">=3.13"
+# The two libraries in lib/ are installed alongside this package; see Dockerfile.
+dependencies = [
+    "fastapi==0.167.0",
+    "mcp==2.3.0",
+    "uvicorn==0.56.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.29.0",  # FastAPI's test client calls the app through it
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["trips_view"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

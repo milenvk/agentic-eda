@@ -459,9 +459,10 @@ force at that point and not against the finished system.
   length, so a chain of any depth carries no history in its ids, and its collision odds are a
   random UUID's. The first stated fact wins, which is the right rule for an LLM whose second
   answer may differ. It is always on from ch 3. The first component to rely on it is ch 4's
-  `FrontDesk`, whose `customer.ChatCustomerReceived` and confirmed `booking.OptionSelectionRequested`
-  each leave under an id derived from the customer's message's event, so a redelivery or a
-  rerun publishes each once, and ch 10 teaches it; a demo script with no client idempotency key keeps a random id, whereas channel
+  `FrontDesk`, whose `customer.ChatCustomerReceived` leaves under an id derived from the
+  event of the customer's message, and whose confirmed `booking.OptionSelectionRequested`
+  leaves under an id derived through that `ChatCustomerReceived`, the event of the turn, so a
+  redelivery or a rerun publishes each once, and ch 10 teaches it; a demo script with no client idempotency key keeps a random id, whereas channel
   ingress adapters (`ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`) derive deterministic
   UUIDv5 ids scoped to the verified principal and client or provider message key. A fact stated
   mid-activation through `eda.publish` leaves through
@@ -866,8 +867,10 @@ One record per revision keeps together four things of different origin. The requ
 the caller's statement, published unchanged in events. The words said about the wishes are the
 callers' too, each text in the order said. The wishes are the reading of those words by the
 Booking agent's model, published on the revision's fact (`booking.TripCreated` or
-`booking.TripChanged`, as `wishes`), so that the reading is shown to the customer, printed by
-a script, and kept in the audit record. The rejected options are the customer's answers to
+`booking.TripChanged`, as `wishes`), so that the reading is shown to the customer (in
+Chapter 4 the customer is told the reading of `booking.TripCreated`, and sees a later reading
+on asking, `06_customer_relations.adoc`, Outbound Channel Routing Matrix), printed by a
+script, and kept in the audit record. The rejected options are the customer's answers to
 the proposals of that revision. None of the four is kept in a list of its own beside the others. A change
 carries the wishes in force into the new revision, each with its id, as code's steps on the
 structure and the merge turn, where it is due, leave them (Reading the wishes, and merging new

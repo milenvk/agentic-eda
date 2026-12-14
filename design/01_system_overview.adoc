@@ -1711,8 +1711,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 
 | Audit Consumer
 | 1
-| Appends every event to a durable audit record, upgrading in ch 4 to one context-prefix
-  subscription (`"<context>.*"`) for each of the seven domain topics and `system`. Permanent: auditing is deterministic work,
+| Appends every event to a durable audit record. Its contexts are a setting of the chapter's
+  compose file, `AUDIT_CONTEXTS`: unset through ch 3, it subscribes to each type by its
+  constant; set from ch 4, it subscribes to one context prefix (`"<context>.*"`) for each
+  context named, five in ch 4 and eight in all, `system` among them. Permanent: auditing is deterministic work,
   so it never becomes an agent and is never replaced; the Observer agent (ch 6, on
   exact event types) is a separate component projecting semantic views with
   reasoning. Its recording of ch 7's first Paris run is ch 12's historical event file.
@@ -1937,19 +1939,22 @@ the intersection floor across backends, never arbitrary regex and never a subscr
 exactly as it resolves an exact type, and needs no pattern subscription and no rule for topics
 found late; on GCP (ch 15) the mechanism moves into infrastructure, where a Pub/Sub push
 subscription with message ordering on the context's topic pushes to the consumer's ingestion
-endpoint, so the consumer does not subscribe at all. The prefix is built in ch 4 for `AuditConsumer`, which subscribes to the eight prefixes
-(the seven domain contexts and `system`), and the ch 6 `Observer` subscribes by
+endpoint, so the consumer does not subscribe at all. The library holds prefix matching
+already, first used in ch 4 by `AuditConsumer`, which subscribes to one prefix for each context named
+by its setting, `AUDIT_CONTEXTS`, and the ch 6 `Observer` subscribes by
 exact event type; until ch 4 the audit consumer subscribes to each type by its constant. From
 ch 1 the adapter maps one topic per
-prefix and hands each record to the handlers of its exact type; from ch 4 that dispatch is the
-shared `_handlers_for(event_type)` matcher, which adds the context prefix. Agents see neither. Consumers
+prefix and hands each record to the handlers of its event type through the shared
+`_handlers_for(event_type)` matcher, which matches the context prefix as well, first used with
+a prefix in ch 4. Agents see neither. Consumers
 therefore come in both invocation models the activator supports: a pull loop, or a push
 endpoint the infrastructure delivers into (`ch02_agent_activator` promises the second; a chapter before ch 15 teaches it and builds it
 locally with scale to zero, that chapter being open; ch 15 moves it to a
 Pub/Sub push subscription with message ordering, since Eventarc promises no order by its
 documentation). The audit consumer is the
-standing beneficiary: from ch 4 it sees every event of its eight prefixes, including types
-added chapters later, with no further code change.
+standing beneficiary: from ch 4 it sees every event of the contexts named by its setting,
+including types added chapters later, with no change of code, and a chapter bringing a
+context names it in the setting.
 
 **Model access: LiteLLM, not a Port.** There is deliberately no hand-written model port.
 The book's Ports exist to abstract infrastructure owned by the architecture; model access is

@@ -27,8 +27,9 @@ what any agentic event-driven application needs and what only a travel agency ne
   ports with states created with an aggregate (the Booking agent's plans), the hydration port with its
   adapter loading nothing, the agent activator with its LangGraph, ADK, and plain-function
   adapters, the ADK face (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
-  the `eda` face imported by a developer, and the `console` event renderer. Added in their
-  chapters: the PydanticAI and CrewAI adapters (ch 4), the LlamaIndex adapter,
+  the `eda` face imported by a developer, and the `console` event renderer. Held already and
+  first used in ch 4: the PydanticAI adapter and context-prefix matching. Added in their
+  chapters: the CrewAI adapter (ch 4), the LlamaIndex adapter,
   `SemanticViewStore`, and `BlobStore` (ch 6), the bound
   publish tools and the transactional `LaneInbox` with its interrupting lane drains (ch 7), the scheduler, the outbox,
   and the remaining stores (ch 7 to 10), the replay module (ch 7), the supplier client's
@@ -62,7 +63,11 @@ aggregate and the aggregate's operations (the Booking agent's Trip, in
 tools, its supplier clients, its store schema. The test: would another component have to
 import this module to exchange events with this one? If yes it is shared; if no it is the
 component's, and putting it in `travel_agency` would publish an implementation detail as if
-it were a contract. An event class is the contract; the model behind it is not.
+it were a contract. An event class is the contract; the model behind it is not. A stored
+state is its owner's as well: a component reading another's stored state through `StateView`
+reads plain values, as `ChatChannel` reads the Front Desk's `Customer` and `Message`, or
+declares reading classes of its own, proved by a suite against the owner's code, as
+`TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
 
 The dependency runs one way. `travel_agency` and every component import `agentic_eda`, and
 `agentic_eda` imports neither. The rule is kept by construction, not by review: the
@@ -144,13 +149,14 @@ class EventBroker(Protocol):
   event. Extension values are `str | int | bool` because the spec allows integer and boolean
   extensions and a producer outside the book may send one; the book's own are strings.
 * Deferred capabilities carried by the frozen surface: `attributes` is exercised from ch 2
-  (CloudEvents, `correlationid`, `causationid`, and `partitionkey`), and from ch 4 one shared
-  `_handlers_for(event_type)` matcher across `KafkaEventBroker` and `InMemoryBroker`
-  resolves exact `event_type` matches and the `"<context>.*"` context
+  (CloudEvents, `correlationid`, `causationid`, and `partitionkey`), and one shared
+  `_handlers_for(event_type)` matcher across `KafkaEventBroker` and `InMemoryBroker`, held by
+  the library already and first used with a prefix in ch 4, resolves exact `event_type`
+  matches and the `"<context>.*"` context
   prefix. Ch 1 code uses neither `attributes` nor
   wildcards, and the adapter underneath is already the production-shaped one (one topic per
   context, per-key lanes): ch 1 prints none of its internals, so nothing in the chapter changes
-  when they are taught. Through ch 3 the adapters match exact event types only: the audit
+  when they are taught. Through ch 3 no subscription names a prefix: the audit
   consumer subscribes to each type by its constant until ch 4 switches on `"<context>.*"`.
 * The port has no subscription mode. A component is one consumer group under its own name:
   its replicas share its subscription, and every other component receives every event
@@ -303,8 +309,10 @@ only SQL written in a component.
   holding each value under its key, with the same JSON type, at the top of their documents,
   in creation order;
   with `last`, only the newest `last` of them, still in creation order, so a reader asks for
-  the end of a long list without a range (`find(customer_id=..., last=20)`, the Front Desk's
-  latest messages; `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
+  the end of a long list without a range (`find(customer_id=..., last=n)`, the Front Desk's
+  window of a turn: the latest 20 messages up to its own, with every message of the
+  Front Desk after it, `06_customer_relations.adoc`, What a model turn answers and reads;
+  `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
   the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
   committed plans only, so a plan staged by the reading activation is handed to it
   directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
@@ -468,17 +476,23 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   conditions, all of an aggregate's events on one topic (`05_data_consistency_and_state_model.adoc`). Ch 1 shows the mapping in one listing
   and says why in one sentence; the record key is null until the ch 2 practical introduces
   `partitionkey`.
-* **Context-prefix subscription** (built in ch 4): `"<context>.*"` subscribes to every event
-  type of one context, which is one topic. `AuditConsumer` subscribes to eight prefixes from ch 4
-  (the seven business contexts and `system`), so every domain and
-  technical event lands in the audit log, a type added in a later chapter included. The Kafka
+* **Context-prefix subscription** (held by the library, first used in ch 4): `"<context>.*"`
+  subscribes to every event type of one context, which is one topic. `AuditConsumer`
+  subscribes by a setting of the chapter's compose file, `AUDIT_CONTEXTS`, a list of contexts
+  separated by commas. Set, it subscribes to one prefix for each context named and to no
+  exact type, so every event of those contexts lands in the audit log, a type added in a later
+  chapter included: ch 4 names the five contexts holding an event type, and a later chapter
+  adds the contexts brought by it, eight in all, `system` among them. Unset, through ch 3, it
+  subscribes to each type by its constant, so the consumer of Chapters 1 to 3 is unchanged.
+  A name that is no context of the event-type constants stops it at start with an error
+  naming it. The Kafka
   adapter resolves a prefix to its topic by name, as `topic_for` resolves an exact type, so the
   topic list is fixed when the subscription is made, and the dead-letter topics
   (`dlq.<context>`) and Kafka's internal topics are never matched. The port has no
   subscribe-all (`"*"`): it would need a pattern subscription over
   topics and a rule for a topic found after the subscriber started (measured: a
-  subscriber starting at `"now"` lost the first two seconds of a new topic), and the eight
-  prefixes give the audit consumer the same events without either. Every other consumer, the
+  subscriber starting at `"now"` lost the first two seconds of a new topic), and one prefix a
+  context gives the audit consumer the same events without either. Every other consumer, the
   ch 6 `Observer` included, subscribes by exact event type, so a consumer's inputs are a list
   open to a reader's check.
   Through ch 3 the adapter subscribes to the context topics behind exact subscribed types and
@@ -944,8 +958,8 @@ model an adapter concern. The activator owns five things.
 ** *Framework adapters*, one module each under `agentic_eda.activator.adapters`, selected by
    the module of the agent object's class or of one of its bases, so a developer's own
    subclass of a framework's agent class is matched too (`langgraph`, `google.adk`, or a
-   plain coroutine function through ch 3; `pydantic_ai` and `crewai` from ch 4; `llama_index`
-   from ch 6), so no
+   plain coroutine function through ch 3; `pydantic_ai`, held by the library already and first
+   used in ch 4; `crewai` in ch 4; `llama_index` from ch 6), so no
    framework is imported until it is matched and a
    component's image still carries only its own. The frameworks disagree on exactly two
    things, how an agent is invoked and how its answer is read out of the result, so an
@@ -1515,8 +1529,9 @@ what each agent requires of a model, and which models were measured on which ste
   for each one missing. For
   a provider unknown to LiteLLM the function answers nothing: the agent logs that it cannot
   tell, and starts. The Planner refuses to start with no model named (`PLANNER_MODEL` or
-  `LLM_MODEL`) and on a route without `response_format`, and the Booking agent with no model
-  named (`BOOKING_MODEL` or `LLM_MODEL`); each checks its model, never its fallback. The
+  `LLM_MODEL`) and on a route without `response_format`, the Booking agent with no model
+  named (`BOOKING_MODEL` or `LLM_MODEL`), and `FrontDesk` with no model named
+  (`FRONT_DESK_MODEL` or `LLM_MODEL`); each checks its model, never its fallback. The
   check is a lookup and not an observation: an argument listed for a route may still be
   left out by LiteLLM with no error, as `parallel_tool_calls` was on `gemini/`.
 * **What was observed on each route** (LiteLLM 1.101.0, on a capture server standing in for
@@ -1575,7 +1590,12 @@ what each agent requires of a model, and which models were measured on which ste
   list of flights and a list of stays, never one list holding either, and `change_trip`
   takes one list for each kind of change, any of them empty), so two tools state a trip and
   change one. Values of one shape share a parameter with an enum (a budget for everything,
-  for the flights, or for the stays). The contracts keep their unions, built by code. Where
+  for the flights, or for the stays). A budget on items takes two forms, each one shape: a
+  budget on one item stated on that item's own entry, an optional `budget` and a plain value,
+  with the item's number written by code; and a budget on items of the trip naming them by
+  number, in a parameter of its own, `change_trip`'s `set_item_budgets`. So the model writes
+  an item's number only where the item has one, and no parameter chooses which budget list
+  applies. The contracts keep their unions, built by code. Where
   a model must pick among things listed by code, it names them by their codes, as the
   proposing turn names fares and suggestions. A tool's code builds the event and hands
   it to the activation; the model never writes an event. The active set of an agent stays
@@ -1616,7 +1636,8 @@ What each agent asks of its model, and its largest request:
 
 | `FrontDesk` (PydanticAI)
 | Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
-| The latest 20 messages of the customer and the turn's tools.
+| The turn's window of messages (the latest 20 messages up to its own, with every message of
+  the Front Desk after it) and the turn's tools.
 |===
 
 *Which models were measured on which step* (2026-12-06, on the trip of Anna and David,
@@ -2030,9 +2051,19 @@ sent no context size, and a proposing request is cut with no error.
   `depends_on` with `condition: service_completed_successfully`. A demo
   script is a service of its own under the `demo` profile, one per act (`demo`,
   `demo-change`, and so on), run in the `python.Dockerfile` image with the chapter's
-  directory mounted. Every long-running service carries `restart: on-failure` from ch 1, in
-  the chapters' compose files and in the shared fragments (this is not a
-  book on operations). A component
+  directory mounted; the image holds LiteLLM too, the model client of ch 4's goal-prompted
+  customer script. From ch 3 on, every date sent to the running stack by an act, a scripted
+  rule, a goal file, or a test of the chapter's gate is computed from the day of the run, and
+  none of them reads the simulated world or rests on an amount of one day: the simulators' dice
+  are seeded by the calendar date, so a trip's offers and prices differ from one day to the
+  next. A script or a test of the stack reads events, the stores, and the simulators' public
+  routes, and imports neither `supplier_world` nor a simulator; an act ends on a fact (an
+  approval, a proposal) and never on an amount, and an amount in a goal file is a liking; and a
+  step resting on a price states its amount with a margin holding on every day, and asserts its
+  premise on the plans of its own run. Ch 2's suite of the Planner against the simulators keeps
+  fixed dates and reads the simulated world. Every long-running service carries
+  `restart: on-failure` from ch 1, in the chapters' compose files and in the shared fragments
+  (this is not a book on operations). A component
   ending its process on a stopped delivery loop (Subscription Mechanics, above) therefore
   comes back by itself. The policy is never put on a one-shot service (a `<component>-prepare`
   step, a demo script): a failing one-shot service would otherwise run again without end.
@@ -2045,8 +2076,9 @@ sent no context size, and a proposing request is cut with no error.
   `compose.yaml` and the shared fragments and fails where a long-running service lacks the
   policy or a one-shot service carries it.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
-  image with the three shared packages, used by demo scripts, the replay script, the suites
-  of `travel_agency` and `supplier_world`, and chapter-level tests; and
+  image with the three shared packages and LiteLLM (the model client of ch 4's customer
+  script), used by demo scripts, the replay script, the suites of `travel_agency` and
+  `supplier_world`, and chapter-level tests; and
   `agentic_eda.Dockerfile`, the image with the library alone and its `adk` extra, used by
   the library's suite.
 * `.env` at the repository root: one required file of reader configuration for the whole
@@ -2084,9 +2116,13 @@ sent no context size, and a proposing request is cut with no error.
      phase. A step needing the container runtime (a second replica, a paused container, a
      line of a component's log) is a line of the script between two phases. No container is
      handed the Docker socket, and the library has no fault switch.
-  ** The tests stand in for the customer channel, as the demo scripts do. They load the
-     simulator's rules, publish and read through the port, and read the store and the audit
-     record. A request no rule answers is refused by the simulator and listed for the test.
+  ** Through ch 3 the tests take the customer channel's place, as the demo scripts do. From
+     ch 4 the chat channel is a component of the stack, and the tests reach the system
+     through its HTTP routes, and through the port only where a test needs a redelivery, a
+     backlog under one id, or a trip opened by a script. They load the simulator's rules,
+     read through the port, the store, and the audit record, and publish through the port
+     where the chapter allows it. A request
+     answered by no rule is refused by the simulator and listed for the test.
   ** What a gate on Kafka cannot make happen every time is tested where it can be forced:
      the version conflict of two replicas on a PostgreSQL store with two activators (the
      library's PostgreSQL suite), and the delivery loop's exit in a served process (the

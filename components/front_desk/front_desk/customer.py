@@ -1,0 +1,55 @@
+"""The `Customer`, the Front Desk's aggregate: identity, contact, standing preferences, the count
+of the customer's messages, and the pending selection. It holds no conversation: each message
+is a state of its own (`messages.py`).
+
+Anna and David are seeded by the preparation step (`prepare.py`) before any replica starts;
+nothing else creates a `Customer`.
+"""
+
+from typing import Annotated
+
+from pydantic import BaseModel, Field
+
+
+class PendingSelection(BaseModel):
+    """An option restated to the customer and awaiting the customer's confirmation."""
+
+    trip_id: int
+    proposal: int = Field(description="The proposal's number within the trip.")
+    rank: int = Field(description="The option's rank in the proposal.")
+    restatement_seq: int = Field(description="The `seq` of the message restating the option.")
+
+
+class Customer(BaseModel):
+    schema_version: int = 1
+    customer_id: int
+    full_name: str
+    web_account_id: str
+    email: str
+    phone: str
+    preferences: list[Annotated[str, Field(max_length=200)]] = Field(default=[], max_length=50)
+    message_count: int = Field(
+        default=0,
+        description="The number of messages stored for the customer: each new message takes "
+        "the next number as its `seq`.",
+    )
+    pending_selection: PendingSelection | None = None
+
+
+# The two registered accounts, in the order seeded: on a new database Anna is 1 and David is 2.
+SEEDED = (
+    Customer(
+        customer_id=1,
+        full_name="Anna Morales",
+        web_account_id="anna",
+        email="anna.morales@example.com",
+        phone="+14155550101",
+    ),
+    Customer(
+        customer_id=2,
+        full_name="David Chen",
+        web_account_id="david",
+        email="david.chen@example.com",
+        phone="+14155550102",
+    ),
+)
