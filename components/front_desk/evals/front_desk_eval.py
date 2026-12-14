@@ -77,8 +77,8 @@ SCRIPTED = "front-desk"  # the scripted model's name, after `openai/`
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "be46bd688c593829453589ebbae8b10a82cea288ff037ecb8bad3a8628c2ff0f"
-TOOLS_SHA256 = "4c4eede1eaf5b08e9d065e65906ac9d0be5492e544a17016705e5cca07abc698"
+PROMPT_SHA256 = "4e139d724ba76bba545bebb170ac717c8a87ad7a6678a3755d7bf1d408fc4da3"
+TOOLS_SHA256 = "8fb0387176cca16e694987efac6adb4bcb216b2ba6645f781dc09e23ebfc1dfb"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one run may add.

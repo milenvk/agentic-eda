@@ -677,3 +677,43 @@ def test_a_party_named_by_the_customers_word_for_it_is_accepted():
         )
 
         assert verdict["content"] is True, (case_id, renamed, verdict["differences"])
+
+
+# --- the firmness of each limit stated by a case
+
+# A limit said plainly is firm; a hedge makes it soft; a limit in force given a new amount alone
+# keeps its firmness. Each case stating a limit, its ends as its reference holds them.
+FIRMNESS = {
+    "A4": [("at_least", False), ("at_most", True)],  # "between ...", "an absolute maximum"
+    "B1": [("at_most", False)],  # a new amount alone, the budget in force soft
+    "C1": [("at_most", True)],  # "Please keep the Seville hotel under 900 euros."
+    "C2": [("at_most", False)],  # "... if we can."
+    "C3": [("at_most", True)],  # "keep that one under 600 dollars."
+    "C4": [("at_most", False)],  # "... if we can."
+}
+
+
+def stated_ends(case: Case) -> list[tuple[str, bool]]:
+    """Each end of a budget of the case's references not held so by its trip before the turn,
+    with its firmness."""
+    found = []
+    for expected in case.expects:
+        if expected.requirements is None:
+            continue
+        held = FIXTURES[expected.trip].requirements.budgets if expected.trip else []
+        for budget in expected.requirements.budgets:
+            for end in ("at_most", "at_least"):
+                limit_ = getattr(budget, end)
+                kept = any(
+                    each.covers == budget.covers and getattr(each, end) == limit_ for each in held
+                )
+                if limit_ is not None and not kept:
+                    found.append((end, limit_.firm))
+    return sorted(found)
+
+
+def test_every_limit_stated_by_a_case_is_firm_where_said_plainly_and_soft_where_hedged():
+    from front_desk_cases import CASES
+
+    stating = {case.id: stated_ends(case) for case in CASES if stated_ends(case)}
+    assert stating == FIRMNESS

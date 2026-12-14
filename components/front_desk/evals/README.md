@@ -127,17 +127,18 @@ count is comparable only with another count from the same day, on the same build
 
 ## What a run costs
 
-Estimated on 14 December 2026 from the requests of the dry run (a turn of two to three
-requests, each of 33,400 to 43,600 bytes, the prompt and the twelve tool schemas among them):
-about 0.36 USD for the 132 runs on Claude Haiku 5.5, and at most about 0.89 USD, at 0.10 USD a
-million input tokens and 0.50 USD a million output tokens.
+Measured on 14 December 2026, on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD
+a million input tokens and 0.50 USD a million output tokens. A turn of the 44 cases took 2.3
+requests (1 to 4), each of 33,400 to 44,100 bytes, the prompt and the twelve tool schemas among
+them: 29,100 input and 620 output tokens, 3.8 seconds, and about 0.32 cents. The 132 runs cost
+0.42 USD; with the 36 runs of the blind cases, 0.56 USD for 168 runs, in about 13 minutes, the
+builds of the test image among them.
 
-The "at most" assumes 1,000 output tokens a turn, a figure not yet measured. The runner sends
-no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5 then reasons by
-default, its reasoning billed as output tokens, up to the Front Desk's limit of 16,000 tokens a
-request. At 2,000 output tokens a request, three requests a turn, the 132 runs cost at most
-about 1.22 USD. With `--cap`, the runner sums the cost of the runs recorded in the file from
-their tokens, prints the sum after each run, and stops before a run when the sum and one turn
-at the limit of ten requests (about 0.025 USD) would pass the cap. Running a few cases first
+The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
+then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of
+16,000 tokens a request. A measured turn used 2,187 output tokens at the
+most. With `--cap`, the runner sums the cost of the runs recorded in the file from their tokens,
+prints the sum after each run, and stops before a run when the sum and one turn at the limit of
+ten requests (about 0.025 USD) would pass the cap. Running a few cases first
 (`--cases A1,B1,D1,G1 --runs 1`, with the same label and file) measures the output tokens, and
 the whole command, with the same label and file, then runs the rest.

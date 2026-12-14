@@ -450,6 +450,38 @@ async def test_the_line_of_a_change_tells_the_part_not_sent(talking, trips, call
     )
 
 
+@pytest.mark.parametrize(
+    "calls, line",
+    [
+        (
+            [
+                call("change_trip", trip=REFERENCE, reason="Later.", wishes="Flights after ten."),
+                call("reject_proposal", proposal_reference=FIRST, reason="Too early."),
+            ],
+            f"Passed on to the booking desk: your change of trip {REFERENCE}.",
+        ),
+        (
+            [
+                call("reject_proposal", proposal_reference=FIRST, reason="Too early."),
+                call("change_trip", trip=REFERENCE, reason="Later.", wishes="Flights after ten."),
+            ],
+            f"Passed on to the booking desk: your rejection of proposal {FIRST}.",
+        ),
+    ],
+)
+async def test_a_rejection_and_a_change_of_one_trip_leave_the_lines_of_code_unchanged(
+    talking, trips, calls, line
+):
+    """The second of a rejection and a change of one trip stages nothing; the line of
+    the request staged is written as before, with no note of the call refused."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    said = f"Not these, flights after ten, and take option 1 of {FIRST}."
+    _, refused, _ = await turn(talking, said, "chat-1", *calls, propose(1))
+
+    assert "error" in refused
+    assert last_reply(talking) == f"{line}\n\n{RESTATED_1}"
+
+
 async def test_no_answer_of_a_confirm_then_a_propose_of_that_option_is_an_error(talking, trips):
     """The prompt reads an answer under "error" as nothing passed on: after `confirm_selection`,
     `propose_selection` of the option confirmed answers under another key, and so does a second

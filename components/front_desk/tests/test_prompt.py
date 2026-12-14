@@ -141,14 +141,23 @@ TRIP_RULES = [
     "lists, and is no word of `wishes`.",
     "`written_by` is the name of the party the customer belongs to. Leave it out where the "
     "customer is no party of the trip.",
-    "Mark an end firm only where the customer's words make it so.",
+    'An end said plainly, as a bound not to pass ("at most", "no more than", "a maximum", "not '
+    'above"), is firm. An end said with a hedge ("ideally", "if possible", "preferably", '
+    '"roughly") is soft, whatever bound it names. A limit in force given a new amount alone, '
+    "with no word on how strict it is, keeps its firmness, as `get_trip` shows it.",
     "A limit changing a budget in force is stated for that budget's own coverage, as "
     "`get_trip` shows it",
     "A currency not named is the currency of the trip's budgets in force; ask for it where the "
     "trip holds no budget, or budgets in two currencies.",
     "Where the tool's result names a budget dropped by a removal, tell the customer which.",
-    'A "no" meant to last, about what the trip should be, is a change stating the customer\'s '
-    'words in `wishes`; a "no" about these options alone is a rejection (`reject_proposal`).',
+    'A "no" to a proposal\'s options saying what the trip should be (a time of day, a kind of '
+    "place to stay, an area, or anything else still wanted after these options) is a change: "
+    '`change_trip`, stating the customer\'s words in `wishes`. A "no" about these options alone, '
+    "saying nothing of what is wanted, is a rejection: `reject_proposal`. Never call both for "
+    "one trip in one turn: the change already brings new options.",
+    'A "no" to the options of a proposal saying nothing of what is wanted, asking only for other '
+    "options of the same trip: `reject_proposal`, with the proposal's reference and the "
+    "customer's reason in the customer's words.",
     "Name an item by its number only where `get_trip` shows that item.",
     "Tell the customer which items left, as the tool's result names them.",
     "A suggestion offered with a proposal or a question, taken by the customer as it was "
@@ -169,6 +178,20 @@ TRIP_RULES = [
 @pytest.mark.parametrize("rule", TRIP_RULES)
 def test_the_prompt_holds_each_rule_of_the_trip_tools(rule):
     assert words(rule) in words(prompts.text("front_desk"))
+
+
+# The rules replaced by the tools' descriptions: the firmness of a limit read from the words
+# alone, and a "no" meant to last told from a rejection without the rule on calling both.
+REPLACED = [
+    "Mark an end firm only where the customer's words make it so.",
+    'A "no" meant to last, about what the trip should be, is a change stating',
+    'A "no" to the options of a proposal, asking for other options of the same trip:',
+]
+
+
+@pytest.mark.parametrize("rule", REPLACED)
+def test_the_prompt_holds_no_rule_replaced(rule):
+    assert words(rule) not in words(prompts.text("front_desk"))
 
 
 def test_the_prompt_holds_no_other_word_for_a_party_and_numbers_no_budget():

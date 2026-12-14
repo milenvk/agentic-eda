@@ -24,7 +24,9 @@ The trip tools compose a trip's requirements with the Front Desk's own code
 (`requirements.py`), and pass the customer's words about wishes onto the request as said. A
 turn stages at most one change request a trip: a second `change_trip` call for a trip starts
 from the request staged by the first and replaces it, and any other second call for that trip
-stages nothing and says what was not sent. A `change_trip` call stating no change stages
+stages nothing and says what was not sent. Nor does a turn stage both a rejection and a change
+request for one trip, since either brings new options: the second of the two stages nothing,
+and its answer names the request staged. A `change_trip` call stating no change stages
 nothing, since a change accepted on an approved trip reopens it.
 
 A selection takes two of the customer's messages (`selection.py`). `propose_selection` makes
@@ -116,6 +118,15 @@ class Turn:
     def change_of(self, request: EventContract) -> "Change | None":
         """The change staged as `request`, or None for a request of another kind."""
         found = [change for change in self.changes.values() if change.request is request]
+        return found[0] if found else None
+
+    def rejection_of(self, trip_id: int) -> ProposalRejectionRequested | None:
+        """The rejection staged by the turn for a proposal of the trip, or None."""
+        found = [
+            request
+            for request in self.staged
+            if isinstance(request, ProposalRejectionRequested) and request.trip_id == trip_id
+        ]
         return found[0] if found else None
 
     def generated(self, name: str) -> str:
@@ -451,7 +462,9 @@ async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
 @tools.tool(sequential=True)
 async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason: str) -> dict:
     """Reject every option of a proposal, so that the booking desk proposes others for the same
-    trip. For a "no" about these options alone: a wish meant to last is new words for the trip.
+    trip. Only for a "no" about these options alone, saying nothing of what is wanted: a "no"
+    saying what the trip should be is a change_trip stating the customer's words in wishes, and
+    a turn never calls both for one trip.
 
     Args:
         proposal_reference: The proposal's reference: its trip's reference, a dash, and the
@@ -462,6 +475,15 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
     found = await named_proposal(turn, proposal_reference)
     if isinstance(found, dict):
         return found
+    named = reference.proposal_reference(found.trip_id, found.number)
+    held = turn.changes.get(found.trip_id)
+    if held is not None:
+        return {
+            "error": f"A change request for trip {reference.trip_reference(found.trip_id)} is "
+            f"staged in this turn already: {described(held)}. The change already brings new "
+            f"options, so the rejection of proposal {named} was not passed on, and none is "
+            "needed."
+        }
     turn.staged.append(
         ProposalRejectionRequested(
             trip_id=found.trip_id,
@@ -470,7 +492,6 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
             reason=reason,
         )
     )
-    named = reference.proposal_reference(found.trip_id, found.number)
     return {
         "passed_on": f"The rejection of proposal {named} is passed on to the booking desk, with "
         "the reason. Its answer, other options or a question, arrives in a later message."
@@ -661,7 +682,9 @@ async def change_trip(
     written_by: str | None = None,
 ) -> dict:
     """Change a trip: every change asked in the customer's message, in one call, each kind in
-    its own list, the other lists left empty. The tool applies them to the trip in force, in a
+    its own list, the other lists left empty. A "no" to a proposal's options saying what the
+    trip should be is a change, stating the customer's words in wishes, never beside a
+    reject_proposal for the trip: the change already brings new options. The tool applies them to the trip in force, in a
     fixed order: the removals (a party removed leaves every item, and an item left with no
     party leaves with it), the parties added, the items added, then the moves, the windows,
     the rooms and the budgets. An item keeps its number, and with it its wishes, when it is
@@ -721,6 +744,10 @@ async def change_trip(
     )
     if not said and not any(vars(edits).values()):
         return {"error": NO_CHANGE}
+    rejected = turn.rejection_of(trip_id)
+    if rejected is not None:
+        not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
+        return after_rejection(rejected, not_sent)
     held = turn.changes.get(trip_id)
     if held is not None and held.taken is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
@@ -728,7 +755,7 @@ async def change_trip(
         if any(vars(edits).values()):
             told.append(f'the changes asked beside the suggestion "{held.taken}"')
         held.not_sent.append(" and ".join(told))
-        return one_request(trip_id, f'the suggestion "{held.taken}" taken', not_sent)
+        return one_request(trip_id, described(held), not_sent)
     if held is not None:
         start = held.then
     else:
@@ -801,6 +828,30 @@ def one_request(trip_id: int, staged: str, not_sent: str) -> dict:
     }
 
 
+def after_rejection(rejected: ProposalRejectionRequested, not_sent: str) -> dict:
+    """The answer of a change call for a trip whose proposal's rejection is staged in this turn
+    already: the rejection brings new options, and a turn stages no change beside it."""
+    named = reference.proposal_reference(rejected.trip_id, rejected.proposal)
+    return {
+        "error": f"The rejection of proposal {named} is staged in this turn already, with the "
+        f'reason "{rejected.reason}". The rejection already brings new options for trip '
+        f"{reference.trip_reference(rejected.trip_id)}, and a turn stages no change of a trip "
+        f"beside a rejection of its proposal. Nothing of this call was passed on: not sent are "
+        f"{not_sent}. Tell the customer which part was not sent, to be said again once the "
+        "booking desk has answered."
+    }
+
+
+def described(held: Change) -> str:
+    """The change request staged for a trip, in words for a tool message."""
+    if held.taken is not None:
+        return f'the suggestion "{held.taken}" taken'
+    staged = f'the change "{held.request.reason}"'
+    if held.request.preferences:
+        staged += f', with the words "{held.request.preferences}"'
+    return staged
+
+
 @tools.tool(sequential=True)
 async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion: int) -> dict:
     """Take one suggestion of the trip's latest proposal, or of its open question, as the
@@ -816,15 +867,13 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     if trip_id is None:
         return no_reference(trip_reference)
     turn = ctx.deps
+    rejected = turn.rejection_of(trip_id)
+    if rejected is not None:
+        return after_rejection(rejected, f"suggestion {suggestion} of the list")
     held = turn.changes.get(trip_id)
     if held is not None:
-        staged = f'the suggestion "{held.taken}" taken'
-        if held.taken is None:
-            staged = f'the change "{held.request.reason}"'
-            if held.request.preferences:
-                staged += f', with the words "{held.request.preferences}"'
         held.not_sent.append(f"your choice of suggestion {suggestion}")
-        return one_request(trip_id, staged, f"suggestion {suggestion} of the list")
+        return one_request(trip_id, described(held), f"suggestion {suggestion} of the list")
     try:
         read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
     except LookupError:

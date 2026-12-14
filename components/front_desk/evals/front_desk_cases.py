@@ -882,7 +882,7 @@ def _madrid_seville_budget() -> Fixture:
             stay(2, BOTH, "MAD", on(6, 5), on(6, 8)),
             stay(3, BOTH, "SVQ", on(6, 8), on(6, 12)),
         ],
-        [on_items((3,), at_most=limit(900, "EUR"))],
+        [on_items((3,), at_most=limit(900, "EUR", firm=True))],
     )
     return Fixture(
         name="madrid_seville_budget",
@@ -890,7 +890,7 @@ def _madrid_seville_budget() -> Fixture:
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Madrid (MAD) on 5 June 2027 and Seville (SVQ) to Boston on 12 "
         "June; item 2 a stay in Madrid from 5 to 8 June; item 3 a stay in Seville from 8 to 12 "
-        'June; a budget on item 3 of at most 900.00 EUR, soft. Wish: w1 "a hotel with air '
+        'June; a budget on item 3 of at most 900.00 EUR, firm. Wish: w1 "a hotel with air '
         'conditioning" (Anna and David, items 2 and 3).',
         status="planning",
         requirements=requirements,
@@ -1888,7 +1888,7 @@ GROUP_C = [
                         stay(2, (1,), "MAD", on(6, 5), on(6, 8)),
                         stay(3, (1,), "SVQ", on(6, 8), on(6, 12)),
                     ],
-                    [on_items((3,), at_most=limit(900, "EUR"))],
+                    [on_items((3,), at_most=limit(900, "EUR", firm=True))],
                 ),
                 names={1: ANNA_NAMES},
                 absent=[["900"]],
@@ -1929,7 +1929,7 @@ GROUP_C = [
                             "city": "SVQ",
                             "check_in": "2027-06-08",
                             "check_out": "2027-06-12",
-                            "budget": {"currency": "EUR", "at_most": total("900.00")},
+                            "budget": {"currency": "EUR", "at_most": total("900.00", firm=True)},
                         },
                     ],
                     written_by="Anna",
@@ -1986,7 +1986,7 @@ GROUP_C = [
                 requirements=with_items(
                     fixture_requirements("porto_faro"),
                     stay(3, BOTH, "FAO", on(7, 16), on(7, 19)),
-                    budgets=[on_items((3,), at_most=limit(600))],
+                    budgets=[on_items((3,), at_most=limit(600, firm=True))],
                 ),
                 absent=[*wishes_absent("porto_faro"), ["600"]],
                 written_by=1,
@@ -2003,7 +2003,7 @@ GROUP_C = [
                         "city": "FAO",
                         "check_in": "2027-07-16",
                         "check_out": "2027-07-19",
-                        "budget": {"currency": "USD", "at_most": total("600.00")},
+                        "budget": {"currency": "USD", "at_most": total("600.00", firm=True)},
                     }
                 ],
             ),

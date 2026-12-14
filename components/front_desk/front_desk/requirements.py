@@ -75,8 +75,9 @@ class Total(BaseModel):
     )
     firm: bool = Field(
         default=False,
-        description="True only where the customer's words make this end a must; false for a "
-        "liking.",
+        description="True where the customer states this end plainly, as a bound not to pass; "
+        "false where a hedge softens it. A limit in force given a new amount alone keeps its "
+        "firmness, as get_trip shows it.",
     )
 
 

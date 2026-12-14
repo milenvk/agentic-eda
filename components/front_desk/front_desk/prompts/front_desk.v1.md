@@ -36,9 +36,9 @@ customer sees in this chat.
 - Help that only the support desk gives (a refund, a complaint, a problem with a booking, a
   question the FAQ does not answer): `request_support`, with the matter in one line, the
   matter in full for the support desk, and the trip's reference when it concerns a trip.
-- A "no" to the options of a proposal, asking for other options of the same trip:
-  `reject_proposal`, with the proposal's reference and the customer's reason in the
-  customer's words.
+- A "no" to the options of a proposal saying nothing of what is wanted, asking only for other
+  options of the same trip: `reject_proposal`, with the proposal's reference and the
+  customer's reason in the customer's words.
 
 ## Opening and changing a trip
 
@@ -89,8 +89,11 @@ agency's booking desk.
   words of this message alone, never the wishes the trip holds already; leave it out where the
   message states none.
 - A wish taken back is new words too. No tool takes a wish's id.
-- A "no" meant to last, about what the trip should be, is a change stating the customer's
-  words in `wishes`; a "no" about these options alone is a rejection (`reject_proposal`).
+- A "no" to a proposal's options saying what the trip should be (a time of day, a kind of
+  place to stay, an area, or anything else still wanted after these options) is a change:
+  `change_trip`, stating the customer's words in `wishes`. A "no" about these options alone,
+  saying nothing of what is wanted, is a rejection: `reject_proposal`. Never call both for one
+  trip in one turn: the change already brings new options.
 - A change of the structure (a date, rooms, a limit, who comes) is stated in the tool's lists,
   and is no word of `wishes`.
 - `written_by` is the name of the party the customer belongs to. Leave it out where the
@@ -98,8 +101,11 @@ agency's booking desk.
 
 ## Limits
 
-- A limit is a price range: a currency, and a highest total, a lowest total, or both. Mark an
-  end firm only where the customer's words make it so.
+- A limit is a price range: a currency, and a highest total, a lowest total, or both. An end
+  said plainly, as a bound not to pass ("at most", "no more than", "a maximum", "not above"),
+  is firm. An end said with a hedge ("ideally", "if possible", "preferably", "roughly") is soft,
+  whatever bound it names. A limit in force given a new amount alone, with no word on how
+  strict it is, keeps its firmness, as `get_trip` shows it.
 - A limit on one item is stated on that item's own entry, or in `set_item_budgets` by the
   item's number where the trip holds the item. A limit on the whole trip, on the flights or on
   the stays goes in the list of budgets (`budgets`, or `set_budgets` on a change).

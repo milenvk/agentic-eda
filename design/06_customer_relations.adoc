@@ -1000,7 +1000,10 @@ trip already holding a request staged in the turn (`take_suggestion` after eithe
 `change_trip` after `take_suggestion`) stages nothing and returns a tool message naming the
 request staged and the part not sent, and the model tells the customer which part to say again
 once the Booking agent has answered. So no word of the customer and no withdrawn id of a
-suggestion is left out of a request without the customer being told.
+suggestion is left out of a request without the customer being told. Nor does a turn stage both
+a rejection of a trip's proposal (`booking.ProposalRejectionRequested`) and a change request for
+that trip, since either brings new options: the second of the two stages nothing and returns a
+tool message naming the request staged.
 
 A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
 request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
