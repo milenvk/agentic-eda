@@ -16,8 +16,9 @@ reading to the selection restated just before:
 1. the `Customer` loaded at the start of the turn held a pending selection;
 2. the restatement is the last message sent by the Front Desk to the customer;
 3. the turn called no `propose_selection`;
-4. the customer's message was sent after the restatement was saved: its `created_at`, the time
-   stamped by its channel, is later than the restatement's.
+4. the customer's message was sent after the restatement was saved: it was stored after the
+   restatement, its `seq` above the restatement's, and its `created_at`, the time stamped by
+   its channel, is later than the restatement's.
 """
 
 from dataclasses import dataclass
@@ -29,9 +30,11 @@ from travel_agency.reference import proposal_reference
 from . import notifications
 from .customer import PendingSelection
 
+# The restatement's closing sentence speaks of this choice alone: a restating turn may pass on
+# other requests, each told in a line before the restatement.
 CONFIRMING = (
-    "Answer yes in your next message to pass this choice on to the booking desk. Nothing is "
-    "passed on before then."
+    "Answer yes in your next message to pass this choice on to the booking desk. This choice "
+    "is not passed on before then."
 )
 
 
@@ -79,18 +82,21 @@ def restatement(reference: str, option: TripItinerary, at: datetime) -> str:
 
 
 def refusal(
-    held: PendingSelection | None, proposed: bool, last_sent: dict | None, sent: datetime
+    held: PendingSelection | None,
+    proposed: bool,
+    last_sent: dict | None,
+    sent: datetime,
+    seq: int,
 ) -> str | None:
     """Why the customer's message confirms nothing, for the model; None where the four
     conditions hold. `held` is the pending selection of the `Customer` loaded at the start of
     the turn, `proposed` whether the turn called `propose_selection`, `last_sent` the last
-    message sent by the Front Desk to the customer, as stored, and `sent` the `created_at` of
-    the customer's message."""
+    message sent by the Front Desk to the customer, as stored, and `sent` and `seq` the
+    `created_at` and the `seq` of the customer's message."""
     if proposed:  # the third condition
         return (
-            "propose_selection was called in this turn, so the customer has not seen its "
-            "restatement yet, and nothing was passed on. The customer confirms it in the next "
-            "message."
+            "propose_selection was called in this turn, so nothing was passed on: a selection "
+            "is confirmed in the message after its restatement."
         )
     if held is None:  # the first condition
         return (
@@ -108,7 +114,9 @@ def refusal(
             f"The agency sent the customer another message after the restatement of {named}, "
             f"so the customer's message may answer that one, and nothing was passed on. {restate}"
         )
-    if sent <= datetime.fromisoformat(last_sent["created_at"]):  # the fourth condition
+    # The fourth condition: a message stored before the restatement was written before it,
+    # whatever the two clocks read.
+    if seq < held.restatement_seq or sent <= datetime.fromisoformat(last_sent["created_at"]):
         return (
             f"The customer's message was sent before the restatement of {named} was saved, so "
             f"it confirms nothing, and nothing was passed on. {restate}"

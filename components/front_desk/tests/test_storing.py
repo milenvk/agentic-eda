@@ -1,12 +1,16 @@
 """The storing activation, on in-memory ports with the model turn left out: a customer's chat
 message becomes a `Message` with the next `seq`, the event's `time` and its correlation id, and
 `ChatCustomerReceived` answers it; a message delivered again is stored once and answered once;
-and a storing refused at its commit runs again and stores the message once, under the
-next `seq` of the committed `Customer`.
+a storing refused at its commit runs again and stores the message once, under the
+next `seq` of the committed `Customer`; and a message whose event holds no time with an offset
+is a poison pill, since it fails the same way on every delivery.
 """
 
+import pytest
+from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.publishing import derived_id
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
+from front_desk import app as served
 
 RECEIVED = "customer.ChatCustomerReceived"
 
@@ -105,3 +109,23 @@ async def test_a_storing_refused_at_its_commit_runs_again_and_stores_the_message
     (customer, _) = await desk.customer(ANNA)
     assert customer["message_count"] == 2
     assert desk.broker.failed == [] and desk.broker.poisoned == []
+
+
+@pytest.mark.parametrize("time", [{"time": "2027-02-01T09:30:00"}, {}], ids=["no offset", "none"])
+async def test_a_message_whose_event_holds_no_time_with_an_offset_is_a_poison_pill(desk, time):
+    event = WireEvent(
+        id="chat-of-no-time",
+        type="customer.ChatCustomerSent",
+        source="ChatChannel",
+        correlationid="chat-of-no-time",
+        partitionkey=str(ANNA),
+        data={"customer_id": ANNA, "client_msg_id": "c1", "text": "Hello."},
+        **time,
+    )
+
+    with pytest.raises(PoisonPill):
+        await served.activator.activate(event)
+
+    assert desk.messages(ANNA) == []
+    (customer, _) = await desk.customer(ANNA)
+    assert customer["message_count"] == 0

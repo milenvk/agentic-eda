@@ -86,7 +86,8 @@ async def complete(messages: list[ModelMessage], info: AgentInfo) -> ModelRespon
         )
         for call in answer.tool_calls or []
     ]
-    if answer.content:
+    # A reply of spaces alone is no reply: with no part, PydanticAI asks the model again.
+    if answer.content and answer.content.strip():
         parts.append(TextPart(content=answer.content))
     return ModelResponse(parts=parts, model_name=named)
 

@@ -1,12 +1,17 @@
 """The Front Desk's handler: one coroutine, dispatching on the class of the event activating it.
 
 - A customer's chat message is stored, as a `Message` with the next `seq`, and answered by
-  `ChatCustomerReceived`, so that the message is in the store before any model runs.
+  `ChatCustomerReceived`, so that the message is in the store before any model runs. An event
+  whose `time` is missing or holds no offset is a poison pill: it fails the same way on every
+  delivery.
 - `ChatCustomerReceived` is handled by the model turn: the stored message is answered with the
   window of the conversation, and the reply is stored as an outbound `Message` with the next
   `seq` and published as `ChatFrontDeskSent`, followed by the requests staged by the turn. A
-  turn restating a selection replies with code's restatement, and records the pending
-  selection with the restatement's `seq`.
+  turn restating a selection replies with code's restatement, after one line of code's own
+  for each other request staged by the turn, and records the pending selection with the
+  restatement's `seq`. An event naming a `seq` with no stored message, or a message of the
+  Front Desk, is a poison pill; one naming a message stored beyond the window's read fails
+  plainly, and is delivered again.
 - A fact of another context is told on the channel of the customer's message starting its
   workflow, found by the routing lookup, as one outbound `Message` and its `*FrontDeskSent`
   event. A workflow started by no stored message (a trip opened by a script) is told on no
@@ -22,13 +27,23 @@ from datetime import UTC, date, datetime
 
 from agentic_eda import eda
 from agentic_eda.activator import Activation
+from agentic_eda.broker import PoisonPill
 from agentic_eda.contracts import EventContract
 from agentic_eda.state_view import StateView
+from travel_agency.events.booking import (
+    OptionSelectionRequested,
+    ProposalRejectionRequested,
+    TripChangeRequested,
+    TripRequested,
+)
 from travel_agency.events.customer import (
     ChatCustomerReceived,
     ChatCustomerSent,
     ChatFrontDeskSent,
 )
+from travel_agency.events.destination import InspirationRequested
+from travel_agency.events.support import SupportRequested
+from travel_agency.reference import proposal_reference, trip_reference
 
 from . import agent, history, notifications
 from .customer import Customer, PendingSelection
@@ -76,14 +91,20 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     customer's name, and stages the reply, taking the next `seq` and the time read now: so the
     `created_at` of a restatement is read after the turn's last model request, and read again
     on a rerun. Where the turn restated a selection, the reply is code's restatement, and the
-    pending selection is recorded with its `seq`. At the limit of model requests, code's
-    sentence is the reply, nothing staged by the turn is sent, and the pending selection is put
-    back as it stood before the turn. A model call that raises fails the activation, and the
-    event is delivered again: the message is stored already.
+    pending selection is recorded with its `seq`; each other request staged by the turn is
+    told in a line before the restatement, since the model's words are not sent. At the limit
+    of model requests, code's sentence is the reply, nothing staged by the turn is sent, and
+    the pending selection is put back as it stood before the turn. A model call that raises
+    fails the activation, and the event is delivered again: the message is stored already. An
+    event naming a `seq` with no stored message, or a message of the Front Desk, is a poison
+    pill.
     """
     customer: Customer = activation.state
     count = customer.message_count
-    window = await history.window(opened.messages, customer.customer_id, request.seq, count)
+    try:
+        window = await history.window(opened.messages, customer.customer_id, request.seq, count)
+    except LookupError as missing:
+        raise PoisonPill(f"{activation.event.type} {activation.event.id}: {missing}") from missing
     (own,) = [message for message in window if message["seq"] == request.seq]
     pending = copy.deepcopy(customer.pending_selection)
     turn_deps = agent.Turn(
@@ -93,6 +114,7 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
         anchor=activation.event.id,
         day=day_of(own),
         sent=datetime.fromisoformat(own["created_at"]),
+        seq=request.seq,
         earliest=window[0]["seq"],
         count=count,
         held=copy.deepcopy(pending),
@@ -103,7 +125,8 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
         reply, staged, restated = AT_THE_LIMIT, [], None
         customer.pending_selection = pending
     elif restated is not None:
-        reply = restated.text
+        told = [passed_on(each, turn_deps.change_of(each)) for each in staged]
+        reply = "\n\n".join(["\n".join(told), restated.text] if told else [restated.text])
     message = stage(
         activation,
         channel="chat",
@@ -123,6 +146,54 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     activation.answer(sent, *staged)
 
 
+def passed_on(request: EventContract, change: agent.Change | None = None) -> str:
+    """The line telling the customer of a request staged by a restating turn, written by code:
+    the turn's reply is code's restatement, and the model's words telling the request are not
+    sent. `change` holds the notes of the tools' answers about a change, told in its line."""
+    match request:
+        case OptionSelectionRequested():
+            named = proposal_reference(request.trip_id, request.proposal)
+            told = f"the booking desk: your choice of option {request.rank} of proposal {named}"
+        case ProposalRejectionRequested():
+            named = proposal_reference(request.trip_id, request.proposal)
+            told = f"the booking desk: your rejection of proposal {named}"
+        case TripChangeRequested():
+            told = f"the booking desk: your change of trip {trip_reference(request.trip_id)}"
+        case TripRequested():
+            told = "the booking desk: your request for a new trip"
+        case SupportRequested():
+            told = "the support desk: your request for help"
+        case InspirationRequested():
+            told = f"the destination desk: your request for ideas for a trip from {request.origin}"
+        case _:
+            raise TypeError(f"no line tells a {type(request).__name__}")
+    return " ".join([f"Passed on to {told}.", *(notes(change) if change else [])])
+
+
+def notes(change: agent.Change) -> list[str]:
+    """The notes of the tools' answers about a change, for the customer: the items and the
+    budgets leaving with it, the approved trip reopened by it, and each part not sent."""
+    said = []
+    if change.items_left:
+        said.append(f"Leaving the trip with it: {'; '.join(change.items_left)}.")
+    said += [
+        f"Dropped with it: the budget on {covered}, since no item covered by it is on the trip "
+        "any more."
+        for covered in change.budgets_left
+    ]
+    if change.reopens:
+        named = trip_reference(change.request.trip_id)
+        said.append(
+            f"Trip {named} was approved: this change reopens it, so you choose an option again "
+            "once the new options are proposed."
+        )
+    said += [
+        f"Not sent: {part}, to be said again once the booking desk has answered."
+        for part in change.not_sent
+    ]
+    return said
+
+
 def day_of(message: dict) -> date:
     """The day of a stored message: the date in UTC of its `created_at`."""
     return datetime.fromisoformat(message["created_at"]).astimezone(UTC).date()
@@ -130,7 +201,13 @@ def day_of(message: dict) -> date:
 
 def store(activation: Activation, request: ChatCustomerSent) -> None:
     """The customer's message, stored with the next `seq`, the event's `time` as stamped by the
-    chat channel, and the event's correlation id; then `ChatCustomerReceived`."""
+    chat channel, and the event's correlation id; then `ChatCustomerReceived`. An event whose
+    `time` is missing or holds no offset is a poison pill, since no message is stored without
+    the moment of its sending."""
+    time = request.attributes_.time
+    if time is None or time.utcoffset() is None:
+        event = activation.event
+        raise PoisonPill(f"{event.type} {event.id} holds no time with an offset: {time}")
     message = stage(
         activation,
         channel="chat",

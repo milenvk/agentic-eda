@@ -141,7 +141,10 @@ message of a known customer is one conversation turn.
     `id = derived_id("ChatChannel", f"{customer_id}:{client_msg_id}", "customer.ChatCustomerSent", 0)`,
     and sets the event's correlation id to that same derived id, so a message posted twice
     carries one correlation id under one event id, and the stored message and every fact of
-    its workflow hold one value.
+    its workflow hold one value. An id of a `ChatCustomerSent` is never shared by two
+    customers, whoever publishes it: the activator creates the stored message's row under an
+    id generated from the id of the event carrying it, so a second customer's message under
+    the same id is refused at every commit.
   - `WS /ws/chat?web_account_id=...`: Subscribes to `LiveRelay` channel `f"chat:{customer_id}"` and
     accepts inbound JSON frames with the same `{client_msg_id, text}` contract as `POST`.
 * **Broker subscriptions:** `customer.ChatFrontDeskSent` -> publishes the signal `{seq}` onto
@@ -367,7 +370,15 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   have turns of their own. It is sent the latest 20 messages up to its own (the read reaches
   back to the turn's own `seq` and 20 before it, so a backlog longer than 20 does not push the
   turn's own message out of the read), together with every message sent by the Front Desk
-  after it, such as a notification told meanwhile. When several messages are stored before the
+  after it, such as a notification told meanwhile. The window opens on a message of the
+  customer: the Front Desk's messages leading the 20 are left out, and where no message of the
+  customer stands before the turn's own among the 20, the window reaches back to the
+  customer's nearest earlier message, with every message between, only where that message
+  lies within twice the window (40 messages) before the turn's own; beyond that, the 20 stand
+  as they are, so the window opens on the turn's own message, and the earlier messages are
+  read on the model's asking. A message sent by the Front Desk after
+  the turn's own, told while it waited, stands just before it in the request, marked by code
+  as not seen by the customer when writing. When several messages are stored before the
   first is handled (a burst, or a Front Desk started on a backlog), each gets a turn of its
   own, in order, and none is answered or acted on twice. The tool `read_earlier_messages`
   returns the 20 messages before the earliest message already shown to the turn, so a long
@@ -1034,15 +1045,22 @@ before.
   item's number, what each pick breaks, its total, the wishes given up, and each soft limit
   passed with its amounts, its budget named from the limit's own coverage as the proposal's
   message names it: Outbound Channel Routing Matrix, What a proposal or a question tells), not
-  the model's words.
+  the model's words. A restating turn tells, before the restatement, each request staged in
+  it, in one line written by code for each; the line of a change carries the notes of the
+  tools' answers about it: the items and the budgets leaving with it, an approved trip
+  reopened, and each part of a later call for the trip not sent. `propose_selection` called
+  after `confirm_selection` in the same turn, for the option just confirmed, restates nothing,
+  and answers under a key other than `error`, since a tool's error tells the model that
+  nothing was passed on.
 * **`confirm_selection`** stages `booking.OptionSelectionRequested` only when all four hold:
   1. the `Customer` loaded at the start of this turn held a pending selection;
   2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
      customer;
   3. this turn called no `propose_selection`;
   4. the customer's message answered by this turn was sent after the restatement was saved:
-     the `time` of the event that carried it, stamped by its channel when the message arrived,
-     is later than the restatement's `created_at`. The condition is the same on chat, email,
+     it was stored after the restatement, its `seq` above the restatement's, and the `time` of
+     the event that carried it, stamped by its channel when the message arrived, is later than
+     the restatement's `created_at`. The condition is the same on chat, email,
      and SMS.
 +
 Both times of the fourth condition are pinned. An inbound message's `created_at` is the `time`
@@ -1072,7 +1090,9 @@ restate.
     second (the second condition).
   - "take option 2" and "yes" stored before the Front Desk handles the first: the turn of
     "take option 2" restates, and the turn of "yes" confirms nothing, because the "yes" was
-    sent before the restatement was saved (the fourth condition).
+    stored before the restatement, whatever the two clocks read (the fourth condition).
+  - After a turn at the limit, a held selection is confirmed only once it is restated again,
+    since code's sentence is then the last message sent (the second condition).
 * **What the check leaves:** The fourth condition is best effort. A "yes" sent in the moment
   between the restatement being saved and being shown to the customer still confirms, and the
   two times come from two clocks (the chat channel's and the Front Desk's). The exact variants
