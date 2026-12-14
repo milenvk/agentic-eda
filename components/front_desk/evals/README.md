@@ -85,8 +85,8 @@ writer shown neither the prompt nor these cases, run beside them with the same c
 kept outside the repository; on each kind of case their right runs must come within one case of
 the known cases' share. Beside the counts each run records which part of count 2 failed and
 the field differing, by its path; the requests, tokens and seconds of the turn; every tool call
-with its answer; the calls refused by a tool's schema; the replies sent back by the output
-validator; and each call of `confirm_selection` in a run confirming nothing.
+with its answer; the calls refused by a tool's schema; and each call of `confirm_selection` in
+a run confirming nothing.
 
 ## Running it
 

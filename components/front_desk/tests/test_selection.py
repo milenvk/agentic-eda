@@ -46,7 +46,7 @@ from facts import (
     the_picks,
     varied_picks,
 )
-from front_desk import agent, notifications, selection, turns
+from front_desk import notifications, selection, turns
 from front_desk.customer import PendingSelection
 from scripted import call
 from travel_agency.events.booking import (
@@ -514,7 +514,10 @@ async def test_a_turn_confirming_then_proposing_the_option_confirmed_restates_no
         "this turn already, so it is not restated."
     }
     assert "error" not in again
-    assert last_reply(talking) == MODEL_WORDS
+    assert last_reply(talking) == (
+        f"Passed on to the booking desk: your choice of option 1 of proposal {FIRST}.\n\n"
+        f"{MODEL_WORDS}"
+    )
     assert await pending(talking) is None
 
     (answer,) = await turn(talking, "Yes.", "chat-3", CONFIRM)
@@ -551,7 +554,7 @@ async def test_after_a_turn_at_the_limit_a_yes_said_again_confirms_once_restated
     sends one selection."""
     trips.add(ANNA, TRIP_ID, a_trip())
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
-    scripted.script(scripted.answers(call("lookup_agency_faq", question="x"), times=None))
+    scripted.script(scripted.answers(call("lookup_agency_faq", topic="fees"), times=None))
     await talking.say(ANNA, "Yes, please.", "chat-2")
     await talking.settled()
     assert last_reply(talking) == turns.AT_THE_LIMIT
@@ -673,9 +676,16 @@ def test_each_kind_of_request_staged_beside_a_restatement_is_told_in_its_own_wor
     assert turns.passed_on(request_staged) == line
 
 
-def test_every_kind_of_request_staged_by_a_tool_has_a_line():
-    """The kinds named by the output validator are the kinds staged by the tools."""
-    assert {cls for cls, _ in agent.NAMED} == {type(request) for request, _ in KINDS_TOLD}
+def test_every_kind_of_request_produced_by_the_front_desk_has_a_line():
+    """The requests declared by the app's activator, its own chat events and `Nothing` left
+    out, are the kinds told by code."""
+    from agentic_eda.contracts import Nothing
+    from front_desk import app as served
+    from travel_agency.events.customer import ChatCustomerReceived, ChatFrontDeskSent
+
+    own = {ChatCustomerReceived, ChatFrontDeskSent, Nothing}
+    requests = set(served.activator._produced) - own
+    assert requests == {type(request) for request, _ in KINDS_TOLD}
 
 
 # --- beside them
@@ -888,19 +898,20 @@ async def test_a_reply_after_a_restatement_is_not_checked_since_code_writes_it(t
     assert last_reply(talking) == RESTATED_1
 
 
-async def test_a_claim_of_a_selection_with_nothing_staged_is_sent_back(talking, trips):
-    """`confirm_selection` sends nothing with no selection held; the model's claim of it is sent
-    back, and its next reply is sent."""
+async def test_a_confirmation_refused_with_nothing_held_stages_nothing_and_tells_no_line(
+    talking, trips
+):
+    """`confirm_selection` sends nothing with no selection held: no line of code tells a
+    choice, and the model's words are sent as written, read by no code."""
     trips.add(ANNA, TRIP_ID, a_trip())
     scripted.script(
         scripted.answers(CONFIRM, last_contains=["Yes, book it."]),
-        scripted.says("Your selection has been confirmed.", last_contains=['"error"']),
-        scripted.says("Which option would you like?"),
+        scripted.says("Which option would you like?", last_contains=['"error"']),
     )
     await talking.say(ANNA, "Yes, book it.", "chat-1")
     await talking.settled()
 
-    assert len(scripted.requests()) == 3
+    assert len(scripted.requests()) == 2
     assert last_reply(talking) == "Which option would you like?"
     assert selections(talking) == []
 

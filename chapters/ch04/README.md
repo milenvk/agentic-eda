@@ -31,8 +31,8 @@ Where to read the code, in the chapter's order:
   declarations, and the two stores of one journal, the customers and their messages.
 - [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
   message stored, a message answered, and a fact of another context told.
-- [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent, its
-  twelve tools, and the output validator; with
+- [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
+  twelve tools; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
   requirements of a new trip or of a change composed by code, and
   [selection.py](../../components/front_desk/front_desk/selection.py), the restatement and

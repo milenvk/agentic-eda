@@ -569,16 +569,34 @@ async def test_a_call_refused_by_the_tools_schema_is_counted(scripted_model):
     assert counts(record)["content"] is True
 
 
-async def test_a_reply_sent_back_by_the_output_validator_is_counted(scripted_model):
+async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_counted_by_none(
+    scripted_model,
+):
+    """No code reads the model's words: the reply is sent as written, after one request, and the
+    record holds no count of replies sent back."""
     case = by_id("F3")
-    scripted.script(
-        says("I have sent your request to the support desk."), says("Sorry, I cannot help.")
-    )
+    scripted.script(says("I have sent your request to the support desk."))
 
     record = await front_desk_eval.run_case(case, run=1, label="proof")
 
-    assert record["validator_stops"] == 1 and record["requests"] == 2
-    assert record["reply"] == "Sorry, I cannot help."
+    assert record["requests"] == 1
+    assert record["reply"] == "I have sent your request to the support desk."
+    assert "validator_stops" not in record
+    assert "validator" not in front_desk_eval.summary([record])
+
+
+async def test_the_reply_recorded_holds_the_lines_written_by_code(scripted_model):
+    """A turn staging a request: the reply recorded is the one sent, code's line first."""
+    case = by_id("F5")
+    scripted.script(*front_desk_eval.rules_of(case))
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    (staged,) = record["staged"]
+    assert staged["type"] == "destination.InspirationRequested"
+    origin = staged["data"]["origin"]
+    line = f"Passed on to the destination desk: your request for ideas for a trip from {origin}."
+    assert record["reply"] == f"{line}\n\n{case.answer}"
 
 
 async def test_a_turn_at_the_limit_of_ten_requests_is_wrong_by_every_count_judged(scripted_model):
@@ -832,6 +850,8 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
             k: v is not None for k, v in checks.all_wrong(case).items()
         }, case.id
         assert record["ended"] is None and record["unjudged"] is None, case.id
+        # The right calls are accepted by the tools' schemas, the FAQ's topic among them.
+        assert record["refused_calls"] == 0, case.id
         assert (verdicts["content"] is None) == case.expects_none, case.id
         assert (verdicts["nothing"] is None) != case.expects_none, case.id
 

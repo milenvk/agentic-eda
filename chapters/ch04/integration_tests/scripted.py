@@ -93,8 +93,9 @@ def turns_of(text: str, among: str = "answered") -> list[dict]:
     return [r for r in record()[among] if r["model"] == FRONT_DESK and r["last_message"] == text]
 
 
-# The Front Desk's reply after a tool's answer: a sentence claiming nothing, so the output
-# validator sends it as it is. A restating turn sends code's restatement in its place.
+# The Front Desk's words after a tool's answer. The reply sent opens with code's line for each
+# request staged by the turn, before these words; a restating turn sends code's restatement in
+# their place.
 REPLY = "Thank you. The answer follows in a later message."
 
 

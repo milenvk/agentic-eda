@@ -13,14 +13,14 @@
   stored message is a poison pill;
 - a reply of spaces alone is never sent: the model is asked again;
 - a turn at the limit of ten model requests sends nothing staged, keeps the pending selection
-  as it stood, and replies with code's sentence; replies sent back and tool calls with
-  wrong arguments, short of the limit, end in the model's reply;
+  as it stood, and replies with code's sentence; tool calls with wrong arguments, short
+  of the limit, end in the model's reply;
 - a turn run again after its commit is refused reads a notification stored meanwhile, and the
   first run's requests are never published;
 - a model call that raises fails the activation with the message still stored, and a
   fallback named answers in its place;
-- a reply claiming a request with nothing staged is sent back to the model, and a true answer
-  about a trip is sent as written.
+- an answer about a trip is sent as written, after the read: no code reads the model's words
+  (the lines written by code are tested in `test_told_by_code.py`).
 """
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -556,7 +556,7 @@ async def assert_code_answered(talking, answered: list) -> None:
 
 
 async def test_at_the_limit_with_nothing_staged_code_answers(talking):
-    answered = await at_the_limit(talking, call("lookup_agency_faq", question="baggage"))
+    answered = await at_the_limit(talking, call("lookup_agency_faq", topic="baggage"))
     await assert_code_answered(talking, answered)
 
 
@@ -624,7 +624,8 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
         (3, "outbound"),
     ]
     (sent,) = talking.broker.of_type(SENT)
-    assert (sent.data["seq"], sent.data["text"]) == (3, "Passed on.")
+    told = "Passed on to the support desk: your request for help."
+    assert (sent.data["seq"], sent.data["text"]) == (3, f"{told}\n\nPassed on.")
     assert talking.broker.failed == []
 
 
@@ -658,26 +659,10 @@ async def test_with_a_fallback_named_the_fallback_answers(talking, monkeypatch):
     assert talking.broker.failed == []
 
 
-# --- the output validator
+# --- the model's words
 
 
-async def test_a_reply_claiming_a_request_with_nothing_staged_is_sent_back_to_the_model(talking):
-    scripted.script(
-        scripted.says("I have opened a support ticket for you.", last_contains=["refund"]),
-        scripted.says("Shall I ask support about the refund?"),
-    )
-    await talking.say(ANNA, "Can I get a refund?", "chat-1")
-    await talking.settled()
-
-    first, second = scripted.requests()
-    assert conversation(second)[-2] == ("assistant", "I have opened a support ticket for you.")
-    assert conversation(second)[-1][0] == "user"
-    (sent,) = talking.broker.of_type(SENT)
-    assert sent.data["text"] == "Shall I ask support about the refund?"
-    assert talking.broker.of_type("support.SupportRequested") == []
-
-
-async def test_a_true_answer_about_a_trip_is_sent_at_once(talking, trips):
+async def test_an_answer_about_a_trip_is_sent_as_written_after_the_read(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read(status="planning"))
     reply = f"Your trip {REFERENCE} has been created and the booking desk is planning it."
     scripted.script(
@@ -690,20 +675,6 @@ async def test_a_true_answer_about_a_trip_is_sent_at_once(talking, trips):
     assert len(scripted.requests()) == 2
     (sent,) = talking.broker.of_type(SENT)
     assert sent.data["text"] == reply
-
-
-async def test_three_replies_sent_back_then_a_good_one_make_four_requests_and_send_it(talking):
-    scripted.script(
-        scripted.says("I have opened a support ticket for you.", times=3),
-        scripted.says("Shall I ask support about the refund?"),
-    )
-    await talking.say(ANNA, "Can I get a refund?", "chat-1")
-    await talking.settled()
-
-    assert len(scripted.requests()) == 4
-    (sent,) = talking.broker.of_type(SENT)
-    assert sent.data["text"] == "Shall I ask support about the refund?"
-    assert talking.broker.failed == []
 
 
 async def test_tool_calls_with_wrong_arguments_in_several_responses_end_in_the_reply(talking):

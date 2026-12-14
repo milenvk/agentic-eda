@@ -1028,8 +1028,8 @@ model an adapter concern. The activator owns five things.
   or a custom handler coroutine dispatching conversational LLM turns and deterministic zero-LLM
   turns (`FrontDesk`, ch 4)
 | the events handed to `eda.activation().answer(*facts)` (staged cross-context open-host requests
-  plus outbound `*FrontDeskSent` or `PreferencesUpdated` events after `@agent.output_validator`
-  verifies grounding), else `result.output` validated against `produces`; a PydanticAI tool
+  plus outbound `*FrontDeskSent` or `PreferencesUpdated` events, the reply opening with code's
+  line for each request staged), else `result.output` validated against `produces`; a PydanticAI tool
   calling `answer` once in its activation stays valid
 
 | CrewAI

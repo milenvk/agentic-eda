@@ -1,8 +1,8 @@
 """The Front Desk's prompt file: rendered with the agent's own two variables, which stand in its
 last lines after its fixed text; refused with a variable written nowhere in the file; holding
 the rule on when the model asks, word for word (design 06, Conversational Tools), the rule on
-a message told while the customer's message waited, and the rule on saying only what the
-turn's tools did."""
+a message told while the customer's message waited, and the rule on what code tells the
+customer of the requests passed on, which the model never states."""
 
 import re
 from datetime import date
@@ -30,11 +30,19 @@ after the customer wrote it: the customer had not seen it. So a proposal told so
 by the customer, and when the customer's words fit it and an older proposal too, ask which
 one is meant."""
 
-# What a reply may say of the turn's own acts.
-ONLY_WHAT_THE_TOOLS_DID = """\
-Say only what this turn's tools did: never say that you sent, opened, changed or booked
-something now unless a tool passed it on in this turn. A fact told earlier in the conversation
-may be repeated."""
+# What code tells the customer of the requests passed on, and what the model tells.
+CODE_TELLS = """\
+## What code tells the customer
+
+When a tool passes a request on, the request is received, and nothing more: no trip is opened,
+changed, booked or reserved by it, no ticket is answered, and no idea is found yet. Code writes
+the lines telling the customer of each request passed on in this turn, before your reply: the
+desk it went to, and for a change, the items and budgets leaving the trip with it, an approved
+trip reopened by it, and each part not sent. So never state that anything was passed on, sent,
+opened, changed, booked or reserved: what this turn passed on, code tells. Tell only what the
+agency's next message will bring, and answer the customer's questions. A fact told earlier in
+the conversation may be repeated. When a tool answers with an error, nothing of that call was
+passed on: mend the call, or tell the customer what was not sent."""
 
 # The rule on choosing an option: the proposal named by its reference, a question where several
 # are live and none is named, and a confirmation only of the selection restated.
@@ -97,11 +105,16 @@ def test_the_prompt_holds_the_rule_on_a_message_told_while_the_customers_waited(
     assert words(TOLD_MEANWHILE) in words(prompts.text("front_desk"))
 
 
-def test_the_prompt_asks_for_only_what_this_turns_tools_did_and_allows_a_fact_repeated():
+def test_the_prompt_leaves_telling_the_requests_passed_on_to_code_word_for_word():
     text = words(prompts.text("front_desk"))
 
-    assert words(ONLY_WHAT_THE_TOOLS_DID) in text
-    assert "Never say that something was sent" not in text
+    assert words(CODE_TELLS) in text
+    assert "A request passed on is only received" not in text
+    assert "Say only what this turn's tools did" not in text
+
+
+def test_the_prompt_asks_for_the_faqs_entry_by_its_topic():
+    assert "call `lookup_agency_faq` with the question's topic" in words(prompts.text("front_desk"))
 
 
 def test_the_prompt_names_the_booking_desk_and_never_booking_alone():
@@ -127,11 +140,6 @@ TRIP_RULES = [
     "never remove an item and add it again for that, since an item keeps its wishes by its number.",
     "Where a party leaves, name the party alone in `remove_parties`: its items left with no "
     "party leave with it, and the agency's booking desk drops its wishes.",
-    "Where the tool's result says that the trip was approved, tell the customer that the choice "
-    "of an option will be made again",
-    "Where the tool's result says that a change request for the trip is already staged in this "
-    "turn, tell the customer which part was not sent, to be said again once the agency's "
-    "booking desk has answered.",
     "`wishes` holds the customer's words about wishes, as said, with no format and no "
     "rewording, and nothing else.",
     "On a change, it holds the new words of this message alone, never the wishes the trip holds "
@@ -149,7 +157,6 @@ TRIP_RULES = [
     "`get_trip` shows it",
     "A currency not named is the currency of the trip's budgets in force; ask for it where the "
     "trip holds no budget, or budgets in two currencies.",
-    "Where the tool's result names a budget dropped by a removal, tell the customer which.",
     'A "no" to a proposal\'s options saying what the trip should be (a time of day, a kind of '
     "place to stay, an area, or anything else still wanted after these options) is a change: "
     '`change_trip`, stating the customer\'s words in `wishes`. A "no" about these options alone, '
@@ -159,7 +166,6 @@ TRIP_RULES = [
     "options of the same trip: `reject_proposal`, with the proposal's reference and the "
     "customer's reason in the customer's words.",
     "Name an item by its number only where `get_trip` shows that item.",
-    "Tell the customer which items left, as the tool's result names them.",
     "A suggestion offered with a proposal or a question, taken by the customer as it was "
     "offered: `take_suggestion`, with its number in that list.",
     "Changes of two trips are two calls, one for each trip.",
@@ -181,11 +187,18 @@ def test_the_prompt_holds_each_rule_of_the_trip_tools(rule):
 
 
 # The rules replaced by the tools' descriptions: the firmness of a limit read from the words
-# alone, and a "no" meant to last told from a rejection without the rule on calling both.
+# alone, and a "no" meant to last told from a rejection without the rule on calling both. Then
+# the rules replaced by the lines written by code: the notes of a change, and the suggestion
+# passed on, are no longer the model's to tell.
 REPLACED = [
     "Mark an end firm only where the customer's words make it so.",
     'A "no" meant to last, about what the trip should be, is a change stating',
     'A "no" to the options of a proposal, asking for other options of the same trip:',
+    "Tell the customer which items left",
+    "tell the customer that the choice of an option will be made again",
+    "tell the customer which part was not sent",
+    "Where the tool's result names a budget dropped by a removal, tell the customer which.",
+    "tell the customer which suggestion was passed on",
 ]
 
 

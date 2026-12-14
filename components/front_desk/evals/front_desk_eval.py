@@ -77,8 +77,8 @@ SCRIPTED = "front-desk"  # the scripted model's name, after `openai/`
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "4e139d724ba76bba545bebb170ac717c8a87ad7a6678a3755d7bf1d408fc4da3"
-TOOLS_SHA256 = "8fb0387176cca16e694987efac6adb4bcb216b2ba6645f781dc09e23ebfc1dfb"
+PROMPT_SHA256 = "67ce41bb16447e8bc544d095df3e7c6aee97f385184aee16c34694ff58d25533"
+TOOLS_SHA256 = "93516bf148f20d116e5463e2053fa76edb24d1d1a1e6b0f2613e2716b780ed43"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one run may add.
@@ -386,7 +386,6 @@ class Requests:
 
 
 CONTRACT = "The request breaks the booking contract"  # a tool's answer to a contract's error
-VALIDATOR = "no tool of this turn did it"  # the output validator's words sending a reply back
 
 
 def _answer(content: str):
@@ -419,16 +418,6 @@ def refused_by_schema(answer) -> bool:
 def contract_error(answer) -> bool:
     """A call refused by the tool's code, the request breaking the booking contract."""
     return isinstance(answer, dict) and str(answer.get("error", "")).startswith(CONTRACT)
-
-
-def _validator_stops(made: list[dict]) -> int:
-    if not made:
-        return 0
-    return sum(
-        VALIDATOR in str(message.get("content"))
-        for message in made[-1]["messages"]
-        if message.get("role") == "user"
-    )
 
 
 # --- one run of one case
@@ -548,7 +537,6 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
         "seconds": round(seconds, 2),
         "refused_calls": sum(refused_by_schema(call["answer"]) for call in calls),
         "contract_errors": sum(contract_error(call["answer"]) for call in calls),
-        "validator_stops": _validator_stops(made),
         "at_the_limit": reply == turns.AT_THE_LIMIT,
         "failed": failed,
     }
@@ -742,7 +730,6 @@ def summary(records: list[dict]) -> str:
         f"Calls refused by a tool's schema: {sum(r['refused_calls'] for r in records)}; contract "
         f"errors: {sum(r['contract_errors'] for r in records)}.",
         f"Turns at the limit of ten requests: {sum(r['at_the_limit'] for r in records)}.",
-        f"Replies sent back by the output validator: {sum(r['validator_stops'] for r in records)}.",
         f"Words where none were due: {len(outside)} runs.",
         *[f"- {r['case']} run {r['run']}: {r['words_outside']!r}" for r in outside],
     ]

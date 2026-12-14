@@ -6,12 +6,13 @@
   delivery.
 - `ChatCustomerReceived` is handled by the model turn: the stored message is answered with the
   window of the conversation, and the reply is stored as an outbound `Message` with the next
-  `seq` and published as `ChatFrontDeskSent`, followed by the requests staged by the turn. A
-  turn restating a selection replies with code's restatement, after one line of code's own
-  for each other request staged by the turn, and records the pending selection with the
-  restatement's `seq`. An event naming a `seq` with no stored message, or a message of the
-  Front Desk, is a poison pill; one naming a message stored beyond the window's read fails
-  plainly, and is delivered again.
+  `seq` and published as `ChatFrontDeskSent`, followed by the requests staged by the turn. The
+  reply opens with one line of code's own for each request staged by the turn, then the
+  model's words; a turn restating a selection replies with code's restatement in place of the
+  model's words, and records the pending selection with the restatement's `seq`. No code reads
+  the model's words. An event naming a `seq` with no stored message, or a message of the Front
+  Desk, is a poison pill; one naming a message stored beyond the window's read fails plainly,
+  and is delivered again.
 - A fact of another context is told on the channel of the customer's message starting its
   workflow, found by the routing lookup, as one outbound `Message` and its `*FrontDeskSent`
   event. A workflow started by no stored message (a trip opened by a script) is told on no
@@ -90,14 +91,14 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     The turn reads its window, runs the model with the day of its own message and the
     customer's name, and stages the reply, taking the next `seq` and the time read now: so the
     `created_at` of a restatement is read after the turn's last model request, and read again
-    on a rerun. Where the turn restated a selection, the reply is code's restatement, and the
-    pending selection is recorded with its `seq`; each other request staged by the turn is
-    told in a line before the restatement, since the model's words are not sent. At the limit
-    of model requests, code's sentence is the reply, nothing staged by the turn is sent, and
-    the pending selection is put back as it stood before the turn. A model call that raises
-    fails the activation, and the event is delivered again: the message is stored already. An
-    event naming a `seq` with no stored message, or a message of the Front Desk, is a poison
-    pill.
+    on a rerun. Each request staged by the turn is told in a line written by code, in the order
+    of the calls, before the model's words; where the turn restated a selection, code's
+    restatement stands in place of the model's words, and the pending selection is recorded
+    with its `seq`. At the limit of model requests, code's sentence is the reply, nothing
+    staged by the turn is sent, and the pending selection is put back as it stood before the
+    turn. A model call that raises fails the activation, and the event is delivered again: the
+    message is stored already. An event naming a `seq` with no stored message, or a message of
+    the Front Desk, is a poison pill.
     """
     customer: Customer = activation.state
     count = customer.message_count
@@ -124,9 +125,9 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     if reply is None:
         reply, staged, restated = AT_THE_LIMIT, [], None
         customer.pending_selection = pending
-    elif restated is not None:
-        told = [passed_on(each, turn_deps.change_of(each)) for each in staged]
-        reply = "\n\n".join(["\n".join(told), restated.text] if told else [restated.text])
+    else:
+        said = restated.text if restated is not None else reply
+        reply = told_with(said, [passed_on(each, turn_deps.change_of(each)) for each in staged])
     message = stage(
         activation,
         channel="chat",
@@ -146,10 +147,16 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     activation.answer(sent, *staged)
 
 
+def told_with(said: str, lines: list[str]) -> str:
+    """The reply of a turn: code's lines, one under the other, then a blank line and the words
+    said (the model's, or code's restatement); the words alone where no request was staged."""
+    return "\n\n".join(["\n".join(lines), said]) if lines else said
+
+
 def passed_on(request: EventContract, change: agent.Change | None = None) -> str:
-    """The line telling the customer of a request staged by a restating turn, written by code:
-    the turn's reply is code's restatement, and the model's words telling the request are not
-    sent. `change` holds the notes of the tools' answers about a change, told in its line."""
+    """The line telling the customer of a request staged by the turn, written by code: the
+    model's words never tell it. `change` holds the notes of the tools' answers about a change,
+    told in its line."""
     match request:
         case OptionSelectionRequested():
             named = proposal_reference(request.trip_id, request.proposal)

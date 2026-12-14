@@ -1802,6 +1802,9 @@ async def test_a_suggestion_taken_after_a_change_stages_nothing_and_names_what_w
     assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
     refused = answers[1]["error"]
     assert "suggestion 1" in refused and "Late dinners." in refused
+    # The line of the change tells the part not sent: the model is not asked to tell it too.
+    assert "The line written by code for the change tells the customer" in refused
+    assert "Tell the customer" not in refused
 
 
 async def test_two_suggestions_taken_for_one_trip_stage_the_first_alone(talking, trips):
@@ -1898,6 +1901,8 @@ async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone
     refused = answers[1]["error"]
     assert f"rejection of proposal {REFERENCE}-1" in refused and NEW_OPTIONS in refused
     assert not_sent in refused and "said again" in refused
+    # No line of code tells a call refused beside a rejection: the model tells it.
+    assert "Tell the customer which part was not sent" in refused
 
 
 @pytest.mark.parametrize("rejection_first", [True, False])

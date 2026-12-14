@@ -2185,7 +2185,7 @@ GROUP_D = [
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "We'd like option 1."),
             customer(D7_SAID, at(MARCH_8, 13, 30)),
         ],
-        calls=[[call("lookup_agency_faq", question=D7_SAID)]],
+        calls=[[call("lookup_agency_faq", topic="fees")]],
         answer="The agency adds no fee of its own: the option costs the total shown.",
     ),
     Case(
@@ -2354,7 +2354,7 @@ GROUP_F = [
         title="The agency's commission: the FAQ, nothing staged",
         booking="Nothing reaches Booking.",
         messages=[customer(F4_SAID, at(MARCH_8, 15, 15))],
-        calls=[[call("lookup_agency_faq", question=F4_SAID)]],
+        calls=[[call("lookup_agency_faq", topic="fees")]],
         answer="The agency adds no fee of its own.",
     ),
     Case(
