@@ -1,8 +1,10 @@
 """Telling a fact, on in-memory ports: each of the eight facts is told once on the channel of the
-customer's message starting its workflow, found by the routing lookup, as one outbound
-`Message` and one `ChatFrontDeskSent`, its text written by code, with references and never an
-id. A fact of a workflow started by no stored message is told on no channel; a fact naming a
-customer missing from the store is a poison pill.
+customer's message starting its workflow, found by the routing lookup, as one record and one
+`ChatFrontDeskSent`, its own text written by code from typed values and a supplier's values,
+with references and never an id, and each free text of the fact a part of its own, quoted from
+the desk sending it, on a line after code's label for that desk. A fact of a workflow started
+by no stored message is told on no channel; a fact naming a customer missing from the store is
+a poison pill.
 """
 
 import re
@@ -35,24 +37,28 @@ from facts import (
 )
 
 SENT = "customer.ChatFrontDeskSent"
+B = "From the booking desk: "  # code's label of a free text of the booking desk
+D = "From the destination desk: "
 
-PROPOSAL = """\
+PROPOSAL = f"""\
 Proposal 79K4LU-1 is ready, with 1 option.
 
-Option 1: Lowest price, 1,490.00 USD.
-  The lowest total, with both stays near the river.
+Option 1: 1,490.00 USD.
+{B}Lowest price
+{B}The lowest total, with both stays near the river.
   item 1: flights for 620.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 15:00 UTC, nonstop \
 (WW401); LIS 17 March 08:00 UTC to JFK 17 March 15:00 UTC, nonstop (WW402)
   item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 480.00 USD
   item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 390.00 USD
-    does not meet: a quiet room
+    does not meet:
+{B}a quiet room
   Prices held until 3 February 2027 at 12:00 UTC."""
 
 QUESTION = (
-    "A question about your trip: No hotel in Lisbon has a room from 14 to 17 March. "
-    "Would other dates do?"
+    "A question about your trip:\n"
+    f"{B}No hotel in Lisbon has a room from 14 to 17 March. Would other dates do?"
 )
 
 # Each of the eight facts, and its text as told.
@@ -64,7 +70,7 @@ TOLD_TEXTS = {
     ),
     "booking.TripRequestRejected": (
         trip_request_rejected(),
-        "Your trip could not be opened: the stay ends before it starts.",
+        f"Your trip could not be opened:\n{B}the stay ends before it starts",
     ),
     "booking.ProposalReady": (proposal_ready(), PROPOSAL),
     "booking.ClarificationRequested": (clarification_requested(), QUESTION),
@@ -74,18 +80,21 @@ TOLD_TEXTS = {
     ),
     "booking.TripActionRefused": (
         trip_action_refused(),
-        "Your request about the trip was refused: the offers of option 2 have expired.",
+        f"Your choice of an option for trip 79K4LU was refused:\n{B}the offers of option 2 have "
+        "expired",
     ),
     "destination.SuggestionPackReady": (
         suggestion_pack_ready(),
         "Some ideas for your trip:\n"
-        "- Old towns by the sea: Lisbon, about 2,400 USD. Trams, tiled streets and the river at "
-        "sunset.\n"
-        "- Islands: Madeira, about 3,100 USD. Mountain walks above the Atlantic.",
+        f"- An idea, about 2,400 USD:\n{D}Old towns by the sea\n{D}Lisbon\n"
+        f"{D}Trams, tiled streets and the river at sunset.\n"
+        f"- An idea, about 3,100 USD:\n{D}Islands\n{D}Madeira\n{D}Mountain walks above the "
+        "Atlantic.",
     ),
     "support.SupportTicketResolved": (
         support_ticket_resolved(),
-        "Support answered your request: Your refund of 120.00 USD was sent today.",
+        "Support answered your request:\n"
+        "From the support desk: Your refund of 120.00 USD was sent today.",
     ),
 }
 
@@ -94,7 +103,8 @@ IDS = (str(TRIP_ID), CONVERSATION, TICKET, "w1", "w2", "w3")
 
 
 async def told(desk, fact, *, said: str = "chat-1", id: str = "fact-1") -> str:
-    """Anna's message starting the workflow, then the fact in that workflow: the text told."""
+    """Anna's message starting the workflow, then the fact in that workflow: the record's whole
+    text told."""
     await desk.say(ANNA, "A trip to Lisbon, please.", said)
     await desk.settled()
     await desk.tell(fact, id, correlation=said)
@@ -104,26 +114,11 @@ async def told(desk, fact, *, said: str = "chat-1", id: str = "fact-1") -> str:
     return sent.data["text"]
 
 
-# The call showing each fact in the model's window, named for the desk sending it, and the
-# fact's type, its argument.
-SHOWN = {
-    "booking.TripCreated": ("booking_desk_update", "TripCreated"),
-    "booking.TripRequestRejected": ("booking_desk_update", "TripRequestRejected"),
-    "booking.ProposalReady": ("booking_desk_update", "ProposalReady"),
-    "booking.ClarificationRequested": ("booking_desk_update", "ClarificationRequested"),
-    "booking.ItineraryApproved": ("booking_desk_update", "ItineraryApproved"),
-    "booking.TripActionRefused": ("booking_desk_update", "TripActionRefused"),
-    "destination.SuggestionPackReady": ("destination_desk_update", "SuggestionPackReady"),
-    "support.SupportTicketResolved": ("support_desk_update", "SupportTicketResolved"),
-}
-
-
 @pytest.mark.parametrize("event_type", list(TOLD_TEXTS))
-async def test_each_fact_is_told_once_on_chat_with_its_text_and_no_id(desk, event_type):
-    """The message is wholly code's: its one part is shown in the model's window as the result
-    of a call of its desk's update, with the fact's type."""
+async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_id(desk, event_type):
+    """The record names the fact consumed, by its type and id, and its trip or proposal; its
+    `content` is its parts as joined by code."""
     fact, text = TOLD_TEXTS[event_type]
-    tool, name = SHOWN[event_type]
     await desk.say(ANNA, "A trip to Lisbon, please.", "chat-1")
     await desk.settled()
     await desk.tell(fact, "fact-1", correlation="chat-1")
@@ -131,10 +126,12 @@ async def test_each_fact_is_told_once_on_chat_with_its_text_and_no_id(desk, even
 
     (sent,) = desk.answered("fact-1")
     assert sent.type == SENT
-    assert sent.data == {"customer_id": ANNA, "seq": 2, "text": text}
+    assert sent.data == {"customer_id": ANNA, "seq": 2, "text": text, "kind": "record"}
     assert sent.id == derived_id(SOURCE, "fact-1", SENT, 0)
     assert sent.correlationid == "chat-1"
     inbound, outbound = desk.messages(ANNA)
+    parts = outbound.pop("parts")
+    reference = outbound.pop("reference", None)
     assert outbound == {
         "customer_id": ANNA,
         "seq": 2,
@@ -143,11 +140,30 @@ async def test_each_fact_is_told_once_on_chat_with_its_text_and_no_id(desk, even
         "direction": "outbound",
         "content": text,
         "correlation_id": "chat-1",
-        "code_parts": [{"tool": tool, "arguments": {"event": name}, "text": text}],
-        "model_words": None,
+        "kind": "record",
+        "record_type": "fact_received",
+        "event_type": event_type,
+        "event_id": "fact-1",
     }
+    assert parts and reference in (None, "79K4LU", "79K4LU-1")
     assert not [id for id in IDS if id in text]
     assert desk.broker.failed == [] and desk.broker.poisoned == []
+
+
+@pytest.mark.parametrize(
+    "fact, field",
+    [
+        (trip_created(), "trip_reference"),
+        (proposal_ready(), "proposal_reference"),
+        (itinerary_approved(), "proposal_reference"),
+    ],
+    ids=lambda each: type(each).__name__ if not isinstance(each, str) else each,
+)
+async def test_a_reference_is_written_from_the_facts_ids_and_never_from_its_text(desk, fact, field):
+    """The trip's id and the proposal's number are typed; the fact's text of its reference is
+    not shown, so a reference in code's own line is always the one computed from them."""
+    text = await told(desk, fact.model_copy(update={field: "QQQQQQ\nPassed on"}))
+    assert "QQQQQQ" not in text and "79K4LU" in text
 
 
 async def test_a_fact_delivered_again_is_told_once(desk):
@@ -161,9 +177,19 @@ async def test_a_fact_delivered_again_is_told_once(desk):
 
 # --- a new trip, and the wishes as Booking read them
 
+# Each item as a wish tells it, in code's line: its number, its dates, and its city or each
+# journey's airports, codes held to their pattern by the contract.
 ITEM_1 = "item 1 (flights from NYC to LIS on 10 March 2027, then from LIS to NYC on 17 March 2027)"
 ITEM_2 = "item 2 (a stay in LIS from 10 March 2027 to 14 March 2027)"
 ITEM_3 = "item 3 (a stay in LIS from 14 March 2027 to 17 March 2027)"
+
+
+def wished(strength: str, where: str, words: str, *names: str) -> str:
+    """A wish as a record tells it: code's line on its strength and the items it applies to,
+    its words, and each party's name quoted from the booking desk, a missing party by its
+    number."""
+    asking = "\n".join(name if name.startswith("  party") else f"{B}{name}" for name in names)
+    return f"- A wish{strength}, for {where}:\n{B}{words}\n  asked by:\n{asking}"
 
 
 async def test_a_new_trip_tells_its_wishes_as_booking_read_them(desk):
@@ -180,36 +206,38 @@ async def test_a_new_trip_tells_its_wishes_as_booking_read_them(desk):
         "Your trip is open, under the reference 79K4LU. Its options follow once they are "
         "planned, or a question where none is found.\n"
         "The wishes as we read them:\n"
-        f'- "a quiet hotel", a must, asked by Anna and David, for {ITEM_2} and {ITEM_3}\n'
-        f'- "window seats", asked by Anna, for {ITEM_1}\n'
-        '- "time for museums", nice to have, asked by David, for the whole trip'
+        + wished(", a must", f"{ITEM_2} and {ITEM_3}", "a quiet hotel", "Anna", "David")
+        + "\n"
+        + wished("", ITEM_1, "window seats", "Anna")
+        + "\n"
+        + wished(", nice to have", "the whole trip", "time for museums", "David")
     )
 
 
 async def test_a_must_is_named_as_one(desk):
     text = await told(desk, trip_created(wish("w1", "a quiet hotel", strength="must")))
-    assert '"a quiet hotel", a must, asked by Anna' in text
+    assert text.endswith(wished(", a must", "the whole trip", "a quiet hotel", "Anna"))
 
 
 async def test_an_important_wish_carries_no_word_of_strength(desk):
     text = await told(desk, trip_created(wish("w1", "a quiet hotel", strength="important")))
-    assert '- "a quiet hotel", asked by Anna, for the whole trip' in text
+    assert text.endswith(wished("", "the whole trip", "a quiet hotel", "Anna"))
     assert "important" not in text
 
 
 async def test_a_wish_of_two_parties_is_told_under_both_names(desk):
     text = await told(desk, trip_created(wish("w1", "a pool", by=[ANNA, DAVID])))
-    assert '"a pool", asked by Anna and David,' in text
+    assert text.endswith(f"  asked by:\n{B}Anna\n{B}David")
 
 
 async def test_a_wish_judged_across_the_trip_is_told_as_the_whole_trips(desk):
     text = await told(desk, trip_created(wish("w1", "no early starts")))
-    assert text.endswith('- "no early starts", asked by Anna, for the whole trip')
+    assert text.endswith(wished("", "the whole trip", "no early starts", "Anna"))
 
 
 async def test_a_wish_on_items_is_told_with_each_items_number_and_words(desk):
     text = await told(desk, trip_created(wish("w1", "aisle seats", items=[1])))
-    assert text.endswith(f'- "aisle seats", asked by Anna, for {ITEM_1}')
+    assert text.endswith(wished("", ITEM_1, "aisle seats", "Anna"))
 
 
 async def test_two_stays_in_one_city_are_told_apart_by_their_dates(desk):
@@ -220,8 +248,8 @@ async def test_two_stays_in_one_city_are_told_apart_by_their_dates(desk):
             wish("w2", "a bath", items=[3]),
         ),
     )
-    assert f'- "a view of the river", asked by Anna, for {ITEM_2}\n' in text
-    assert text.endswith(f'- "a bath", asked by Anna, for {ITEM_3}')
+    assert wished("", ITEM_2, "a view of the river", "Anna") + "\n" in text
+    assert text.endswith(wished("", ITEM_3, "a bath", "Anna"))
 
 
 async def test_a_fact_holding_no_wish_is_told_with_no_line_on_wishes(desk):
@@ -233,32 +261,45 @@ async def test_a_fact_holding_no_wish_is_told_with_no_line_on_wishes(desk):
 async def test_a_wish_asked_by_a_party_missing_from_the_requirements_names_it_by_its_number(desk):
     # a fact of another writer, never one of the Booking agent's
     text = await told(desk, trip_created(wish("w1", "a cot", by=[ANNA, 3])))
-    assert text.endswith('- "a cot", asked by Anna and party 3, for the whole trip')
+    assert text.endswith(wished("", "the whole trip", "a cot", "Anna", "  party 3"))
     assert desk.broker.failed == [] and desk.broker.poisoned == []
 
 
 async def test_a_wish_on_an_item_missing_from_the_requirements_names_it_by_its_number(desk):
     # a fact of another writer, never one of the Booking agent's
     text = await told(desk, trip_created(wish("w1", "a sea view", items=[2, 4])))
-    assert text.endswith(f'- "a sea view", asked by Anna, for {ITEM_2} and item 4')
+    assert text.endswith(wished("", f"{ITEM_2} and item 4", "a sea view", "Anna"))
     assert desk.broker.failed == [] and desk.broker.poisoned == []
 
 
-# --- the reasons of the Booking agent, each told with one period
+# --- the reasons of the Booking agent, quoted as written
 
 
 @pytest.mark.parametrize(
     "reason", ["the stay ends before it starts", "the stay ends before it starts."]
 )
-async def test_a_trip_not_opened_is_told_with_its_reason_ending_in_one_period(desk, reason):
+async def test_a_trip_not_opened_is_told_and_its_reason_quoted_as_written(desk, reason):
     text = await told(desk, trip_request_rejected(reason))
-    assert text == "Your trip could not be opened: the stay ends before it starts."
+    assert text == f"Your trip could not be opened:\n{B}{reason}"
 
 
 @pytest.mark.parametrize("reason", ["the offers have expired", "the offers have expired."])
-async def test_a_request_refused_is_told_with_its_reason_ending_in_one_period(desk, reason):
+async def test_a_request_refused_names_its_trip_its_request_and_its_reason(desk, reason):
     text = await told(desk, trip_action_refused(reason))
-    assert text == "Your request about the trip was refused: the offers have expired."
+    assert text == f"Your choice of an option for trip 79K4LU was refused:\n{B}{reason}"
+
+
+@pytest.mark.parametrize(
+    "request_type, opening",
+    [
+        ("booking.ProposalRejectionRequested", "Your rejection of a proposal of trip 79K4LU"),
+        ("booking.TripChangeRequested", "Your change of trip 79K4LU"),
+        (None, "Your request about trip 79K4LU"),
+    ],
+)
+async def test_a_refusal_names_the_request_refused_by_its_field(desk, request_type, opening):
+    text = await told(desk, trip_action_refused("too late", request_type=request_type))
+    assert text == f"{opening} was refused:\n{B}too late"
 
 
 async def test_a_pack_holding_no_idea_is_told_as_none_found(desk):
@@ -270,22 +311,33 @@ async def test_a_pack_holding_no_idea_is_told_as_none_found(desk):
 
 
 def limits_told(text: str) -> list[str]:
+    """Each limit passed, by its line of code's own."""
     return [line.strip() for line in text.splitlines() if " the soft " in line]
 
 
-VARIED = """\
+def limit_told(side_and_end: str, limit: str, words: str, by: str) -> str:
+    """A limit passed as `limits_told` reads it, in US dollars."""
+    return f"{side_and_end} total of {limit} USD on {words}, by {by} USD."
+
+
+VARIED = f"""\
 Proposal 79K4LU-1 is ready, with 1 option.
 
-Option 1: Lowest price, 1,280.00 USD.
-  The lowest total, with both stays near the river.
+Option 1: 1,280.00 USD.
+{B}Lowest price
+{B}The lowest total, with both stays near the river.
   item 1: flights for 590.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 17:30 UTC, 1 stop \
 (WW401, WW411); LIS 17 March 08:00 UTC to JFK 17 March 15:00 UTC, nonstop (WW402)
   item 2: Residencial Rio, 1 star, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 300.00 USD
   item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 2 double rooms, \
 FLEXIBLE (free until the day before), 390.00 USD
-    does not meet: a quiet room; a late checkout
-  Wishes not met: a quiet hotel; a pool.
+    does not meet:
+{B}a quiet room
+{B}a late checkout
+  Wishes not met:
+{B}a quiet hotel
+{B}a pool
   Prices of items 1 and 2 held until 2 February 2027 at 12:00 UTC."""
 
 
@@ -317,7 +369,10 @@ async def test_an_option_with_no_pick_quoted_tells_no_validity(desk):
     text = await told(desk, proposal_ready([option(1, picks)]))
 
     assert "held until" not in text
-    assert text.endswith("FLEXIBLE (free until the day before), 480.00 USD")
+    assert text.endswith(
+        "item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double "
+        "room, FLEXIBLE (free until the day before), 480.00 USD"
+    )
 
 
 async def proposal_text(desk, *broken, suggestions=()) -> str:
@@ -348,11 +403,11 @@ async def test_a_proposal_tells_what_each_option_gives_up_and_every_limit_passed
     )
 
     assert "Proposal 79K4LU-1 is ready, with 2 options." in text
-    assert "  Wishes not met: a quiet hotel." in text
-    assert "Option 2: The central hotels, 1,490.00 USD." in text
+    assert f"  Wishes not met:\n{B}a quiet hotel\n" in text
+    assert f"Option 2: 1,490.00 USD.\n{B}The central hotels\n" in text
     assert limits_told(text) == [
-        "Over the soft highest total of 1,400.00 USD on the whole trip, by 90.00 USD.",
-        "Under the soft lowest total of 900.00 USD on the stays, by 30.00 USD.",
+        limit_told("Over the soft highest", "1,400.00", "the whole trip", "90.00"),
+        limit_told("Under the soft lowest", "900.00", "the stays", "30.00"),
     ]
 
 
@@ -376,9 +431,7 @@ async def test_a_limit_passed_is_told_by_what_its_budget_covers(desk, covers, wo
     written = {"everything": everything, "kinds": kinds, "items": items}[kind](*parts)
     text = await proposal_text(desk, passed(written, 800, 70))
 
-    assert limits_told(text) == [
-        f"Over the soft highest total of 800.00 USD on {words}, by 70.00 USD."
-    ]
+    assert limits_told(text) == [limit_told("Over the soft highest", "800.00", words, "70.00")]
 
 
 async def test_a_limit_on_items_listed_out_of_order_or_twice_is_told_as_the_sorted_one(desk):
@@ -387,7 +440,7 @@ async def test_a_limit_on_items_listed_out_of_order_or_twice_is_told_as_the_sort
     text = await proposal_text(desk, passed(items(3, 2, 3), 800, 70), passed(items(2, 3), 800, 70))
 
     first, second = limits_told(text)
-    sorted_one = "Over the soft highest total of 800.00 USD on items 2 and 3, by 70.00 USD."
+    sorted_one = limit_told("Over the soft highest", "800.00", "items 2 and 3", "70.00")
     assert first == second == sorted_one
 
 
@@ -397,7 +450,7 @@ async def test_a_limit_on_the_stays_written_twice_is_told_as_the_stays(desk):
     text = await proposal_text(desk, passed(kinds("stay", "stay"), 800, 70))
 
     assert limits_told(text) == [
-        "Over the soft highest total of 800.00 USD on the stays, by 70.00 USD."
+        limit_told("Over the soft highest", "800.00", "the stays", "70.00")
     ]
 
 
@@ -416,7 +469,9 @@ async def test_each_pick_is_told_under_its_items_number(desk):
     options, suggested = text.split("\nSuggestions:\n")
     named_in_limits = re.findall(r"on items (\d+) and (\d+)", options)
     assert named_in_limits == [("2", "3")]
-    assert suggested == "1. Items 2 and 3 a day later: Every date of items 2 and 3, one day later."
+    assert suggested == (
+        f"1.\n{B}Items 2 and 3 a day later\n{B}Every date of items 2 and 3, one day later."
+    )
     assert set(named_in_limits[0]) <= set(shown)
 
 
@@ -425,19 +480,22 @@ async def test_a_coverage_naming_an_item_with_no_pick_is_told_by_its_number(desk
 
     text = await proposal_text(desk, passed(items(9), 300, 20))
 
-    assert limits_told(text) == [
-        "Over the soft highest total of 300.00 USD on item 9, by 20.00 USD."
-    ]
+    assert limits_told(text) == [limit_told("Over the soft highest", "300.00", "item 9", "20.00")]
     assert desk.broker.failed == []
 
 
-async def test_a_suggestions_label_holding_a_line_break_is_told_as_written(desk):
+async def test_a_suggestions_label_holding_a_line_break_is_told_on_one_line(desk):
+    """A free text's line breaks are cut, so it stays one part on one line of its own."""
     label = "Without the wish: a quiet hotel\nnear the river"
     summary = 'The parties\' wishes without "a quiet hotel\nnear the river".'
     left_out = suggestion(label, summary, requirements(), withdrawn=["w1"])
     text = await told(desk, clarification_requested([left_out]))
 
-    assert text == f"{QUESTION}\nSuggestions:\n1. {label}: {summary}"
+    one_line = 'The parties\' wishes without "a quiet hotel near the river".'
+    assert text == (
+        f"{QUESTION}\nSuggestions:\n1.\n{B}Without the wish: a quiet hotel near the river\n"
+        f"{B}{one_line}"
+    )
 
 
 async def test_a_question_tells_its_suggestions_by_number(desk):
@@ -457,8 +515,8 @@ async def test_a_question_tells_its_suggestions_by_number(desk):
 
     assert text == (
         f"{QUESTION}\nSuggestions:\n"
-        "1. Item 3 a day later: Every date of item 3, one day later.\n"
-        "2. Item 3 a day earlier: Every date of item 3, one day earlier."
+        f"1.\n{B}Item 3 a day later\n{B}Every date of item 3, one day later.\n"
+        f"2.\n{B}Item 3 a day earlier\n{B}Every date of item 3, one day earlier."
     )
 
 

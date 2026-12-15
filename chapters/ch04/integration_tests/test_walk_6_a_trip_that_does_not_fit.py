@@ -209,7 +209,7 @@ def check_the_moved_limit(trip: Trip, chat: Chat) -> None:
         assert (change["data"]["preferences"], change["data"]["withdrawn_wishes"]) == ("", [])
     # The question with its suggestion, and the second proposal, told on chat and read through
     # the chat channel.
-    stored = {m["seq"]: m["content"] for m in chat.messages(last=200)}
+    stored = {m["seq"]: m["text"] for m in chat.messages(last=200) if m["kind"] == "record"}
     label = question["data"]["suggestions"][0]["label"]
     assert label in stored[told(question)["data"]["seq"]]
     assert f"{ref}-2" in stored[told(trip.taken.fact(types.PROPOSAL_READY))["data"]["seq"]]

@@ -29,9 +29,9 @@ request for one trip, since either brings new options: the second of the two sta
 and its answer names the request staged. A `change_trip` call stating no change stages
 nothing, since a change accepted on an approved trip reopens it.
 
-A selection takes two of the customer's messages (`selection.py`). `propose_selection` makes
-the turn's reply code's restatement of the option, in place of the model's words, and the
-turn's code records the pending selection with the reply's `seq`. `confirm_selection` stages
+A selection takes two of the customer's messages (`selection.py`). `propose_selection` holds
+the option chosen, and the turn's code stores a record of the choice awaiting, restating it,
+and records the pending selection with that record's `seq`. `confirm_selection` stages
 `booking.OptionSelectionRequested` for the selection held at the start of the turn, under the
 four conditions, and clears it. `propose_selection` of the option just confirmed in the same
 turn restates nothing, so the customer is not asked to confirm a choice passed on already. Its
@@ -42,15 +42,14 @@ A turn makes at most ten model requests. A tool's retries are allowed up to the 
 so the limit of requests ends a turn gone wrong, and the turn's code answers it.
 
 No code reads the model's words: a tool takes the model's words as fields, passes them on or
-quotes them as given, and decides nothing from them. The turn's code tells the customer of each
-request staged, in a line of its own before the reply (`turns.passed_on`), quoting the tool's
-own fields; the line of a change or a rejection carries the notes of the tools' answers about
-it. The prompt leaves that telling to code.
+quotes them as given, and decides nothing from them. Code writes no line for a request: the
+turn's `agent` entry holds the fields of each request staged by a staging tool, and the channel
+marks it from them.
 
-The model reads as its own words only the model's own words. Every text of code's in the window
-(a line, a restatement, a fact told, the reply at the limit) reaches it as the result of a
-call, told apart from the customer's words and the model's by the fields set when the message
-was stored, never by its words (`conversation`).
+The model reads as its own words only the model's own words. Every record in the window (a
+choice awaiting or sent, a fact told, a turn failed) reaches it as the result of a call, and
+each request sent as the result of its staging tool's call, told apart from the customer's
+words and the model's by the entry's fields, never by its words (`conversation`).
 """
 
 from collections import Counter
@@ -80,7 +79,6 @@ from travel_agency.events.booking import (
     ProposalRejectionRequested,
     Suggestion,
     TripChangeRequested,
-    TripItem,
     TripRequested,
 )
 from travel_agency.events.destination import InspirationRequested
@@ -125,15 +123,15 @@ class Turn:
     changes: dict[int, "Change"] = field(default_factory=dict)  # by trip id: its change staged
     rejections: dict[int, "Rejection"] = field(default_factory=dict)  # by trip id: its rejection
     proposed: bool = False  # whether the turn called `propose_selection`
-    restated: selection.Restated | None = None  # the option restated as the turn's reply
+    restated: selection.Restated | None = None  # the option restated, told in a record
     confirmed: bool = False  # whether the turn staged the selection held
 
-    def notes_of(self, request: EventContract) -> "Change | Rejection | None":
-        """The change or the rejection staged as `request`, with the notes of the tools' answers
-        about it, or None for a request of another kind."""
-        held = [*self.changes.values(), *self.rejections.values()]
-        found = [each for each in held if each.request is request]
-        return found[0] if found else None
+    def taken(self, request: EventContract) -> bool:
+        """Whether `request` is a change staged by `take_suggestion`."""
+        return any(
+            change.request is request and change.taken is not None
+            for change in self.changes.values()
+        )
 
     def generated(self, name: str) -> str:
         """The next id of `name` in this turn, generated from the anchoring event: a turn run
@@ -146,29 +144,18 @@ class Turn:
 @dataclass
 class Change:
     """The change request staged by the turn for one trip: by `change_trip`, with the start of a
-    second call of the turn and the reason of each call, or by `take_suggestion`, with the
-    suggestion's label. It holds the notes of the tools' answers too, for the line telling the
-    change: the items and the budgets leaving with it, the approved trip reopened by it, and
-    each part of a later call for the trip not sent."""
+    second call of the turn, or by `take_suggestion`, with the suggestion's label."""
 
     request: TripChangeRequested
     then: requirements.Start | None = None  # the start of a second `change_trip` call
     taken: str | None = None  # the label of the suggestion taken
-    suggestion: int | None = None  # the number of the suggestion taken, as the call gave it
-    reasons: list[str] = field(default_factory=list)  # the reason of each `change_trip` call
-    items_left: list[TripItem] = field(default_factory=list)  # the items leaving with it
-    budgets_left: list[str] = field(default_factory=list)  # each budget's coverage, in words
-    reopens: bool = False  # whether the trip was approved
-    not_sent: list[str] = field(default_factory=list)  # each part not sent, for the customer
 
 
 @dataclass
 class Rejection:
-    """The rejection staged by the turn for a proposal of one trip, and each part of a later
-    call for the trip not sent, for the customer, as `Change.not_sent` holds them."""
+    """The rejection staged by the turn for a proposal of one trip."""
 
     request: ProposalRejectionRequested
-    not_sent: list[str] = field(default_factory=list)
 
 
 # The turn's tools, one toolset of the agent's.
@@ -217,19 +204,36 @@ TOLD_MEANWHILE = (
     "writing.)"
 )
 
-# The name of the call showing a text of the Front Desk's own code standing alone in the
-# window: the reply at the limit, or `TOLD_MEANWHILE` before the model's words alone. No tool of
-# the agent's has this name, nor any name of a desk's update (`notifications.SENDERS`).
+# The name of the call showing a record of unknown writer or a turn failed in the window, and
+# the marker `TOLD_MEANWHILE` before the model's words. No tool of the agent's has this name, nor
+# any name of a desk's update (`UPDATES`).
 AGENCY_SYSTEM = "agency_system_update"
+
+# The call showing a record of a fact received, by the context of the fact's type.
+UPDATES = {
+    "booking": "booking_desk_update",
+    "destination": "destination_desk_update",
+    "support": "support_desk_update",
+}
+
+# The tool staging each request sent, by the `request` of its `sent` item.
+STAGING = {
+    "new_trip": "request_trip",
+    "trip_change": "change_trip",
+    "suggestion_taken": "take_suggestion",
+    "proposal_rejection": "reject_proposal",
+    "ideas": "request_inspiration",
+    "help": "request_support",
+}
 
 
 def conversation(window: list[dict], seq: int) -> tuple[list, str]:
     """The window as the model reads it: the customer's messages as the user's, the Front
-    Desk's as `shown` shows them, in order, and the turn's own message last, as the message to
-    answer. A message of the Front Desk stored after the turn's own (a fact told meanwhile)
-    comes just before it, opened by `TOLD_MEANWHILE`: the last message of a request is the one
-    answered, and the marker keeps the customer from being read as answering a message not yet
-    seen."""
+    Desk's entries as `shown` shows them, in order, and the turn's own message last, as the
+    message to answer. An entry of the Front Desk stored after the turn's own (a fact told
+    meanwhile) comes just before it, opened by `TOLD_MEANWHILE`: the last message of a request
+    is the one answered, and the marker keeps the customer from being read as answering an
+    entry not yet seen."""
     (own,) = [message for message in window if message["seq"] == seq]
     earlier = []
     for message in window:
@@ -242,45 +246,65 @@ def conversation(window: list[dict], seq: int) -> tuple[list, str]:
     return earlier, own["content"]
 
 
+def calls_of(message: dict) -> tuple[list[tuple[str, dict, object]], str | None]:
+    """The calls showing an entry of the Front Desk, each with its name, its arguments and its
+    result, and the model's words, from the entry's fields and never from its words. A record is
+    the result of one call: of `confirm_selection` for a choice sent, of `propose_selection`
+    with its proposal reference and rank for a choice awaiting, of its desk's update with the
+    fact's type for a fact received, and of `AGENCY_SYSTEM` otherwise. Each `sent` item of an
+    `agent` entry is the result of its staging tool's call, with no arguments, before the
+    model's words. An outbound entry with no `kind`, stored before the field, is a record of
+    unknown writer, and never the model's words."""
+    kind = message.get("kind")
+    if kind == "agent":
+        calls = [
+            (
+                STAGING[item["request"]],
+                {},
+                {key: item[key] for key in ("desk", "request", "reference")},
+            )
+            for item in message.get("sent") or []
+        ]
+        return calls, message["content"]
+    if kind != "record":
+        return [(AGENCY_SYSTEM, {}, message["content"])], None
+    record_type = message["record_type"]
+    if record_type == "fact_received":
+        context, event = message["event_type"].split(".", 1)
+        return [(UPDATES[context], {"event": event}, message["content"])], None
+    if record_type == "choice_awaiting":
+        arguments = {"proposal_reference": message["reference"], "rank": message["rank"]}
+        return [("propose_selection", arguments, message["content"])], None
+    if record_type == "choice_sent":
+        return [("confirm_selection", {}, message["content"])], None
+    return [(AGENCY_SYSTEM, {}, message["content"])], None
+
+
 def shown(message: dict, meanwhile: bool) -> list[ModelMessage]:
-    """A message of the Front Desk as the model reads it, from the fields set by its writer and
-    never from its words. Each of code's texts is the result of a call in a response of the
-    model's, as the message's writer set it: the call of the tool staging the request told or
-    restating the option, rebuilt from their fields, the call of the update of the desk
-    sending a fact told, with the fact's type, or `AGENCY_SYSTEM` for the reply at the limit.
-    The model's words follow, as its own response. So the model's responses hold its own words
-    alone, and code's texts stand apart from both the customer's words and the model's. A
-    message stored after the turn's own is
-    opened by `TOLD_MEANWHILE`, in the result of its first call, or of a call of its own where
-    the message holds the model's words alone."""
-    parts, words = parts_of(message)
+    """An entry of the Front Desk as the model reads it (`calls_of`): each call in a response of
+    the model's, its result in the request after it, and the model's words as its own response.
+    So the model's responses hold its own words alone, and records stand apart from both the
+    customer's words and the model's. An entry stored after the turn's own is opened by
+    `TOLD_MEANWHILE`, in the result of its record's call, or in a result of `AGENCY_SYSTEM` of
+    its own for an `agent` entry."""
+    calls, words = calls_of(message)
     if meanwhile:
-        if parts:
-            parts = [{**parts[0], "text": f"{TOLD_MEANWHILE}\n{parts[0]['text']}"}, *parts[1:]]
+        if calls and isinstance(calls[0][2], str) and words is None:
+            tool, arguments, text = calls[0]
+            calls = [(tool, arguments, f"{TOLD_MEANWHILE}\n{text}"), *calls[1:]]
         else:
-            parts = [{"tool": AGENCY_SYSTEM, "arguments": {}, "text": TOLD_MEANWHILE}]
-    calls, results = [], []
-    for number, part in enumerate(parts, start=1):
-        called, id = part["tool"], f"told-{message['seq']}-{number}"
-        calls.append(ToolCallPart(tool_name=called, args=part["arguments"], tool_call_id=id))
-        results.append(ToolReturnPart(tool_name=called, content=part["text"], tool_call_id=id))
+            calls = [(AGENCY_SYSTEM, {}, TOLD_MEANWHILE), *calls]
+    parts, results = [], []
+    for number, (called, arguments, result) in enumerate(calls, start=1):
+        id = f"told-{message['seq']}-{number}"
+        parts.append(ToolCallPart(tool_name=called, args=arguments, tool_call_id=id))
+        results.append(ToolReturnPart(tool_name=called, content=result, tool_call_id=id))
     read: list[ModelMessage] = []
-    if calls:
-        read += [ModelResponse(parts=calls), ModelRequest(parts=results)]
+    if parts:
+        read += [ModelResponse(parts=parts), ModelRequest(parts=results)]
     if words is not None:
         read.append(ModelResponse(parts=[TextPart(content=words)]))
     return read
-
-
-def parts_of(message: dict) -> tuple[list[dict], str | None]:
-    """Code's texts and the model's words of a stored message of the Front Desk, as its writer
-    set them. A message stored before the two fields were added holds neither, and is read as
-    wholly the model's words."""
-    parts = message.get("code_parts") or []
-    words = message.get("model_words")
-    if not parts and words is None:
-        return [], message["content"]
-    return parts, words
 
 
 # --- the tools: what the Front Desk answers itself
@@ -389,20 +413,23 @@ async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
 
 
 def entries(message: dict) -> list[dict]:
-    """A stored message as `read_earlier_messages` returns it: the customer's words; or, for a
-    message of the Front Desk, each of code's texts from the agency's system, then the model's
-    words from the front desk, as the message's writer set them apart."""
-
-    def entry(by: str, text: str) -> dict:
-        return {"seq": message["seq"], "from": by, "at": message["created_at"], "text": text}
-
+    """A stored entry as `read_earlier_messages` returns it, its author set by its `kind`: the
+    customer's words; the model's words from the front desk, with the desk, the request and the
+    reference of each request sent; or a record from the agency's system. An outbound entry
+    with no `kind`, stored before the field, is from the agency's system too."""
     if message["direction"] == "inbound":
-        return [entry("customer", message["content"])]
-    parts, words = parts_of(message)
-    read = [entry("agency's system", part["text"]) for part in parts]
-    if words is not None:
-        read.append(entry("front desk", words))
-    return read
+        by = "customer"
+    else:
+        by = "front desk" if message.get("kind") == "agent" else "agency's system"
+    read = {"seq": message["seq"], "from": by, "at": message["created_at"]}
+    read["text"] = message["content"]
+    sent = [
+        {key: item[key] for key in ("desk", "request", "reference")}
+        for item in message.get("sent") or []
+    ]
+    if sent:
+        read["sent"] = sent
+    return [read]
 
 
 # --- the tools: what the Front Desk asks of others
@@ -597,8 +624,7 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
     except LookupError as missing:
         return {"error": str(missing)}
     named = reference.proposal_reference(found.trip_id, found.number)
-    text = selection.restatement(named, option, turn.sent)
-    turn.restated = selection.Restated(found.trip_id, found.number, rank, text)
+    turn.restated = selection.Restated(found.trip_id, found.number, rank, option, turn.sent)
     return {
         "restated": f"Option {rank} of proposal {named} is restated to the customer by code, as "
         "this turn's reply in place of yours. The customer confirms it in the next message, "
@@ -810,13 +836,10 @@ async def change_trip(
     rejected = turn.rejections.get(trip_id)
     if rejected is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
-        named = reference.proposal_reference(trip_id, rejected.request.proposal)
-        rejected.not_sent.append(told_not_sent(said, edits, f"the rejection of proposal {named}"))
         return after_rejection(rejected.request, not_sent)
     held = turn.changes.get(trip_id)
     if held is not None and held.taken is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
-        held.not_sent.append(told_not_sent(said, edits, f'the suggestion "{held.taken}"'))
         return one_request(trip_id, described(held), not_sent)
     if held is not None:
         start = held.then
@@ -856,16 +879,7 @@ async def change_trip(
         turn.staged[place] = request
     else:
         turn.staged.append(request)
-    change = Change(request=request, then=composed.then, reopens=start.approved)
-    if held is not None:
-        change.reasons = [*held.reasons]
-        change.items_left = [*held.items_left]
-        change.budgets_left = [*held.budgets_left]
-        change.not_sent = [*held.not_sent]
-    change.reasons.append(reason)
-    change.items_left += composed.gone
-    change.budgets_left += composed.budgets_left
-    turn.changes[trip_id] = change
+    turn.changes[trip_id] = Change(request=request, then=composed.then)
     answer = {
         "passed_on": f"The change of trip {reference.trip_reference(trip_id)} is passed on to the "
         "booking desk. Its answer, new options or a question, arrives in a later message."
@@ -880,15 +894,6 @@ async def change_trip(
     if start.approved:
         answer["approved"] = APPROVED
     return answer
-
-
-def told_not_sent(said: str, edits: requirements.Edits, beside: str) -> str:
-    """The part of a `change_trip` call not sent, for the customer: the call's words, quoted,
-    and the changes of its lists, asked beside the request staged."""
-    told = [f'your words "{said}"'] if said else []
-    if any(vars(edits).values()):
-        told.append(f"the changes asked beside {beside}")
-    return " and ".join(told)
 
 
 def one_request(trip_id: int, staged: str, not_sent: str) -> dict:
@@ -942,11 +947,9 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     turn = ctx.deps
     rejected = turn.rejections.get(trip_id)
     if rejected is not None:
-        rejected.not_sent.append(f"your choice of suggestion {suggestion}")
         return after_rejection(rejected.request, f"suggestion {suggestion} of the list")
     held = turn.changes.get(trip_id)
     if held is not None:
-        held.not_sent.append(f"your choice of suggestion {suggestion}")
         return one_request(trip_id, described(held), f"suggestion {suggestion} of the list")
     try:
         read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
@@ -978,9 +981,7 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     )
     turn.staged.append(request)
     approved = read["status"] == "approved"
-    turn.changes[trip_id] = Change(
-        request=request, taken=chosen.label, suggestion=suggestion, reopens=approved
-    )
+    turn.changes[trip_id] = Change(request=request, taken=chosen.label)
     answer = {
         "passed_on": f'The suggestion "{chosen.label}" of trip '
         f"{reference.trip_reference(trip_id)} is passed on to the booking desk. Its answer, "

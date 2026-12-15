@@ -287,6 +287,60 @@ async def test_more_held_infants_than_adults_return_the_contract_error(talking):
     assert staged(talking, REQUESTED) == []
 
 
+CODE = "String should match pattern '^[A-Z]{3}$'"
+
+
+@pytest.mark.parametrize(
+    "entries, place",
+    [
+        ({"stays": [stay("Anna", city="Lisbon")]}, "items.0.wanted.stay.city"),
+        (
+            {"flights": [flights("Anna", journeys=[journey("New York", "LIS", 10)])]},
+            "items.0.wanted.flights.journeys.0.origin",
+        ),
+        (
+            {
+                "stays": [stay("Anna")],
+                "budgets": [
+                    {"target": "everything", "currency": "dollars", "at_most": {"amount": "900"}}
+                ],
+            },
+            "budgets.0.at_most.amount.currency",
+        ),
+    ],
+    ids=["a city by its name", "an airport by its name", "a currency in words"],
+)
+async def test_a_wrong_code_fails_when_the_request_is_composed_and_returns_the_contract_error(
+    talking, entries, place
+):
+    """The contract holds each code to its pattern, so a value written by the model in another
+    form is refused where its tool composes the request: the tool answers with the contract's
+    error in its usual words, naming the place, and stages nothing."""
+    opened = call("request_trip", parties=[party("Anna")], **entries)
+
+    (answer,) = await a_turn(talking, [opened])
+
+    assert answer == {
+        "error": "The request breaks the booking contract, so nothing was passed on: "
+        f"{place}: {CODE}."
+    }
+    assert staged(talking, REQUESTED) == []
+
+
+async def test_a_change_adding_a_stay_in_a_city_by_its_name_returns_the_contract_error(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    (answer,) = await a_turn(talking, [change(add_stays=[stay("Anna", city="Lisbon")])])
+
+    assert answer["error"].startswith(
+        "The request breaks the booking contract, so nothing was passed on: items."
+    )
+    assert answer["error"].endswith(f".wanted.stay.city: {CODE}.")
+    assert staged(talking, CHANGE) == []
+
+
 async def test_a_count_of_held_infants_below_0_stages_nothing(talking):
     opened = call("request_trip", parties=[party("Anna", infants_held=-1)], stays=[stay("Anna")])
 

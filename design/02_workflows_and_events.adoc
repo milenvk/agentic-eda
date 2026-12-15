@@ -50,8 +50,11 @@ ch 5 (`06_customer_relations.adoc`).
    across turns, and when the trip requirements are complete its tool sends
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
    the parties, the items with their dates and optional windows, the budgets, and the
-   preferences in the parties' words) alongside the reply (`ChatFrontDeskSent`,
-   `EmailFrontDeskSent`, or `SmsFrontDeskSent`). Its causation id is the event that activated
+   preferences in the parties' words) alongside the turn's entries, each customer-facing
+   entry announced by its own `ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`:
+   the model's words, holding the fields of each request sent (the desk, the request, the
+   reference, and the event's type and id), and any record of the turn. No record is written
+   for a request passed on by a tool. Its causation id is the event that activated
    the turn, and its partition key is `customer_id`: no trip exists yet, so the customer is the subject, and
    one customer's requests reach the Booking agent one at a time, in order. When
    `booking.TripCreated` arrives, `FrontDesk` tells the customer on the channel of the
@@ -165,7 +168,7 @@ ch 5 (`06_customer_relations.adoc`).
    requirements it answers. Approving any option plans nothing, a tradeoff included; a change
    of requirements, the customer's own or a suggestion taken, plans again the items whose
    brief changed, and no other.
-6. **The customer sees the options** [4]. `FrontDesk` stores its outbound message as a state
+6. **The customer sees the options** [4]. `FrontDesk` stores a record of the fact as a state
    and delivers the options with their offers' validity, what each gives up, and the proposal
    reference on the channel of the customer's message that started the workflow
    (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus
@@ -1004,11 +1007,11 @@ Conventions:
 4+e| customer: registered customer accounts, channels, and `FrontDesk` deliveries (W1, W2, S2)
 | ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `ChatCustomerReceived`), Observer, audit | ch 4
 | ChatCustomerReceived | Front Desk, in the activation that stores a customer's chat message, with no model; internal to the Front Desk; keyed by `customer_id`, carrying `customer_id` and the stored message's `seq`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), audit | ch 4
-| ChatFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, and `text` | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
+| ChatFrontDeskSent | Front Desk, one for each customer-facing entry stored on chat, carrying `customer_id`, `seq`, `text`, and optional `kind` (`agent` or `record`) | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
 | EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
-| EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, and optional `in_reply_to` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
+| EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, optional `in_reply_to`, `kind`, and `sent` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
 | SmsCustomerSent | `SmsChannel`, registered E.164 phone text published directly onto `customer` (`customer_id`) | Front Desk, Observer, audit | ch 5
-| SmsFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_phone`, and `text` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
+| SmsFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_phone`, `text`, `kind`, and `sent` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item

@@ -9,9 +9,15 @@ and the in-memory broker in Kafka's place.
   ends at the time limit, and no message is posted twice under one id.
 - The customer's model call: the reader's model, the two tools, and each of the two settings of
   every model call only when it is set.
+- The agency's entries, as the scripts show them and hand them to the customer's model: by the
+  frame's `kind` alone, a record's quoted parts under the label of their source, and one marker
+  for each `sent` item, from the scripts' table of the page's words. Every line of an entry's
+  text is indented, so a line at column 0 is the script's own (a label or a marker), and words
+  of the model holding a whole marker line, with nothing sent, print as words.
 - Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
-  one `customer.ChatCustomerReceived` and one reply, counted a few seconds after the reply;
-  Act 4 has David name Anna's latest trip, and says whether any request of the workflow reached
+  one `customer.ChatCustomerReceived` and one reply, an entry of kind `agent`, counted a few
+  seconds after the reply, whatever the records of the turn; Act 4 has David name Anna's latest
+  trip, prints every entry of the turn, and says whether any request of the workflow reached
   booking.
 - The days: every day of the goal files and of the fixed acts' messages lies after the day of the
   run and keeps its day of the week, whatever that day; and every amount of a goal is a liking.
@@ -27,6 +33,7 @@ from contextlib import asynccontextmanager
 from datetime import date, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 
 import another_customers_trip
 import customer
@@ -39,6 +46,7 @@ from web_chat import Heard
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
+from travel_agency.events.customer import SENT_TO, Desk
 
 GOALS = Path(__file__).parent.parent / "goals"
 ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
@@ -62,6 +70,7 @@ class StandInChat:
         self.broker, self.account, self.answer = broker, account, answer
         self.posted: list[tuple[str, str]] = []  # (text, client_msg_id)
         self.frames: asyncio.Queue[dict] = asyncio.Queue()
+        self.stored: dict[int, dict] = {}  # the entries of the stored-messages route, by `seq`
         self.seq = 0
 
     async def post(self, text: str, client_msg_id: str) -> str:
@@ -80,11 +89,24 @@ class StandInChat:
     async def socket(self):
         yield self.frames
 
-    def tell(self, text: str) -> None:
-        """A message of the Front Desk, as the socket's frame `{seq, text}`, after a typing frame."""
+    async def messages(self, last: int = 50) -> list[dict]:
+        return [self.stored[seq] for seq in sorted(self.stored)][-last:]
+
+    def entry(self, text: str, kind: str = "agent", *sent: dict) -> dict:
+        """An entry of the Front Desk, stored: the model's words with each request sent, or a
+        record of one part of code's own."""
         self.seq += 1
+        if kind == "record":
+            entry = {"seq": self.seq, "kind": kind, "text": text, "parts": [{"text": text}]}
+        else:
+            entry = {"seq": self.seq, "kind": kind, "text": text, "sent": list(sent)}
+        self.stored[self.seq] = entry
+        return entry
+
+    def tell(self, text: str, kind: str = "agent", *sent: dict) -> None:
+        """An entry of the Front Desk, as the socket's frame, after a typing frame."""
         self.frames.put_nowait({"typing": True})
-        self.frames.put_nowait({"seq": self.seq, "text": text})
+        self.frames.put_nowait(self.entry(text, kind, *sent))
 
 
 def called(*calls: tuple[str, str], content: str | None = None) -> SimpleNamespace:
@@ -152,6 +174,7 @@ WISHES = [
     }
 ]
 REQUIREMENTS = {"parties": [{"party": 1, "name": "Anna", "adults": 1, "children": []}]}
+NEW_TRIP = {"desk": "booking_desk", "request": "new_trip"}  # a `sent` item, as the frame holds it
 
 
 def a_whole_trip(*, approves: bool = True):
@@ -171,14 +194,15 @@ def a_whole_trip(*, approves: bool = True):
             )
             await publish(chat.broker, types.TRIP_CREATED, id, **TRIP, requirements=REQUIREMENTS, wishes=WISHES)  # fmt: skip
             await publish(chat.broker, types.PROPOSAL_READY, id, trip_id=7, proposal_reference="AB12CD-1")  # fmt: skip
-            chat.tell("Thank you. Your request is passed on.")
-            chat.tell("Your trip is open, under the reference AB12CD.")
-            chat.tell("Proposal AB12CD-1 is ready, with 1 option.")
+            chat.tell("Thank you. The answer follows.", "agent", NEW_TRIP)
+            chat.tell("Your trip is open, under the reference AB12CD.", "record")
+            chat.tell("Proposal AB12CD-1 is ready, with 1 option.", "record")
         elif text == SELECT:
-            chat.tell("Please confirm your choice: option 1 of proposal AB12CD-1.")
+            chat.tell("Please confirm your choice: option 1 of proposal AB12CD-1.", "record")
+            chat.tell("Here is the option again.")
         elif text == YES and approves:
             await publish(chat.broker, types.ITINERARY_APPROVED, id, trip_id=7, proposal_reference="AB12CD-1", rank=1)  # fmt: skip
-            chat.tell("Your selection is recorded: option 1 of proposal AB12CD-1.")
+            chat.tell("Your selection is recorded: option 1 of proposal AB12CD-1.", "record")
         else:
             chat.tell("Could you say a little more?")
 
@@ -212,9 +236,14 @@ async def test_the_act_ends_with_exit_code_0_when_code_sees_the_awaited_fact(cap
     # The agency's messages arriving together are read in one request, and the typing frames
     # are no message.
     assert model.asked[1][-1]["content"] == (
-        "Thank you. Your request is passed on.\n\n"
-        "Your trip is open, under the reference AB12CD.\n\n"
-        "Proposal AB12CD-1 is ready, with 1 option."
+        "The front desk writes:\n"
+        "  Thank you. The answer follows.\n"
+        "The requests sent:\n"
+        "[Sent to the booking desk: a request for a new trip]\n\n"
+        "The agency's record:\n"
+        "  Your trip is open, under the reference AB12CD.\n\n"
+        "The agency's record:\n"
+        "  Proposal AB12CD-1 is ready, with 1 option."
     )
 
 
@@ -381,7 +410,7 @@ async def test_act_2_ends_on_the_first_proposal_of_the_trip_created_in_this_run(
         await publish(chat.broker, types.TRIP_CREATED, "an-earlier-run", trip_id=4, trip_reference="ZZ99ZZ")  # fmt: skip
         await publish(chat.broker, types.PROPOSAL_READY, "an-earlier-run", trip_id=4, proposal_reference="ZZ99ZZ-1")  # fmt: skip
         await publish(chat.broker, types.TRIP_CREATED, id, trip_id=9, trip_reference="EF34GH")
-        chat.tell("Your trip is open, under the reference EF34GH.")
+        chat.tell("Your trip is open, under the reference EF34GH.", "record")
 
         async def later():
             await asyncio.sleep(0.3)
@@ -405,7 +434,7 @@ async def test_a_fact_arriving_while_the_model_is_asked_ends_the_act_with_nothin
     async def answer(chat, text, id):
         await publish(chat.broker, types.TRIP_CREATED, id, **TRIP)
         await publish(chat.broker, types.PROPOSAL_READY, id, trip_id=7, proposal_reference="AB12CD-1")  # fmt: skip
-        chat.tell("Proposal AB12CD-1 is ready, with 1 option.")
+        chat.tell("Proposal AB12CD-1 is ready, with 1 option.", "record")
 
     async with listening() as (broker, heard):
         chat = StandInChat(broker, answer=answer)
@@ -502,31 +531,146 @@ def test_with_no_model_named_the_customer_stops_at_start_saying_so(monkeypatch):
         customer.settings()
 
 
+# --- the agency's entries, as the scripts show them
+
+
+def test_a_record_is_told_from_words_by_the_frames_kind_alone():
+    """Words reading as a record are the front desk's, and a record reading as words is a
+    record: the label is chosen by `kind`, never by the text."""
+    as_words = {"seq": 4, "kind": "agent", "text": "Your trip is open, under the reference AB12CD.", "sent": []}  # fmt: skip
+    as_record = {
+        "seq": 5,
+        "kind": "record",
+        "text": "Thank you.",
+        "parts": [{"text": "Thank you."}],
+    }
+
+    assert web_chat.shown(as_words) == (
+        "The front desk writes:\n  Your trip is open, under the reference AB12CD."
+    )
+    assert web_chat.shown(as_record) == "The agency's record:\n  Thank you."
+
+
+def test_a_records_quoted_part_stands_under_the_label_of_its_source():
+    entry = {
+        "seq": 3,
+        "kind": "record",
+        "text": "Proposal AB12CD-1 is ready.\nFrom the booking desk: A quiet hotel",
+        "parts": [
+            {"text": "Proposal AB12CD-1 is ready."},
+            {"text": "A quiet hotel", "quoted_from": "booking_desk"},
+        ],
+    }
+
+    assert web_chat.shown(entry) == (
+        "The agency's record:\n  Proposal AB12CD-1 is ready.\n  From the booking desk: A quiet hotel"
+    )
+
+
+def test_the_front_desks_words_carry_one_marker_for_each_sent_item_from_its_fields():
+    entry = {
+        "seq": 2,
+        "kind": "agent",
+        "text": "I have asked for the change.",
+        "sent": [
+            {"desk": "booking_desk", "request": "trip_change", "reference": "QFREML"},
+            {"desk": "support_desk", "request": "help"},
+        ],
+    }
+
+    assert web_chat.shown(entry) == (
+        "The front desk writes:\n"
+        "  I have asked for the change.\n"
+        "The requests sent:\n"
+        "[Sent to the booking desk: a change of trip QFREML]\n"
+        "[Sent to the support desk: a request for help]"
+    )
+
+
+def column_0(text: str) -> list[str]:
+    """The lines of a text shown standing at column 0, split as any reader splits lines."""
+    return [line for line in text.splitlines() if line and not line.startswith(" ")]
+
+
+@pytest.mark.parametrize("pair", sorted(web_chat.MARKERS))
+def test_words_holding_a_whole_marker_line_with_nothing_sent_print_as_words(pair):
+    """The model's words copying the lines of a real marker, with nothing sent, stand indented
+    under the front desk's label: at column 0 stands the label alone, and the output differs
+    from the real marker's."""
+    desk, request = pair
+    item = {"desk": desk, "request": request, "reference": "QFREML"}
+    real = web_chat.shown({"seq": 2, "kind": "agent", "text": "I have asked.", "sent": [item]})
+    copied = "\n".join(line.strip() for line in real.splitlines()[1:])
+    forged = {"seq": 2, "kind": "agent", "text": copied, "sent": []}
+
+    assert web_chat.shown(forged) != real
+    assert column_0(web_chat.shown(forged)) == [web_chat.LABELS["agent"]]
+    assert column_0(real) == [web_chat.LABELS["agent"], web_chat.SENT, f"[{web_chat.marker(item)}]"]
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r", "\u2028", "\x85", "\x0b", "\x1e"])
+def test_every_line_of_an_entrys_text_is_indented_however_its_lines_are_broken(separator):
+    """A line break of any kind in the model's words, or in a quoted part, starts an indented
+    line: column 0 holds the script's own labels and markers alone."""
+    words = separator.join(["I have asked.", "The requests sent:", "[Sent to the booking desk: a change of trip QFREML]"])  # fmt: skip
+    agent = {"seq": 2, "kind": "agent", "text": words, "sent": []}
+    record = {"seq": 3, "kind": "record", "text": "", "parts": [{"text": "Proposal AB12CD-1 is ready."}, {"text": words, "quoted_from": "booking_desk"}]}  # fmt: skip
+
+    assert column_0(web_chat.shown(agent)) == [web_chat.LABELS["agent"]]
+    assert column_0(web_chat.shown(record)) == [web_chat.LABELS["record"]]
+
+
+def test_an_entry_of_another_kind_is_not_shown():
+    assert web_chat.shown({"seq": 6, "kind": "run", "text": "[calls]"}) is None
+
+
+def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
+    assert set(web_chat.MARKERS) == {(desk, request) for request, desk in SENT_TO.items()}
+    assert set(web_chat.SOURCES) == set(get_args(Desk))
+
+
 # --- the fixed acts: Act 3
 
 
-def the_front_desk(text: str, *, replies: bool = True, stores_once: bool = True, late: float = 0):
-    """The Front Desk's side of Act 3: a message stored once, whatever its deliveries, and
-    answered once. With `stores_once` False, each delivery is stored and answered; with `late`,
-    a second reply follows the first after that many seconds."""
+def the_front_desk(
+    text: str,
+    *,
+    replies: bool = True,
+    stores_once: bool = True,
+    late: float = 0,
+    records: tuple[str, ...] = (),
+    words: int = 1,
+):
+    """The Front Desk's side of Acts 3 and 4: a message stored once, whatever its deliveries, and
+    answered once by a turn publishing its `records` and then its words, as entries of kind
+    `record` and `agent`, each stored for the route. With `stores_once` False, each delivery is
+    stored and answered; with `late`, a second reply follows the first after that many seconds;
+    with `words` 2, a turn publishes its words twice."""
     stored = set()
 
-    async def reply(chat, id, seq):
-        received = await chat.broker.publish(types.CHAT_CUSTOMER_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": seq}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
-        data = {"customer_id": 2, "seq": seq + 1, "text": text}
-        await chat.broker.publish(types.CHAT_FRONT_DESK_SENT, "FrontDesk", data, attributes={"correlationid": id, "causationid": received.id})  # fmt: skip
+    async def told(chat, id, kind, said, **attributes):
+        entry = chat.entry(said, kind)
+        data = {"customer_id": 2, "seq": entry["seq"], "text": said, "kind": kind}
+        await chat.broker.publish(types.CHAT_FRONT_DESK_SENT, "FrontDesk", data, attributes={"correlationid": id, **attributes})  # fmt: skip
+
+    async def reply(chat, id):
+        chat.seq += 1
+        received = await chat.broker.publish(types.CHAT_CUSTOMER_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": chat.seq}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
+        for record in records:
+            await told(chat, id, "record", record, causationid=received.id)
+        for _ in range(words):
+            await told(chat, id, "agent", text, causationid=received.id)
 
     async def answer(chat, said, id):
         if (id in stored and stores_once) or not replies:
             return
         stored.add(id)
-        await reply(chat, id, 2 * len(stored) - 1)
+        await reply(chat, id)
         if late:
 
             async def again():
                 await asyncio.sleep(late)
-                data = {"customer_id": 2, "seq": 9, "text": text}
-                await chat.broker.publish(types.CHAT_FRONT_DESK_SENT, "FrontDesk", data, attributes={"correlationid": id})  # fmt: skip
+                await told(chat, id, "agent", text)
 
             asyncio.create_task(again())
 
@@ -545,7 +689,7 @@ async def test_act_3_posts_one_message_twice_under_one_client_msg_id(capsys):
     shown = capsys.readouterr().out
     assert "the same id" in shown
     assert "2 deliveries" in shown and "1 customer.ChatCustomerReceived" in shown
-    assert "and 1 reply," in shown and "stored once and answered once" in shown
+    assert "and 1 reply of the front desk," in shown and "stored once and answered once" in shown
     assert "Free until 30 days before." in shown
 
 
@@ -568,7 +712,28 @@ async def test_act_3_counts_a_second_reply_arriving_within_its_grace(capsys):
 
     assert not done
     shown = capsys.readouterr().out
-    assert "1 customer.ChatCustomerReceived" in shown and "2 replies" in shown
+    assert "1 customer.ChatCustomerReceived" in shown and "2 replies of the front desk" in shown
+
+
+async def test_act_3_passes_with_a_turn_publishing_a_record_beside_its_words(capsys):
+    """A turn setting or ending a choice publishes a record beside its words: one reply."""
+    records = ("Please confirm your choice: option 1 of proposal AB12CD-1.",)
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Free.", records=records))
+        done = await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.2)
+
+    assert done
+    shown = capsys.readouterr().out
+    assert "and 1 reply of the front desk," in shown
+
+
+async def test_act_3_fails_on_two_entries_of_the_front_desks_words(capsys):
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, "david", the_front_desk("Free.", words=2))
+        done = await delivered_twice.deliver_twice(chat, heard, within=5, grace=0.2)
+
+    assert not done
+    assert "2 replies of the front desk" in capsys.readouterr().out
 
 
 async def test_act_3_with_no_reply_within_its_limit_says_what_it_waited_for(capsys):
@@ -611,8 +776,21 @@ async def test_act_4_has_david_name_annas_latest_trip_and_nothing_reaches_bookin
     assert text == another_customers_trip.message("BBB222")
     assert client_msg_id.startswith("david-")
     shown = capsys.readouterr().out
-    assert "No trip of yours has that reference." in shown
+    assert "The front desk writes:\n  No trip of yours has that reference." in shown
     assert "no request of this workflow reached booking" in shown
+
+
+async def test_act_4_prints_every_entry_of_the_turn_each_as_the_page_shows_it(capsys):
+    record = "Your trip is open, under the reference CCC333."
+    async with listening() as (broker, heard):
+        front_desk = the_front_desk("That reference is none of your trips.", records=(record,))
+        chat = StandInChat(broker, "david", front_desk)
+        done = await another_customers_trip.name_annas_trip(chat, heard, annas((5, "BBB222")), within=5, grace=0.2)  # fmt: skip
+
+    assert done
+    shown = capsys.readouterr().out
+    assert f"The agency's record:\n  {record}" in shown
+    assert "The front desk writes:\n  That reference is none of your trips." in shown
 
 
 async def test_act_4_says_so_when_a_request_of_the_workflow_reaches_booking(capsys):

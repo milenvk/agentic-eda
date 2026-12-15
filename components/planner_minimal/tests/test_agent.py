@@ -125,6 +125,30 @@ async def test_the_answer_is_read_by_its_typed_class_from_the_providers_structur
     assert reply.data["alternatives"][0]["fares"][0]["total"] == {"amount": "1840.00", "currency": "USD"}  # fmt: skip
 
 
+# The classes of a supplier's values, by their names in a JSON schema.
+SUPPLIED = {"Stay", "StayFare"}
+
+
+def classes_in(schema: dict) -> set[str]:
+    """The names of the classes held by a JSON schema at any depth: its own and its
+    definitions'."""
+    defined = schema.get("$defs", {})
+    names = {schema.get("title"), *(d.get("title") for d in defined.values())}
+    return {*(key.rsplit("__", 1)[-1] for key in defined), *names} - {None}
+
+
+async def test_the_answer_of_the_model_reaches_no_supplier_value_through_its_schema(broker, llm):
+    """The premise of the class "supplier value" of Chapter 4's records: no model writes a
+    `Stay` or a `StayFare`. The response format holds flights alone."""
+    from travel_agency.events.planning import Alternative
+
+    await agent.plan(broker, plan_requested())
+
+    (call,) = llm
+    assert SUPPLIED <= classes_in(Alternative.model_json_schema())  # the search finds them
+    assert not SUPPLIED & classes_in(call["response_format"].model_json_schema())
+
+
 @pytest.mark.parametrize("said", [f"```json\n{FAKE_REPLY}\n```", f"Here is the plan: {FAKE_REPLY}"], ids=["fenced", "prefixed"])  # fmt: skip
 async def test_an_answer_of_text_around_the_json_is_refused_by_the_typed_class_and_nothing_is_published(broker, llm, said):  # fmt: skip
     llm.reply = said

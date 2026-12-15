@@ -16,11 +16,11 @@ OUT_DAY = datetime(2027, 5, 10, tzinfo=UTC)
 BACK_DAY = datetime(2027, 5, 17, tzinfo=UTC)
 
 
-def out(name="K1", airline="KZ", hour=8, hours=3, stops=0, day=OUT_DAY):
+def out(name="1K", airline="KZ", hour=8, hours=3, stops=0, day=OUT_DAY):
     return itinerary(airline, name, "LON", "LIS", day + timedelta(hours=hour), hours, stops)
 
 
-def back(name="K2", airline="KZ", hour=10, hours=3, stops=0, day=BACK_DAY):
+def back(name="2K", airline="KZ", hour=10, hours=3, stops=0, day=BACK_DAY):
     return itinerary(airline, name, "LIS", "LON", day + timedelta(hours=hour), hours, stops)
 
 
@@ -141,7 +141,7 @@ def test_a_return_and_one_way_tickets_of_other_flights_or_fares_are_never_compar
             [one_way("b", back(), 100)],
         ],
         [
-            a_return("r", out(), back(name="K9"), 480),
+            a_return("r", out(), back(name="9K"), 480),
             a_return("rf", out(), back(), 600, fare="FLEX"),
         ],
     )
@@ -153,7 +153,7 @@ def test_a_return_and_one_way_tickets_of_other_flights_or_fares_are_never_compar
 # Three journeys: five ways of buying the same flights
 
 
-def third(name="K3", hour=9, day=BACK_DAY + timedelta(days=3)):
+def third(name="3K", hour=9, day=BACK_DAY + timedelta(days=3)):
     return itinerary("KZ", name, "LON", "MAD", day + timedelta(hours=hour), 2)
 
 
@@ -221,9 +221,9 @@ def test_every_combination_of_one_way_tickets_is_built_across_airlines_and_fares
     outs = [
         one_way("o1", out(), 100),
         one_way("o2", out(), 130, fare="FLEX"),
-        one_way("o3", out("L1", "LC"), 90, airline="LC"),
+        one_way("o3", out("1L", "LC"), 90, airline="LC"),
     ]
-    backs = [one_way("b1", back(), 100), one_way("b2", back("L2", "LC"), 80, airline="LC")]
+    backs = [one_way("b1", back(), 100), one_way("b2", back("2L", "LC"), 80, airline="LC")]
 
     result = built([outs, backs])
 
@@ -252,8 +252,8 @@ def test_two_journeys_line_up_only_with_three_hours_between_on_one_ticket_or_on_
     whether it is a one-way ticket or the second journey of a return."""
     assert candidates.SHORTEST_STOPOVER == 180
     outs = [one_way("o", out(hour=8, hours=3), 100)]
-    in_time = back("B2", day=OUT_DAY, hour=14, hours=1)
-    too_soon = itinerary("KZ", "B1", "LIS", "LON", OUT_DAY + timedelta(hours=13, minutes=59), 1)
+    in_time = back("2B", day=OUT_DAY, hour=14, hours=1)
+    too_soon = itinerary("KZ", "1B", "LIS", "LON", OUT_DAY + timedelta(hours=13, minutes=59), 1)
     backs = [one_way("soon", too_soon, 100), one_way("in time", in_time, 100)]
     returns = [
         a_return("r soon", out(hour=8, hours=3), too_soon, 150),
@@ -272,7 +272,7 @@ def test_two_journeys_line_up_only_with_three_hours_between_on_one_ticket_or_on_
 
 def test_a_ticket_between_the_journeys_of_another_keeps_three_hours_on_both_sides():
     first = out(hour=8, hours=3)  # lands 11:00
-    third = itinerary("KZ", "K3", "LON", "MAD", OUT_DAY + timedelta(hours=20), 2)  # departs 20:00
+    third = itinerary("KZ", "3K", "LON", "MAD", OUT_DAY + timedelta(hours=20), 2)  # departs 20:00
     around = legs_of(flight_offer("r13", "KZ", "BASIC", 300, first, third), (0, 2))
     between = [
         ("fits", 14, 3),  # 14:00 to 17:00: three hours on each side
@@ -285,12 +285,12 @@ def test_a_ticket_between_the_journeys_of_another_keeps_three_hours_on_both_side
             legs_of(
                 one_way(
                     name,
-                    itinerary("KZ", name, "LIS", "LON", OUT_DAY + timedelta(hours=h), hours),
+                    itinerary("KZ", f"{n}B", "LIS", "LON", OUT_DAY + timedelta(hours=h), hours),
                     100,
                 ),
                 (1,),
             )
-            for name, h, hours in between
+            for n, (name, h, hours) in enumerate(between, 1)
         ],
     }
 
@@ -335,9 +335,9 @@ def test_a_ticket_of_journeys_not_neighbours_lines_up_with_the_ticket_between_th
 
 
 def test_two_returns_one_inside_the_other_make_a_candidate_of_two_tickets():
-    fourth = itinerary("KZ", "K4", "MAD", "LON", BACK_DAY + timedelta(days=6, hours=9), 2)
-    inner_out = itinerary("KZ", "K5", "LIS", "OPO", BACK_DAY + timedelta(hours=1), 1)
-    inner_back = itinerary("KZ", "K6", "OPO", "LIS", BACK_DAY + timedelta(days=1, hours=1), 1)
+    fourth = itinerary("KZ", "4K", "MAD", "LON", BACK_DAY + timedelta(days=6, hours=9), 2)
+    inner_out = itinerary("KZ", "5K", "LIS", "OPO", BACK_DAY + timedelta(hours=1), 1)
+    inner_back = itinerary("KZ", "6K", "OPO", "LIS", BACK_DAY + timedelta(days=1, hours=1), 1)
     found = {
         (0, 3): [legs_of(flight_offer("outer", "KZ", "BASIC", 500, out(), fourth), (0, 3))],
         (1, 2): [legs_of(flight_offer("inner", "KZ", "BASIC", 150, inner_out, inner_back), (1, 2))],
@@ -357,7 +357,7 @@ def test_the_count_of_every_split_equals_the_candidates_built():
     flown = [
         [
             itinerary(
-                "KZ", f"J{k}{n}", "AAA", "BBB", OUT_DAY + timedelta(hours=1 + 4 * k + 2 * n), 1
+                "KZ", f"{k}{n}J", "AAA", "BBB", OUT_DAY + timedelta(hours=1 + 4 * k + 2 * n), 1
             )
             for n in range(3)
         ]
@@ -398,7 +398,7 @@ def test_a_legs_facts_are_read_from_its_offer():
     assert (leg.departure_minute, leg.arrival_minute, leg.days_later) == (22 * 60, 2 * 60, 1)
     assert (leg.minutes, leg.layover) == (240, 60)
     assert (leg.origin, leg.destination) == ("LON", "LIS")
-    assert leg.flights == ("KZK1 2027-05-10T22:00", "KZK1x 2027-05-11T00:30")
+    assert leg.flights == ("KZ1K 2027-05-10T22:00", "KZ91K 2027-05-11T00:30")
 
 
 # The bound on candidates
@@ -412,10 +412,10 @@ def test_above_the_bound_the_one_way_tickets_are_reduced_first_by_the_order_as_m
     monkeypatch,
 ):
     monkeypatch.setattr(candidates, "MOST_CANDIDATES", 30)
-    outs = [one_way(f"o{n}", out(f"K{n}", hour=n % 6), 100 + n) for n in range(10)]
-    backs = [one_way(f"b{n}", back(f"B{n}", hour=n % 6), 100 + n) for n in range(3)]
+    outs = [one_way(f"o{n}", out(f"{n}K", hour=n % 6), 100 + n) for n in range(10)]
+    backs = [one_way(f"b{n}", back(f"{n}B", hour=n % 6), 100 + n) for n in range(3)]
     returns = [
-        a_return(f"r{n}", out(f"K{n}", hour=n % 6), back(f"B{n}", hour=n % 6), 150)
+        a_return(f"r{n}", out(f"{n}K", hour=n % 6), back(f"{n}B", hour=n % 6), 150)
         for n in range(4)
     ]
     found = by_group([outs, backs], returns)
@@ -446,7 +446,7 @@ def test_where_one_way_tickets_alone_cannot_fit_the_tickets_of_the_groups_are_re
     days = [OUT_DAY, BACK_DAY, BACK_DAY + timedelta(days=3)]
 
     def on(k, n):
-        return itinerary("KZ", f"F{k}{n}", "AAA", "BBB", days[k] + timedelta(hours=6 + n), 1)
+        return itinerary("KZ", f"{k}{n}F", "AAA", "BBB", days[k] + timedelta(hours=6 + n), 1)
 
     found = {
         (k,): [legs_of(one_way(f"o{k}{n}", on(k, n), 100 + n), (k,)) for n in range(5)]
@@ -551,9 +551,9 @@ def test_a_row_is_one_choice_of_flights_with_every_fare_open_cheapest_first():
 
 
 def test_rows_are_listed_by_day_then_departure():
-    late = one_way("late", out("K5", hour=15), 100)
-    early_next = one_way("next", out("K6", hour=6, day=OUT_DAY + timedelta(days=1)), 90)
-    early = one_way("early", out("K7", hour=6), 120)
+    late = one_way("late", out("5K", hour=15), 100)
+    early_next = one_way("next", out("6K", hour=6, day=OUT_DAY + timedelta(days=1)), 90)
+    early = one_way("early", out("7K", hour=6), 120)
 
     listed = rows_of(built([[late, early_next, early]]).candidates)
 
@@ -562,7 +562,7 @@ def test_rows_are_listed_by_day_then_departure():
 
 def test_an_expired_offer_is_dropped_by_the_validator_before_any_candidate():
     stale = flight_offer("stale", "KZ", "BASIC", 100, out(), valid_until=GONE)
-    fresh = one_way("fresh", out("K3"), 120)
+    fresh = one_way("fresh", out("3K"), 120)
 
     # build checks no expiry
     assert [t.ids for t in built([[stale, fresh]]).candidates] == [("stale",), ("fresh",)]

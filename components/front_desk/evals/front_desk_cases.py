@@ -5,12 +5,12 @@ code to judge.
 A case is a script: the customer's messages, each with the time stamped by its channel, and the
 facts of the booking desk told between them, the customer's own message last. The runner
 publishes each step as its sender does, and the Front Desk stores every row of the history
-itself: each message of the customer by its own activation, each turn's reply by the turn
+itself: each message of the customer by its own activation, each turn's entries by the turn
 answering it, and each fact by the activation telling it. A turn before the last runs on the
 scripted model with its step's calls and words; the last turn runs on the model in use. So a
-restatement, a line telling a request passed on, and the message of a fact told are written by
-the Front Desk's code, never by a case. The day of a case is the day of its last message, and
-every date of a reference comes after that day.
+record of a choice, the fields of a request passed on, and the record of a fact told are
+written by the Front Desk's code, never by a case. The day of a case is the day of its last
+message, and every date of a reference comes after that day.
 
 A fact is published under the correlation id of the message starting its workflow: the latest
 earlier message whose turn staged a request answered by the fact, on the fact's trip, or the

@@ -71,12 +71,12 @@ customer's choice, before the confirmation. Each step added is marked `added`, a
 word of the earlier cases changed.
 
 What the model reads in the last turn differs from the cases before the move, each difference
-following from the path. Every opening message is answered by its turn's reply, where none stood
-before the trip opened: code's line for the request passed on, then the scripted words "Noted,
-thank you.". A reply of the same form now answers the "yes" of B9, before its selection
-recorded: code's line for the choice passed on, then the same words. So "Noted, thank you."
-follows each of these lines, and no words follow a restatement, whose reply is code's
-restatement alone, as before. The earlier change of B12 and of D3 carries the
+following from the path. Every opening message is answered by its turn's entries, where none
+stood before the trip opened: the scripted words "Noted, thank you.", holding the fields of the
+request passed on, for the chat's marker. The "yes" of B9 is answered, before its
+selection recorded, by the record of the choice sent and then the same words. A restatement is
+a record of the choice awaiting, and the scripted words of its turn, "Noted, thank you.", follow
+it. The earlier change of B12 and of D3 carries the
 customer's whole message as its words about wishes, where the trip and the reason stood alone.
 Beside them, D3 tells its trip opened at revision 1, with the wishes of its opening alone, where
 it once told the wish of a later message; and a case of two trips lists them in the order they
@@ -128,24 +128,27 @@ next whole run; those earlier thresholds stay in design 04 with their measured r
 blind cases, written by a writer shown neither the prompt nor these cases, run beside them with
 the same checks and are kept outside the repository; on each kind of case their right runs must
 come within one case of the known cases' share. Beside the counts each run records which part
-of count 2 failed and the field differing, by its path; the reply sent, and the model's own
-words apart from code's lines (`model_words`); the requests, tokens and seconds of the turn;
+of count 2 failed and the field differing, by its path; the model's words of the turn's entry
+(`reply`), and the answer as the turn's code received it (`model_words`); the requests, tokens
+and seconds of the turn;
 every tool call with its answer; the calls refused by a tool's schema; each call of a name of no
 tool, such as a desk's update shown in the conversation; and each call of `confirm_selection` in
 a run confirming nothing. No count reads the reply or the model's words: a claim of an act in
-them, or a copy of code's line (cases B12 and E6), is seen by reading `model_words`.
+them (cases B12 and E6) is seen by reading `model_words` beside the turn's `sent` items.
 
-Each record also holds the history's rows as the Front Desk stored them, the events published,
-and each turn played with the model asked. Every run, scripted or measured, is checked for the
-invariants of `checks.py`, read from those fields alone and checked both ways: each message of
-the customer is answered by exactly one stored reply (a measured turn failed by its provider
-alone is exempt, recorded as ended), and each request published by a turn is told on that reply
-by the tool staging it; each fact published is told by exactly one stored reply, naming the fact
-consumed; each selection held names the answer restating it; a selection passed on names the one
-held before its turn; and each request to a model opens with the customer's words and pairs each
-call with its result. A failed invariant is a defect of code: the record is written, and the
-evaluation stops. The earlier turns played before any request of the model in use are checked
-too, so an earlier turn failed stops the evaluation before it costs anything.
+Each record also holds the history's rows as the Front Desk stored them, the events published, and
+each turn played with the model asked. Every run, scripted or measured, is checked for the
+invariants of `checks.py`, read from those fields alone and checked both ways: each message of the
+customer is answered by its turn's entries, each announced by one event of its own kind: either one
+of them the model's words and none the record of the turn failed, or that record alone (a measured
+turn failed by its provider alone is exempt, recorded as ended); each request published by a staging
+tool has one `sent` item on that entry naming its event, and each choice published one record of the
+choice sent; each fact published is told by exactly one record naming the fact consumed; each
+selection held names the record of that choice awaiting; a selection passed on names the one held
+before its turn; and each request to a model opens with the customer's words and pairs each call
+with its result. A failed invariant is a defect of code: the record is written, and the evaluation
+stops. The earlier turns played before any request of the model in use are checked too, so an
+earlier turn failed stops the evaluation before it costs anything.
 
 ## The whole conversations
 

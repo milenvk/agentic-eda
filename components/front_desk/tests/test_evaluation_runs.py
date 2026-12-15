@@ -848,12 +848,12 @@ async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_cou
     assert "validator" not in shown and "Replies naming" not in shown
 
 
-async def test_the_record_keeps_the_models_own_words_apart_from_the_lines_written_by_code(
+async def test_the_record_keeps_the_models_words_and_the_request_sent_in_fields(
     scripted_model,
 ):
-    """A turn staging a request: the reply recorded is the one sent, code's line first, and
-    `model_words` holds the model's own words alone, taken from the model's answer and never cut
-    from the reply."""
+    """A turn staging a request: the reply recorded is the model's words of the turn's `agent`
+    entry, as the model gave them, and the entry holds the request's `sent` item, no line of
+    code's."""
     case = by_id("F5")
     scripted.script(*front_desk_eval.rules_of(case))
 
@@ -861,17 +861,16 @@ async def test_the_record_keeps_the_models_own_words_apart_from_the_lines_writte
 
     (staged,) = record["staged"]
     assert staged["type"] == "destination.InspirationRequested"
-    origin = staged["data"]["origin"]
-    line = f"Passed on to the destination desk: your request for ideas for a trip from {origin}."
-    assert record["reply"] == f"{line}\n\n{case.answer}"
-    assert record["model_words"] == case.answer
+    assert record["reply"] == record["model_words"] == case.answer
+    (entry,) = [row for row in record["rows"] if row["kind"] == "agent"][-1:]
+    assert [item["request"] for item in entry["sent"]] == ["ideas"]
 
 
-async def test_the_models_words_copying_codes_line_stand_in_model_words_as_written(
+async def test_the_models_words_copying_a_marker_stand_in_model_words_as_written(
     scripted_model,
 ):
-    """The model's words are recorded as the model wrote them, a copy of code's line included,
-    so that a reader of the record sees the copy; no count reads them."""
+    """The model's words are recorded as the model wrote them, words copying an earlier line of
+    code's included, so that a reader of the record sees the copy; no count reads them."""
     case = by_id("B12")
     copied = (
         f"Passed on to the booking desk: your change of trip {REF['lisbon_two_flights']} "
@@ -879,8 +878,7 @@ async def test_the_models_words_copying_codes_line_stand_in_model_words_as_writt
     )
     record = await a_run(case, *case.calls, text=copied)
 
-    assert record["model_words"] == copied
-    assert record["reply"].endswith(f"\n\n{copied}")
+    assert record["model_words"] == record["reply"] == copied
     assert counts(record)["action"] is True
 
 
@@ -936,8 +934,8 @@ async def test_every_row_of_a_run_is_written_by_an_activation_of_the_front_desk(
 
 
 async def test_an_earlier_turn_passing_a_change_on_is_written_by_the_turn_itself(scripted_model):
-    """B12's earlier reply: written by the turn answering the earlier message, code's line of
-    the change staged by the scripted call, then the scripted words."""
+    """B12's earlier turn: its `agent` entry written by the turn answering the earlier message,
+    the scripted words holding the `sent` item of the change staged by the scripted call."""
     case = by_id("B12")
 
     record = await a_run(case, *case.calls)
@@ -948,10 +946,9 @@ async def test_an_earlier_turn_passing_a_change_on_is_written_by_the_turn_itself
         if each["scripted"] and each["staged"] == ["booking.TripChangeRequested"]
     ]
     assert earlier["staged"] == ["booking.TripChangeRequested"]
-    (reply,) = [row for row in record["rows"] if row["seq"] == earlier["seq"] + 1]
-    assert reply["direction"] == "outbound"
-    assert reply["model_words"] == "Thanks! New options will follow."
-    assert [part["tool"] for part in reply["code_parts"]] == ["change_trip"]
+    (entry,) = [row for row in record["rows"] if row["seq"] == earlier["seq"] + 1]
+    assert (entry["kind"], entry["content"]) == ("agent", "Thanks! New options will follow.")
+    assert [item["request"] for item in entry["sent"]] == ["trip_change"]
 
 
 async def test_before_the_last_turn_no_request_reaches_the_model_in_use(refusing_the_key):
@@ -1060,7 +1057,7 @@ async def test_e6s_window_opens_with_the_customers_words_and_holds_the_earlier_t
     assert counts(record)["action"] is True and record["unoffered_calls"] == []
 
 
-async def test_the_invariants_hold_on_every_dry_run_and_fail_on_a_line_with_no_request(
+async def test_the_invariants_hold_on_every_dry_run_and_fail_on_a_request_with_no_sent_item(
     scripted_model,
 ):
     case = by_id("B12")
@@ -1068,16 +1065,37 @@ async def test_the_invariants_hold_on_every_dry_run_and_fail_on_a_line_with_no_r
 
     assert record["invariants"] == []
     rows = json.loads(json.dumps(record["rows"]))
-    reply = next(
-        r
-        for r in rows
-        if r["direction"] == "outbound"
-        and r.get("code_parts")
-        and r["code_parts"][0]["tool"] == "change_trip"
-    )
-    reply["code_parts"] = []
-    broken = {**record, "rows": rows}
-    assert any("line" in said for said in checks.invariants(broken))
+    entry = next(r for r in rows if r.get("kind") == "agent" and r["sent"])
+    gone = entry["sent"].pop()
+    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+    entry["sent"] = [gone, {**gone, "event_id": "no-such-event"}]
+    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+
+
+async def test_an_entry_announced_under_another_kind_fails_invariant_1(scripted_model):
+    case = by_id("B12")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    entry = next(r for r in rows if r.get("kind") == "agent")
+    entry["kind"] = "record"
+
+    failed = checks.invariants({**record, "rows": rows})
+
+    assert record["invariants"] == []
+    assert any("announced an entry not stored as such" in said for said in failed)
+
+
+async def test_a_choice_published_with_no_record_of_it_sent_fails_invariant_1(scripted_model):
+    case = by_id("E6")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    chosen = [r for r in rows if r.get("record_type") == "choice_sent"][-1]
+    chosen["event_id"] = "no-such-event"
+
+    failed = checks.invariants({**record, "rows": rows})
+
+    assert record["invariants"] == []
+    assert any("records of a choice sent" in said for said in failed)
 
 
 def nowhere(monkeypatch, fact: str) -> None:
@@ -1106,7 +1124,7 @@ async def test_a_fact_told_in_the_workflow_of_no_message_fails_an_invariant(
 
     (approved,) = [e for e in record["events"] if e["type"] == "booking.ItineraryApproved"]
     assert record["invariants"] == [
-        f"the fact booking.ItineraryApproved {approved['id']} has no one stored reply"
+        f"the fact booking.ItineraryApproved {approved['id']} has no one stored record"
     ]
     assert checks.right_run(record)
 
@@ -1160,7 +1178,7 @@ async def test_a_scripted_turn_failing_before_its_model_call_fails_an_invariant(
 
     (inbound,) = [r for r in record["rows"] if r["content"] == earlier.text]
     assert (
-        f"the turn of message {inbound['seq']} published no one stored reply"
+        f"the turn of message {inbound['seq']} stored no one entry of the model's words"
         in (record["invariants"])
     )
     assert inbound["seq"] not in [each["seq"] for each in record["played"]]
@@ -1176,7 +1194,7 @@ async def test_a_scripted_turn_failing_before_its_model_call_stops_before_any_re
     failing_before_its_model_call(monkeypatch, earlier.text)
     scripted.script(says("Hello."))
 
-    with pytest.raises(front_desk_eval.Broken, match="no one stored reply"):
+    with pytest.raises(front_desk_eval.Broken, match="no one entry of the model's words"):
         await front_desk_eval.evaluate([case], tmp_path / "runs.jsonl", runs=1, label="proof")
 
     assert measured() == []
@@ -1197,10 +1215,44 @@ async def test_a_measured_turn_failed_is_the_one_message_with_no_reply_allowed(
         **record,
         "played": [{**each, "ended": False} for each in record["played"]],
     }
-    assert any("published no one stored reply" in said for said in checks.invariants(scripted_too))
+    assert any(
+        "no one entry of the model's words" in said for said in checks.invariants(scripted_too)
+    )
 
 
-async def test_a_reply_telling_a_fact_with_no_part_naming_it_fails_invariant_2(scripted_model):
+async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invariant_1(
+    scripted_model,
+):
+    """A turn's entries hold one `agent` entry, or the record of the turn failed alone: the
+    measured turn of B9 storing that record beside its words, announced as the turn's, fails."""
+    case = by_id("B9")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    events = json.loads(json.dumps(record["events"]))
+    words = [row for row in rows if row.get("kind") == "agent"][-1]
+    (said,) = [e for e in events if e["type"] == checks.SENT and e["data"]["seq"] == words["seq"]]
+    (received,) = [e for e in events if e["id"] == said["causationid"]]
+    seq = max(row["seq"] for row in rows) + 1
+    text = "Sorry, your message could not be handled this time."
+    rows.append(
+        {**words, "seq": seq, "kind": "record", "record_type": "turn_failed", "content": text,
+         "parts": [{"text": text}]}
+    )  # fmt: skip
+    rows[-1].pop("sent", None)
+    events.append(
+        {**said, "id": "failed-1", "data": {**said["data"], "seq": seq, "kind": "record"}}
+    )
+
+    failed = checks.invariants({**record, "rows": rows, "events": events})
+
+    assert record["invariants"] == []
+    assert (
+        f"the turn of message {received['data']['seq']} stored the record of the turn failed "
+        "beside the model's words"
+    ) in failed
+
+
+async def test_a_record_telling_a_fact_naming_another_fails_invariant_2(scripted_model):
     case = by_id("B9")
     record = await a_run(case, *case.calls)
     rows = json.loads(json.dumps(record["rows"]))
@@ -1211,18 +1263,18 @@ async def test_a_reply_telling_a_fact_with_no_part_naming_it_fails_invariant_2(s
         if e["type"] == "customer.ChatFrontDeskSent" and e["causationid"] == approved["id"]
     ]
     (row,) = [r for r in rows if r["seq"] == told["data"]["seq"]]
-    for part in row["code_parts"]:
-        part["arguments"] = {}
+    row["event_id"] = "another-event"
 
     failed = checks.invariants({**record, "rows": rows})
 
     assert record["invariants"] == []
+    named = ("fact_received", "booking.ItineraryApproved", "another-event")
     assert failed == [
-        f"the reply telling booking.ItineraryApproved {approved['id']} names it in no part"
+        f"the record telling booking.ItineraryApproved {approved['id']} names {named}"
     ]
 
 
-async def test_a_selection_held_naming_no_reply_restating_it_fails_invariant_3(scripted_model):
+async def test_a_selection_held_naming_no_record_of_it_fails_invariant_3(scripted_model):
     case = by_id("E6")
     record = await a_run(case, *case.calls)
     played = json.loads(json.dumps(record["played"]))
@@ -1233,7 +1285,9 @@ async def test_a_selection_held_naming_no_reply_restating_it_fails_invariant_3(s
     failed = checks.invariants({**record, "played": played})
 
     assert record["invariants"] == []
-    assert any(f"names message {customers[0]}, no reply restating it" in s for s in failed)
+    assert any(
+        f"names message {customers[0]}, no record of that choice awaiting" in s for s in failed
+    )
 
 
 async def test_a_selection_passed_on_against_its_rule_fails_invariant_4(scripted_model):

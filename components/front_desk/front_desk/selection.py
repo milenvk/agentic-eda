@@ -1,9 +1,10 @@
-"""The selection of an option, in two of the customer's messages: the restatement, written by code
-from a read of `TripsView`, and the four conditions under which the customer's next message
-confirms it (design 06, Confirming a Selection).
+"""The selection of an option, in two of the customer's messages: the restatement, a record of the
+choice awaiting written by code from a read of `TripsView` (`records.choice_awaiting`), and the
+four conditions of the customer's next message confirming it (design 06, Confirming a
+Selection).
 
-The restatement tells the option as the proposal's notification tells it, by the same function
-(`notifications.option_lines`): each pick under its item's number, what each pick breaks, the
+The restatement tells the option as the proposal's record tells it, by the same function
+(`notifications.option_parts`): each pick under its item's number, what each pick breaks, the
 total, the wishes given up, each limit passed with its budget named by `coverage.words` from
 the coverage carried in the limit itself, and how long its prices are held. So an option of an
 earlier proposal is restated as that proposal stated it, whatever the budgets in force hold by
@@ -14,7 +15,8 @@ Whether the customer's message confirms is the model's reading. The four conditi
 reading to the selection restated just before:
 
 1. the `Customer` loaded at the start of the turn held a pending selection;
-2. the restatement is the last message sent by the Front Desk to the customer;
+2. the restatement is the last message sent by the Front Desk to the customer, or that last
+   message is the restating turn's own words, stored with the next `seq` in the same commit;
 3. the turn called no `propose_selection`;
 4. the customer's message was sent after the restatement was saved: it was stored after the
    restatement, its `seq` above the restatement's, and its `created_at`, the time stamped by
@@ -30,23 +32,18 @@ from travel_agency.reference import proposal_reference
 from . import notifications
 from .customer import PendingSelection
 
-# The restatement's closing sentence speaks of this choice alone: a restating turn may pass on
-# other requests, each told in a line before the restatement.
-CONFIRMING = (
-    "Answer yes in your next message to pass this choice on to the booking desk. This choice "
-    "is not passed on before then."
-)
-
 
 @dataclass
 class Restated:
-    """An option restated by a turn: the turn's reply is `text`, and the pending selection is
-    recorded with the reply's `seq`."""
+    """An option restated by a turn, at the time of the turn's own message: the turn stores a
+    record of the choice awaiting from it, and the pending selection is recorded with the
+    record's `seq`."""
 
     trip_id: int
     proposal: int
     rank: int
-    text: str
+    option: TripItinerary
+    at: datetime
 
 
 def chosen(read: dict, number: int, rank: int) -> TripItinerary:
@@ -60,25 +57,6 @@ def chosen(read: dict, number: int, rank: int) -> TripItinerary:
             f"Proposal {named['proposal_reference']} has no option {rank}: its options are {ranks}."
         )
     return TripItinerary.model_validate(options[rank])
-
-
-def restatement(reference: str, option: TripItinerary, at: datetime) -> str:
-    """The text restating `option` of proposal `reference` to the customer. An option with its
-    prices held until `at` or earlier is told as expired."""
-    lines = [
-        f"Please confirm your choice: option {option.rank} of proposal {reference}.",
-        "",
-        *notifications.option_lines(option),
-    ]
-    held = notifications.valid_until(option.picks)
-    if held is not None and held <= at:
-        lines += [
-            "",
-            f"Its prices were held until {notifications.moment(held)}, and that time has "
-            "passed: the booking desk refuses this option as it stands, and its answer tells "
-            "you what follows.",
-        ]
-    return "\n".join([*lines, "", CONFIRMING])
 
 
 def refusal(
@@ -109,7 +87,7 @@ def refusal(
         f"Restate {named} with propose_selection, for the customer to confirm it in the next "
         "message."
     )
-    if last_sent is None or last_sent["seq"] != held.restatement_seq:  # the second condition
+    if not restated_last(held, last_sent):  # the second condition
         return (
             f"The agency sent the customer another message after the restatement of {named}, "
             f"so the customer's message may answer that one, and nothing was passed on. {restate}"
@@ -122,3 +100,13 @@ def refusal(
             f"it confirms nothing, and nothing was passed on. {restate}"
         )
     return None
+
+
+def restated_last(held: PendingSelection, last_sent: dict | None) -> bool:
+    """Whether the last message sent is the restatement, or the restating turn's own words: an
+    `agent` entry stored with the `seq` after the restatement's, in the same commit."""
+    if last_sent is None:
+        return False
+    if last_sent["seq"] == held.restatement_seq:
+        return True
+    return last_sent["seq"] == held.restatement_seq + 1 and last_sent.get("kind") == "agent"

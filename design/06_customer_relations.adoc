@@ -133,8 +133,10 @@ message of a known customer is one conversation turn.
   - `GET /`: Serves the plain-text Web Chat HTML shell.
   - `GET /customers/{web_account_id}/messages?last=50`: Resolves `web_account_id` via
     read-only `CustomerDirectory` (`StateView(table="customers")` in `STATE_STORE_SCHEMA=customer`;
-    returns `404` if unknown) and returns the customer's latest stored messages,
-    `StateView(table="messages").find(customer_id=customer_id, last=last)`, ordered by `seq`.
+    returns `404` if unknown) and returns the customer's latest stored entries,
+    `StateView(table="messages").find(customer_id=customer_id, last=last)`, ordered by `seq`,
+    each in the frame's shape (The frame, below); a row of the kind `run`, or of a kind unknown
+    to the channel, is left out.
   - `POST /customers/{web_account_id}/messages`: Accepts `{client_msg_id: str, text: str}`. Signals
     a typing indicator on `LiveRelay` (`channel = f"chat:{customer_id}"`; the page shows the
     customer's own message on send), then publishes `customer.ChatCustomerSent` with principal-scoped
@@ -151,15 +153,51 @@ message of a known customer is one conversation turn.
   `LiveRelay` channel `f"chat:{customer_id}"`. A relay payload never carries the text: every
   `ChatChannel` replica holding a socket of that customer reads the stored message through
   `StateView(table="messages").find(customer_id=customer_id, seq=seq)` and forwards the frame
-  `{seq, text}` built from it (clearing the typing indicator across all connected browser
-  tabs). The message's length therefore never meets a relay limit. The page orders messages by
+  of the entry built from it (clearing the typing indicator across all connected browser
+  tabs). The message's length therefore never meets a relay limit. The page orders entries by
   `seq`, not by arrival: the `*FrontDeskSent` events of one customer may be published out of
   `seq` order (`FrontDesk`, Order and conflict).
+* **The frame:** one shape for the socket and for the stored-messages route, built by one
+  function from the stored row's fields: `{seq, kind, text}`, with a record's `parts`, each
+  `{text, quoted_from}`, and an `agent` entry's `sent` items, each `{desk, request, reference}`
+  (`quoted_from` and `reference` left out where they are None). `text` is the row's `content`.
+  The frame holds no event type and no event id: the chat shows no events. A row of the kind
+  `run`, or of a kind unknown to the channel, is sent on no route and in no frame. A row stored
+  before `kind` is sent with the page's safe reading of it: an inbound one as `customer`, and
+  an outbound one as `agent` with no `sent` item, so the page shows words of unknown origin in
+  the front desk's element and never as a record.
+* **The page:** One function places an entry among the others by its `seq`, and the element of
+  each entry is chosen from its `kind` alone, one element for each of the three kinds: the
+  customer's words, the front desk's words, and a record. Each part of a record is an element
+  of its own, and a quoted part stands in an element marked by its `quoted_from`, under the
+  page's label for its source ("From the booking desk"). Under the front desk's words, the page
+  writes one marker for each `sent` item, worded from the page's table by the item's `desk` and
+  `request`, with the item's `reference`. The script reads fields and tests no text: an element,
+  a part's place and a marker each come from a field, never from a word of the entry. Every text
+  is set as text, never as HTML. The page's table of markers:
++
+[cols="1,1,3"]
+|===
+| `desk` | `request` | The marker
+
+| `booking_desk` | `new_trip` | Sent to the booking desk: a request for a new trip
+| `booking_desk` | `trip_change` | Sent to the booking desk: a change of trip QFREML
+| `booking_desk` | `suggestion_taken` | Sent to the booking desk: a suggestion taken for trip QFREML
+| `booking_desk` | `proposal_rejection` | Sent to the booking desk: a rejection of proposal QFREML-1
+| `destination_desk` | `ideas` | Sent to the destination desk: a request for ideas
+| `support_desk` | `help` | Sent to the support desk: a request for help, about trip QFREML (with no reference: a request for help)
+|===
++
+The values of `desk` and `request`, and the desk of each request (`SENT_TO`), are declared in
+the customer context's contracts (`travel_agency/events/customer.py`), read by the Front Desk
+for its `sent` items and by the channel's tests for the page's table, so the table holds one row
+for each pair set by the Front Desk.
 * **What it reads of the Front Desk's states:** `Customer` and `Message` are declared in the
   Front Desk's package (`front_desk/customer.py` and `front_desk/messages.py`), and the stored
   states are the Front Desk's. `ChatChannel` reads both through `StateView` as plain values
   and imports neither class: of a `Customer`, `customer_id` and `web_account_id`; of a
-  `Message`, `seq`, `direction`, `content`, and `created_at`
+  `Message`, `seq`, `direction` (for a row stored before `kind` alone), `kind`, `content`, a
+  record's `parts`, and of each `sent` item its `desk`, `request`, and `reference`
   (`04_implementation_design.adoc`, Three Packages: the Library, the Application, and the
   Supplier World).
 
@@ -213,7 +251,7 @@ message of a known customer is one conversation turn.
       `no` (the rule of RFC 3834: a vacation notice, a bounce, or another responder's answer).
       Returns `{"accepted": false}`, again with zero writes and zero events. The mail is not
       carried to `FrontDesk` and not stored as a message. A notice sent without the header
-      passes as a normal message and costs one turn and one reply, which is accepted.
+      passes as a normal message and costs one turn and its entries, which is accepted.
     * *A registered customer's mail:* A splitter in the channel's own code removes the quoted
       reply chain by line rules (a line starting with `>`, an `On ... wrote:` line, an
       `Am ... schrieb` line, `-----Original Message-----`, and the line of underscores above an
@@ -230,7 +268,14 @@ SMS does, and the chapter's README explains those lines.
   its customer and its `seq`), the header `Auto-Submitted: auto-replied`
   (so that a compliant responder does not answer the agency's mail), and optional
   `In-Reply-To: {in_reply_to}`, and sends over SMTP to Mailpit (`:1025`), guarded in Chapter 10
-  by `eda.idempotent_step("smtp_send")`.
+  by `eda.idempotent_step("smtp_send")`. Each entry of a turn is a mail of its own, its sender
+  set by its `kind`: a record comes from the records' sender
+  (`Travel Agency records <records@agency.local>`), with each quoted part in the body under
+  code's label for its source, and the model's words come from the front desk's sender
+  (`Travel Agency front desk <frontdesk@agency.local>`). The subject line of an `agent` entry
+  holds one marker for each `sent` item, written by the channel from the item's fields
+  (`[QFREML] Sent to the booking desk: a change of trip`), a field of the mail written by no
+  model.
 
 === `SmsChannel` (`components/sms_channel/`, `customer`, Debut ch 5)
 
@@ -256,7 +301,19 @@ SMS does, and the chapter's README explains those lines.
 * **Broker subscriptions:** `customer.SmsFrontDeskSent` (guarded in Chapter 10 by
   `eda.idempotent_step("sms_send")`). Texts up to `160` characters send as one segment; texts
   exceeding `160` characters split greedily on word boundaries into ordered segments prefixed
-  `"k/N "` with each complete segment (prefix included) at most `160` characters.
+  `"k/N "` with each complete segment (prefix included) at most `160` characters. Each entry of
+  a turn is an SMS of its own, in segments where it is long, its sender id set by its `kind`
+  (the records' sender or the front desk's, shown by the Mock SMS Feed). An SMS has no field
+  outside its text, so the channel appends the markers of an `agent` entry's `sent` items as
+  one short line after the model's words, under a separator of its own. What it leaves, on SMS
+  alone: a model can write a line looking like the channel's, since a text has no element.
+* **Code's text in a text rendering:** wherever an entry is rendered as plain text, code's text
+  (a label, a marker) stands only in a place out of reach of the model's text. Chapter 4's demo
+  terminal (`web_chat.py`) indents every line of an entry's text under the label of its kind,
+  however the line is broken, so column 0 holds code's labels and markers alone, and it writes
+  the markers of an `agent` entry at column 0 under a label of their own: words of the model
+  copying a marker stand indented, as words. SMS is the one rendering with no such place, since
+  a handset shows the text alone.
 
 === The Semantic Router (not in Customer Relations)
 
@@ -314,9 +371,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   LiteLLM as its list of fallbacks when one is set. The Front Desk sets the limit of model
   requests in one turn itself, at ten. A turn at the limit is a turn gone wrong: nothing
   staged in it is sent, the pending selection stays as it stood before the turn, and the
-  reply is one sentence written by code, asking the customer to say the message again, since
-  a part of a message's requests, sent without the rest, is harder for the customer to mend
-  than nothing sent.
+  turn's one entry is a record of the turn failed, written by code, asking the customer to say
+  the message again, since a part of a message's requests, sent without the rest, is harder
+  for the customer to mend than nothing sent.
 * **A model call that raises:** A provider that is down, a rate limit, or a model that does
   not exist raises after the two retries, and the call goes to the fallback model where one is
   configured. When the fallback raises too, or none is configured, the Front Desk has no rule
@@ -356,11 +413,13 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
      `customer.ChatCustomerReceived(customer_id, seq)`, keyed by the customer, with an id
      generated from the message's event, so a redelivery publishes it once.
   2. *Handling.* The activation of `ChatCustomerReceived` reads the customer's stored messages
-     (`StateView(table="messages").find(customer_id=..., last=...)`), runs the model turn, stores
-     the reply as a `Message` with the next `seq`, and publishes
-     `ChatFrontDeskSent(customer_id, seq, text)`.
+     (`StateView(table="messages").find(customer_id=..., last=...)`), runs the model turn, and
+     stores the turn's entries, each a `Message` with the next `seq`: first the turn's records
+     (a choice sent, a choice awaiting, or the turn failed), followed by the model's words as
+     an `agent` entry holding the fields of each request sent. Each customer-facing entry is
+     announced by its own `ChatFrontDeskSent(customer_id, seq, text, kind)`.
 * **Beside the two activations:** A fact is handled in an activation of its own, which stores
-  its own outbound `Message` and publishes the `*FrontDeskSent` event of its channel. What the
+  a record of the fact received and publishes the `*FrontDeskSent` event of its channel. What the
   two activations buy over one: the customer's message is in the store before the model runs,
   and stays there when the turn fails. Chapter 5's `EmailCustomerSent` and `SmsCustomerSent`
   are stored and handled in the same two activations; the event announcing a stored email or
@@ -380,32 +439,34 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   the turn's own, told while it waited, stands just before it in the request, marked by code
   as not seen by the customer when writing.
   - *Code's texts are never the model's words.* The model reads as its own response only the
-    model's own words. A message of the Front Desk reaches it in the form set by its writer's
-    fields (`Message.code_parts` and `Message.model_words`, The `Message` State, below), and
-    never by reading its words: each of code's texts is the result of a call in a response of
-    the model's, and the model's words follow as the model's own response. A line telling a
-    request is the result of the call of the tool staging the request (`confirm_selection` for
-    a choice, `change_trip` or `take_suggestion` for a change, and so on), its arguments
-    rebuilt from the request's own fields; a restatement is the result of the call of
-    `propose_selection`, with the option's proposal reference and rank; a fact told is the
-    result of a call named for the desk sending it (`booking_desk_update`,
-    `destination_desk_update` or `support_desk_update`), with the fact's type as its argument;
-    the sentence of a turn at the limit is the result of `agency_system_update`. No tool of the
+    model's own words. An entry of the Front Desk reaches it in the form set by its fields
+    (`Message.kind`, a record's `record_type`, and an `agent` entry's `sent`, The `Message`
+    State, below), and never by reading its words: each record is the result of a call in a
+    response of the model's, and the model's words are the model's own response. A record of
+    a choice sent is the result of a call of `confirm_selection`; a record of a choice awaiting
+    is the result of a call of `propose_selection`, with its proposal reference and rank; a
+    record of a fact received is the result of a call named for the desk sending the fact
+    (`booking_desk_update`, `destination_desk_update` or `support_desk_update`), with the
+    fact's type as its argument; and a record of a turn failed is the result of
+    `agency_system_update`. Each `sent` item of an `agent` entry is shown as the result of a
+    call of the tool staging its request, with no arguments, its result holding the item's
+    desk, request and reference, before the model's words. No tool of the
     model's bears one of these four names, the prompt says that the desks and the agency's
     system send those results and the model never calls them, and the evaluation records a
     call of a name no tool bears. A message told while the turn's own waited opens with the
-    marker in the result of its first call, or in a result of `agency_system_update` of its
-    own where it holds the model's words alone. So the history shows the model calling
-    `confirm_selection` and code telling the choice, and never the model writing code's line;
-    and code's texts stand apart both from the customer's words, in the user's role, and from
-    the model's. Each call's id is generated from the message's `seq` and the part's position,
+    marker in the result of its record's call, or in a result of `agency_system_update` of its
+    own for an `agent` entry. So the history shows the model calling `confirm_selection` and
+    code recording the choice, and never the model writing a record; and records stand apart
+    both from the customer's words, in the user's role, and from the model's. Each call's id is
+    generated from the entry's `seq` and the call's position,
     so a turn run again sends the same request. PydanticAI 2.80.0 pairs each call of a history
     with its result by id, drops a result answering no call, and joins the adjacent requests
     and responses of a history into one each; `model.py` sends each call and each result as
     one message of the OpenAI shape, which LiteLLM passes on the `openai/` and `ollama_chat/`
-    routes and joins into content blocks of one message on the `anthropic/` route. A message
-    stored before the two fields existed holds neither, and is read as wholly the model's
-    words, as every message of the Front Desk was read before them.
+    routes and joins into content blocks of one message on the `anthropic/` route. An
+    outbound row stored before `kind` existed is shown as a record of unknown writer, the
+    result of `agency_system_update`, and never as the model's words; an inbound one is the
+    customer's words.
   When several messages are stored before the
   first is handled (a burst, or a Front Desk started on a backlog), each gets a turn of its
   own, in order, and none is answered or acted on twice. The tool `read_earlier_messages`
@@ -454,14 +515,14 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   each after a random wait of up to 100 ms, `04_implementation_design.adoc`); the rerun reads
   the stored messages again, the notification included, so its answer may take account of
   the notification. The stored order is then the customer's message, the notification, the
-  reply, and the turn costs two model requests. This is the version check's cost, taught in
+  turn's entries, and the turn costs two model requests. This is the version check's cost, taught in
   Chapter 5; no lock is taken. Observed on Kafka with PostgreSQL:
   - A notification arriving in the same instant as the storing activation leaves either order
     and loses nothing. When the notification commits first, the storing activation is refused
     once, with no model involved, and the turn is never refused: one model request, stored
-    order notification, message, reply. When the storing activation commits first, the
+    order notification, message, the turn's entries. When the storing activation commits first, the
     notification is refused once and then the turn is refused once: two model requests,
-    stored order message, notification, reply.
+    stored order message, notification, the turn's entries.
   - The in-memory broker hands over one event at a time, in publish order, whatever the key:
     on it the notification is told after the turn and no commit is refused, so the conflict is
     shown on Kafka only.
@@ -477,7 +538,10 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   Activation Protocol: What It Does Not Yet Close), closed by Chapter 8's outbox. The two
   activations make the Front Desk one more place where the gap shows, and Chapter 8 uses it as
   an example. The message is stored, so the customer and an operator can see that it was
-  received.
+  received. The same gap has a harsher case from the turn's entries: a record of a choice sent,
+  or a `sent` item of an `agent` entry, is committed with the turn, and its event can be lost
+  after the commit, so the customer is shown a request that never reached its desk. The same
+  outbox closes it.
 
 === `TripsView` (`components/trips_view/`, `booking`, Debut ch 4)
 
@@ -582,18 +646,38 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `channel: Literal["chat", "email", "sms"]`, `direction: Literal["inbound", "outbound"]`,
   `content: str`, and `correlation_id: str` (the correlation id of the event causing the
   message: for a customer's chat message, the correlation id of its `ChatCustomerSent`, set
-  by `ChatChannel` to that event's own derived id); and, for a message of the Front Desk, its
-  parts, set by its writer when it is staged: `code_parts: list[CodePart] | None = None`, code's
-  texts in order, each with the call showing it in the model's window (`tool: str`,
-  `arguments: dict`, `text: str`), and `model_words: str | None = None`, the model's words,
-  after code's texts. `content` stays the whole text the customer reads. The turn writes each
-  line of a request staged, a restatement, or the sentence at the limit as a part of code's,
-  and the model's words as received from the model; the activation telling a fact writes the
-  fact's text as one part of code's. A message of the Front Desk naming neither part is
-  refused when it is staged, and a message of the customer names none. The two fields are an
-  additive change (`05_data_consistency_and_state_model.adoc`): a message stored before them
-  holds neither and is read as wholly the model's words, with no row rewritten. A reader in
-  another component reads plain values through `StateView` (`ChatChannel`, above). A message is
+  by `ChatChannel` to that event's own derived id); and
+  `kind: Literal["customer", "agent", "record"]`, set by the entry's writer when it is staged.
+  The table `messages` is the customer's conversation log, and each row has one author, named
+  by its `kind`: the customer's words, the model's words of a turn, or a record written by
+  code. Each kind holds its own fields and no other's, given by a validator of the class, a
+  constraint of the schema forced by the library's one class a table and no guard over
+  behaviour. A `customer` entry is inbound, and holds none of the fields below. An `agent`
+  entry is outbound, its `content` the model's words alone, as received, and it holds
+  `sent: list[SentRequest]`, one item for each request sent by the turn (`desk`, `request`,
+  `reference: str | None`, `event_type: str`, and `event_id: str`; `FrontDesk` Tool
+  Contracts, Records, and the Fields of a Request Sent, below), empty where the turn sent
+  none. A `record` is outbound, and holds `record_type` (`fact_received`, `choice_awaiting`,
+  `choice_sent`, `choice_ended`, or `turn_failed`); `event_type: str` and `event_id: str`, for
+  a fact received and a choice sent alone; `reference: str | None`, the trip or proposal
+  reference, where the record speaks of one; `rank: int`, for a choice awaiting alone;
+  `awaiting_seq: int`, for a choice sent and a choice ended, the `seq` of the record of that
+  choice awaiting (none for a choice dropped in its own turn); `cause` (`replaced` or
+  `later_entry`), for a choice ended alone; and `parts: list[Part]`, the record's text in
+  order, each part with its `text` and `quoted_from` (None for code's own text;
+  `booking_desk`, `destination_desk`, or `support_desk` for a free text of that desk, on one
+  line). `content` stays the whole text: for a record, its parts joined by code, one under the
+  other, each quoted part on a line of its own after code's label for its source ("From the
+  booking desk: "), the join checked by the validator; for an `agent` entry, the model's words
+  alone. `direction` stays, for the routing lookup. `kind` and the fields of the kinds are an
+  additive change (`05_data_consistency_and_state_model.adoc`), and no row is rewritten: a row
+  stored before them holds none of them, and an inbound one is read as the customer's words by
+  every reader. In the model's view an outbound one is read as a record of unknown writer, never
+  as the model's words; the chat channel shows it in the front desk's element with no marker,
+  never as a record (`ChatChannel`, The frame). A
+  row stored by an earlier build with code's texts and the model's words in two fields of
+  their own keeps them, and no reader takes them. A reader in another component reads plain
+  values through `StateView` (`ChatChannel`, above). A message is
   identified by its customer and its `seq`; its state id is generated from the activation's
   event id and the state's position, so a redelivery creates nothing twice. Only the creating
   activation writes a message, and every reader holds `StateView`. No log port exists: a
@@ -602,8 +686,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   received it: the `time` of the event that carried it (`ChatCustomerSent`, and from ch 5
   `EmailCustomerSent` or `SmsCustomerSent`), stamped by the channel when the message arrived,
   and copied when the message is stored, not the moment of storing. For a message of the Front
-  Desk, the time its activation staged it for the commit: for a turn's reply, after the turn's
-  last model request, and taken again on a rerun. The confirmation compares the two
+  Desk, the time its activation staged it for the commit: for a turn's entries, after the
+  turn's last model request, and taken again on a rerun. The confirmation compares the two
   (Confirming a Selection, below).
 * **Reading messages:** `StateView(table="messages").find(customer_id=..., last=n)` returns the
   customer's latest `n` messages, and a reader orders them by `seq`;
@@ -669,19 +753,26 @@ Every `@event` class complies with `contracts.py` (`_require_no_default_but_none
   visible to every consumer of the context; nothing marks it internal, and `AuditConsumer` logs
   it like every other event.
 * **`customer.ChatFrontDeskSent`** (`order_per="customer_id"`, ch 4): `customer_id: int`,
-  `seq: int`, `text: str`. One per stored outbound chat message: a turn's reply, a
-  restatement, or a fact told on chat.
+  `seq: int`, `text: str`, and `kind: Literal["agent", "record"] | None = None`, the kind of
+  the stored entry (None on an event published before the field). One per customer-facing
+  entry stored on chat: a record, or the model's words of a turn. A reader takes the rest of
+  the entry, a record's `parts` and an entry's `sent` items among it, from the stored row
+  through `StateView`, by `seq`.
 * **`customer.EmailCustomerSent`** (`order_per="customer_id"`, ch 5, written by `EmailChannel`):
   `customer_id: int`, `message_id: str`, `from_address: str`, `subject: str`, `text: str` (the
   customer's own words, with the quoted reply chain removed by the channel), and
   `in_reply_to: str | None = None`.
 * **`customer.EmailFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
   `seq: int`, `to_address: str`, `subject: str`, `body_text: str`,
-  `in_reply_to: str | None = None`.
+  `in_reply_to: str | None = None`, `kind: Literal["agent", "record"]`, and
+  `sent: list[SentRequest]`, the fields of each request sent by the turn of an `agent` entry
+  (empty for a record), for the marker written by the channel (Outbound Channel Routing
+  Matrix).
 * **`customer.SmsCustomerSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
   `message_id: str`, `from_phone: str`, `text: str`.
 * **`customer.SmsFrontDeskSent`** (`order_per="customer_id"`, ch 5): `customer_id: int`,
-  `seq: int`, `to_phone: str`, `text: str`.
+  `seq: int`, `to_phone: str`, `text: str`, `kind: Literal["agent", "record"]`, and
+  `sent: list[SentRequest]`, as on `EmailFrontDeskSent`.
 * **`customer.PreferencesUpdated`** (`order_per="customer_id"`, ch 7): `customer_id: int`,
   `preferences: list[str]`.
 
@@ -777,7 +868,7 @@ types and keys.
     alternative and an `unavailable_reason` from Chapter 3, and `BookingAgent` asks the
     customer with the cause `nothing found`.
 
-== `FrontDesk` Tool Contracts and the Lines Written by Code
+== `FrontDesk` Tool Contracts, Records, and the Fields of a Request Sent
 
 === Conversational Tools (`12` in Chapter 4, `+1` in Chapter 7)
 
@@ -1029,15 +1120,18 @@ once.
    `BookingAgent` shows the reason of every rejection to every later proposing turn of the
    trip (`05_data_consistency_and_state_model.adoc`, Rejected options).
 10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Records the
-    selection as pending on the `Customer` and makes the turn's reply the restatement of the
+    selection as pending on the `Customer`, and the turn stores a record of the choice
+    awaiting, restating the
     selection, written by code (Confirming a Selection, below). It sends nothing.
 11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelectionRequested`
-    for the pending selection when the four conditions of the confirmation hold, and
-    otherwise stages nothing and tells the model to restate.
+    for the pending selection when the four conditions of the confirmation hold, and the
+    turn's commit stores a record of the choice sent with it; otherwise it stages nothing and
+    tells the model to restate.
 12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored messages before the earliest
     message already shown to the turn (`FrontDesk`, What a model turn answers and reads), each
-    part of a message of the Front Desk an entry of its own, as its writer set it: code's
-    texts from the agency's system, the model's words from the front desk.
+    with its author set by its `kind`: a record from the agency's system, the model's words
+    from the front desk with the desk, request and reference of each request sent, and an
+    outbound row with no `kind` from the agency's system.
 13. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
     `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
     `customer.PreferencesUpdated`.
@@ -1047,8 +1141,9 @@ read to compose them, both taken in one read of the trip's committed row, so the
 recognises a request composed from an outdated trip and refuses it: no change overwrites
 another. Four cases follow. Another change of the same trip handled between the read and the
 request, a second message sent before the Booking agent has handled the first one's change
-included: refused as stale with `booking.TripActionRefused`, told to the customer, who asks
-again. Two `change_trip` calls for one trip in one turn: one request, the second call starting
+included: refused as stale with `booking.TripActionRefused`, told to the customer in a record
+naming the trip by its reference and the request refused (`request_type`), and the customer
+asks again. Two `change_trip` calls for one trip in one turn: one request, the second call starting
 from the first's requirements and words, so that the one request holds both calls' words, the
 first's before the second's, and the second call's `written_by` where it names one, else the
 first's; a second call repeating the first call's words holds them twice, as written, since the
@@ -1062,45 +1157,126 @@ A turn stages at most one change request (`booking.TripChangeRequested`) a trip.
 `change_trip` call carries the first's request forward, as above; any other second call for a
 trip already holding a request staged in the turn (`take_suggestion` after either tool, or
 `change_trip` after `take_suggestion`) stages nothing and returns a tool message naming the
-request staged and the part not sent, and the line of the change written by code tells the
-customer which part to say again once the Booking agent has answered. So no word of the
+request staged and the part not sent, and the model tells the customer, from that tool
+message, which part to say again once the Booking agent has answered. So no word of the
 customer and no withdrawn id of a suggestion is left out of a request without the customer
 being told. Nor does a turn stage both a rejection of a trip's proposal
 (`booking.ProposalRejectionRequested`) and a change request for that trip, since either brings
 new options; the second of the two stages nothing, and the two orders differ. A change after
 the rejection (`change_trip` or `take_suggestion`) returns a tool message naming the rejection
-staged and the part not sent, and the line of the rejection written by code tells the customer
-which part to say again once the Booking agent has answered. A rejection after the change
+staged and the part not sent, and the model tells the customer, from that tool message, which
+part to say again once the Booking agent has answered. A rejection after the change
 returns a tool message naming the change staged: the change brings new options already, so
 the rejection is needed no more, and nothing is left to say again.
 
 A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
 request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
 
-*The lines written by code.* The reply of a turn tells the customer of each request staged by
-it in one line written by code (`turns.passed_on`), one line a request in the order of the
-calls, then a blank line, then the model's words; a turn restating a selection sends code's
-restatement in place of the model's words (Confirming a Selection, below). A line names the
-desk sent to and says what was asked, quoting the tool's own fields as given: a new trip; a
-change of a trip by its reference, with the reason of each `change_trip` call; a suggestion
-taken, by its label and its trip's reference; a rejection by the proposal's reference, with
-its reason; a choice by the proposal's reference; a request for help, with its summary; or a
-request for ideas, with the city of its start. The line of a change carries the notes of the
-tools' answers about it: the items leaving with it, each worded as code's messages word an
-item (its number, and its places and days, such as 10 March 2027), the budgets leaving with
-it, an approved trip reopened by it, and each part of a later call for the trip not sent; the
-line of a rejection carries each part of a later call for its trip not sent. A turn staging
-nothing sends the model's words alone, and a turn at the limit of model requests sends code's
-sentence alone, with none of its requests. The reply is stored with code's texts and the
-model's words apart, so a later turn shows each line as the result of its tool's call and the
-model's words alone as the model's own (`FrontDesk`, What a model turn answers and reads).
-The prompt leaves that telling to code: the model
-never states that anything was passed on, sent, opened, changed, booked or reserved; beside
-that, it tells what the agency's next message will bring, answers the customer's questions,
-and asks what a request still needs. No code reads the model's words: a tool takes them as
-fields, quotes them or passes them on as given, and decides nothing from them, so a reply
-saying something passed on with nothing staged is sent as written, and no retry of it counts
-against the turn's model requests.
+*Records.* A record, an entry of kind `record`, is written by code for three things alone,
+each from the real object and never from words: the pending choice (the choice awaiting, the
+choice sent, and the choice no longer awaiting), a fact of another desk told when no turn
+runs, and a turn at the limit of model requests. A record exists exactly where its type says,
+and the Front Desk's tests check this over every writer of records:
+
+[cols="1,3,2", options="header"]
+|===
+| Record type | Exists exactly where | Names
+
+| `fact_received`
+| an activation consumed a fact of another desk and told it on the customer's channel (a fact
+  of a workflow started by no stored message is told nowhere and has no record)
+| the fact's event type and id, and its trip or proposal reference
+
+| `choice_awaiting`
+| a turn's commit set the pending selection
+| the proposal reference and the option's rank; no event
+
+| `choice_sent`
+| a turn's commit staged `booking.OptionSelectionRequested` for the selection held: one record
+  for that one request
+| the request's event type and id, the proposal reference, and the `seq` of the record of the
+  choice awaiting
+
+| `choice_ended`
+| code cleared a selection held without sending it, or dropped a choice set earlier in the
+  same turn
+| the `seq` of the record of the choice ended (none for a choice dropped in its own turn), and
+  the cause as a field
+
+| `turn_failed`
+| a turn ended at the limit of model requests
+| no event
+|===
+
+A record's own text is written from typed values and a supplier's values alone: references,
+numbers, dates, amounts, codes, enumerated values, a supplier's values, and code's sentences.
+Each value shown by a record is of one of four classes:
+
+* *Typed:* constrained by the contract's schema (an enumeration, a `Literal`, a pattern, a
+  number, a date, or an id), and never typed because it is usually written as a code. The
+  shared contracts hold every code to its pattern: a city or an airport of an item and of a
+  supplier's offer, and every currency, to three capital letters, and a flight's carrier and
+  number to theirs. So a wrong code written by the Front Desk's model fails when its tool
+  composes the request, and the tool answers with the contract's error for the model to mend
+  the call. A reference is written by code from the fact's trip id and proposal number, and
+  never from the fact's text of it.
+* *A supplier's value:* copied by code from a supplier's system and written by no model and no
+  customer: a hotel, a room, a rate plan, and its cancellation terms. It stands in code's own
+  text, on one line, each of its line breaks replaced by a space.
+* *Quoted:* a text of a model or of a customer, as a part of its own, on one line with its
+  line breaks cut, its `quoted_from` naming the desk of the fact holding it (`booking_desk`,
+  `destination_desk`, or `support_desk`), set by the record's writer from the fact's class and
+  field and never from words. The booking desk's parts are an option's label, rationale,
+  wishes given up and likings broken, a wish's words, a party's name as given, a suggestion's
+  label and summary, a question, and a reason; the destination desk's are its ideas; and the
+  support desk's is its resolution.
+* *Not shown:* in no record, such as an id, a reference's text, or a hotel's area.
+
+One table of the Front Desk's package classifies each `str` field of the eight facts, and of
+the option restated, in one of the four classes. A field left out of the table fails a test,
+and so do a field classed typed with no constraint in its schema and a field classed a
+supplier's value missing from the reviewed list of a supplier's values.
+A record of a refusal names the trip by its reference and the request refused, from the
+refusal's `request_type`.
+
+*The fields of a request sent.* A request passed on by a staging tool (`request_trip`,
+`change_trip`, `take_suggestion`, `reject_proposal`, `request_support`, or
+`request_inspiration`) has no record. The turn's `agent` entry holds one item in its field
+`sent` for each request staged by a staging tool of the turn (`TripRequested`,
+`TripChangeRequested`, `ProposalRejectionRequested`, `SupportRequested`, or
+`InspirationRequested`), in the order of the calls, and none otherwise; a refused commit
+stores no entry and no item. An
+item holds `desk` (`booking_desk`, `destination_desk`, or `support_desk`), `request`
+(`new_trip`, `trip_change`, `suggestion_taken`, `proposal_rejection`, `ideas`, or `help`),
+`reference` (the trip or proposal reference, none for a new trip and for ideas), and the
+request's `event_type` and `event_id`, each set from the staged request's class and typed
+fields; it holds no free text, so no word of the customer or of a model enters a marker. The
+selection's request has its record and no item. So every request published by a turn is told
+by code exactly once: by a marker, or, for the selection, by its record. The chat page renders
+one marker for each item ("Sent to the booking desk: a change of trip QFREML") from a table of
+its own keyed by `desk` and `request`, with the item's `reference`; the Front Desk stores fields
+and no marker text. A turn staging nothing stores the model's words with an empty `sent`; a
+turn at the limit stores the record of the turn failed alone, with none of its requests; and a
+turn restating a selection stores the model's words too, after the record of the choice
+awaiting.
+
+*An event's id on a row.* An event id held by a row, in a record or in a `sent` item, is
+computed by the Front Desk with the library's public `derived_id`, by the activator's own rule:
+the component's name, the activating event's id, the event's type, and its place among the
+events of that type answered by the activation. A test over every writer, run through the
+activator, proves it equal to the published id.
+
+*The model's words.* The notes of a staging tool's answer on its request (the items and the
+budgets leaving with a change, an approved trip reopened, a part of a later call not sent) stay
+in the tool's answer, and reach the customer through the model's words. The prompt asks the
+model never to state that anything was passed on, sent, opened, changed, booked or reserved;
+beside that, it tells what the agency's next message will bring, answers the customer's
+questions, and asks what a request still needs. No code reads the model's words: a tool takes
+them as fields, quotes them or passes them on as given, and decides nothing from them, so words
+saying something passed on with nothing staged are sent as written, beside no marker, and no
+retry of them counts against the turn's model requests. What the records and the markers leave:
+the model's own words can still be false, and a false "passed on" in them stands with no marker
+beside it.
 
 === Which Proposal a Reply Names
 
@@ -1132,23 +1308,22 @@ four conditions in code bound that reading to the selection restated to the cust
 before.
 
 * **`propose_selection`** records on the `Customer` the pending selection (`trip_id`,
-  `proposal`, `rank`) and the `seq` of the restatement. The turn's reply is the restatement as
-  code wrote it from `TripsView` (the proposal reference, the option's picks, each under its
-  item's number, what each pick breaks, its total, the wishes given up, and each soft limit
-  passed with its amounts, its budget named from the limit's own coverage as the proposal's
-  message names it: Outbound Channel Routing Matrix, What a proposal or a question tells), not
-  the model's words. As every turn does, a restating turn tells, before the restatement, each
-  request staged in it, in one line written by code for each; the line of a change carries
-  the notes of the tools' answers about it: the items and the budgets leaving with it, an
-  approved trip reopened, and each part of a later call for the trip not sent, and the line
-  of a rejection each part not sent. `propose_selection` called
+  `proposal`, `rank`) and the `seq` of the restatement. The restatement is a record of the
+  choice awaiting, written by code from `TripsView` (the proposal reference, the option's
+  picks, each under its item's number, what each pick breaks, its total, the wishes given up,
+  and each soft limit passed with its amounts, its budget named from the limit's own coverage
+  as the proposal's message names it: Outbound Channel Routing Matrix, What a proposal or a
+  question tells), and the model's words of the restating turn follow it as its `agent`
+  entry. As every turn does, a restating turn marks each request staged in it by a `sent`
+  item of that entry. `propose_selection` called
   after `confirm_selection` in the same turn, for the option just confirmed, restates nothing,
   and answers under a key other than `error`, since a tool's error tells the model that
   nothing was passed on.
 * **`confirm_selection`** stages `booking.OptionSelectionRequested` only when all four hold:
   1. the `Customer` loaded at the start of this turn held a pending selection;
   2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
-     customer;
+     customer, or that last message is the restating turn's own `agent` entry, stored with
+     the next `seq` in the same commit;
   3. this turn called no `propose_selection`;
   4. the customer's message answered by this turn was sent after the restatement was saved:
      it was stored after the restatement, its `seq` above the restatement's, and the `time` of
@@ -1161,7 +1336,7 @@ of the event that carried it, copied when the message is stored, not the moment 
 every channel that time is the channel's time of receipt, so a mail or a text written before
 the restatement and delivered after it passes the condition: this is part of what the
 condition leaves open.
-The restatement's `created_at` is taken when the turn's reply is staged for the commit, after
+The `created_at` of the restating turn's entries is taken when each is staged for the commit, after
 the turn's last model request, and taken again on a rerun; it is not taken inside
 `propose_selection`, after which PydanticAI makes one more model request. So no "yes" sent
 before the restating turn ended confirms. The order of storing does not show this, because a
@@ -1170,7 +1345,7 @@ restatement. When a condition fails, `confirm_selection` sends nothing and tells
 restate.
 * **The cases:**
   - Any message sent by the Front Desk to the customer after the restatement (a fact told by a
-    notification, another turn's reply) makes the second condition false, so a "yes" following
+    notification, another turn's entry) makes the second condition false, so a "yes" following
     it confirms nothing.
   - The confirming turn clears the pending selection, so a second "yes" sends nothing.
   - The event's id is derived through `ChatCustomerReceived`, the event of the turn, whose own
@@ -1185,7 +1360,8 @@ restate.
     "take option 2" restates, and the turn of "yes" confirms nothing, because the "yes" was
     stored before the restatement, whatever the two clocks read (the fourth condition).
   - After a turn at the limit, a held selection is confirmed only once it is restated again,
-    since code's sentence is then the last message sent (the second condition).
+    since the record of the turn failed is then the last message sent (the second
+    condition).
 * **What the check leaves:** The fourth condition is best effort. A "yes" sent in the moment
   between the restatement being saved and being shown to the customer still confirms, and the
   two times come from two clocks (the chat channel's and the Front Desk's). The exact variants
@@ -1320,7 +1496,7 @@ matrix are the facts as their owning contexts publish them.
   requirements (Conversational Tools, above).
 
 * **When originating channel is `"chat"`, `"email"`, or `"sms"`:**
-  1. *Originating channel only:* conversational turn replies (a restatement included),
+  1. *Originating channel only:* a turn's entries (its records and the model's words),
      `TripCreated`, `SuggestionPackReady`, `ClarificationRequested`, `ItineraryApproved`,
      `TripActionRefused`, `TripRequestRejected`, and Chapter 7 `ReservationFailed` and
      `CarRentalUnavailable`.
@@ -1332,6 +1508,13 @@ matrix are the facts as their owning contexts publish them.
   4. *Dual urgent disruption outreach (`SmsFrontDeskSent` + `EmailFrontDeskSent`):* Chapter 8
      `DisruptionAlerted` and Chapter 9 `RebookingProposed` (`BookingAgent` emits `RebookingProposed`
      alone for a `servicing.HotelSoldOut` disruption, never firing both on one disruption).
+* **An entry on a text channel (ch 5):** Each customer-facing entry is a message of its own.
+  On mail and SMS a record is sent from the records' sender, with each quoted part in the body
+  under code's label for its source, and the model's words from the front desk's sender, with
+  the markers of its `sent` items as the channel renders them: in the subject line on mail,
+  and in one appended line on SMS (`EmailChannel`; `SmsChannel`). On a reader taking one
+  string, as mail and SMS take the body alone, a quoted part stands in the text under code's
+  label for its source, and so reads as quoted, not as code's own words.
 * **A workflow started by no stored message:** Nothing is told through a portal channel. A
   request sent by `WebPortal` has no stored message under its correlation id, so its outcome
   is told on no channel, and the portal page shows it by reading the trip from `TripsView`
@@ -1401,18 +1584,19 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
 2. **Scenario 2 (Three interleaved trips of one customer):** One message opens three
    `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
    with open proposals on two trips stages zero events: `propose_selection` needs a proposal
-   reference, so the model asks which trip is meant, and the reply holds no line written by
-   code, since nothing was staged. A `ProposalReady` published while that turn runs arrives under
-   its trip's key, is handled beside the turn, and commits first: the turn's commit is refused,
-   the turn runs again and reads the notification, and the stored order is the message, the
-   notification, the reply (two model requests, no message lost). Split instructions stage two
-   `TripChangeRequested` events, one per trip, handled independently on each trip's lane.
+   reference, so the model asks which trip is meant, and the turn's `agent` entry holds no
+   `sent` item, since nothing was staged. A `ProposalReady` published while that turn runs
+   arrives under its trip's key, is handled beside the turn, and commits first: the turn's
+   commit is refused, the turn runs again and reads the notification, and the stored order is
+   the message, the notification, the turn's entry (two model requests, no message lost).
+   Split instructions stage two `TripChangeRequested` events, one per trip, handled
+   independently on each trip's lane.
 3. **Scenario 3 (Cross-channel continuity, 160-character SMS splitting, and single disruption alert):**
    Anna opens a trip in Web Chat (`anna`), closes her browser, receives `ProposalReady` on Email
    (`anna.morales@example.com`), shifts dates by SMS (`+14155550101` -> direct `SmsCustomerSent`,
-   `change_trip` with a shift in days, outbound `> 160`-char reply split on word boundaries into
-   `1/2` and `2/2` by `SmsChannel`), selects by Email (the quoted proposal removed by
-   `EmailChannel`'s splitter, and the proposal named by the reference in the subject) and
+   `change_trip` with a shift in days, the turn's `agent` entry of `> 160` chars split on word
+   boundaries into `1/2` and `2/2` by `SmsChannel`), selects by Email (the quoted proposal
+   removed by `EmailChannel`'s splitter, and the proposal named by the reference in the subject) and
    confirms in her next mail, and on `servicing.HotelSoldOut` in
    Chapter 9 receives one dual SMS + Email alert via `RebookingProposed` (never double-firing
    `DisruptionAlerted`), reaching `status = "confirmed"` on replacement confirmation. Its part up to the approval is walked in `07_scenarios.adoc`, Walk 2; its disruption is the saga of Walk 4.
@@ -1454,8 +1638,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
    `PostgresLiveRelay` fans out replies across `ChatChannel` replicas behind `nginx:alpine`.
 9. **Scenario 9 (Mid-planning SMS with support + preference + trip update):** One SMS turn stages
    `SupportRequested`, `PreferencesUpdated` (the turn's one commit raises `Customer.version` by one),
-   `TripChangeRequested`, and `SmsFrontDeskSent`, committing the `Customer` and the reply's
-   message state in one `Journal` transaction without `UniqueViolation`; the `Trip` accepts a
+   `TripChangeRequested`, and `SmsFrontDeskSent`, committing the `Customer` and the turn's
+   entries in one `Journal` transaction without `UniqueViolation`; the `Trip` accepts a
    change while plan requests are awaited, and from Chapter 7 `PlannerAgent` supersedes the
    in-flight run of an item planned again via `PlanRequestSuperseded`.
 10. **Scenario 10 (Spam defense, automatic mail, a customer's mail worded as a supplier notice, and Anna/David isolation):** Unknown email

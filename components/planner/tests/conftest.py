@@ -97,13 +97,13 @@ def request(
 # Each flight of a day: its name, airline, stops, departure hour, hours from takeoff to landing,
 # and the price of its BASIC fare; FLEX costs 150 more. WW is a full-service airline selling a
 # return at 90 percent of its one-way prices; LC a low-cost airline selling one at their sum.
-# So each day, on every route: WW flies N1 (06:00, 7h, 600), N2 (14:00, 6h, 640) and C1 (08:00,
-# one stop, 11h, 400), and LC flies L1 (20:00, 7h, 450).
+# So each day, on every route: WW flies 1N (06:00, 7h, 600), 2N (14:00, 6h, 640) and 1C (08:00,
+# one stop, 11h, 400), and LC flies 1L (20:00, 7h, 450).
 SLOTS = [
-    ("N1", "WW", 0, 6, 7, 600),
-    ("N2", "WW", 0, 14, 6, 640),
-    ("C1", "WW", 1, 8, 11, 400),
-    ("L1", "LC", 0, 20, 7, 450),
+    ("1N", "WW", 0, 6, 7, 600),
+    ("2N", "WW", 0, 14, 6, 640),
+    ("1C", "WW", 1, 8, 11, 400),
+    ("1L", "LC", 0, 20, 7, 450),
 ]
 RETURN_FACTORS = {"WW": Decimal("0.9"), "LC": Decimal(1)}
 FARES = {
@@ -149,7 +149,7 @@ def itinerary(
             ),
             FlightSegment(
                 carrier=carrier,
-                number=number + "x",
+                number="9" + number,
                 origin="HUB",
                 destination=destination,
                 departs=change + timedelta(minutes=30),

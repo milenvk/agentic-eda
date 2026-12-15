@@ -1,5 +1,7 @@
 """Unit tests for the customer context's contracts on the web chat: their keys and their fields."""
 
+from typing import Literal, get_args
+
 import pytest
 from pydantic import ValidationError
 
@@ -61,9 +63,25 @@ def test_the_storing_of_a_message_holds_no_text_only_its_place_in_the_conversati
     assert data_of(ChatCustomerReceived(**RECEIVED)) == RECEIVED
 
 
-def test_a_message_of_the_front_desk_holds_the_customer_its_place_and_the_text():
-    assert fields_of(ChatFrontDeskSent) == {"customer_id": int, "seq": int, "text": str}
+def test_a_message_of_the_front_desk_holds_the_customer_its_place_the_text_and_its_kind():
+    assert fields_of(ChatFrontDeskSent) == {
+        "customer_id": int,
+        "seq": int,
+        "text": str,
+        "kind": Literal["agent", "record"] | None,
+    }
+    for kind in ("agent", "record"):
+        held = {**FRONT_DESK, "kind": kind}
+        assert data_of(ChatFrontDeskSent(**held)) == held
+
+
+def test_an_entry_published_before_its_kind_still_validates_and_names_none():
+    """The field is additive: an event published before it holds no kind, and its data leaves
+    the field out where it is None."""
+    assert ChatFrontDeskSent(**FRONT_DESK).kind is None
     assert data_of(ChatFrontDeskSent(**FRONT_DESK)) == FRONT_DESK
+    with pytest.raises(ValidationError):
+        ChatFrontDeskSent(**FRONT_DESK, kind="run")
 
 
 @pytest.mark.parametrize(
@@ -71,7 +89,9 @@ def test_a_message_of_the_front_desk_holds_the_customer_its_place_and_the_text()
     [(ChatCustomerSent, SENT), (ChatCustomerReceived, RECEIVED), (ChatFrontDeskSent, FRONT_DESK)],
 )
 def test_every_field_is_required_and_none_has_a_default(cls, fields):
-    for name in fields_of(cls):
+    optional = {name for name in fields_of(cls) if not cls.model_fields[name].is_required()}
+    assert optional == ({"kind"} if cls is ChatFrontDeskSent else set())
+    for name in fields:
         assert cls.model_fields[name].is_required(), name
         with pytest.raises(ValidationError, match=name):
             cls(**{key: value for key, value in fields.items() if key != name})
@@ -82,3 +102,20 @@ def test_the_customer_is_a_number_and_a_message_is_text():
         ChatCustomerSent(**{**SENT, "customer_id": "seven"})
     with pytest.raises(ValidationError):
         ChatFrontDeskSent(**{**FRONT_DESK, "text": None})
+
+
+def test_each_request_sent_has_one_desk_named_by_the_shared_values():
+    """The values of a request sent and of its desk are the customer context's, read by the Front
+    Desk for its `sent` items and by the chat channel for its markers: each request has one
+    desk."""
+    assert set(customer.SENT_TO) == set(get_args(customer.RequestSent))
+    assert set(customer.SENT_TO.values()) == set(get_args(customer.Desk))
+    assert customer.SENT_TO == {
+        "new_trip": "booking_desk",
+        "trip_change": "booking_desk",
+        "suggestion_taken": "booking_desk",
+        "proposal_rejection": "booking_desk",
+        "ideas": "destination_desk",
+        "help": "support_desk",
+    }
+    assert customer.__annotations__["SENT_TO"] == dict[customer.RequestSent, customer.Desk]

@@ -1,11 +1,13 @@
 """Unit tests for the Planner's graph, and for the agent as the activator hosts it."""
 
+import ast
 import asyncio
 import importlib
 import json
 import sys
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
+from pathlib import Path
 
 import pytest
 from conftest import (
@@ -45,7 +47,7 @@ from planner.prompts import render
 from planner.ranking import Ranking, ranking_for
 from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
-from travel_agency.events.planning import PlanProposed, PlanRequested
+from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
 
 
 def ids(alternative) -> tuple[str, ...]:
@@ -210,13 +212,13 @@ async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_
 async def test_a_row_5_past_a_soft_limit_is_kept_by_the_cut_where_one_200_past_is_beaten(
     model, airline, hotels
 ):
-    """One journey, three flights: N1 at 500 in six hours, N2 at 605 in five, N3 at 800 in six.
-    N2 is 5 past the limit of 600 and the fastest, so no other beats it; N3 is 200 past and
-    beaten by N1 on every concern. The limit is a measure, never a cutoff."""
+    """One journey, three flights: 1N at 500 in six hours, 2N at 605 in five, 3N at 800 in six.
+    2N is 5 past the limit of 600 and the fastest, so no other beats it; 3N is 200 past and
+    beaten by 1N on every concern. The limit is a measure, never a cutoff."""
     airline.slots = [
-        ("N1", "WW", 0, 10, 6, 500),
-        ("N2", "WW", 0, 12, 5, 605),
-        ("N3", "WW", 0, 10, 6, 800),
+        ("1N", "WW", 0, 10, 6, 500),
+        ("2N", "WW", 0, 12, 5, 605),
+        ("3N", "WW", 0, 10, 6, 800),
     ]
     one_way = flights(journey("NYC", "LIS", "2026-10-01"))
 
@@ -225,7 +227,7 @@ async def test_a_row_5_past_a_soft_limit_is_kept_by_the_cut_where_one_200_past_i
     )
 
     lines = model.variables("rank_flights")["lines"]
-    assert [line.split(" | ")[2][:4] for line in lines.splitlines()] == ["WWN1", "WWN2"]
+    assert [line.split(" | ")[2][:4] for line in lines.splitlines()] == ["WW1N", "WW2N"]
     assert line_of(lines, "R02").endswith(
         "breaks: the total at most 600.00 USD, the limit placed on this item"
     )
@@ -251,7 +253,7 @@ def every_other_day(n: int, window: int | None = None) -> dict:
 
 
 async def test_an_item_of_eight_journeys_is_planned(model, airline, hotels):
-    airline.slots = [("N1", "WW", 0, 6, 7, 600)]  # two offers a journey
+    airline.slots = [("1N", "WW", 0, 6, 7, 600)]  # two offers a journey
 
     plan = await planned(graph(model, airline, hotels), request(every_other_day(8)))
 
@@ -260,7 +262,7 @@ async def test_an_item_of_eight_journeys_is_planned(model, airline, hotels):
 
 
 async def test_an_item_of_nine_journeys_is_searched_on_no_day_and_says_why(model, airline, hotels):
-    airline.slots = [("N1", "WW", 0, 6, 7, 600)]
+    airline.slots = [("1N", "WW", 0, 6, 7, 600)]
 
     plan = await planned(graph(model, airline, hotels), request(every_other_day(9)))
 
@@ -287,7 +289,7 @@ async def test_an_item_of_forty_journeys_is_refused_for_its_journeys_before_its_
 async def test_a_plan_of_six_journeys_stays_under_the_size_of_an_event(model, airline, hotels):
     six = every_other_day(6)
     # four offers a journey
-    airline.slots = [("N1", "WW", 0, 6, 7, 600), ("L1", "LC", 0, 20, 7, 450)]
+    airline.slots = [("1N", "WW", 0, 6, 7, 600), ("1L", "LC", 0, 20, 7, 450)]
 
     plan = await planned(graph(model, airline, hotels), request(six))
 
@@ -302,7 +304,7 @@ async def test_a_plan_of_eight_journeys_keeps_its_64_alternatives_by_dropping_sp
 ):
     """Four fares an alternative of eight journeys pass the size of an event: the fares holding
     no basis go first, from the last alternative back, and no alternative is dropped."""
-    airline.slots = [("N1", "WW", 0, 6, 7, 600), ("L1", "LC", 0, 20, 7, 450)]
+    airline.slots = [("1N", "WW", 0, 6, 7, 600), ("1L", "LC", 0, 20, 7, 450)]
 
     plan = await planned(graph(model, airline, hotels), request(every_other_day(8)))
 
@@ -636,7 +638,44 @@ async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_ne
     assert airline.searches == []
 
 
-@pytest.mark.parametrize("answer", [Translation, Ranking, ranking_for(["R01a", "R01b"])])
+# The classes of the model's answers: each call's `response_format`.
+ANSWERS = [Translation, Ranking, ranking_for(["R01a", "R01b"])]
+
+
+def test_every_answer_asked_of_the_model_is_a_class_of_the_list():
+    """Each call of `ask` in the Planner names its answer's class: a translation, or a ranking
+    built for the codes shown."""
+    calls = [
+        node
+        for path in Path(planner_plan.__file__).parent.glob("*.py")
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+        if isinstance(node, ast.Call) and getattr(node.func, "id", None) == "ask"
+    ]
+    assert sorted(ast.unparse(call.args[1]) for call in calls) == ["Translation", "ranking_for(codes)"]  # fmt: skip
+
+
+# The classes of a supplier's values, by their names in a JSON schema.
+SUPPLIED = {"Stay", "StayFare"}
+
+
+def classes_in(schema: dict) -> set[str]:
+    """The names of the classes held by a JSON schema at any depth: its own and its
+    definitions'."""
+    defined = schema.get("$defs", {})
+    names = {schema.get("title"), *(d.get("title") for d in defined.values())}
+    return {*(key.rsplit("__", 1)[-1] for key in defined), *names} - {None}
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
+def test_no_answer_of_the_model_reaches_a_supplier_value_through_its_schema(answer):
+    """The premise of the class "supplier value" of the Front Desk's records: no model writes a
+    `Stay` or a `StayFare`. The Planner's code copies the hotel's offer into its plan, and the
+    schema of no answer of the model holds either class."""
+    assert SUPPLIED <= classes_in(Alternative.model_json_schema())  # the search finds them
+    assert not SUPPLIED & classes_in(answer.model_json_schema())
+
+
+@pytest.mark.parametrize("answer", ANSWERS)
 def test_no_model_fills_a_union_every_value_is_text_or_a_plain_optional(answer):
     schema = answer.model_json_schema()
     text = json.dumps(schema)

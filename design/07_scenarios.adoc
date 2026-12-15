@@ -179,16 +179,17 @@ an approval is walked in Walks 3 and 4.
   Proposal a Reply Names).
 . *Anna answers "4SZLCW-1, option 2".* `propose_selection` takes the reference and rank 2;
   Python looks the reference up among the proposals of Anna's trips in `TripsView` and records
-  the selection as pending on `Customer`, and the turn's reply is the restatement as code
-  wrote it: the reference, the option's picks and total, the wishes given up, and the soft
-  limits passed. Nothing is sent
-  to booking (`06`, Confirming a Selection).
+  the selection as pending on `Customer`, and the turn stores the restatement as a record
+  written by code, before the model's words: the reference, the option's picks and total,
+  the wishes given up, and the soft limits passed. Nothing is sent to booking (`06`,
+  Confirming a Selection).
 . *Anna confirms.* Her next message ("yes") gets a turn of its own, and `confirm_selection`
   stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id
   derived through the turn's `customer.ChatCustomerReceived`, whose own id is derived from the
-  event of her message, because the four conditions hold: a pending selection, the restatement as the
-  last message sent to Anna, no `propose_selection` in this turn, and her message sent after
-  the restatement was saved (`06`, Confirming a Selection). The Booking agent's guards pass.
+  event of her message, because the four conditions hold: a pending selection, the
+  restatement or the words of its own turn as the last message sent to Anna, no
+  `propose_selection` in this turn, and her message sent after the restatement was saved
+  (`06`, Confirming a Selection). The Booking agent's guards pass.
   Proposal 1 answers revision 1, so it is a past proposal; its option holds no expired offer,
   so `booking.ItineraryApproved` is committed, naming proposal 1 and rank 2 and putting
   revision 1 back in force. `FrontDesk` tells Anna that her selection is recorded (`02`, W1
@@ -226,8 +227,11 @@ once (`05`, Multiple Replicas of the Same Writer).
   Booking agent asks no model: it publishes
   `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each item
   whose brief changed (or whose offers lapsed), the shift moving the items linked to the one shifted (`05`, The
-  operations; Lining up the dates). The reply, longer than 160 characters, goes back by SMS as
-  two segments, `1/2` and `2/2` (`06`, `FrontDesk`; `SmsChannel`).
+  operations; Lining up the dates). Each entry of the turn goes back by SMS as a message of
+  its own, its sender id set by its `kind`: the model's words, longer than 160 characters, go
+  in segments, `1/2` and `2/2`, from the front desk's sender, with one line appended by
+  the channel for the change's marker, written from the entry's `sent` item (`06`,
+  `FrontDesk`; `SmsChannel`).
 . *Anna selects from the first proposal by email.* While the items are planned again, and
   within the 30 minutes of the first proposal's offers (the simulators' offers last 30
   minutes, so a selection the next morning would be refused for expired offers), she
@@ -265,7 +269,9 @@ itself, with no `FrontDesk` between and no model call, the button being the conf
 Booking agent answers with `booking.ItineraryApproved`, told on no channel, and the page shows
 it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Routing Matrix).
 
-*What a test checks:* the SMS reply in two segments; no event for the refused and dropped
+*What a test checks:* the model's words by SMS in segments `1/2` and `2/2` from the front desk's
+sender,
+with the change's marker appended from its `sent` item; no event for the refused and dropped
 mail; one `booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the
 proposal of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with
 revision 1 in force; and no event lost or duplicated, whether or not the two activations met.

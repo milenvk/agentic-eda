@@ -93,9 +93,8 @@ def turns_of(text: str, among: str = "answered") -> list[dict]:
     return [r for r in record()[among] if r["model"] == FRONT_DESK and r["last_message"] == text]
 
 
-# The Front Desk's words after a tool's answer. The reply sent opens with code's line for each
-# request staged by the turn, before these words; a restating turn sends code's restatement in
-# their place.
+# The Front Desk's words after a tool's answer. Code's records are entries of their own, and
+# each request sent is a `sent` item of the entry holding these words, never a line of them.
 REPLY = "Thank you. The answer follows in a later message."
 
 

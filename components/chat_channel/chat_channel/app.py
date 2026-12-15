@@ -1,17 +1,22 @@
 """ChatChannel: the web chat between a customer's browser and the agency.
 
-Four routes: the page; a customer's stored messages; a customer's message, posted; and the
-socket, which carries a customer's messages in and the Front Desk's messages out. A customer's
+Four routes: the page; a customer's stored entries; a customer's message, posted; and the
+socket, which carries a customer's messages in and the Front Desk's entries out. A customer's
 message becomes the event `customer.ChatCustomerSent`, keyed by the customer, under an id
 generated from the customer and the page's `client_msg_id`, so a message posted twice is one
-event. A message of the Front Desk reaches the socket in two steps: the replica receiving its
-`customer.ChatFrontDeskSent` signals the message's `seq` on the relay, and every replica holding
-a socket of that customer reads the stored message and sends the frame `{seq, text}`.
+event. An entry of the Front Desk reaches the socket in two steps: the replica receiving its
+`customer.ChatFrontDeskSent` signals the entry's `seq` on the relay, and every replica holding
+a socket of that customer reads the stored row and sends the entry's frame.
 
-The channel reads the Front Desk's tables `customers` and `messages` through `StateView`, as
-plain values, and only the fields named for it: of a customer, `customer_id` and
-`web_account_id`; of a message, `seq`, `direction`, `content` and `created_at`. It imports no
-class of the Front Desk, calls no model, and reads no trip.
+The frame is one shape on the socket and on the stored-messages route, built by `entry` from
+the row's fields: `{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items,
+and no event type and no event id, since the chat shows no events. A row of any other kind, such
+as a turn's calls, is sent on no route. The channel reads the Front Desk's tables `customers`
+and `messages` through `StateView`, as plain values, and only the fields named for it: of a
+customer, `customer_id` and `web_account_id`; of a message, `seq`, `direction` (for a row stored
+before `kind` alone), `kind`, `content`, a record's `parts`, and of each `sent` item its `desk`,
+`request` and `reference`. It imports no class of the Front Desk, calls no model, and reads no
+trip.
 """
 
 import asyncio
@@ -19,6 +24,7 @@ import logging
 import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from typing import Literal
 
 from agentic_eda import connect, console
 from agentic_eda.broker import EventBroker, PoisonPill, WireEvent
@@ -86,17 +92,60 @@ class Posted(BaseModel):
     id: str
 
 
-class StoredMessage(BaseModel):
-    """A stored message, as the page shows it."""
+class Part(BaseModel):
+    """One part of a record's text: code's own, or a free text of a desk, named by `quoted_from`."""
+
+    text: str
+    quoted_from: str | None = None
+
+
+class SentItem(BaseModel):
+    """A request sent by the turn of an `agent` entry, by its fields alone: the page writes its
+    marker from them. The request's event is not shown."""
+
+    desk: str
+    request: str
+    reference: str | None = None
+
+
+class Entry(BaseModel):
+    """An entry of the conversation, as the page reads it: the frame of the socket, and an item
+    of the stored-messages route."""
 
     seq: int
-    direction: str
-    content: str
-    created_at: str
+    kind: Literal["customer", "agent", "record"]
+    text: str
+    parts: list[Part] | None = None
+    sent: list[SentItem] | None = None
 
 
 class Messages(BaseModel):
-    messages: list[StoredMessage]
+    messages: list[Entry]
+
+
+def entry(row: dict) -> Entry | None:
+    """The entry of a stored row, from its fields; None for a row of another kind (a turn's
+    calls, or a kind unknown here). A row stored before `kind` takes the page's safe
+    reading: an inbound one is the customer's words, and an outbound one is shown as the front
+    desk's words, with no marker, and never as a record."""
+    kind = row.get("kind") or ("customer" if row["direction"] == "inbound" else "agent")
+    if kind == "customer":
+        return Entry(seq=row["seq"], kind=kind, text=row["content"])
+    if kind == "agent":
+        sent = [
+            SentItem(desk=item["desk"], request=item["request"], reference=item.get("reference"))
+            for item in row.get("sent") or []
+        ]
+        return Entry(seq=row["seq"], kind=kind, text=row["content"], sent=sent)
+    if kind == "record":
+        parts = [Part(text=p["text"], quoted_from=p.get("quoted_from")) for p in row["parts"]]
+        return Entry(seq=row["seq"], kind=kind, text=row["content"], parts=parts)
+    return None
+
+
+def frame_of(shown: Entry) -> dict:
+    """The entry as JSON, a field left out where it is None."""
+    return shown.model_dump(exclude_none=True)
 
 
 async def send(customer_id: int, sent: Sent) -> str:
@@ -134,13 +183,14 @@ async def subscribe(broker: EventBroker) -> None:
 
 async def forward(socket: WebSocket, customer_id: int, signals: AsyncIterator[dict]) -> None:
     """Send the relay's signals for this customer down the socket: the typing indicator as it
-    is, and for a `seq`, the frame `{seq, text}` of the stored message."""
+    is, and for a `seq`, the frame of the stored entry, if its kind is shown."""
     async for signal in signals:
         if "seq" not in signal:
             await socket.send_json(signal)
             continue
-        for message in await opened.messages.find(customer_id=customer_id, seq=signal["seq"]):
-            await socket.send_json({"seq": message["seq"], "text": message["content"]})
+        for row in await opened.messages.find(customer_id=customer_id, seq=signal["seq"]):
+            if (shown := entry(row)) is not None:
+                await socket.send_json(frame_of(shown))
 
 
 async def receive(socket: WebSocket, customer_id: int) -> None:
@@ -213,13 +263,14 @@ async def chat_page() -> str:
     return page.PAGE
 
 
-@app.get("/customers/{web_account_id}/messages")
+@app.get("/customers/{web_account_id}/messages", response_model_exclude_none=True)
 async def read_messages(web_account_id: str, last: int = Query(50, ge=1)) -> Messages:
-    """The customer's latest `last` stored messages, ordered by `seq`."""
+    """The entries of the customer's latest `last` stored rows, ordered by `seq`, each in the
+    frame's shape; a row of another kind is left out (`entry`)."""
     customer_id = await customer_of(web_account_id)
     found = await opened.messages.find(customer_id=customer_id, last=last)
-    stored = [StoredMessage.model_validate(message) for message in found]
-    return Messages(messages=sorted(stored, key=lambda message: message.seq))
+    shown = [e for e in map(entry, found) if e is not None]
+    return Messages(messages=sorted(shown, key=lambda each: each.seq))
 
 
 @app.post("/customers/{web_account_id}/messages", status_code=202)
@@ -230,7 +281,7 @@ async def post_message(web_account_id: str, sent: Sent) -> Posted:
 @app.websocket("/ws/chat")
 async def chat(socket: WebSocket, web_account_id: str) -> None:
     """The customer's messages in, as frames `{client_msg_id, text}`, and the Front Desk's
-    messages out, as frames `{seq, text}`. An unknown account's socket is closed unopened, with
+    entries out, each as its frame (`entry`). An unknown account's socket is closed unopened, with
     1008. The socket is subscribed to the relay before it is accepted, so a signal published
     once the browser sees the socket open reaches it."""
     customer_id = await opened.directory.resolve_web_account(web_account_id)

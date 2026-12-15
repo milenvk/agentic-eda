@@ -9,21 +9,23 @@
   customer is in it; a message of the Front Desk stored after it stands before it, marked as
   told while it waited; a request opens with the customer's words, the window reaching back
   past a run of the Front Desk's messages; `read_earlier_messages` reads back 20 at a time;
-- the model's own words alone stand as its responses: each of code's texts is the result of a
-  call, set apart by the fields of its message and never by its words (`agent.shown`); a
-  message stored before those fields is read as wholly the model's words;
+- the model's own words alone stand as its responses: each record is the result of a call, and
+  each request sent the result of its staging tool's call, set apart by the fields of its entry
+  and never by its words (`agent.shown`); an outbound row stored before `kind` is a record of
+  unknown writer, never the model's words;
 - a `ChatCustomerReceived` delivered again runs no second turn, and one naming no
   stored message is a poison pill;
 - a reply of spaces alone is never sent: the model is asked again;
 - a turn at the limit of ten model requests sends nothing staged, keeps the pending selection
-  as it stood, and replies with code's sentence; tool calls with wrong arguments, short
-  of the limit, end in the model's reply;
+  as it stood, and stores the record of the turn failed; tool calls with wrong arguments,
+  short of the limit, end in the model's reply;
 - a turn run again after its commit is refused reads a notification stored meanwhile, and the
   first run's requests are never published;
 - a model call that raises fails the activation with the message still stored, and a
   fallback named answers in its place;
 - an answer about a trip is sent as written, after the read: no code reads the model's words
-  (the lines written by code are tested in `test_told_by_code.py`).
+  (the fields of a request sent are tested in `test_told_by_code.py`, the records in
+  `test_records.py`).
 """
 
 import json
@@ -34,7 +36,7 @@ from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from facts import TRIP_ID, option, the_picks
 from facts import trip_created as fact_of_a_trip_opened
-from front_desk import agent, turns
+from front_desk import agent, records, turns
 from front_desk.customer import PendingSelection
 from scripted import call
 from travel_agency.events.customer import ChatCustomerReceived
@@ -72,10 +74,16 @@ def conversation(record: dict) -> list[tuple[str, str]]:
     return shown
 
 
-def fact(text: str, event: str = "ProposalReady") -> list[dict]:
-    """The parts of a message telling a fact of the booking desk, as `notifications.part` sets
-    them."""
-    return [{"tool": "booking_desk_update", "arguments": {"event": event}, "text": text}]
+def fact(text: str, event: str = "ProposalReady") -> dict:
+    """The fields of a record telling a fact of the booking desk, as `records.fact_received`
+    sets them, its text one part of code's."""
+    return {
+        "kind": "record",
+        "record_type": "fact_received",
+        "event_type": f"booking.{event}",
+        "event_id": f"event-{text}",
+        "parts": [{"text": text}],
+    }
 
 
 def update(event: str = "ProposalReady") -> str:
@@ -111,14 +119,14 @@ async def test_a_stored_message_is_answered_by_one_turn_and_its_reply_stored_wit
         "direction": "outbound",
         "content": "Lisbon is lovely in March.",
         "correlation_id": "chat-1",
-        "code_parts": [],
-        "model_words": "Lisbon is lovely in March.",
+        "kind": "agent",
+        "sent": [],
     }
     (received,) = talking.broker.of_type(RECEIVED)
     (sent,) = talking.answered(received.id)
     assert (sent.type, sent.data) == (
         SENT,
-        {"customer_id": ANNA, "seq": 2, "text": "Lisbon is lovely in March."},
+        {"customer_id": ANNA, "seq": 2, "text": "Lisbon is lovely in March.", "kind": "agent"},
     )
     assert sent.id == derived_id(SOURCE, received.id, SENT, 0)
     (request,) = scripted.requests()
@@ -260,7 +268,7 @@ async def waiting(talking, *told: tuple[str, str], at: str = "2027-02-01T09:00:0
             direction="outbound",
             content=content,
             correlation_id="c0",
-            code_parts=fact(content),
+            **fact(content),
         )
     received = ChatCustomerReceived(customer_id=ANNA, seq=2)
     attributes = {"time": told[-1][1] if told else at, "correlationid": "c1"}
@@ -320,7 +328,7 @@ async def test_a_message_told_before_the_customers_is_not_marked(talking):
         direction="outbound",
         content="Proposal X-2 is ready.",
         correlation_id="c0",
-        code_parts=fact("Proposal X-2 is ready."),
+        **fact("Proposal X-2 is ready."),
     )
     scripted.script(scripted.says("Noted."))
     await talking.say(ANNA, "Show me others.", "chat-1")
@@ -335,12 +343,12 @@ async def test_a_message_told_before_the_customers_is_not_marked(talking):
     ]
 
 
-async def test_a_message_stored_before_its_parts_were_recorded_is_read_as_the_models_words(
+async def test_an_outbound_row_stored_before_its_kind_is_a_record_of_unknown_writer(
     talking,
 ):
-    """A message of the Front Desk holding neither field, as stored before they were added, is
-    shown as it was then: the model's own response, marked as told while the customer's
-    message waited where it was stored after it."""
+    """An outbound row holding no `kind`, as stored before the field was added, is shown as a
+    record of unknown writer, the result of the agency's system, and never as the model's own
+    response; an inbound one is the customer's words."""
     await talking.store_message(
         ANNA,
         created_at="2027-02-01T08:58:00Z",
@@ -364,9 +372,11 @@ async def test_a_message_stored_before_its_parts_were_recorded_is_read_as_the_mo
     (request,) = scripted.requests()
     assert conversation(request) == [
         ("user", "Hello."),
-        ("assistant", "Proposal X-2 is ready."),
+        ("call", SYSTEM),
+        ("result", "Proposal X-2 is ready."),
         ("user", "Show me others."),
     ]
+    assert responses(request) == []
 
 
 async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_desk_messages(
@@ -377,7 +387,7 @@ async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_des
     message of hers before it, so the window reaches back to her nearest earlier message."""
 
     async def stored(direction: str, content: str, second: int) -> int:
-        parts = {"code_parts": fact(content)} if direction == "outbound" else {}
+        parts = fact(content) if direction == "outbound" else {}
         return await talking.store_message(
             ANNA,
             created_at=f"2027-02-01T08:00:{second:02d}Z",
@@ -435,13 +445,15 @@ def paired(record: dict) -> bool:
     return True
 
 
-LINE = 'Passed on to the support desk: your request for help ("A refund").'
+SENT_ITEM = {"desk": "support_desk", "request": "help", "reference": None}
 
 
-async def test_a_reply_passing_a_request_on_is_shown_as_the_call_its_line_and_the_words(talking):
-    """The reply is stored with its parts apart, and the next turn shows code's line as the
-    result of the call of `request_support`, rebuilt from the request's fields, and the model's
-    words alone as its response."""
+async def test_an_entry_passing_a_request_on_is_shown_as_the_call_its_fields_and_the_words(
+    talking,
+):
+    """The turn's entry holds the model's words and the request's `sent` item, and the next
+    turn shows the item as the result of a call of `request_support`, built from the item's
+    fields with no arguments, and the model's words alone as its response."""
     scripted.script(
         scripted.answers(
             call("request_support", summary="A refund", details="The stay was cancelled."),
@@ -455,21 +467,17 @@ async def test_a_reply_passing_a_request_on_is_shown_as_the_call_its_line_and_th
     await talking.say(ANNA, "Thanks.", "chat-2")
     await talking.settled()
 
-    reply = talking.messages(ANNA)[1]
-    assert reply["content"] == f"{LINE}\n\nSupport answers here soon."
-    arguments = {"summary": "A refund", "details": "The stay was cancelled."}
-    assert reply["code_parts"] == [
-        {"tool": "request_support", "arguments": arguments, "text": LINE}
-    ]
-    assert reply["model_words"] == "Support answers here soon."
+    entry = talking.messages(ANNA)[1]
+    assert (entry["kind"], entry["content"]) == ("agent", "Support answers here soon.")
+    assert [{key: item[key] for key in SENT_ITEM} for item in entry["sent"]] == [SENT_ITEM]
     last = scripted.requests()[-1]
-    assert conversation(last) == [
+    shown = conversation(last)
+    assert shown[:2] == [
         ("user", "I want a refund for the cancelled stay."),
-        ("call", f"request_support {json.dumps(arguments)}"),
-        ("result", LINE),
-        ("assistant", "Support answers here soon."),
-        ("user", "Thanks."),
+        ("call", "request_support {}"),
     ]
+    assert shown[2][0] == "result" and json.loads(shown[2][1]) == SENT_ITEM
+    assert shown[3:] == [("assistant", "Support answers here soon."), ("user", "Thanks.")]
     assert responses(last) == ["Support answers here soon."]
     assert paired(last)
 
@@ -483,16 +491,14 @@ async def test_the_reply_at_the_limit_is_shown_as_the_agency_systems_and_never_t
     await talking.say(ANNA, "Hi.", "chat-2")
     await talking.settled()
 
-    reply = talking.messages(ANNA)[1]
-    assert reply["code_parts"] == [
-        {"tool": "agency_system_update", "arguments": {}, "text": turns.AT_THE_LIMIT}
-    ]
-    assert reply["model_words"] is None
+    record = talking.messages(ANNA)[1]
+    assert (record["kind"], record["record_type"]) == ("record", "turn_failed")
+    assert record["content"] == records.AT_THE_LIMIT
     last = scripted.requests()[-1]
     assert conversation(last) == [
         ("user", "Hello?"),
         ("call", SYSTEM),
-        ("result", turns.AT_THE_LIMIT),
+        ("result", records.AT_THE_LIMIT),
         ("user", "Hi."),
     ]
     assert responses(last) == [] and paired(last)
@@ -510,9 +516,8 @@ async def test_a_fact_told_is_shown_as_its_desks_update_and_the_turns_message_st
     await talking.settled()
 
     told = talking.messages(ANNA)[2]
-    assert told["code_parts"][0]["tool"] == "booking_desk_update"
-    assert told["code_parts"][0]["arguments"] == {"event": "TripCreated"}
-    assert told["model_words"] is None
+    assert (told["kind"], told["record_type"]) == ("record", "fact_received")
+    assert told["event_type"] == "booking.TripCreated"
     last = scripted.requests()[-1]
     assert conversation(last)[-3:] == [
         ("call", update("TripCreated")),
@@ -710,7 +715,7 @@ async def test_a_reply_of_spaces_alone_in_every_response_ends_at_the_limit(talki
     await talking.settled()
 
     (sent,) = talking.broker.of_type(SENT)
-    assert sent.data["text"] == turns.AT_THE_LIMIT
+    assert (sent.data["text"], sent.data["kind"]) == (records.AT_THE_LIMIT, "record")
     assert len(scripted.requests()) == 10
     assert talking.broker.failed == []
 
@@ -742,7 +747,9 @@ async def at_the_limit(talking, *calls) -> list:
 async def assert_code_answered(talking, answered: list) -> None:
     (sent,) = answered
     assert sent.type == SENT
-    assert sent.data["text"] == turns.AT_THE_LIMIT
+    assert (sent.data["text"], sent.data["kind"]) == (records.AT_THE_LIMIT, "record")
+    (record,) = [m for m in talking.messages(ANNA) if m["seq"] == sent.data["seq"]]
+    assert (record["record_type"], record["content"]) == ("turn_failed", records.AT_THE_LIMIT)
     (customer, _) = await talking.customer(ANNA)
     assert customer["pending_selection"] == PENDING.model_dump()
     assert talking.broker.failed == []
@@ -787,7 +794,7 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
             direction="outbound",
             content=NOTIFICATION,
             correlation_id="flow-of-the-proposal",
-            code_parts=fact(NOTIFICATION),
+            **fact(NOTIFICATION),
         )
 
     first_received = derived_id(SOURCE, "chat-1", RECEIVED, 0)
@@ -818,8 +825,8 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
         (3, "outbound"),
     ]
     (sent,) = talking.broker.of_type(SENT)
-    told = 'Passed on to the support desk: your request for help ("Second run").'
-    assert (sent.data["seq"], sent.data["text"]) == (3, f"{told}\n\nPassed on.")
+    assert (sent.data["seq"], sent.data["text"], sent.data["kind"]) == (3, "Passed on.", "agent")
+    assert [item["event_id"] for item in talking.messages(ANNA)[2]["sent"]] == [ticket.id]
     assert talking.broker.failed == []
 
 

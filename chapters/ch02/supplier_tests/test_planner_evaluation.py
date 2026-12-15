@@ -116,11 +116,11 @@ async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
 async def test_each_fare_of_a_line_of_flights_is_read_as_a_signature():
     """One line read by eye: out with a change, back on a later day, on two one-way tickets."""
     lines = await lines_sent(ROUND_TRIP)
-    line = next(line for line in lines if " out WWC1+WWC1x " in line and " back LCL1 " in line)
+    line = next(line for line in lines if " out WW1C+WW91C " in line and " back LC1L " in line)
 
     read = planner_eval.read_line("flights", line)
 
-    row = ("2026-10-01 WWC1+WWC1x NYC 08:00", "2026-10-04 LCL1 LIS 20:00")
+    row = ("2026-10-01 WW1C+WW91C NYC 08:00", "2026-10-04 LC1L LIS 20:00")
     assert read[0] == (line.split(" | ")[0] + "a", planner_eval.Signature(row, "BASIC", 85_000, 2))
     assert {(choice.label, choice.cents) for _, choice in read} == {
         ("BASIC", 85_000),

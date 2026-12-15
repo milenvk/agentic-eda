@@ -2,8 +2,9 @@
 
 A message is posted under a `client_msg_id` holding the customer's web account, so that no id
 generated here is shared by two customers; the chat channel generates the event's id from the
-customer and that value. The messages are read back through the chat channel, which reads the
-rows written by the Front Desk as plain values.
+customer and that value. The entries are read back through the chat channel, which reads the
+rows written by the Front Desk as plain values, and sends each as a frame of their fields:
+`{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items, with no event.
 """
 
 import json
@@ -46,14 +47,15 @@ class Chat:
         return f"{self.account}-{uuid4().hex[:12]}"
 
     def messages(self, last: int = 50) -> list[dict]:
-        """The customer's latest stored messages, ordered by `seq`."""
+        """The entries of the customer's latest stored rows, ordered by `seq`, each in the
+        frame's shape."""
         _, read = self._route("GET", f"/messages?last={last}")
         return read["messages"]
 
     @contextmanager
     def socket(self):
-        """The customer's socket, open while the context lasts: frames `{seq, text}` out, and
-        `{client_msg_id, text}` in."""
+        """The customer's socket, open while the context lasts: the frames of the entries out,
+        and `{client_msg_id, text}` in."""
         address = CHAT_CHANNEL.replace("http://", "ws://", 1)
         with connect(f"{address}/ws/chat?web_account_id={self.account}") as opened:
             yield Socket(self, opened)

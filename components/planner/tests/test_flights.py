@@ -124,9 +124,9 @@ async def test_an_offer_covering_another_number_of_journeys_than_its_search_is_l
         async def search(self, journey, adults, children):
             offers = await super().search(journey, adults, children)
             day = datetime.combine(journey.departure_date, datetime.min.time(), UTC)
-            there = itinerary("WW", "S1", journey.origin, journey.destination, day, 7)
+            there = itinerary("WW", "1S", journey.origin, journey.destination, day, 7)
             later = day + timedelta(days=3)
-            back = itinerary("WW", "S2", journey.destination, journey.origin, later, 7)
+            back = itinerary("WW", "2S", journey.destination, journey.origin, later, 7)
             return [*offers, flight_offer("stray return", "WW", "BASIC", 1, there, back)]
 
     plan = await planned(
@@ -227,14 +227,14 @@ async def test_an_airline_offering_nothing_ends_in_a_plan_with_no_alternative(
 
 
 async def test_an_expired_offer_is_never_put_forward(model, airline, hotels):
-    airline.expired = {"C1"}
+    airline.expired = {"1C"}
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert len(plan.alternatives) == 9  # 3 flights each way
-    assert not any("C1" in numbers(a) for a in plan.alternatives)
+    assert not any("1C" in numbers(a) for a in plan.alternatives)
 
-    airline.expired = {"N1", "N2", "C1", "L1"}
+    airline.expired = {"1N", "2N", "1C", "1L"}
     plan = await planned(
         graph(model, airline, hotels), request(ROUND_TRIP, event_id="req-2"), "[1,2]"
     )
@@ -303,8 +303,8 @@ async def test_the_rows_are_listed_by_day_each_with_every_fare_its_total_and_tic
     assert rows_in(lines) == [f"R{n:02d}" for n in range(1, 17)]
     first = line_of(lines, "R01")
     assert first.startswith(
-        "R01 | Thu 2026-10-01 to Sun 2026-10-04, 3 nights | out WWN1 NYC 06:00 > LIS 13:00, "
-        "nonstop, 7h00 | back WWN1 LIS 06:00 > NYC 13:00, nonstop, 7h00 | "
+        "R01 | Thu 2026-10-01 to Sun 2026-10-04, 3 nights | out WW1N NYC 06:00 > LIS 13:00, "
+        "nonstop, 7h00 | back WW1N LIS 06:00 > NYC 13:00, nonstop, 7h00 | "
     )
     assert (
         " | R01a BASIC 1,080.00, one ticket; R01b BASIC out, FLEX back 1,350.00, 2 tickets; "
@@ -340,8 +340,8 @@ def test_the_general_value_weighs_hours_stops_bad_hours_days_and_nights_and_leav
     )
     specialist = flights_module.Flights(asked)
     # a day early, at 06:00
-    early = itinerary("WW", "E1", "NYC", "LIS", datetime(2026, 9, 30, 6, tzinfo=UTC), 7, stops=1)
-    home = itinerary("WW", "H1", "LIS", "NYC", datetime(2026, 10, 4, 12, tzinfo=UTC), 7)
+    early = itinerary("WW", "1E", "NYC", "LIS", datetime(2026, 9, 30, 6, tzinfo=UTC), 7, stops=1)
+    home = itinerary("WW", "1H", "LIS", "NYC", datetime(2026, 10, 4, 12, tzinfo=UTC), 7)
     out = candidates.legs_of(flight_offer("o", "WW", "BASIC", 300, early), (0,))
     back = candidates.legs_of(flight_offer("b", "WW", "BASIC", 300, home), (1,))
     candidate = candidates.Candidate(
@@ -363,8 +363,8 @@ def test_the_general_value_weighs_hours_stops_bad_hours_days_and_nights_and_leav
 def test_an_order_key_on_the_departure_time_of_every_journey_frees_every_journey_of_its_bad_hour():
     asked = request(ROUND_TRIP)
     specialist = flights_module.Flights(asked)
-    out = itinerary("WW", "E1", "NYC", "LIS", datetime(2026, 10, 1, 5, 30, tzinfo=UTC), 7)
-    home = itinerary("WW", "E2", "LIS", "NYC", datetime(2026, 10, 4, 5, 30, tzinfo=UTC), 7)
+    out = itinerary("WW", "1E", "NYC", "LIS", datetime(2026, 10, 1, 5, 30, tzinfo=UTC), 7)
+    home = itinerary("WW", "2E", "LIS", "NYC", datetime(2026, 10, 4, 5, 30, tzinfo=UTC), 7)
     legs = candidates.legs_of(flight_offer("r", "WW", "BASIC", 1000, out, home), (0, 1))
     candidate = candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 100_000)
     departure_first = read(
@@ -419,8 +419,8 @@ def test_each_concern_measures_a_candidate_over_every_journey_lower_being_better
     )
     specialist = flights_module.Flights(asked)
     # a day early, at 06:00
-    early = itinerary("WW", "E1", "NYC", "LIS", datetime(2026, 9, 30, 6, tzinfo=UTC), 7, stops=1)
-    home = itinerary("WW", "H1", "LIS", "NYC", datetime(2026, 10, 4, 12, tzinfo=UTC), 7)
+    early = itinerary("WW", "1E", "NYC", "LIS", datetime(2026, 9, 30, 6, tzinfo=UTC), 7, stops=1)
+    home = itinerary("WW", "1H", "LIS", "NYC", datetime(2026, 10, 4, 12, tzinfo=UTC), 7)
     out = candidates.legs_of(flight_offer("o", "WW", "BASIC", 300, early), (0,))
     back = candidates.legs_of(flight_offer("b", "WW", "FLEX", 300, home), (1,))
     candidate = candidates.Candidate(
@@ -486,7 +486,7 @@ def test_a_predicate_tests_the_item_one_journey_or_every_journey_of_a_candidate(
             "WW",
             "BASIC",
             400,
-            itinerary("WW", "C1", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 11, stops=1),
+            itinerary("WW", "1C", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 11, stops=1),
         ),
         (0,),
     )
@@ -496,7 +496,7 @@ def test_a_predicate_tests_the_item_one_journey_or_every_journey_of_a_candidate(
             "WW",
             "BASIC",
             600,
-            itinerary("WW", "N1", "LIS", "NYC", datetime(2026, 10, 4, 6, tzinfo=UTC), 7),
+            itinerary("WW", "1N", "LIS", "NYC", datetime(2026, 10, 4, 6, tzinfo=UTC), 7),
         ),
         (1,),
     )
@@ -557,7 +557,7 @@ def flying(*journeys: tuple, total: int = 50_000) -> candidates.Candidate:
                 airline,
                 "BASIC",
                 100,
-                itinerary(airline, "X1", origin, destination, departs, 2),
+                itinerary(airline, "1X", origin, destination, departs, 2),
             ),
             (k,),
         )[0]
@@ -627,7 +627,7 @@ def test_the_airlines_of_a_near_copy_are_those_of_every_journey_together():
 
 def leg_at(departs: datetime, hours: float):
     (leg,) = candidates.legs_of(
-        flight_offer("o", "WW", "BASIC", 100, itinerary("WW", "X1", "JFK", "LIS", departs, hours))
+        flight_offer("o", "WW", "BASIC", 100, itinerary("WW", "1X", "JFK", "LIS", departs, hours))
     )
     return leg
 
@@ -729,8 +729,8 @@ async def test_a_must_to_land_by_22_removes_the_landing_after_midnight(model, ai
         graph(model, airline, hotels), request(flights(journey("NYC", "LIS", "2026-10-01")))
     )
 
-    # L1 lands at 03:00
-    assert plan.alternatives and "L1" not in {numbers(a)[0] for a in plan.alternatives}
+    # 1L lands at 03:00
+    assert plan.alternatives and "1L" not in {numbers(a)[0] for a in plan.alternatives}
     assert all(
         j.segments[-1].arrives.date() == j.segments[0].departs.date()
         for a in plan.alternatives
@@ -805,7 +805,7 @@ def test_an_order_key_on_the_shortest_change_puts_a_nonstop_choice_in_the_best_b
         return candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 100 * price)
 
     def direct(hour: int) -> Itinerary:
-        return itinerary("WW", f"D{hour}", "JFK", "LIS", datetime(2027, 5, 10, hour, tzinfo=UTC), 4)
+        return itinerary("WW", f"{hour}D", "JFK", "LIS", datetime(2027, 5, 10, hour, tzinfo=UTC), 4)
 
     shortest_first = read(
         translated(order=[ordering("shortest_layover_minutes")]),
@@ -839,8 +839,8 @@ def test_an_order_key_on_the_shortest_change_puts_a_nonstop_choice_in_the_best_b
 def test_an_order_key_on_a_number_of_every_journey_sums_the_journeys_numbers():
     asked = request(ROUND_TRIP)
     specialist = flights_module.Flights(asked)
-    out = itinerary("WW", "C1", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 11, stops=1)
-    home = itinerary("WW", "C1", "LIS", "NYC", datetime(2026, 10, 4, 8, tzinfo=UTC), 5, stops=1)
+    out = itinerary("WW", "1C", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 11, stops=1)
+    home = itinerary("WW", "1C", "LIS", "NYC", datetime(2026, 10, 4, 8, tzinfo=UTC), 5, stops=1)
     legs = candidates.legs_of(flight_offer("r", "WW", "BASIC", 700, out, home), (0, 1))
     candidate = candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 70_000)
     stops, minutes = read(
@@ -883,28 +883,28 @@ def test_under_the_bound_each_journeys_one_way_tickets_are_ordered_by_the_keys_a
     # Each way, departures from 08:00 to 13:00, the later the dearer.
     by_hour = {
         (k,): [
-            one_way(k, f"{h}h", 100 + 10 * h, datetime(2026, 10, day, h, tzinfo=UTC), 2)
+            one_way(k, f"{h}H", 100 + 10 * h, datetime(2026, 10, day, h, tzinfo=UTC), 2)
             for h in range(8, 14)
         ]
         for k, day in ((0, 1), (1, 4))
     }
     assert kept(by_hour, ordering("departure_time", "higher", journey=2)) == [
-        ["1-8h", "1-9h", "1-10h"],  # the best by the general value: the cheapest
-        ["2-13h", "2-12h", "2-11h"],  # the latest
+        ["1-8H", "1-9H", "1-10H"],  # the best by the general value: the cheapest
+        ["2-13H", "2-12H", "2-11H"],  # the latest
     ]
 
     # Each way, journeys of 2 to 7 hours, the longer the cheaper: the general value prefers them.
     by_length = {
         (k,): [
-            one_way(k, f"{n}x", 1000 - 100 * n, datetime(2026, 10, day, 9, tzinfo=UTC), n)
+            one_way(k, f"{n}X", 1000 - 100 * n, datetime(2026, 10, day, 9, tzinfo=UTC), n)
             for n in range(2, 8)
         ]
         for k, day in ((0, 1), (1, 4))
     }
-    assert kept(by_length) == [["1-7x", "1-6x", "1-5x"], ["2-7x", "2-6x", "2-5x"]]
+    assert kept(by_length) == [["1-7X", "1-6X", "1-5X"], ["2-7X", "2-6X", "2-5X"]]
     assert kept(by_length, ordering("total_travel_minutes")) == [
-        ["1-2x", "1-3x", "1-4x"],
-        ["2-2x", "2-3x", "2-4x"],
+        ["1-2X", "1-3X", "1-4X"],
+        ["2-2X", "2-3X", "2-4X"],
     ]
 
 

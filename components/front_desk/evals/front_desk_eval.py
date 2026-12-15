@@ -7,8 +7,8 @@ step's own, and the Front Desk stores it and answers it in a turn of its own. Ea
 booking desk is published as that desk publishes it, under the correlation id of the message
 starting its workflow, and the Front Desk tells it. The runner stores no row: every row of the
 history is written by an activation of the Front Desk, and the stores count any row created
-outside one (`rows_outside`). The Front Desk's clock reads the step's time: a turn's reply is
-stored at the step's `reply_at`, and a fact told at the step's `at`. `TripsView` is a stand-in
+outside one (`rows_outside`). The Front Desk's clock reads the step's time: a turn's entries
+are stored at the step's `reply_at`, and a fact told at the step's `at`. `TripsView` is a stand-in
 serving each trip at the revision its history has reached: a trip told by a fact from that fact
 on, as the latest fact naming it holds it, and a trip told by none from the first step. A fact is
 told from its trip at that revision: a trip opened at revision 1, a proposal and a selection
@@ -27,16 +27,18 @@ a changed word of either stops the evaluation. Before the first request of a mod
 plays every script's earlier turns on the scripted model, so a script refused costs nothing.
 
 Each run's record is one JSON line, written as soon as the run ends: the six counts of
-`checks.py`, the requests staged, the reply sent, the model's own words apart from code's lines
-(`model_words`, the model's answer as the turn's code received it, None at the limit), the
+`checks.py`, the requests staged, the model's words of the turn's `agent` entry (`reply`, empty
+at the limit), the scripted or measured answer as the turn's code received it (`model_words`,
+None at the limit), the
 pending selection before and after, every tool call with its answer, the model requests,
 tokens and seconds of the measured turn, and the names of the calls of no tool
 (`unoffered_calls`), such as a desk's update shown in the window. Beside them, the log's rows as
 stored, the events published, each turn played, and the failures of the invariants
 (`checks.invariants`): a failure is a defect of code, and stops the evaluation once its record
 is written. No count reads the reply or the model's words. A turn failed, or ended at the limit
-of ten requests, is recorded with `ended` and every count judged on its case wrong; a run the
-checks could not judge is recorded with `unjudged` and the same counts. A conversation's record
+of ten requests (its one entry the record of the turn failed, read by its fields), is recorded
+with `ended` and every count judged on its case wrong; a run the checks could not judge is
+recorded with `unjudged` and the same counts. A conversation's record
 holds each turn reached, with its counts, and `stopped`: `wrong` at a wrong turn, `cap` at the
 cap, None at its end. A stopped evaluation is continued by the same command, and a run already
 recorded is not run again (a conversation stopped at the cap is run again): to run one again,
@@ -44,9 +46,10 @@ its line is deleted from the records.
 
 The window recorded for a case's last turn differs from the window of the cases before they
 were scripts, each difference following from the path: every opening message, and the "yes" of
-B9, is answered by its turn's reply, where none stood, with code's line for the request passed
-on; "Noted, thank you." follows each of these lines, and no words follow a restatement, whose
-reply is code's restatement alone, as before; the earlier change of B12 and of D3 carries the
+B9, is answered by its turn's entries, where none stood: the words "Noted, thank you.", holding
+the fields of the request passed on, and for the "yes" of B9 the record of the choice sent
+before them; a restatement is a record of the choice awaiting, followed by the scripted words
+of its turn, "Noted, thank you."; the earlier change of B12 and of D3 carries the
 customer's whole message as its words about wishes; D3 tells its trip opened at revision 1; and
 a case of two trips lists them in the order they were opened.
 
@@ -760,7 +763,10 @@ class Player:
             )
         else:
             fact = TripActionRefused(
-                trip_id=fixture.trip_id, customer_id=CUSTOMER, reason=step.reason
+                trip_id=fixture.trip_id,
+                customer_id=CUSTOMER,
+                reason=step.reason,
+                request_type=request["type"] if request else None,
             )
         attributes = {"time": step.at.isoformat(), "correlationid": workflow}
         await publish_fact(self.broker, "BookingAgent", fact, attributes, id=id)
@@ -864,18 +870,28 @@ class Player:
         customer, _ = await self.journal.state_store.load(CUSTOMER)
         return customer["pending_selection"]
 
-    def answered(self, played: Played) -> tuple[list[dict], str, list[str]]:
-        """The turn's requests staged, its reply, and the failures of its activation."""
+    def answered(self, played: Played) -> tuple[list[dict], str, list[str], bool]:
+        """The turn's requests staged, the model's words of its `agent` entry, the failures of
+        its activation, and whether it ended at the limit of requests: its one entry the record
+        of the turn failed. Each entry is read by the `seq` of the event announcing it, and told
+        by its fields."""
         answered = [
             e for e in self.broker.published if getattr(e, "causationid", None) == played.received
         ]
-        replies = [e.data["text"] for e in answered if e.type == "customer.ChatFrontDeskSent"]
+        rows = {row["seq"]: row for row in self.rows()}
+        entries = [
+            rows[e.data["seq"]]
+            for e in answered
+            if e.type == "customer.ChatFrontDeskSent" and e.data["seq"] in rows
+        ]
+        words = [entry["content"] for entry in entries if entry.get("kind") == "agent"]
+        limit = [entry.get("record_type") for entry in entries] == ["turn_failed"]
         failed = [
             repr(error)[:300]
             for event, error in [*self.broker.failed, *self.broker.poisoned]
             if event.id == played.received
         ]
-        return self.staged(played), (replies[-1] if replies else ""), failed
+        return self.staged(played), (words[-1] if words else ""), failed, limit
 
     def kept(
         self, played_turns: list[Played], held_after: dict | None, ended: Sequence[int] = ()
@@ -914,7 +930,7 @@ class Player:
 
 def turn_record(player: Player, played: Played, case: Case, before, after, reads) -> dict:
     """The counts of a measured turn, and what it did."""
-    staged, reply, failed = player.answered(played)
+    staged, reply, failed, limit = player.answered(played)
     unjudged = None
     try:
         verdict = checks.judge(case, staged, before, after, reads)
@@ -928,7 +944,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             "written_by_customer": None,
             "own_word_in_preferences": None,
         }
-    ended = "failed" if failed else "limit" if reply == turns.AT_THE_LIMIT else None
+    ended = "failed" if failed else "limit" if limit else None
     if ended is not None:
         verdict = {
             **verdict,
@@ -964,7 +980,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             call["name"] for call in calls if call["name"] not in agent.tools.tools
         ],
         "contract_errors": sum(contract_error(call["answer"]) for call in calls),
-        "at_the_limit": reply == turns.AT_THE_LIMIT,
+        "at_the_limit": limit,
         "failed": failed,
     }
 

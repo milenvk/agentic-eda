@@ -716,21 +716,20 @@ def probes_rule(known: Sequence[Mapping], probes: Sequence[Mapping]) -> dict[str
     return ruled
 
 
-# --- the invariants of a run, on the log's rows and the published events, in today's form
+# --- the invariants of a run, on the log's entries and the published events
 
 RECEIVED = "customer.ChatCustomerReceived"
 SENT = "customer.ChatFrontDeskSent"
+SELECTED = "booking.OptionSelectionRequested"
 
-# The request staged by each tool telling it in a line of code's, by the line's tool.
-STAGED_BY = {
-    "request_trip": "booking.TripRequested",
-    "change_trip": "booking.TripChangeRequested",
-    "take_suggestion": "booking.TripChangeRequested",
-    "reject_proposal": "booking.ProposalRejectionRequested",
-    "confirm_selection": "booking.OptionSelectionRequested",
-    "request_support": "support.SupportRequested",
-    "request_inspiration": "destination.InspirationRequested",
-}
+# The requests staged by the staging tools, each marked by a `sent` item of the turn's entry.
+MARKED = (
+    "booking.TripRequested",
+    "booking.TripChangeRequested",
+    "booking.ProposalRejectionRequested",
+    "support.SupportRequested",
+    "destination.InspirationRequested",
+)
 
 # The facts of other desks told on the customer's channel.
 TOLD = (
@@ -746,19 +745,23 @@ TOLD = (
 
 
 def invariants(run: Mapping) -> list[str]:
-    """Every failure of the run's invariants, read from fields alone: the stored rows
+    """Every failure of the run's invariants, read from fields alone: the stored entries
     (`rows`), the published events (`events`), the turns played with the selection held before
     each, the names of its calls and whether it ended before a verdict (`played`), and the
     requests sent to a model (`sent`, each its list of messages, where the run kept them). A
     failure is a defect of code. The first two are checked both ways: from each input (a
-    message, a fact) to its one reply, and from each reply to its input.
+    message, a fact) to its entries, and from each entry to its input.
 
-    1. Every message of the customer is answered by exactly one stored reply, but for a measured
-       turn recorded as ended. Every request published by a turn has one line of code's on the
-       turn's reply, by the tool staging it, and every such line its request.
+    1. Every message of the customer is answered by its turn's entries, but for a measured turn
+       recorded as ended: each announced by one `ChatFrontDeskSent` of its own kind, and either
+       one of them the model's words (an `agent` entry) and none the record of the turn failed,
+       or the record of the turn failed alone, never beside another entry. Every
+       request published by a staging tool of the turn has one `sent` item on the turn's
+       `agent` entry naming its event, and every item its published event; every choice
+       published has one record of the choice sent naming it, and every such record its event.
     2. Every fact of another desk published, each in the workflow of a stored message, is told
-       by exactly one stored reply, and that reply names the fact consumed by its activation.
-    3. Every selection held names a reply restating that option.
+       by exactly one record, a record of the fact received naming the fact's type and id.
+    3. Every selection held names a record of the choice awaiting that option.
     4. A request for a selection names the selection held before its turn, restated before the
        turn's own message, and its turn calls no `propose_selection` before the call staging it.
     5. Every request to a model opens with the customer's words and pairs each call with its
@@ -771,51 +774,79 @@ def invariants(run: Mapping) -> list[str]:
     def answering(cause: str) -> list[Mapping]:
         return [event for event in events if event.get("causationid") == cause]
 
+    def entries_of(announced: list[Mapping]) -> list[Mapping] | None:
+        """The stored entries announced, or None where one names no stored entry of its kind."""
+        found = []
+        for event in announced:
+            row = rows.get(event["data"]["seq"])
+            if row is None or row.get("kind") != event["data"].get("kind"):
+                return None
+            found.append(row)
+        return found
+
     ended = {turn["seq"] for turn in run.get("played", []) if turn.get("ended")}
     for received in [event for event in events if event["type"] == RECEIVED]:
         answered = answering(received["id"])
         seq = received["data"]["seq"]
         if not answered and seq in ended:
             continue  # a measured turn failed publishes nothing, and is recorded as ended
-        sent = [event for event in answered if event["type"] == SENT]
-        published = sorted(event["type"] for event in answered if event["type"] != SENT)
-        if len(sent) != 1 or sent[0]["data"]["seq"] not in rows:
-            failed.append(f"the turn of message {seq} published no one stored reply")
+        entries = entries_of([event for event in answered if event["type"] == SENT])
+        if entries is None:
+            failed.append(f"the turn of message {seq} announced an entry not stored as such")
             continue
-        parts = rows[sent[0]["data"]["seq"]].get("code_parts") or []
-        lines = sorted(STAGED_BY[part["tool"]] for part in parts if part["tool"] in STAGED_BY)
-        if lines != published:
+        words = [entry for entry in entries if entry["kind"] == "agent"]
+        types = [entry.get("record_type") for entry in entries if entry["kind"] == "record"]
+        if "turn_failed" in types and len(entries) > 1:
             failed.append(
-                f"the turn of message {seq}: lines of code's for {lines} where it published "
-                f"{published}"
+                f"the turn of message {seq} stored the record of the turn failed beside the "
+                + ("model's words" if words else "other records")
+            )
+            continue
+        if len(words) != 1 and types != ["turn_failed"]:
+            failed.append(f"the turn of message {seq} stored no one entry of the model's words")
+            continue
+        published = sorted(
+            (event["type"], event["id"]) for event in answered if event["type"] in MARKED
+        )
+        marked = sorted(
+            (item["event_type"], item["event_id"]) for item in (words[0]["sent"] if words else [])
+        )
+        if marked != published:
+            failed.append(
+                f"the turn of message {seq}: sent items for {marked} where it published {published}"
+            )
+        chosen = sorted(event["id"] for event in answered if event["type"] == SELECTED)
+        recorded = sorted(
+            entry["event_id"] for entry in entries if entry.get("record_type") == "choice_sent"
+        )
+        if chosen != recorded:
+            failed.append(
+                f"the turn of message {seq}: records of a choice sent for {recorded} where it "
+                f"published {chosen}"
             )
     for fact in [event for event in events if event["type"] in TOLD]:
-        sent = [event for event in answering(fact["id"]) if event["type"] == SENT]
-        if len(sent) != 1 or sent[0]["data"]["seq"] not in rows:
-            failed.append(f"the fact {fact['type']} {fact['id']} has no one stored reply")
+        entries = entries_of([event for event in answering(fact["id"]) if event["type"] == SENT])
+        if entries is None or len(entries) != 1:
+            failed.append(f"the fact {fact['type']} {fact['id']} has no one stored record")
             continue
-        row = rows[sent[0]["data"]["seq"]]
-        named = [(part.get("arguments") or {}).get("event") for part in row.get("code_parts") or []]
-        if fact["type"].split(".", 1)[1] not in named:
-            failed.append(f"the reply telling {fact['type']} {fact['id']} names it in no part")
+        (row,) = entries
+        named = (row.get("record_type"), row.get("event_type"), row.get("event_id"))
+        if named != ("fact_received", fact["type"], fact["id"]):
+            failed.append(f"the record telling {fact['type']} {fact['id']} names {named}")
     held = [turn["held"] for turn in run.get("played", []) if turn.get("held")]
     if run.get("held_after"):
         held.append(run["held_after"])
     for selection in held:
         row = rows.get(selection["restatement_seq"], {})
-        restating = {
-            "proposal_reference": proposal_reference(selection["trip_id"], selection["proposal"]),
-            "rank": selection["rank"],
-        }
-        shown = [
-            part.get("arguments")
-            for part in row.get("code_parts") or []
-            if part["tool"] == "propose_selection"
-        ]
-        if row.get("direction") != "outbound" or restating not in shown:
+        restating = (
+            "choice_awaiting",
+            proposal_reference(selection["trip_id"], selection["proposal"]),
+            selection["rank"],
+        )
+        if (row.get("record_type"), row.get("reference"), row.get("rank")) != restating:
             failed.append(
-                f"the selection held {restating} names message {selection['restatement_seq']}, "
-                "no reply restating it"
+                f"the selection held {restating[1:]} names message "
+                f"{selection['restatement_seq']}, no record of that choice awaiting"
             )
     by_seq = {turn["seq"]: turn for turn in run.get("played", [])}
     for received in [event for event in events if event["type"] == RECEIVED]:

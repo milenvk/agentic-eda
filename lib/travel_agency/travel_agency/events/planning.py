@@ -5,6 +5,11 @@ journeys, bought as one ticket or as several) or a hotel stay. A ticket is the u
 flights: one airline's seats on one journey or more, in one fare, at one price. Planning plans
 one item per request, so both events are ordered within one item of one trip, and the items of
 one trip are planned side by side.
+
+Every code is held to its form by a pattern: a city, an airport and a currency to three capital
+letters, an airline to two capital letters or digits, and a flight number to one to four digits
+with an optional letter. A value in another form, such as a city's name, is refused where the
+event is composed.
 """
 
 from datetime import date, datetime
@@ -18,6 +23,11 @@ from agentic_eda.contracts import EventContract, event
 from ..event_types import PLAN_PROPOSED, PLAN_REQUESTED
 
 CENT = Decimal("0.01")
+
+PLACE = r"^[A-Z]{3}$"  # an IATA city or airport code
+CURRENCY = r"^[A-Z]{3}$"  # an ISO 4217 code
+CARRIER = r"^[A-Z0-9]{2}$"  # an IATA airline code
+FLIGHT_NUMBER = r"^[0-9]{1,4}[A-Z]?$"  # a flight number without its carrier
 
 
 def _in_cents(amount: Decimal) -> Decimal:
@@ -37,16 +47,22 @@ class Money(BaseModel):
 
     amount: Annotated[Decimal, AfterValidator(_in_cents)] = Field(
         description="A decimal number of at most two places, written as text, such as "
-        "\"412.30\". Read from text or from a number."
+        '"412.30". Read from text or from a number.'
     )
-    currency: str = Field(description="ISO 4217 code, such as USD.")
+    currency: str = Field(
+        pattern=CURRENCY, description="ISO 4217 code, three capital letters, such as USD."
+    )
 
 
 class OriginDestination(BaseModel):
     """One journey the parties want to make, with or without connections."""
 
-    origin: str = Field(description="IATA city or airport code, such as NYC.")
-    destination: str = Field(description="IATA city or airport code, such as MAD.")
+    origin: str = Field(
+        pattern=PLACE, description="IATA city or airport code, three capital letters, such as NYC."
+    )
+    destination: str = Field(
+        pattern=PLACE, description="IATA city or airport code, three capital letters, such as MAD."
+    )
     departure_date: date
     days_before: int | None = Field(
         default=None, ge=0, description="How many days earlier the journey may start."
@@ -69,14 +85,15 @@ class StayWanted(BaseModel):
     """One hotel stay in one city."""
 
     kind: Literal["stay"]
-    city: str = Field(description="IATA city code, such as MAD.")
+    city: str = Field(
+        pattern=PLACE, description="IATA city code, three capital letters, such as MAD."
+    )
     check_in: date
     check_out: date
     rooms: int | None = Field(
         default=None,
         ge=1,
-        description="How many rooms. Null means none was stated; a plan request always "
-        "states it.",
+        description="How many rooms. Null means none was stated; a plan request always states it.",
     )
     earliest_check_in: date | None = Field(
         default=None, description="The first day the stay may begin. Null means the check-in day."
@@ -193,10 +210,21 @@ class Offer(BaseModel):
 class FlightSegment(BaseModel):
     """One flight under one flight number, its times in UTC."""
 
-    carrier: str = Field(description="IATA airline code, such as WW.")
-    number: str = Field(description="The flight number without the carrier, such as 421.")
-    origin: str = Field(description="IATA airport code, such as JFK.")
-    destination: str = Field(description="IATA airport code, such as MAD.")
+    carrier: str = Field(
+        pattern=CARRIER,
+        description="IATA airline code, two capital letters or digits, such as WW.",
+    )
+    number: str = Field(
+        pattern=FLIGHT_NUMBER,
+        description="The flight number without the carrier, one to four digits and an optional "
+        "letter, such as 421.",
+    )
+    origin: str = Field(
+        pattern=PLACE, description="IATA airport code, three capital letters, such as JFK."
+    )
+    destination: str = Field(
+        pattern=PLACE, description="IATA airport code, three capital letters, such as MAD."
+    )
     departs: datetime
     arrives: datetime
 
@@ -279,7 +307,9 @@ class FlightsFare(BaseModel):
                 raise ValueError(f"journey {number} is covered twice")
         firsts = [ticket.journeys[0] for ticket in self.tickets]
         if firsts != sorted(firsts):
-            raise ValueError(f"the tickets are in the order of their first journeys, never {firsts}")
+            raise ValueError(
+                f"the tickets are in the order of their first journeys, never {firsts}"
+            )
         quoted = [ticket.offer.offer_id for ticket in self.tickets if ticket.offer is not None]
         if len(quoted) != len(set(quoted)):
             raise ValueError("one offer is one ticket: two tickets never share an offer")
@@ -314,8 +344,7 @@ class Flights(BaseModel):
     kind: Literal["flights"]
     journeys: list[JourneyFlights] = Field(
         min_length=1,
-        description="Every journey of the item, in order, numbered from 1, each with its "
-        "flights.",
+        description="Every journey of the item, in order, numbered from 1, each with its flights.",
     )
 
     @model_validator(mode="after")
@@ -330,7 +359,9 @@ class Stay(BaseModel):
     """One hotel on one pair of dates, stated once for every fare of its alternative."""
 
     kind: Literal["stay"]
-    city: str = Field(description="IATA city code, such as MAD.")
+    city: str = Field(
+        pattern=PLACE, description="IATA city code, three capital letters, such as MAD."
+    )
     hotel: str
     stars: int = Field(description="The hotel's stars, as the supplier states them.")
     area: str = Field(description="The hotel's area in words, as the supplier states it.")
@@ -388,7 +419,9 @@ class Alternative(BaseModel):
                 if missing:
                     raise ValueError(f"journey {missing[0]} is covered by no ticket")
                 if covered != wanted:
-                    raise ValueError(f"a fare's tickets cover the journeys {wanted}, never {covered}")
+                    raise ValueError(
+                        f"a fare's tickets cover the journeys {wanted}, never {covered}"
+                    )
         return self
 
 
@@ -401,8 +434,7 @@ class PlanProposed(EventContract):
     request_id: str = Field(description="The id of the request answered by this plan.")
     alternatives: list[Alternative] = Field(
         max_length=64,
-        description="In the Planner's order of preference. Empty only with an "
-        "unavailable_reason.",
+        description="In the Planner's order of preference. Empty only with an unavailable_reason.",
     )
     unavailable_reason: str | None = Field(
         default=None, description="Why the plan holds no alternative. Null when it holds some."

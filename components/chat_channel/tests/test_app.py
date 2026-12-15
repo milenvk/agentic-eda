@@ -120,28 +120,23 @@ async def test_the_messages_route_returns_the_latest_last_ordered_by_seq(client,
         (1, 3, "inbound", "Lisbon"),
         (1, 5, "outbound", "The plans are on their way."),
     ]:
-        await stored.message(customer, seq, direction, content)
+        await (stored.said if direction == "inbound" else stored.agent)(customer, seq, content)
 
     latest = await client.get("/customers/anna/messages", params={"last": 3})
     every = await client.get("/customers/anna/messages")
 
     assert latest.status_code == 200, latest.text
     assert [message["seq"] for message in latest.json()["messages"]] == [3, 4, 5]
-    assert latest.json()["messages"][0] == {
-        "seq": 3,
-        "direction": "inbound",
-        "content": "Lisbon",
-        "created_at": "2030-01-01T10:03:00Z",
-    }
+    assert latest.json()["messages"][0] == {"seq": 3, "kind": "customer", "text": "Lisbon"}
     assert [message["seq"] for message in every.json()["messages"]] == [1, 2, 3, 4, 5]
 
 
 async def test_two_front_desk_messages_delivered_out_of_seq_order_reach_the_socket_as_two_frames_each_holding_its_seq(
     opened, stored, broker
 ):
-    await stored.message(1, 1, "inbound", WORDS)
-    await stored.message(1, 2, "outbound", "Which dates suit you?")
-    await stored.message(1, 3, "outbound", "Trip #1 is opened.")
+    await stored.said(1, 1, WORDS)
+    await stored.agent(1, 2, "Which dates suit you?")
+    await stored.agent(1, 3, "Trip #1 is opened.")
     await served.subscribe(broker)
     delivering = asyncio.create_task(broker.run())
     try:
@@ -157,15 +152,15 @@ async def test_two_front_desk_messages_delivered_out_of_seq_order_reach_the_sock
         delivering.cancel()
 
     assert frames == [
-        {"seq": 3, "text": "Trip #1 is opened."},
-        {"seq": 2, "text": "Which dates suit you?"},
+        {"seq": 3, "kind": "agent", "text": "Trip #1 is opened.", "sent": []},
+        {"seq": 2, "kind": "agent", "text": "Which dates suit you?", "sent": []},
     ]
     assert broker.failed == []
 
 
 async def test_a_relay_payload_holds_no_text(opened, stored, broker, relay):
     reply = "Your trip to Lisbon is ready to approve."
-    await stored.message(1, 2, "outbound", reply)
+    await stored.agent(1, 2, reply)
     await served.subscribe(broker)
     delivering = asyncio.create_task(broker.run())
     try:
@@ -183,8 +178,8 @@ async def test_a_front_desk_message_reaches_every_socket_of_its_customer_and_no_
     opened, stored, broker
 ):
     # Anna's message and David's are both stored at seq 2.
-    await stored.message(1, 2, "outbound", "Your trip to Lisbon is ready to approve.")
-    await stored.message(2, 2, "outbound", "Your trip to Kyoto is ready to approve.")
+    await stored.agent(1, 2, "Your trip to Lisbon is ready to approve.")
+    await stored.agent(2, 2, "Your trip to Kyoto is ready to approve.")
     await served.subscribe(broker)
     delivering = asyncio.create_task(broker.run())
     try:
@@ -200,7 +195,151 @@ async def test_a_front_desk_message_reaches_every_socket_of_its_customer_and_no_
     finally:
         delivering.cancel()
 
-    assert frames == [{"seq": 2, "text": "Your trip to Lisbon is ready to approve."}] * 2
+    lisbon = "Your trip to Lisbon is ready to approve."
+    assert frames == [{"seq": 2, "kind": "agent", "text": lisbon, "sent": []}] * 2
+
+
+# --- the frame: the stored row's fields, on the socket and on the route alike
+
+# Two requests sent by one turn, and a record of a fact with a free text of the booking desk, as
+# the Front Desk stores them: each with its event's type and id.
+TRIP_CHANGE = {
+    "desk": "booking_desk",
+    "request": "trip_change",
+    "reference": "QFREML",
+    "event_type": "booking.TripChangeRequested",
+    "event_id": "event-change",
+}
+IDEAS = {
+    "desk": "destination_desk",
+    "request": "ideas",
+    "event_type": "destination.InspirationRequested",
+    "event_id": "event-ideas",
+}
+PARTS = [
+    {"text": "Proposal QFREML-1 is ready, with 1 option.", "quoted_from": None},
+    {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
+]
+FACT = {
+    "record_type": "fact_received",
+    "event_type": "booking.ProposalReady",
+    "event_id": "event-ready",
+    "reference": "QFREML-1",
+}
+CHANGED = "I have asked for the change of your trip."
+
+
+async def anna_of_every_kind(stored) -> None:
+    """Anna's words, the model's words with two requests sent, a record, a turn's calls (`run`),
+    and a row of a kind unknown to the channel."""
+    await stored.said(1, 1, WORDS)
+    await stored.agent(1, 2, CHANGED, TRIP_CHANGE, IDEAS)
+    await stored.record(1, 3, PARTS, **FACT)
+    await stored.message(1, 4, "outbound", "[calls of the turn]", kind="run")
+    await stored.message(1, 5, "outbound", "A note.", kind="note")
+
+
+# Each entry as the page reads it: the fields of rule 2 alone.
+ENTRIES = [
+    {"seq": 1, "kind": "customer", "text": WORDS},
+    {
+        "seq": 2,
+        "kind": "agent",
+        "text": CHANGED,
+        "sent": [
+            {"desk": "booking_desk", "request": "trip_change", "reference": "QFREML"},
+            {"desk": "destination_desk", "request": "ideas"},
+        ],
+    },
+    {
+        "seq": 3,
+        "kind": "record",
+        "text": "Proposal QFREML-1 is ready, with 1 option.\n"
+        "From the booking desk: A quiet hotel near the river",
+        "parts": [
+            {"text": "Proposal QFREML-1 is ready, with 1 option."},
+            {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
+        ],
+    },
+]
+
+
+def holds_no_event(sent: object) -> bool:
+    shown = json.dumps(sent)
+    return all(word not in shown for word in ("event", "record_type", "direction", "created_at"))
+
+
+async def test_the_route_holds_each_entry_by_its_fields_and_no_event_and_no_row_of_another_kind(
+    client, stored
+):
+    await anna_of_every_kind(stored)
+
+    read = await client.get("/customers/anna/messages")
+
+    assert read.status_code == 200, read.text
+    assert read.json() == {"messages": ENTRIES}
+    assert holds_no_event(read.json())
+
+
+async def frames_of(relay, *seqs: int) -> list[dict]:
+    """The frames reaching Anna's socket for the `seq`s signalled on the relay, in that order."""
+    async with Socket("anna") as socket:
+        assert (await socket.received())["type"] == "websocket.accept"
+        for seq in seqs:
+            await relay.publish("chat:1", {"seq": seq})
+        await settle()
+        frames = []
+        while not socket.nothing_more():
+            frames.append(await socket.frame())
+    return frames
+
+
+async def test_the_frame_is_the_routes_entry_and_a_row_of_another_kind_is_sent_in_no_frame(
+    opened, stored, relay
+):
+    await anna_of_every_kind(stored)
+
+    frames = await frames_of(relay, 2, 3, 4, 5)
+
+    assert frames == ENTRIES[1:]
+    assert holds_no_event(frames)
+
+
+async def test_a_row_stored_before_kind_is_sent_as_the_customers_or_the_front_desks_words(
+    client, stored, relay
+):
+    """The page's safe reading: an inbound row of no kind is the customer's, and an outbound one
+    is shown in the front desk's element with no marker, never as a record."""
+    await stored.message(1, 1, "inbound", "Hello")
+    await stored.message(1, 2, "outbound", "Proposal QFREML-1 is ready, with 1 option.")
+    older = [
+        {"seq": 1, "kind": "customer", "text": "Hello"},
+        {
+            "seq": 2,
+            "kind": "agent",
+            "text": "Proposal QFREML-1 is ready, with 1 option.",
+            "sent": [],
+        },
+    ]
+
+    read = await client.get("/customers/anna/messages")
+    frames = await frames_of(relay, 2)
+
+    assert read.json() == {"messages": older}
+    assert frames == older[1:]
+
+
+async def test_a_line_forged_by_the_model_arrives_as_its_words_with_no_marker_and_no_part(
+    opened, stored, relay
+):
+    """The model writes code's line of a choice passed on and calls nothing: its row is an
+    `agent` entry with no `sent` item, and its frame holds no marker's field and no part."""
+    forged = "Passed on to the booking desk: your choice of option 2 of proposal QFREML-1."
+    await stored.agent(1, 2, forged)
+
+    (frame,) = await frames_of(relay, 2)
+
+    assert frame == {"seq": 2, "kind": "agent", "text": forged, "sent": []}
 
 
 async def test_an_invalid_front_desk_message_ends_as_a_poison_pill_and_signals_nothing(

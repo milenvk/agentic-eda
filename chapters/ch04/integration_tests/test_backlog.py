@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from conftest import ANNA_ID, DAVID_ID
-from records import exchange, messages_of, of_trip, one, receipts
+from records import exchange, messages_of, of_trip, one, receipts, words
 from scripted import (
     FRONT_DESK,
     REPLY,
@@ -82,17 +82,18 @@ def test_the_messages_are_published_while_the_front_desk_is_stopped(anna, david)
 
 
 def answered_once(posted: str, text: str) -> tuple[dict, dict]:
-    """The message stored, and its one reply, waited for."""
+    """The message stored, and the one entry of its turn's words, waited for."""
     received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
-    reply = one(types.CHAT_FRONT_DESK_SENT, f"the reply to {text!r}", causationid=received["id"])
-    return received, reply
+    return received, words(received, f"the words answering {text!r}")
 
 
 @pytest.mark.backlog_answered
 def test_take_option_2_and_yes_published_before_the_start_get_a_turn_and_a_reply_each(david):
     trip = left()
     ref, posted = trip["ref"], trip["posted"]
-    received, restatement = answered_once(posted["chosen"], chosen(ref))
+    received, _ = answered_once(posted["chosen"], chosen(ref))
+    sent = types.CHAT_FRONT_DESK_SENT
+    restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
     received_yes, reply = answered_once(posted["yes"], YES)
     also([on_message("Thank you, I will read it first.", reply="You are welcome.")])
     exchange(david, "Thank you, I will read it first.")

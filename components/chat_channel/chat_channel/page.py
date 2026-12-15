@@ -1,17 +1,62 @@
 """The chat page: plain HTML and a few lines of JavaScript, served at `/`.
 
-The Front Desk's messages of one customer may be published out of `seq` order, so the page
-never orders messages by their arrival. One function, `place`, puts a message among the others
-by its `seq`, and both the first load of the stored messages and every frame of the socket go
-through it. A message sent from the page shows at once, with no `seq` yet, after every message
-shown so far, until the stored messages are loaded again.
+The Front Desk's entries of one customer may be published out of `seq` order, so the page
+never orders entries by their arrival. One function, `place`, puts an entry among the others
+by its `seq`, and both the first load of the stored entries and every frame of the socket go
+through it. A message sent from the page shows at once, with no `seq` yet, after every entry
+shown so far, until the stored entries are loaded again.
 
-The socket opens first, and the stored messages are loaded once it is open, so no reply falls
-between the two. When the socket closes, the page loads the messages: a 404 means the account
+Each entry's element is chosen from its `kind` alone (`ELEMENTS`): the customer's words, the
+front desk's words, or a record. Each part of a record is an element of its own, and a quoted
+part stands in a `blockquote` marked by its `quoted_from`, under the page's label for its
+source (`SOURCES`). Under the front desk's words, each `sent` item gets one marker, worded from
+the page's table by the item's `desk` and `request`, with its `reference` (`MARKERS`). The
+script reads fields and tests no text, and sets every text as text, never as HTML.
+
+The socket opens first, and the stored entries are loaded once it is open, so no entry falls
+between the two. When the socket closes, the page loads the entries: a 404 means the account
 is unknown, and the page stops there; on any other answer, or none, the page connects again
 after two seconds. A message typed while the socket is not open is not sent: it stays in the
 box, under a status line.
 """
+
+import json
+
+# The page's label for each source of a quoted part.
+SOURCES = {
+    "booking_desk": "From the booking desk",
+    "destination_desk": "From the destination desk",
+    "support_desk": "From the support desk",
+}
+
+# The marker of each request sent, by its desk and its request: its words, and the words joining
+# the item's reference to them where the item holds one.
+MARKERS = {
+    "booking_desk new_trip": {
+        "words": "Sent to the booking desk: a request for a new trip",
+        "before_reference": " ",
+    },
+    "booking_desk trip_change": {
+        "words": "Sent to the booking desk: a change of trip",
+        "before_reference": " ",
+    },
+    "booking_desk suggestion_taken": {
+        "words": "Sent to the booking desk: a suggestion taken for trip",
+        "before_reference": " ",
+    },
+    "booking_desk proposal_rejection": {
+        "words": "Sent to the booking desk: a rejection of proposal",
+        "before_reference": " ",
+    },
+    "destination_desk ideas": {
+        "words": "Sent to the destination desk: a request for ideas",
+        "before_reference": " ",
+    },
+    "support_desk help": {
+        "words": "Sent to the support desk: a request for help",
+        "before_reference": ", about trip ",
+    },
+}
 
 PAGE = """<!DOCTYPE html>
 <html lang="en">
@@ -22,8 +67,13 @@ PAGE = """<!DOCTYPE html>
   body { font-family: sans-serif; max-width: 40rem; margin: 2rem auto; }
   ol { list-style: none; padding: 0; }
   li { margin: 0.5rem 0; padding: 0.5rem 0.75rem; border-radius: 0.5rem; white-space: pre-wrap; }
-  li.inbound { background: #dbeafe; margin-left: 4rem; }
-  li.outbound { background: #f3f4f6; margin-right: 4rem; }
+  li p { margin: 0; }
+  li.customer { background: #dbeafe; margin-left: 4rem; }
+  li.agent { background: #f3f4f6; margin-right: 4rem; }
+  li.record { border: 1px solid #d1d5db; margin-right: 4rem; font-size: 0.95rem; }
+  p.marker { margin-top: 0.4rem; font-size: 0.85rem; color: #047857; }
+  blockquote.quoted { margin: 0.3rem 0 0.3rem 1rem; padding-left: 0.5rem; border-left: 3px solid #9ca3af; }
+  cite.source { display: block; font-size: 0.8rem; color: #6b7280; }
   form { display: flex; gap: 0.5rem; }
   input { flex: 1; padding: 0.5rem; }
 </style>
@@ -41,16 +91,59 @@ const account = new URLSearchParams(location.search).get("web_account_id") || "a
 const list = document.getElementById("messages");
 const typing = document.getElementById("typing");
 const notice = document.getElementById("status");
+const MARKERS = __MARKERS__;
+const SOURCES = __SOURCES__;
 let socket;
 document.getElementById("account").textContent = account;
 
-function place(seq, direction, text) {
-  if (list.querySelector(`[data-seq="${seq}"]`)) return;
-  const item = document.createElement("li");
-  item.dataset.seq = seq;
-  item.className = direction;
-  item.textContent = text;
-  const later = [...list.querySelectorAll("[data-seq]")].find((other) => Number(other.dataset.seq) > seq);
+function element(tag, className, text) {
+  const made = document.createElement(tag);
+  made.className = className;
+  made.textContent = text;
+  return made;
+}
+
+function marker(sent) {
+  const key = `${sent.desk} ${sent.request}`;
+  if (!Object.hasOwn(MARKERS, key)) return null;
+  const row = MARKERS[key];
+  return sent.reference ? `${row.words}${row.before_reference}${sent.reference}` : row.words;
+}
+
+function partOf(part) {
+  if (!part.quoted_from) return element("p", "own", part.text);
+  const quoted = element("blockquote", "quoted", "");
+  quoted.dataset.quotedFrom = part.quoted_from;
+  const source = Object.hasOwn(SOURCES, part.quoted_from) ? SOURCES[part.quoted_from] : "Quoted";
+  quoted.appendChild(element("cite", "source", source));
+  quoted.appendChild(element("p", "words", part.text));
+  return quoted;
+}
+
+const ELEMENTS = {
+  customer: (entry) => element("li", "customer", entry.text),
+  agent: (entry) => {
+    const item = element("li", "agent", "");
+    item.appendChild(element("p", "words", entry.text));
+    for (const sent of entry.sent ?? []) {
+      const words = marker(sent);
+      if (words) item.appendChild(element("p", "marker", words));
+    }
+    return item;
+  },
+  record: (entry) => {
+    const item = element("li", "record", "");
+    for (const part of entry.parts ?? []) item.appendChild(partOf(part));
+    return item;
+  },
+};
+
+function place(entry) {
+  if (list.querySelector(`[data-seq="${entry.seq}"]`)) return;
+  if (!Object.hasOwn(ELEMENTS, entry.kind)) return;
+  const item = ELEMENTS[entry.kind](entry);
+  item.dataset.seq = entry.seq;
+  const later = [...list.querySelectorAll("[data-seq]")].find((other) => Number(other.dataset.seq) > entry.seq);
   list.insertBefore(item, later ?? null);
 }
 
@@ -58,9 +151,9 @@ async function load() {
   const response = await fetch(`/customers/${encodeURIComponent(account)}/messages?last=50`);
   if (response.status === 404) return false;
   if (!response.ok) throw new Error(`the messages answered ${response.status}`);
-  list.querySelectorAll("li:not([data-seq])").forEach((sent) => sent.remove());
-  for (const message of (await response.json()).messages) {
-    place(message.seq, message.direction, message.content);
+  list.querySelectorAll("li:not([data-seq])").forEach((posted) => posted.remove());
+  for (const entry of (await response.json()).messages) {
+    place(entry);
   }
   return true;
 }
@@ -88,7 +181,7 @@ function start() {
       return;
     }
     typing.hidden = true;
-    place(frame.seq, "outbound", frame.text);
+    place(frame);
   };
   socket.onclose = () => {
     load().then((known) => (known ? again() : unknown()), again);
@@ -102,10 +195,7 @@ document.getElementById("compose").onsubmit = (event) => {
     notice.textContent = "Not connected: the message is not sent, and it stays in the box.";
     return;
   }
-  const sent = document.createElement("li");
-  sent.className = "inbound";
-  sent.textContent = input.value;
-  list.appendChild(sent);
+  list.appendChild(element("li", "customer", input.value));
   socket.send(JSON.stringify({ client_msg_id: `${Date.now()}-${Math.random().toString(36).slice(2)}`, text: input.value }));
   input.value = "";
 };
@@ -114,4 +204,4 @@ start();
 </script>
 </body>
 </html>
-"""
+""".replace("__MARKERS__", json.dumps(MARKERS)).replace("__SOURCES__", json.dumps(SOURCES))

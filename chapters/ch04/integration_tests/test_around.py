@@ -35,6 +35,7 @@ from records import (
     told,
     trip_read,
     waited,
+    words,
 )
 from scripted import (
     FRONT_DESK,
@@ -98,7 +99,7 @@ def test_a_message_is_stored_while_the_model_holds_its_turns_first_request(anna)
     assert [(m["direction"], m["content"]) for m in stored] == [("inbound", text)]
     received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
     assert received["data"]["seq"] == stored[0]["seq"]
-    one(types.CHAT_FRONT_DESK_SENT, f"the reply to {text!r}", causationid=received["id"])
+    words(received, f"the words answering {text!r}")
     later(anna, "Thanks, that makes it clear.")
     assert len(turns_of(text)) == 1
 
@@ -131,9 +132,11 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     )
     confirming = anna.post(yes)
     received = one(types.CHAT_CUSTOMER_RECEIVED, chosen, causationid=restating)
-    restatement = one(types.CHAT_FRONT_DESK_SENT, "the restatement", causationid=received["id"])
+    words(received, "the words of the restating turn")
+    sent = types.CHAT_FRONT_DESK_SENT
+    restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
     received_yes = one(types.CHAT_CUSTOMER_RECEIVED, yes, causationid=confirming)
-    one(types.CHAT_FRONT_DESK_SENT, f"the reply to {yes!r}", causationid=received_yes["id"])
+    words(received_yes, f"the words answering {yes!r}")
     later(anna, "Thank you, that is all for the moment.")
 
     # The "yes" was sent while the option was restated: stored after the restatement, its time
@@ -158,7 +161,7 @@ def test_a_message_published_twice_under_one_id_is_stored_once(anna):
     attributes = {"correlationid": id, "time": datetime.now(UTC).isoformat()}
     publish(sent, attributes, id=id, times=2)
     received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=id)
-    one(types.CHAT_FRONT_DESK_SENT, f"the reply to {text!r}", causationid=received["id"])
+    words(received, f"the words answering {text!r}")
     later(anna, "Good to know, thank you.")
 
     assert len([e for e in audit_record() if e["id"] == id]) == 2  # the record holds both
