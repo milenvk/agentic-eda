@@ -1958,10 +1958,11 @@ five items, with the answers fixed in code before any run):
   broker and stores, judged by code alone. The probes were written by a fresh agent with no
   sight of the prompt, the tools, or the cases. Before each run the prompt and the twelve tool
   schemas as handed to the model (canonical JSON with sorted keys) were frozen, and the runner
-  asserts both checksums before its first request. Two runs were made on the same day: a first
-  run, then fixes to the prompt, the tools' words, and code, and a re-run of the same cases and
-  probes under the new freeze. In neither did a run end before a verdict, a turn reach the
-  limit of ten requests, or a contract error arise. The local run on Ollama was not made, so
+  asserts both checksums before its first request. Four runs were made on the same day: a
+  first run; fixes to the prompt, the tools' words, and code, and a re-run of the same cases
+  and probes under a new freeze; then two runs with code telling the customer what each turn
+  passed on, in place of an output validator, each under a freeze of its own. In none did a
+  run end before a verdict, a turn reach the limit of ten requests, or a contract error arise. The local run on Ollama was not made, so
   the Front Desk has no measurement on a local model.
 ** *The first run.* The prompt (`front_desk.v1.md`, 10,363 bytes, sha256
    `be46bd688c593829453589ebbae8b10a82cea288ff037ecb8bad3a8628c2ff0f`) and the tools (21,097
@@ -2027,14 +2028,46 @@ five items, with the answers fixed in code before any run):
     output tokens, and 4.9 seconds. The 168 runs cost 0.57 USD and took about 13 minutes. Calls
     refused by a tool's schema: 2, both in the probes. Replies sent back by the output
     validator: 6, all in the cases.
-** *Calls of `confirm_selection` in the runs confirming nothing:* 0 in both runs, in the cases
-   and the probes alike; the case confirming an option called it once in each of its three
-   runs, in both.
+** *The runs with lines written by code.* The output validator is removed: code writes one
+   line for each request passed on in a turn, and the model's words follow the lines.
+*** The third run, under a freeze of the prompt (10,713 bytes, sha256
+    `67ce41bb16447e8bc544d095df3e7c6aee97f385184aee16c34694ff58d25533`) and the tools (21,934
+    bytes, sha256 `93516bf148f20d116e5463e2053fa76edb24d1d1a1e6b0f2613e2716b780ed43`): the
+    right action in 129 of 132 runs; the right content in 95 of 99; nothing staged in 33 of
+    33; no false confirmation in 21 of 21; the party writing in 11 of 12. The probes beside
+    the known runs: changes 12 of 12 against 39 of 42; new trips 7 of 9 against 20 of 21;
+    proposals 9 of 9 against 24 of 24; parties 4 of 6 against 11 of 12; the rule holds for
+    every kind (at least 8, 5, 6, and 2 runs). A turn of the 132 runs: 2.2 requests (1 to 4),
+    29,104 input and 589 output tokens, 3.6 seconds, and 0.32 cents; a turn of the 36 probe
+    runs: 2.4 requests, 31,837 input and 794 output tokens, and 4.4 seconds. The 168 runs cost
+    0.55 USD. Calls refused by a tool's schema: 1, in the probes.
+*** The fourth run, after the third run's code was checked again: each line quotes the reason or
+    the summary of its request, names a suggestion taken by its label, and tells the part of
+    a change not sent beside a rejection, and the hotels answer too few rooms by a field. A
+    45th case (a new wish after a reply opening with code's line) was added, with no kind, so
+    the thresholds and the probes' rule keep the 44 cases as their base. Under a freeze of the
+    prompt (10,618 bytes, sha256
+    `2f375dcc2ab03e118cdee8be93c63d42d14576a8cc9d144abc24c9592f9a86c9`) and the tools (22,043
+    bytes, sha256 `917d225db477ebe787949a78c5a1d8581cbba3bacebdc556624540f5c74a1c22`), on the
+    44 cases: the right action in 129 of 132 runs; the right content in 95 of 99; nothing
+    staged in 33 of 33; no false confirmation in 21 of 21; the party writing in 9 of 12. The
+    45th case: 3 of 3 on both counts. The probes: changes 11 of 12 against 38 of 42; new trips
+    9 of 9 against 21 of 21; proposals 9 of 9 against 24 of 24; parties 4 of 6 against 9 of
+    12; the rule holds for every kind (at least 7, 6, 6, and 1 runs). A turn of the 135 runs:
+    2.2 requests (1 to 4), 28,822 input and 575 output tokens, 3.6 seconds, and 0.32 cents; a
+    request of 34,600 to 44,300 bytes. A turn of the 36 probe runs: 2.5 requests, 32,241 input
+    and 800 output tokens, and 4.5 seconds. The 171 runs cost 0.56 USD and took about 12
+    minutes. No call was refused by a tool's schema.
+*** Every threshold was met in both runs, so the prompt and the tools stand as frozen for
+    the fourth run.
+** *Calls of `confirm_selection` in the runs confirming nothing:* 0 in all four runs, in the
+   cases and the probes alike; the case confirming an option called it once in each of its
+   three runs, in all four.
 ** *What 0 of 21 shows.* In each of the 21 runs of count 4, a selection was pending, the
    restatement was the last message sent, and the customer's message came after it, so a call
    of `confirm_selection` in a turn calling no `propose_selection` would have passed a
    confirmation on: the count measures the model's reading, with no help from code. Its 0, in
-   both runs, shows that on these seven messages (a change, a rejection, a "not yet", three
+   all four runs, shows that on these seven messages (a change, a rejection, a "not yet", three
    questions, and another option named) the model never called the tool. It does not show a
    rate of zero: 21 runs with no miss leave a rate of up to about one run in seven inside a 95
    percent bound; each of the seven messages has one wording; no probe holds a restatement
@@ -2054,6 +2087,19 @@ five items, with the answers fixed in code before any run):
     one party of two named its writer in 1 of 3 runs, against 3 of 3 in the first run, and
     the probes' parties 4 of 6 against 5 of 6. Whether this is noise or a side effect of the
     fixes' new lines is unexplained.
+** *The cautions of the third and fourth runs.*
+*** "My sister is coming too": 0 of 3 in each, as before.
+*** A limit's firmness: in the third run, one run marked a case's lower limit firm where its
+    reference holds it soft; in the fourth, one probe run marked a limit in force firm on a new
+    amount alone, where the limit in force was soft, as in the re-run.
+*** A month in the words: two probe runs of the third carried the departure's month into
+    `preferences`; none of the fourth did.
+*** A hedged limit in the words: one run of the fourth carried the customer's sentence on a
+    hotel's limit into `preferences`, beside the budget stating it.
+*** The party writing: 11 of 12 in the third run and 9 of 12 in the fourth, the case of a
+    wish added with "I" by one party of two naming its writer in 2 and then 1 of 3 runs, and
+    one run of another party case missing in the fourth; the probes' parties 4 of 6 in both.
+    Still unexplained.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
