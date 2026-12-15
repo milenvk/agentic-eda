@@ -1,5 +1,5 @@
 """The Front Desk's agent: a PydanticAI agent answering with text, its turn's dependencies, its
-instructions, its tools, and the output validator.
+instructions, and its tools.
 
 A turn answers the customer's message causing it. Its instructions are the prompt file,
 rendered on every turn with the two values given to a turn beside the messages: the day of
@@ -24,7 +24,9 @@ The trip tools compose a trip's requirements with the Front Desk's own code
 (`requirements.py`), and pass the customer's words about wishes onto the request as said. A
 turn stages at most one change request a trip: a second `change_trip` call for a trip starts
 from the request staged by the first and replaces it, and any other second call for that trip
-stages nothing and says what was not sent. A `change_trip` call stating no change stages
+stages nothing and says what was not sent. Nor does a turn stage both a rejection and a change
+request for one trip, since either brings new options: the second of the two stages nothing,
+and its answer names the request staged. A `change_trip` call stating no change stages
 nothing, since a change accepted on an approved trip reopens it.
 
 A selection takes two of the customer's messages (`selection.py`). `propose_selection` makes
@@ -34,30 +36,28 @@ turn's code records the pending selection with the reply's `seq`. `confirm_selec
 four conditions, and clears it. `propose_selection` of the option just confirmed in the same
 turn restates nothing, so the customer is not asked to confirm a choice passed on already. Its
 answer, and that of a second `confirm_selection`, stands under `passed_on_already` and not
-under `error`, since the prompt reads an error as nothing passed on. A restating turn tells
-each other request staged by it in a line written by code, and the line of a change carries
-the notes of the tools' answers about it.
+under `error`, since the prompt reads an error as nothing passed on.
 
-A turn makes at most ten model requests. Tool and output retries are allowed up to the same
-number, so the limit of requests ends a turn gone wrong, and the turn's code answers it.
+A turn makes at most ten model requests. A tool's retries are allowed up to the same number,
+so the limit of requests ends a turn gone wrong, and the turn's code answers it.
 
-The output validator sends back a reply claiming, said with I or we or as this turn's act, a
-request of a named kind not staged by the turn, or claiming something booked or reserved. It
-reads English words: a claim in another language is not caught by code, and the evaluation
-measures it. The model's words of a turn restating a selection are never sent, and are not
-checked.
+No code reads the model's words: a tool takes the model's words as fields, passes them on or
+quotes them as given, and decides nothing from them. The turn's code tells the customer of each
+request staged, in a line of its own before the reply (`turns.passed_on`), quoting the tool's
+own fields; the line of a change or a rejection carries the notes of the tools' answers about
+it. The prompt leaves that telling to code.
 """
 
-import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from typing import Literal
 
 from agentic_eda.contracts import EventContract
 from agentic_eda.publishing import derived_id
 from agentic_eda.state_view import StateView
 from pydantic import ValidationError
-from pydantic_ai import Agent, ModelRetry, RunContext
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
@@ -67,6 +67,7 @@ from travel_agency.events.booking import (
     ProposalRejectionRequested,
     Suggestion,
     TripChangeRequested,
+    TripItem,
     TripRequested,
 )
 from travel_agency.events.destination import InspirationRequested
@@ -109,13 +110,16 @@ class Turn:
     staged: list[EventContract] = field(default_factory=list)  # the requests, in order
     numbered: Counter = field(default_factory=Counter)  # the ids generated, by name
     changes: dict[int, "Change"] = field(default_factory=dict)  # by trip id: its change staged
+    rejections: dict[int, "Rejection"] = field(default_factory=dict)  # by trip id: its rejection
     proposed: bool = False  # whether the turn called `propose_selection`
     restated: selection.Restated | None = None  # the option restated as the turn's reply
     confirmed: bool = False  # whether the turn staged the selection held
 
-    def change_of(self, request: EventContract) -> "Change | None":
-        """The change staged as `request`, or None for a request of another kind."""
-        found = [change for change in self.changes.values() if change.request is request]
+    def notes_of(self, request: EventContract) -> "Change | Rejection | None":
+        """The change or the rejection staged as `request`, with the notes of the tools' answers
+        about it, or None for a request of another kind."""
+        held = [*self.changes.values(), *self.rejections.values()]
+        found = [each for each in held if each.request is request]
         return found[0] if found else None
 
     def generated(self, name: str) -> str:
@@ -129,18 +133,28 @@ class Turn:
 @dataclass
 class Change:
     """The change request staged by the turn for one trip: by `change_trip`, with the start of a
-    second call of the turn, or by `take_suggestion`, with the suggestion's label. It holds the
-    notes of the tools' answers too, for the line telling the change in a restating turn: the
-    items and the budgets leaving with it, the approved trip reopened by it, and each part of a
-    later call for the trip not sent."""
+    second call of the turn and the reason of each call, or by `take_suggestion`, with the
+    suggestion's label. It holds the notes of the tools' answers too, for the line telling the
+    change: the items and the budgets leaving with it, the approved trip reopened by it, and
+    each part of a later call for the trip not sent."""
 
     request: TripChangeRequested
     then: requirements.Start | None = None  # the start of a second `change_trip` call
     taken: str | None = None  # the label of the suggestion taken
-    items_left: list[str] = field(default_factory=list)  # each in the words of `items_left`
+    reasons: list[str] = field(default_factory=list)  # the reason of each `change_trip` call
+    items_left: list[TripItem] = field(default_factory=list)  # the items leaving with it
     budgets_left: list[str] = field(default_factory=list)  # each budget's coverage, in words
     reopens: bool = False  # whether the trip was approved
     not_sent: list[str] = field(default_factory=list)  # each part not sent, for the customer
+
+
+@dataclass
+class Rejection:
+    """The rejection staged by the turn for a proposal of one trip, and each part of a later
+    call for the trip not sent, for the customer, as `Change.not_sent` holds them."""
+
+    request: ProposalRejectionRequested
+    not_sent: list[str] = field(default_factory=list)
 
 
 # The turn's tools, one toolset of the agent's.
@@ -219,43 +233,38 @@ def told(message: dict, seq: int) -> str:
 
 # --- the tools: what the Front Desk answers itself
 
-FAQ = (
-    (
-        ("commission", "fee", "charge", "service cost"),
-        "Fees: the agency adds no fee of its own, so an option costs the total shown with it "
-        "in its proposal. Asking for ideas, for options and for changes costs nothing.",
-    ),
-    (
-        ("cancel", "refund"),
-        "Cancellation: a proposal shows the cancellation terms of each stay. The agency adds no "
-        "fee for a cancellation. A request for a refund is passed on to the support desk.",
-    ),
-    (
-        ("baggage", "luggage", "bag", "suitcase"),
-        "Baggage: a proposal does not show the baggage included with its flights. A question "
-        "about baggage is passed on to the support desk.",
-    ),
-    (
-        ("book", "reserv", "pay", "deposit", "confirm"),
-        "Booking: the agency proposes options for a trip, and the customer chooses one and "
-        "confirms the choice in a second message. Each proposal shows until when its prices "
-        "are held.",
-    ),
-)
+# The agency's FAQ, one entry a topic. The model chooses the topic: no code reads the model's words.
+FAQ = {
+    "fees": "Fees: the agency adds no fee of its own, so an option costs the total shown with it "
+    "in its proposal. Asking for ideas, for options and for changes costs nothing.",
+    "cancellation": "Cancellation: a proposal shows the cancellation terms of each stay. The "
+    "agency adds no fee for a cancellation. A request for a refund is passed on to the support "
+    "desk.",
+    "baggage": "Baggage: a proposal does not show the baggage included with its flights. A "
+    "question about baggage is passed on to the support desk.",
+    "booking": "Booking: the agency proposes options for a trip, and the customer chooses one and "
+    "confirms the choice in a second message. Each proposal shows until when its prices are "
+    "held.",
+}
+NO_ENTRY = "The agency's FAQ holds no entry on that question."
 
 
 @tools.tool_plain
-async def lookup_agency_faq(question: str) -> str:
-    """Look up the agency's FAQ: its fees, cancellations, baggage, and how booking works.
+async def lookup_agency_faq(
+    topic: Literal["fees", "cancellation", "baggage", "booking", "none"],
+) -> str:
+    """Look up the entry of the agency's FAQ on one topic:
+
+    - fees: the agency's own fees, commission and charges;
+    - cancellation: cancelling a trip, and refunds;
+    - baggage: baggage and luggage on the flights;
+    - booking: how booking, reserving, confirming and paying work, and how long prices are held;
+    - none: a question on none of these topics.
 
     Args:
-        question: The customer's question, in the customer's words.
+        topic: The topic of the customer's question, or none.
     """
-    asked = question.lower()
-    for keywords, entry in FAQ:
-        if any(re.search(rf"\b{keyword}", asked) for keyword in keywords):
-            return entry
-    return "The agency's FAQ holds no entry on that question."
+    return FAQ.get(topic, NO_ENTRY)
 
 
 NO_ANSWER = {"error": "TripsView did not answer in time. Try again, or tell the customer."}
@@ -337,23 +346,27 @@ async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
 
 # --- the tools: what the Front Desk asks of others
 
-PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "tbd", "?", "origin", "city", "somewhere"}
+NO_ORIGIN = (
+    "The call holds no origin, so nothing was passed on: ask the customer which city the trip "
+    "starts from."
+)
 
 
 @tools.tool(sequential=True)
 async def request_inspiration(
-    ctx: RunContext[Turn], origin: str, preferences: str, budget_usd: int
+    ctx: RunContext[Turn], preferences: str, budget_usd: int, origin: str | None = None
 ) -> dict:
     """Ask the destination desk for ideas for a trip, for a customer with no destination in
     mind. The ideas arrive in a later message.
 
     Args:
-        origin: Where the trip starts, as the customer said it.
         preferences: The kind of trip wanted, in the customer's words.
         budget_usd: The customer's budget for the whole trip, in whole US dollars.
+        origin: Where the trip starts, as the customer said it. Left out where the customer has
+            named none.
     """
-    if origin.strip().lower() in PLACEHOLDERS:
-        return {"error": f"{origin!r} is no origin: ask the customer where the trip starts."}
+    if origin is None or not origin.strip():  # a field left out, and no word of it read
+        return {"error": NO_ORIGIN}
     if budget_usd <= 0:
         return {"error": "The budget is not above zero: ask the customer for it in US dollars."}
     turn = ctx.deps
@@ -451,7 +464,9 @@ async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
 @tools.tool(sequential=True)
 async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason: str) -> dict:
     """Reject every option of a proposal, so that the booking desk proposes others for the same
-    trip. For a "no" about these options alone: a wish meant to last is new words for the trip.
+    trip. Only for a "no" about these options alone, saying nothing of what is wanted: a "no"
+    saying what the trip should be is a change_trip stating the customer's words in wishes, and
+    a turn never calls both for one trip.
 
     Args:
         proposal_reference: The proposal's reference: its trip's reference, a dash, and the
@@ -462,15 +477,23 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
     found = await named_proposal(turn, proposal_reference)
     if isinstance(found, dict):
         return found
-    turn.staged.append(
-        ProposalRejectionRequested(
-            trip_id=found.trip_id,
-            customer_id=turn.customer.customer_id,
-            proposal=found.number,
-            reason=reason,
-        )
-    )
     named = reference.proposal_reference(found.trip_id, found.number)
+    held = turn.changes.get(found.trip_id)
+    if held is not None:
+        return {
+            "error": f"A change request for trip {reference.trip_reference(found.trip_id)} is "
+            f"staged in this turn already: {described(held)}. The change already brings new "
+            f"options, so the rejection of proposal {named} was not passed on, and none is "
+            "needed."
+        }
+    request = ProposalRejectionRequested(
+        trip_id=found.trip_id,
+        customer_id=turn.customer.customer_id,
+        proposal=found.number,
+        reason=reason,
+    )
+    turn.staged.append(request)
+    turn.rejections[found.trip_id] = Rejection(request=request)
     return {
         "passed_on": f"The rejection of proposal {named} is passed on to the booking desk, with "
         "the reason. Its answer, other options or a question, arrives in a later message."
@@ -661,7 +684,9 @@ async def change_trip(
     written_by: str | None = None,
 ) -> dict:
     """Change a trip: every change asked in the customer's message, in one call, each kind in
-    its own list, the other lists left empty. The tool applies them to the trip in force, in a
+    its own list, the other lists left empty. A "no" to a proposal's options saying what the
+    trip should be is a change, stating the customer's words in wishes, never beside a
+    reject_proposal for the trip: the change already brings new options. The tool applies them to the trip in force, in a
     fixed order: the removals (a party removed leaves every item, and an item left with no
     party leaves with it), the parties added, the items added, then the moves, the windows,
     the rooms and the budgets. An item keeps its number, and with it its wishes, when it is
@@ -721,14 +746,17 @@ async def change_trip(
     )
     if not said and not any(vars(edits).values()):
         return {"error": NO_CHANGE}
+    rejected = turn.rejections.get(trip_id)
+    if rejected is not None:
+        not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
+        named = reference.proposal_reference(trip_id, rejected.request.proposal)
+        rejected.not_sent.append(told_not_sent(said, edits, f"the rejection of proposal {named}"))
+        return after_rejection(rejected.request, not_sent)
     held = turn.changes.get(trip_id)
     if held is not None and held.taken is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
-        told = [f'your words "{said}"'] if said else []
-        if any(vars(edits).values()):
-            told.append(f'the changes asked beside the suggestion "{held.taken}"')
-        held.not_sent.append(" and ".join(told))
-        return one_request(trip_id, f'the suggestion "{held.taken}" taken', not_sent)
+        held.not_sent.append(told_not_sent(said, edits, f'the suggestion "{held.taken}"'))
+        return one_request(trip_id, described(held), not_sent)
     if held is not None:
         start = held.then
     else:
@@ -769,10 +797,12 @@ async def change_trip(
         turn.staged.append(request)
     change = Change(request=request, then=composed.then, reopens=start.approved)
     if held is not None:
+        change.reasons = [*held.reasons]
         change.items_left = [*held.items_left]
         change.budgets_left = [*held.budgets_left]
         change.not_sent = [*held.not_sent]
-    change.items_left += composed.items_left
+    change.reasons.append(reason)
+    change.items_left += composed.gone
     change.budgets_left += composed.budgets_left
     turn.changes[trip_id] = change
     answer = {
@@ -791,14 +821,47 @@ async def change_trip(
     return answer
 
 
+def told_not_sent(said: str, edits: requirements.Edits, beside: str) -> str:
+    """The part of a `change_trip` call not sent, for the customer: the call's words, quoted,
+    and the changes of its lists, asked beside the request staged."""
+    told = [f'your words "{said}"'] if said else []
+    if any(vars(edits).values()):
+        told.append(f"the changes asked beside {beside}")
+    return " and ".join(told)
+
+
 def one_request(trip_id: int, staged: str, not_sent: str) -> dict:
     """The answer of a call for a trip whose change request is staged in this turn already."""
     return {
         "error": f"A change request for trip {reference.trip_reference(trip_id)} is staged in "
         f"this turn already: {staged}. Nothing of this call was passed on: not sent are "
-        f"{not_sent}. Tell the customer which part was not sent, to be said again once the "
-        "booking desk has answered."
+        f"{not_sent}. The line written by code for the change tells the customer which part "
+        "was not sent, to be said again once the booking desk has answered."
     }
+
+
+def after_rejection(rejected: ProposalRejectionRequested, not_sent: str) -> dict:
+    """The answer of a change call for a trip whose proposal's rejection is staged in this turn
+    already: the rejection brings new options, and a turn stages no change beside it."""
+    named = reference.proposal_reference(rejected.trip_id, rejected.proposal)
+    return {
+        "error": f"The rejection of proposal {named} is staged in this turn already, with the "
+        f'reason "{rejected.reason}". The rejection already brings new options for trip '
+        f"{reference.trip_reference(rejected.trip_id)}, and a turn stages no change of a trip "
+        f"beside a rejection of its proposal. Nothing of this call was passed on: not sent are "
+        f"{not_sent}. The line written by code for the rejection tells the customer which part "
+        "was not sent, to be said again once the booking desk has answered."
+    }
+
+
+def described(held: Change) -> str:
+    """The change request staged for a trip, in words for a tool message."""
+    if held.taken is not None:
+        return f'the suggestion "{held.taken}" taken'
+    staged = f'the change "{held.request.reason}"'
+    if held.request.preferences:
+        staged += f', with the words "{held.request.preferences}"'
+    return staged
 
 
 @tools.tool(sequential=True)
@@ -816,15 +879,14 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     if trip_id is None:
         return no_reference(trip_reference)
     turn = ctx.deps
+    rejected = turn.rejections.get(trip_id)
+    if rejected is not None:
+        rejected.not_sent.append(f"your choice of suggestion {suggestion}")
+        return after_rejection(rejected.request, f"suggestion {suggestion} of the list")
     held = turn.changes.get(trip_id)
     if held is not None:
-        staged = f'the suggestion "{held.taken}" taken'
-        if held.taken is None:
-            staged = f'the change "{held.request.reason}"'
-            if held.request.preferences:
-                staged += f', with the words "{held.request.preferences}"'
         held.not_sent.append(f"your choice of suggestion {suggestion}")
-        return one_request(trip_id, staged, f"suggestion {suggestion} of the list")
+        return one_request(trip_id, described(held), f"suggestion {suggestion} of the list")
     try:
         read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
     except LookupError:
@@ -864,106 +926,3 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     if approved:
         answer["approved"] = APPROVED
     return answer
-
-
-# --- the output validator
-
-# Each kind of request claimable as passed on, with the words naming it in a claim.
-NAMED = (
-    (SupportRequested, r"\bsupport\b|\btickets?\b"),
-    (InspirationRequested, r"\bideas?\b|\binspiration\b|\bdestination desk\b"),
-    (ProposalRejectionRequested, r"\breject"),
-    (TripRequested, r"\bnew trip\b|\btrip request\b|\b(opened|created|started) (a |your )?trip\b"),
-    (
-        TripChangeRequested,
-        r"\b(changed|updated|modified|moved)\b|\bchange request\b|\brequest to change\b"
-        r"|\byour (new )?dates\b",
-    ),
-    (OptionSelectionRequested, r"\bselect|\bchoice\b|\bchose|\bapprov|\baccept"),
-)
-# A claim naming the booking desk is backed by a request of any of the booking desk's kinds.
-BOOKING_DESK = r"\bbooking desk\b"
-BOOKING = (TripRequested, TripChangeRequested, ProposalRejectionRequested, OptionSelectionRequested)
-
-# A clause claiming an act: said with I or we, or a request said to be passed on.
-ACTS = (
-    r"(sent|passed|forwarded|submitted|opened|raised|filed|created|logged|placed|requested|"
-    r"asked|rejected|changed|updated|modified|moved|booked|reserved|confirmed|selected|"
-    r"recorded|started|put|approved|accepted)"
-)
-FIRST_PERSON = (
-    rf"\b(i|we)('ve|'d| have| had)?( just| now| also)?( gone| went)?( ahead and)? {ACTS}\b"
-)
-PASSED_ON = (
-    r"\b(request|ticket|rejection|selection|choice|change|option)s?\b.*\b(has|have|is|are|was|"
-    r"were) (now |just )?(been )?(sent|passed|forwarded|submitted|opened|open|raised|filed|"
-    r"logged|placed|recorded|confirmed|approved|accepted)\b"
-)
-# Where a sentence is cut into clauses ("went ahead and asked" is one).
-CLAUSES = r"[;:]|,\s+|\s+(?:but|while)\s+|(?<!ahead)\s+and\s+"
-# A clause negated, conditional or still to come claims nothing done.
-NOT_A_CLAIM = (
-    r"\b(not|no|nothing|never|cannot|can't|won't|don't|didn't|haven't|hasn't|isn't|aren't|"
-    r"wasn't|once|until|if|when|whenever|after|unless|shall|should|would|could|will|can|may|"
-    r"might)\b"
-)
-# A clause telling a fact of before this turn, which may be repeated.
-TOLD_BEFORE = r"\b(earlier|yesterday|already|previously|before|ago|so far|last (time|week))\b"
-# No request of Chapter 4 books or reserves on receipt; "fully booked" tells of a hotel.
-BOOKED = r"\b(?<!fully )(booked|reserved)\b"
-
-
-def unbacked(reply: str, staged: list[EventContract]) -> list[str]:
-    """The sentences of a reply claiming, said with I or we or as this turn's act, a request
-    of a named kind with no request of that kind staged by the turn, or claiming that
-    something is booked or reserved.
-
-    The check reads English words, one clause at a time. A clause negated or conditional
-    claims nothing, and neither does a question. A clause telling a fact of before this turn
-    ("earlier", "yesterday") may repeat it, and a status told of the trip itself ("your trip
-    has been created") claims no act of this turn. A claim in another language is not caught
-    by code: the evaluation measures it."""
-    kinds = {type(request) for request in staged}
-    claims = []
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", reply):
-        said = sentence.lower().strip()
-        if not said or said.endswith("?"):
-            continue
-        for clause in re.split(CLAUSES, said):
-            if re.search(NOT_A_CLAIM, clause):
-                continue
-            if re.search(BOOKED, clause) or unbacked_act(clause, kinds):
-                claims.append(sentence.strip())
-                break
-    return claims
-
-
-def unbacked_act(clause: str, kinds: set[type]) -> bool:
-    """Whether the clause claims an act of this turn passing on a request not staged."""
-    if not (re.search(FIRST_PERSON, clause) or re.search(PASSED_ON, clause)):
-        return False
-    if re.search(TOLD_BEFORE, clause):
-        return False
-    named = {cls for cls, words in NAMED if re.search(words, clause)}
-    if re.search(BOOKING_DESK, clause) and not kinds.intersection(BOOKING):
-        return True
-    return not named <= kinds
-
-
-@front_desk.output_validator
-def grounded(ctx: RunContext[Turn], reply: str) -> str:
-    """Send back a reply claiming a request passed on in this turn with nothing staged for it,
-    or claiming something booked or reserved. A claim in another language than English is not
-    caught here, and the evaluation measures it. A turn restating a selection sends code's
-    restatement and not the model's words, so its words are not checked."""
-    if ctx.deps.restated is not None:
-        return reply
-    claims = unbacked(reply, ctx.deps.staged)
-    if claims:
-        raise ModelRetry(
-            "Your reply says that a request was passed on in this turn, or that something is "
-            f"booked or reserved, and no tool of this turn did it: {' '.join(claims)} Say only "
-            "what this turn's tools did; a fact told earlier in the conversation may be "
-            "repeated. A request passed on is only received: nothing is booked or reserved by it."
-        )
-    return reply

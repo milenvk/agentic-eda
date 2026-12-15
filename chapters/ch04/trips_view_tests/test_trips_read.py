@@ -1,6 +1,8 @@
 """TripsView's reading classes against Trip documents committed by the Booking agent's own
 code: each whole trip of `whole_trips` is read through the running TripsView's REST route,
-with no error, and what the read returns is compared with what the Trip holds."""
+with no error, and what the read returns is compared with what the Trip holds. Its MCP tool
+`get_trip` answers `{"found": true, "trip": ...}` with the route's trip, and `{"found": false}`
+where the route answers 404."""
 
 import os
 
@@ -24,6 +26,15 @@ async def read(trips_view, trip: Trip, **params) -> dict:
     response = await trips_view.get(f"/customers/{CUSTOMER}/trips/{trip.trip_id}", params=params)
     assert response.status_code == 200, response.text
     return response.json()
+
+
+async def mcp_read(trip_id: int, customer_id: int = CUSTOMER) -> dict:
+    """`get_trip` called over MCP on the running TripsView, as the Front Desk calls it."""
+    asked = {"customer_id": customer_id, "trip_id": trip_id}
+    async with Client(f"{os.environ['TRIPS_VIEW_URL']}/mcp") as mcp:
+        called = await mcp.call_tool("get_trip", asked)
+    assert not called.is_error, called.content
+    return called.structured_content
 
 
 def json(values) -> list:
@@ -190,6 +201,7 @@ async def test_the_blank_trip_of_a_refused_request_is_in_no_list_and_not_read(
     assert blank.status == "new" and blank.customer_id is None
     response = await trips_view.get(f"/customers/{CUSTOMER}/trips/{blank.trip_id}")
     assert response.status_code == 404
+    assert await mcp_read(blank.trip_id) == {"found": False}
     listed = (await trips_view.get(f"/customers/{CUSTOMER}/trips")).json()["trips"]
     ids = [each["trip_id"] for each in listed]
     assert planning_trip.trip.trip_id in ids and blank.trip_id not in ids
@@ -198,6 +210,7 @@ async def test_the_blank_trip_of_a_refused_request_is_in_no_list_and_not_read(
 async def test_another_customers_read_of_the_trip_is_not_found(planning_trip, trips_view):
     response = await trips_view.get(f"/customers/2/trips/{planning_trip.trip.trip_id}")
     assert response.status_code == 404
+    assert await mcp_read(planning_trip.trip.trip_id, customer_id=2) == {"found": False}
 
 
 async def test_the_running_view_answers_its_mcp_tools_as_its_rest_routes(approved_trip, trips_view):
@@ -207,7 +220,8 @@ async def test_the_running_view_answers_its_mcp_tools_as_its_rest_routes(approve
         called = await mcp.call_tool("get_trip", asked)
         listed = await mcp.call_tool("list_customer_trips", {"customer_id": CUSTOMER})
     assert not called.is_error, called.content
-    assert called.structured_content == await read(trips_view, trip, include_plans="true")
+    trip_read = await read(trips_view, trip, include_plans="true")
+    assert called.structured_content == {"found": True, "trip": trip_read}
     route = await trips_view.get(f"/customers/{CUSTOMER}/trips")
     assert listed.structured_content == route.json()
 

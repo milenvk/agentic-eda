@@ -4,6 +4,9 @@ event on the broker, the relay's signals, and the frames reaching a browser."""
 import asyncio
 import json
 import logging
+import os
+import subprocess
+import sys
 from contextlib import asynccontextmanager
 
 import pytest
@@ -330,3 +333,20 @@ async def test_a_failing_publish_closes_the_socket_with_1011(opened, broker, mon
 
     assert closed["type"] == "websocket.close"
     assert closed["code"] == 1011
+
+
+def test_the_app_shows_the_brokers_line_saying_the_channel_is_subscribed():
+    """Imported, the app configures logging as the other components do, so the broker's line at
+    INFO saying the channel is subscribed is shown, in the components' form, as Chapter 4's gate
+    waits for it. A process of its own imports the app, as uvicorn does."""
+    said = (
+        "logging.getLogger('EventBroker').info('ChatChannel is subscribed and waiting for events')"
+    )
+    shown = subprocess.run(
+        [sys.executable, "-c", f"import logging, chat_channel.app; {said}"],
+        env={**os.environ, "COMPONENT_NAME": "ChatChannel"},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "EventBroker: ChatChannel is subscribed and waiting for events" in shown.stderr

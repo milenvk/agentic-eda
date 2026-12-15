@@ -46,7 +46,7 @@ from facts import (
     the_picks,
     varied_picks,
 )
-from front_desk import agent, notifications, selection, turns
+from front_desk import notifications, selection, turns
 from front_desk.customer import PendingSelection
 from scripted import call
 from travel_agency.events.booking import (
@@ -334,7 +334,7 @@ async def test_a_request_staged_beside_a_restatement_is_told_in_a_line_before_it
 
     assert len(talking.broker.of_type(SUPPORT)) == 1
     assert last_reply(talking) == (
-        f"Passed on to the support desk: your request for help.\n\n{RESTATED_1}"
+        f'Passed on to the support desk: your request for help ("A refund").\n\n{RESTATED_1}'
     )
     assert await pending(talking) == held(1, 2)
 
@@ -351,7 +351,7 @@ async def test_two_requests_staged_beside_a_restatement_are_told_in_order_a_line
     await turn(talking, said, "chat-1", support, ideas, propose(1))
 
     assert last_reply(talking) == (
-        "Passed on to the support desk: your request for help.\n"
+        'Passed on to the support desk: your request for help ("A refund").\n'
         "Passed on to the destination desk: your request for ideas for a trip from Boston.\n\n"
         f"{RESTATED_1}"
     )
@@ -368,8 +368,9 @@ async def test_the_line_of_a_change_tells_the_items_and_budgets_leaving_and_the_
     talking, trips
 ):
     """Two `change_trip` calls for an approved trip, the first removing item 2 and with it its
-    budget, then the choice of an option: the line of the change tells what the tool's answers
-    told, the trip reopened once."""
+    budget, then the choice of an option: the line of the change quotes the reason of each
+    call, and tells what the tool's answers told, the item in the customer's days and the trip
+    reopened once."""
     in_force = [budget(items(2), at_most=limit(900))]
     trips.add(ANNA, TRIP_ID, a_trip(status="approved", budgets=in_force))
     removed = call("change_trip", trip=REFERENCE, reason="No first stay.", remove_items=[2])
@@ -379,11 +380,17 @@ async def test_the_line_of_a_change_tells_the_items_and_budgets_leaving_and_the_
 
     assert "items_left" in first and "budgets_left" in first and "approved" in second
     assert last_reply(talking) == (
-        f"Passed on to the booking desk: your change of trip {REFERENCE}. Leaving the trip "
-        "with it: item 2, the stay in LIS from 2027-03-10 to 2027-03-14. Dropped with it: the "
-        "budget on item 2, since no item covered by it is on the trip any more. "
-        f"{REOPENS}\n\n{RESTATED_1}"
+        f'Passed on to the booking desk: your change of trip {REFERENCE} ("No first stay." and '
+        '"Quiet."). Leaving the trip with it: item 2 (a stay in LIS from 10 March 2027 to 14 '
+        "March 2027). Dropped with it: the budget on item 2, since no item covered by it is on "
+        f"the trip any more. {REOPENS}\n\n{RESTATED_1}"
     )
+
+
+TAKEN_LINE = (
+    f'Passed on to the booking desk: your choice of suggestion "Stay 3 a day later" for trip '
+    f"{REFERENCE}."
+)
 
 
 async def test_the_line_of_a_suggestion_taken_on_an_approved_trip_tells_the_trip_reopened(
@@ -396,24 +403,25 @@ async def test_the_line_of_a_suggestion_taken_on_an_approved_trip_tells_the_trip
     answer, _ = await turn(talking, said, "chat-1", taken, propose(1))
 
     assert "approved" in answer
-    assert last_reply(talking) == (
-        f"Passed on to the booking desk: your change of trip {REFERENCE}. {REOPENS}\n\n{RESTATED_1}"
-    )
+    assert last_reply(talking) == f"{TAKEN_LINE} {REOPENS}\n\n{RESTATED_1}"
+
+
+TAKE = call("take_suggestion", trip_reference=REFERENCE, suggestion=1)
+QUIET = call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room.")
+LATER = call("change_trip", trip=REFERENCE, reason="Later.", wishes="Flights after ten.")
+TWO_ROOMS = call(
+    "change_trip", trip=REFERENCE, reason="Rooms.", set_rooms=[{"item": 2, "rooms": 2}]
+)
+QUIET_LINE = f'Passed on to the booking desk: your change of trip {REFERENCE} ("Quiet.").'
 
 
 @pytest.mark.parametrize(
-    "calls, not_sent",
+    "calls, line, not_sent",
     [
+        ([TAKE, QUIET], TAKEN_LINE, 'your words "A quiet room."'),
         (
             [
-                call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
-                call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room."),
-            ],
-            'your words "A quiet room."',
-        ),
-        (
-            [
-                call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
+                TAKE,
                 call(
                     "change_trip",
                     trip=REFERENCE,
@@ -422,32 +430,103 @@ async def test_the_line_of_a_suggestion_taken_on_an_approved_trip_tells_the_trip
                     wishes="A quiet room.",
                 ),
             ],
+            TAKEN_LINE,
             'your words "A quiet room." and the changes asked beside the suggestion "Stay 3 a '
             'day later"',
         ),
+        # Changes asked beside the suggestion, with no words
         (
-            [
-                call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room."),
-                call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
-            ],
+            [TAKE, TWO_ROOMS],
+            TAKEN_LINE,
+            'the changes asked beside the suggestion "Stay 3 a day later"',
+        ),
+        ([QUIET, TAKE], QUIET_LINE, "your choice of suggestion 1"),
+        # The part not sent is carried by a second change of the trip
+        (
+            [QUIET, TAKE, LATER],
+            f'Passed on to the booking desk: your change of trip {REFERENCE} ("Quiet." and '
+            '"Later.").',
             "your choice of suggestion 1",
         ),
     ],
+    ids=["words", "words and changes", "changes alone", "a suggestion", "a second change after"],
 )
-async def test_the_line_of_a_change_tells_the_part_not_sent(talking, trips, calls, not_sent):
-    """A second call for a trip with its change staged in the turn already sends nothing: the
-    line of the change tells the part not sent, as the tool's answer tells the model to."""
+async def test_the_line_of_a_change_tells_the_part_not_sent(talking, trips, calls, line, not_sent):
+    """A second call for a trip with its change staged in the turn already sends nothing, but a
+    second `change_trip` after a change of `change_trip`: the line of the change tells the part
+    not sent, as the tool's answer tells the model."""
     choices = proposal(1, (OPTION_1, OPTION_2), suggestions=[SUGGESTED])
     trips.add(ANNA, TRIP_ID, trip_read(proposals=[choices]))
     said = f"Change my trip, and take option 1 of {FIRST}."
+    answers = await turn(talking, said, "chat-1", *calls, propose(1))
+
+    assert sum("error" in answer for answer in answers) == 1
+    assert len(talking.broker.of_type("booking.TripChangeRequested")) == 1
+    assert last_reply(talking) == (
+        f"{line} Not sent: {not_sent}, to be said again once the booking desk has answered."
+        f"\n\n{RESTATED_1}"
+    )
+
+
+REJECT = call("reject_proposal", proposal_reference=FIRST, reason="Too early.")
+REJECTION_LINE = (
+    f'Passed on to the booking desk: your rejection of proposal {FIRST} ("Too early.").'
+)
+BESIDE = f"the changes asked beside the rejection of proposal {FIRST}"
+
+
+@pytest.mark.parametrize(
+    "calls, line",
+    [
+        (
+            [LATER, REJECT],
+            f'Passed on to the booking desk: your change of trip {REFERENCE} ("Later.").',
+        ),
+        (
+            [REJECT, LATER],
+            f'{REJECTION_LINE} Not sent: your words "Flights after ten.", to be said again once '
+            "the booking desk has answered.",
+        ),
+        (
+            [REJECT, TWO_ROOMS],
+            f"{REJECTION_LINE} Not sent: {BESIDE}, to be said again once the booking desk has "
+            "answered.",
+        ),
+        (
+            [
+                REJECT,
+                call(
+                    "change_trip",
+                    trip=REFERENCE,
+                    reason="Two rooms, quiet.",
+                    set_rooms=[{"item": 2, "rooms": 2}],
+                    wishes="A quiet room.",
+                ),
+            ],
+            f'{REJECTION_LINE} Not sent: your words "A quiet room." and {BESIDE}, to be said '
+            "again once the booking desk has answered.",
+        ),
+        (
+            [REJECT, TAKE],
+            f"{REJECTION_LINE} Not sent: your choice of suggestion 1, to be said again once the "
+            "booking desk has answered.",
+        ),
+    ],
+    ids=["a rejection after", "words after", "changes after", "both after", "a suggestion after"],
+)
+async def test_the_line_of_a_rejection_tells_the_part_of_a_change_not_sent(
+    talking, trips, calls, line
+):
+    """The second of a rejection and a change of one trip stages nothing. A change refused after
+    a rejection is told on the rejection's line, the part not sent to be said again; a rejection
+    refused after a change needs no word, since the change brings new options."""
+    choices = proposal(1, (OPTION_1, OPTION_2), suggestions=[SUGGESTED])
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[choices]))
+    said = f"Not these, flights after ten, and take option 1 of {FIRST}."
     _, refused, _ = await turn(talking, said, "chat-1", *calls, propose(1))
 
     assert "error" in refused
-    assert len(talking.broker.of_type("booking.TripChangeRequested")) == 1
-    assert last_reply(talking) == (
-        f"Passed on to the booking desk: your change of trip {REFERENCE}. Not sent: {not_sent}, "
-        f"to be said again once the booking desk has answered.\n\n{RESTATED_1}"
-    )
+    assert last_reply(talking) == f"{line}\n\n{RESTATED_1}"
 
 
 async def test_no_answer_of_a_confirm_then_a_propose_of_that_option_is_an_error(talking, trips):
@@ -482,7 +561,10 @@ async def test_a_turn_confirming_then_proposing_the_option_confirmed_restates_no
         "this turn already, so it is not restated."
     }
     assert "error" not in again
-    assert last_reply(talking) == MODEL_WORDS
+    assert last_reply(talking) == (
+        f"Passed on to the booking desk: your choice of option 1 of proposal {FIRST}.\n\n"
+        f"{MODEL_WORDS}"
+    )
     assert await pending(talking) is None
 
     (answer,) = await turn(talking, "Yes.", "chat-3", CONFIRM)
@@ -519,7 +601,7 @@ async def test_after_a_turn_at_the_limit_a_yes_said_again_confirms_once_restated
     sends one selection."""
     trips.add(ANNA, TRIP_ID, a_trip())
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
-    scripted.script(scripted.answers(call("lookup_agency_faq", question="x"), times=None))
+    scripted.script(scripted.answers(call("lookup_agency_faq", topic="fees"), times=None))
     await talking.say(ANNA, "Yes, please.", "chat-2")
     await talking.settled()
     assert last_reply(talking) == turns.AT_THE_LIMIT
@@ -597,7 +679,7 @@ KINDS_TOLD = [
     ),
     (
         ProposalRejectionRequested(trip_id=TRIP_ID, customer_id=ANNA, proposal=1, reason="Early."),
-        f"Passed on to the booking desk: your rejection of proposal {FIRST}.",
+        f'Passed on to the booking desk: your rejection of proposal {FIRST} ("Early.").',
     ),
     (
         TripChangeRequested(
@@ -609,7 +691,7 @@ KINDS_TOLD = [
             withdrawn_wishes=[],
             reason="Two more nights.",
         ),
-        f"Passed on to the booking desk: your change of trip {REFERENCE}.",
+        f'Passed on to the booking desk: your change of trip {REFERENCE} ("Two more nights.").',
     ),
     (
         TripRequested(
@@ -619,7 +701,7 @@ KINDS_TOLD = [
     ),
     (
         SupportRequested(ticket_id="t", customer_id=ANNA, summary="A refund.", details="The fee."),
-        "Passed on to the support desk: your request for help.",
+        'Passed on to the support desk: your request for help ("A refund.").',
     ),
     (
         InspirationRequested(
@@ -641,9 +723,16 @@ def test_each_kind_of_request_staged_beside_a_restatement_is_told_in_its_own_wor
     assert turns.passed_on(request_staged) == line
 
 
-def test_every_kind_of_request_staged_by_a_tool_has_a_line():
-    """The kinds named by the output validator are the kinds staged by the tools."""
-    assert {cls for cls, _ in agent.NAMED} == {type(request) for request, _ in KINDS_TOLD}
+def test_every_kind_of_request_produced_by_the_front_desk_has_a_line():
+    """The requests declared by the app's activator, its own chat events and `Nothing` left
+    out, are the kinds told by code."""
+    from agentic_eda.contracts import Nothing
+    from front_desk import app as served
+    from travel_agency.events.customer import ChatCustomerReceived, ChatFrontDeskSent
+
+    own = {ChatCustomerReceived, ChatFrontDeskSent, Nothing}
+    requests = set(served.activator._produced) - own
+    assert requests == {type(request) for request, _ in KINDS_TOLD}
 
 
 # --- beside them
@@ -856,19 +945,20 @@ async def test_a_reply_after_a_restatement_is_not_checked_since_code_writes_it(t
     assert last_reply(talking) == RESTATED_1
 
 
-async def test_a_claim_of_a_selection_with_nothing_staged_is_sent_back(talking, trips):
-    """`confirm_selection` sends nothing with no selection held; the model's claim of it is sent
-    back, and its next reply is sent."""
+async def test_a_confirmation_refused_with_nothing_held_stages_nothing_and_tells_no_line(
+    talking, trips
+):
+    """`confirm_selection` sends nothing with no selection held: no line of code tells a
+    choice, and the model's words are sent as written, read by no code."""
     trips.add(ANNA, TRIP_ID, a_trip())
     scripted.script(
         scripted.answers(CONFIRM, last_contains=["Yes, book it."]),
-        scripted.says("Your selection has been confirmed.", last_contains=['"error"']),
-        scripted.says("Which option would you like?"),
+        scripted.says("Which option would you like?", last_contains=['"error"']),
     )
     await talking.say(ANNA, "Yes, book it.", "chat-1")
     await talking.settled()
 
-    assert len(scripted.requests()) == 3
+    assert len(scripted.requests()) == 2
     assert last_reply(talking) == "Which option would you like?"
     assert selections(talking) == []
 

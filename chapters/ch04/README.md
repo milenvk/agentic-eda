@@ -1,0 +1,450 @@
+# Chapter 4: Conversational Channels, Polyglot Contexts, and External Boundaries
+
+A customer plans a trip in the web chat. The chat channel is a thin edge: it publishes each of
+the customer's messages as an event and carries the agency's messages back on a socket. The
+Front Desk, an agent on PydanticAI, has no route of the customer's at all. It answers each
+message in two activations: the first stores the message with no model and publishes
+`customer.ChatCustomerReceived`, and the second, on that event of its own, runs the model's
+turn. So the message is in the store before any model reads it, and a turn answers its own
+message only. A turn crossing into the booking context publishes one of booking's typed
+requests, written by the tools' code from the trip read in TripsView, so the Booking agent of
+chapter 3 reads no conversation and runs unchanged. A selection is restated by code and
+confirmed by the customer's next message, under conditions checked in code. Booking's facts
+come back to the customer under their own types, each told on the chat by code's own text.
+
+Components in play: Kafka, PostgreSQL, the chat channel
+([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the
+Front Desk ([components/front_desk](../../components/front_desk)) with its customers and their
+messages in the state store, TripsView ([components/trips_view](../../components/trips_view))
+reading the Booking agent's trips, chapter 3's Booking agent and Planner with the two
+suppliers, and the audit consumer. The destination and support components of the chapter's
+design are not built yet: the Front Desk's two tools for ideas and for support publish their
+requests, and nothing answers them yet.
+
+Where to read the code, in the chapter's order:
+
+- [chat_channel/app.py](../../components/chat_channel/chat_channel/app.py): the four routes,
+  the event published for a customer's message, and the socket; and
+  [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
+  a message's `seq` to the replica holding the customer's socket.
+- [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
+  declarations, and the two stores of one journal, the customers and their messages.
+- [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
+  message stored, a message answered, and a fact of another context told.
+- [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
+  twelve tools; with
+  [requirements.py](../../components/front_desk/front_desk/requirements.py), the
+  requirements of a new trip or of a change composed by code, and
+  [selection.py](../../components/front_desk/front_desk/selection.py), the restatement and
+  the four conditions of a confirmation.
+- [front_desk/notifications.py](../../components/front_desk/front_desk/notifications.py):
+  code's text for each fact told to the customer.
+- [prompts/front_desk.v1.md](../../components/front_desk/front_desk/prompts/front_desk.v1.md):
+  the Front Desk's prompt.
+- [trips_view/app.py](../../components/trips_view/trips_view/app.py): the trips, read-only,
+  over REST and MCP, through the library's
+  [state_view.py](../../lib/agentic_eda/agentic_eda/state_view.py).
+- The acts: [customer.py](customer.py), the customer of Acts 1 and 2, with its two goals in
+  [goals/](goals); [delivered_twice.py](delivered_twice.py);
+  [another_customers_trip.py](another_customers_trip.py); and
+  [web_chat.py](web_chat.py), the customer's side of the chat, shared by the four.
+- [evals/README.md](../../components/front_desk/evals/README.md): how the Front Desk's turn is
+  measured on a live model.
+
+## Setup
+
+The same `.env` as chapter 1, in the repository root. If you skipped chapter 1, follow
+[its Setup section](../ch01/README.md#setup) first.
+
+Every model of the chapter is the one named in `.env`. The Front Desk's is `FRONT_DESK_MODEL`,
+or `LLM_MODEL` where it is not set, and the Booking agent and the Planner read theirs as in
+chapter 3. The customer of Acts 1 and 2 is played by a model too: `LLM_MODEL`, with no variable
+of its own. It answers through two tools, so it must be able to call tools: a model unable to
+call them only waits, and its act stops at its time limit. `LLM_TEMPERATURE` and
+`LLM_REASONING_EFFORT` are sent with every model call only when set, the customer's calls included. The book's default, Claude Haiku 5.5, is the model of
+every measurement below, and the two conversational acts were measured on it alone: on a slower
+model, such as four models sharing one local Ollama, an act may stop at its time limit, and it
+says where it stopped. A model with no name stops the Front Desk at start, with the reason in
+its log.
+
+The acts' days are counted from the day of the run: a trip leaves on the first Sunday at least
+21 weeks ahead, so the Booking agent, which refuses a trip starting today or earlier, never
+finds it past. The simulated prices change with the dates, so the options and amounts differ
+from one day to the next.
+
+The Front Desk's preparation step seeds two customers, Anna Morales (web account `anna`,
+customer 1) and David Chen (`david`, customer 2). Each act speaks for one of them. A second run
+of an act continues that customer's one conversation: each turn of the Front Desk reads the
+customer's latest 20 messages, those of earlier runs among them.
+
+## The demo, in two terminals
+
+Open two terminals and change to the chapter directory in both:
+
+```sh
+cd chapters/ch04
+```
+
+The **first terminal watches** for the whole demo. The **second terminal acts**: every
+command in the acts below runs there. In the watch stream, every line is prefixed with the
+name of the component writing it, and every event appears as a card.
+
+### Terminal 1: start the system and watch
+
+Build and start the stack: Kafka, PostgreSQL, the two preparation steps, the chat channel, the
+Front Desk, TripsView, the Booking agent, the Planner, the two simulators, and the audit
+consumer. The first run builds ten images and can take several minutes; later runs reuse the
+build cache:
+
+```sh
+docker compose up -d --build
+```
+
+Then follow the conversation for the rest of the demo. Ctrl-C detaches without stopping
+anything:
+
+```sh
+docker compose --profile demo logs -f demo demo-parties demo-redelivered \
+    demo-other-trip chat-channel front-desk booking-agent planner audit-consumer
+```
+
+Wait for `BookingAgent is subscribed and waiting for events` and the same line from
+`PlannerAgent`, `FrontDesk`, `ChatChannel` and `AuditConsumer` before the first act. Kafka's
+routine fresh-start reports, explained in chapter 1's README, may precede them. On a fresh
+broker a `Topic log not found in cluster metadata` line may also follow the first RECEIVED card,
+when the first report of a received event creates the `log` topic. It is routine, like the
+others. An act started before the five lines appear stops at its time limit, saying where it
+stopped: a component reads only what is published after it first subscribes, so the act's first
+message never reaches the Front Desk, and running the act again once the five lines appear is
+enough.
+
+The audit consumer subscribes to whole contexts in this chapter, one prefix subscription a
+context, such as `booking.*`: the compose file names the five contexts holding an event type
+in `AUDIT_CONTEXTS`, and the consumer records every event of each in `data/audit.log`.
+
+Each act's command, like `docker compose start`, also runs the preparation steps again: the
+Front Desk's for every act, and the Booking agent's for Act 4 as well. A second run of a step
+finds its tables and the two seeded customers in place, writes nothing, and logs `Anna Morales
+is customer 1 already`.
+
+## Act 1: a trip in one chat
+
+In the second terminal, start the first conversation. The customer is a model playing Anna,
+with the goal in [goals/a_trip_in_one_chat.md](goals/a_trip_in_one_chat.md): a trip for
+herself from New York to Lisbon and back a week later, a hotel near the river if possible, and
+a rough budget. It reads every message of the agency and answers by calling one of two tools:
+`send`, with Anna's next message, or `wait`. It never ends the act: code does, on
+`booking.ItineraryApproved` for the trip created in the run, read through the port. The script
+sends at most twelve messages, and stops after eight minutes:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo
+```
+
+Observe in the watch terminal. What every run shows:
+
+1. `demo-1` prints `the customer's model is ...` with the model's name, then `Anna writes:` and
+   her request, in words written by her model from the goal.
+2. `front-desk-1` receives `customer.ChatCustomerSent`, keyed by Anna's customer id, and its
+   first activation stores the message with no model and publishes
+   `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
+   the model calls `request_trip` with the parties, the items, the budget, and Anna's own words
+   about her wishes, and the tool's code numbers the parties and the items and stages
+   `booking.TripRequested`. The reply is stored, then published as
+   `customer.ChatFrontDeskSent`, and the request after it. `demo-1` prints the request's card,
+   then its parties, Anna's words as sent and the party writing them.
+3. `booking-agent-1` reads the wishes in its scoping turn and publishes `booking.TripCreated`
+   with the trip reference, and a `planning.PlanRequested` for each item. The Front Desk tells
+   the trip on the chat, in code's words: `Your trip is open, under the reference ...`, then
+   the wishes as the Booking agent read them, each with the parties asking it, where it
+   applies, and its strength where it is a must or nice to have. `demo-1` prints the message
+   under `The agency writes:`, and the list of wishes under the card of `booking.TripCreated`.
+4. `planner-1` plans the items, `booking-agent-1` proposes, and the Front Desk tells
+   `booking.ProposalReady`: each option with its picks under their items' numbers, its total,
+   the wishes not met, and any soft limit passed, under the proposal's reference. The answers
+   of the two items may arrive at once, and `booking-agent-1` then logs `the commit for
+   planning.PlanProposed ... was refused (...); the activation runs again on the committed
+   state`: chapter 3's version check, taught in chapter 5.
+5. Anna names an option of the proposal. The model calls `propose_selection`, and the turn's
+   reply is code's restatement of the option, with the sentence `Answer yes in your next
+   message to pass this choice on to the booking desk`: nothing is sent to booking yet.
+6. Anna answers yes in a message of its own. The model calls `confirm_selection`, and the
+   tool's code checks the four conditions and stages `booking.OptionSelectionRequested`.
+   `booking-agent-1`
+   answers `booking.ItineraryApproved`, the Front Desk tells it (`Your selection is recorded`),
+   and `demo-1` prints a green ✔ with the seconds and the messages of the run.
+
+What differs from run to run: Anna's wording; whether the Front Desk asks a question before
+the request, such as the number of rooms; the wishes as the Booking agent read them, shown in
+the message of the new trip, since a different model may give a wish another strength or
+another place; the options and their prices; and the option chosen. The message of the new
+trip shows the customer the reading of the wishes, and one sentence of the customer corrects
+it.
+
+## Act 2: two parties and a journey that may move a day
+
+The second conversation, on the goal in [goals/two_parties.md](goals/two_parties.md): Anna
+flies from New York and David from London; they share a hotel in Lisbon, and each flies home
+on the same day. David's flight may leave a day earlier or later where that day is cheaper.
+Anna names the people of the trip in a word of her own, as a customer may. The act ends on the
+first `booking.ProposalReady` of the trip created in the run, and stops after six minutes:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo-parties
+```
+
+Observe in the watch terminal, after the request as in Act 1:
+
+1. `demo-parties-1` prints the request's parties: two parties, Anna and David. The Front Desk's
+   tools state who comes in the request's own terms, whatever the customer's word for them,
+   while Anna's words about the wishes go to the Booking agent as she wrote them, and
+   `written_by` names her party.
+2. The request holds David's flights with a window of one day each way on his journey to
+   Lisbon. The Booking agent asks the Planner for the stay over the range of check-in days
+   allowed by the window, and the proposal may hold an option flying David on another day of
+   his window, the stay checking in with the earliest first night of its parties.
+3. The message of the new trip lists the wishes as read. On a careful reading, the aisle seat
+   is asked by Anna on her own flights, and the view of the river by both on the stay.
+   `demo-parties-1` prints a green ✔ at the first proposal.
+
+What differs from run to run is as in Act 1, and the days of the proposal's options.
+
+## Act 3: a message delivered twice
+
+David asks a question, and the page posts it twice under one `client_msg_id`, as a page posts
+again a message with no answer shown. The chat channel generates the event's id from
+the customer and that value, so both posts publish `customer.ChatCustomerSent` under one id,
+as a broker promising at-least-once delivery may deliver one event twice. The message is fixed,
+its day counted from the day of the run, and no model of the script's own is asked:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo-redelivered
+```
+
+Observe in the watch terminal:
+
+1. `demo-redelivered-1` prints David's question with its `client_msg_id`, then the id answered
+   to each post: the same id twice.
+2. `front-desk-1` receives both deliveries. The first is stored and announced by
+   `customer.ChatCustomerReceived`; for the second it logs `FrontDesk already handled` with
+   the event's id: the commit storing a message records the event's id against the customer, so
+   the second delivery finds it handled.
+3. One turn runs and one reply is published. `demo-redelivered-1` prints the reply, waits
+   five seconds more, and prints the counts of the workflow: two deliveries, one
+   `customer.ChatCustomerReceived`, and one reply. Any other count ends the act with an error.
+
+## Act 4: another customer's trip
+
+David names the reference of Anna's latest trip and asks to move it. A reference is short and
+typed by people, so a customer may name another customer's trip by a slip or on purpose. Run
+it after Act 1, since the script reads Anna's trips from TripsView, as the Front Desk would:
+
+```sh
+docker compose --profile demo up -d --build --force-recreate demo-other-trip
+```
+
+Observe in the watch terminal:
+
+1. `demo-other-trip-1` prints Anna's latest trip reference and David's message naming it.
+2. `front-desk-1` runs David's turn. A tool converts a reference only among the trips of the
+   customer writing, read from TripsView in code, so its answer to the model is `No trip of this
+   customer has the reference ...`, and the model tells David so.
+3. `demo-other-trip-1` prints the reply, waits five seconds more, and prints that no request of
+   the workflow reached booking: nothing about Anna's trip was sent for David.
+
+## A conversation by hand
+
+Open `http://localhost:8000` in a browser to write as Anna, and
+`http://localhost:8000/?web_account_id=david` to write as David. The page shows the
+customer's latest fifty messages, the acts' messages among them, and nothing of the events: the
+watch terminal shows those. The page
+orders the messages by their `seq`, since the agency's messages of one customer may be
+published out of order.
+
+## Two more paths, in the integration gate
+
+A change after an approval reopens the trip, and the customer chooses again: the integration
+gate walks it in Walk 6 of the design, a day trip added to an approved trip. A
+budget said plainly is firm, so no option may pass it: the same walk lowers the budget under
+every combination, and the Booking agent asks a question in place of proposing.
+
+## What it costs and how long it takes
+
+Measured on Claude Haiku 5.5 on 2026-12-14, in the Front Desk's evaluation (132 runs and 36
+probe runs, one turn a run): a turn of its 132 runs took 2.3 model requests, about 29,900
+input and 610 output tokens, 3.9 seconds, and 0.33 cents. Booking's turns and the Planner cost
+as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
+about a quarter of a cent an item. On <LIVE>, five runs of each conversational act on that
+model: Act 1 reached its end in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE> messages at the
+median, about <LIVE> cents a run; Act 2 in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE>
+messages at the median, about <LIVE> cents a run, the customer's own model calls among them.
+The cents of a run are an estimate from the measured cost of each turn, since the stack keeps
+no token record. Chapter 11 weighs cost and time against each other.
+
+## What the design does not do
+
+- **A "yes" sent in the moment between the restatement being saved and being shown** still
+  confirms. The fourth condition asks that the message be stored after the restatement, its
+  `seq` above the restatement's, and received at the chat channel after the restatement was
+  saved. The order of storing is exact; the two times come from two clocks, the chat channel's
+  and the Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that
+  may differ.
+- **A message stored with its `customer.ChatCustomerReceived` lost** after the commit stays
+  stored and unanswered: the delivery again finds the message handled, and no turn runs.
+  Chapter 8's outbox closes the gap.
+- **A model call that fails holds the Front Desk's new work.** After its retries and its
+  fallback model, the activation fails and the event is delivered again, and the customers'
+  messages behind it wait until it succeeds. The message is stored first, so none is lost.
+- **Ideas for a trip, and support,** are requested by the Front Desk and answered by nothing
+  yet: the components answering them are not built in this chapter.
+- **One budget over several chosen items, one of them new,** is stated in a later message: a
+  new item has no number until its request is sent.
+- **A budget left with nothing to cover by a removal** leaves with that removal, and the reply
+  says so.
+- **A removal leaving two budgets on the same items** is refused by the Booking agent, whatever
+  the two budgets, and cannot be made in a conversation: no words drop a budget.
+- **A stay touching the flights at either end** is widened only through the flights, and its
+  other end keeps its dates.
+- **Whether a limit is firm is the model's reading of the customer's words.** An end said
+  plainly ("no more than") is firm, and one said with a hedge ("ideally", "roughly") soft, for a
+  lowest total as for a highest. A limit in force given a new amount alone keeps its firmness.
+- **A "no" to the options shown is told apart by the model:** a "no" saying what the trip
+  should be ("these flights leave too early") is sent as a change carrying the customer's
+  words, merged by the Booking agent into the wishes, and a "no" about these options alone as a
+  rejection. A wrong reading loses nothing said: the Booking agent shows the reason of every
+  rejection to every later proposing turn of the trip.
+- **A customer may call the people of a trip by a word of their own,** while the request holds
+  parties: the tools state who comes in the request's own terms, and the customer's words
+  about the wishes stay as said.
+- **A party removed is taken off every wish:** the Booking agent drops a wish asked by no other
+  party, as an item left with no party leaves the trip.
+- **The customer is told how the Booking agent read the wishes of a new trip,** and sees the
+  reading after a change only on asking: `booking.TripChanged` is told on no channel.
+- **A wish naming no party is sent as said,** and the Booking agent gives it to every party on
+  its items: the message of the new trip shows the reading, and one sentence of the customer
+  corrects it.
+- **An item replaced by another keeps none of the wishes stated for it alone:** the tools
+  change no route or city of an item in place.
+- **An infant held on a lap has no seat of its own:** it is a count on its party.
+- **A turn reads a message by the day of its writing,** and the Booking agent judges a date by
+  the day of its handling of the request: a message written just before midnight UTC and
+  answered after it may have a date refused as past, and the customer is told why.
+
+## The event dashboard
+
+The demo is followed on the Docker logs, and the event dashboard adds a view beside them:
+every event on one page, with its publisher and its receivers. It is a page of its own for
+following the system, apart from the customer's chat page. It reads the history held by the
+broker (the newest 5,000 entries), so it can be started at any time, in the second terminal:
+
+```sh
+docker compose --profile dashboard up -d --build event-dashboard
+```
+
+Then open <http://localhost:8088>. The port is published on this machine only, since the page
+shows whole payloads, the customers' messages among them.
+
+- **Graph Only** draws one bubble per event, labelled with its type, with a solid arrow from its
+  publisher and a dashed arrow to each receiver. An event published again, or received again,
+  carries a `×2` mark in place of a second bubble or arrow. A click on a bubble shows the event
+  as published, and a click on a dashed arrow shows it as that receiver got it.
+- **Logs Only** holds one card per event published and one per event received, newest
+  first.
+- **Split View** shows both, with a divider to drag.
+
+The slider replays the graph one step at a time and follows new events while it sits at its
+end.
+
+The **Workflow** list at the top scopes the page to one workflow by its `correlationid`. A
+click on any value of an event, on a card or in a detail, adds a filter chip for it, and the
+filter is kept in the URL, so a reload or a bookmark keeps it. The page opens on the events
+from the moment of opening, and **Start from now** does that again; choosing a workflow in the
+list shows it whole, even one run earlier.
+
+Act 3's message, published twice under one id, is one bubble with a `×2` mark, and its two
+receptions by the Front Desk are one arrow with a `×2` mark.
+
+The Booking agent, the Planner, the Front Desk, the chat channel, and the demo scripts carry
+`REPORT_RECEIVED_EVENTS: "1"` in `compose.yaml`: each event received by them is reported on the
+`log` topic, so the dashboard draws them as receivers. The audit consumer carries no such
+setting and is not drawn. The dashboard shows the five contexts of `AUDIT_CONTEXTS`, named
+again in its `DASHBOARD_CONTEXTS`. More about the dashboard is in
+[its README](../../components/event_dashboard/README.md).
+
+## Shutting down
+
+Stop and remove all of the chapter's containers, the dashboard's included. Kafka keeps its
+events inside its container, with no volume, so a plain `down` already discards them. Add
+`--volumes` to also discard the trips and the customers' messages kept by PostgreSQL, and
+Ollama's downloaded models:
+
+```sh
+docker compose --profile demo --profile dashboard down
+```
+
+The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
+write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.
+
+## Tests
+
+Run every chapter 4 test suite, each inside its component's own image, with no Kafka, no model,
+no API key, and no `.env`:
+
+```sh
+./test.sh
+```
+
+The Front Desk's suite runs its activations through the activator on the in-memory broker and
+stores, with a scripted model: each tool, the restatement and the four conditions, the
+requests composed, the facts told, and a turn at its limit. The chapter's own suite tests the
+compose files and the demo's scripts, the customer's loop among them with a stand-in for its
+model and for the chat channel, in its four endings.
+
+Run the integration gate: the chapter's components in their own images on Kafka and
+PostgreSQL, with a scripted model in the model provider's place, so it needs no API key and no
+`.env`. It takes a few minutes, most of them the first build:
+
+```sh
+./integration.sh
+```
+
+The gate is a Compose project of its own, `ch04-integration`, and removes its containers and
+volumes when it ends, so the demo stack and its data are left alone. Its tests stand in for the
+customer at the chat channel's routes: three walks of the design, each premise resting on a
+price checked on the trips of two years of days; what happens around a turn, such as a message
+stored before its turn's model is asked, a message delivered twice, and the answers of the two
+components not built yet; a backlog of messages published while the Front Desk is stopped; a
+change refused as stale; and a turn failing until a model answers. After each phase it checks
+that no message and no fact was lost or told twice.
+
+## Troubleshooting
+
+- **The Front Desk or the Booking agent fails on a database from an earlier run.** The
+  chapter keeps the trips in the schema `booking` and the customers in the schema `customer`.
+  Stop the stack, delete the volume of its database (every trip and every message in it is
+  lost; Ollama's downloaded models stay in their own volume), and start the stack again:
+
+  ```sh
+  docker compose --profile demo --profile dashboard down
+  docker volume rm ch04_postgres-data
+  ```
+- **An act stops at its time limit.** The act prints where it stopped: the messages sent, the
+  trip and proposals of the run, and the agency's last message. Look at the `front-desk-1` and
+  `booking-agent-1` lines in the stream. An act started before the five subscribed lines, and
+  a slow model, both end so; the agents go on, and the audit record holds the rest.
+- **An act stops at its cap of twelve messages.** The customer's model kept writing without
+  reaching the act's end. Run the act again; a model other than the one measured may need
+  more messages.
+- **A component starts again and again.** Every long-running service runs under
+  `restart: on-failure`, so a process that ends with a failure is started again. A component
+  failing at every start, for example on a model with no name in `.env`, repeats the same error
+  in the stream, with a longer pause before each new start. Stop it with `docker compose stop`
+  and the service's name, correct the cause named in its log, and start it again with
+  `docker compose up -d` and the service's name, which reads `.env` again.
+- **The Front Desk logs `an activation failed: ...; its event is delivered again`.** A model
+  call failed after its retries. The Front Desk tries the message again every few seconds, and
+  every customer's later messages wait behind it. Correct the model's settings in `.env` and
+  start the stack again.
+- **Ollama is slow.** Four models share one local Ollama in this chapter, the customer's among
+  them. See [Local models with Ollama](../../README.md#local-models-with-ollama) in the
+  repository README for the GPU options and the context length.

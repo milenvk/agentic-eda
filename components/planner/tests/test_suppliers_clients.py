@@ -228,12 +228,14 @@ def hotels_answering() -> HotelsClient:
     @supplier.tool()
     def search_availability(
         city: str, check_in: date, check_out: date, rooms: int, adults: int, child_ages: list[int]
-    ) -> dict[str, list[dict]]:
+    ) -> dict[str, list[dict] | bool]:
         if city == "XXX":
             raise ToolError("no single city is called XXX")
+        if city == "CROWDED":  # an error worded as too few rooms is still an error
+            raise ToolError("5 guests do not fit in 1 rooms")
         guests = adults + len(child_ages)
         if guests > rooms * 4:
-            raise ToolError(f"{guests} guests do not fit in {rooms} rooms")
+            return {"offers": [], "too_few_rooms": True}
         offer = {
             "offer_id": f"LIS1-20261001-3N-FLEXIBLE-{rooms}R{guests}G",
             "hotel": "Pátio das Andorinhas",
@@ -252,7 +254,7 @@ def hotels_answering() -> HotelsClient:
             "currency": "USD",
             "expires_at": "2026-09-20T22:30:00Z",
         }
-        return {"offers": [offer]}
+        return {"offers": [offer], "too_few_rooms": False}
 
     return HotelsClient(supplier)  # an MCP client connects to a server object as to a URL
 
@@ -275,8 +277,16 @@ async def test_a_room_offer_is_answered_in_the_planners_terms():
 
 
 async def test_too_few_rooms_for_the_parties_is_a_refusal_of_its_own():
-    with pytest.raises(TooFewRooms, match="5 guests do not fit in 1 rooms"):
+    """The hotels answer too few rooms by a field: the client reads the field, and no words."""
+    with pytest.raises(TooFewRooms, match=r"too few rooms for the parties \(1 asked\)"):
         await hotels_answering().availability(IN_LISBON, 5, [])
+
+
+async def test_an_error_of_the_hotels_worded_as_too_few_rooms_is_a_plain_refusal():
+    crowded = IN_LISBON.model_copy(update={"city": "CROWDED"})
+    with pytest.raises(LookupError, match="do not fit") as refused:
+        await hotels_answering().availability(crowded, 5, [])
+    assert not isinstance(refused.value, TooFewRooms)
 
 
 async def test_the_hotels_refusal_is_an_error_carrying_their_reason():

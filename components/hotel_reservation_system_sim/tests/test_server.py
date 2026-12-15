@@ -119,9 +119,27 @@ async def test_more_than_two_guests_to_a_room_take_a_family_room_at_a_higher_rat
     assert family["offer_id"].endswith("1R4G")
 
 
-async def test_a_party_too_large_for_its_rooms_is_refused():
+async def test_a_party_too_large_for_its_rooms_is_answered_too_few_rooms_by_a_field():
+    """Too few rooms for the party is a field of the answer, beside no offer: a caller reads the
+    field, and no words."""
     crowded = await search(adults=3, child_ages=[5, 8])
-    assert crowded.is_error and "5 guests do not fit in 1 rooms" in crowded.content[0].text
+
+    assert not crowded.is_error, crowded.content
+    assert crowded.structured_content == {"offers": [], "too_few_rooms": True}
+
+
+async def test_an_answer_with_rooms_enough_is_not_too_few_rooms():
+    found = await search()
+
+    assert found.structured_content["too_few_rooms"] is False
+    assert found.structured_content["offers"]
+
+
+async def test_the_tool_states_the_field_of_too_few_rooms_in_its_output_schema():
+    async with Client(mcp) as client:
+        (tool,) = (await client.list_tools()).tools
+    assert tool.output_schema["properties"]["too_few_rooms"]["type"] == "boolean"
+    assert "too_few_rooms" in tool.output_schema["required"]
 
 
 async def test_a_longer_stay_costs_more():

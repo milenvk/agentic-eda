@@ -20,7 +20,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from agentic_eda import connect
+from agentic_eda import connect, console
 from agentic_eda.broker import EventBroker, PoisonPill, WireEvent
 from agentic_eda.delivery import delivering
 from agentic_eda.publishing import derived_id, publish_fact
@@ -40,6 +40,8 @@ NAME = os.environ["COMPONENT_NAME"]
 CUSTOMERS, MESSAGES = "customers", "messages"  # the Front Desk's tables, in its schema
 TYPING = {"typing": True}  # the signal of a reply being prepared, with no text
 log = logging.getLogger(NAME)
+
+console.configure_logging()
 
 
 class CustomerDirectory:

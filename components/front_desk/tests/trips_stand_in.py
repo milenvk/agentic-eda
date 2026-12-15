@@ -1,8 +1,9 @@
 """A stand-in for the Front Desk's client of `TripsView`: the two reads of its MCP tools, answered
 from documents added by a test, with no server.
 
-It answers as `TripsView` does: a customer reads its own trips alone, and a trip of another
-customer, or one never added, is not found, in `TripsView`'s own words. Its list holds each trip
+It answers as the client does on `TripsView`'s answers: a customer reads its own trips alone,
+and a trip of another customer, or one never added, is not found, a `LookupError` as the client
+raises it where `TripsView` answers `found` false. Its list holds each trip
 with the keys of `TripsView`'s `TripListed` alone, so a reading of a listed trip passing here
 passes against `TripsView`. A test may make it slow, to stand for a `TripsView` that does not
 answer in time, or make every read raise an error of its choosing, and reads back every call
@@ -16,7 +17,7 @@ LISTED = ("trip_id", "trip_reference", "status", "requirements_revision", "parti
 
 
 class TripNotFound(LookupError):
-    """The answer of `TripsView`'s `get_trip` for a trip not held by the customer."""
+    """A trip not held by the customer: `TripsView`'s `get_trip` answering `found` false."""
 
 
 class TripsViewStandIn:

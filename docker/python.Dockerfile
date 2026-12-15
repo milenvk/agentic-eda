@@ -4,6 +4,9 @@
 FROM python:3.14-slim
 WORKDIR /app
 COPY lib lib
+# A chapter-level test reads the chapter's compose file; an integration test and chapter 4's demo
+# scripts hold a WebSocket; LiteLLM is the model client of chapter 4's customer script, pinned
+# as the components pin it, and LiteLLM imports MCP's package on any call offering tools.
 RUN pip install --no-cache-dir "./lib/agentic_eda[dev]" "./lib/travel_agency[dev]" "./lib/supplier_world[dev]" \
-    "pyyaml==6.0.4" "websockets==17.4"  # a chapter-level test reads the chapter's compose file; an integration test holds a WebSocket
+    "pyyaml==6.0.4" "websockets==17.4" "litellm==1.106.2" "mcp==2.3.0"
 CMD ["python"]

@@ -1,0 +1,162 @@
+"""Walk 1 of design 07: one trip in one chat, from Anna's first message to the approval.
+
+Anna writes in the web chat through the chat channel's routes; the Front Desk, the Booking agent
+and the Planner run on the scripted model, and the simulators are real. Anna's words hold a wish,
+so the scoping turn reads it; her new words about the flight run the merge turn, which adds a
+wish; two proposals are live when she writes "option 2" with no reference, so the model asks
+which one; she names the first, the option is restated, and her "yes" passes it on. The first
+proposal's options name the first fare of the first alternative of each item's plan, then of the
+second, so each plan needs two alternatives or more, a premise read on the trips of 104 days by
+`test_the_walks_amounts.py`; the second proposal names the first alternatives' fares again.
+"""
+
+import days
+import pytest
+from conftest import ANNA_ID
+from records import events, exchange, of_trip, told
+from scripted import (
+    FRONT_DESK,
+    answered,
+    also,
+    booking_turns,
+    merging,
+    on_message,
+    option,
+    planner,
+    presenting,
+    replies,
+    script,
+    scoping,
+    unanswered,
+    wish,
+)
+from walks import ANNA, Walk1
+
+from travel_agency import event_types as types
+
+pytestmark = pytest.mark.walks
+
+CHANGE = "Could I have a morning flight out instead?"
+STILL_VALID = "Is the first offer still valid?"
+BOOK_FIRST = "Book the first one, option 2."
+YES = "Yes, that is the one."
+
+
+def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
+    walk = Walk1(days.first_day())
+    script(
+        replies()
+        + [on_message(walk.request, "request_trip", **walk.request_trip)]
+        + planner()
+        + [
+            scoping(wish("A hotel near the river", 2, by=[ANNA], items=2)),
+            presenting(option(["1-01a", "2-01a"], "first"), option(["1-02a", "2-02a"], "second")),
+        ]
+    )
+
+    # Steps 1 to 9: the request, the trip opened, the first proposal told.
+    opened = exchange(anna, walk.request, types.TRIP_CREATED, types.PROPOSAL_READY)
+    created, first = opened.fact(types.TRIP_CREATED), opened.fact(types.PROPOSAL_READY)
+    trip_id, ref = created["data"]["trip_id"], created["data"]["trip_reference"]
+    (requested,) = events(types.TRIP_REQUESTED, correlationid=opened.posted)
+    assert requested["partitionkey"] == str(ANNA_ID)  # no trip yet: ordered by the customer
+    assert created["causationid"] == requested["id"]
+    assert created["partitionkey"] == str(trip_id)
+    # One plan request an item, caused by the request and published with the trip.
+    planned = of_trip(trip_id, types.PLAN_REQUESTED)
+    assert sorted(e["data"]["item"] for e in planned) == [1, 2]
+    assert {e["causationid"] for e in planned} == {requested["id"]}
+    assert first["data"]["proposal_reference"] == f"{ref}-1"
+
+    # Step 10: new words about the flight, merged into the list; one item planned again.
+    also(
+        [
+            on_message(
+                CHANGE,
+                "change_trip",
+                trip=ref,
+                reason="Anna asks for a morning flight out",
+                wishes=CHANGE,
+                written_by="Anna",
+            ),
+            merging(CHANGE, added=[wish("A morning flight out", 1, by=[ANNA], items=2)]),
+            presenting(option(["1-01a", "2-01a"], "first")),
+        ]
+    )
+    changed = exchange(anna, CHANGE, types.PROPOSAL_READY)
+    (change,) = events(types.TRIP_CHANGE_REQUESTED, correlationid=changed.posted)
+    # The change as sent: Anna's new words as said, no wish withdrawn, written by her party.
+    sent = change["data"]
+    assert (sent["preferences"], sent["withdrawn_wishes"], sent["written_by"]) == (CHANGE, [], ANNA)
+    (trip_changed,) = of_trip(trip_id, types.TRIP_CHANGED)
+    assert trip_changed["data"]["requirements_revision"] == 2
+    replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
+    assert [e["data"]["item"] for e in replanned] == [1]
+    assert changed.fact(types.PROPOSAL_READY)["data"]["proposal_reference"] == f"{ref}-2"
+
+    # Step 11: the trip read from TripsView in the turn, with no event.
+    also([on_message(STILL_VALID, "get_trip", trip_reference=ref)])
+    exchange(anna, STILL_VALID)
+    (read,) = [r for r in answered(FRONT_DESK) if '"requirements_revision"' in r["last_message"]]
+    assert f"{ref}-1" in read["last_message"] and f"{ref}-2" in read["last_message"]
+
+    # Step 12: two proposals are live and none is named, so the model asks, and nothing is sent.
+    asked = f"Which proposal do you mean, {ref}-1 or {ref}-2?"
+    also([on_message(BOOK_FIRST, reply=asked)])
+    exchange(anna, BOOK_FIRST)
+
+    # Steps 13 and 14: the option restated by code, then confirmed in a message of its own.
+    chosen = f"{ref}-1, option 2."
+    also(
+        [
+            on_message(chosen, "propose_selection", proposal_reference=f"{ref}-1", rank=2),
+            on_message(YES, "confirm_selection"),
+        ]
+    )
+    restated = exchange(anna, chosen)
+    with anna.socket() as socket:
+        confirmed = exchange(anna, YES, types.ITINERARY_APPROVED)
+        approval = confirmed.fact(types.ITINERARY_APPROVED)
+        # The reply and the approval reach the socket as frames `{seq, text}`, each read from
+        # the row written by the Front Desk.
+        wanted = {confirmed.reply["data"]["seq"], told(approval)["data"]["seq"]}
+        frames = {}
+        while not wanted <= set(frames):
+            frame = socket.frame(seconds=30)
+            if "seq" in frame:
+                frames[frame["seq"]] = frame["text"]
+
+    # What a test checks.
+    (selection,) = of_trip(trip_id, types.OPTION_SELECTION_REQUESTED)
+    assert selection["correlationid"] == confirmed.posted  # sent by the confirming message alone
+    assert (selection["data"]["proposal"], selection["data"]["rank"]) == (1, 2)
+    assert [e["data"]["proposal"] for e in of_trip(trip_id, types.PROPOSAL_READY)] == [1, 2]
+    (approved,) = of_trip(trip_id, types.ITINERARY_APPROVED)
+    assert approved["data"]["proposal"] == 1 and approved["data"]["rank"] == 2
+    assert approved["data"]["requirements_revision"] == 1  # revision 1 back in force
+    assert len(events(types.TRIP_REQUESTED, data={"customer_id": ANNA_ID})) >= 1
+    assert len(events(types.TRIP_REQUESTED, correlationid=opened.posted)) == 1
+    assert len(of_trip(trip_id, types.TRIP_CREATED)) == 1
+    # Each of Anna's messages is stored before its turn runs: the turn answers the event of the
+    # message stored, and its reply comes after it.
+    stored = {m["seq"]: m for m in anna.messages(last=200)}
+    for each in (opened, changed, restated, confirmed):
+        seq = each.received["data"]["seq"]
+        assert (stored[seq]["direction"], stored[seq]["content"]) == ("inbound", each.text)
+        assert each.reply["data"]["seq"] > seq
+    # The messages through the chat channel: the trip told by its reference, the option restated
+    # by code, and the frames of the socket as stored.
+    assert ref in stored[told(created)["data"]["seq"]]["content"]
+    assert f"{ref}-1" in stored[restated.reply["data"]["seq"]]["content"]
+    assert all(stored[seq]["content"] == text for seq, text in frames.items())
+    # The lists of wishes as read, from the audit record.
+    assert [(w["id"], w["asked_by"], w["words"]) for w in created["data"]["wishes"]] == [
+        ("w1", [ANNA], "A hotel near the river")
+    ]
+    assert [(w["id"], w["words"]) for w in trip_changed["data"]["wishes"]] == [
+        ("w1", "A hotel near the river"),
+        ("w2", "A morning flight out"),
+    ]
+    # Booking's model turns, one request a turn, and an answer for every request.
+    assert booking_turns() == ["scope", "propose", "merge", "propose"]
+    assert unanswered() == []

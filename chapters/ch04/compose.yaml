@@ -1,0 +1,308 @@
+# Chapter 4: a customer plans a trip in the web chat. Kafka, PostgreSQL, the chat channel on
+# http://localhost:8000, the Front Desk on PydanticAI with its customers and their messages in
+# the state store, TripsView reading the Booking agent's trips, Chapter 3's Booking agent and
+# Planner with the two suppliers, and the audit consumer, one replica each, and, behind its
+# profile, the event dashboard. The destination and support components of the chapter's
+# design are not among them yet. See README.md for the walkthrough.
+
+include:
+  - path: ../../compose/kafka.yaml
+    env_file: ../../.env
+  - ../../compose/postgres.yaml
+  - path: ../../compose/ollama.yaml
+    env_file: ../../.env
+
+x-llm: &llm
+  env_file:
+    - path: ../../.env
+      required: false
+  extra_hosts:
+    - "host.docker.internal:host-gateway"  # host-Ollama variant works on Linux too
+
+# An act of the demo: a script run once in the Python image, with the chapter's directory
+# mounted, at the chat channel's routes and on the broker.
+x-act: &act
+  profiles: [demo]
+  build:
+    context: ../..
+    dockerfile: docker/python.Dockerfile
+  volumes:
+    - .:/chapter
+  working_dir: /chapter
+
+x-act-environment: &act-environment
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  CHAT_CHANNEL_URL: http://chat-channel:8000
+  FORCE_COLOR: "1"
+  REPORT_RECEIVED_EVENTS: "1"
+
+x-act-waits: &act-waits
+  kafka:
+    condition: service_healthy
+  chat-channel:
+    condition: service_healthy
+
+services:
+  # The Booking agent's preparation step: run once before the agent and TripsView start, it
+  # creates the schema `booking` and the tables of the trips, their plans and the events
+  # handled, and exits.
+  booking-agent-prepare:
+    build:
+      context: ../..
+      dockerfile: components/booking_agent/Dockerfile
+    command: ["python", "-m", "booking_agent.prepare"]
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: booking
+      STATE_STORE_TABLE: trips
+      FORCE_COLOR: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The booking context's agent, as in Chapter 3, its tables in the schema `booking`. The
+  # reader's settings come from .env: the model (BOOKING_MODEL or LLM_MODEL, and their
+  # fallbacks), BOOKING_PROPOSING_CAP (the most alternatives shown to the proposing turn, 150
+  # where unset), LLM_TEMPERATURE and LLM_REASONING_EFFORT (each sent only when set).
+  booking-agent:
+    <<: *llm
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/booking_agent/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: booking
+      STATE_STORE_TABLE: trips
+      FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      booking-agent-prepare:
+        condition: service_completed_successfully
+      # Waits for the local model only when an Ollama flavor is enabled in .env.
+      ollama:
+        condition: service_healthy
+        required: false
+      ollama-gpu:
+        condition: service_healthy
+        required: false
+
+  # Chapter 2's Planner, unchanged. The reader's settings come from .env: the model
+  # (PLANNER_MODEL or LLM_MODEL, and their fallbacks), PLANNER_RANK_ROWS (the most rows ranked
+  # by the model for an item, 60 where unset), LLM_TEMPERATURE and LLM_REASONING_EFFORT.
+  planner:
+    <<: *llm
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/planner/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AIRLINE_URL: http://airline-reservation-system:8000
+      HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
+      FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+        required: false
+      ollama-gpu:
+        condition: service_healthy
+        required: false
+
+  airline-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/airline_reservation_system_sim/Dockerfile
+
+  hotel-reservation-system:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/hotel_reservation_system_sim/Dockerfile
+
+  # The Booking agent's trips, read-only, over REST and MCP: the Front Desk reads a trip here.
+  trips-view:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/trips_view/Dockerfile
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: booking
+    depends_on:
+      postgres:
+        condition: service_healthy
+      booking-agent-prepare:
+        condition: service_completed_successfully
+
+  # The Front Desk's preparation step: run once before the Front Desk and the chat channel
+  # start, it creates the schema `customer` and the tables of the customers, their messages
+  # and the events handled, seeds Anna and David, and exits.
+  front-desk-prepare:
+    build:
+      context: ../..
+      dockerfile: components/front_desk/Dockerfile
+    command: ["python", "-m", "front_desk.prepare"]
+    environment:
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: customer
+      STATE_STORE_TABLE: customers
+      FORCE_COLOR: "1"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The customer context's agent: it stores each message of a customer, answers it with a
+  # model turn, and tells the customer the facts of the other contexts. The reader's settings
+  # come from .env: the model (FRONT_DESK_MODEL or LLM_MODEL, and their fallbacks),
+  # LLM_TEMPERATURE and LLM_REASONING_EFFORT.
+  front-desk:
+    <<: *llm
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/front_desk/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: customer
+      STATE_STORE_TABLE: customers
+      TRIPS_VIEW_URL: http://trips-view:8000
+      FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+      trips-view:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+        required: false
+      ollama-gpu:
+        condition: service_healthy
+        required: false
+
+  # The web chat: the page, a customer's messages posted or sent on the socket, and the Front
+  # Desk's messages told back on the socket.
+  chat-channel:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/chat_channel/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: customer
+      FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+
+  # Records every event of the five contexts holding an event type in Chapter 4, one prefix
+  # subscription a context.
+  audit-consumer:
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    build:
+      context: ../..
+      dockerfile: components/audit_consumer/Dockerfile
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      AUDIT_LOG: /data/audit.log
+      AUDIT_CONTEXTS: booking,customer,destination,planning,support
+      FORCE_COLOR: "1"
+    volumes:
+      - ${AUDIT_DIR:-./data}:/data  # the audit record's directory, ./data unless AUDIT_DIR is set
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The event dashboard, started at any time with:
+  #   docker compose --profile dashboard up -d --build event-dashboard
+  event-dashboard:
+    restart: on-failure  # a process that ends with a failure is started again
+    profiles: [dashboard]
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    ports:
+      - "127.0.0.1:8088:8000"  # on this machine only: the page shows whole payloads
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DASHBOARD_CONTEXTS: booking,customer,destination,planning,support
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The demo's four acts, one service each, each started with:
+  #   docker compose --profile demo up -d --build --force-recreate <service>
+  # Acts 1 and 2: the customer, a model of its own with the goal of its act. Its model is the
+  # reader's LLM_MODEL, with LLM_TEMPERATURE and LLM_REASONING_EFFORT each sent only when set,
+  # all read from .env.
+  demo:
+    <<: [*act, *llm]
+    command: ["python", "customer.py", "a_trip_in_one_chat"]
+    environment: &customer-environment
+      <<: *act-environment
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
+    depends_on: &customer-waits
+      <<: *act-waits
+      # Waits for the local model only when an Ollama flavor is enabled in .env.
+      ollama:
+        condition: service_healthy
+        required: false
+      ollama-gpu:
+        condition: service_healthy
+        required: false
+
+  demo-parties:
+    <<: [*act, *llm]
+    command: ["python", "customer.py", "two_parties"]
+    environment: *customer-environment
+    depends_on: *customer-waits
+
+  # Acts 3 and 4: fixed messages, with no model and nothing read from .env.
+  demo-redelivered:
+    <<: *act
+    command: ["python", "delivered_twice.py"]
+    environment: *act-environment
+    depends_on: *act-waits
+
+  demo-other-trip:
+    <<: *act
+    command: ["python", "another_customers_trip.py"]
+    environment:
+      <<: *act-environment
+      TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, read by David's act
+    depends_on:
+      <<: *act-waits
+      trips-view:
+        condition: service_healthy

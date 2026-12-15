@@ -211,6 +211,19 @@ class TripRead(TripListed):
     plans: list[PlanRead] | None = Field(description="Null unless the plans are asked for.")
 
 
+class TripAnswer(BaseModel):
+    """The answer of the MCP tool `get_trip`: `{"found": false}` for a trip not held by the
+    customer (absent, blank, or another customer's, alike), and `{"found": true, "trip": ...}`
+    otherwise: a structured result in place of an error, so that no caller reads words."""
+
+    found: bool = Field(description="Whether the customer holds the trip.")
+    trip: TripRead | None = Field(
+        default=None,
+        exclude_if=lambda trip: trip is None,
+        description="The trip, where the customer holds it; left out otherwise.",
+    )
+
+
 # --- the reads
 
 

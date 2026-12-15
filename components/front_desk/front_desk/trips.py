@@ -1,12 +1,15 @@
 """The Front Desk's reads of a trip: the MCP client of `TripsView`, a read's time limit, and the
 trip as the model is shown it.
 
-`TripsView` answers for one customer: a trip of another customer is not found, as a trip never
-created is. Its client raises a `LookupError` for it, in `TripsView`'s own words, and `Unread`
-for any other error of a tool of `TripsView`. A read not answered within `TIMEOUT` raises
-`TimeoutError`. A tool returns `Unread` and `TimeoutError` to the model as an observation that
-the trip could not be read now, so the turn goes on. A `TripsView` refusing the connection
-fails the turn, and the message's event is delivered again.
+`TripsView` answers for one customer: its `get_trip` answers `{"found": false}` for a trip of
+another customer, as for a trip never created, and `{"found": true, "trip": ...}` for the
+customer's own. Its client reads the field `found`, and raises a `LookupError` where it is
+false; any error of a tool of `TripsView` raises `Unread`, whatever its words, since no words
+of it are read, and so does a malformed answer: a `found` that is no bool, or `found: true`
+with no trip. A read not answered within `TIMEOUT` raises `TimeoutError`. A tool returns
+`Unread` and `TimeoutError` to the model as an observation that the trip could not be read now,
+so the turn goes on. A `TripsView` refusing the connection fails the turn, and the message's
+event is delivered again.
 
 What the model is shown of a trip is the read with its ids left out: the trip is named by its
 reference and each proposal by its proposal reference, and the next numbers never used are
@@ -26,7 +29,6 @@ options are a proposal's alone.
 
 import asyncio
 import json
-import re
 from typing import Protocol
 
 from mcp import Client
@@ -36,11 +38,11 @@ from travel_agency.events.booking import Budget, Covers
 from . import coverage
 
 TIMEOUT = 0.8  # seconds: a read of `TripsView` not answered by then is an observation
-NOT_FOUND = r"customer \d+ has no trip \d+"  # `TripsView`'s words for a trip not found
 
 
 class Unread(Exception):
-    """An error of a tool of `TripsView` other than a trip not found."""
+    """An error of a tool of `TripsView`, or an answer of no known shape: the read failed, and
+    says nothing of the trip."""
 
 
 class Trips(Protocol):
@@ -65,7 +67,15 @@ class TripsViewClient:
 
     async def get_trip(self, customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
         asked = {"customer_id": customer_id, "trip_id": trip_id, "include_plans": include_plans}
-        return await self._call("get_trip", asked)
+        answer = await self._call("get_trip", asked)
+        found = answer.get("found") if isinstance(answer, dict) else None
+        if not isinstance(found, bool):
+            raise Unread(f"TripsView's answer holds no field found of true or false: {answer}")
+        if not found:
+            raise LookupError(f"customer {customer_id} has no trip {trip_id}")
+        if not isinstance(answer.get("trip"), dict):
+            raise Unread(f"TripsView's answer found the trip and holds none: {answer}")
+        return answer["trip"]
 
     async def list_customer_trips(self, customer_id: int) -> dict:
         return await self._call("list_customer_trips", {"customer_id": customer_id})
@@ -75,8 +85,7 @@ class TripsViewClient:
             called = await client.call_tool(tool, arguments)
         said = " ".join(getattr(part, "text", "") for part in called.content)
         if called.is_error:
-            error = said.removeprefix(f"Error executing tool {tool}: ")
-            raise LookupError(error) if re.fullmatch(NOT_FOUND, error) else Unread(error)
+            raise Unread(said)
         # A tool's typed answer is its structured content; another answer is its text, as JSON.
         return called.structured_content or json.loads(said)
 

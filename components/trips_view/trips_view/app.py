@@ -5,7 +5,10 @@ a `StateView`, which shows committed rows alone. It subscribes to no event, writ
 calls no model. Its two surfaces answer alike: the REST routes, for scripts and the gate, and
 two MCP tools at `/mcp`, the Front Desk's reads of a trip. A customer reads its own trips
 alone: a trip of another customer, the blank Trip of a refused request, and a trip never
-created are each not found, in the same words, so that a refusal tells nothing of a trip.
+created are each not found, alike, so that a refusal tells nothing of a trip. REST answers 404
+for it; the MCP tool `get_trip` answers a structured result, `{"found": false}`, beside
+`{"found": true, "trip": ...}`, so that its caller reads a field and no words. Any other failure
+of a tool stays an error of the tool.
 """
 
 import os
@@ -15,11 +18,10 @@ from agentic_eda import connect
 from agentic_eda.state_view import StateView
 from fastapi import FastAPI, HTTPException
 from mcp.server import MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import TransportSecuritySettings
 
 from . import trips
-from .trips import TripList, TripRead
+from .trips import TripAnswer, TripList, TripRead
 
 TRIPS, PLANS = "trips", "plans"  # the Booking agent's tables, in its schema
 
@@ -63,15 +65,16 @@ mcp = MCPServer("TripsView")
 
 
 @mcp.tool()
-async def get_trip(customer_id: int, trip_id: int, include_plans: bool = False) -> TripRead:
+async def get_trip(customer_id: int, trip_id: int, include_plans: bool = False) -> TripAnswer:
     """A trip of the customer, as the Booking agent holds it: its status, parties, items and
     wishes in force, budgets, proposals with their options and suggestions, the validity of
     their offers, the open question, and the accepted option while it stands. With
-    `include_plans`, every alternative planned for each item."""
+    `include_plans`, every alternative planned for each item. `found` is false, with no trip,
+    where the customer holds no such trip."""
     found = await customer_trip(customer_id, trip_id, include_plans)
     if found is None:
-        raise ToolError(not_found(customer_id, trip_id))
-    return found
+        return TripAnswer(found=False)
+    return TripAnswer(found=True, trip=found)
 
 
 @mcp.tool()

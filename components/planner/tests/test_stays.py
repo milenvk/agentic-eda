@@ -152,7 +152,7 @@ async def test_never_more_rooms_than_adults(model, airline, hotels):
     plan = await planned_stay(graph(model, airline, hotels), stay(rooms=1))
 
     assert [q.rooms for q in hotels.asked] == [1, 2]
-    assert plan.alternatives == [] and "do not fit" in plan.unavailable_reason
+    assert plan.alternatives == [] and "too few rooms for the parties" in plan.unavailable_reason
     assert model.prompts() == []
 
 

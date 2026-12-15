@@ -223,7 +223,7 @@ async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
         return {"unavailable": reason}
     try:
         found = await stays.search(hotels, request)
-    except LookupError as refused:  # the hotels' own reason, rooms too few included
+    except LookupError as refused:  # the hotels' refusal, or rooms too few by their field
         return {"unavailable": f"The hotels refused to search {wanted.city}: {refused}"}
     asked_rooms = wanted.rooms or 1
     if found.rooms != asked_rooms:

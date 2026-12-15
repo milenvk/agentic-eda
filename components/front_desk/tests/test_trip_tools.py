@@ -1727,6 +1727,24 @@ def test_change_trips_description_gives_the_way_to_replace_a_party_on_its_only_i
     )
 
 
+# Each description tells a "no" saying what the trip should be from a rejection.
+A_LASTING_NO = {
+    "reject_proposal": 'Only for a "no" about these options alone, saying nothing of what is '
+    'wanted: a "no" saying what the trip should be is a change_trip stating the customer\'s '
+    "words in wishes, and a turn never calls both for one trip.",
+    "change_trip": 'A "no" to a proposal\'s options saying what the trip should be is a change, '
+    "stating the customer's words in wishes, never beside a reject_proposal for the trip: the "
+    "change already brings new options.",
+}
+
+
+@pytest.mark.parametrize("name, sentence", A_LASTING_NO.items())
+def test_the_descriptions_of_the_two_tools_tell_a_lasting_no_from_a_rejection(name, sentence):
+    described = re.sub(r"\s+", " ", agent.tools.tools[name].tool_def.description)
+    assert sentence in described
+    assert "a wish meant to last is new words for the trip" not in described
+
+
 SOURCE_OF = Path(agent.__file__).parent / "requirements.py"
 
 
@@ -1784,6 +1802,9 @@ async def test_a_suggestion_taken_after_a_change_stages_nothing_and_names_what_w
     assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
     refused = answers[1]["error"]
     assert "suggestion 1" in refused and "Late dinners." in refused
+    # The line of the change tells the part not sent: the model is not asked to tell it too.
+    assert "The line written by code for the change tells the customer" in refused
+    assert "Tell the customer" not in refused
 
 
 async def test_two_suggestions_taken_for_one_trip_stage_the_first_alone(talking, trips):
@@ -1811,6 +1832,91 @@ async def test_a_suggestion_and_a_change_for_two_trips_stage_two_requests(talkin
         (TRIP_ID, ""),
         (OTHER, "Words."),
     ]
+
+
+# --- no rejection beside a change of one trip in one turn: either brings new options
+
+REJECTION = "booking.ProposalRejectionRequested"
+NEW_OPTIONS = "already brings new options"
+
+
+def rejected(reference: str = REFERENCE) -> dict:
+    return call("reject_proposal", proposal_reference=f"{reference}-1", reason="Too early.")
+
+
+def proposed(trip_id: int = TRIP_ID) -> dict:
+    """The trip of `facts` with its first proposal, offering one suggestion."""
+    return trip_read(
+        trip_id=trip_id, wishes=IN_FORCE, proposals=[proposal(1, [], suggestions=[WITHOUT])]
+    )
+
+
+async def test_a_rejection_after_a_change_of_its_trip_stages_the_change_alone(talking, trips):
+    trips.add(ANNA, TRIP_ID, proposed())
+
+    answers = await a_turn(talking, [change(wishes="Flights after ten.")], [rejected()])
+
+    (request,) = staged(talking, CHANGE)
+    assert request["preferences"] == "Flights after ten."
+    assert staged(talking, REJECTION) == []
+    refused = answers[1]["error"]
+    assert "Flights after ten." in refused and f"{REFERENCE}-1" in refused
+    assert NEW_OPTIONS in refused
+
+
+async def test_a_rejection_after_a_suggestion_taken_for_its_trip_stages_the_suggestion_alone(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, proposed())
+
+    answers = await a_turn(talking, [taken()], [rejected()])
+
+    (request,) = staged(talking, CHANGE)
+    assert request["reason"] == "Without the wish"
+    assert staged(talking, REJECTION) == []
+    refused = answers[1]["error"]
+    assert '"Without the wish"' in refused and NEW_OPTIONS in refused
+
+
+@pytest.mark.parametrize(
+    "second, not_sent",
+    [
+        (change(wishes="Flights after ten."), 'the words "Flights after ten."'),
+        (change(set_rooms=[{"item": 2, "rooms": 2}]), "its changes"),
+        (taken(), "suggestion 1 of the list"),
+    ],
+)
+async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone(
+    talking, trips, second, not_sent
+):
+    """The rejection stands, the change call stages nothing, and its answer names the
+    rejection staged and the part not sent, to be said again."""
+    trips.add(ANNA, TRIP_ID, proposed())
+
+    answers = await a_turn(talking, [rejected()], [second])
+
+    (rejection,) = staged(talking, REJECTION)
+    assert (rejection["trip_id"], rejection["proposal"]) == (TRIP_ID, 1)
+    assert staged(talking, CHANGE) == []
+    refused = answers[1]["error"]
+    assert f"rejection of proposal {REFERENCE}-1" in refused and NEW_OPTIONS in refused
+    assert not_sent in refused and "said again" in refused
+    # The line of the rejection tells the part not sent: the model is not asked to tell it too.
+    assert "The line written by code for the rejection tells the customer" in refused
+    assert "Tell the customer" not in refused
+
+
+@pytest.mark.parametrize("rejection_first", [True, False])
+async def test_a_rejection_and_a_change_of_two_trips_stage_both(talking, trips, rejection_first):
+    trips.add(ANNA, TRIP_ID, proposed())
+    trips.add(ANNA, OTHER, trip_read(trip_id=OTHER))
+    calls = [[rejected()], [change(trip=trip_reference(OTHER), wishes="Words.")]]
+
+    answers = await a_turn(talking, *(calls if rejection_first else calls[::-1]))
+
+    assert [r["trip_id"] for r in staged(talking, REJECTION)] == [TRIP_ID]
+    assert [r["trip_id"] for r in staged(talking, CHANGE)] == [OTHER]
+    assert all("passed_on" in answer for answer in answers)
 
 
 # --- the largest calls

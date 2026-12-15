@@ -17,6 +17,7 @@ mcp = MCPServer("Hotel Reservation System (simulator)")
 
 class Availability(BaseModel):
     offers: list[RoomOffer]
+    too_few_rooms: bool  # whether the rooms asked are too few for the guests, with no offer
 
 
 @mcp.tool()
@@ -34,7 +35,8 @@ def search_availability(
     rooms left, the type of room, the cancellation policy in words with the last hour of
     its free cancellation as a number (hours before arrival; null where there is none), and
     the total for the whole stay. A room sleeps four guests at most, and an infant under 2
-    sleeps in a cot and is not counted. A hotel without rooms enough is left out.
+    sleeps in a cot and is not counted. Where the guests do not fit in the rooms asked, the
+    answer holds no offer and `too_few_rooms` is true. A hotel without rooms enough is left out.
     """
     # A ToolError's message reaches the caller; any other exception's text stays here.
     if check_out <= check_in:
@@ -44,6 +46,6 @@ def search_availability(
         raise ToolError(f"no single city is called {city}")
     guests = adults + sum(1 for age in child_ages if age >= 2)
     if guests > rooms * inventory.MOST_GUESTS_PER_ROOM:
-        raise ToolError(f"{guests} guests do not fit in {rooms} rooms")
+        return Availability(offers=[], too_few_rooms=True)
     offers = inventory.availability(matches[0], check_in, check_out, rooms, guests)
-    return Availability(offers=offers)
+    return Availability(offers=offers, too_few_rooms=False)

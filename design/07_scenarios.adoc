@@ -477,9 +477,10 @@ the approval run as in Walk 1, steps 13 and 14.
   combination and of the cheapest on the dates asked for, and shows those combinations
   already priced (`05`, The operations, What code computes, without the model; What the
   proposing turn is sent). In the proposing turn the model names the options: one keeps David's
-  journey on the day asked for, and one flies him a day later at a lower total, so that he
-  joins the shared stay a night after Anna (the stay checks in on the earliest first night
-  among its parties); each names the wishes given up. Code checks that every option's dates
+  journey on the day asked for, and one flies him on another, cheaper day of his window at a
+  lower total. A day later, he joins the shared stay a night after Anna; a day earlier, the stay
+  checks in with him, a night sooner, since a stay checks in on the earliest first night among
+  its parties. Each option names the wishes given up. Code checks that every option's dates
   line up and that it passes no firm limit, adds up each total, states every soft limit passed
   by it, and the Booking agent publishes `booking.ProposalReady` with `LEFJQ6-1` (`05`, The
   operations, `present`; Lining up the dates).
@@ -591,10 +592,16 @@ Walks 1 and 5 are.
   3), then `booking.ItineraryApproved` with revision 4 in force. The Trip is `approved`, and
   nothing is fixed: no item holds a reservation (as in Walk 1, steps 13 and 14; `05`, Open
   items and reserved items).
-. *Anna adds a day trip.* Her turn's `change_trip` takes a flights item added, a round trip
-  from Barcelona to Palma on one day inside the stay, for both parties; Python gives it the
-  number 3, the next number never used in the trip, read from `TripsView`, and stages
-  `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
+. *Anna adds a day trip, and raises the budget.* She asks for a round trip from Barcelona to
+  Madrid on one day inside the stay, for both parties, and lets the budget rise to roughly
+  5,000 USD. Her turn's `change_trip` takes a flights item added and the budget set again, a
+  highest total of 5,000 USD for everything, a liking since her words hedge it; Python gives
+  the item the number 3, the next number never used in the trip, read from `TripsView`, and
+  stages `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
+  The budget must rise with the item: the suggestion taken moved the firm limit to the sum of
+  the two items' nearest combination, so every combination of three items passes it, and with
+  that limit in force code would find no valid combination and the proposing turn would ask
+  again in place of proposing (`05`, When no combination is valid).
 . *The change reopens the trip.* A change is accepted on an `approved` trip like any other.
   Item 3 is new while wishes on items are in force, so the merge turn runs to say which of
   them apply to item 3, and the activation publishes

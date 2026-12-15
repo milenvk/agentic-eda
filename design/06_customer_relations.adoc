@@ -457,8 +457,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `STATE_STORE_SCHEMA=booking`) over `StateView(table="trips")`, which returns committed rows
   (`version > 0`), with zero broker subscriptions, zero writes, and zero LLM calls. One rule is
   `TripsView`'s own, in its code: a `Trip` at status `new` (holding no requirements) is the
-  blank row of a rejected request, so it is left out of every list and `get_trip` answers
-  `404` for it.
+  blank row of a rejected request, so it is left out of every list, and a read of it finds no
+  trip: `404` over REST, and `{"found": false}` from the MCP tool `get_trip`.
 * **How it knows the `Trip`'s stored document:** by reading classes of its own, with unknown
   fields ignored; it imports no class of the Booking agent
   (`04_implementation_design.adoc`, Three Packages: the Library, the Application, and the
@@ -507,6 +507,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   - *MCP (`/mcp` streamable HTTP):* `get_trip(customer_id: int, trip_id: int,
     include_plans: bool = False)` and `list_customer_trips(customer_id: int)`. The two tools
     are `FrontDesk`'s reads of a trip, and `FrontDesk` checks ownership through them.
+    `get_trip` answers a structured result: `{"found": true, "trip": ...}`, the trip as the
+    REST route returns it, or `{"found": false}`, with no trip, for a trip absent, blank, or
+    of another customer, alike, where the REST route answers `404`. Any other failure stays an
+    error of the tool. `FrontDesk` reads the field `found`, and no words of an error: an error
+    is a read failed, told to the model as a trip not read now.
 
 == Data Models, Port-Legal Seeding, and the `Journal` Commit
 
@@ -725,7 +730,7 @@ types and keys.
     alternative and an `unavailable_reason` from Chapter 3, and `BookingAgent` asks the
     customer with the cause `nothing found`.
 
-== `FrontDesk` Tool Contracts and Grounding Validator
+== `FrontDesk` Tool Contracts and the Lines Written by Code
 
 === Conversational Tools (`12` in Chapter 4, `+1` in Chapter 7)
 
@@ -769,17 +774,27 @@ every party of the trip for a wish on the whole trip
 trip of several parties too. The message telling a new trip shows Booking's reading (Outbound
 Channel Routing Matrix, What a new trip tells), and one sentence of the customer corrects it.
 
-1. `lookup_agency_faq(question: str) -> str` (ch 4): Deterministic in-memory retail FAQ lookup
-   (commission, cancellation fees, baggage, booking rules).
+1. `lookup_agency_faq(topic) -> str` (ch 4): The agency's FAQ, in memory, one entry a topic.
+   `topic` is an enum of the FAQ's entries (`fees`, `cancellation`, `baggage`, `booking`) and
+   one value for none of them (`none`), and the tool's description names each topic in one
+   short phrase. The model chooses the topic; the tool returns its entry, and for `none` that
+   the FAQ holds no entry. No code reads the customer's words or the model's, so no keyword is
+   matched.
 2. `list_customer_trips() -> dict` (ch 4): Calls `TripsView` `/mcp`
    `list_customer_trips(customer_id)`, and catches `/mcp` timeouts as structured tool
    observations rather than `PortFailure` crashes.
 3. `get_trip(trip_reference: str, include_plans: bool = False) -> dict` (ch 4): Calls
    `TripsView` `/mcp` `get_trip(customer_id, trip_id, include_plans)`: the trip's items,
    revision, proposals with their references and options, offer validity, and open
-   clarification. Timeouts are handled as in `list_customer_trips`.
-4. `request_inspiration(origin: str, preferences: str, budget_usd: int) -> dict` (ch 4): Rejects
-   placeholder origins or `budget_usd <= 0` in tool validation; stages
+   clarification. Timeouts are handled as in `list_customer_trips`. `TripsView`'s answer
+   `found: false` is a tool message naming no trip of this customer, and any error of the
+   tool a tool message that the trip could not be read now, as is an answer of no known shape
+   (a `found` that is no bool, or `found: true` with no trip): the field is read, and no words of
+   an error.
+4. `request_inspiration(preferences: str, budget_usd: int, origin: str | None = None) -> dict`
+   (ch 4): The model leaves `origin` out where the customer has named none. The tool refuses a
+   call with no origin, or with `budget_usd <= 0`, with a tool message asking the customer for
+   the city or the budget, and reads no word of an origin given; it stages
    `destination.InspirationRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
    "conversation", ordinal), customer_id=customer_id, ...)`.
 5. `request_support(summary: str, details: str, trip_reference: str | None = None) -> dict` (ch 4):
@@ -998,19 +1013,42 @@ A turn stages at most one change request (`booking.TripChangeRequested`) a trip.
 `change_trip` call carries the first's request forward, as above; any other second call for a
 trip already holding a request staged in the turn (`take_suggestion` after either tool, or
 `change_trip` after `take_suggestion`) stages nothing and returns a tool message naming the
-request staged and the part not sent, and the model tells the customer which part to say again
-once the Booking agent has answered. So no word of the customer and no withdrawn id of a
-suggestion is left out of a request without the customer being told.
+request staged and the part not sent, and the line of the change written by code tells the
+customer which part to say again once the Booking agent has answered. So no word of the
+customer and no withdrawn id of a suggestion is left out of a request without the customer
+being told. Nor does a turn stage both a rejection of a trip's proposal
+(`booking.ProposalRejectionRequested`) and a change request for that trip, since either brings
+new options; the second of the two stages nothing, and the two orders differ. A change after
+the rejection (`change_trip` or `take_suggestion`) returns a tool message naming the rejection
+staged and the part not sent, and the line of the rejection written by code tells the customer
+which part to say again once the Booking agent has answered. A rejection after the change
+returns a tool message naming the change staged: the change brings new options already, so
+the rejection is needed no more, and nothing is left to say again.
 
 A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
 request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
 
-An `@agent.output_validator` inspects the final prose reply against `deps.staged_requests` and
-raises `ModelRetry` whenever the reply claims a trip request, change, rejection, selection,
-inspiration request, support ticket, or preference update was submitted or saved without the
-matching staged event, or claims a reservation is already confirmed on receipt alone. The
-validator reads English words, so a claim in another language is not caught by code, and the
-evaluation measures it.
+*The lines written by code.* The reply of a turn tells the customer of each request staged by
+it in one line written by code (`turns.passed_on`), one line a request in the order of the
+calls, then a blank line, then the model's words; a turn restating a selection sends code's
+restatement in place of the model's words (Confirming a Selection, below). A line names the
+desk sent to and says what was asked, quoting the tool's own fields as given: a new trip; a
+change of a trip by its reference, with the reason of each `change_trip` call; a suggestion
+taken, by its label and its trip's reference; a rejection by the proposal's reference, with
+its reason; a choice by the proposal's reference; a request for help, with its summary; or a
+request for ideas, with the city of its start. The line of a change carries the notes of the
+tools' answers about it: the items leaving with it, each worded as code's messages word an
+item (its number, and its places and days, such as 10 March 2027), the budgets leaving with
+it, an approved trip reopened by it, and each part of a later call for the trip not sent; the
+line of a rejection carries each part of a later call for its trip not sent. A turn staging
+nothing sends the model's words alone, and a turn at the limit of model requests sends code's
+sentence alone, with none of its requests. The prompt leaves that telling to code: the model
+never states that anything was passed on, sent, opened, changed, booked or reserved; beside
+that, it tells what the agency's next message will bring, answers the customer's questions,
+and asks what a request still needs. No code reads the model's words: a tool takes them as
+fields, quotes them or passes them on as given, and decides nothing from them, so a reply
+saying something passed on with nothing staged is sent as written, and no retry of it counts
+against the turn's model requests.
 
 === Which Proposal a Reply Names
 
@@ -1047,10 +1085,11 @@ before.
   item's number, what each pick breaks, its total, the wishes given up, and each soft limit
   passed with its amounts, its budget named from the limit's own coverage as the proposal's
   message names it: Outbound Channel Routing Matrix, What a proposal or a question tells), not
-  the model's words. A restating turn tells, before the restatement, each request staged in
-  it, in one line written by code for each; the line of a change carries the notes of the
-  tools' answers about it: the items and the budgets leaving with it, an approved trip
-  reopened, and each part of a later call for the trip not sent. `propose_selection` called
+  the model's words. As every turn does, a restating turn tells, before the restatement, each
+  request staged in it, in one line written by code for each; the line of a change carries
+  the notes of the tools' answers about it: the items and the budgets leaving with it, an
+  approved trip reopened, and each part of a later call for the trip not sent, and the line
+  of a rejection each part not sent. `propose_selection` called
   after `confirm_selection` in the same turn, for the option just confirmed, restates nothing,
   and answers under a key other than `error`, since a tool's error tells the model that
   nothing was passed on.
@@ -1307,8 +1346,8 @@ end across every context in `07_scenarios.adoc`, as each one's last sentence say
 2. **Scenario 2 (Three interleaved trips of one customer):** One message opens three
    `TripRequested` events via `Activation.answer(*facts)` (`ordinal = 0, 1, 2`). Ambiguous `"book it"`
    with open proposals on two trips stages zero events: `propose_selection` needs a proposal
-   reference, so the model asks which trip is meant, and `@agent.output_validator` stops a
-   reply claiming a submission. A `ProposalReady` published while that turn runs arrives under
+   reference, so the model asks which trip is meant, and the reply holds no line written by
+   code, since nothing was staged. A `ProposalReady` published while that turn runs arrives under
    its trip's key, is handled beside the turn, and commits first: the turn's commit is refused,
    the turn runs again and reads the notification, and the stored order is the message, the
    notification, the reply (two model requests, no message lost). Split instructions stage two
