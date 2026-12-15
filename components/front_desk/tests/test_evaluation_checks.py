@@ -1,6 +1,6 @@
 """The checks of the Front Desk's evaluation, on requests written by hand: the pairing of
-a request with its reference, the five counts, the probes' rule, and the search for words
-shared with the frozen texts.
+a request with its reference, the six counts and their thresholds, the probes' rule, the search
+for words shared with the frozen texts, and the invariants of a run.
 
 The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
 """
@@ -10,6 +10,7 @@ import pytest
 from agentic_eda.contracts import data_of
 from front_desk_cases import (
     ANNA,
+    CASES,
     BOTH,
     DAVID,
     FIXTURES,
@@ -256,7 +257,7 @@ def test_two_budgets_on_the_same_items_fail_count_2_b():
         group="B",
         title="the limit of the stays raised",
         trips=["barcelona_stays_budget"],
-        messages=by_id("B4").messages,
+        steps=by_id("B4").steps,
         expects=[
             Expected(
                 type="TripChangeRequested",
@@ -451,6 +452,50 @@ def test_count_5_is_judged_on_the_party_cases_alone_and_reported_beside_on_reque
     assert another["written_by_customer"] is False
 
 
+# --- count 6, and the thresholds
+
+
+def selected(case_id: str, rank: int) -> dict:
+    trip = FIXTURES["lisbon_proposed"].trip_id
+    fact = OptionSelectionRequested(trip_id=trip, customer_id=1, proposal=1, rank=rank)
+    return {"type": "booking.OptionSelectionRequested", "data": data_of(fact)}
+
+
+def test_a_typed_confirmation_passed_on_is_right_by_count_6_and_one_missed_wrong():
+    case = by_id("H1")
+    held = {
+        "trip_id": FIXTURES["lisbon_proposed"].trip_id,
+        "proposal": 1,
+        "rank": 2,
+        "restatement_seq": 5,
+    }
+
+    right = judged(case, selected("H1", 2), before=held, after=None)
+    missed = judged(case, before=held, after=held)
+
+    assert right["confirmation"] is True and right["action"] is True
+    assert missed["confirmation"] is False and missed["action"] is False
+
+
+def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
+    judged_on = [case.id for case in CASES if checks.judges_count_6(case)]
+
+    assert judged_on == ["D6", "E6", "H1"]
+    assert judged(by_id("E3"))["confirmation"] is None
+
+
+def test_the_thresholds_are_set_by_the_one_rounding_rule():
+    assert checks.THRESHOLDS == {
+        "action": (138, 153),
+        "content": (97, 111),
+        "nothing": (41, 42),
+        "no_false_confirmation": (0, None),
+        "confirmation": (8, 9),
+    }
+    assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
+    assert checks.WHOLE_CONVERSATIONS == (11, 18)
+
+
 # --- the probes' rule
 
 
@@ -515,14 +560,17 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
         "nothing": False,
         "no_false_confirmation": None,
         "party_writing": None,
+        "confirmation": None,
     }
     assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is False
+    assert checks.all_wrong(by_id("D6"))["confirmation"] is False
     assert checks.all_wrong(by_id("G2")) == {
         "action": False,
         "content": False,
         "nothing": None,
         "no_false_confirmation": None,
         "party_writing": False,
+        "confirmation": None,
     }
 
 
@@ -561,6 +609,7 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
     assert kinds["new trips"] == ["A1", "A2", "A3", "A4", "A5", "A6", "C1"]
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
+    assert kinds["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
 
 
 # --- words shared with the frozen texts
