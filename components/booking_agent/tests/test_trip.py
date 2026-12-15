@@ -4,7 +4,10 @@ by a change are tested in `test_wishes.py`. Every expected value is
 written by hand. Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027
 (d(10) is 10 March)."""
 
+import ast
+import inspect
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from agentic_eda.state import Refused
@@ -25,6 +28,7 @@ from booking_agent.trip import (
 )
 from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, usd
 from conftest import trip as trip_of
+from travel_agency.event_types import TRIP_CHANGE_REQUESTED
 from travel_agency.events.booking import (
     Items,
     Pick,
@@ -44,7 +48,9 @@ from trips import (
     change_requested,
     opened,
     quoted_stay,
+    rejected,
     requested,
+    selected,
 )
 
 APPLYING = "The parties' wishes that apply to this item:"
@@ -319,6 +325,7 @@ def test_a_number_of_requirements_no_longer_in_force_is_refused():
         trip_id=1,
         customer_id=1,
         reason="item 2 was given before and is no longer in force: a new item takes number 3",
+        request_type=TRIP_CHANGE_REQUESTED,
     )
     assert trip.requirements_revision == 2
 
@@ -641,9 +648,76 @@ def test_a_change_by_another_customer_is_refused_and_tells_nothing_of_the_trip()
     trip.replanned_for_lapse = True
     refused = trip.change(change_requested(trip, SOLO, customer=2))
     assert refused == TripActionRefused(
-        trip_id=1, customer_id=2, reason="customer 2 has no trip 4SZLCW"
+        trip_id=1,
+        customer_id=2,
+        reason="customer 2 has no trip 4SZLCW",
+        request_type=TRIP_CHANGE_REQUESTED,
     )
     assert trip.requirements_revision == 1 and trip.replanned_for_lapse  # nothing cleared
+
+
+def test_every_refusal_of_a_change_names_a_change_as_the_request_refused():
+    """The three refusals of `change`, each by its reason: another customer, another revision,
+    and the checks."""
+    trip, requests = opened(PAIR)
+    answer_all(trip, requests)
+    refusals = [
+        trip.change(change_requested(trip, PAIR, customer=2)),
+        trip.change(change_requested(trip, PAIR, revision=9)),
+        trip.change(change_requested(trip, PAIR.model_copy(update={"budgets": [budget()]}))),
+    ]
+    assert [refusal.reason for refusal in refusals] == [
+        "customer 2 has no trip 4SZLCW",
+        "the change was composed from revision 9, and revision 1 is in force",
+        "the budget on the whole trip states neither a highest nor a lowest total",
+    ]
+    assert [refusal.request_type for refusal in refusals] == [TRIP_CHANGE_REQUESTED] * 3
+
+
+def built_refusals(node: ast.AST) -> list[ast.Call]:
+    """Every call building a `TripActionRefused` under the node: the class called, or one of
+    its methods (such as `model_validate` or `model_construct`)."""
+    calls = []
+    for call in ast.walk(node):
+        if isinstance(call, ast.Call):
+            callee = call.func
+            while isinstance(callee, ast.Attribute):
+                callee = callee.value
+            if isinstance(callee, ast.Name) and callee.id == "TripActionRefused":
+                calls.append(call)
+    return calls
+
+
+def test_a_refusal_is_built_in_the_one_constructor_alone():
+    """Read from the syntax tree of every module of the package: `TripActionRefused` is built
+    once, in the Trip's `_refused`, and the type of the request refused is read there from the
+    request itself, so no refusal names another request."""
+    package = Path(trip_module.__file__).parent
+    built = {
+        module.name: len(built_refusals(ast.parse(module.read_text())))
+        for module in sorted(package.glob("*.py"))
+    }
+    assert {name: count for name, count in built.items() if count} == {"trip.py": 1}
+    (constructor,) = [
+        node
+        for node in ast.walk(ast.parse(inspect.getsource(trip_module)))
+        if isinstance(node, ast.FunctionDef) and node.name == "_refused"
+    ]
+    assert len(built_refusals(constructor)) == 1
+
+
+def test_each_request_about_a_trip_is_refused_under_its_own_type():
+    trip, _ = opened(PAIR)
+    refusals = [
+        trip._refused(change_requested(trip, PAIR), "refused"),
+        trip._refused(selected(trip, 1), "refused"),
+        trip._refused(rejected(trip, 1), "refused"),
+    ]
+    assert [refusal.request_type for refusal in refusals] == [
+        "booking.TripChangeRequested",
+        "booking.OptionSelectionRequested",
+        "booking.ProposalRejectionRequested",
+    ]
 
 
 def test_another_customer_is_refused_first_on_an_approved_trip():
@@ -720,7 +794,10 @@ def test_a_change_on_a_trip_never_opened_is_refused():
     trip.open(requested(PAIR.model_copy(update={"budgets": [budget()]})))
     refused = trip.change(change_requested(trip, PAIR, revision=1))
     assert refused == TripActionRefused(
-        trip_id=1, customer_id=1, reason="customer 1 has no trip 4SZLCW"
+        trip_id=1,
+        customer_id=1,
+        reason="customer 1 has no trip 4SZLCW",
+        request_type=TRIP_CHANGE_REQUESTED,
     )
 
 

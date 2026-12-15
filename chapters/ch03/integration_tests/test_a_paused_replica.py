@@ -26,6 +26,7 @@ from conftest import (
     of_trip,
     planner,
     present,
+    recorded,
     script,
     trip_row,
 )
@@ -106,4 +107,5 @@ async def test_the_replica_finishes_the_turn_once_and_goes_on_consuming(open_cha
 
     # Two replicas ran the turn and one proposal was stated: the paused replica's commit was
     # refused, and its second run ended at the handled check.
+    await recorded(second)
     assert [e["data"]["proposal"] for e in of_trip(trip_id, event_types.PROPOSAL_READY)] == [1, 2]

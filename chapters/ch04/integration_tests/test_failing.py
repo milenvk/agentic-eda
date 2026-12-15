@@ -9,7 +9,7 @@ nothing else.
 
 import pytest
 from conftest import ANNA_ID
-from records import events, exchange, messages_of, one, receipts, waited
+from records import events, exchange, messages_of, one, receipts, waited, words
 from scripted import also, on_message, replies, script, turns_of, unanswered
 
 from travel_agency import event_types as types
@@ -36,7 +36,7 @@ def test_a_turn_failing_on_the_model_keeps_the_message_and_is_answered_once_a_ru
     assert [(m["direction"], m["content"]) for m in stored] == [("inbound", TEXT)]
 
     also([on_message(TEXT, reply=ANSWER)])
-    one(types.CHAT_FRONT_DESK_SENT, f"the reply to {TEXT!r}", causationid=received["id"])
+    words(received, f"the words answering {TEXT!r}")
     also([on_message("Thank you for the answer.", reply="You are welcome.")])
     exchange(anna, "Thank you for the answer.")
 

@@ -456,3 +456,50 @@ def test_an_offer_is_valid_until_a_moment_with_its_time_zone():
     assert Offer(**quoted, valid_until="2027-05-01T12:00:00Z").valid_until.utcoffset() is not None
     with pytest.raises(ValidationError, match="timezone"):
         Offer(**quoted, valid_until="2027-05-01T12:00:00")
+
+
+# Each code of the shared contracts, held by its pattern: a value of the right form, and values
+# refused (a name, a code in small letters, a code with a space or a line break).
+CODES = [
+    (planning.OriginDestination, "origin", "NYC", ["New York", "nyc", "NY", "NYC\nLIS"]),
+    (planning.OriginDestination, "destination", "LIS", ["Lisbon", "lis", "LISB", " LIS"]),
+    (planning.StayWanted, "city", "LIS", ["Lisbon", "lis", "LI S", "LIS\n"]),
+    (planning.Money, "currency", "USD", ["dollars", "usd", "US$", "USD\nEUR"]),
+    (planning.FlightSegment, "origin", "JFK", ["New York JFK", "jfk", "JF"]),
+    (planning.FlightSegment, "destination", "LIS", ["Lisbon", "lis", "LISX"]),
+    (planning.FlightSegment, "carrier", "WW", ["W", "ww", "WWW", "TAP Air"]),
+    (planning.FlightSegment, "number", "421", ["WW421", "421x", "12345", "", "42 1"]),
+    (planning.Stay, "city", "LIS", ["Lisbon", "lis", "LIS city"]),
+]
+
+PLACES = {
+    planning.OriginDestination: {
+        "origin": "NYC",
+        "destination": "LIS",
+        "departure_date": "2026-10-01",
+    },
+    planning.StayWanted: STAY_WANTED,
+    planning.Money: usd("10.00"),
+    planning.FlightSegment: SEGMENT,
+    planning.Stay: STAY,
+}
+
+
+@pytest.mark.parametrize(
+    "cls, name, right, wrong", CODES, ids=[f"{c.__name__}.{n}" for c, n, _, _ in CODES]
+)
+def test_each_code_of_the_contracts_is_held_to_its_form(cls, name, right, wrong):
+    """A code is a format, never words: the contract takes the code and refuses a name or any
+    other form, so a wrong code fails where the request or the plan is composed."""
+    assert getattr(cls.model_validate({**PLACES[cls], name: right}), name) == right
+    for each in wrong:
+        with pytest.raises(ValidationError, match="should match pattern"):
+            cls.model_validate({**PLACES[cls], name: each})
+
+
+@pytest.mark.parametrize(
+    "cls, name", [(c, n) for c, n, _, _ in CODES], ids=[f"{c.__name__}.{n}" for c, n, _, _ in CODES]
+)
+def test_each_code_states_its_pattern_in_the_schema(cls, name):
+    """The pattern stands in the class's JSON schema, for every reader of the contract."""
+    assert "pattern" in cls.model_json_schema()["properties"][name]

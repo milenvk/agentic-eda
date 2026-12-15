@@ -1,10 +1,22 @@
-"""Code's text for each of the eight facts told to the customer, with no model.
+"""Code's text for each of the eight facts told to the customer, with no model, written as the
+parts of a record (`messages.Part`).
 
-A text names a trip by its reference and a proposal by its proposal reference, copied from the
-fact, and holds no id: no trip's, request's, ticket's or wish's. An item is named by its number,
-so the Booking agent's own texts, told as written (a suggestion's label and summary, a reason),
-read against the picks shown. A limit passed is named by what its budget covers, in the words
-of `coverage.words`, from the coverage carried in the limit itself, and never from a list of
+A record's own parts are written from typed values and a supplier's values alone: references,
+numbers, dates, amounts, codes held to their pattern by the contract (a city, an airport, a
+currency, a carrier, a flight number), enumerated values, code's sentences, and a supplier's
+hotel, room, rate plan and terms, copied by code from the supplier's system and written on one
+line (`one_line`). Every text of a model or a customer shown (a wish's words, a party's name, an
+option's label and rationale, the likings broken and the wishes given up, a suggestion's label
+and summary, a question, a reason, an idea, a resolution) is a part of its own, on one line,
+naming the desk sending the fact: the desk is set here from the fact's class, never from words.
+Code's line before such parts names them, in order. `records.SHOWN` classifies each `str` field
+of the facts.
+
+A text names a trip by its reference and a proposal by its proposal reference, written from the
+fact's trip id and proposal number, and holds no id: no trip's, request's, ticket's or wish's.
+An item is named by its number, so the Booking agent's own texts, quoted as written, read
+against the picks shown. A limit passed is named by what its budget covers, in the words of
+`coverage.words`, from the coverage carried in the limit itself, and never from a list of
 budgets: no text numbers a budget. Every time is told in UTC, as the contract states it, with
 "UTC" written beside it.
 """
@@ -14,6 +26,11 @@ from datetime import UTC, date, datetime
 from functools import singledispatch
 
 from agentic_eda.contracts import EventContract
+from travel_agency.event_types import (
+    OPTION_SELECTION_REQUESTED,
+    PROPOSAL_REJECTION_REQUESTED,
+    TRIP_CHANGE_REQUESTED,
+)
 from travel_agency.events.booking import (
     ClarificationRequested,
     ItineraryApproved,
@@ -30,124 +47,189 @@ from travel_agency.events.booking import (
 from travel_agency.events.destination import SuggestionPackReady
 from travel_agency.events.planning import JourneyFlights, Money
 from travel_agency.events.support import SupportTicketResolved
+from travel_agency.reference import proposal_reference, trip_reference
 
 from . import coverage
+from .messages import Desk, Part
 
 STRENGTHS = {"must": ", a must", "important": "", "nice to have": ", nice to have"}
 # A limit passed, by its end: the side of the limit the option stands on, and the limit's words.
 ENDS = {"at_most": ("Over", "highest"), "at_least": ("Under", "lowest")}
 
+# The desk sending each fact, set from its class: the source of each free text quoted from it.
+DESKS: dict[type, Desk] = {
+    TripCreated: "booking_desk",
+    TripRequestRejected: "booking_desk",
+    ProposalReady: "booking_desk",
+    ClarificationRequested: "booking_desk",
+    ItineraryApproved: "booking_desk",
+    TripActionRefused: "booking_desk",
+    SuggestionPackReady: "destination_desk",
+    SupportTicketResolved: "support_desk",
+}
+
+# The request refused, in a refusal's record, by the refusal's `request_type`: none for a
+# refusal published before the field.
+REFUSED = {
+    OPTION_SELECTION_REQUESTED: "choice of an option for trip",
+    PROPOSAL_REJECTION_REQUESTED: "rejection of a proposal of trip",
+    TRIP_CHANGE_REQUESTED: "change of trip",
+    None: "request about trip",
+}
+
+
+class Told:
+    """A record's text, built in order: code's lines, joined into one part where they follow
+    each other, and each free text quoted from `desk` as a part of its own, on one line."""
+
+    def __init__(self, desk: Desk) -> None:
+        self.desk = desk
+        self.parts: list[Part] = []
+
+    def line(self, *lines: str) -> "Told":
+        for each in lines:
+            if self.parts and self.parts[-1].quoted_from is None:
+                self.parts[-1] = Part(text=f"{self.parts[-1].text}\n{each}")
+            else:
+                self.parts.append(Part(text=each))
+        return self
+
+    def quoted(self, *texts: str) -> "Told":
+        """Each text of the desk's, on one line, as a part of its own."""
+        for text in texts:
+            self.parts.append(Part(text=one_line(text), quoted_from=self.desk))
+        return self
+
+
+def one_line(text: str) -> str:
+    """A text on one line: each of its line breaks, of any kind, replaced by a space."""
+    return " ".join(text.splitlines())
+
+
+def told(fact: EventContract) -> list[Part]:
+    """The parts of the record telling the fact to the customer."""
+    if type(fact) not in DESKS:
+        raise TypeError(f"{type(fact).__name__} is not a fact told to the customer")
+    writing = Told(DESKS[type(fact)])
+    tell(fact, writing)
+    return writing.parts
+
 
 @singledispatch
-def told(fact: EventContract) -> str:
-    """The text telling the fact to the customer."""
+def tell(fact: EventContract, writing: Told) -> None:
     raise TypeError(f"{type(fact).__name__} is not a fact told to the customer")
 
 
-@told.register
-def _(fact: TripCreated) -> str:
+@tell.register
+def _(fact: TripCreated, writing: Told) -> None:
     """The trip's reference, and the wishes as the Booking agent read them: no earlier message
-    showed the customer the items' numbers, so each item is told with its own words."""
-    lines = [
-        f"Your trip is open, under the reference {fact.trip_reference}. Its options follow "
-        "once they are planned, or a question where none is found."
-    ]
+    showed the customer the items' numbers, so each item is told with its dates and its city or
+    airports."""
+    writing.line(
+        f"Your trip is open, under the reference {trip_reference(fact.trip_id)}. Its options "
+        "follow once they are planned, or a question where none is found."
+    )
     if fact.wishes:
         names = {party.party: party.name for party in fact.requirements.parties}
         items = {item.item: item for item in fact.requirements.items}
-        lines.append("The wishes as we read them:")
-        lines += [wish_line(wish, names, items) for wish in fact.wishes]
-    return "\n".join(lines)
+        writing.line("The wishes as we read them:")
+        for wish in fact.wishes:
+            wish_parts(wish, names, items, writing)
 
 
-@told.register
-def _(fact: TripRequestRejected) -> str:
-    return f"Your trip could not be opened: {fact.reason.rstrip('.')}."
+@tell.register
+def _(fact: TripRequestRejected, writing: Told) -> None:
+    writing.line("Your trip could not be opened:").quoted(fact.reason)
 
 
-@told.register
-def _(fact: ProposalReady) -> str:
+@tell.register
+def _(fact: ProposalReady, writing: Told) -> None:
     count = len(fact.itineraries)
-    lines = [
-        f"Proposal {fact.proposal_reference} is ready, with {count} "
+    writing.line(
+        f"Proposal {proposal_reference(fact.trip_id, fact.proposal)} is ready, with {count} "
         f"option{'s' if count > 1 else ''}."
-    ]
+    )
     for option in fact.itineraries:
-        lines += ["", *option_lines(option)]
+        writing.line("")
+        option_parts(option, writing)
     if fact.suggestions:
-        lines += ["", *suggestion_lines(fact.suggestions)]
-    return "\n".join(lines)
+        writing.line("")
+        suggestion_parts(fact.suggestions, writing)
 
 
-@told.register
-def _(fact: ClarificationRequested) -> str:
-    lines = [f"A question about your trip: {fact.question}"]
+@tell.register
+def _(fact: ClarificationRequested, writing: Told) -> None:
+    writing.line("A question about your trip:").quoted(fact.question)
     if fact.suggestions:
-        lines += suggestion_lines(fact.suggestions)
-    return "\n".join(lines)
+        suggestion_parts(fact.suggestions, writing)
 
 
-@told.register
-def _(fact: ItineraryApproved) -> str:
-    return (
-        f"Your selection is recorded: option {fact.rank} of proposal {fact.proposal_reference}. "
+@tell.register
+def _(fact: ItineraryApproved, writing: Told) -> None:
+    named = proposal_reference(fact.trip_id, fact.proposal)
+    writing.line(
+        f"Your selection is recorded: option {fact.rank} of proposal {named}. "
         "Nothing is reserved yet."
     )
 
 
-@told.register
-def _(fact: TripActionRefused) -> str:
-    return f"Your request about the trip was refused: {fact.reason.rstrip('.')}."
+@tell.register
+def _(fact: TripActionRefused, writing: Told) -> None:
+    """The trip by its reference and the request refused, by the refusal's own fields."""
+    refused = REFUSED[fact.request_type]
+    writing.line(f"Your {refused} {trip_reference(fact.trip_id)} was refused:")
+    writing.quoted(fact.reason)
 
 
-@told.register
-def _(fact: SuggestionPackReady) -> str:
+@tell.register
+def _(fact: SuggestionPackReady, writing: Told) -> None:
     if not fact.themes:
-        return "No destination ideas were found this time."
-    lines = ["Some ideas for your trip:"]
-    lines += [
-        f"- {theme.title}: {theme.destination}, about {theme.estimated_budget_usd:,} USD. "
-        f"{theme.highlights}"
-        for theme in fact.themes
-    ]
-    return "\n".join(lines)
+        writing.line("No destination ideas were found this time.")
+        return
+    writing.line("Some ideas for your trip:")
+    for theme in fact.themes:
+        writing.line(f"- An idea, about {theme.estimated_budget_usd:,} USD:")
+        writing.quoted(theme.title, theme.destination, theme.highlights)
 
 
-@told.register
-def _(fact: SupportTicketResolved) -> str:
-    return f"Support answered your request: {fact.resolution}"
+@tell.register
+def _(fact: SupportTicketResolved, writing: Told) -> None:
+    writing.line("Support answered your request:").quoted(fact.resolution)
 
 
 # --- a new trip's wishes
 
 
-def wish_line(wish: Wish, names: dict[int, str], items: dict[int, TripItem]) -> str:
-    """One wish: its words as the fact holds them, its strength where it is a must or nice to
-    have, the names of the parties asking it, and where it applies. A party or an item missing
-    from the requirements is named by its number: a fact of another writer, never one of the
+def wish_parts(
+    wish: Wish, names: dict[int, str], items: dict[int, TripItem], writing: Told
+) -> None:
+    """One wish: its strength where it is a must or nice to have, where it applies, its words as
+    the fact holds them, and the names of the parties asking it. An item or a party missing from
+    the requirements is named by its number alone: a fact of another writer, never one of the
     Booking agent's."""
-    asking = joined([names.get(number, f"party {number}") for number in wish.asked_by])
     if wish.applies_to.kind == "trip":
         where = "the whole trip"
     else:
         where = joined([item_words(number, items) for number in sorted(set(wish.applies_to.items))])
-    return f'- "{wish.words}"{STRENGTHS[wish.strength]}, asked by {asking}, for {where}'
+    writing.line(f"- A wish{STRENGTHS[wish.strength]}, for {where}:").quoted(wish.words)
+    writing.line("  asked by:")
+    for number in wish.asked_by:
+        if number in names:
+            writing.quoted(names[number])
+        else:
+            writing.line(f"  party {number}")
 
 
 def item_words(number: int, items: dict[int, TripItem]) -> str:
-    """An item by its number and its words, written from the requirements: a stay by its city
-    and its dates, flights by each journey's origin, destination and date."""
+    """An item by its number and, where the requirements hold it, its dates and codes."""
     item = items.get(number)
-    if item is None:
-        return f"item {number}"
-    return an_item(item)
+    return f"item {number}" if item is None else an_item(item)
 
 
 def an_item(item: TripItem) -> str:
-    """An item for the customer: "item 2 (a stay in LIS from 10 March 2027 to 14 March 2027)",
-    or "item 1 (flights from NYC to LIS on 10 March 2027, then from LIS to NYC on 17 March
-    2027)"."""
-    number = item.item
+    """An item for the customer, from its typed values: "item 2 (a stay in LIS from 10 March
+    2027 to 14 March 2027)", or "item 1 (flights from NYC to LIS on 10 March 2027, then from LIS
+    to NYC on 17 March 2027)"."""
     wanted = item.wanted
     if wanted.kind == "stay":
         said = f"a stay in {wanted.city} from {day(wanted.check_in)} to {day(wanted.check_out)}"
@@ -156,29 +238,27 @@ def an_item(item: TripItem) -> str:
             f"from {j.origin} to {j.destination} on {day(j.departure_date)}"
             for j in wanted.journeys
         )
-    return f"item {number} ({said})"
+    return f"item {item.item} ({said})"
 
 
 # --- a proposal's options, and the suggestions of a proposal or a question
 
 
-def option_lines(option: TripItinerary) -> list[str]:
-    """An option: its label and total, its rationale, each pick under its item's number with
+def option_parts(option: TripItinerary, writing: Told) -> None:
+    """An option: its total, its label and its rationale, each pick under its item's number with
     the likings not met by its fare, the wishes not met, every soft limit passed, and the
     validity of its offers, naming the items quoted where an item has no quote."""
-    lines = [
-        f"Option {option.rank}: {option.label}, {money(option.total)}.",
-        f"  {option.rationale}",
-    ]
+    writing.line(f"Option {option.rank}: {money(option.total)}.")
+    writing.quoted(option.label, option.rationale)
     for pick in option.picks:
-        lines.append(f"  {pick_words(pick)}")
+        writing.line(f"  {pick_words(pick)}")
         if pick.fare.breaks:
-            lines.append(f"    does not meet: {'; '.join(pick.fare.breaks)}")
+            writing.line("    does not meet:").quoted(*pick.fare.breaks)
     if option.gives_up:
-        lines.append(f"  Wishes not met: {'; '.join(option.gives_up)}.")
+        writing.line("  Wishes not met:").quoted(*option.gives_up)
     for broken in option.broken_limits:
         side, end = ENDS[broken.end]
-        lines.append(
+        writing.line(
             f"  {side} the soft {end} total of {money(broken.limit)} on "
             f"{coverage.words(broken.covers)}, by {money(broken.by)}."
         )
@@ -186,20 +266,21 @@ def option_lines(option: TripItinerary) -> list[str]:
     if held is not None:
         quoted = [pick.item for pick in option.picks if valid_until([pick]) is not None]
         whose = "" if len(quoted) == len(option.picks) else f" of {numbered(quoted)}"
-        lines.append(f"  Prices{whose} held until {moment(held)}.")
-    return lines
+        writing.line(f"  Prices{whose} held until {moment(held)}.")
 
 
 def pick_words(pick: Pick) -> str:
-    """One pick under its item's number: the hotel on its dates, or each journey's flights."""
+    """One pick under its item's number, in code's line: the hotel on its dates, with its room,
+    rate plan and terms, each a supplier's value on one line; or each journey's flights."""
     offered, fare = pick.offered, pick.fare
     if offered.kind == "stay":
-        rooms = f"{offered.rooms} {fare.room} room{'s' if offered.rooms > 1 else ''}"
+        room = one_line(fare.room)
+        rooms = f"{offered.rooms} {room} room{'s' if offered.rooms > 1 else ''}"
         stars = f"{offered.stars} star{'s' if offered.stars != 1 else ''}"
         return (
-            f"item {pick.item}: {offered.hotel}, {stars}, in {offered.city} from "
-            f"{day(offered.check_in)} to {day(offered.check_out)}, {rooms}, {fare.rate_plan} "
-            f"({fare.cancellation}), {money(fare.total)}"
+            f"item {pick.item}: {one_line(offered.hotel)}, {stars}, in {offered.city} from "
+            f"{day(offered.check_in)} to {day(offered.check_out)}, {rooms}, "
+            f"{one_line(fare.rate_plan)} ({one_line(fare.cancellation)}), {money(fare.total)}"
         )
     journeys = "; ".join(journey_words(journey) for journey in offered.journeys)
     return f"item {pick.item}: flights for {money(fare.total)}: {journeys}"
@@ -230,18 +311,19 @@ def valid_until(picks: Sequence[Pick]) -> datetime | None:
     return min(ends, default=None)
 
 
-def suggestion_lines(suggestions: Sequence[Suggestion]) -> list[str]:
+def suggestion_parts(suggestions: Sequence[Suggestion], writing: Told) -> None:
     """The suggestions by their number in the list, each with the label and the summary as the
     Booking agent wrote them."""
-    lines = ["Suggestions:"]
-    lines += [f"{n}. {each.label}: {each.summary}" for n, each in enumerate(suggestions, 1)]
-    return lines
+    writing.line("Suggestions:")
+    for n, each in enumerate(suggestions, 1):
+        writing.line(f"{n}.").quoted(each.label, each.summary)
 
 
 # --- words of amounts, days and times
 
 
 def money(value: Money) -> str:
+    """An amount with its currency: "1,490.00 USD"."""
     return f"{value.amount:,.2f} {value.currency}"
 
 

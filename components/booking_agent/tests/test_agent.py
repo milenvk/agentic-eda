@@ -9,6 +9,7 @@ the agent. Today is 1 February 2027 on the Trip's clock; the trips travel in Mar
 
 import logging
 import threading
+import typing
 from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -30,6 +31,7 @@ from booking_agent.trip import Plan, Trip
 from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from google.adk.agents.invocation_context import LlmCallsLimitExceededError
+from pydantic import TypeAdapter
 from scripted import answers, ask, call, merge, present, restated, says, scope, wish
 from travel_agency.events.booking import (
     ClarificationRequested,
@@ -45,7 +47,7 @@ from travel_agency.events.booking import (
     TripRequested,
     TripRequestRejected,
 )
-from travel_agency.events.planning import PlanProposed, PlanRequested
+from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
 from trips import NOW, STATED, answered, nothing_found, quoted, requested
 
 SOURCE = "BookingAgent"
@@ -1075,3 +1077,40 @@ async def test_an_item_added_is_shown_to_the_merge_and_each_wish_on_items_says_w
     ]
     assert [p.item for p in requested_plans(system, "change-1")] == [3]
     assert scripted.unanswered() == []
+
+
+# --- the premise of a supplier's values
+
+# The classes of a supplier's values, by their names in a JSON schema.
+SUPPLIED = {"Stay", "StayFare"}
+
+
+def classes_in(schema: dict) -> set[str]:
+    """The names of the classes held by a JSON schema at any depth: its own and its
+    definitions'."""
+    defined = schema.get("$defs", {})
+    names = {schema.get("title"), *(d.get("title") for d in defined.values())}
+    return {*(key.rsplit("__", 1)[-1] for key in defined), *names} - {None}
+
+
+def test_no_answer_of_the_model_reaches_a_supplier_value_through_its_schema(monkeypatch):
+    """The premise of the class "supplier value" of the Front Desk's records: no model writes a
+    `Stay` or a `StayFare`. The model answers through the Trip's operations alone, and the
+    schema of no operation's parameters holds either class: an option names its fares by their
+    codes, and code copies the fares."""
+    monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
+    agent = build_agent()
+    operations = [
+        name
+        for turn in (agent.scope, agent.merge, agent.propose)
+        for toolset in turn.tools
+        for name in toolset._names
+    ]
+    assert operations == ["scope", "merge", "present", "request_clarification"]
+    assert SUPPLIED <= classes_in(TypeAdapter(Alternative).json_schema())  # the search finds them
+    for name in operations:
+        hints = typing.get_type_hints(getattr(Trip, name))
+        for parameter, annotation in hints.items():
+            if parameter != "return":
+                schema = TypeAdapter(annotation).json_schema()
+                assert not SUPPLIED & classes_in(schema), f"{name}({parameter})"

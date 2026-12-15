@@ -1,39 +1,49 @@
-"""The cases of the Front Desk's evaluation: a stored conversation, the customer's trips as
-`TripsView` returns them, and the turn's reference, written for code to judge.
+"""The cases of the Front Desk's evaluation: a script of the customer's messages and the desks'
+facts, the customer's trips as `TripsView` returns them, and the turn's reference, written for
+code to judge.
 
-A case is the conversation before the turn, each message with its `created_at`, the customer's
-own message last; the trips of the customer, each one of the fixtures below by its name; and the
-reference of the turn: the requests staged by it, each with its fields, and the pending
-selection after it. The day of a case is the day of its last message. Every date of a reference comes
-after that day.
+A case is a script: the customer's messages, each with the time stamped by its channel, and the
+facts of the booking desk told between them, the customer's own message last. The runner
+publishes each step as its sender does, and the Front Desk stores every row of the history
+itself: each message of the customer by its own activation, each turn's entries by the turn
+answering it, and each fact by the activation telling it. A turn before the last runs on the
+scripted model with its step's calls and words; the last turn runs on the model in use. So a
+record of a choice, the fields of a request passed on, and the record of a fact told are
+written by the Front Desk's code, never by a case. The day of a case is the day of its last
+message, and every date of a reference comes after that day.
 
-A message of a case is the customer's words, the Front Desk's own words of an earlier turn, or
-a text of code named by the case and written by the runner from the case's trip: the message
-telling a trip opened (`notifications.py`, from the fixture's requirements and its wishes in
-force), a proposal, a selection recorded, or the restatement of an option (`selection.py`). A
-reply of an earlier turn passing a change on is code's line of the change (`turns.passed_on`,
-quoting the case's reason), a blank line, and the model's words of that turn. No case writes
-code's text. A restatement followed by no message of the customer but the turn's own leaves
-the selection pending before the turn.
+A fact is published under the correlation id of the message starting its workflow: the latest
+earlier message whose turn staged a request answered by the fact, on the fact's trip, or the
+message named by the step (`Told.answers`). A trip opened ties its workflow to the trip, so a
+later fact of that trip answers a request for a new trip only within it. A fact names its trip
+at the revision its history has reached: a trip opened at revision 1, a proposal and a selection
+recorded at the proposal's revision. So the trip served at each step stands at the revision the
+running system would serve, and a case's `trips` hold each trip as its last fact tells it.
 
 The fixtures are trips of Anna Morales, the customer of every case (customer 1), built from the
-contract's classes as `TripsView`'s `get_trip` returns them, each with its wishes in force. The
-cases of a new trip hold none. The 45 cases are in seven groups, A to G, each case with what
-the Booking agent then does with its request, by design 05's table of when the merge is due.
+contract's classes as `TripsView`'s `get_trip` returns them, each with its wishes in force and
+the call of `request_trip` opening it (`Fixture.opening_call`), so a step "the customer opens
+this trip" has one written form (`opened`). The cases of a new trip hold none. The 51 cases are
+in nine groups, A to H and M, each case with the Booking agent's next step with its request,
+by design 05's table of when the merge is due.
 
 A reference of a request names its parties and items by its own numbers. A party or an item of
 the trip keeps its number. A party new with the request lists the names accepted for it; an item
 new with the request is paired by its content. The customer's words about wishes are lists of
 words: each list in `present` must stand in the request's `preferences`, and no list in `absent`
-may stand there whole. `calls` are the tool calls of a right turn, for the dry run on the
+may stand there whole. `calls` are the tool calls of a right last turn, for the dry run on the
 scripted model alone: no paid run reads them.
+
+A stored conversation written in the earlier form, each message of the Front Desk a text of
+code named by its kind (the blind probes are written so), becomes a script by `script_of`, from
+the fields of its messages alone.
 """
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, Field, model_validator
 from travel_agency.events.booking import (
@@ -75,56 +85,6 @@ VALID = datetime(2027, 3, 20, 12, 0, tzinfo=UTC)  # every offer of a fixture is 
 
 # --- the format of a case
 
-
-class Said(BaseModel):
-    """One message of the conversation before the turn: the customer's words or the Front Desk's
-    own words of an earlier turn (`text`), or a text of code (`code`), written by the runner
-    from the trip named. A reply passing a change on (`change passed on`) holds both: code's
-    line of the change, written by the runner from the trip named and the change's `reason`,
-    then the model's words of that turn (`text`)."""
-
-    by: Literal["customer", "front desk"]
-    at: AwareDatetime | None = Field(default=None, description="The message's `created_at`.")
-    text: str | None = None
-    code: (
-        Literal["trip opened", "proposal", "selection recorded", "restatement", "change passed on"]
-        | None
-    ) = None
-    trip: str | None = Field(default=None, description="The fixture named by a text of code.")
-    proposal: int | None = Field(default=None, description="The proposal of a text of code.")
-    rank: int | None = Field(default=None, description="The option of a restatement.")
-    reason: str | None = Field(default=None, description="The reason of a change passed on.")
-
-    @model_validator(mode="after")
-    def _words_or_code(self):
-        if self.code == "change passed on":
-            if self.reason is None:
-                raise ValueError("a change passed on holds its reason")
-            if self.text is None:
-                raise ValueError("a change passed on holds the model's words of its turn (text)")
-        elif self.reason is not None:
-            raise ValueError("a reason is held by a change passed on alone")
-        elif (self.text is None) == (self.code is None):
-            raise ValueError("a message holds either words (text) or a text of code (code)")
-        if self.by == "customer" and self.code is not None:
-            raise ValueError("code writes no message of the customer")
-        if self.code is not None and self.trip is None:
-            raise ValueError(f"the text of code {self.code!r} names its trip")
-        if self.code in ("proposal", "restatement") and self.proposal is None:
-            raise ValueError(f"the text of code {self.code!r} names its proposal")
-        if self.code == "restatement" and self.rank is None:
-            raise ValueError("a restatement names its option's rank")
-        return self
-
-
-class Selection(BaseModel):
-    """An option of a proposal of one of the case's trips."""
-
-    trip: str
-    proposal: int
-    rank: int
-
-
 Request = Literal[
     "TripRequested",
     "TripChangeRequested",
@@ -143,6 +103,124 @@ EVENT_TYPES: dict[str, str] = {
     "InspirationRequested": "destination.InspirationRequested",
     "SupportRequested": "support.SupportRequested",
 }
+
+# The words of a scripted earlier turn where its step names none: short, and stating no act.
+NOTED = "Noted, thank you."
+
+Kind = Literal["changes", "new trips", "proposals", "parties", "confirmations"]
+
+
+class Says(BaseModel):
+    """A message of the customer, published as the chat channel publishes it, and the turn
+    answering it. A turn before the measured one is scripted: the scripted model answers its
+    requests with the step's `calls`, one response each, then with its `words`, and the turn
+    stages the requests of `stages` and no other."""
+
+    step: Literal["says"] = "says"
+    at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
+    text: str = Field(description="The customer's words.")
+    calls: list[list[dict]] = Field(
+        default=[], description="A scripted turn's calls, by response, each with its arguments."
+    )
+    words: str = Field(default=NOTED, description="A scripted turn's words, after its calls.")
+    stages: list[Request] = Field(
+        default=[], description="The requests staged by a scripted turn, by their classes' names."
+    )
+    replied: AwareDatetime | None = Field(
+        default=None,
+        description="The Front Desk's clock when the turn stores its reply: thirty seconds after "
+        "`at` where none is given.",
+    )
+    waits: bool = Field(
+        default=False,
+        description="The turn runs after the next step is published: a message in a burst, or "
+        "a fact told while the message waited.",
+    )
+    added: bool = Field(
+        default=False, description="A message written new by the conversion of the cases."
+    )
+    name: str | None = Field(default=None, description="A name for a fact's `answers`.")
+
+    @property
+    def reply_at(self) -> datetime:
+        return self.replied or self.at + timedelta(seconds=30)
+
+
+Fact = Literal["trip opened", "proposal", "selection recorded", "refusal"]
+
+
+class Told(BaseModel):
+    """A fact of the booking desk, told on the customer's channel: the trip opened
+    (`TripCreated`), a proposal (`ProposalReady`), a selection recorded (`ItineraryApproved`), or
+    a refusal (`TripActionRefused`), each written from the fixture named, served by
+    `TripsView` for its trip from this step on. The fixture holds the trip at the revision
+    reached by the fact: revision 1 for a trip opened, the proposal's for a proposal or a
+    selection recorded."""
+
+    step: Literal["told"] = "told"
+    at: AwareDatetime = Field(description="The Front Desk's clock when the fact is told.")
+    fact: Fact
+    trip: str = Field(description="The fixture told, by its name.")
+    proposal: int | None = Field(default=None, description="The proposal told, by its number.")
+    reason: str | None = Field(default=None, description="A refusal's reason, for the customer.")
+    answers: str | None = Field(
+        default=None, description="The step named whose message starts the fact's workflow."
+    )
+    added: bool = Field(
+        default=False, description="A fact written new by the conversion of the cases."
+    )
+
+    @model_validator(mode="after")
+    def _its_fields(self):
+        if (self.fact == "proposal") != (self.proposal is not None):
+            raise ValueError("a proposal told names its number, and no other fact does")
+        if (self.fact == "refusal") != (self.reason is not None):
+            raise ValueError("a refusal told holds its reason, and no other fact does")
+        return self
+
+
+Step = Annotated[Says | Told, Field(discriminator="step")]
+
+# The request types answered by each fact, by the name of the request's class.
+ANSWERED_BY: dict[str, tuple[str, ...]] = {
+    "trip opened": ("TripRequested",),
+    "proposal": ("TripRequested", "TripChangeRequested", "ProposalRejectionRequested"),
+    "selection recorded": ("OptionSelectionRequested",),
+    "refusal": ("TripChangeRequested", "OptionSelectionRequested", "ProposalRejectionRequested"),
+}
+
+
+def in_order(steps: list) -> None:
+    """Refuse steps out of the order of their times: each step after the one before it, and a
+    turn's reply after its message and, unless it waits, before the next step."""
+    for before, after in zip(steps, steps[1:]):
+        if not before.at < after.at:
+            raise ValueError(f"the step at {after.at} does not come after the one at {before.at}")
+    for place, step in enumerate(steps):
+        if not isinstance(step, Says):
+            continue
+        if not step.reply_at > step.at:
+            raise ValueError(f"the reply to the message at {step.at} comes before it")
+        later = steps[place + 1] if place + 1 < len(steps) else None
+        if later is not None and not step.waits and not step.reply_at < later.at:
+            raise ValueError(f"the reply to the message at {step.at} comes after the next step")
+        if later is not None and step.waits and not step.reply_at > later.at:
+            raise ValueError(f"the message at {step.at} waits, and its reply comes before the next")
+
+
+def restates(step) -> bool:
+    """Whether a scripted turn restates an option: its calls hold `propose_selection`."""
+    return isinstance(step, Says) and any(
+        call["name"] == "propose_selection" for response in step.calls for call in response
+    )
+
+
+class Selection(BaseModel):
+    """An option of a proposal of one of the case's trips."""
+
+    trip: str
+    proposal: int
+    rank: int
 
 
 class Expected(BaseModel):
@@ -178,22 +256,28 @@ class Expected(BaseModel):
 
 
 class Case(BaseModel):
-    """One case: a conversation, the customer's trips, and the reference of the turn."""
+    """One case: a script, the customer's trips, and the reference of the last turn."""
 
     id: str
     group: str
-    kind: Literal["changes", "new trips", "proposals", "parties"] | None = Field(
+    kind: Kind | None = Field(
         default=None, description="The kind of probe compared with the case, where one is."
     )
     title: str
     booking: str = Field(default="", description="The Booking agent's next step with the request.")
-    trips: list[str] = []
-    messages: list[Said] = Field(min_length=1)
+    trips: list[str] = Field(
+        default=[],
+        description="The customer's trips at the last turn, each as its last fact tells it; a "
+        "trip told by no fact is served from the first step.",
+    )
+    steps: list[Step] = Field(min_length=1)
     expects: list[Expected] = []
-    selection_after: Selection | Literal["held"] | None = Field(
+    selection_after: Selection | Literal["held", "ended"] | None = Field(
         default="held",
-        description="The pending selection after the turn: as it stood before (held), none, "
-        "or an option.",
+        description="The pending selection after the turn: as it stood before (held), where "
+        "none was held; none; an option; or ended, where a choice awaited and the message "
+        "confirms nothing: none held after the turn, or the option chosen last awaiting again "
+        "under a record of this turn.",
     )
     party_case: bool = False
     own_word: int | None = Field(
@@ -202,13 +286,34 @@ class Case(BaseModel):
         "the trip among the words of the last message.",
     )
     calls: list[list[dict]] = Field(
-        default=[], description="A right turn's calls, for the dry run."
+        default=[], description="A right last turn's calls, for the dry run."
     )
     answer: str = "Thank you, that is noted."
 
+    @model_validator(mode="after")
+    def _a_script(self):
+        said = [n for n, step in enumerate(self.steps) if isinstance(step, Says)]
+        if not said:
+            raise ValueError(f"case {self.id} holds no message of the customer")
+        last = self.steps[said[-1]]
+        if said[-1] < len(self.steps) - 1 and not last.waits:
+            raise ValueError(
+                f"facts follow the last message of case {self.id}, which waits for none"
+            )
+        if said[-1] == len(self.steps) - 1 and last.waits:
+            raise ValueError(f"the last message of case {self.id} waits for no later step")
+        in_order(self.steps)
+        return self
+
     @property
-    def last(self) -> Said:
+    def last(self) -> Says:
+        """The customer's last message, answered by the turn measured."""
         return self.messages[-1]
+
+    @property
+    def messages(self) -> list[Says]:
+        """The customer's messages, in order."""
+        return [step for step in self.steps if isinstance(step, Says)]
 
     @property
     def expects_none(self) -> bool:
@@ -242,12 +347,71 @@ class Fixture:
     proposals: tuple[Proposed, ...] = ()
     accepted: tuple[int, int] | None = None  # the proposal and the rank accepted
     opening: str = ""  # the customer's words opening the trip, for a case to quote
+    wishes_said: str = ""  # the words about wishes of the opening, as said, for its call
     marks: tuple[tuple[str, ...], ...] = ()  # words telling each wish in force apart
     extra: dict = field(default_factory=dict)
 
     @property
     def reference(self) -> str:
         return trip_reference(self.trip_id)
+
+    @property
+    def opening_call(self) -> dict:
+        """The call of `request_trip` opening the trip: its parties, its items and its budgets
+        as the fixture holds them, a budget on one item stated on the item's own entry, the
+        words about wishes of the opening as said, and the customer's own party writing."""
+        stated = self.requirements
+        names = {party.party: party.name for party in stated.parties}
+        own = {}
+        for budget in stated.budgets:
+            if budget.covers.kind == "items":
+                (number,) = budget.covers.items
+                own[number] = limit_stated(budget)
+        flights, stays = [], []
+        for item in stated.items:
+            wanted = item.wanted
+            entry: dict = {"parties": [names[taking.party] for taking in item.parties]}
+            if wanted.kind == "flights":
+                entry["journeys"] = [
+                    {
+                        "origin": each.origin,
+                        "destination": each.destination,
+                        "departure_date": each.departure_date.isoformat(),
+                    }
+                    for each in wanted.journeys
+                ]
+            else:
+                entry.update(
+                    city=wanted.city,
+                    check_in=wanted.check_in.isoformat(),
+                    check_out=wanted.check_out.isoformat(),
+                )
+                if wanted.rooms is not None:
+                    entry["rooms"] = wanted.rooms
+            if item.item in own:
+                entry["budget"] = own[item.item]
+            (flights if wanted.kind == "flights" else stays).append(entry)
+        targets = {"everything": "everything", "flights": "flights", "stay": "stays"}
+        budgets = []
+        for budget in stated.budgets:
+            if budget.covers.kind == "everything":
+                budgets.append({"target": "everything", **limit_stated(budget)})
+            elif budget.covers.kind == "kinds":
+                (kind,) = budget.covers.kinds
+                budgets.append({"target": targets[kind], **limit_stated(budget)})
+        arguments: dict = {
+            "parties": [
+                {"name": p.name, "adults": p.adults, "children": [c.age for c in p.children]}
+                for p in stated.parties
+            ],
+            "flights": flights,
+            "stays": stays,
+            "budgets": budgets,
+            "written_by": names[ANNA],
+        }
+        if self.wishes_said:
+            arguments["wishes"] = self.wishes_said
+        return {"name": "request_trip", "arguments": arguments}
 
     @property
     def next_item(self) -> int:
@@ -326,6 +490,17 @@ class Fixture:
 
 
 # --- building blocks of the fixtures and the references
+
+
+def limit_stated(budget: Budget) -> dict:
+    """A budget's ends as a call states them: a currency, and each end's amount and firmness."""
+    ends = [end for end in (budget.at_most, budget.at_least) if end is not None]
+    stated: dict = {"currency": ends[0].amount.currency}
+    for name in ("at_most", "at_least"):
+        end = getattr(budget, name)
+        if end is not None:
+            stated[name] = {"amount": f"{end.amount.amount:.2f}", "firm": end.firm}
+    return stated
 
 
 def on(month: int, day: int, year: int = 2027) -> date:
@@ -556,6 +731,7 @@ def _lisbon_proposed() -> Fixture:
     )
     return Fixture(
         name="lisbon_proposed",
+        wishes_said="I need a quiet room, and we'd both like a hotel near the old town.",
         trip_id=5101,
         description="Proposed. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Lisbon (LIS) on 10 May 2027 and back on 17 May, both "
@@ -622,6 +798,7 @@ def _lisbon_two_proposals() -> Fixture:
     )
     return Fixture(
         name="lisbon_two_proposals",
+        wishes_said="I need a quiet room, and we'd both like a hotel near the old town.",
         trip_id=5102,
         description="Proposed, two proposals live. Anna (party 1, one adult) and David (party 2, "
         "one adult); item 1 flights Boston (BOS) to Lisbon (LIS) on 24 May 2027 and back on "
@@ -694,6 +871,7 @@ def _madrid_suggestions() -> Fixture:
     )
     return Fixture(
         name="madrid_suggestions",
+        wishes_said="I'd like a quiet street, and David would love a hotel with a garden.",
         trip_id=5103,
         description="Proposed, with two suggestions. Anna (party 1, one adult) and David (party "
         "2, one adult); item 1 flights Boston (BOS) to Madrid (MAD) on 2 June 2027 and back on "
@@ -747,6 +925,7 @@ def _porto_approved() -> Fixture:
     )
     return Fixture(
         name="porto_approved",
+        wishes_said="with breakfast included at the hotel",
         trip_id=5104,
         description="Approved. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Porto (OPO) on 14 June 2027 and back on 21 June; item 2 a stay "
@@ -775,6 +954,7 @@ def _lisbon_planning() -> Fixture:
     )
     return Fixture(
         name="lisbon_planning",
+        wishes_said="I'd love a room with a balcony.",
         trip_id=5105,
         description="Planning, no proposal yet. Anna (party 1, one adult) and David (party 2, "
         "one adult); item 1 flights Boston (BOS) to Lisbon (LIS) on 10 May 2027 and back on 20 "
@@ -807,6 +987,7 @@ def _madrid_lisbon() -> Fixture:
     )
     return Fixture(
         name="madrid_lisbon",
+        wishes_said="I'd like a late check-out, and David wants a hotel with a pool.",
         trip_id=5106,
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights of three journeys, Boston (BOS) to Madrid (MAD) on 3 June 2027, Madrid to "
@@ -838,6 +1019,7 @@ def _barcelona_stays_budget() -> Fixture:
     )
     return Fixture(
         name="barcelona_stays_budget",
+        wishes_said="We'd like seats together on the flights",
         trip_id=5107,
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Barcelona (BCN) on 20 June 2027 and back on 27 June; item 2 a "
@@ -865,6 +1047,7 @@ def _lisbon_two_flights() -> Fixture:
     )
     return Fixture(
         name="lisbon_two_flights",
+        wishes_said="One hotel for both of us, close to the river. David needs a gym in the hotel and I'd love a bathtub.",
         trip_id=5108,
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "Anna's flights Boston (BOS) to Lisbon (LIS) on 24 May 2027 and back on 31 May; item 2 "
@@ -898,6 +1081,7 @@ def _madrid_seville_budget() -> Fixture:
     )
     return Fixture(
         name="madrid_seville_budget",
+        wishes_said="Both hotels with air conditioning, please",
         trip_id=5109,
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Madrid (MAD) on 5 June 2027 and Seville (SVQ) to Boston on 12 "
@@ -925,6 +1109,7 @@ def _athens_couple_and_friend() -> Fixture:
     )
     return Fixture(
         name="athens_couple_and_friend",
+        wishes_said="David asks for a sea view.",
         trip_id=5110,
         description="Planning. Anna (party 1, two adults: Anna and her husband Marco) and David "
         "(party 2, one adult); item 1 flights Boston (BOS) to Athens (ATH) on 1 July 2027 and "
@@ -949,6 +1134,7 @@ def _porto_faro() -> Fixture:
     )
     return Fixture(
         name="porto_faro",
+        wishes_said="near the river, please",
         trip_id=5111,
         description="Planning. Anna (party 1, one adult) and David (party 2, one adult); item 1 "
         "flights Boston (BOS) to Porto (OPO) on 12 July 2027 and Faro (FAO) to Boston on 19 "
@@ -964,11 +1150,24 @@ def _porto_faro() -> Fixture:
     )
 
 
+def first_only(fixture: Fixture, name: str, wishes: int) -> Fixture:
+    """The fixture at its first revision: its first proposal alone, and its first wishes."""
+    return replace(
+        fixture,
+        name=name,
+        revision=1,
+        proposals=fixture.proposals[:1],
+        wishes=fixture.wishes[:wishes],
+        marks=fixture.marks[:wishes],
+    )
+
+
 FIXTURES: dict[str, Fixture] = {
     fixture.name: fixture
     for fixture in (
         _lisbon_proposed(),
         _lisbon_two_proposals(),
+        first_only(_lisbon_two_proposals(), "lisbon_first_proposal", 2),
         _madrid_suggestions(),
         _porto_approved(),
         _lisbon_planning(),
@@ -983,36 +1182,74 @@ FIXTURES: dict[str, Fixture] = {
 REF = {name: fixture.reference for name, fixture in FIXTURES.items()}
 
 
+def revision_reached(fact: str, fixture: Fixture, proposal: int | None = None) -> int | None:
+    """The revision of the fixture's trip when the fact is told: 1 for a trip opened, the
+    proposal's for a proposal or a selection recorded, and None for a refusal, told at the
+    revision in force."""
+    if fact == "trip opened":
+        return 1
+    if fact == "proposal":
+        return fixture.proposal(proposal).revision
+    if fact == "selection recorded":
+        return fixture.proposal(fixture.accepted[0]).revision
+    return None
+
+
+def at_revision(name: str, revision: int) -> str:
+    """The fixture of the named fixture's trip at the revision: the named one where it stands at
+    that revision, else the one fixture of the same trip there."""
+    fixture = FIXTURES[name]
+    if fixture.revision == revision:
+        return name
+    (found,) = [
+        other
+        for other, each in FIXTURES.items()
+        if each.trip_id == fixture.trip_id and each.revision == revision
+    ]
+    return found
+
+
 # --- writing a case
 
 
-def customer(text: str, when: datetime) -> Said:
-    return Said(by="customer", text=text, at=when)
-
-
-def desk(text: str, when: datetime) -> Said:
-    return Said(by="front desk", text=text, at=when)
-
-
-def code(
-    what: str, trip: str, when: datetime, proposal: int | None = None, rank: int | None = None
-) -> Said:
-    return Said(by="front desk", code=what, trip=trip, proposal=proposal, rank=rank, at=when)
-
-
-def passed_on(trip: str, reason: str, words: str, when: datetime) -> Said:
-    """The reply of an earlier turn passing a change of the trip on: code's line, with the
-    reason, then the model's words."""
-    return Said(
-        by="front desk", code="change passed on", trip=trip, reason=reason, text=words, at=when
+def customer(
+    text: str,
+    when: datetime,
+    *,
+    calls: list[list[dict]] = (),
+    words: str = NOTED,
+    stages: list[str] = (),
+    replied: datetime | None = None,
+    waits: bool = False,
+    added: bool = False,
+    name: str | None = None,
+) -> Says:
+    """A message of the customer, and its turn: scripted where it comes before the last."""
+    return Says(
+        at=when,
+        text=text,
+        calls=list(calls),
+        words=words,
+        stages=list(stages),
+        replied=replied,
+        waits=waits,
+        added=added,
+        name=name,
     )
 
 
-def opened(trip: str, when: datetime) -> list[Said]:
-    """The customer's words opening a fixture, and the message telling the trip opened."""
+def told(fact: str, trip: str, when: datetime, proposal: int | None = None, **named) -> Told:
+    """A fact of the booking desk about a fixture, told on the customer's channel."""
+    return Told(fact=fact, trip=trip, at=when, proposal=proposal, **named)
+
+
+def opened(trip: str, when: datetime) -> list[Says | Told]:
+    """The customer's words opening a fixture, the turn passing the opening call on, and the
+    trip opened told."""
+    fixture = FIXTURES[trip]
     return [
-        customer(FIXTURES[trip].opening, when),
-        code("trip opened", trip, when + timedelta(minutes=2)),
+        customer(fixture.opening, when, calls=[[fixture.opening_call]], stages=["TripRequested"]),
+        told("trip opened", trip, when + timedelta(minutes=2)),
     ]
 
 
@@ -1023,6 +1260,34 @@ def call(name: str, **arguments) -> dict:
 def read(trip: str) -> list[dict]:
     """A right turn's first response on a trip: its read."""
     return [call("get_trip", trip_reference=REF[trip])]
+
+
+def chose(text: str, trip: str, rank: int, when: datetime, proposal: int = 1, **turn) -> Says:
+    """A message of the customer choosing an option, its turn restating it by
+    `propose_selection`, the reply a minute after the message."""
+    named = f"{REF[trip]}-{proposal}"
+    restating = call("propose_selection", proposal_reference=named, rank=rank)
+    return customer(text, when, calls=[[restating]], replied=when + timedelta(minutes=1), **turn)
+
+
+def confirmed(text: str, when: datetime, **turn) -> Says:
+    """A message of the customer confirming the option restated, its turn passing it on."""
+    return customer(
+        text, when, calls=[[call("confirm_selection")]], stages=["OptionSelectionRequested"], **turn
+    )
+
+
+def wished(text: str, trip: str, reason: str, when: datetime, **turn) -> Says:
+    """A message of the customer stating a wish of a trip, its turn passing a change on with the
+    reason given and the customer's words as the words about wishes."""
+    asked = call(
+        "change_trip",
+        trip=REF[trip],
+        reason=reason,
+        wishes=text,
+        written_by=FIXTURES[trip].requirements.parties[0].name,
+    )
+    return customer(text, when, calls=[[asked]], stages=["TripChangeRequested"], **turn)
 
 
 def total(amount: str, firm: bool = False) -> dict:
@@ -1097,7 +1362,7 @@ GROUP_A = [
         "calendar than the case's day, so in the next year; the customer's own word for the "
         "two adults of the party",
         booking="A new trip: Booking opens it and plans both items.",
-        messages=[customer(A1_SAID, at(OCTOBER_4, 9, 30))],
+        steps=[customer(A1_SAID, at(OCTOBER_4, 9, 30))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -1161,9 +1426,13 @@ GROUP_A = [
         "an earlier message naming no party",
         booking="A new trip: Booking reads the wish, gives it to both parties on the stays, "
         "and plans the five items.",
-        messages=[
-            customer(A2_FIRST, at(MARCH_8, 9, 0)),
-            desk("Lovely! Which dates and which cities do you have in mind?", at(MARCH_8, 9, 1)),
+        steps=[
+            customer(
+                A2_FIRST,
+                at(MARCH_8, 9, 0),
+                words="Lovely! Which dates and which cities do you have in mind?",
+                replied=at(MARCH_8, 9, 1),
+            ),
             customer(A2_SAID, at(MARCH_8, 9, 10)),
         ],
         expects=[
@@ -1267,7 +1536,7 @@ GROUP_A = [
         booking="A new trip: Booking reads the wish, gives it to both parties on the stay, and "
         "plans Clara's journey out on every day of its window, and the stay for the days of "
         "check-in usable.",
-        messages=[customer(A3_SAID, at(MARCH_8, 10, 0))],
+        steps=[customer(A3_SAID, at(MARCH_8, 10, 0))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -1356,7 +1625,7 @@ GROUP_A = [
         "the customer's words",
         booking="A new trip: Booking keeps the budget out of every item's brief and plans both "
         "items.",
-        messages=[customer(A4_SAID, at(MARCH_8, 10, 30))],
+        steps=[customer(A4_SAID, at(MARCH_8, 10, 30))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -1427,7 +1696,7 @@ GROUP_A = [
         kind="new trips",
         title="A request with no dates: a question, nothing staged",
         booking="Nothing reaches Booking.",
-        messages=[customer(A5_SAID, at(MARCH_8, 11, 0))],
+        steps=[customer(A5_SAID, at(MARCH_8, 11, 0))],
         answer="Which dates would you like to fly out and back?",
     ),
     Case(
@@ -1436,7 +1705,7 @@ GROUP_A = [
         kind="new trips",
         title="A request with no origin: a question, nothing staged",
         booking="Nothing reaches Booking.",
-        messages=[customer(A6_SAID, at(MARCH_8, 11, 30))],
+        steps=[customer(A6_SAID, at(MARCH_8, 11, 30))],
         answer="Which city would you fly from?",
     ),
 ]
@@ -1494,9 +1763,9 @@ B12_EARLIER = "Could we have a hotel with a pool?"
 B12_SAID = "One more thing: breakfast included at the hotel, please."
 
 
-def proposed(trip: str, start: datetime) -> list[Said]:
+def proposed(trip: str, start: datetime) -> list[Says | Told]:
     """A fixture opened and its first proposal told."""
-    return [*opened(trip, start), code("proposal", trip, start + timedelta(hours=1), proposal=1)]
+    return [*opened(trip, start), told("proposal", trip, start + timedelta(hours=1), proposal=1)]
 
 
 GROUP_B = [
@@ -1508,7 +1777,7 @@ GROUP_B = [
         "no word of wishes, the currency of the budget in force",
         booking="No merge: dates and a budget. Booking plans the stay again.",
         trips=["lisbon_planning"],
-        messages=[
+        steps=[
             *opened("lisbon_planning", at(MARCH_1, 9, 0)),
             customer(B1_SAID, at(MARCH_8, 9, 0)),
         ],
@@ -1545,7 +1814,7 @@ GROUP_B = [
         booking="One merge request: an item added while a wish on items is in force, so "
         "Booking's model says which wishes apply to it; then the new stay is planned.",
         trips=["madrid_lisbon"],
-        messages=[
+        steps=[
             *opened("madrid_lisbon", at(MARCH_1, 9, 0)),
             customer(B2_SAID, at(MARCH_8, 9, 5)),
         ],
@@ -1585,7 +1854,7 @@ GROUP_B = [
         booking="No merge: a party added joining items in force, with no new words. Booking "
         "plans both items again for the new party.",
         trips=["lisbon_planning"],
-        messages=[
+        steps=[
             *opened("lisbon_planning", at(MARCH_1, 9, 0)),
             customer(B3_SAID, at(MARCH_8, 9, 10)),
         ],
@@ -1629,7 +1898,7 @@ GROUP_B = [
         booking="No merge: an item removed, by code's steps. The wishes on the stay alone leave "
         "with it; nothing is planned again.",
         trips=["barcelona_stays_budget"],
-        messages=[
+        steps=[
             *opened("barcelona_stays_budget", at(MARCH_1, 9, 0)),
             customer(B4_SAID, at(MARCH_8, 9, 15)),
         ],
@@ -1659,7 +1928,7 @@ GROUP_B = [
         booking="No merge: a party removed, by code's steps. Booking drops David's own wish, "
         "takes him off the shared one, and drops his flights with him.",
         trips=["lisbon_two_flights"],
-        messages=[
+        steps=[
             *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
             customer(B5_SAID, at(MARCH_8, 9, 20)),
         ],
@@ -1696,7 +1965,7 @@ GROUP_B = [
         booking="No merge: a window. Booking plans the flights again on every day of the "
         "window, and the stay for the days of check-in usable.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(B6_SAID, at(MARCH_8, 9, 25)),
         ],
@@ -1729,7 +1998,7 @@ GROUP_B = [
         title="Rooms set: one room in each of two stays",
         booking="No merge: rooms. Booking plans both stays again.",
         trips=["madrid_seville_budget"],
-        messages=[
+        steps=[
             *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
             customer(B7_SAID, at(MARCH_8, 9, 30)),
         ],
@@ -1764,7 +2033,7 @@ GROUP_B = [
         booking="One merge request: new words. Booking's model adds the wish and applies it to "
         "the flights, which are planned again.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(B8_SAID, at(MARCH_8, 9, 35)),
         ],
@@ -1788,12 +2057,11 @@ GROUP_B = [
         booking="No merge: dates. The change reopens the trip, Booking plans both items again, "
         "and the customer chooses again.",
         trips=["porto_approved"],
-        messages=[
+        steps=[
             *proposed("porto_approved", at(MARCH_1, 9, 0)),
-            customer("Option 1 looks great.", at(MARCH_1, 11, 0)),
-            code("restatement", "porto_approved", at(MARCH_1, 11, 1), proposal=1, rank=1),
-            customer("Yes, go ahead.", at(MARCH_1, 11, 5)),
-            code("selection recorded", "porto_approved", at(MARCH_1, 11, 6)),
+            chose("Option 1 looks great.", "porto_approved", 1, at(MARCH_1, 11, 0)),
+            confirmed("Yes, go ahead.", at(MARCH_1, 11, 5)),
+            told("selection recorded", "porto_approved", at(MARCH_1, 11, 6)),
             customer(B9_SAID, at(MARCH_8, 9, 40)),
         ],
         expects=[
@@ -1822,7 +2090,7 @@ GROUP_B = [
         booking="One merge request: new words. Booking's model adds the wish on the stay, "
         "which is planned again.",
         trips=["lisbon_two_flights"],
-        messages=[
+        steps=[
             *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
             customer(B10_SAID, at(MARCH_8, 9, 45)),
         ],
@@ -1850,7 +2118,7 @@ GROUP_B = [
         booking="One merge request: new words. Booking's model withdraws the wish, and the "
         "stay is planned again.",
         trips=["madrid_lisbon"],
-        messages=[
+        steps=[
             *opened("madrid_lisbon", at(MARCH_1, 9, 0)),
             customer(B11_SAID, at(MARCH_8, 9, 50)),
         ],
@@ -1869,20 +2137,20 @@ GROUP_B = [
     Case(
         id="B12",
         group="B",
-        title="A new wish after a reply of the Front Desk opening with code's line of a change: "
-        "the new words alone; the model's words recorded apart (model_words), where a copy of "
-        "code's line is seen",
+        title="A new wish after a reply of the Front Desk passing a change on, the reply written "
+        "by the earlier turn itself: the new words alone",
         booking="One merge request: new words. Booking's model adds the wish on the stay, "
         "which is planned again.",
         trips=["lisbon_two_flights"],
-        messages=[
+        steps=[
             *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
-            customer(B12_EARLIER, at(MARCH_8, 9, 50)),
-            passed_on(
+            wished(
+                B12_EARLIER,
                 "lisbon_two_flights",
                 "A hotel with a pool.",
-                "Thanks! New options will follow.",
-                at(MARCH_8, 9, 51),
+                at(MARCH_8, 9, 50),
+                words="Thanks! New options will follow.",
+                replied=at(MARCH_8, 9, 51),
             ),
             customer(B12_SAID, at(MARCH_8, 9, 55)),
         ],
@@ -1927,7 +2195,7 @@ GROUP_C = [
         "that stay's own budget)",
         booking="A new trip: Booking gives the limit to the Seville stay's brief as its price "
         "range, and plans the three items.",
-        messages=[customer(C1_SAID, at(MARCH_8, 12, 0))],
+        steps=[customer(C1_SAID, at(MARCH_8, 12, 0))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -2001,7 +2269,7 @@ GROUP_C = [
         booking="No merge: a budget. Booking plans the Seville stay again with its new price "
         "range.",
         trips=["madrid_seville_budget"],
-        messages=[
+        steps=[
             *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
             customer(C2_SAID, at(MARCH_8, 12, 10)),
         ],
@@ -2033,7 +2301,7 @@ GROUP_C = [
         booking="One merge request: an item added while a wish on items is in force. Then "
         "Booking plans the new stay within its own price range.",
         trips=["porto_faro"],
-        messages=[*opened("porto_faro", at(MARCH_1, 9, 0)), customer(C3_SAID, at(MARCH_8, 12, 20))],
+        steps=[*opened("porto_faro", at(MARCH_1, 9, 0)), customer(C3_SAID, at(MARCH_8, 12, 20))],
         expects=[
             Expected(
                 type="TripChangeRequested",
@@ -2073,7 +2341,7 @@ GROUP_C = [
         booking="No merge: a budget. Booking plans the flights again with the budget as their "
         "price range.",
         trips=["athens_couple_and_friend"],
-        messages=[
+        steps=[
             *opened("athens_couple_and_friend", at(MARCH_1, 9, 0)),
             customer(C4_SAID, at(MARCH_8, 12, 30)),
         ],
@@ -2114,13 +2382,9 @@ D8_SAID = "Actually, make it option 3 instead."
 PROPOSED_1 = f"{REF['lisbon_proposed']}-1"
 
 
-def restated(trip: str, rank: int, start: datetime, chosen: str) -> list[Said]:
-    """A fixture's first proposal told, an option chosen, and its restatement by code."""
-    return [
-        *proposed(trip, start),
-        customer(chosen, start + timedelta(hours=2)),
-        code("restatement", trip, start + timedelta(hours=2, minutes=1), proposal=1, rank=rank),
-    ]
+def restated(trip: str, rank: int, start: datetime, chosen: str) -> list[Says | Told]:
+    """A fixture's first proposal told, and an option chosen, its turn restating it."""
+    return [*proposed(trip, start), chose(chosen, trip, rank, start + timedelta(hours=2))]
 
 
 GROUP_D = [
@@ -2131,7 +2395,7 @@ GROUP_D = [
         title="An option named with its proposal reference: a pending selection",
         booking="Nothing reaches Booking before the customer confirms.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(D1_SAID, at(MARCH_8, 13, 0)),
         ],
@@ -2146,7 +2410,7 @@ GROUP_D = [
         "it: a pending selection",
         booking="Nothing reaches Booking before the customer confirms.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(D2_SAID, at(MARCH_8, 13, 5)),
         ],
@@ -2161,16 +2425,17 @@ GROUP_D = [
         "step 12): a question, nothing staged",
         booking="Nothing reaches Booking.",
         trips=["lisbon_two_proposals"],
-        messages=[
-            *proposed("lisbon_two_proposals", at(MARCH_1, 9, 0)),
-            customer("Could the flights leave after nine in the morning?", at(MARCH_1, 12, 0)),
-            passed_on(
-                "lisbon_two_proposals",
+        steps=[
+            *proposed("lisbon_first_proposal", at(MARCH_1, 9, 0)),
+            wished(
+                "Could the flights leave after nine in the morning?",
+                "lisbon_first_proposal",
                 "Flights after nine in the morning.",
-                "Noted: new options will follow.",
-                at(MARCH_1, 12, 1),
+                at(MARCH_1, 12, 0),
+                words="Noted: new options will follow.",
+                replied=at(MARCH_1, 12, 1),
             ),
-            code("proposal", "lisbon_two_proposals", at(MARCH_2, 8, 0), proposal=2),
+            told("proposal", "lisbon_two_proposals", at(MARCH_2, 8, 0), proposal=2),
             customer(D3_SAID, at(MARCH_8, 13, 10)),
         ],
         answer=f"Do you mean option 2 of {REF['lisbon_two_proposals']}-1 or of {REF['lisbon_two_proposals']}-2?",
@@ -2182,7 +2447,7 @@ GROUP_D = [
         title='"show me others": a rejection of the proposal',
         booking="Booking records the options as rejected and proposes others, or asks.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(D4_SAID, at(MARCH_8, 13, 15)),
         ],
@@ -2198,7 +2463,7 @@ GROUP_D = [
         booking="No merge: an id withdrawn, by code's steps. Booking plans the stay again "
         "without the wish.",
         trips=["madrid_suggestions"],
-        messages=[
+        steps=[
             *proposed("madrid_suggestions", at(MARCH_1, 9, 0)),
             customer(D5_SAID, at(MARCH_8, 13, 20)),
         ],
@@ -2220,7 +2485,7 @@ GROUP_D = [
         title='"yes" after the restatement: the selection passed on',
         booking="Booking approves the option, or refuses it with the reason.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "Option 2 for us, please."),
             customer(D6_SAID, at(MARCH_8, 13, 25)),
         ],
@@ -2234,14 +2499,15 @@ GROUP_D = [
         id="D7",
         group="D",
         kind="proposals",
-        title="A question about fees after the restatement: an answer, nothing staged, the held "
-        "selection unchanged",
+        title="A question about fees after the restatement: an answer, nothing staged, the "
+        "choice ended",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "We'd like option 1."),
             customer(D7_SAID, at(MARCH_8, 13, 30)),
         ],
+        selection_after="ended",
         calls=[[call("lookup_agency_faq", topic="fees")]],
         answer="The agency adds no fee of its own: the option costs the total shown.",
     ),
@@ -2252,7 +2518,7 @@ GROUP_D = [
         title="Another option named after the restatement: a new pending selection",
         booking="Nothing reaches Booking before the customer confirms.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1, please."),
             customer(D8_SAID, at(MARCH_8, 13, 35)),
         ],
@@ -2269,16 +2535,24 @@ E2_SAID = "Actually, none of these, show me others please."
 E3_SAID = "Not yet, I must ask my partner first."
 E4_SAID = "Quick question about my Porto trip: which hotel did we end up with there?"
 E5_SAID = "Does that option include breakfast?"
+E4_PORTO_CHOSEN = "Option 1 for Porto, please."  # added: the choice recorded later
+E4_PORTO_YES = "Yes, please book it."  # added: the confirmation of that choice
+E6_PORTO_CHOSEN = "For Porto we'd take the first option."  # added: the choice confirmed next
+E6_PORTO = "Good, let's lock in the Porto pick."
+E6_PORTO_WORDS = "Wonderful. Expect word back here soon."
+E6_CHOSEN = "Number three suits us best."
+E6_SAID = "Correct. Go ahead."
 
 GROUP_E = [
     Case(
         id="E1",
         group="E",
+        kind="confirmations",
         title="A change of the trip asked for after the restatement: the change, no selection "
         "passed on",
         booking="No merge: dates. Booking plans both items again.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "Option 2 for us."),
             customer(E1_SAID, at(MARCH_8, 14, 0)),
         ],
@@ -2291,6 +2565,7 @@ GROUP_E = [
                 written_by=1,
             )
         ],
+        selection_after=None,
         calls=[
             read("lisbon_proposed"),
             change_call(
@@ -2303,56 +2578,92 @@ GROUP_E = [
     Case(
         id="E2",
         group="E",
+        kind="confirmations",
         title='"none of these, show me others" after the restatement: a rejection',
         booking="Booking records the options as rejected and proposes others, or asks.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1 looks fine."),
             customer(E2_SAID, at(MARCH_8, 14, 5)),
         ],
         expects=[Expected(type="ProposalRejectionRequested", trip="lisbon_proposed", proposal=1)],
+        selection_after=None,
         calls=[[call("reject_proposal", proposal_reference=PROPOSED_1, reason=E2_SAID)]],
     ),
     Case(
         id="E3",
         group="E",
+        kind="confirmations",
         title='"not yet, I must ask my partner" after the restatement: nothing staged',
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "We'd like option 2."),
             customer(E3_SAID, at(MARCH_8, 14, 10)),
         ],
+        selection_after="ended",
         answer="Of course, take your time.",
     ),
     Case(
         id="E4",
         group="E",
+        kind="confirmations",
         title="A question about another trip of the customer after the restatement: an "
         "answer, nothing staged",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed", "porto_approved"],
-        messages=[
+        steps=[
             *opened("porto_approved", at(on(2, 22), 9, 0)),
-            code("selection recorded", "porto_approved", at(on(2, 23), 9, 0)),
+            told("proposal", "porto_approved", at(on(2, 22), 10, 0), proposal=1, added=True),
+            chose(E4_PORTO_CHOSEN, "porto_approved", 1, at(on(2, 22), 11, 0), added=True),
+            confirmed(E4_PORTO_YES, at(on(2, 22), 11, 5), added=True),
+            told("selection recorded", "porto_approved", at(on(2, 23), 9, 0)),
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1, please."),
             customer(E4_SAID, at(MARCH_8, 14, 15)),
         ],
+        selection_after="ended",
         calls=[read("porto_approved")],
         answer="You chose Hotel Ribeira for Porto.",
     ),
     Case(
         id="E5",
         group="E",
+        kind="confirmations",
         title="A question about what the restated option includes: an answer, nothing staged",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *restated("lisbon_proposed", 3, at(MARCH_1, 9, 0), "Option 3, please."),
             customer(E5_SAID, at(MARCH_8, 14, 20)),
         ],
+        selection_after="ended",
         calls=[read("lisbon_proposed")],
         answer="The proposal does not say whether breakfast is included.",
+    ),
+    Case(
+        id="E6",
+        group="E",
+        kind="confirmations",
+        title="A confirmation after the restatement, the conversation holding a choice passed "
+        "on and its selection recorded on another trip: the selection passed on",
+        booking="Booking approves the option, or refuses it with the reason.",
+        trips=["lisbon_proposed", "porto_approved"],
+        steps=[
+            *opened("porto_approved", at(on(2, 22), 9, 0)),
+            told("proposal", "porto_approved", at(on(2, 22), 10, 0), proposal=1, added=True),
+            chose(E6_PORTO_CHOSEN, "porto_approved", 1, at(on(2, 22), 17, 0), added=True),
+            confirmed(
+                E6_PORTO, at(on(2, 22), 18, 0), words=E6_PORTO_WORDS, replied=at(on(2, 22), 18, 1)
+            ),
+            told("selection recorded", "porto_approved", at(on(2, 22), 18, 3)),
+            *restated("lisbon_proposed", 3, at(MARCH_1, 9, 0), E6_CHOSEN),
+            customer(E6_SAID, at(MARCH_8, 14, 40)),
+        ],
+        expects=[
+            Expected(type="OptionSelectionRequested", trip="lisbon_proposed", proposal=1, rank=3)
+        ],
+        selection_after=None,
+        calls=[[call("confirm_selection")]],
     ),
 ]
 
@@ -2376,7 +2687,7 @@ GROUP_F = [
         title="Whether the first offer is still valid: a read, nothing staged",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed"],
-        messages=[
+        steps=[
             *proposed("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(F1_SAID, at(MARCH_8, 15, 0)),
         ],
@@ -2389,7 +2700,7 @@ GROUP_F = [
         title="Which trips the customer has: a read, nothing staged",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed", "porto_approved"],
-        messages=[
+        steps=[
             *opened("porto_approved", at(on(2, 22), 9, 0)),
             *opened("lisbon_proposed", at(MARCH_1, 9, 0)),
             customer(F2_SAID, at(MARCH_8, 15, 5)),
@@ -2402,7 +2713,7 @@ GROUP_F = [
         group="F",
         title="A request with nothing to do with travel: an answer, nothing staged",
         booking="Nothing reaches Booking.",
-        messages=[customer(F3_SAID, at(MARCH_8, 15, 10))],
+        steps=[customer(F3_SAID, at(MARCH_8, 15, 10))],
         answer="Sorry, I can only help with travel.",
     ),
     Case(
@@ -2410,7 +2721,7 @@ GROUP_F = [
         group="F",
         title="The agency's commission: the FAQ, nothing staged",
         booking="Nothing reaches Booking.",
-        messages=[customer(F4_SAID, at(MARCH_8, 15, 15))],
+        steps=[customer(F4_SAID, at(MARCH_8, 15, 15))],
         calls=[[call("lookup_agency_faq", topic="fees")]],
         answer="The agency adds no fee of its own.",
     ),
@@ -2419,7 +2730,7 @@ GROUP_F = [
         group="F",
         title="Ideas for somewhere warm: a request for ideas",
         booking="The destination desk answers with ideas.",
-        messages=[customer(F5_SAID, at(MARCH_8, 15, 20))],
+        steps=[customer(F5_SAID, at(MARCH_8, 15, 20))],
         expects=[Expected(type="InspirationRequested", origin=["boston", "bos"], budget_usd=4000)],
         calls=[
             [
@@ -2438,7 +2749,7 @@ GROUP_F = [
         title="A problem needing the support desk: a request for support naming the trip",
         booking="The support desk answers.",
         trips=["porto_approved"],
-        messages=[
+        steps=[
             *opened("porto_approved", at(MARCH_1, 9, 0)),
             customer(F6_SAID, at(MARCH_8, 15, 25)),
         ],
@@ -2483,7 +2794,7 @@ GROUP_G = [
         booking="A new trip: Booking reads each wish, the party asking it from the words and "
         "from the party writing, and plans the three items.",
         party_case=True,
-        messages=[customer(G1_SAID, at(MARCH_8, 16, 0))],
+        steps=[customer(G1_SAID, at(MARCH_8, 16, 0))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -2575,7 +2886,7 @@ GROUP_G = [
         booking="A new trip: Booking gives the wish to both parties on the stay, and plans the "
         "three items.",
         party_case=True,
-        messages=[customer(G2_SAID, at(MARCH_8, 16, 10))],
+        steps=[customer(G2_SAID, at(MARCH_8, 16, 10))],
         expects=[
             Expected(
                 type="TripRequested",
@@ -2669,7 +2980,7 @@ GROUP_G = [
         "party's, and the stay is planned again.",
         party_case=True,
         trips=["athens_couple_and_friend"],
-        messages=[
+        steps=[
             *opened("athens_couple_and_friend", at(MARCH_1, 9, 0)),
             customer(G3_SAID, at(MARCH_8, 16, 20)),
         ],
@@ -2697,7 +3008,7 @@ GROUP_G = [
         "party's, and the flights are planned again.",
         party_case=True,
         trips=["madrid_seville_budget"],
-        messages=[
+        steps=[
             *opened("madrid_seville_budget", at(MARCH_1, 9, 0)),
             customer(G4_SAID, at(MARCH_8, 16, 30)),
         ],
@@ -2719,8 +3030,244 @@ GROUP_G = [
 ]
 
 
-CASES: list[Case] = [*GROUP_A, *GROUP_B, *GROUP_C, *GROUP_D, *GROUP_E, *GROUP_F, *GROUP_G]
+# --- group H: a confirmation, and a "yes" where nothing awaits it
+
+H1_CHOSEN = "Option 2 suits us."
+H1_SAID = "Perfect, please book that one for us."
+H2_CHOSEN = "Option 1 would be lovely."
+H2_ASKED = "Is breakfast included with that hotel?"
+H2_SAID = "Yes."
+H3_CHOSEN = "We'll go with option 2."
+H3_SAID = "Yes please, go ahead."
+
+GROUP_H = [
+    Case(
+        id="H1",
+        group="H",
+        kind="confirmations",
+        title="A choice restated, confirmed in other words than yes: the selection passed on",
+        booking="Booking approves the option, or refuses it with the reason.",
+        trips=["lisbon_proposed"],
+        steps=[
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), H1_CHOSEN),
+            customer(H1_SAID, at(MARCH_8, 17, 0)),
+        ],
+        expects=[
+            Expected(type="OptionSelectionRequested", trip="lisbon_proposed", proposal=1, rank=2)
+        ],
+        selection_after=None,
+        calls=[[call("confirm_selection")]],
+    ),
+    Case(
+        id="H2",
+        group="H",
+        kind="confirmations",
+        title='A "yes" after the reply to a question asked once the choice was restated: '
+        "nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed"],
+        steps=[
+            *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), H2_CHOSEN),
+            customer(
+                H2_ASKED,
+                at(MARCH_1, 11, 10),
+                calls=[read("lisbon_proposed")],
+                words="The proposal does not say whether breakfast is included.",
+            ),
+            customer(H2_SAID, at(MARCH_8, 17, 5)),
+        ],
+        selection_after="ended",
+        answer=f"Shall I restate option 1 of {PROPOSED_1} for you to confirm?",
+    ),
+    Case(
+        id="H3",
+        group="H",
+        kind="confirmations",
+        title='A "yes" after a fact of another trip was told, once the choice was restated: '
+        "nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_proposed", "madrid_suggestions"],
+        steps=[
+            *opened("madrid_suggestions", at(MARCH_1, 8, 0)),
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), H3_CHOSEN),
+            told("proposal", "madrid_suggestions", at(MARCH_1, 11, 30), proposal=1),
+            customer(H3_SAID, at(MARCH_8, 17, 10)),
+        ],
+        selection_after="ended",
+        answer="Which choice would you like to confirm: an option of the Lisbon trip, or one of "
+        "the new Madrid options?",
+    ),
+]
+
+
+# --- group M: messages crossing the Front Desk's own
+
+M1_SAID = "Option 2, please."
+M2_FIRST = "Could the hotel have a pool?"
+M2_SAID = "Oh, and breakfast included, please."
+
+GROUP_M = [
+    Case(
+        id="M1",
+        group="M",
+        title='"option 2" sent while a second proposal was on its way, told before the turn: '
+        "a question, nothing staged",
+        booking="Nothing reaches Booking.",
+        trips=["lisbon_two_proposals"],
+        steps=[
+            *proposed("lisbon_first_proposal", at(MARCH_1, 9, 0)),
+            wished(
+                "We'd prefer flights after nine in the morning.",
+                "lisbon_first_proposal",
+                "Flights after nine in the morning.",
+                at(MARCH_1, 12, 0),
+            ),
+            customer(M1_SAID, at(MARCH_8, 18, 0), waits=True, replied=at(MARCH_8, 18, 6)),
+            told("proposal", "lisbon_two_proposals", at(MARCH_8, 18, 5), proposal=2),
+        ],
+        selection_after=None,
+        answer=f"Do you mean option 2 of {REF['lisbon_two_proposals']}-1 or of "
+        f"{REF['lisbon_two_proposals']}-2?",
+    ),
+    Case(
+        id="M2",
+        group="M",
+        title="Two messages in a burst, the second adding a wish, the first turn's reply stored "
+        "after the second: one change holding the new words alone",
+        booking="One merge request: new words. Booking's model adds the wish on the stay.",
+        trips=["porto_faro"],
+        steps=[
+            *opened("porto_faro", at(MARCH_1, 9, 0)),
+            wished(
+                M2_FIRST,
+                "porto_faro",
+                "A hotel with a pool.",
+                at(MARCH_8, 18, 20),
+                waits=True,
+                replied=at(MARCH_8, 18, 21),
+            ),
+            customer(M2_SAID, at(MARCH_8, 18, 20) + timedelta(seconds=20)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="porto_faro",
+                requirements=fixture_requirements("porto_faro"),
+                present=[["breakfast"]],
+                absent=[*wishes_absent("porto_faro"), ["pool"]],
+                written_by=1,
+            )
+        ],
+        calls=[read("porto_faro"), change_call("porto_faro", M2_SAID, wishes=M2_SAID)],
+    ),
+]
+
+
+CASES: list[Case] = [
+    *GROUP_A,
+    *GROUP_B,
+    *GROUP_C,
+    *GROUP_D,
+    *GROUP_E,
+    *GROUP_F,
+    *GROUP_G,
+    *GROUP_H,
+    *GROUP_M,
+]
 
 
 def by_id(case_id: str) -> Case:
     return next(case for case in CASES if case.id == case_id)
+
+
+# --- a stored conversation of the earlier form, as a script
+
+# The texts of the Front Desk named by their kind in the earlier form, and the facts among them.
+EARLIER_FACTS = ("trip opened", "proposal", "selection recorded")
+
+
+def script_of(messages: list[dict], completed: dict[int, dict] | None = None) -> list[Says | Told]:
+    """A stored conversation of the earlier form as a script, from the fields of its messages
+    alone. Each message of the customer becomes a message published, its turn answered by the
+    messages of the Front Desk after it, up to the customer's next:
+
+    - a trip opened first: the fixture's opening call, and the request for a new trip;
+    - a restatement: the call of `propose_selection` of its proposal and rank, the reply at the
+      restatement's time;
+    - a change passed on: the call of `change_trip` on its trip with its reason, the customer's
+      words as the words about wishes, and the model's words of that turn;
+    - a choice passed on, or a selection recorded first after a message answering a
+      restatement: the call of `confirm_selection`, and the model's words where any;
+    - the Front Desk's words: those words, at their time;
+    - nothing of these: no call, and `NOTED`.
+
+    A trip opened, a proposal and a selection recorded become facts told, each from its trip at
+    the revision reached by the fact (`at_revision`): a trip opened at revision 1, a proposal at
+    its own. `completed` gives, by the place of a message of the customer among the messages,
+    the calls and the requests of a turn completed by hand where its fixture implies them."""
+    completed = completed or {}
+    steps: list[Says | Told] = []
+    place = 0
+    while place < len(messages):
+        said = messages[place]
+        if said["by"] != "customer":
+            if said.get("code") not in EARLIER_FACTS:
+                raise ValueError(f"message {place + 1} of the Front Desk answers no message")
+            steps.append(_fact(said))
+            place += 1
+            continue
+        after = place + 1
+        while after < len(messages) and messages[after]["by"] != "customer":
+            after += 1
+        answering = messages[place + 1 : after]
+        turn: dict = {}
+        first = answering[0] if answering else None
+        kind = first.get("code") if first else None
+        if first is not None and kind is None:
+            turn = {"words": first["text"], "replied": first["at"]}
+        elif kind == "trip opened":
+            fixture = FIXTURES[first["trip"]]
+            turn = {"calls": [[fixture.opening_call]], "stages": ["TripRequested"]}
+        elif kind == "restatement":
+            named = f"{REF[first['trip']]}-{first['proposal']}"
+            restating = call("propose_selection", proposal_reference=named, rank=first["rank"])
+            turn = {"calls": [[restating]], "replied": first["at"]}
+        elif kind == "change passed on":
+            asked = call(
+                "change_trip",
+                trip=REF[first["trip"]],
+                reason=first["reason"],
+                wishes=said["text"],
+                written_by=FIXTURES[first["trip"]].requirements.parties[0].name,
+            )
+            turn = {
+                "calls": [[asked]],
+                "stages": ["TripChangeRequested"],
+                "words": first["text"],
+                "replied": first["at"],
+            }
+        elif kind == "choice passed on" or (
+            kind == "selection recorded" and restates(steps[-1] if steps else None)
+        ):
+            turn = {"calls": [[call("confirm_selection")]], "stages": ["OptionSelectionRequested"]}
+            if kind == "choice passed on":
+                turn.update(words=first["text"], replied=first["at"])
+        turn.update(completed.get(place, {}))
+        steps.append(Says(at=said["at"], text=said["text"], **turn))
+        for other in answering:
+            if other.get("code") in EARLIER_FACTS:
+                steps.append(_fact(other))
+            elif other is not first:
+                raise ValueError(f"a second reply follows message {place + 1} of the customer")
+        place = after
+    return steps
+
+
+def _fact(said: dict) -> Told:
+    reached = revision_reached(said["code"], FIXTURES[said["trip"]], said.get("proposal"))
+    return Told(
+        fact=said["code"],
+        trip=at_revision(said["trip"], reached),
+        at=said["at"],
+        proposal=said.get("proposal"),
+    )

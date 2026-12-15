@@ -547,8 +547,10 @@ def test_every_new_field_is_required_or_null():
     ]
     for cls, name in required:
         assert cls.model_fields[name].is_required(), (cls.__name__, name)
-    for cls in (TripRequested, TripChangeRequested):
-        field = cls.model_fields["written_by"]
+    optional = [(TripRequested, "written_by"), (TripChangeRequested, "written_by")]
+    optional.append((TripActionRefused, "request_type"))
+    for cls, name in optional:
+        field = cls.model_fields[name]
         assert not field.is_required() and field.default is None and field.default_factory is None
 
 
@@ -565,6 +567,40 @@ def test_a_request_with_no_writer_has_the_keys_of_06aff02():
         "customer_id",
     }
     assert data_of(request.model_copy(update={"written_by": 2}))["written_by"] == 2
+
+
+REQUESTS_ABOUT_A_TRIP = [
+    event_types.OPTION_SELECTION_REQUESTED,
+    event_types.PROPOSAL_REJECTION_REQUESTED,
+    event_types.TRIP_CHANGE_REQUESTED,
+]
+
+
+@pytest.mark.parametrize("request_type", REQUESTS_ABOUT_A_TRIP)
+def test_a_refusal_names_the_type_of_the_request_refused(request_type):
+    refusal = TripActionRefused(**TRIP, reason="trip QX5V9L is approved", request_type=request_type)
+    assert data_of(refusal) == {
+        **TRIP,
+        "reason": "trip QX5V9L is approved",
+        "request_type": request_type,
+    }
+
+
+@pytest.mark.parametrize(
+    "request_type",
+    [event_types.TRIP_REQUESTED, event_types.TRIP_CHANGED, "TripChangeRequested", "change"],
+)
+def test_a_refusal_names_only_one_of_the_three_requests_about_a_trip(request_type):
+    with pytest.raises(ValidationError):
+        TripActionRefused(**TRIP, reason="refused", request_type=request_type)
+
+
+def test_a_refusal_published_before_the_type_still_validates():
+    """The data of a refusal as published at 26d699b, with no `request_type`."""
+    before = {"trip_id": 42, "customer_id": 1, "reason": "trip QX5V9L is approved"}
+    refusal = TripActionRefused.model_validate(before)
+    assert refusal.request_type is None
+    assert data_of(refusal) == before
 
 
 def test_a_wish_names_its_id_its_words_its_parties_where_it_applies_and_its_strength():

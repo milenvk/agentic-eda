@@ -42,6 +42,12 @@ def pytest_sessionfinish(session):
 
 ANNA = {"customer_id": 1, "web_account_id": "anna", "full_name": "Anna Morales"}
 DAVID = {"customer_id": 2, "web_account_id": "david", "full_name": "David Chen"}
+# The Front Desk's label for each source of a quoted part, in a record's whole text.
+SOURCES = {
+    "booking_desk": "From the booking desk",
+    "destination_desk": "From the destination desk",
+    "support_desk": "From the support desk",
+}
 
 
 class Stored:
@@ -55,8 +61,11 @@ class Stored:
         id = await self.customers.create(f"seed:customer:{document['web_account_id']}")
         await self.customers.commit(id, document, 0, f"seed:customer:{document['web_account_id']}")
 
-    async def message(self, customer_id: int, seq: int, direction: str, content: str) -> None:
-        """One stored message, with the fields of the Front Desk's `Message`."""
+    async def message(
+        self, customer_id: int, seq: int, direction: str, content: str, **fields
+    ) -> None:
+        """One stored message, with the fields of the Front Desk's `Message`: those of its kind,
+        given in `fields`, or none, as a row stored before `kind`."""
         id = await self.messages.create(f"message-{len(self.messages.rows) + 1}")
         document = {
             "customer_id": customer_id,
@@ -66,8 +75,29 @@ class Stored:
             "direction": direction,
             "content": content,
             "correlation_id": f"workflow-{seq}",
+            **fields,
         }
         await self.messages.commit(id, document, 0, f"message-{id}")
+
+    async def said(self, customer_id: int, seq: int, words: str) -> None:
+        """The customer's words."""
+        await self.message(customer_id, seq, "inbound", words, kind="customer")
+
+    async def agent(self, customer_id: int, seq: int, words: str, *sent: dict) -> None:
+        """The model's words of a turn, with each request sent by the turn."""
+        await self.message(customer_id, seq, "outbound", words, kind="agent", sent=list(sent))
+
+    async def record(self, customer_id: int, seq: int, parts: list[dict], **fields) -> None:
+        """A record written by code, its text the parts as the Front Desk joins them."""
+        content = "\n".join(
+            part["text"]
+            if part["quoted_from"] is None
+            else f"{SOURCES[part['quoted_from']]}: {part['text']}"
+            for part in parts
+        )
+        await self.message(
+            customer_id, seq, "outbound", content, kind="record", parts=parts, **fields
+        )
 
 
 class RecordedRelay(InMemoryLiveRelay):

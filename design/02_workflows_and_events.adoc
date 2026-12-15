@@ -50,8 +50,11 @@ ch 5 (`06_customer_relations.adoc`).
    across turns, and when the trip requirements are complete its tool sends
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
    the parties, the items with their dates and optional windows, the budgets, and the
-   preferences in the parties' words) alongside the reply (`ChatFrontDeskSent`,
-   `EmailFrontDeskSent`, or `SmsFrontDeskSent`). Its causation id is the event that activated
+   preferences in the parties' words) alongside the turn's entries, each customer-facing
+   entry announced by its own `ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`:
+   the model's words, holding the fields of each request sent (the desk, the request, the
+   reference, and the event's type and id), and any record of the turn. No record is written
+   for a request passed on by a tool. Its causation id is the event that activated
    the turn, and its partition key is `customer_id`: no trip exists yet, so the customer is the subject, and
    one customer's requests reach the Booking agent one at a time, in order. When
    `booking.TripCreated` arrives, `FrontDesk` tells the customer on the channel of the
@@ -165,7 +168,7 @@ ch 5 (`06_customer_relations.adoc`).
    requirements it answers. Approving any option plans nothing, a tradeoff included; a change
    of requirements, the customer's own or a suggestion taken, plans again the items whose
    brief changed, and no other.
-6. **The customer sees the options** [4]. `FrontDesk` stores its outbound message as a state
+6. **The customer sees the options** [4]. `FrontDesk` stores a record of the fact as a state
    and delivers the options with their offers' validity, what each gives up, and the proposal
    reference on the channel of the customer's message that started the workflow
    (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus
@@ -183,9 +186,11 @@ ch 5 (`06_customer_relations.adoc`).
    SMS, the Front Desk's model reads the customer's message and calls a tool; Python fills
    the customer, turns a trip reference and a proposal reference into the trip and the
    proposal's number, reads the revision from `TripsView`, and composes whole requirements
-   from typed deltas (`06_customer_relations.adoc`). A selection is restated first, and
-   `booking.OptionSelectionRequested` (`trip_id`, `customer_id`, `proposal`, `rank`) is sent only when the
-   customer's next message confirms it, under conditions enforced in code. A rejection is
+   from typed deltas (`06_customer_relations.adoc`). A selection is set first as the pending
+   selection, a state of the `Customer` changed by code alone, and restated in a record of the
+   choice awaiting; `booking.OptionSelectionRequested` (`trip_id`, `customer_id`, `proposal`, `rank`) is
+   sent only when the customer's next message confirms it on that state, and any later
+   customer-facing entry or a newer choice ends it, told in a record. A rejection is
    sent as `booking.ProposalRejectionRequested` (`proposal`, the customer's reason), and a change, or a
    suggestion taken, as `booking.TripChangeRequested` (the whole revised requirements,
    the revision read when they were composed, and the reason). In ch 3 the demo script writes
@@ -202,7 +207,8 @@ ch 5 (`06_customer_relations.adoc`).
    in code, after two guards (the requester is the trip's customer, and the trip is not
    approved, except for a change, which reopens an approved trip);
    every refusal of its own, the guards included, is `booking.TripActionRefused`
-   (the requester's `customer_id` and the reason):
+   (the requester's `customer_id`, the reason, and `request_type`, the type of the request
+   refused):
    - `OptionSelectionRequested`: `booking.ItineraryApproved` (the proposal's number and reference, the
      chosen option's rank, and the revision now in force, since choosing a past proposal puts
      its requirements back in force), from any proposal on the trip. A selection of an option
@@ -450,7 +456,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | `booking.ItineraryApproved` (the proposal's number and reference, rank, revision),
   `booking.ProposalRejected` (the proposal's number, reason), `booking.TripChanged` (the
   requirements, revision, reason), or `booking.TripActionRefused` (the requester's
-  `customer_id`, reason)
+  `customer_id`, reason, and `request_type`, the type of the request refused)
 | Booking agent, the Trip's operations in code (`approve`, `reject`, `change`)
 | approval: `FrontDesk`, Policy Gate from ch 8, reservation step from ch 7, Observer;
   rejection and change: Observer, audit; refusal: `FrontDesk`, audit
@@ -1005,11 +1011,11 @@ Conventions:
 4+e| customer: registered customer accounts, channels, and `FrontDesk` deliveries (W1, W2, S2)
 | ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `ChatCustomerReceived`), Observer, audit | ch 4
 | ChatCustomerReceived | Front Desk, in the activation that stores a customer's chat message, with no model; internal to the Front Desk; keyed by `customer_id`, carrying `customer_id` and the stored message's `seq`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), audit | ch 4
-| ChatFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, and `text` | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
+| ChatFrontDeskSent | Front Desk, one for each customer-facing entry stored on chat, carrying `customer_id`, `seq`, `text`, and optional `kind` (`agent` or `record`) | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
 | EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
-| EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, and optional `in_reply_to` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
+| EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, optional `in_reply_to`, `kind`, and `sent` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
 | SmsCustomerSent | `SmsChannel`, registered E.164 phone text published directly onto `customer` (`customer_id`) | Front Desk, Observer, audit | ch 5
-| SmsFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_phone`, and `text` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
+| SmsFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_phone`, `text`, `kind`, and `sent` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item
@@ -1029,7 +1035,7 @@ Conventions:
 | ProposalRejected | Booking agent, naming the `proposal`, with the customer's `reason`; published for others to read, in the activation that goes on to a new proposing turn | Observer, audit | ch 3
 | TripChanged | Booking agent, with the `requirements` as they now stand, their `requirements_revision`, `wishes` (the list in force after code's steps and the merge, of the shape of `TripCreated`'s; empty when none is in force), and the customer's `reason`; published together with the plan requests caused by the change, their sibling | Observer, audit | ch 3
 | ClarificationRequested | Booking agent, when no combination is valid, when the proposing turn asks instead of proposing after a rejection, when nothing further is left to propose, when code computed no combination for the turn, or on `PlanningTimedOut` (ch 8, with the cause `nothing found`, naming in `items` the items whose request was not answered, and the reason "the planner did not answer in time" in the question, where an answered item with no alternative carries planning's `unavailable_reason`): the `requirements_revision`, a `cause` filled by code (one of `nothing found`, `dates do not meet`, `firm budget not met`, `nothing further found`), the `items` concerned by number, the `question`, and `suggestions`, of the same shape as `ProposalReady`'s, each carrying the requirements computed for it (a list of none is allowed); no cap on questions. The event is the trip's question in general: it also answers a request with unclear or inconsistent requirements, a case raised by no step of ch 3 | Front Desk (delivers on originating channel), audit | ch 3
-| TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, a selection or a rejection on an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force, withdrawing an id not in force, or failing the checks; carrying the requester's `customer_id` and the `reason` | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
+| TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, a selection or a rejection on an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force, withdrawing an id not in force, or failing the checks; carrying the requester's `customer_id`, the `reason`, and `request_type`, the type of the request refused (`booking.OptionSelectionRequested`, `booking.ProposalRejectionRequested`, or `booking.TripChangeRequested`), set by every refusal and optional on the contract, so a refusal published before the field still validates | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
 | RateNegotiationRequested | Booking agent, in the activation that starts the reservation step: one per stay item of the accepted option, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
 | RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
 | FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per ticket of a flights item, naming the ticket's journeys, its airline, and the airline's order; holds with an expiry | Rental Car agent, Observer | ch 7

@@ -68,3 +68,16 @@ async def settle() -> None:
     """Let every task of the loop run until each one waits."""
     for _ in range(20):
         await asyncio.sleep(0)
+
+
+async def frames_of(relay, *seqs: int) -> list[dict]:
+    """The frames reaching Anna's socket for the `seq`s signalled on the relay, in that order."""
+    async with Socket("anna") as socket:
+        assert (await socket.received())["type"] == "websocket.accept"
+        for seq in seqs:
+            await relay.publish("chat:1", {"seq": seq})
+        await settle()
+        frames = []
+        while not socket.nothing_more():
+            frames.append(await socket.frame())
+    return frames

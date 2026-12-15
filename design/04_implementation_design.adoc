@@ -755,7 +755,11 @@ model an adapter concern. The activator owns five things.
   is logged and raised as a `PoisonPill`, which the adapter acknowledges until a cap is set
   and dead-letters from ch 10, and it never reaches the handler; an event about a state
   missing from the store is the same `PoisonPill`. Outbound: the same
-  contract on every publish, and the `partitionkey` of a class declaring `order_per`.
+  contract on every publish, and the `partitionkey` of a class declaring `order_per`. A
+  pattern added to a field of a published contract, as on the codes of the shared contracts
+  (a city, an airport, a currency, a carrier, a flight number), is a tightening and not an
+  addition: an event published before it, or a state stored before it, holding a value refused
+  by the pattern fails its validation, so a volume written by an earlier build is started anew.
 * **How an agent is hosted, and how it states a fact.** The activator is a library, never a
   competing host, and the agent never learns that a broker exists. Its developer writes the
   agent as the framework's own documentation would have it, plus two declarations of
@@ -1081,8 +1085,10 @@ model an adapter concern. The activator owns five things.
   or a custom handler coroutine dispatching conversational LLM turns and deterministic zero-LLM
   turns (`FrontDesk`, ch 4)
 | the events handed to `eda.activation().answer(*facts)` (staged cross-context open-host requests
-  plus outbound `*FrontDeskSent` or `PreferencesUpdated` events, the reply opening with code's
-  line for each request staged), else `result.output` validated against `produces`; a PydanticAI tool
+  plus outbound `*FrontDeskSent` or `PreferencesUpdated` events, one `*FrontDeskSent` for each
+  customer-facing entry of the turn: the model's words, holding the fields of each request
+  sent, and any record written by code), else `result.output` validated against `produces`; a
+  PydanticAI tool
   calling `answer` once in its activation stays valid
 
 | CrewAI

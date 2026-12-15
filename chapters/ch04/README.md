@@ -9,8 +9,9 @@ turn. So the message is in the store before any model reads it, and a turn answe
 message only. A turn crossing into the booking context publishes one of booking's typed
 requests, written by the tools' code from the trip read in TripsView, so the Booking agent of
 chapter 3 reads no conversation and runs unchanged. A selection is restated by code and
-confirmed by the customer's next message, under conditions checked in code. Booking's facts
-come back to the customer under their own types, each told on the chat by code's own text.
+confirmed by the customer's next message, on a pending selection set, sent and ended by code
+alone, each change told in a record. Booking's facts come back to the customer under their own
+types, each told on the chat by code's own text.
 
 Components in play: Kafka, PostgreSQL, the chat channel
 ([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the
@@ -24,7 +25,11 @@ requests, and nothing answers them yet.
 Where to read the code, in the chapter's order:
 
 - [chat_channel/app.py](../../components/chat_channel/chat_channel/app.py): the four routes,
-  the event published for a customer's message, and the socket; and
+  the event published for a customer's message, the socket, and the frame of an entry, built
+  from the stored row's fields with no event in it;
+  [page.py](../../components/chat_channel/chat_channel/page.py), the chat page, placing each
+  entry by its kind, a record's quoted parts apart, and a marker for each request sent, from a
+  table of its own; and
   [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
   a message's `seq` to the replica holding the customer's socket.
 - [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
@@ -35,10 +40,13 @@ Where to read the code, in the chapter's order:
   twelve tools; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
   requirements of a new trip or of a change composed by code, and
-  [selection.py](../../components/front_desk/front_desk/selection.py), the restatement and
-  the four conditions of a confirmation.
-- [front_desk/notifications.py](../../components/front_desk/front_desk/notifications.py):
-  code's text for each fact told to the customer.
+  [selection.py](../../components/front_desk/front_desk/selection.py), the pending selection:
+  the turn's one variable of it, and its three transitions, set, sent and ended.
+- [front_desk/records.py](../../components/front_desk/front_desk/records.py): the records
+  written by code (a fact told, a choice awaiting, sent or ended, a turn at its limit) and the
+  fields of each request sent; with
+  [notifications.py](../../components/front_desk/front_desk/notifications.py), code's text for
+  each fact told to the customer, each free text of the fact a part of its own.
 - [prompts/front_desk.v1.md](../../components/front_desk/front_desk/prompts/front_desk.v1.md):
   the Front Desk's prompt.
 - [trips_view/app.py](../../components/trips_view/trips_view/app.py): the trips, read-only,
@@ -150,26 +158,45 @@ Observe in the watch terminal. What every run shows:
    `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
    the model calls `request_trip` with the parties, the items, the budget, and Anna's own words
    about her wishes, and the tool's code numbers the parties and the items and stages
-   `booking.TripRequested`. The reply is stored, then published as
-   `customer.ChatFrontDeskSent`, and the request after it. `demo-1` prints the request's card,
-   then its parties, Anna's words as sent and the party writing them.
+   `booking.TripRequested`. The model's words are stored as the turn's entry, holding the
+   fields of the request sent (its desk, the request, and its event's id), then published as
+   `customer.ChatFrontDeskSent`, and the request after it. No line of code's tells the
+   request. `demo-1` prints the request's card, then its parties, Anna's words as sent and the
+   party writing them, and the model's words under `The front desk writes:`, every line of
+   them indented. Under them, at the start of the line, stand the label `The requests sent:`
+   and the marker `[Sent to the booking desk: a request for a new trip]`. The script writes the
+   marker from the entry's fields, as the chat page does, and hands the entry to the customer's
+   model in the same form. Only the script writes at the start of a line, so words of the model
+   copying a marker stand indented, as words.
 3. `booking-agent-1` reads the wishes in its scoping turn and publishes `booking.TripCreated`
    with the trip reference, and a `planning.PlanRequested` for each item. The Front Desk tells
-   the trip on the chat, in code's words: `Your trip is open, under the reference ...`, then
-   the wishes as the Booking agent read them, each with the parties asking it, where it
-   applies, and its strength where it is a must or nice to have. `demo-1` prints the message
-   under `The agency writes:`, and the list of wishes under the card of `booking.TripCreated`.
+   the trip on the chat in a record written by code: `Your trip is open, under the reference
+   ...`, then the wishes as the Booking agent read them, each with where it applies, its
+   strength where it is a must or nice to have, and the parties asking it. Each text carried
+   in the Booking agent's fact (a wish's words, a party's name) stands on a line of its own,
+   after `From the booking desk:`, while an item's city and airports, held by the contract to
+   their codes, stand in code's own line. `demo-1` prints the record under
+   `The agency's record:`, chosen by the entry's kind and never by its words, and the list of
+   wishes under the card of `booking.TripCreated`.
 4. `planner-1` plans the items, `booking-agent-1` proposes, and the Front Desk tells
    `booking.ProposalReady`: each option with its picks under their items' numbers, its total,
-   the wishes not met, and any soft limit passed, under the proposal's reference. The answers
-   of the two items may arrive at once, and `booking-agent-1` then logs `the commit for
+   the wishes not met, and any soft limit passed, under the proposal's reference. The codes
+   and the values of a supplier's offer (a hotel, a city, an airport, a flight, a room, a rate
+   plan and its terms, each amount's currency) stand in code's own lines; an option's label and
+   rationale stand on lines of their own, after `From the booking desk:`. The answers of the
+   two items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5.
-5. Anna names an option of the proposal. The model calls `propose_selection`, and the turn's
-   reply is code's restatement of the option, with the sentence `Answer yes in your next
-   message to pass this choice on to the booking desk`: nothing is sent to booking yet.
+5. Anna names an option of the proposal. The model calls `propose_selection`, and code stores a
+   record of the choice awaiting, restating the option, with the sentence `Answer yes in your
+   next message to pass this choice on to the booking desk`, before the model's words, and
+   holds the option as the pending selection: nothing is sent to booking yet. Any later entry
+   of the agency before Anna's yes, a question answered or a fact told, ends the choice in a
+   record (`No longer awaiting your yes: ...`), and Anna names the option again.
 6. Anna answers yes in a message of its own. The model calls `confirm_selection`, and the
-   tool's code checks the four conditions and stages `booking.OptionSelectionRequested`.
+   tool's code finds the pending selection's record stored before Anna's message and stages
+   `booking.OptionSelectionRequested`, told in a record (`Passed on to the booking desk: your
+   choice of option ...`) before the model's words.
    `booking-agent-1`
    answers `booking.ItineraryApproved`, the Front Desk tells it (`Your selection is recorded`),
    and `demo-1` prints a green ✔ with the seconds and the messages of the run.
@@ -229,9 +256,12 @@ Observe in the watch terminal:
    `customer.ChatCustomerReceived`; for the second it logs `FrontDesk already handled` with
    the event's id: the commit storing a message records the event's id against the customer, so
    the second delivery finds it handled.
-3. One turn runs and one reply is published. `demo-redelivered-1` prints the reply, waits
-   five seconds more, and prints the counts of the workflow: two deliveries, one
-   `customer.ChatCustomerReceived`, and one reply. Any other count ends the act with an error.
+3. One turn runs, and its words are published as one entry of kind `agent`.
+   `demo-redelivered-1` prints them, waits five seconds more, and prints the counts of the
+   workflow: two deliveries, one `customer.ChatCustomerReceived`, and one reply of the front
+   desk. A reply is counted by the `kind` of each `customer.ChatFrontDeskSent`: a turn setting
+   or ending a choice publishes a record beside its words, and the record is no reply. Any
+   other count ends the act with an error.
 
 ## Act 4: another customer's trip
 
@@ -249,8 +279,10 @@ Observe in the watch terminal:
 2. `front-desk-1` runs David's turn. A tool converts a reference only among the trips of the
    customer writing, read from TripsView in code, so its answer to the model is `No trip of this
    customer has the reference ...`, and the model tells David so.
-3. `demo-other-trip-1` prints the reply, waits five seconds more, and prints that no request of
-   the workflow reached booking: nothing about Anna's trip was sent for David.
+3. `demo-other-trip-1` waits for the front desk's words of the turn, then prints every entry of
+   the turn, read from the chat channel's route as the page reads it: the words stand with no
+   marker under them, since the turn sent nothing. It waits five seconds more, and prints that
+   no request of the workflow reached booking: nothing about Anna's trip was sent for David.
 
 ## A conversation by hand
 
@@ -259,7 +291,14 @@ Open `http://localhost:8000` in a browser to write as Anna, and
 customer's latest fifty messages, the acts' messages among them, and nothing of the events: the
 watch terminal shows those. The page
 orders the messages by their `seq`, since the agency's messages of one customer may be
-published out of order.
+published out of order. Each entry stands in the element of its kind, read from a field of the
+stored row: the customer's words, the front desk's words, or a record written by code. A
+record's text from another desk (an option's label, a wish's words) stands in a quoted block of
+its own under `From the booking desk`, and under the front desk's words a green line marks each
+request sent by the turn, such as `Sent to the booking desk: a change of trip QFREML`, written
+by the page from the request's fields. The model writes none of these: words of the model
+reading like a record or a marker stand in the front desk's element on the page, and indented
+under `The front desk writes:` in the watch terminal, with no marker under them in either.
 
 ## Two more paths, in the integration gate
 
@@ -283,12 +322,15 @@ no token record. Chapter 11 weighs cost and time against each other.
 
 ## What the design does not do
 
-- **A "yes" sent in the moment between the restatement being saved and being shown** still
-  confirms. The fourth condition asks that the message be stored after the restatement, its
-  `seq` above the restatement's, and received at the chat channel after the restatement was
-  saved. The order of storing is exact; the two times come from two clocks, the chat channel's
-  and the Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that
-  may differ.
+- **A "yes" sent in the moment between the record of the choice awaiting being saved and being
+  shown** still confirms. A choice is sent only for a message stored after its record, its
+  `seq` above the record's, and received at the chat channel after the record was saved. The
+  order of storing is exact; the two times come from two clocks, the chat channel's and the
+  Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that may
+  differ.
+- **A question between the choice and the yes costs a round.** Any entry of the agency after
+  the record of the choice awaiting ends the choice, a reply to a question among them, so the
+  customer names the option again. The record of its ending tells the customer so.
 - **A message stored with its `customer.ChatCustomerReceived` lost** after the commit stays
   stored and unanswered: the delivery again finds the message handled, and no turn runs.
   Chapter 8's outbox closes the gap.
@@ -299,8 +341,8 @@ no token record. Chapter 11 weighs cost and time against each other.
   yet: the components answering them are not built in this chapter.
 - **One budget over several chosen items, one of them new,** is stated in a later message: a
   new item has no number until its request is sent.
-- **A budget left with nothing to cover by a removal** leaves with that removal, and the reply
-  says so.
+- **A budget left with nothing to cover by a removal** leaves with that removal, and the tool's
+  answer says so, for the model to tell the customer.
 - **A removal leaving two budgets on the same items** is refused by the Booking agent, whatever
   the two budgets, and cannot be made in a conversation: no words drop a budget.
 - **A stay touching the flights at either end** is widened only through the flights, and its
@@ -395,8 +437,9 @@ no API key, and no `.env`:
 ```
 
 The Front Desk's suite runs its activations through the activator on the in-memory broker and
-stores, with a scripted model: each tool, the restatement and the four conditions, the
-requests composed, the facts told, and a turn at its limit. The chapter's own suite tests the
+stores, with a scripted model: each tool, the pending selection over every sequence of the
+two selection tools in a turn and of turns, facts and failures across turns, the requests
+composed, the facts told, and a turn at its limit. The chapter's own suite tests the
 compose files and the demo's scripts, the customer's loop among them with a stand-in for its
 model and for the chat channel, in its four endings.
 

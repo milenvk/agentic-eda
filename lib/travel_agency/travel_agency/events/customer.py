@@ -8,6 +8,8 @@ copy of another context's fact: the Front Desk reads booking's, destination's an
 facts under their own types.
 """
 
+from typing import Literal
+
 from pydantic import Field
 
 from agentic_eda.contracts import EventContract, event
@@ -15,6 +17,22 @@ from agentic_eda.contracts import EventContract, event
 from ..event_types import CHAT_CUSTOMER_RECEIVED, CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
 
 SEQ = Field(description="The message's position in the customer's conversation, counted from 1.")
+
+# The values of a request sent by a staging tool of the Front Desk, held on the turn's entry and
+# written as a marker by a channel: the desk receiving it, and the request. Read by the Front Desk
+# for its entries and by the chat channel for its page's table of markers.
+Desk = Literal["booking_desk", "destination_desk", "support_desk"]
+RequestSent = Literal[
+    "new_trip", "trip_change", "suggestion_taken", "proposal_rejection", "ideas", "help"
+]
+SENT_TO: dict[RequestSent, Desk] = {
+    "new_trip": "booking_desk",
+    "trip_change": "booking_desk",
+    "suggestion_taken": "booking_desk",
+    "proposal_rejection": "booking_desk",
+    "ideas": "destination_desk",
+    "help": "support_desk",
+}
 
 
 @event(CHAT_CUSTOMER_SENT, order_per="customer_id")
@@ -41,9 +59,15 @@ class ChatCustomerReceived(EventContract):
 
 @event(CHAT_FRONT_DESK_SENT, order_per="customer_id")
 class ChatFrontDeskSent(EventContract):
-    """The Front Desk stored a message for the customer on the web chat: a turn's reply, a
-    restatement, or a fact told on chat. One event for each stored message."""
+    """The Front Desk stored an entry for the customer on the web chat: a record written by
+    code, or the model's words of a turn. One event for each customer-facing entry stored."""
 
-    customer_id: int = Field(description="The customer receiving the message.")
+    customer_id: int = Field(description="The customer receiving the entry.")
     seq: int = SEQ
-    text: str = Field(description="The message as stored.")
+    text: str = Field(description="The entry's whole text, as stored.")
+    kind: Literal["agent", "record"] | None = Field(
+        default=None,
+        description="The entry's author: the model's words (agent), or a record written by "
+        "code. None on an event published before the field. A reader takes the rest of the "
+        "entry from the stored row, by `seq`.",
+    )

@@ -36,6 +36,7 @@ from dataclasses import astuple, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 
+from agentic_eda.contracts import binding_of
 from agentic_eda.state import Refused
 from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr
 from travel_agency.events.booking import (
@@ -1538,9 +1539,14 @@ class Trip(BaseModel):
         request: TripChangeRequested | OptionSelectionRequested | ProposalRejectionRequested,
         reason: str,
     ) -> TripActionRefused:
-        """A refusal of a request, sent to the customer asking."""
+        """A refusal of a request, sent to the customer asking and naming the type of the
+        request refused. The one constructor of a refusal: the type is read from the request
+        itself, so no refusal names another request."""
         return TripActionRefused(
-            trip_id=self.trip_id, customer_id=request.customer_id, reason=reason
+            trip_id=self.trip_id,
+            customer_id=request.customer_id,
+            reason=reason,
+            request_type=binding_of(request).type,
         )
 
     def _settle(self) -> None:

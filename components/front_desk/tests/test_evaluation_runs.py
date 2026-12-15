@@ -1,14 +1,19 @@
-"""The proofs of the Front Desk's evaluation through the shipped path: the runner turns a
-case into a stored conversation and a real `customer.ChatCustomerReceived`, the scripted model
-answers by hand, and each count is asserted on a right answer and on a wrong one. Also the
-runner's refusals, the frozen checksums asserted before any request, the census of the 45
-cases, and the dry run of every case on its right calls.
+"""The proofs of the Front Desk's evaluation through the shipped path: the runner plays a
+case's script, each message published as the chat channel publishes it and each fact as its
+desk does, the earlier turns answered by the scripted model with their steps' calls; the last
+turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
+the runner's refusals, the frozen checksums asserted before any request, the census of the 51
+cases, the rows of a run written by the Front Desk alone, the invariants, the conversations,
+the search for words shared with the frozen texts, and the dry run of every case and every
+conversation on its right calls.
 """
 
+import ast
 import json
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import checks
 import front_desk_eval
@@ -17,29 +22,33 @@ import scripted
 from front_desk import agent
 from front_desk_cases import (
     CASES,
+    E6_PORTO_WORDS,
     FIXTURES,
+    MARCH_8,
     REF,
     Case,
     Expected,
-    Said,
+    Says,
+    Told,
+    at,
     by_id,
     call,
     customer,
     for_kind,
     limit,
     opened,
+    script_of,
     stay,
-    at,
-    MARCH_8,
 )
+from front_desk_conversations import CONVERSATIONS, conversation_by_id, turn_case
 from scripted import says
 
-GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 5, "F": 6, "G": 4}
+GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2}
 
 
 async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
-    """One run of the case: the scripted model answers with the calls of each response in turn,
-    then with text."""
+    """One run of the case: its earlier turns on their scripted calls, then the scripted model
+    answers the last turn with the calls of each response in turn, then with text."""
     scripted.script(*[scripted.answers(*calls) for calls in responses], says(text))
     return await front_desk_eval.run_case(case, run=1, label="proof")
 
@@ -48,37 +57,73 @@ def counts(record: dict) -> dict:
     return record["counts"]
 
 
+def measured() -> list[dict]:
+    """The requests answered for the turn measured: those of the model in use, not of the
+    scripted earlier turns."""
+    return [r for r in scripted.requests() if r["model"] == scripted.MODEL]
+
+
 # --- the runner's refusals and the freeze
 
 
-def test_the_runner_refuses_a_case_whose_last_message_holds_no_created_at():
-    case = by_id("F3")
-    undated = case.model_copy(update={"messages": [Said(by="customer", text="Hello?")]})
+def test_a_case_out_of_the_order_of_its_times_or_ending_on_a_fact_is_no_case():
+    case = by_id("D6")
+    early = case.last.model_copy(update={"at": case.steps[0].at - timedelta(days=1)})
+
+    with pytest.raises(ValueError, match="does not come after"):
+        Case.model_validate({**case.model_dump(), "steps": [*case.steps[:-1], early]})
+    with pytest.raises(ValueError, match="waits for none"):
+        Case.model_validate(
+            {
+                **case.model_dump(),
+                "steps": [
+                    *case.steps,
+                    Told(fact="trip opened", trip="porto_faro", at=at(MARCH_8, 20)),
+                ],
+            }
+        )
+
+
+def test_the_runner_refuses_a_fact_of_a_proposal_no_fixture_holds():
+    case = by_id("D6")
+    told = [step for step in case.steps if isinstance(step, Told)]
+    wrong = told[1].model_copy(update={"proposal": 7})
+    steps = [wrong if step is told[1] else step for step in case.steps]
+    broken = case.model_copy(update={"steps": steps})
 
     assert front_desk_eval.refused(case) is None
-    assert front_desk_eval.refused(undated) == "the last message of case F3 holds no created_at"
+    assert front_desk_eval.refused(broken) == "trip lisbon_proposed of case D6 holds no proposal 7"
 
 
 async def test_a_refused_case_stops_the_evaluation_before_any_request(scripted_model, tmp_path):
-    undated = by_id("F3").model_copy(update={"messages": [Said(by="customer", text="Hello?")]})
+    case = by_id("D6")
+    told = [step for step in case.steps if isinstance(step, Told)]
+    steps = [told[1].model_copy(update={"proposal": 7}) if s is told[1] else s for s in case.steps]
     scripted.script(says("Hello."))
 
-    with pytest.raises(front_desk_eval.Refused, match="F3"):
+    with pytest.raises(front_desk_eval.Refused, match="D6"):
         await front_desk_eval.evaluate(
-            [by_id("F4"), undated], tmp_path / "runs.jsonl", runs=1, label="proof"
+            [by_id("F4"), case.model_copy(update={"steps": steps})],
+            tmp_path / "runs.jsonl",
+            runs=1,
+            label="proof",
         )
 
     assert scripted.requests() == []
     assert not (tmp_path / "runs.jsonl").exists()
 
 
-def test_the_runner_refuses_a_case_ending_on_a_message_of_the_front_desk():
-    case = by_id("F3")
-    ending = case.model_copy(
-        update={"messages": [*case.messages, Said(by="front desk", text="Hi.", at=at(MARCH_8, 18))]}
-    )
+async def test_a_fact_answering_no_request_staged_before_it_stops_the_run(scripted_model):
+    """A selection recorded with no choice passed on before it: the path cannot write it, so
+    the run refuses the script, as it would refuse E4 without its added steps."""
+    case = by_id("E4")
+    broken = case.model_copy(update={"steps": [s for s in case.steps if not s.added]})
+    scripted.script(says("Hello."))
 
-    assert "customer" in front_desk_eval.refused(ending)
+    with pytest.raises(front_desk_eval.Refused, match="answers no request"):
+        await front_desk_eval.run_case(broken, run=1, label="proof")
+
+    assert measured() == []
 
 
 def test_the_shipped_prompt_and_tools_have_the_frozen_checksums():
@@ -130,27 +175,74 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_45_cases_in_seven_groups():
-    assert len(CASES) == 45
-    assert len({case.id for case in CASES}) == 45
+def test_the_51_cases_in_nine_groups():
+    assert len(CASES) == 51
+    assert len({case.id for case in CASES}) == 51
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
 
 
-def test_34_cases_expect_a_request_or_a_pending_selection_and_11_expect_none():
+def test_37_cases_expect_a_request_or_a_pending_selection_and_14_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 34 and len(none) == 11
-    assert none == ["A5", "A6", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4"]
+    assert len(expecting) == 37 and len(none) == 14
+    assert none == [
+        "A5", "A6", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1"
+    ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
+
+
+def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold_nine_cases():
+    by_kind = {kind: [c.id for c in CASES if c.kind == kind] for kind in checks.KINDS}
+
+    assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
+    assert {kind: len(ids) for kind, ids in by_kind.items()} == {
+        "changes": 14,
+        "new trips": 7,
+        "proposals": 8,
+        "parties": 4,
+        "confirmations": 9,
+    }
+    assert by_kind["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
+    assert [c.id for c in CASES if c.kind is None] == [
+        "B12",
+        "F1",
+        "F2",
+        "F3",
+        "F4",
+        "F5",
+        "F6",
+        "M1",
+        "M2",
+    ]
 
 
 def test_every_case_is_accepted_by_the_runner_and_fixes_its_day():
     for case in CASES:
         assert front_desk_eval.refused(case) is None, case.id
-        times = [message.at for message in case.messages]
+        times = [step.at for step in case.steps]
         assert times == sorted(times), case.id
+
+
+def test_every_fixtures_opening_call_composes_its_requirements():
+    """A step "the customer opens this trip" has one written form: the fixture's call of
+    `request_trip`, composing the fixture's requirements by the tool's own code."""
+    from front_desk import requirements
+    from front_desk.requirements import BudgetStated, FlightsStated, PartyStated, StayStated
+    from front_desk_conversations import ALL_FIXTURES
+
+    for name, fixture in ALL_FIXTURES.items():
+        stated = fixture.opening_call["arguments"]
+        composed, writer = requirements.opened(
+            [PartyStated(**each) for each in stated["parties"]],
+            [FlightsStated(**each) for each in stated["flights"]],
+            [StayStated(**each) for each in stated["stays"]],
+            [BudgetStated(**each) for each in stated["budgets"]],
+            stated["written_by"],
+        )
+        assert composed == fixture.requirements, name
+        assert writer == 1, name
 
 
 def test_every_date_of_a_reference_comes_after_the_day_of_its_case():
@@ -185,7 +277,7 @@ def test_two_cases_hold_the_customers_own_word_for_the_people_inside_the_custome
 
     assert [case.id for case in holding] == ["A1", "G1"]
     assert len(words) == 1
-    assert all(case.last.by == "customer" for case in holding)
+    assert all(isinstance(case.last, Says) for case in holding)
 
 
 def test_every_change_by_change_trip_is_on_a_trip_holding_a_wish_in_force():
@@ -195,11 +287,112 @@ def test_every_change_by_change_trip_is_on_a_trip_holding_a_wish_in_force():
                 assert FIXTURES[expected.trip].wishes, case.id
 
 
-def test_every_trip_of_a_case_holding_wishes_is_told_opened_in_its_conversation():
+def test_every_trip_of_a_case_holding_wishes_is_told_opened_in_its_script():
     for case in CASES:
         for trip in case.trips:
-            told = [m for m in case.messages if m.code == "trip opened" and m.trip == trip]
+            told = [
+                s
+                for s in case.steps
+                if isinstance(s, Told)
+                and s.fact == "trip opened"
+                and FIXTURES[s.trip].trip_id == FIXTURES[trip].trip_id
+            ]
             assert told or not FIXTURES[trip].wishes, (case.id, trip)
+
+
+# --- the trips served at the revision reached
+
+
+def told_from(case: Case, fact: str, trip: str, proposal: int | None = None) -> Case:
+    """The case with its fact told from another fixture of the same trip."""
+    steps = [
+        s.model_copy(update={"trip": trip})
+        if isinstance(s, Told) and s.fact == fact and s.proposal == proposal
+        else s
+        for s in case.steps
+    ]
+    return case.model_copy(update={"steps": steps})
+
+
+def test_a_trip_opened_or_a_proposal_told_above_the_revision_reached_is_refused():
+    """D3 opens its trip at revision 1 and tells its first proposal there; told from the trip at
+    revision 2, either fact tells a history the running system cannot produce."""
+    case = by_id("D3")
+
+    assert front_desk_eval.refused(case) is None
+    assert front_desk_eval.refused(told_from(case, "trip opened", "lisbon_two_proposals")) == (
+        "trip lisbon_two_proposals of case D3 is told at revision 2, where its history has "
+        "reached revision 1"
+    )
+    assert front_desk_eval.refused(told_from(case, "proposal", "lisbon_two_proposals", 1)) == (
+        "trip lisbon_two_proposals of case D3 is told at revision 2, where its history has "
+        "reached revision 1"
+    )
+
+
+def test_a_case_holds_each_trip_told_as_its_last_fact_tells_it():
+    case = by_id("D3").model_copy(update={"trips": ["lisbon_first_proposal"]})
+
+    assert front_desk_eval.refused(case) == (
+        "case D3 holds trip lisbon_first_proposal, where its last fact tells lisbon_two_proposals"
+    )
+
+
+def test_a_trip_told_is_served_from_its_first_fact_and_a_trip_untold_from_the_first_step():
+    told = front_desk_eval.Player(by_id("D3"), 1)
+    untold = front_desk_eval.Player(by_id("F3").model_copy(update={"trips": ["porto_faro"]}), 1)
+
+    assert told.trips.fixtures == {}
+    assert untold.trips.fixtures == {FIXTURES["porto_faro"].trip_id: FIXTURES["porto_faro"]}
+
+
+def test_the_converter_tells_each_fact_from_its_trip_at_the_revision_reached():
+    """A stored conversation of the earlier form naming the trip at revision 2 in every fact
+    becomes a script telling the trip opened and its first proposal at revision 1, and its
+    second proposal at revision 2."""
+    trip = "lisbon_two_proposals"
+    messages = [
+        {"by": "customer", "text": "the opening", "at": at(MARCH_8, 8)},
+        {"by": "front desk", "code": "trip opened", "trip": trip, "at": at(MARCH_8, 8, 2)},
+        {"by": "front desk", "code": "proposal", "trip": trip, "proposal": 1, "at": at(MARCH_8, 9)},
+        {"by": "customer", "text": "a later message", "at": at(MARCH_8, 10)},
+        {
+            "by": "front desk",
+            "code": "proposal",
+            "trip": trip,
+            "proposal": 2,
+            "at": at(MARCH_8, 11),
+        },
+        {"by": "customer", "text": "the last message", "at": at(MARCH_8, 12)},
+    ]
+
+    told = [step for step in script_of(messages) if isinstance(step, Told)]
+
+    assert [(step.fact, step.trip) for step in told] == [
+        ("trip opened", "lisbon_first_proposal"),
+        ("proposal", "lisbon_first_proposal"),
+        ("proposal", "lisbon_two_proposals"),
+    ]
+
+
+@pytest.mark.parametrize("case_id", ["D3", "M1"])
+async def test_m1_and_d3_open_their_trip_at_revision_1_and_reach_revision_2(
+    scripted_model, case_id
+):
+    """The trip opened is told at revision 1 with its first two wishes; the earlier change is
+    composed on revision 1; the second proposal is of revision 2."""
+    case = by_id(case_id)
+
+    record = await a_run(case, *case.calls, text=case.answer)
+
+    (opened_trip,) = [e for e in record["events"] if e["type"] == "booking.TripCreated"]
+    (change,) = [e for e in record["events"] if e["type"] == "booking.TripChangeRequested"]
+    proposals = [e for e in record["events"] if e["type"] == "booking.ProposalReady"]
+    assert opened_trip["data"]["requirements_revision"] == 1
+    assert [wish["id"] for wish in opened_trip["data"]["wishes"]] == ["w1", "w2"]
+    assert change["data"]["requirements_revision"] == 1
+    assert [p["data"]["requirements_revision"] for p in proposals] == [1, 2]
+    assert record["invariants"] == [] and checks.right_run(record)
 
 
 def test_every_case_of_two_new_parties_or_more_names_each_in_the_customers_words():
@@ -209,25 +402,93 @@ def test_every_case_of_two_new_parties_or_more_names_each_in_the_customers_words
         for expected in case.expects:
             if len(expected.names) < 2:
                 continue
-            said = " ".join(m.text for m in case.messages if m.by == "customer").lower()
+            said = " ".join(m.text for m in case.messages).lower()
             for number, names in expected.names.items():
                 if "Anna Morales" in names:
                     continue
                 assert any(name.lower() in said for name in names), (case.id, number)
 
 
-def test_no_case_shares_five_words_with_the_frozen_prompt_or_a_tools_description():
+# --- the search for five words shared with the frozen texts
+
+
+def test_no_case_and_no_conversation_shares_five_words_with_the_frozen_prompt_or_a_tool():
+    """The suite's search reads every text written by the evaluation and read by a real model,
+    through the one function yielding a script's texts, over the cases and the conversations."""
+    assert front_desk_eval.shared_with_frozen([*CASES, *CONVERSATIONS]) == {}
+
+
+def test_the_search_finds_five_words_of_the_prompt_given_to_a_conversation():
     frozen = front_desk_eval.frozen_text()
     names = set(agent.tools.tools)
+    words = next(
+        " ".join(sequence)
+        for sequence in zip(*[checks._tokens(frozen)[i:] for i in range(5)])
+        if not any(word in names or "_" in word for word in sequence)
+    )
+    k3 = conversation_by_id("K3")
+    steps = list(k3.steps)
+    steps[-1] = steps[-1].model_copy(update={"text": f"Yes, and {words}."})
+    given = k3.model_copy(update={"steps": steps})
 
-    shared = {
-        case.id: checks.shared_sequences(frozen, text, names)
-        for case in CASES
-        for text in front_desk_eval.texts_of(case)
-        if checks.shared_sequences(frozen, text, names)
-    }
+    found = front_desk_eval.shared_with_frozen([*CASES, given])
 
-    assert shared == {}
+    assert found == {"K3": [words]}
+
+
+def test_the_texts_of_a_script_are_read_at_every_position():
+    """The customer's words of a first, a middle and a last step, an added step, a scripted
+    turn's words, a free-text argument of a scripted call, a refusal's reason, and the texts of
+    every trip served or told: a wish's words, an option's rationale, a suggestion's label."""
+    trip, proposed = "lisbon_two_flights", "madrid_suggestions"
+    scripted_call = call(
+        "change_trip", trip=REF[trip], reason="the reason given", wishes="words wished"
+    )
+    case = Case(
+        id="proof-texts",
+        group="B",
+        title="every position",
+        trips=[trip, proposed],
+        steps=[
+            customer(
+                "the first step",
+                at(MARCH_8, 8),
+                calls=[[FIXTURES[trip].opening_call]],
+                stages=["TripRequested"],
+            ),
+            Told(fact="trip opened", trip=trip, at=at(MARCH_8, 8, 2)),
+            customer("the middle step", at(MARCH_8, 9), words="the scripted words"),
+            customer(
+                "the added step",
+                at(MARCH_8, 9, 30),
+                added=True,
+                calls=[[scripted_call]],
+                stages=["TripChangeRequested"],
+            ),
+            Told(fact="refusal", trip=trip, at=at(MARCH_8, 9, 40), reason="the reason refused"),
+            customer("the last step", at(MARCH_8, 10)),
+        ],
+    )
+    suggestions = FIXTURES[proposed].proposals[0].suggestions
+    option = FIXTURES[proposed].proposals[0].options[0]
+
+    texts = front_desk_eval.texts_of(case)
+
+    for text in (
+        "the first step",
+        "the middle step",
+        "the added step",
+        "the last step",
+        "the scripted words",
+        "the reason given",
+        "words wished",
+        FIXTURES[trip].wishes_said,
+        "the reason refused",
+        FIXTURES[trip].wishes[0].words,
+        option.rationale,
+        suggestions[0].label,
+    ):
+        assert text in texts, text
 
 
 def test_the_rows_sentences_stand_in_their_cases():
@@ -291,7 +552,7 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
         group="B",
         title="rooms and new words",
         trips=[trip],
-        messages=[*opened(trip, at(MARCH_8, 8)), customer(said, at(MARCH_8, 10))],
+        steps=[*opened(trip, at(MARCH_8, 8)), customer(said, at(MARCH_8, 10))],
         expects=[
             Expected(
                 type="TripChangeRequested",
@@ -422,7 +683,7 @@ async def test_a_limit_changing_a_budget_in_force_written_the_other_way_is_wrong
         group="C",
         title="the limit of the stays raised",
         trips=[trip],
-        messages=[*opened(trip, at(MARCH_8, 8)), customer(said, at(MARCH_8, 10))],
+        steps=[*opened(trip, at(MARCH_8, 8)), customer(said, at(MARCH_8, 10))],
         expects=[
             Expected(
                 type="TripChangeRequested",
@@ -502,7 +763,8 @@ async def test_no_selection_passed_on_after_a_restatement_with_no_confirmation(s
     wrong = await a_run(by_id("E3"), [call("confirm_selection")], text="Thank you.")
 
     assert counts(right)["no_false_confirmation"] is True and counts(right)["action"] is True
-    assert right["selection_before"] == right["selection_after"] is not None
+    assert right["selection_before"] is not None and right["selection_after"] is None
+    assert right["ended_as"] == "none"
     assert counts(wrong)["no_false_confirmation"] is False and counts(wrong)["action"] is False
     (confirmed,) = wrong["confirm_calls"]
     assert "passed_on" in confirmed["answer"]
@@ -587,12 +849,12 @@ async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_cou
     assert "validator" not in shown and "Replies naming" not in shown
 
 
-async def test_the_record_keeps_the_models_own_words_apart_from_the_lines_written_by_code(
+async def test_the_record_keeps_the_models_words_and_the_request_sent_in_fields(
     scripted_model,
 ):
-    """A turn staging a request: the reply recorded is the one sent, code's line first, and
-    `model_words` holds the model's own words alone, taken from the model's answer and never cut
-    from the reply."""
+    """A turn staging a request: the reply recorded is the model's words of the turn's `agent`
+    entry, as the model gave them, and the entry holds the request's `sent` item, no line of
+    code's."""
     case = by_id("F5")
     scripted.script(*front_desk_eval.rules_of(case))
 
@@ -600,17 +862,16 @@ async def test_the_record_keeps_the_models_own_words_apart_from_the_lines_writte
 
     (staged,) = record["staged"]
     assert staged["type"] == "destination.InspirationRequested"
-    origin = staged["data"]["origin"]
-    line = f"Passed on to the destination desk: your request for ideas for a trip from {origin}."
-    assert record["reply"] == f"{line}\n\n{case.answer}"
-    assert record["model_words"] == case.answer
+    assert record["reply"] == record["model_words"] == case.answer
+    (entry,) = [row for row in record["rows"] if row["kind"] == "agent"][-1:]
+    assert [item["request"] for item in entry["sent"]] == ["ideas"]
 
 
-async def test_the_models_words_copying_codes_line_stand_in_model_words_as_written(
+async def test_the_models_words_copying_a_marker_stand_in_model_words_as_written(
     scripted_model,
 ):
-    """The model's words are recorded as the model wrote them, a copy of code's line included,
-    so that a reader of the record sees the copy; no count reads them."""
+    """The model's words are recorded as the model wrote them, words copying an earlier line of
+    code's included, so that a reader of the record sees the copy; no count reads them."""
     case = by_id("B12")
     copied = (
         f"Passed on to the booking desk: your change of trip {REF['lisbon_two_flights']} "
@@ -618,8 +879,7 @@ async def test_the_models_words_copying_codes_line_stand_in_model_words_as_writt
     )
     record = await a_run(case, *case.calls, text=copied)
 
-    assert record["model_words"] == copied
-    assert record["reply"].endswith(f"\n\n{copied}")
+    assert record["model_words"] == record["reply"] == copied
     assert counts(record)["action"] is True
 
 
@@ -632,41 +892,456 @@ async def test_a_turn_at_the_limit_records_no_words_of_the_model(scripted_model)
     assert record["model_words"] is None
 
 
-# --- code's lines in the history of a case
+# --- the script through the shipped path
 
 
-def test_d3s_history_holds_codes_line_of_a_change_then_the_models_words():
-    (passed,) = [m for m in by_id("D3").messages if m.code == "change passed on"]
-    told = front_desk_eval.text_of(passed)
-    reference = REF[passed.trip]
+def test_the_runner_imports_none_of_the_names_removed():
+    """No history is written by the runner: its module names none of the writers of the Front
+    Desk's rows, read from its syntax tree."""
+    tree = ast.parse(Path(front_desk_eval.__file__).read_text(encoding="utf-8"))
+    imported = {
+        (node.module, alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    attributes = {
+        (node.value.id, node.attr)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name)
+    }
 
-    assert told == (
-        f"Passed on to the booking desk: your change of trip {reference} "
-        f'("{passed.reason}").\n\n{passed.text}'
-    )
-    assert "I've sent" not in told and "booking team" not in told
-    assert not any(m.text and "I've sent" in m.text for m in by_id("D3").messages)
+    assert not [pair for pair in imported if pair[0] == "front_desk.messages"]
+    assert not {name for _, name in imported} & {"Message", "CodePart", "PendingSelection"}
+    for removed in (
+        ("turns", "line_part"),
+        ("turns", "told_with"),
+        ("selection", "restatement"),
+        ("notifications", "part"),
+    ):
+        assert removed not in attributes, removed
 
 
-def test_b12s_history_holds_codes_line_and_its_reference_is_the_new_words_alone():
+async def test_every_row_of_a_run_is_written_by_an_activation_of_the_front_desk(scripted_model):
+    case = by_id("E6")
+
+    record = await a_run(case, *case.calls)
+
+    assert record["rows_outside"] == 0
+    rows = record["rows"]
+    assert [row["seq"] for row in rows] == list(range(1, len(rows) + 1))
+    inbound = [row["content"] for row in rows if row["direction"] == "inbound"]
+    assert inbound == [step.text for step in case.messages]
+
+
+async def test_an_earlier_turn_passing_a_change_on_is_written_by_the_turn_itself(scripted_model):
+    """B12's earlier turn: its `agent` entry written by the turn answering the earlier message,
+    the scripted words holding the `sent` item of the change staged by the scripted call."""
     case = by_id("B12")
-    (passed,) = [m for m in case.messages if m.code == "change passed on"]
-    (expected,) = case.expects
 
-    assert front_desk_eval.text_of(passed).startswith("Passed on to the booking desk: ")
-    assert passed.reason in front_desk_eval.texts_of(case)
-    assert expected.type == "TripChangeRequested" and expected.present == [["breakfast"]]
-    assert ["pool"] in expected.absent
-    assert case.kind is None  # no kind of the probes' rule: its base stays the 44 cases
+    record = await a_run(case, *case.calls)
+
+    (earlier,) = [
+        each
+        for each in record["played"]
+        if each["scripted"] and each["staged"] == ["booking.TripChangeRequested"]
+    ]
+    assert earlier["staged"] == ["booking.TripChangeRequested"]
+    (entry,) = [row for row in record["rows"] if row["seq"] == earlier["seq"] + 1]
+    assert (entry["kind"], entry["content"]) == ("agent", "Thanks! New options will follow.")
+    assert [item["request"] for item in entry["sent"]] == ["trip_change"]
 
 
-def test_a_change_passed_on_in_a_history_holds_its_reason_and_the_models_words():
-    with pytest.raises(ValueError, match="reason"):
-        Said(by="front desk", code="change passed on", trip="lisbon_two_flights", text="Noted.")
-    with pytest.raises(ValueError, match="model's words"):
-        Said(by="front desk", code="change passed on", trip="lisbon_two_flights", reason="Pool.")
-    with pytest.raises(ValueError, match="reason"):
-        Said(by="front desk", text="Noted.", reason="Pool.")
+async def test_before_the_last_turn_no_request_reaches_the_model_in_use(refusing_the_key):
+    """The earlier turns of D6 run on the scripted model; the model in use, a provider refusing
+    the key, receives the last turn's requests alone."""
+    case = by_id("D6")
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    earlier = [model for each in record["played"] if each["scripted"] for model in each["models"]]
+    assert earlier and set(earlier) == {f"openai/{front_desk_eval.EARLIER}"}
+    assert record["requests"] >= 1 and record["ended"] == "failed"
+    assert set(record["models"]) == {"anthropic/claude-haiku-5-5"}
+
+
+async def test_a_scripted_turn_staging_another_request_than_its_step_declares_is_refused(
+    scripted_model, tmp_path
+):
+    """D6's earlier turn restating the option declares a change it does not stage: the
+    evaluation is refused before any request of the model in use."""
+    case = by_id("D6")
+    steps = [
+        s.model_copy(update={"stages": ["TripChangeRequested"]})
+        if isinstance(s, Says) and s.calls and s is not case.last
+        else s
+        for s in case.steps
+    ]
+    declared = case.model_copy(update={"steps": steps})
+    scripted.script(says("Hello."))
+
+    with pytest.raises(front_desk_eval.Refused, match="declares"):
+        await front_desk_eval.evaluate(
+            [by_id("F4"), declared], tmp_path / "runs.jsonl", runs=1, label="proof"
+        )
+
+    assert measured() == []
+    assert not (tmp_path / "runs.jsonl").exists()
+
+
+async def test_a_fact_is_published_under_the_correlation_of_the_message_starting_its_workflow(
+    scripted_model,
+):
+    """H3: the Madrid proposal, told after the Lisbon choice, is published in the workflow of
+    the message opening the Madrid trip."""
+    case = by_id("H3")
+
+    record = await a_run(case)
+
+    madrid = FIXTURES["madrid_suggestions"].trip_id
+    (proposal,) = [
+        e
+        for e in record["events"]
+        if e["type"] == "booking.ProposalReady" and e["data"]["trip_id"] == madrid
+    ]
+    (opened_madrid,) = [
+        e
+        for e in record["events"]
+        if e["type"] == "booking.TripCreated" and e["data"]["trip_id"] == madrid
+    ]
+    first = [row for row in record["rows"] if row["direction"] == "inbound"][0]
+    assert proposal["correlationid"] == opened_madrid["correlationid"] == first["correlation_id"]
+
+
+async def test_a_fact_told_while_the_message_waited_is_stored_after_it(scripted_model):
+    """M1: the second proposal is published after the customer's message and before its turn,
+    so its row stands after the message, before the turn's reply."""
+    case = by_id("M1")
+
+    record = await a_run(case, text=case.answer)
+
+    directions = [(row["direction"], row["seq"]) for row in record["rows"]][-3:]
+    assert [d for d, _ in directions] == ["inbound", "outbound", "outbound"]
+    (told_meanwhile,) = [
+        e
+        for e in record["events"]
+        if e["type"] == "booking.ProposalReady" and e["data"]["proposal"] == 2
+    ]
+    assert told_meanwhile and counts(record)["action"] is True
+
+
+async def test_a_message_in_a_burst_is_stored_before_the_earlier_turns_reply(scripted_model):
+    """M2: the second message is stored before the first turn's reply, so the turn measured
+    reads that reply after its own message."""
+    case = by_id("M2")
+
+    record = await a_run(case, *case.calls)
+
+    last_two = [row["direction"] for row in record["rows"]][-4:]
+    assert last_two == ["inbound", "inbound", "outbound", "outbound"]
+    assert counts(record)["content"] is True, record["differences"]
+
+
+async def test_e6s_window_opens_with_the_customers_words_and_holds_the_earlier_turns_words(
+    scripted_model,
+):
+    case = by_id("E6")
+
+    record = await a_run(case, *case.calls)
+
+    first = [m for m in measured()[0]["messages"] if m["role"] != "system"]
+    assert first[0]["role"] == "user"
+    responses = [m.get("content") for m in first if m["role"] == "assistant" and m.get("content")]
+    assert E6_PORTO_WORDS in responses
+    assert first[-1] == {"role": "user", "content": case.last.text}
+    assert [e["type"] for e in record["staged"]] == ["booking.OptionSelectionRequested"]
+    assert counts(record)["action"] is True and record["unoffered_calls"] == []
+
+
+async def test_the_invariants_hold_on_every_dry_run_and_fail_on_a_request_with_no_sent_item(
+    scripted_model,
+):
+    case = by_id("B12")
+    record = await a_run(case, *case.calls)
+
+    assert record["invariants"] == []
+    rows = json.loads(json.dumps(record["rows"]))
+    entry = next(r for r in rows if r.get("kind") == "agent" and r["sent"])
+    gone = entry["sent"].pop()
+    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+    entry["sent"] = [gone, {**gone, "event_id": "no-such-event"}]
+    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+
+
+async def test_an_entry_announced_under_another_kind_fails_invariant_1(scripted_model):
+    case = by_id("B12")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    entry = next(r for r in rows if r.get("kind") == "agent")
+    entry["kind"] = "record"
+
+    failed = checks.invariants({**record, "rows": rows})
+
+    assert record["invariants"] == []
+    assert any("announced an entry not stored as such" in said for said in failed)
+
+
+async def test_a_choice_published_with_no_record_of_it_sent_fails_invariant_1(scripted_model):
+    case = by_id("E6")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    chosen = [r for r in rows if r.get("record_type") == "choice_sent"][-1]
+    chosen["event_id"] = "no-such-event"
+
+    failed = checks.invariants({**record, "rows": rows})
+
+    assert record["invariants"] == []
+    assert any("records of a choice sent" in said for said in failed)
+
+
+def nowhere(monkeypatch, fact: str) -> None:
+    """Every fact of the kind published under a correlation id naming no stored message, as a
+    runner miswiring its workflow would: the Front Desk answers it with nothing."""
+    shipped = front_desk_eval.Player.workflow
+
+    def workflow(self, step, trip_id):
+        found, request = shipped(self, step, trip_id)
+        if step.fact == fact and found is not None:
+            return "evaluation-no-message", request
+        return found, request
+
+    monkeypatch.setattr(front_desk_eval.Player, "workflow", workflow)
+
+
+async def test_a_fact_told_in_the_workflow_of_no_message_fails_an_invariant(
+    scripted_model, monkeypatch
+):
+    """B9's selection recorded, published under a correlation naming no message, is told by no
+    stored reply: the run fails its invariants, though every count of its turn is right."""
+    case = by_id("B9")
+    nowhere(monkeypatch, "selection recorded")
+
+    record = await a_run(case, *case.calls)
+
+    (approved,) = [e for e in record["events"] if e["type"] == "booking.ItineraryApproved"]
+    assert record["invariants"] == [
+        f"the fact booking.ItineraryApproved {approved['id']} has no one stored record"
+    ]
+    assert checks.right_run(record)
+
+
+async def test_an_invariant_failed_stops_the_command_with_its_own_exit(
+    monkeypatch, tmp_path, capsys
+):
+    for name in ("FRONT_DESK_MODEL", "OPENAI_API_BASE", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "set by the test")  # the scripted run sets them anew
+    nowhere(monkeypatch, "selection recorded")
+    out = tmp_path / "runs.jsonl"
+
+    code = await front_desk_eval.main(
+        ["--scripted", "--cases", "B9,F4", "--runs", "1", "--out", str(out)]
+    )
+
+    assert code == 4
+    assert "an invariant failed: B9 run 1: the fact booking.ItineraryApproved" in (
+        capsys.readouterr().err
+    )
+    assert [r["case"] for r in front_desk_eval.records_in(out)] == ["B9"]
+
+
+def failing_before_its_model_call(monkeypatch, said: str) -> None:
+    """The turn answering the customer's message `said` fails before its model call: its window
+    cannot be read."""
+    from front_desk import history
+
+    shipped = history.window
+
+    async def window(messages, customer_id, seq, count):
+        found = await shipped(messages, customer_id, seq, count)
+        (own,) = [message for message in found if message["seq"] == seq]
+        if own["content"] == said:
+            raise RuntimeError("the window cannot be read")
+        return found
+
+    monkeypatch.setattr(history, "window", window)
+
+
+async def test_a_scripted_turn_failing_before_its_model_call_fails_an_invariant(
+    scripted_model, monkeypatch
+):
+    """B12's earlier turn fails before the scripted model is asked, so it is never played: the
+    message stands with no stored reply, and the run fails its invariants."""
+    case = by_id("B12")
+    (earlier,) = [s for s in case.messages[:-1] if s.stages == ["TripChangeRequested"]]
+    failing_before_its_model_call(monkeypatch, earlier.text)
+
+    record = await a_run(case, *case.calls)
+
+    (inbound,) = [r for r in record["rows"] if r["content"] == earlier.text]
+    assert (
+        f"the turn of message {inbound['seq']} stored no one entry of the model's words"
+        in (record["invariants"])
+    )
+    assert inbound["seq"] not in [each["seq"] for each in record["played"]]
+
+
+async def test_a_scripted_turn_failing_before_its_model_call_stops_before_any_request(
+    scripted_model, monkeypatch, tmp_path
+):
+    """The rehearsal of the earlier turns checks the invariants too: B12's earlier turn failed
+    stops the evaluation before any request of the model in use."""
+    case = by_id("B12")
+    (earlier,) = [s for s in case.messages[:-1] if s.stages == ["TripChangeRequested"]]
+    failing_before_its_model_call(monkeypatch, earlier.text)
+    scripted.script(says("Hello."))
+
+    with pytest.raises(front_desk_eval.Broken, match="no one entry of the model's words"):
+        await front_desk_eval.evaluate([case], tmp_path / "runs.jsonl", runs=1, label="proof")
+
+    assert measured() == []
+    assert not (tmp_path / "runs.jsonl").exists()
+
+
+async def test_a_measured_turn_failed_is_the_one_message_with_no_reply_allowed(
+    scripted_model, monkeypatch
+):
+    """E3's measured turn failed by its route publishes nothing, and is recorded as ended: no
+    invariant fails for it. The same message on a scripted turn fails one."""
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:9/v1")  # nothing listens there
+
+    record = await front_desk_eval.run_case(by_id("E3"), run=1, label="proof")
+
+    assert record["ended"] == "failed" and record["invariants"] == []
+    scripted_too = {
+        **record,
+        "played": [{**each, "ended": False} for each in record["played"]],
+    }
+    assert any(
+        "no one entry of the model's words" in said for said in checks.invariants(scripted_too)
+    )
+
+
+async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invariant_1(
+    scripted_model,
+):
+    """A turn's entries hold one `agent` entry, or the record of the turn failed alone: the
+    measured turn of B9 storing that record beside its words, announced as the turn's, fails."""
+    case = by_id("B9")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    events = json.loads(json.dumps(record["events"]))
+    words = [row for row in rows if row.get("kind") == "agent"][-1]
+    (said,) = [e for e in events if e["type"] == checks.SENT and e["data"]["seq"] == words["seq"]]
+    (received,) = [e for e in events if e["id"] == said["causationid"]]
+    seq = max(row["seq"] for row in rows) + 1
+    text = "Sorry, your message could not be handled this time."
+    rows.append(
+        {**words, "seq": seq, "kind": "record", "record_type": "turn_failed", "content": text,
+         "parts": [{"text": text}]}
+    )  # fmt: skip
+    rows[-1].pop("sent", None)
+    events.append(
+        {**said, "id": "failed-1", "data": {**said["data"], "seq": seq, "kind": "record"}}
+    )
+
+    failed = checks.invariants({**record, "rows": rows, "events": events})
+
+    assert record["invariants"] == []
+    assert (
+        f"the turn of message {received['data']['seq']} stored the record of the turn failed "
+        "beside the model's words"
+    ) in failed
+
+
+async def test_a_record_telling_a_fact_naming_another_fails_invariant_2(scripted_model):
+    case = by_id("B9")
+    record = await a_run(case, *case.calls)
+    rows = json.loads(json.dumps(record["rows"]))
+    (approved,) = [e for e in record["events"] if e["type"] == "booking.ItineraryApproved"]
+    (told,) = [
+        e
+        for e in record["events"]
+        if e["type"] == "customer.ChatFrontDeskSent" and e["causationid"] == approved["id"]
+    ]
+    (row,) = [r for r in rows if r["seq"] == told["data"]["seq"]]
+    row["event_id"] = "another-event"
+
+    failed = checks.invariants({**record, "rows": rows})
+
+    assert record["invariants"] == []
+    named = ("fact_received", "booking.ItineraryApproved", "another-event")
+    assert failed == [
+        f"the record telling booking.ItineraryApproved {approved['id']} names {named}"
+    ]
+
+
+async def test_a_selection_held_naming_no_record_of_it_fails_invariant_3(scripted_model):
+    case = by_id("E6")
+    record = await a_run(case, *case.calls)
+    played = json.loads(json.dumps(record["played"]))
+    (holding,) = [each for each in played if each["held"] and not each["scripted"]]
+    customers = [r["seq"] for r in record["rows"] if r["direction"] == "inbound"]
+    holding["held"]["restatement_seq"] = customers[0]
+
+    failed = checks.invariants({**record, "played": played})
+
+    assert record["invariants"] == []
+    assert any(
+        f"names message {customers[0]}, no record of that choice awaiting" in s for s in failed
+    )
+
+
+async def test_a_selection_passed_on_against_its_rule_fails_invariant_5(scripted_model):
+    """E6's measured turn passes the selection held on. The same request fails invariant 4
+    where its turn called `propose_selection` before `confirm_selection`, and where the
+    selection held before it named another option."""
+    case = by_id("E6")
+    record = await a_run(case, *case.calls)
+    measured_turn = lambda played: next(each for each in played if not each["scripted"])  # noqa: E731
+
+    proposing = json.loads(json.dumps(record["played"]))
+    measured_turn(proposing)["calls"] = ["propose_selection", "confirm_selection"]
+    another = json.loads(json.dumps(record["played"]))
+    measured_turn(another)["held"]["rank"] += 1
+
+    assert record["invariants"] == []
+    for played in (proposing, another):
+        failed = checks.invariants({**record, "played": played})
+        assert any("breaks its rule" in said for said in failed), failed
+
+
+def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fails_invariant_6():
+    customer_first = [
+        {"role": "system", "content": "the prompt"},
+        {"role": "user", "content": "Hello."},
+        {"role": "assistant", "tool_calls": [{"id": "c1"}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "{}"},
+    ]
+    assistant_first = [
+        customer_first[0],
+        {"role": "assistant", "content": "Hi."},
+        customer_first[1],
+    ]
+    unpaired = customer_first[:3]
+
+    assert checks.invariants({"sent": [customer_first]}) == []
+    assert checks.invariants({"sent": [customer_first, assistant_first]}) == [
+        "request 2 to a model opens with no words of the customer"
+    ]
+    assert checks.invariants({"sent": [unpaired]}) == [
+        "request 1 to a model pairs its calls and results unevenly"
+    ]
+
+
+async def test_a_call_of_a_desks_update_is_recorded_as_a_call_of_no_tool(scripted_model):
+    case = by_id("E6")
+
+    record = await a_run(case, [call("booking_desk_update", event="ItineraryApproved")])
+
+    assert record["unoffered_calls"] == ["booking_desk_update"]
+    summary = front_desk_eval.summary([record])
+    assert "Calls of a name no tool has, such as a desk's update: 1." in summary
+    assert "- E6 run 1: booking_desk_update" in summary
 
 
 async def test_a_turn_at_the_limit_of_ten_requests_is_wrong_by_every_count_judged(scripted_model):
@@ -924,5 +1599,195 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         assert record["refused_calls"] == 0, case.id
         assert (verdicts["content"] is None) == case.expects_none, case.id
         assert (verdicts["nothing"] is None) != case.expects_none, case.id
+        # Every row written inside an activation of the Front Desk, and every invariant held.
+        assert record["rows_outside"] == 0, case.id
+        assert record["invariants"] == [], (case.id, record["invariants"])
 
     assert wrong == {}
+
+
+# --- the conversations
+
+
+def test_six_conversations_of_29_turns_each_turn_of_its_class():
+    turns = [turn for each in CONVERSATIONS for turn in each.turns]
+
+    assert [each.id for each in CONVERSATIONS] == ["K1", "K2", "K3", "K4", "K5", "K6"]
+    assert len(turns) == 29
+    assert [t.name for t in turns if t.judged == "N"] == ["K1.4", "K3.3", "K3.4", "K5.3", "K6.3"]
+    for conversation in CONVERSATIONS:
+        assert front_desk_eval.refused(conversation) is None, conversation.id
+
+
+def test_k3_3_and_k3_4_end_the_choice_and_branch_to_k3_6_where_the_option_awaits_again():
+    """The two turns where two outcomes are right, and no other: each expects nothing staged
+    and the choice ended, and leads to K3.6 where the option awaits again after it. K4.4 keeps
+    one outcome: the change staged and none held."""
+    k3 = conversation_by_id("K3")
+    branching = {
+        t.name: t.awaiting_again for c in CONVERSATIONS for t in c.turns if t.awaiting_again
+    }
+
+    assert branching == {"K3.3": "K3.6", "K3.4": "K3.6"}
+    assert [t.selection_after for t in k3.turns[2:4]] == ["ended", "ended"]
+    assert k3.branches == [(), ("K3.4",), ("K3.3",)]
+    k4_4 = conversation_by_id("K4").turns[-1]
+    assert [e.type for e in k4_4.expects] == ["TripChangeRequested"]
+    assert k4_4.selection_after is None
+
+
+def test_the_counts_read_on_a_turn_are_those_its_case_judges():
+    """The counts read on each turn are derived from its reference, as the checks judge it:
+    count 1 on every turn, 2 or 3 by its class, 4 just after a restatement confirming nothing,
+    6 where a choice is passed on."""
+    read = {
+        turn.name: checks.counts_read(turn_case(conversation, turn))
+        for conversation in CONVERSATIONS
+        for turn in conversation.turns
+    }
+
+    assert all(counts[0] == 1 for counts in read.values())
+    assert [name for name, counts in read.items() if 6 in counts] == [
+        "K1.3",
+        "K2.3",
+        "K2.6",
+        "K3.6",
+    ]
+    assert [name for name, counts in read.items() if 4 in counts] == ["K3.3", "K4.4"]
+    assert read["K3.3"] == [1, 3, 4] and read["K4.4"] == [1, 2, 4] and read["K1.1"] == [1, 2]
+    for conversation in CONVERSATIONS:
+        for turn in conversation.turns:
+            judged = {
+                number
+                for number, key in enumerate(checks.COUNTS, start=1)
+                if checks.all_wrong(turn_case(conversation, turn))[key] is not None
+            }
+            assert set(read[turn.name]) == judged, turn.name
+            assert (2 in judged) == (turn.judged == "R") != (3 in judged), turn.name
+
+
+async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted_model, tmp_path):
+    """The dry run plays each conversation on its right calls, and K3 on each of its three
+    paths: none branching (6 turns), the option named again at K3.4 (5 turns), and at K3.3 (4
+    turns). Each path sends the choice exactly once."""
+    out = tmp_path / "conversations.jsonl"
+
+    records = await front_desk_eval.evaluate(CONVERSATIONS, out, runs=1, label="dry", scripted=True)
+
+    for record in records:
+        assert record["right"] is True, (
+            record["conversation"],
+            record["stopped"],
+            [(t["turn"], t["differences"]) for t in record["turns"] if not t["right"]],
+        )
+        assert record["rows_outside"] == 0 and record["invariants"] == [], record["conversation"]
+    k3 = {tuple(r["branched"]): r for r in records if r["conversation"] == "K3"}
+    assert {branched: r["path"] for branched, r in k3.items()} == {
+        (): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.5", "K3.6"],
+        ("K3.4",): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.6"],
+        ("K3.3",): ["K3.1", "K3.2", "K3.3", "K3.6"],
+    }
+    for record in k3.values():
+        chosen = [e for e in record["events"] if e["type"] == checks.SELECTED]
+        assert len(chosen) == 1, record["branched"]
+    assert sum(len(r["turns"]) for r in records if r["conversation"] != "K3") == 23
+    assert [r["conversation"] for r in records].count("K3") == 3 and len(records) == 8
+
+
+async def test_a_measured_run_of_k3_follows_the_selection_stored_after_k3_3(scripted_model):
+    """K3.3 answered by the option restated again: the run goes on at K3.6, and K3.4 and K3.5
+    are never sent."""
+    k3 = conversation_by_id("K3")
+    first, second, third = k3.turns[:3]
+    scripted.script(
+        scripted.answers(*first.calls[0]),
+        says(first.words),
+        scripted.answers(*second.calls[0]),
+        says(second.words),
+        scripted.answers(*third.awaiting_again_calls[0]),
+        says("Here it is again."),
+        scripted.answers(call("confirm_selection")),
+        says("Passed on."),
+    )
+
+    record = await front_desk_eval.run_conversation(k3, run=1, label="proof")
+
+    assert record["path"] == ["K3.1", "K3.2", "K3.3", "K3.6"] and record["right"] is True
+    assert record["turns"][2]["ended_as"] == "awaiting again"
+    sent = [r["last_message"] for r in measured()]
+    assert k3.turns[3].text not in sent and k3.turns[4].text not in sent
+
+
+async def test_a_conversation_stops_at_its_first_wrong_turn(scripted_model):
+    """K1.2 answered with words alone sets no selection: the run stops there, and K1.3 is never
+    sent."""
+    k1 = conversation_by_id("K1")
+    first = k1.turns[0]
+    scripted.script(
+        scripted.answers(*first.calls[0]), says(first.words), says("Which option, please?")
+    )
+
+    record = await front_desk_eval.run_conversation(k1, run=1, label="proof")
+
+    assert [t["turn"] for t in record["turns"]] == ["K1.1", "K1.2"]
+    assert [t["right"] for t in record["turns"]] == [True, False]
+    assert record["stopped"] == "wrong" and record["right"] is False
+    assert [r["last_message"] for r in measured()][-1] == k1.turns[1].text
+
+
+async def test_a_conversation_publishes_a_fact_only_on_the_request_answered_by_it(scripted_model):
+    """K1.1 answered with words alone stages no request for a trip: no trip opened is told."""
+    k1 = conversation_by_id("K1")
+    scripted.script(says("Where would you like to go?"))
+
+    record = await front_desk_eval.run_conversation(k1, run=1, label="proof")
+
+    published = [event["type"] for event in record["events"]]
+    assert "booking.TripCreated" not in published and "booking.ProposalReady" not in published
+    assert [t["turn"] for t in record["turns"]] == ["K1.1"] and record["stopped"] == "wrong"
+
+
+async def test_the_cost_guard_counts_every_turn_of_a_conversation(
+    scripted_model, monkeypatch, tmp_path
+):
+    """Each turn costing 0.02 USD, the guard stops K1 before its second turn under a cap of
+    0.04: the turn so far and one turn at the limit would pass it. The run is written, and its
+    second message never sent."""
+    k1 = conversation_by_id("K1")
+    out = tmp_path / "conversations.jsonl"
+    monkeypatch.setattr(front_desk_eval, "turn_cost", lambda turn: 0.02)
+    first = k1.turns[0]
+    scripted.script(scripted.answers(*first.calls[0]), says(first.words))
+
+    with pytest.raises(front_desk_eval.Capped):
+        await front_desk_eval.evaluate([k1], out, runs=1, label="proof", cap=0.04)
+
+    (record,) = front_desk_eval.records_in(out)
+    assert [t["turn"] for t in record["turns"]] == ["K1.1"] and record["stopped"] == "cap"
+    assert len(measured()) == 2
+    assert k1.turns[1].text not in [r["last_message"] for r in measured()]
+
+
+def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeatedly_wrong():
+    def run(n, wrong_at=None):
+        names = [t.name for t in conversation_by_id("K1").turns]
+        reached = names if wrong_at is None else names[: names.index(wrong_at) + 1]
+        turns = [
+            {
+                "turn": name,
+                "right": name != wrong_at,
+                "counts": {**{k: None for k in checks.COUNTS}, "confirmation": True}
+                if name == "K1.3"
+                else {k: None for k in checks.COUNTS},
+            }
+            for name in reached
+        ]
+        return {
+            "conversation": "K1", "run": n, "turns": turns, "right": wrong_at is None,
+            "stopped": None if wrong_at is None else "wrong", "input_tokens": 0, "output_tokens": 0,
+        }  # fmt: skip
+
+    shown = front_desk_eval.conversations_summary([run(1), run(2, "K1.2"), run(3, "K1.2")])
+
+    assert "Whole conversations right in every turn: 1 of 3" in shown
+    assert "K1.2: wrong in 2 of 3 runs reaching it" in shown

@@ -209,7 +209,8 @@ the message as a state of its own with the next `seq`, and publishes
 `customer.ChatCustomerReceived`, keyed by the customer, under an id generated from the
 message's event, so a redelivery publishes it once. The activation of
 `customer.ChatCustomerReceived` reads the customer's stored messages, runs the model turn,
-stores the reply with the next `seq`, and publishes `customer.ChatFrontDeskSent`. Both events
+stores the turn's entries, each with the next `seq`, and publishes one
+`customer.ChatFrontDeskSent` for each customer-facing entry. Both events
 are keyed by the customer on one topic, so a customer's two activations do not overlap, and a
 second message sent during a model turn is stored when that turn ends. The customer's
 message is in the store before the model runs, and stays there when the turn fails.
@@ -219,7 +220,7 @@ because its key is the trip's, and stores its own message. A notification commit
 model turn refuses the turn's commit, and the turn runs again: the cost is a second model
 request, accepted and taught as the version check's cost. The rerun reads the stored messages
 again, the notification included, so its answer may take account of it, and the stored order
-is then the customer's message, the notification, the reply. When the notification commits
+is then the customer's message, the notification, the turn's entries. When the notification commits
 before the storing activation, the storing activation is refused once, with no model, and the
 turn is not refused; when the storing activation commits first, the notification is refused
 once and then the turn once, so the turn costs two model requests (observed on Kafka with
@@ -439,7 +440,10 @@ force at that point and not against the finished system.
   inbound event is acknowledged as handled. Nothing records the lost fact, so a trip awaiting
   an answer with no `planning.PlanRequested` on the broker stalls silently, and from ch 4 a
   customer's message stored with no `customer.ChatCustomerReceived` on the broker stays
-  unanswered (The Customer under the Version Check, above; ch 8 uses it as an example). The outbox
+  unanswered (The Customer under the Version Check, above; ch 8 uses it as an example). Its
+  harsher case is a request told and never published: a record of a choice sent, or the fields
+  of a request sent on a turn's entry, committed with the turn while the request's event is
+  lost after the commit, so the customer is shown a request that never reached its desk. The outbox
   writes the facts, with their ids, in the commit's transaction, and a relay publishes them in
   commit order per key. What remains after it is the relay's own at-least-once, under the same
   id, which is deduplication by id (next item).
@@ -734,7 +738,10 @@ moving the system keeps the guarantee by construction.
 * **Not aggregates of the spine:** the ApprovalRequest (policy, written by the approval
   console), the `Customer` aggregate (`customer`, written by `FrontDesk`: the customer's
   identity, contact and standing preferences, the count of the customer's messages, which
-  gives each its `seq`, and a pending selection awaiting the customer's confirmation), with
+  gives each its `seq`, and a pending selection awaiting the customer's confirmation: a state
+  with three transitions, each made by code and told in a record of the log, set by a turn
+  restating an option, sent by a turn confirming it, and ended by a newer choice or by any
+  customer-facing entry of a later activation, `06_customer_relations.adoc`), with
   each message a state of its own created and committed with the `Customer`
   (`customer_id`, `seq`, `created_at`, `channel`, `direction`, `content`, `correlation_id`),
   and the Document (`destination`, written by the claim-check ingestion). Each state's
@@ -952,8 +959,9 @@ option presented (The proposing turn in one pass, below): pricing a combination 
 of no state in `pricing.py`, called by the Trip's `present` and by the code computing the
 combinations shown already priced. The activator commits once, after the activation. An
 operation called on a request (`approve`, `reject`, `change`) returns
-`booking.TripActionRefused` for every refusal of its own, its guards included, so the caller
-is always told; `open` returns `booking.TripRequestRejected`; `record_answer` ignores an answer
+`booking.TripActionRefused` for every refusal of its own, its guards included, each naming
+the type of the request refused in `request_type`, so the caller is always told what was
+refused; `open` returns `booking.TripRequestRejected`; `record_answer` ignores an answer
 to no awaited request, and the activation answers `Nothing`, which acknowledges it. No
 operation and no agent code publishes or touches the store; nothing in chapter 3 calls
 `eda.publish`, which `04_implementation_design.adoc` introduces in chapter 7 for the
@@ -1037,7 +1045,9 @@ Each operation checks its rules in code. An operation called by the model (`scop
 `merge` on the wishes, `present` and `request_clarification` on a proposal) raises `Refused`,
 which returns to the model. An
 operation called on a request (`approve`, `reject`, `change`) returns
-`booking.TripActionRefused` for every refusal of its own. The column Status names, for each
+`booking.TripActionRefused` for every refusal of its own, naming the type of the request
+refused in `request_type`: the Trip's one constructor of a refusal reads that type from the
+request refused, so no refusal names another request. The column Status names, for each
 operation, the status required or refused by it, where there is one, and the status left by
 it.
 
@@ -1995,8 +2005,10 @@ absent, payment absent), so a row written by an earlier chapter loads unchanged.
 is the one chapter 14 teaches for events: an additive
 change is a new optional field with a default, free at load; a breaking change bumps
 `schema_version` and adds an upcast function the activator applies before validating, a read-time
-migration, with rows never rewritten in bulk. The book makes no breaking change, so the
-activator has no upcast step.
+migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
+so the activator has no upcast step. The one tightening, the patterns on the shared contracts'
+codes, refuses only values written before every producer wrote codes, so a volume written by an
+earlier build is started anew rather than upcast.
 
 ==== Operations added in later chapters
 

@@ -213,8 +213,11 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   reads no conversation); a trip named to the customer and to the model by its trip
   reference, and a proposal by its proposal reference, shown in every proposal message and
   converted in Python, never guessed; a selection restated by code and confirmed in the
-  customer's next message, under conditions enforced in code; `Customer` and its stored
-  messages recording communication history with zero `Trip` field duplication; delivery by
+  customer's next message, on a pending selection set, sent and ended by code alone, each
+  change told in a record; `Customer` and its stored
+  messages recording communication history with zero `Trip` field duplication, the log's
+  entries each of one author set by a field (the customer's words, the model's words with the
+  fields of each request sent, a record written by code); delivery by
   subscription; each fact of another context consumed directly under its own key and told on
   the channel of the customer's message that started its workflow, found by correlation id; the
   customer, destination, and support

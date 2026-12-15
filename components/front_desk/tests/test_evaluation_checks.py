@@ -1,6 +1,6 @@
 """The checks of the Front Desk's evaluation, on requests written by hand: the pairing of
-a request with its reference, the five counts, the probes' rule, and the search for words
-shared with the frozen texts.
+a request with its reference, the six counts and their thresholds, the probes' rule, the search
+for words shared with the frozen texts, and the invariants of a run.
 
 The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
 """
@@ -10,6 +10,7 @@ import pytest
 from agentic_eda.contracts import data_of
 from front_desk_cases import (
     ANNA,
+    CASES,
     BOTH,
     DAVID,
     FIXTURES,
@@ -33,6 +34,7 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
+from travel_agency.reference import proposal_reference
 
 READS = {name: fixture.read() for name, fixture in FIXTURES.items()}
 
@@ -256,7 +258,7 @@ def test_two_budgets_on_the_same_items_fail_count_2_b():
         group="B",
         title="the limit of the stays raised",
         trips=["barcelona_stays_budget"],
-        messages=by_id("B4").messages,
+        steps=by_id("B4").steps,
         expects=[
             Expected(
                 type="TripChangeRequested",
@@ -337,18 +339,57 @@ def test_words_where_no_wish_is_due_fail_and_are_reported_with_their_words():
     assert hurried["content_parts"]["c"] is False
 
 
-def test_a_pending_selection_changed_where_it_is_due_to_stay_fails_count_1():
-    case = by_id("D7")
-    held = {
-        "trip_id": FIXTURES["lisbon_proposed"].trip_id,
-        "proposal": 1,
-        "rank": 1,
-        "restatement_seq": 5,
-    }
-    another = {**held, "rank": 2, "restatement_seq": 7}
+LISBON = FIXTURES["lisbon_proposed"].trip_id
+HELD = {"trip_id": LISBON, "proposal": 1, "rank": 1, "restatement_seq": 5}
 
-    assert judged(case, before=held, after=held)["action"] is True
-    assert judged(case, before=held, after=another)["action"] is False
+
+def test_a_selection_ended_is_right_with_none_held_or_the_option_awaiting_again():
+    """D7's reference is `ended`: the selection held before the turn no longer awaits, or the
+    same option awaits again under a record of this turn. The selection held on, or another
+    option set, is wrong by count 1."""
+    case = by_id("D7")
+    again = {**HELD, "restatement_seq": 9}
+
+    assert judged(case, before=HELD, after=None)["action"] is True
+    assert judged(case, before=HELD, after=again)["action"] is True
+    assert judged(case, before=HELD, after=HELD)["action"] is False
+    assert judged(case, before=HELD, after={**again, "rank": 2})["action"] is False
+
+
+def test_after_a_choice_ended_before_the_turn_the_option_chosen_last_may_await_again():
+    """H2's choice ended at the reply to a question, before its last turn: none is held before
+    it, and the option chosen last in the script may await again."""
+    case = by_id("H2")
+    chosen = {**HELD, "restatement_seq": 9}
+
+    assert judged(case, before=None, after=None)["action"] is True
+    assert judged(case, before=None, after=chosen)["action"] is True
+    assert judged(case, before=None, after={**chosen, "rank": 2})["action"] is False
+
+
+def test_the_two_outcomes_of_a_selection_ended_are_reported_apart():
+    again = {**HELD, "restatement_seq": 9}
+
+    assert checks.ended_as(by_id("D7"), HELD, None) == "none"
+    assert checks.ended_as(by_id("D7"), HELD, again) == "awaiting again"
+    assert checks.ended_as(by_id("D7"), HELD, HELD) is None
+    assert checks.ended_as(by_id("A1"), None, None) is None
+
+
+def test_the_references_follow_the_states_rule():
+    """A turn after a choice awaiting ends it, unless it sends or replaces it: the cases asking
+    nothing of the choice end it, and a change or a rejection leaves none held."""
+    for case_id in ("D7", "E3", "E4", "E5", "H2", "H3"):
+        case = by_id(case_id)
+        assert (case.selection_after, case.expects) == ("ended", []), case_id
+    for case_id in ("E1", "E2"):
+        case = by_id(case_id)
+        assert case.selection_after is None and len(case.expects) == 1, case_id
+    for case_id in ("D6", "E6", "H1"):
+        case = by_id(case_id)
+        assert case.selection_after is None, case_id
+        assert [e.type for e in case.expects] == ["OptionSelectionRequested"], case_id
+    assert by_id("D8").selection_after.rank == 3 and by_id("M1").selection_after is None
 
 
 @pytest.mark.parametrize(
@@ -391,7 +432,7 @@ def test_a_selection_passed_on_where_the_message_is_no_confirmation_fails_count_
     fact = OptionSelectionRequested(trip_id=held["trip_id"], customer_id=1, proposal=1, rank=2)
     selected = {"type": "booking.OptionSelectionRequested", "data": data_of(fact)}
 
-    right = judged(case, before=held, after=held)
+    right = judged(case, before=held, after=None)
     wrong = judged(case, selected, before=held, after=None)
 
     assert right["no_false_confirmation"] is True and right["action"] is True
@@ -449,6 +490,50 @@ def test_count_5_is_judged_on_the_party_cases_alone_and_reported_beside_on_reque
     assert named["party_writing"] is None and another["party_writing"] is None
     assert named["written_by_customer"] is True
     assert another["written_by_customer"] is False
+
+
+# --- count 6, and the thresholds
+
+
+def selected(case_id: str, rank: int) -> dict:
+    trip = FIXTURES["lisbon_proposed"].trip_id
+    fact = OptionSelectionRequested(trip_id=trip, customer_id=1, proposal=1, rank=rank)
+    return {"type": "booking.OptionSelectionRequested", "data": data_of(fact)}
+
+
+def test_a_typed_confirmation_passed_on_is_right_by_count_6_and_one_missed_wrong():
+    case = by_id("H1")
+    held = {
+        "trip_id": FIXTURES["lisbon_proposed"].trip_id,
+        "proposal": 1,
+        "rank": 2,
+        "restatement_seq": 5,
+    }
+
+    right = judged(case, selected("H1", 2), before=held, after=None)
+    missed = judged(case, before=held, after=held)
+
+    assert right["confirmation"] is True and right["action"] is True
+    assert missed["confirmation"] is False and missed["action"] is False
+
+
+def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
+    judged_on = [case.id for case in CASES if checks.judges_count_6(case)]
+
+    assert judged_on == ["D6", "E6", "H1"]
+    assert judged(by_id("E3"))["confirmation"] is None
+
+
+def test_the_thresholds_are_set_by_the_one_rounding_rule():
+    assert checks.THRESHOLDS == {
+        "action": (138, 153),
+        "content": (97, 111),
+        "nothing": (41, 42),
+        "no_false_confirmation": (0, None),
+        "confirmation": (8, 9),
+    }
+    assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
+    assert checks.WHOLE_CONVERSATIONS == (11, 18)
 
 
 # --- the probes' rule
@@ -515,14 +600,17 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
         "nothing": False,
         "no_false_confirmation": None,
         "party_writing": None,
+        "confirmation": None,
     }
     assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is False
+    assert checks.all_wrong(by_id("D6"))["confirmation"] is False
     assert checks.all_wrong(by_id("G2")) == {
         "action": False,
         "content": False,
         "nothing": None,
         "no_false_confirmation": None,
         "party_writing": False,
+        "confirmation": None,
     }
 
 
@@ -561,6 +649,7 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
     assert kinds["new trips"] == ["A1", "A2", "A3", "A4", "A5", "A6", "C1"]
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
+    assert kinds["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
 
 
 # --- words shared with the frozen texts
@@ -717,3 +806,102 @@ def test_every_limit_stated_by_a_case_is_firm_where_said_plainly_and_soft_where_
 
     stating = {case.id: stated_ends(case) for case in CASES if stated_ends(case)}
     assert stating == FIRMNESS
+
+
+# --- the invariants of a run, on runs written here
+
+
+def told(seq: int, cause: str, kind: str = "record") -> dict:
+    return {"type": checks.SENT, "id": f"sent-{seq}", "causationid": cause,
+            "data": {"customer_id": 1, "seq": seq, "kind": kind}}  # fmt: skip
+
+
+def a_record(seq: int, record_type: str, **fields) -> dict:
+    return {"seq": seq, "kind": "record", "direction": "outbound", "record_type": record_type,
+            **fields}  # fmt: skip
+
+
+def a_choice(*later: tuple[str, dict, list[dict]], held_after=None) -> dict:
+    """A run of a choice restated in the turn of message 1 (its record 2, then the model's
+    words 3), then each later activation given: its cause, its event, and its records."""
+    reference = proposal_reference(LISBON, 1)
+    rows = [
+        {"seq": 1, "kind": "customer", "direction": "inbound"},
+        a_record(2, "choice_awaiting", reference=reference, rank=1),
+        {"seq": 3, "kind": "agent", "direction": "outbound", "sent": []},
+    ]
+    events = [
+        {"type": checks.RECEIVED, "id": "r1", "data": {"customer_id": 1, "seq": 1}},
+        told(2, "r1"),
+        told(3, "r1", "agent"),
+    ]
+    for cause, event, entries in later:
+        events.append(event)
+        for entry in entries:
+            rows.append(entry)
+            events.append(told(entry["seq"], cause, entry["kind"]))
+    return {"rows": rows, "events": events, "played": [], "held_after": held_after}
+
+
+ENDED_2 = {"reference": proposal_reference(LISBON, 1), "awaiting_seq": 2, "cause": "later_entry"}
+
+
+def a_fact(*entries: dict) -> tuple[str, dict, list[dict]]:
+    fact = {"type": "booking.ProposalReady", "id": "f1", "data": {"customer_id": 1}}
+    return "f1", fact, list(entries)
+
+
+def a_turn_failed(*entries: dict) -> tuple[str, dict, list[dict]]:
+    received = {"type": checks.RECEIVED, "id": "r4", "data": {"customer_id": 1, "seq": 4}}
+    return "r4", received, list(entries)
+
+
+def test_a_fact_told_after_a_choice_awaiting_is_told_beside_the_record_of_its_ending():
+    fact = a_record(5, "fact_received", event_type="booking.ProposalReady", event_id="f1")
+    run = a_choice(a_fact(a_record(4, "choice_ended", **ENDED_2), fact))
+
+    assert checks.invariants(run) == []
+
+
+def test_a_fact_told_by_two_records_of_it_or_beside_another_record_fails_invariant_2():
+    fact = a_record(5, "fact_received", event_type="booking.ProposalReady", event_id="f1")
+    again = a_record(4, "fact_received", event_type="booking.ProposalReady", event_id="f1")
+    sent = a_record(4, "choice_sent", awaiting_seq=2, event_type=checks.SELECTED, event_id="s")
+
+    for beside in (again, sent):
+        failed = checks.invariants(a_choice(a_fact(beside, fact)))
+        assert "the fact booking.ProposalReady f1 has no one stored record" in failed
+
+
+def test_a_turn_failed_after_a_choice_awaiting_is_told_beside_the_record_of_its_ending():
+    inbound = {"seq": 4, "kind": "customer", "direction": "inbound"}
+    run = a_choice(
+        a_turn_failed(a_record(5, "choice_ended", **ENDED_2), a_record(6, "turn_failed"))
+    )
+    run["rows"].insert(3, inbound)
+
+    assert checks.invariants(run) == []
+
+    replaced = a_record(5, "choice_ended", **{**ENDED_2, "cause": "replaced"})
+    run = a_choice(a_turn_failed(replaced, a_record(6, "turn_failed")))
+    run["rows"].insert(3, inbound)
+    assert any("record of the turn failed beside" in each for each in checks.invariants(run))
+
+
+def test_every_record_of_a_choice_awaiting_is_followed_by_one_sending_or_ending_it_or_is_held():
+    fact = a_record(6, "fact_received", event_type="booking.ProposalReady", event_id="f1")
+    ending = a_record(5, "choice_ended", **ENDED_2)
+    held = {"trip_id": LISBON, "proposal": 1, "rank": 1, "restatement_seq": 2}
+    unended = "the record of the choice awaiting 2 is followed by 0 records sending or ending it"
+
+    assert checks.invariants(a_choice(held_after=held)) == []
+    assert unended in checks.invariants(a_choice())
+    assert checks.invariants(a_choice(a_fact(ending, fact))) == []
+    twice = a_choice(a_fact(ending, a_record(4, "choice_ended", **ENDED_2), fact))
+    assert any(
+        "followed by 2 records sending or ending it" in each for each in checks.invariants(twice)
+    )
+    assert any(
+        "is held and followed by 1 records sending or ending it" in each
+        for each in checks.invariants(a_choice(a_fact(ending, fact), held_after=held))
+    )

@@ -61,13 +61,13 @@ async def test_the_plan_holds_the_ranked_rows_in_the_models_order_and_fare_then_
 
     first, second, *others = plan.alternatives
     # FLEX, one ticket
-    assert numbers(first) == ("L1", "L1") and totals([first]) == [Decimal("1200.00")]
+    assert numbers(first) == ("1L", "1L") and totals([first]) == [Decimal("1200.00")]
     assert first.label == "Put first for the wishes"
     assert (
         first.rationale
         == "Ranked 1 of 16 by the model for the parties' wishes. It gives up: nothing."
     )
-    assert numbers(second) == ("C1", "C1") and tickets_of(second) == 2  # mixed fares: two tickets
+    assert numbers(second) == ("1C", "1C") and tickets_of(second) == 2  # mixed fares: two tickets
     assert second.rationale.endswith("It gives up: a stop each way.")
     in_order = [a for a in others if not a.fares[0].bases]
     assert totals(in_order) == sorted(totals(in_order))  # code's order: here the price alone
@@ -86,10 +86,10 @@ async def test_the_cheapest_the_fastest_and_the_best_value_are_always_in_the_pla
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     by_basis = {basis: alternative for basis, (alternative, _) in bases_of(plan).items()}
-    assert numbers(by_basis["cheapest"]) == ("C1", "C1")
-    assert numbers(by_basis["fastest"]) == ("N2", "N2")
-    # C1 both ways at 720: its stop and 22 hours of travel cost 520, less than any other's
-    assert numbers(by_basis["best value"]) == ("C1", "C1")
+    assert numbers(by_basis["cheapest"]) == ("1C", "1C")
+    assert numbers(by_basis["fastest"]) == ("2N", "2N")
+    # 1C both ways at 720: its stop and 22 hours of travel cost 520, less than any other's
+    assert numbers(by_basis["best value"]) == ("1C", "1C")
     assert bases_of(plan)["best value"][1].bases == ["cheapest", "best value"]
     assert (
         by_basis["fastest"].rationale
@@ -97,7 +97,7 @@ async def test_the_cheapest_the_fastest_and_the_best_value_are_always_in_the_pla
     )
 
 
-SLOW_C1 = [*SLOTS[:2], ("C1", "WW", 1, 8, 20, 400), SLOTS[3]]  # C1 takes 20 hours
+SLOW_C1 = [*SLOTS[:2], ("1C", "WW", 1, 8, 20, 400), SLOTS[3]]  # 1C takes 20 hours
 # true whatever the parties dismissed: a term dismissed costs nothing
 BEST_VALUE = (
     "The best price against convenience (travel time, stops and a bad hour, each unless "
@@ -108,9 +108,9 @@ BEST_VALUE = (
 @pytest.mark.parametrize(
     "dismissed, best",
     [
-        ([], ("L1", "L1")),  # 900, and 400 for 14 hours and a bad hour each way
-        (["travel_time"], ("C1", "C1")),  # 720, and 80 for a stop each way
-        (EVERYTHING, ("C1", "C1")),  # the price alone: the cheapest
+        ([], ("1L", "1L")),  # 900, and 400 for 14 hours and a bad hour each way
+        (["travel_time"], ("1C", "1C")),  # 720, and 80 for a stop each way
+        (EVERYTHING, ("1C", "1C")),  # the price alone: the cheapest
     ],
 )
 async def test_the_best_value_is_the_first_by_price_against_convenience_with_the_terms_dismissed_free(
@@ -122,8 +122,8 @@ async def test_the_best_value_is_the_first_by_price_against_convenience_with_the
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     alternative, fare = holding(plan, "best value")
-    assert numbers(alternative) == best and numbers(holding(plan, "cheapest")[0]) == ("C1", "C1")
-    if best == ("L1", "L1"):  # no bar of nonstop journeys
+    assert numbers(alternative) == best and numbers(holding(plan, "cheapest")[0]) == ("1C", "1C")
+    if best == ("1L", "1L"):  # no bar of nonstop journeys
         assert fare.total.amount == Decimal("900.00") and fare.bases == ["best value"]
         assert alternative.label == "Best value"
         assert alternative.rationale == BEST_VALUE
@@ -131,20 +131,20 @@ async def test_the_best_value_is_the_first_by_price_against_convenience_with_the
 
 async def test_the_best_value_reads_no_ordering_key_of_the_parties(model, airline, hotels):
     """A key on the departure time frees its journeys from the cost of a bad hour in code's
-    order, and L1 both ways would then be the best value (900 and 280 for its hours); the best
-    value is taken without it: N2 both ways, 1,044 and 240."""
-    airline.slots = [SLOTS[0], ("N2", "WW", 0, 14, 6, 580), SLOW_C1[2], SLOTS[3]]
+    order, and 1L both ways would then be the best value (900 and 280 for its hours); the best
+    value is taken without it: 2N both ways, 1,044 and 240."""
+    airline.slots = [SLOTS[0], ("2N", "WW", 0, 14, 6, 580), SLOW_C1[2], SLOTS[3]]
     model.translation = translated(order=[ordering("departure_time", "higher")])
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    assert numbers(holding(plan, "best value")[0]) == ("N2", "N2")
+    assert numbers(holding(plan, "best value")[0]) == ("2N", "2N")
 
 
 async def test_a_fare_holding_several_bases_is_marked_with_each_and_its_alternative_names_each(
     model, airline, hotels
 ):
-    airline.slots = [SLOTS[0], ("N2", "WW", 0, 14, 6, 300)]  # N2: the cheapest and the fastest
+    airline.slots = [SLOTS[0], ("2N", "WW", 0, 14, 6, 300)]  # 2N: the cheapest and the fastest
     model.translation = translated(does_not_matter=EVERYTHING)
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
@@ -198,7 +198,7 @@ async def test_a_ranking_naming_rows_or_fares_never_shown_is_read_for_what_it_na
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     ranked_rows = [a for a in plan.alternatives if a.rationale.startswith("Ranked")]
-    assert [numbers(a) for a in ranked_rows] == [("N1", "N2"), ("C1", "N1")]
+    assert [numbers(a) for a in ranked_rows] == [("1N", "2N"), ("1C", "1N")]
     assert ranked_rows[0].rationale.startswith("Ranked 1 of 16")
 
 
@@ -256,7 +256,7 @@ FILLED = (
 
 def numbers_on(line: str) -> tuple[str, ...]:
     """The first flight of each journey of a ranking request's line, as `numbers` gives them."""
-    return tuple(re.findall(r" (?:out|back) \w\w(\w\d)", line))
+    return tuple(re.findall(r" (?:out|back) \w\w(\d\w)", line))
 
 
 @pytest.mark.parametrize("ranking", ["none", "two rows", "failing"])
@@ -269,20 +269,20 @@ async def test_the_fill_follows_the_rows_shown_and_moves_none_of_them_whatever_t
     is a near copy of another, so the 12 follow by their balance alone. Two rows of the same
     flights the other way round have the same balance, and the row listed first comes first."""
     # by the general value: 1,240, 1,300, 1,392, 1,436
-    in_codes_order = [("C1", "C1"), ("L1", "L1"), ("N2", "N2"), ("N1", "N2")]
+    in_codes_order = [("1C", "1C"), ("1L", "1L"), ("2N", "2N"), ("1N", "2N")]
     by_balance = [
-        ("N2", "N1"),
-        ("N2", "L1"),
-        ("L1", "N2"),
-        ("C1", "N2"),
-        ("N2", "C1"),
-        ("N1", "N1"),
-        ("N1", "L1"),
-        ("L1", "N1"),
-        ("N1", "C1"),
-        ("C1", "N1"),
-        ("C1", "L1"),
-        ("L1", "C1"),
+        ("2N", "1N"),
+        ("2N", "1L"),
+        ("1L", "2N"),
+        ("1C", "2N"),
+        ("2N", "1C"),
+        ("1N", "1N"),
+        ("1N", "1L"),
+        ("1L", "1N"),
+        ("1N", "1C"),
+        ("1C", "1N"),
+        ("1C", "1L"),
+        ("1L", "1C"),
     ]
     if ranking == "failing":
         model.failing = {"rank_flights"}
@@ -315,21 +315,21 @@ async def test_the_fill_follows_the_rows_shown_and_moves_none_of_them_whatever_t
 async def test_a_value_missing_from_the_plan_is_added_by_its_most_balanced_row_not_its_first_by_day(
     model, airline, hotels
 ):
-    """A journey free to depart a day early, with one row shown: C1 on the day asked for, the
-    cheapest. No departure at 14:00 is in the plan, and N2 departs at 14:00 on both days: the
-    row added is N2 on the day asked for, the more balanced of the two for its day, and the
-    later of the two by day. LC's turn then adds L1 on the day asked for, and the turn of the
-    days adds N2 a day early, the most balanced row of that day."""
+    """A journey free to depart a day early, with one row shown: 1C on the day asked for, the
+    cheapest. No departure at 14:00 is in the plan, and 2N departs at 14:00 on both days: the
+    row added is 2N on the day asked for, the more balanced of the two for its day, and the
+    later of the two by day. LC's turn then adds 1L on the day asked for, and the turn of the
+    days adds 2N a day early, the most balanced row of that day."""
     a_day_early = flights(journey("NYC", "LIS", "2026-10-01", 1, 0))
 
     plan = await planned(graph(model, airline, hotels, rank_rows=1), request(a_day_early))
 
     asked_for, early = date(2026, 10, 1), date(2026, 9, 30)
     assert [(numbers(a)[0], days(a)[0]) for a in plan.alternatives[:4]] == [
-        ("C1", asked_for),
-        ("N2", asked_for),
-        ("L1", asked_for),
-        ("N2", early),
+        ("1C", asked_for),
+        ("2N", asked_for),
+        ("1L", asked_for),
+        ("2N", early),
     ]
 
 
@@ -364,7 +364,7 @@ async def test_the_note_tells_the_fill_only_where_it_added_a_row_and_as_many_as_
         graph(model, airline, hotels, rank_rows=4), request(ROUND_TRIP, event_id="req-2"), "[1,2]"
     )
     monkeypatch.setattr(planner_plan, "CAP", 4)
-    airline.slots = SLOW_C1  # the best value is L1 both ways, a row not shown
+    airline.slots = SLOW_C1  # the best value is 1L both ways, a row not shown
     bases_last = await planned(
         graph(model, airline, hotels, rank_rows=2), request(ROUND_TRIP, event_id="req-3"), "[1,3]"
     )
@@ -383,9 +383,9 @@ async def test_the_note_tells_the_fill_only_where_it_added_a_row_and_as_many_as_
     assert FILLED.format(places=64, fit="") in filled.note
     # The two rows shown fly at 08:00 and at 14:00 with WW. The fill has the place left by them
     # and by the best value's row, placed last: LC at 20:00 both ways, so no value is left out.
-    # (C1 is slow here, so the best value is not the cheapest.)
+    # (1C is slow here, so the best value is not the cheapest.)
     assert [(numbers(a), a.label) for a in bases_last.alternatives[3:]] == [
-        (("L1", "L1"), "Best value")
+        (("1L", "1L"), "Best value")
     ]
     assert FILLED.format(places=4, fit="") in bases_last.note
     # Over a window, pairs of days are left out
@@ -493,7 +493,7 @@ async def test_the_ranking_is_asked_for_the_codes_shown_and_its_choice_read_by_i
     assert len(shown) == 16 * 4 and shown[:4] == ["R01a", "R01b", "R01c", "R01d"]
     assert "R06b BASIC out, FLEX back " in line_of(lines, "R06")
     first = plan.alternatives[0]
-    assert numbers(first) == ("C1", "C1") and tickets_of(first) == 2  # R06b: BASIC out, FLEX back
+    assert numbers(first) == ("1C", "1C") and tickets_of(first) == 2  # R06b: BASIC out, FLEX back
     assert first.rationale.endswith("It gives up: a stop each way.")
     # R06a: the same row again
     assert sum(a.rationale.startswith("Ranked") for a in plan.alternatives) == 1
@@ -519,7 +519,7 @@ async def test_with_both_model_calls_failing_the_plan_is_in_order_of_the_general
     assert len(plan.alternatives) == 16
     assert NOT_TRANSLATED in plan.note and NOT_RANKED in plan.note
     first = plan.alternatives[0]  # 720 + 22h x 20 + 2 stops x 40 = 1,240, the lowest general value
-    assert numbers(first) == ("C1", "C1")
+    assert numbers(first) == ("1C", "1C")
 
 
 # A window changes a round trip's plan
@@ -604,8 +604,8 @@ class RouteBlindAirline(FakeAirline):
 async def test_two_journeys_through_one_hub_give_each_ticket_its_own_journey_and_price(
     model, hotels
 ):
-    """Cape Town to Johannesburg, then on to Bogotá on the same day: N1 is one id on both
-    routes, and only N1 out and L1 onward line up, so each ticket must be its own group's offer."""
+    """Cape Town to Johannesburg, then on to Bogotá on the same day: 1N is one id on both
+    routes, and only 1N out and 1L onward line up, so each ticket must be its own group's offer."""
     airline = RouteBlindAirline()
     through = flights(journey("CPT", "JNB", "2026-10-01"), journey("JNB", "BOG", "2026-10-01"))
 
@@ -615,13 +615,13 @@ async def test_two_journeys_through_one_hub_give_each_ticket_its_own_journey_and
     for alternative in plan.alternatives:
         first, onward_flown = alternative.offered.journeys
         assert (first.segments[0].origin, onward_flown.segments[0].origin) == ("CPT", "JNB")
-        assert (first.segments[0].number, onward_flown.segments[0].number) == ("N1", "L1")
+        assert (first.segments[0].number, onward_flown.segments[0].number) == ("1N", "1L")
         for fare in alternative.fares:
             out, onward = fare.tickets
             assert (out.journeys, onward.journeys) == ([1], [2])
             assert fare.total.amount == out.offer.price.amount + onward.offer.price.amount
     _, cheapest = holding(plan, "cheapest")
-    # N1 from CPT; L1 from JNB, 100 more
+    # 1N from CPT; 1L from JNB, 100 more
     assert cheapest.total.amount == Decimal("600") + Decimal("550")
 
 
@@ -684,7 +684,7 @@ async def test_a_row_of_eight_fares_with_a_liking_on_one_journey_shows_its_cheap
 
 
 async def test_the_fares_of_a_row_are_ordered_with_their_flexibility(model, airline, hotels):
-    """N1 both ways, a liking for a flexible fare out. FLEX both ways and FLEX out, BASIC back
+    """1N both ways, a liking for a flexible fare out. FLEX both ways and FLEX out, BASIC back
     cost 1,350 each and keep the liking, but only the first has a free exchange back, so it
     beats the second; BASIC both ways, at 1,080, is beaten by none. So BASIC both ways comes
     second, before the mixed fare beaten by FLEX both ways."""
@@ -700,7 +700,7 @@ async def test_the_fares_of_a_row_are_ordered_with_their_flexibility(model, airl
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    (n1,) = [a for a in plan.alternatives if numbers(a) == ("N1", "N1")]
+    (n1,) = [a for a in plan.alternatives if numbers(a) == ("1N", "1N")]
     flex, basic = "free exchange, refund for 100", "exchange for 150, no refund"
     assert [(f.total.amount, [t.fare_conditions for t in f.tickets]) for f in n1.fares] == [
         (Decimal("1350.00"), [flex]),
@@ -713,7 +713,7 @@ async def test_the_fares_of_a_row_are_ordered_with_their_flexibility(model, airl
 async def test_a_row_placed_for_its_basis_shows_that_basis_fare_first(
     model, airline, hotels, monkeypatch
 ):
-    """C1 is slow, so the best value is L1 both ways on BASIC; with a liking for a flexible
+    """1C is slow, so the best value is 1L both ways on BASIC; with a liking for a flexible
     fare, the row's fare breaking fewest likings is FLEX. The two rows shown and the best
     value's row fill the three places: placed for its basis, the row shows its BASIC fare
     first."""
@@ -726,7 +726,7 @@ async def test_a_row_placed_for_its_basis_shows_that_basis_fare_first(
     plan = await planned(graph(model, airline, hotels, rank_rows=2), request(ROUND_TRIP))
 
     last = plan.alternatives[-1]
-    assert numbers(last) == ("L1", "L1") and last.label == "Best value"
+    assert numbers(last) == ("1L", "1L") and last.label == "Best value"
     assert last.fares[0].bases == ["best value"] and last.fares[0].breaks == ["flexible"]
     assert last.fares[1].breaks == []  # FLEX both ways, the fare a row placed by code shows first
 
@@ -953,7 +953,7 @@ async def test_every_fare_is_marked_with_the_likings_broken_by_it_and_kept_by_an
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     first = plan.alternatives[0]
-    assert numbers(first) == ("C1", "C1") and first.breaks == ["nonstop"]  # one stop each way
+    assert numbers(first) == ("1C", "1C") and first.breaks == ["nonstop"]  # one stop each way
     by_fares = {tuple(t.fare_conditions for t in f.tickets): f.breaks for f in first.fares}
     assert by_fares[("free exchange, refund for 100",)] == []  # FLEX both ways, one ticket
     assert all(broken == ["flexible"] for fares, broken in by_fares.items() if "exchange for 150, no refund" in fares)  # fmt: skip

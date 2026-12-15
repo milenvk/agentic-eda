@@ -7,9 +7,13 @@ run from `days.py`, so the trip wanted lies after the day of the run on every ru
 
 The script opens the customer's socket, then asks its model at the start and after each message
 of the agency (the messages arriving together read in one request) for one of two answers, each
-a call of a tool: `send`, with a message posted over HTTP under a `client_msg_id` generated for
-it in this run, or `wait`. Code reads which tool was called, never the answer's words. An answer
-calling no tool, or both, is asked again once, then taken as waiting, and the script says so.
+a call of a tool. Each entry of the agency is handed to the model as `web_chat.shown` writes it,
+its kind told by the frame's field: the front desk's words, or a record of the agency, every
+line of its text indented under its label, and under the front desk's words, at column 0, a
+marker for each request sent. The two tools: `send`, with a message posted over HTTP under a
+`client_msg_id` generated for it in this run, or `wait`. Code reads which tool was called, never
+the answer's words. An answer calling no tool, or both, is asked again once, then taken as
+waiting, and the script says so.
 The model never ends the act: code does, in one of four ways.
 
 - The act's awaited fact, read through the port, for the trip created in this run:
@@ -39,7 +43,7 @@ from string import Template
 
 import days
 import litellm
-from web_chat import ANNA, TICK, Heard, WebChat, generated_id, hang_up, said
+from web_chat import ANNA, TICK, Heard, WebChat, generated_id, hang_up, said, shown
 
 from agentic_eda import console
 from agentic_eda.connect import event_broker
@@ -321,12 +325,13 @@ class Conversation:
             arrived = [getting.result()]
             while not frames.empty():
                 arrived.append(frames.get_nowait())
-            arrived = [frame for frame in arrived if "text" in frame]  # no typing signal
-            if not arrived:
+            # No typing signal, and no entry of a kind not shown.
+            told = [text for text in map(shown, arrived) if text is not None]
+            if not told:
                 continue
-            for frame in arrived:
-                print(f"\nThe agency writes:\n{indented(frame['text'])}", flush=True)
-                self.said.append(("user", frame["text"]))
+            for text in told:
+                print(f"\n{text}", flush=True)
+                self.said.append(("user", text))
             return True
         return False
 

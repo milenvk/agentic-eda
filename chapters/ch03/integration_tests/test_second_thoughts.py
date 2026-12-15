@@ -18,10 +18,12 @@ from conftest import (
     booking_requests,
     calls,
     holding,
+    last_heard,
     merging,
     of_trip,
     planner,
     present,
+    recorded,
     script,
     unanswered,
 )
@@ -66,7 +68,7 @@ def items_planned(trip_id: int, change) -> list[int]:
 
 
 async def test_new_words_plan_annas_two_flights_alone_again(open_channel):
-    _, trip_id, change, changed, _ = await to_annas_words(open_channel)
+    channel, trip_id, change, changed, again = await to_annas_words(open_channel)
 
     # The merge withdrew w1 by its id; every other wish stands as it was read.
     assert [(w.id, w.asked_by) for w in changed.wishes] == [
@@ -77,6 +79,8 @@ async def test_new_words_plan_annas_two_flights_alone_again(open_channel):
     assert changed.requirements_revision == 2
     # Only the briefs of Anna's two flights changed: items 1 and 3 are planned again, and the
     # trip holds no other plan request than the five of the request and these two.
+    await recorded(again)
+    await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
     assert items_planned(trip_id, change) == [1, 3]
     assert len(of_trip(trip_id, event_types.PLAN_REQUESTED)) == 5 + 2
     assert (holding(SCOPING), holding(MERGING)) == (1, 1)
@@ -108,6 +112,8 @@ async def test_a_party_leaving_asks_no_model(open_channel):
     assert [w.words for w in left.wishes] == [w.words for w in changed.wishes[1:]]
     # The items whose people changed are planned again, and Anna's own flights are not: the
     # trip holds no other plan request than the seven before the change and these three.
+    await recorded(third)
+    await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
     assert items_planned(trip_id, leaving) == [3, 4, LISBON]
     assert len(of_trip(trip_id, event_types.PLAN_REQUESTED)) == 5 + 2 + 3
     # The one request after the change is the proposing turn on the new plans.

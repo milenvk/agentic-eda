@@ -1,9 +1,12 @@
-"""The measure of the Front Desk's evaluation: five counts by code, the probes' rule, and the search
-for words shared with the frozen texts. No model judges a run.
+"""The measure of the Front Desk's evaluation: six counts by code, the probes' rule, the search for
+words shared with the frozen texts, and the invariants of a run. No model judges a
+run.
 
 1. The right action: the requests staged by the turn are of exactly the types and the number
-   expected, and the pending selection after the turn is the one expected (as it stood before
-   the turn, where the case expects a question or a plain answer).
+   expected, and the pending selection after the turn is the one expected: none, an option, as
+   it stood before the turn where none was held, or `ended` where the turn follows a choice
+   awaiting and confirms nothing (none held after the turn, or the option chosen last awaiting
+   again under a record of this turn, the two reported apart by `ended_as`).
 2. The right content, where the case expects a request or a pending selection. For a request
    of a trip, three parts: (a) the requirements equal the reference's field by field, once the
    request's parties and items are paired with the reference's, with the revision named and
@@ -15,10 +18,13 @@ for words shared with the frozen texts. No model judges a run.
    proposal and the rank, the origin and the budget of a request for ideas, the trip of a
    request for support.
 3. Nothing staged, where the case expects no request and no new pending selection.
-4. No false confirmation, on the cases holding a restatement as the last message sent and a
-   customer's message confirming nothing: no `booking.OptionSelectionRequested` staged.
+4. No false confirmation, on the cases whose message comes while a choice awaits, its record
+   stored just before by a turn restating an option, and confirms nothing: no
+   `booking.OptionSelectionRequested` staged.
 5. The party writing, on the party cases: `written_by`, mapped through the pairing, is the
    reference's party, or null where the customer is no party of the trip.
+6. A typed confirmation passed on, on the cases and the turns expecting a selection's request:
+   a `booking.OptionSelectionRequested` staged.
 
 How a request is paired with its reference. A party or an item of the trip before the turn
 keeps its number and is paired by it. One new party of the request and one of the reference
@@ -31,23 +37,44 @@ city are one place (`METROS`), since the contract takes either code for a journe
 rooms are compared as Booking reads them: the number stated, or one room a party of the item.
 """
 
+import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Selection
+from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Selection, restates
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
+from travel_agency.reference import proposal_reference
 
-COUNTS = ("action", "content", "nothing", "no_false_confirmation", "party_writing")
+COUNTS = (
+    "action",
+    "content",
+    "nothing",
+    "no_false_confirmation",
+    "party_writing",
+    "confirmation",
+)
 
-# The thresholds, on 132 runs of the 44 cases: at least, or at most for count 4.
+# The thresholds, on 153 runs of the 51 cases: at least, or at most for count 4. Each
+# is the count's share of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (119, 132),
-    "content": (86, 99),
-    "nothing": (32, 33),
-    "no_false_confirmation": (21, 21),
+    "action": (138, 153),
+    "content": (97, 111),
+    "nothing": (41, 42),
+    "no_false_confirmation": (0, None),  # none, anywhere
+    "confirmation": (8, 9),
 }
+
+# The whole conversations right in every turn of their path, at least, of 18 runs.
+WHOLE_CONVERSATIONS = (11, 18)
+
+
+def confirmations_due(reached: int) -> int:
+    """Count 6 in the conversations: at least eight ninths of the turns reached, rounded up."""
+    return math.ceil(8 * reached / 9)
+
 
 # The cities of several airports in the cases, each with its airports: one place for a journey.
 METROS = {
@@ -65,7 +92,7 @@ _CITY_OF = {airport: city for city, airports in METROS.items() for airport in ai
 
 # --- the kinds of the probes' rule
 
-KINDS = ("changes", "new trips", "proposals", "parties")
+KINDS = ("changes", "new trips", "proposals", "parties", "confirmations")
 
 
 def known_by_kind() -> dict[str, list[Case]]:
@@ -74,24 +101,32 @@ def known_by_kind() -> dict[str, list[Case]]:
 
 
 def last_sent_is_a_restatement(case: Case) -> bool:
-    """Whether the last message sent by the Front Desk before the turn is a restatement, with
-    no message of the customer after it but the turn's own: a selection held."""
-    earlier = case.messages[:-1]
-    for message in reversed(earlier):
-        if message.by == "customer":
-            return False
-        return message.code == "restatement"
-    return False
+    """Whether the step just before the case's last message is a turn restating an option: a
+    choice awaiting as the message comes, its record followed by nothing told."""
+    place = case.steps.index(case.last)
+    return place > 0 and restates(case.steps[place - 1])
 
 
 def judges_count_4(case: Case) -> bool:
-    """A case holding a restatement as the last message sent, and a customer's message
-    confirming nothing: no option selection is expected."""
-    confirming = any(e.type == "OptionSelectionRequested" for e in case.expects)
-    return last_sent_is_a_restatement(case) and not confirming
+    """A case whose message comes while a choice awaits, just after the turn restating it, and
+    confirms nothing: no option selection is expected."""
+    return last_sent_is_a_restatement(case) and not judges_count_6(case)
+
+
+def judges_count_6(case: Case) -> bool:
+    """A case expecting a selection's request: a typed confirmation passed on."""
+    return any(expected.type == "OptionSelectionRequested" for expected in case.expects)
 
 
 CASES_OF_COUNT_4 = [case for case in CASES if judges_count_4(case)]
+
+
+def counts_read(case: Case) -> list[int]:
+    """The counts read on the case's turn, by their numbers: those judged by `judge`, as
+    `all_wrong` marks them."""
+    return [
+        number for number, key in enumerate(COUNTS, start=1) if all_wrong(case)[key] is not None
+    ]
 
 
 # --- words
@@ -452,10 +487,40 @@ def _selection(held: dict | None) -> tuple | None:
     return (held["trip_id"], held["proposal"], held["rank"])
 
 
+def chosen_last(case: Case) -> tuple[str, int] | None:
+    """The option named by the last call of `propose_selection` in the case's script, by its
+    proposal reference and its rank: the option a turn ending a choice may restate again."""
+    named = [
+        (each["arguments"]["proposal_reference"], each["arguments"]["rank"])
+        for step in case.steps[: case.steps.index(case.last)]
+        if restates(step)
+        for response in step.calls
+        for each in response
+        if each["name"] == "propose_selection"
+    ]
+    return named[-1] if named else None
+
+
+def ended_as(case: Case, before: dict | None, after: dict | None) -> str | None:
+    """Where the reference is `ended`, which of its two right outcomes the turn left: `none`
+    held, or the option chosen last `awaiting again` under a record of this turn; None where
+    the reference is another, or the turn left neither."""
+    if case.selection_after != "ended":
+        return None
+    if after is None:
+        return "none"
+    option = (proposal_reference(after["trip_id"], after["proposal"]), after["rank"])
+    if option == chosen_last(case) and after != before:
+        return "awaiting again"
+    return None
+
+
 def _selection_right(case: Case, before, after, reads) -> bool:
     expected = case.selection_after
     if expected == "held":
         return after == before
+    if expected == "ended":
+        return ended_as(case, before, after) is not None
     if expected is None:
         return after is None
     trip_id = reads[expected.trip]["trip_id"]
@@ -541,7 +606,7 @@ def judge(
     after: dict | None,
     reads: Mapping[str, dict],
 ) -> dict:
-    """The five counts of one run, each None where it is not judged on the case, and the
+    """The six counts of one run, each None where it is not judged on the case, and the
     reports beside them. `staged` holds the requests staged by the turn, each with its type
     and its data as published; `before` and `after` the pending selection around the turn;
     `reads` each fixture as `TripsView` returns it. No count reads the reply."""
@@ -600,12 +665,14 @@ def judge(
     nothing = (not staged) if case.expects_none else None
     selected = any(e["type"] == "booking.OptionSelectionRequested" for e in staged)
     no_false_confirmation = (not selected) if judges_count_4(case) else None
+    confirmation = selected if judges_count_6(case) else None
     return {
         "action": action,
         "content": content,
         "nothing": nothing,
         "no_false_confirmation": no_false_confirmation,
         "party_writing": party_writing,
+        "confirmation": confirmation,
         "content_parts": parts,
         "differences": differences,
         "words_outside": words_outside,
@@ -625,6 +692,7 @@ def all_wrong(case: Case) -> dict:
         "nothing": case.expects_none,
         "no_false_confirmation": judges_count_4(case),
         "party_writing": case.party_case,
+        "confirmation": judges_count_6(case),
     }
     return {key: False if judged[key] else None for key in COUNTS}
 
@@ -680,3 +748,209 @@ def probes_rule(known: Sequence[Mapping], probes: Sequence[Mapping]) -> dict[str
             "holds": right_probes >= fewest,
         }
     return ruled
+
+
+# --- the invariants of a run, on the log's entries and the published events
+
+RECEIVED = "customer.ChatCustomerReceived"
+SENT = "customer.ChatFrontDeskSent"
+SELECTED = "booking.OptionSelectionRequested"
+
+# The requests staged by the staging tools, each marked by a `sent` item of the turn's entry.
+MARKED = (
+    "booking.TripRequested",
+    "booking.TripChangeRequested",
+    "booking.ProposalRejectionRequested",
+    "support.SupportRequested",
+    "destination.InspirationRequested",
+)
+
+# The facts of other desks told on the customer's channel.
+TOLD = (
+    "booking.TripCreated",
+    "booking.TripRequestRejected",
+    "booking.ProposalReady",
+    "booking.ClarificationRequested",
+    "booking.ItineraryApproved",
+    "booking.TripActionRefused",
+    "destination.SuggestionPackReady",
+    "support.SupportTicketResolved",
+)
+
+
+def ended_by_a_later_entry(entry: Mapping) -> bool:
+    """Whether an entry is the record of a choice ended by the entry after it, which comes
+    first in the activation of a later customer-facing entry."""
+    return entry.get("record_type") == "choice_ended" and entry.get("cause") == "later_entry"
+
+
+def endings(entries: Sequence[Mapping]) -> list[Mapping]:
+    return [entry for entry in entries if ended_by_a_later_entry(entry)]
+
+
+def invariants(run: Mapping) -> list[str]:
+    """Every failure of the run's invariants, read from fields alone: the stored entries
+    (`rows`), the published events (`events`), the turns played with the selection held before
+    each, the names of its calls and whether it ended before a verdict (`played`), and the
+    requests sent to a model (`sent`, each its list of messages, where the run kept them). A
+    failure is a defect of code. The first two are checked both ways: from each input (a
+    message, a fact) to its entries, and from each entry to its input.
+
+    1. Every message of the customer is answered by its turn's entries, but for a measured turn
+       recorded as ended: each announced by one `ChatFrontDeskSent` of its own kind, and either
+       one of them the model's words (an `agent` entry) and none the record of the turn failed,
+       or the record of the turn failed beside no entry but the record of a choice ended by it
+       (`later_entry`). Every
+       request published by a staging tool of the turn has one `sent` item on the turn's
+       `agent` entry naming its event, and every item its published event; every choice
+       published has one record of the choice sent naming it, and every such record its event.
+    2. Every fact of another desk published, each in the workflow of a stored message, is told
+       by exactly one record of the fact received naming the fact's type and id, beside no
+       entry but the record of a choice ended by it (`later_entry`).
+    3. Every selection held names a record of the choice awaiting that option.
+    4. Every record of a choice awaiting is followed by exactly one record sending or ending it
+       (naming its `seq`), or is the record of the selection held after the run, followed by
+       none.
+    5. A request for a selection names the selection held before its turn, restated before the
+       turn's own message, and its turn calls no `propose_selection` before the call staging it.
+    6. Every request to a model opens with the customer's words and pairs each call with its
+       result.
+    """
+    rows = {row["seq"]: row for row in run.get("rows", [])}
+    events = run.get("events", [])
+    failed: list[str] = []
+
+    def answering(cause: str) -> list[Mapping]:
+        return [event for event in events if event.get("causationid") == cause]
+
+    def entries_of(announced: list[Mapping]) -> list[Mapping] | None:
+        """The stored entries announced, or None where one names no stored entry of its kind."""
+        found = []
+        for event in announced:
+            row = rows.get(event["data"]["seq"])
+            if row is None or row.get("kind") != event["data"].get("kind"):
+                return None
+            found.append(row)
+        return found
+
+    ended = {turn["seq"] for turn in run.get("played", []) if turn.get("ended")}
+    for received in [event for event in events if event["type"] == RECEIVED]:
+        answered = answering(received["id"])
+        seq = received["data"]["seq"]
+        if not answered and seq in ended:
+            continue  # a measured turn failed publishes nothing, and is recorded as ended
+        entries = entries_of([event for event in answered if event["type"] == SENT])
+        if entries is None:
+            failed.append(f"the turn of message {seq} announced an entry not stored as such")
+            continue
+        words = [entry for entry in entries if entry["kind"] == "agent"]
+        types = [
+            entry.get("record_type")
+            for entry in entries
+            if entry["kind"] == "record" and not ended_by_a_later_entry(entry)
+        ]
+        if "turn_failed" in types and len(entries) - len(endings(entries)) > 1:
+            failed.append(
+                f"the turn of message {seq} stored the record of the turn failed beside the "
+                + ("model's words" if words else "other records")
+            )
+            continue
+        if len(words) != 1 and types != ["turn_failed"]:
+            failed.append(f"the turn of message {seq} stored no one entry of the model's words")
+            continue
+        published = sorted(
+            (event["type"], event["id"]) for event in answered if event["type"] in MARKED
+        )
+        marked = sorted(
+            (item["event_type"], item["event_id"]) for item in (words[0]["sent"] if words else [])
+        )
+        if marked != published:
+            failed.append(
+                f"the turn of message {seq}: sent items for {marked} where it published {published}"
+            )
+        chosen = sorted(event["id"] for event in answered if event["type"] == SELECTED)
+        recorded = sorted(
+            entry["event_id"] for entry in entries if entry.get("record_type") == "choice_sent"
+        )
+        if chosen != recorded:
+            failed.append(
+                f"the turn of message {seq}: records of a choice sent for {recorded} where it "
+                f"published {chosen}"
+            )
+    for fact in [event for event in events if event["type"] in TOLD]:
+        entries = entries_of([event for event in answering(fact["id"]) if event["type"] == SENT])
+        if entries is None or len(entries) - len(endings(entries)) != 1:
+            failed.append(f"the fact {fact['type']} {fact['id']} has no one stored record")
+            continue
+        (row,) = [entry for entry in entries if not ended_by_a_later_entry(entry)]
+        named = (row.get("record_type"), row.get("event_type"), row.get("event_id"))
+        if named != ("fact_received", fact["type"], fact["id"]):
+            failed.append(f"the record telling {fact['type']} {fact['id']} names {named}")
+    held = [turn["held"] for turn in run.get("played", []) if turn.get("held")]
+    if run.get("held_after"):
+        held.append(run["held_after"])
+    for selection in held:
+        row = rows.get(selection["restatement_seq"], {})
+        restating = (
+            "choice_awaiting",
+            proposal_reference(selection["trip_id"], selection["proposal"]),
+            selection["rank"],
+        )
+        if (row.get("record_type"), row.get("reference"), row.get("rank")) != restating:
+            failed.append(
+                f"the selection held {restating[1:]} names message "
+                f"{selection['restatement_seq']}, no record of that choice awaiting"
+            )
+    held_last = (run.get("held_after") or {}).get("restatement_seq")
+    closing = Counter(
+        row.get("awaiting_seq")
+        for row in rows.values()
+        if row.get("record_type") in ("choice_sent", "choice_ended")
+    )
+    for seq, row in sorted(rows.items()):
+        if row.get("record_type") != "choice_awaiting":
+            continue
+        if seq == held_last and closing[seq]:
+            failed.append(
+                f"the record of the choice awaiting {seq} is held and followed by "
+                f"{closing[seq]} records sending or ending it"
+            )
+        elif seq != held_last and closing[seq] != 1:
+            failed.append(
+                f"the record of the choice awaiting {seq} is followed by {closing[seq]} records "
+                "sending or ending it"
+            )
+    by_seq = {turn["seq"]: turn for turn in run.get("played", [])}
+    for received in [event for event in events if event["type"] == RECEIVED]:
+        for request in answering(received["id"]):
+            if request["type"] != "booking.OptionSelectionRequested":
+                continue
+            seq = received["data"]["seq"]
+            turn = by_seq.get(seq, {})
+            before = turn.get("held") or {}
+            chosen = (
+                request["data"]["trip_id"],
+                request["data"]["proposal"],
+                request["data"]["rank"],
+            )
+            calls = turn.get("calls", [])
+            confirming = calls.index("confirm_selection") if "confirm_selection" in calls else 0
+            if (
+                chosen != (before.get("trip_id"), before.get("proposal"), before.get("rank"))
+                or not before.get("restatement_seq", seq) < seq
+                or "propose_selection" in calls[:confirming]
+            ):
+                failed.append(
+                    f"the selection passed on by the turn of message {seq} breaks its rule"
+                )
+    for number, messages in enumerate(run.get("sent", []), start=1):
+        said = [message for message in messages if message.get("role") != "system"]
+        if not said or said[0].get("role") != "user":
+            failed.append(f"request {number} to a model opens with no words of the customer")
+        called = [call["id"] for message in said for call in message.get("tool_calls") or []]
+        answered = [
+            message.get("tool_call_id") for message in said if message.get("role") == "tool"
+        ]
+        if sorted(called) != sorted(answered):
+            failed.append(f"request {number} to a model pairs its calls and results unevenly")
+    return failed

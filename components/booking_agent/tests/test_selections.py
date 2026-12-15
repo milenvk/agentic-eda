@@ -15,6 +15,7 @@ from booking_agent.pricing import offer_ids
 from booking_agent.trip import AcceptedOption, Plan, Trip
 from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
+from travel_agency.event_types import OPTION_SELECTION_REQUESTED, PROPOSAL_REJECTION_REQUESTED
 from travel_agency.events.booking import (
     ItineraryApproved,
     ProposalReady,
@@ -159,6 +160,7 @@ def test_an_expired_option_of_the_current_proposal_plans_its_expired_items_and_n
         trip_id=1,
         customer_id=1,
         reason="option 1 of proposal 4SZLCW-1 holds an offer expired for item 1, now planned again",
+        request_type=OPTION_SELECTION_REQUESTED,
     )
     assert (request.item, request.reason) == (1, "an offer of the option chosen expired")
     assert trip.requirements_revision == 1 and trip.replanned_for_lapse
@@ -230,7 +232,10 @@ def test_a_selection_and_a_rejection_by_another_customer_are_refused_first():
     trip.replanned_for_lapse = True
     (refusal,) = trip.approve(selected(trip, 1, customer=2))
     assert refusal == TripActionRefused(
-        trip_id=1, customer_id=2, reason="customer 2 has no trip 4SZLCW"
+        trip_id=1,
+        customer_id=2,
+        reason="customer 2 has no trip 4SZLCW",
+        request_type=OPTION_SELECTION_REQUESTED,
     )
     assert trip.reject(rejected(trip, 1, customer=2)).reason == "customer 2 has no trip 4SZLCW"
     assert trip.replanned_for_lapse  # a request refused by a guard clears nothing
@@ -241,6 +246,65 @@ def test_a_selection_and_a_rejection_on_an_approved_trip_are_refused():
     assert trip.approve(selected(trip, 1, 2))[0].reason == "trip 4SZLCW is approved"
     assert trip.reject(rejected(trip, 1)).reason == "trip 4SZLCW is approved"
     assert trip.accepted.rank == 1
+
+
+# --- the request each refusal names
+
+
+def test_every_refusal_of_a_selection_names_a_selection_as_the_request_refused(clock):
+    """The five refusals of `approve`, each by its reason: the two guards, an unknown option, an
+    expired option of a past proposal, and an expired option planned again."""
+    of_another, _ = proposed()
+    on_approved, _ = approved_trip()
+    unknown, _ = proposed()
+    past, _ = proposed(plans_until(flights_until=minutes(10)))
+    changed(past, with_budget(ROUND, budget(at_most=limit(700))))
+    current, _ = proposed(plans_until(flights_until=minutes(10), stays_until=minutes(30)))
+    clock.at = minutes(26)
+    refusals = [
+        of_another.approve(selected(of_another, 1, customer=2))[0],
+        on_approved.approve(selected(on_approved, 1, 2))[0],
+        unknown.approve(selected(unknown, 1, 5))[0],
+        past.approve(selected(past, 1, 1))[0],
+        current.approve(selected(current, 1, 1))[0],
+    ]
+    assert [refusal.reason for refusal in refusals] == [
+        "customer 2 has no trip 4SZLCW",
+        "trip 4SZLCW is approved",
+        "proposal 4SZLCW-1 has no option 5",
+        "option 1 of proposal 4SZLCW-1 holds an offer expired for item 1",
+        "option 1 of proposal 4SZLCW-1 holds an offer expired for item 1, now planned again",
+    ]
+    assert [refusal.request_type for refusal in refusals] == [OPTION_SELECTION_REQUESTED] * 5
+
+
+def test_every_refusal_of_a_rejection_names_a_rejection_as_the_request_refused(clock):
+    """The five refusals of `reject`, each by its reason: the two guards, an unknown proposal, a
+    past proposal, and plan requests awaited."""
+    of_another, _ = proposed()
+    on_approved, _ = approved_trip()
+    unknown, _ = proposed()
+    past, _ = proposed()
+    changed(past, with_budget(ROUND, budget(at_most=limit(700))))
+    planning, recorded = proposed(plans_until(flights_until=minutes(10)))
+    clock.at = minutes(6)
+    planning.reject(rejected(planning, 1))
+    planning.combine(recorded)
+    refusals = [
+        of_another.reject(rejected(of_another, 1, customer=2)),
+        on_approved.reject(rejected(on_approved, 1)),
+        unknown.reject(rejected(unknown, 2)),
+        past.reject(rejected(past, 1)),
+        planning.reject(rejected(planning, 1)),
+    ]
+    assert [refusal.reason for refusal in refusals] == [
+        "customer 2 has no trip 4SZLCW",
+        "trip 4SZLCW is approved",
+        "trip 4SZLCW has no proposal 2",
+        "proposal 4SZLCW-1 answers revision 1, and revision 2 is in force",
+        "trip 4SZLCW is being planned",
+    ]
+    assert [refusal.request_type for refusal in refusals] == [PROPOSAL_REJECTION_REQUESTED] * 5
 
 
 def stored(trip: Trip) -> Trip:

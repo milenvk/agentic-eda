@@ -370,8 +370,14 @@ def itinerary_approved() -> ItineraryApproved:
     )
 
 
-def trip_action_refused(reason: str = "the offers of option 2 have expired") -> TripActionRefused:
-    return TripActionRefused(trip_id=TRIP_ID, customer_id=ANNA, reason=reason)
+def trip_action_refused(
+    reason: str = "the offers of option 2 have expired",
+    request_type: str | None = "booking.OptionSelectionRequested",
+) -> TripActionRefused:
+    """A refusal as Booking publishes it, naming the type of the request refused."""
+    return TripActionRefused(
+        trip_id=TRIP_ID, customer_id=ANNA, reason=reason, request_type=request_type
+    )
 
 
 def suggestion_pack_ready(found: bool = True) -> SuggestionPackReady:

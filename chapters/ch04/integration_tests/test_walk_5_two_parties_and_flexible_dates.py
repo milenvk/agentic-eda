@@ -198,5 +198,6 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     # The proposal told on chat, read through the chat channel.
     stored = {m["seq"]: m for m in anna.messages(last=100)}
     told_seq = told(ready)["data"]["seq"]
-    assert f"{ref}-1" in stored[told_seq]["content"]
+    assert stored[told_seq]["kind"] == "record"
+    assert f"{ref}-1" in stored[told_seq]["text"]
     assert unanswered() == []

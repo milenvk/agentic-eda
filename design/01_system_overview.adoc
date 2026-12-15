@@ -171,10 +171,12 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name, `web_account_id`, email,
   phone, preferences, the count of its messages, a pending selection, from ch 8 a corporate
   affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow `Trip`
-  fields). Beside it, inside the `customer` PostgreSQL schema, each of the customer's messages
-  is a state of its own (`messages` table: `customer_id`, `seq` given by the Customer's count,
-  `created_at`, `channel`, `direction`, `content`, `correlation_id`), created with the
-  Customer and committed with it, read through `StateView`, and compacted into
+  fields). Beside it, inside the `customer` PostgreSQL schema, each entry of the customer's
+  conversation log is a state of its own (`messages` table: `customer_id`, `seq` given by the
+  Customer's count, `created_at`, `channel`, `direction`, `content`, `correlation_id`, and
+  `kind`, naming its one author: the customer's words, the model's words with the fields of
+  each request sent, or a record written by code), created with the Customer and committed
+  with it, read through `StateView`, and compacted into
   `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel` admit registered senders in
   code and publish their messages directly onto `customer`; `FrontDesk` writes open-host
   requests in each serving context's published language, and `WebPortal` writes booking's
@@ -310,9 +312,11 @@ end, and the rooms wanted, or none stated, for which booking asks one room per p
 item's alternatives (each naming what it offers by a `kind`: the flights of every journey, or a Stay, with fares of the same `kind`),
 and the people (the adults as a count, and a Child for every person under 18, with an
 age at the end of the trip and whether they have a seat of their own, since an infant under
-2 is held by an adult or seated, and nothing is assumed). A place is a plain string holding
-an IATA code. The value objects are defined beside the event classes using them
-(`travel_agency.events.planning`, imported by booking's module); booking's own Party
+2 is held by an adult or seated, and nothing is assumed). A place is a string holding an
+IATA code, held by the contract's pattern to three capital letters, as a currency is to its
+ISO 4217 code and a flight's carrier and number to theirs. The value objects are defined
+beside the event classes using them (`travel_agency.events.planning`, imported by booking's
+module); booking's own Party
 (a number within the trip, a name as a label, the adults, the children) is defined in
 booking's module, and a person's name joins them with the Traveler entity.
 The shared kernel is otherwise the identities and the catalog of event types, as code in
@@ -1160,6 +1164,18 @@ proposes; a deterministic owner commits. In the Booking agent both halves live i
 component: the LLM proposes which of the Trip's intent-named operations to call (it names the
 options, and code verifies each one), and the operation enforces the invariant and commits.
 
+The rule has a second half: code reads no natural language. A decision taken by code is taken
+from a field, an enum, a number, or a tool's call, never by matching words, keywords, or
+patterns in free text, a customer's or a model's. Where meaning must be read from words, a
+model reads it and states it in a typed field or a tool's call, and code decides from that.
+Formats are not words: a date, an amount, an airport code, or an identifier in a typed field,
+held to its form by the contract's schema, is parsed by code. The same line holds the other
+way. Code's text stays code's: a record's own text holds typed values and a supplier's values
+copied by code, and each text of a model or a customer shown by it is quoted in a part of its
+own; a model is never shown the records written by code as its own words, no record and no
+marker tells the customer of a request or a fact before code has staged or received it, and
+the model's words are shown as the model's.
+
 Chapter 1's request-response scenario and its cascade figure use design-true components only:
 the Booking agent calls the Planner agent, the Planner calls the Airline Reservation
 System and the Hotel Reservation System in parallel, and a slow Airline Reservation System is
@@ -1562,7 +1578,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   table. One activator. A chat message takes two activations: the first, on
   `ChatCustomerSent`, runs no model, stores the message with the next `seq`, and publishes
   `customer.ChatCustomerReceived`; the second, on that event, reads the customer's stored
-  messages, runs the model turn, stores the reply, and publishes `ChatFrontDeskSent`. Email
+  messages, runs the model turn, stores the turn's entries, and publishes one
+  `ChatFrontDeskSent` for each customer-facing entry. Email
   and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and acts on the message
   that caused it, and on no later message of the customer; it is sent the latest 20 messages up
   to that one and every message sent by `FrontDesk` since, and its tool
@@ -1572,10 +1589,17 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
-  typed deltas; code writes the reply's line for each request staged, quoting the tool's own
-  fields, and no code reads the model's words; and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
-  only after a restatement of the selection, written by code, and the customer's confirmation
-  in a later message, under four conditions checked in code; a change, a rejection, and a
+  typed deltas; the turn's entries each have one author: a record written by code from the
+  real object, for the pending choice, a fact of another desk, or the turn at the limit, its
+  free texts quoted in parts of their own; and the model's words, holding the fields of each
+  request sent by a staging tool, for the channel's marker. No record exists for
+  a request passed on by a staging tool, later turns see records as results of calls and never
+  as the model's own words, and no code reads the model's words; and from ch 7 it publishes
+  `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
+  only after a restatement of the selection, written by code in a record of the choice
+  awaiting, and the customer's confirmation in a later message, read by the model through
+  `confirm_selection` on the pending selection, a state set, sent and ended by code alone and
+  each change told in a record; a change, a rejection, and a
   suggestion taken are sent directly. It consumes booking's facts about its customers' trips
   (`TripCreated`, `TripRequestRejected`, `ProposalReady`, `ClarificationRequested`,
   `ItineraryApproved`, `TripActionRefused`), `destination.SuggestionPackReady`, and
@@ -1731,8 +1755,11 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | 4
 | Customer Relations' Web Chat gateway: resolves `web_account_id` via
   `StateView(table="customers")`, serves history from the customer's stored messages, read
-  through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays `customer.ChatFrontDeskSent` bubbles across replicas
-  over `LiveRelay` (`06_customer_relations.adoc`).
+  through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays
+  each entry announced by `customer.ChatFrontDeskSent` across replicas over `LiveRelay`, as a
+  frame of the stored row's fields with no event type and no event id. Its page places each
+  entry by `kind`, each quoted part of a record in an element of its own, and a marker for each
+  request sent, worded from the page's table by the item's fields (`06_customer_relations.adoc`).
 
 | TripsView
 | 4

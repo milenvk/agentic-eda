@@ -3,9 +3,10 @@
 The gate's shell stops `front-desk` after David's trip is proposed, and starts it again once the
 messages are published, so every message of the backlog is stored before the first is handled.
 David's "take option 2" and his "yes" are two such messages: each gets one turn and one reply, the
-first turn's request does not hold the second, and the "yes", stored before the restatement,
-confirms nothing. Anna's 25 messages each get a turn and a reply, and the first turn's request
-holds its own message, however many messages are stored after it.
+first turn's request does not hold the second, and the "yes", stored before the record of the
+choice awaiting, confirms nothing, and its turn ends the choice in a record. Anna's 25 messages
+each get a turn and a reply, and the first turn's request holds its own message, however many
+messages are stored after it.
 
 The scripted rules are loaded while the Front Desk is stopped, since it answers the backlog as
 soon as it runs.
@@ -16,7 +17,7 @@ from pathlib import Path
 
 import pytest
 from conftest import ANNA_ID, DAVID_ID
-from records import exchange, messages_of, of_trip, one, receipts
+from records import exchange, messages_of, of_trip, one, receipts, words
 from scripted import (
     FRONT_DESK,
     REPLY,
@@ -82,17 +83,18 @@ def test_the_messages_are_published_while_the_front_desk_is_stopped(anna, david)
 
 
 def answered_once(posted: str, text: str) -> tuple[dict, dict]:
-    """The message stored, and its one reply, waited for."""
+    """The message stored, and the one entry of its turn's words, waited for."""
     received = one(types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
-    reply = one(types.CHAT_FRONT_DESK_SENT, f"the reply to {text!r}", causationid=received["id"])
-    return received, reply
+    return received, words(received, f"the words answering {text!r}")
 
 
 @pytest.mark.backlog_answered
 def test_take_option_2_and_yes_published_before_the_start_get_a_turn_and_a_reply_each(david):
     trip = left()
     ref, posted = trip["ref"], trip["posted"]
-    received, restatement = answered_once(posted["chosen"], chosen(ref))
+    received, _ = answered_once(posted["chosen"], chosen(ref))
+    sent = types.CHAT_FRONT_DESK_SENT
+    restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
     received_yes, reply = answered_once(posted["yes"], YES)
     also([on_message("Thank you, I will read it first.", reply="You are welcome.")])
     exchange(david, "Thank you, I will read it first.")
@@ -107,11 +109,20 @@ def test_take_option_2_and_yes_published_before_the_start_get_a_turn_and_a_reply
     (first,) = turns_of(chosen(ref))
     assert len(turns_of(YES)) == 1
     assert not any(YES in str(m.get("content")) for m in first["messages"])
-    # The "yes" was stored before the restatement: it confirms nothing, and nothing is sent.
+    # The "yes" was stored before the record of the choice awaiting: it confirms nothing, and
+    # nothing is sent. Its turn's words end the choice, told in a record just before them.
     assert of_trip(trip["trip_id"], types.OPTION_SELECTION_REQUESTED) == []
     (why,) = [r for r in answered(FRONT_DESK) if CONFIRMS_NOTHING in r["last_message"]]
     assert "was sent before the restatement" in why["last_message"]
     assert stored[seqs[3]]["content"] == NOT_CONFIRMED
+    ending = one(sent, "the choice ended", causationid=received_yes["id"], data={"kind": "record"})
+    assert ending["data"]["seq"] == seqs[3] - 1
+    row = stored[ending["data"]["seq"]]
+    assert (row["record_type"], row["cause"], row["awaiting_seq"]) == (
+        "choice_ended",
+        "later_entry",
+        seqs[2],
+    )
     assert unanswered() == []
 
 

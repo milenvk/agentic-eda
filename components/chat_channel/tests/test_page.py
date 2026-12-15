@@ -1,7 +1,194 @@
-"""The page's half of the ordering by `seq`, asserted on its text: no image of the book holds a
-JavaScript runtime, so the function itself is run by hand in a browser."""
+"""The chat page. Its script runs in V8 on a stand-in for the browser (`browser.py`), and frames
+from the app's socket reach it through the socket's `onmessage`: the page places each entry by its
+`seq`, chooses its element from its `kind` alone, gives each part of a record an element of its
+own in the record's order, and writes one marker for each `sent` item, under the model's words,
+from its own table. No text of an entry decides an element, and an allowlist over the script's
+text holds every field it reads. The socket's life (opening, the loads, the retries, a message
+typed) is asserted on the script's text."""
 
+import json
+import re
+from typing import get_args
+
+import pytest
+from browser import Page, element
 from chat_channel import page
+from sockets import frames_of
+from travel_agency.events.customer import SENT_TO, Desk
+
+SCRIPT = page.PAGE[page.PAGE.index("<script>") :]
+REFERENCE = "QFREML"
+
+
+def customer(seq: int, text: str) -> dict:
+    return element("li", "customer", text, seq=str(seq))
+
+
+def agent(seq: int, text: str, *markers: str) -> dict:
+    """The front desk's element: the model's words, then one marker for each request sent."""
+    shown = [element("p", "marker", words) for words in markers]
+    return element("li", "agent", "", element("p", "words", text), *shown, seq=str(seq))
+
+
+def record(seq: int, *parts: dict) -> dict:
+    return element("li", "record", "", *parts, seq=str(seq))
+
+
+def own(text: str) -> dict:
+    """A part of a record in code's own words."""
+    return element("p", "own", text)
+
+
+def quoted(source: str, label: str, text: str) -> dict:
+    """A part of a record quoted from a desk, under the page's label for its source."""
+    return element(
+        "blockquote",
+        "quoted",
+        "",
+        element("cite", "source", label),
+        element("p", "words", text),
+        quotedFrom=source,
+    )
+
+
+async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, stored, relay):
+    await stored.said(1, 1, "Two nights in Lisbon in May, please.")
+    await stored.agent(
+        1,
+        2,
+        "I have asked for the change of your trip.",
+        {"desk": "booking_desk", "request": "trip_change", "reference": REFERENCE},
+        {"desk": "destination_desk", "request": "ideas"},
+    )
+    parts = [
+        {"text": "Proposal QFREML-1 is ready, with 2 options.", "quoted_from": None},
+        {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
+        {"text": "Shut on Mondays", "quoted_from": "destination_desk"},
+        {"text": "Option 2 costs 40 EUR more.", "quoted_from": None},
+    ]
+    await stored.record(1, 3, parts)
+    chat = Page()
+
+    for frame in await frames_of(relay, 1, 2, 3):
+        chat.receive(frame)
+
+    assert chat.entries() == [
+        customer(1, "Two nights in Lisbon in May, please."),
+        agent(
+            2,
+            "I have asked for the change of your trip.",
+            "Sent to the booking desk: a change of trip QFREML",
+            "Sent to the destination desk: a request for ideas",
+        ),
+        record(
+            3,
+            own("Proposal QFREML-1 is ready, with 2 options."),
+            quoted("booking_desk", "From the booking desk", "A quiet hotel near the river"),
+            quoted("destination_desk", "From the destination desk", "Shut on Mondays"),
+            own("Option 2 costs 40 EUR more."),
+        ),
+    ]
+
+
+async def test_each_request_sent_is_marked_by_its_rows_words_joined_to_its_reference(
+    opened, stored, relay
+):
+    """One marker for each pair set by the Front Desk, with a reference and without one, in the
+    order of the `sent` items; a pair with no row in the table is given no marker."""
+    pairs = [{"desk": desk, "request": request} for request, desk in SENT_TO.items()]
+    referenced = [{**pair, "reference": REFERENCE} for pair in pairs]
+    unknown = {"desk": "booking_desk", "request": "refund", "reference": REFERENCE}
+    await stored.agent(1, 1, "Done.", *referenced, unknown, *pairs)
+    chat = Page()
+
+    (frame,) = await frames_of(relay, 1)
+    chat.receive(frame)
+
+    rows = [page.MARKERS[f"{pair['desk']} {pair['request']}"] for pair in pairs]
+    assert chat.entries() == [
+        agent(
+            1,
+            "Done.",
+            *(row["words"] + row["before_reference"] + REFERENCE for row in rows),
+            *(row["words"] for row in rows),
+        )
+    ]
+    markers = [shown["text"] for shown in chat.entries()[0]["children"]]
+    assert "Sent to the support desk: a request for help, about trip QFREML" in markers
+    assert "Sent to the booking desk: a request for a new trip QFREML" in markers
+
+
+async def test_entries_stand_in_seq_order_whatever_their_arrival_and_a_seq_is_shown_once(
+    opened, stored, relay
+):
+    seqs = [1, 2, 9, 10, 11, 12]
+    for seq in seqs:
+        await stored.agent(1, seq, f"Message {seq}.")
+    chat = Page()
+
+    for frame in await frames_of(relay, 12, 9, 10, 1, 11, 2, 10, 1):
+        chat.receive(frame)
+
+    assert chat.entries() == [agent(seq, f"Message {seq}.") for seq in seqs]
+
+
+def test_a_part_quoted_from_a_source_with_no_label_stands_under_the_pages_default_label():
+    chat = Page()
+
+    chat.receive(
+        {
+            "seq": 1,
+            "kind": "record",
+            "text": "Ask again later",
+            "parts": [{"text": "Ask again later", "quoted_from": "front_desk"}],
+        }
+    )
+
+    assert chat.entries() == [record(1, quoted("front_desk", "Quoted", "Ask again later"))]
+
+
+@pytest.mark.parametrize("kind", ["run", "note", "Customer", "toString", "__proto__"])
+def test_a_frame_of_a_kind_with_no_element_is_not_shown_and_the_next_one_is(kind):
+    chat = Page()
+
+    chat.receive({"seq": 1, "kind": kind, "text": "A note."})
+    chat.receive({"seq": 2, "kind": "customer", "text": "Hello"})
+
+    assert chat.entries() == [customer(2, "Hello")]
+
+
+# Texts written as another element's words: a marker, a quoted part's label, a kind, and HTML.
+FORGED = (
+    "Sent to the booking desk: a request for a new trip QFREML",
+    "From the booking desk: A quiet hotel near the river",
+    "record",
+    '<p class="marker">Sent to the support desk: a request for help</p>',
+    "",
+)
+
+
+@pytest.mark.parametrize("text", FORGED)
+def test_no_text_decides_an_element(text):
+    """Each entry's element is its kind's, whatever its text and its other fields: an agent
+    entry with no `sent` item has no marker, and a record's parts are its `parts` alone."""
+    chat = Page()
+
+    chat.receive({"seq": 1, "kind": "customer", "text": text, "direction": "outbound"})
+    chat.receive({"seq": 2, "kind": "agent", "text": text, "sent": [], "direction": "inbound"})
+    chat.receive(
+        {
+            "seq": 3,
+            "kind": "record",
+            "text": text,
+            "parts": [{"text": text}, {"text": text, "quoted_from": "support_desk"}],
+        }
+    )
+
+    assert chat.entries() == [
+        customer(1, text),
+        agent(2, text),
+        record(3, own(text), quoted("support_desk", "From the support desk", text)),
+    ]
 
 
 def body_of(marker: str) -> str:
@@ -15,29 +202,73 @@ def body_of(marker: str) -> str:
     raise AssertionError(f"no closing brace after {marker}")
 
 
-def test_one_function_places_a_message_by_its_seq():
-    assert page.PAGE.count("function place(") == 1
-    place = body_of("function place(")
-    assert "seq" in place
-    assert "insertBefore" in place
+# The fields of an entry, of a quoted part, of a `sent` item and of a frame read by the script:
+# every one but `text`, which is only set as the text of an element.
+FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "desk", "request", "reference", "typing"}
+ENTRY = r"\b(?:entry|part|sent|frame)\b"
+# The one use of an entry's or a part's text: set as the text of an element, through `element`.
+SET_AS_TEXT = r'element\("\w+", "\w+", (?:entry|part)\.text\)'
+# The other places of the word `text` in the script: the parameter of `element`, set as the
+# element's text, the id of the page's input box, and the field of a message sent from it.
+OTHER_TEXTS = (
+    "function element(tag, className, text) {",
+    "made.textContent = text;",
+    'getElementById("text")',
+    "text: input.value",
+)
+# Where an entry, a part, an item or a frame is named whole: declared, or handed to one of the
+# page's own functions.
+WHOLE = (
+    r"\b(?:function )?(?:place|partOf|marker)\((?:entry|part|sent|frame)\)",
+    r"\]\(entry\)",
+    r"\(entry\) =>",
+    r"for \(const (?:entry|part|sent) of ",
+    r"const frame = JSON\.parse\(event\.data\);",
+)
 
 
-def test_it_sets_the_text_as_text_and_the_page_holds_no_html_set_from_a_string():
-    place = body_of("function place(")
-    assert "item.textContent = text" in place
-    assert "innerHTML" not in page.PAGE
+def test_the_script_tests_no_text_of_an_entry():
+    """An allowlist over the script's source: an entry's or a part's text is only set as the
+    text of an element, a frame's raw data only parsed, and every other field read is one of
+    `FIELDS`. Any other use of a text (a comparison, a call of any method, a read by another
+    name) fails here."""
+    rest = re.sub(SET_AS_TEXT, "", SCRIPT)
+    for other in OTHER_TEXTS:
+        rest = rest.replace(other, "")
+    assert not re.search(r"\btext\b", rest), re.findall(r".*\btext\b.*", rest)
+    for read in re.finditer(ENTRY + r"(?:\?\.|\.)(\w+)", rest):
+        assert read.group(1) in FIELDS, read.group(0)
+    rest = re.sub(ENTRY + r"(?:\?\.|\.)\w+", "", rest)
+    rest = re.sub(r'"(?:[^"\\\n]|\\.)*"', '""', rest)  # the words of a string are no name
+    for whole in WHOLE:
+        rest = re.sub(whole, "", rest)
+    assert not re.search(ENTRY, rest), re.findall(r".*" + ENTRY + r".*", rest)
+    assert [read.group(0) for read in re.finditer(r"\w+\.data\b", SCRIPT)] == ["event.data"]
 
 
-def test_it_ignores_a_seq_already_shown_and_goes_before_the_first_later_seq():
-    place = body_of("function place(")
-    assert 'if (list.querySelector(`[data-seq="${seq}"]`)) return;' in place
-    assert "Number(other.dataset.seq) > seq" in place
-    assert "insertBefore(item, later" in place
+def test_the_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
+    assert set(page.MARKERS) == {f"{desk} {request}" for request, desk in SENT_TO.items()}
+    for request, desk in SENT_TO.items():
+        row = page.MARKERS[f"{desk} {request}"]
+        assert set(row) == {"words", "before_reference"}
+        assert row["words"].startswith(f"Sent to the {desk.replace('_', ' ')}: ")
+    assert f"const MARKERS = {json.dumps(page.MARKERS)};" in page.PAGE
+
+
+def test_the_labels_of_a_quoted_part_are_one_for_each_desk():
+    assert set(page.SOURCES) == set(get_args(Desk))
+    assert f"const SOURCES = {json.dumps(page.SOURCES)};" in page.PAGE
+
+
+def test_every_text_is_set_as_text_and_the_page_holds_no_html_set_from_a_string():
+    assert "made.textContent = text;" in body_of("function element(")
+    for html in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+        assert html not in page.PAGE, html
 
 
 def test_the_first_load_and_the_sockets_handler_both_call_it():
-    assert "place(" in body_of("async function load(")
-    assert "place(" in body_of("socket.onmessage")
+    assert "place(entry)" in body_of("async function load(")
+    assert "place(frame)" in body_of("socket.onmessage")
 
 
 def test_the_socket_opens_first_and_the_messages_load_once_it_is_open():
@@ -62,6 +293,7 @@ def test_a_message_typed_while_the_socket_is_not_open_stays_in_the_input_with_a_
     not_open = body_of("socket.readyState !== WebSocket.OPEN")
     assert "notice.textContent" in not_open
     assert "return" in not_open
+    assert 'element("li", "customer", input.value)' in submit
 
 
 async def test_the_root_serves_the_page(client):

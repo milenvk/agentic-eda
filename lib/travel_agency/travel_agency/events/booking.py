@@ -409,6 +409,12 @@ class ClarificationRequested(EventContract):
     )
 
 
+# The type of each of the three requests about a trip, as a refusal names it.
+RequestType = Literal[
+    OPTION_SELECTION_REQUESTED, PROPOSAL_REJECTION_REQUESTED, TRIP_CHANGE_REQUESTED
+]
+
+
 @event(TRIP_ACTION_REFUSED, order_per="trip_id")
 class TripActionRefused(EventContract):
     """The Trip refused a request about it."""
@@ -416,3 +422,8 @@ class TripActionRefused(EventContract):
     trip_id: int = TRIP_ID
     customer_id: int = Field(description="The customer who asked.")
     reason: str = Field(description="Why, for the customer to read.")
+    request_type: RequestType | None = Field(
+        default=None,
+        description="The type of the request refused. Null on a refusal published before the "
+        "field was added.",
+    )

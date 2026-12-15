@@ -51,7 +51,7 @@ async def test_a_hard_predicate_on_a_journey_field_removes_every_candidate_break
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    assert len(plan.alternatives) == 9 and not any("C1" in numbers(a) for a in plan.alternatives)
+    assert len(plan.alternatives) == 9 and not any("1C" in numbers(a) for a in plan.alternatives)
     assert model.variables("rank_flights")["hard"] == "nonstop (every journey stops == 0)"
     # the must was met; the note says only that no row was ranked
     assert "set aside" not in plan.note
@@ -62,8 +62,8 @@ async def test_a_hard_predicate_on_one_journey_tests_that_journey_alone(model, a
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    assert {numbers(a)[1] for a in plan.alternatives} == {"L1"}
-    assert {numbers(a)[0] for a in plan.alternatives} == {"N1", "N2", "C1", "L1"}
+    assert {numbers(a)[1] for a in plan.alternatives} == {"1L"}
+    assert {numbers(a)[0] for a in plan.alternatives} == {"1N", "2N", "1C", "1L"}
 
 
 async def test_a_hard_predicate_on_an_item_field_removes_every_candidate_breaking_it(
@@ -75,8 +75,8 @@ async def test_a_hard_predicate_on_an_item_field_removes_every_candidate_breakin
 
     assert {tickets_of(a) for a in plan.alternatives} == {1}
     assert {numbers(a) for a in plan.alternatives} == {
-        (o, b) for o in ("N1", "N2", "C1") for b in ("N1", "N2", "C1")
-    } | {("L1", "L1")}
+        (o, b) for o in ("1N", "2N", "1C") for b in ("1N", "2N", "1C")
+    } | {("1L", "1L")}
 
 
 async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_note(
@@ -164,14 +164,14 @@ async def test_a_soft_requirement_of_an_unknown_importance_is_kept_as_normal_and
 async def test_a_journey_departs_three_hours_or_more_after_the_one_before_it_lands(
     model, airline, hotels
 ):
-    """On one day: N1 lands at 13:00, and of the flights onward only L1, at 20:00, departs three
-    hours or more later; N2 lands at 20:00 and C1 at 19:00, too late for any."""
+    """On one day: 1N lands at 13:00, and of the flights onward only 1L, at 20:00, departs three
+    hours or more later; 2N lands at 20:00 and 1C at 19:00, too late for any."""
     same_day = flights(journey("NYC", "BOS", "2026-10-01"), journey("BOS", "LIS", "2026-10-01"))
 
     plan = await planned(graph(model, airline, hotels), request(same_day))
 
     assert plan.alternatives
-    assert {numbers(a) for a in plan.alternatives} == {("N1", "L1")}
+    assert {numbers(a) for a in plan.alternatives} == {("1N", "1L")}
     for alternative in plan.alternatives:
         first, second = journeys_of(alternative)
         assert second.segments[0].departs - first.segments[-1].arrives >= timedelta(hours=3)
@@ -181,7 +181,7 @@ async def test_journeys_lining_up_with_less_than_three_hours_between_them_make_n
     model, airline, hotels
 ):
     # lands 20:00; departs 22:00
-    airline.slots = [("N2", "WW", 0, 14, 6, 640), ("M1", "WW", 0, 22, 1, 300)]
+    airline.slots = [("2N", "WW", 0, 14, 6, 640), ("1M", "WW", 0, 22, 1, 300)]
     same_day = flights(journey("NYC", "BOS", "2026-10-01"), journey("BOS", "LIS", "2026-10-01"))
 
     plan = await planned(graph(model, airline, hotels), request(same_day))
@@ -231,7 +231,7 @@ async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_
     model, airline, hotels, monkeypatch
 ):
     """Out and back on one day, with no return sold: the best one-way tickets by code's order
-    (L1, then C1, then N2 each way) land too late for any flight back, and N1 out, the only
+    (1L, then 1C, then 2N each way) land too late for any flight back, and 1N out, the only
     flight to line up, comes fourth. A bound of no candidate keeps the first three."""
     monkeypatch.setattr(candidates, "MOST_CANDIDATES", 0)
     airline.unsold = {(("NYC", "LIS"), ("LIS", "NYC"))}
@@ -259,14 +259,14 @@ async def test_one_return_ticket_cheaper_than_its_one_way_tickets_is_the_plans_f
 
     cheapest, fare = holding(plan, "cheapest")
     # 0.9 of 800
-    assert numbers(cheapest) == ("C1", "C1") and fare.total.amount == Decimal("720.00")
+    assert numbers(cheapest) == ("1C", "1C") and fare.total.amount == Decimal("720.00")
     (ticket,) = fare.tickets  # one ticket covering both journeys, with its one offer
     assert ticket.journeys == [1, 2] and ticket.offer.offer_id.startswith("R-")
     assert (
         ticket.offer.price.amount == Decimal("720.00")
         and ticket.fare_conditions == "exchange for 150, no refund"
     )
-    # C1 changes planes both ways
+    # 1C changes planes both ways
     assert [len(j.segments) for j in cheapest.offered.journeys] == [2, 2]
 
 
@@ -303,7 +303,7 @@ async def test_a_return_ticket_with_a_one_way_ticket_between_its_journeys_is_the
     plan = await planned(graph(model, airline, hotels), request(THREE))
 
     cheapest, fare = holding(plan, "cheapest")
-    assert numbers(cheapest) == ("C1", "C1", "C1")
+    assert numbers(cheapest) == ("1C", "1C", "1C")
     around, between = fare.tickets
     assert (around.journeys, between.journeys) == ([1, 3], [2])
     assert around.offer.offer_id.startswith("R-") and around.offer.price.amount == Decimal("720.00")
@@ -332,7 +332,7 @@ async def test_two_returns_one_inside_the_other_are_the_plans_flights(model, air
     plan = await planned(graph(model, airline, hotels), request(four))
 
     cheapest, fare = holding(plan, "cheapest")
-    assert numbers(cheapest) == ("C1",) * 4
+    assert numbers(cheapest) == ("1C",) * 4
     outer, inner = fare.tickets
     assert (outer.journeys, inner.journeys) == ([1, 4], [2, 3])
     assert outer.offer.price.amount == Decimal("640.00") and inner.offer.price.amount == Decimal(
@@ -386,11 +386,11 @@ async def test_a_firm_single_ticket_keeps_a_return_dearer_than_its_own_one_way_t
 
     assert {tickets_of(a) for a in plan.alternatives} == {1}
     by_flights = {numbers(a): a for a in plan.alternatives}
-    assert set(by_flights) == {(o, b) for o in ("N1", "N2", "C1") for b in ("N1", "N2", "C1")} | {
-        ("L1", "L1")
+    assert set(by_flights) == {(o, b) for o in ("1N", "2N", "1C") for b in ("1N", "2N", "1C")} | {
+        ("1L", "1L")
     }
     # WW's return, above its 400 on sale
-    assert totals([by_flights[("C1", "C1")]]) == [Decimal("720.00")]
+    assert totals([by_flights[("1C", "1C")]]) == [Decimal("720.00")]
     assert "set aside" not in plan.note  # the must was met
 
 
@@ -412,7 +412,7 @@ async def test_two_tickets_at_most_keep_the_cheapest_way_of_buying_in_two_ticket
     ww = next(
         a
         for a in plan.alternatives
-        if numbers(a) == ("C1", "C1", "C1") and totals([a])[0] < Decimal("1000")
+        if numbers(a) == ("1C", "1C", "1C") and totals([a])[0] < Decimal("1000")
     )
     assert tickets_of(ww) == 2 and totals([ww]) == [Decimal("920.00")]  # 0.9 of 800, and 200
     assert "set aside" not in (plan.note or "")  # the must was met
@@ -434,7 +434,7 @@ async def test_a_liking_for_one_ticket_keeps_the_single_ticket_as_a_row_beside_i
 
     lines = model.variables("rank_flights")["lines"].splitlines()
     same = [
-        line for line in lines if "out WWN1 NYC 06:00" in line and "back WWN1 LIS 06:00" in line
+        line for line in lines if "out WW1N NYC 06:00" in line and "back WW1N LIS 06:00" in line
     ]
     single, two = sorted(same, key=lambda line: "2 tickets" in line)
     assert (
@@ -456,7 +456,7 @@ async def test_an_order_key_on_the_tickets_makes_the_same_flights_on_each_number
 
     lines = model.variables("rank_flights")["lines"].splitlines()
     same = [
-        line for line in lines if "out WWN1 NYC 06:00" in line and "back WWN1 LIS 06:00" in line
+        line for line in lines if "out WW1N NYC 06:00" in line and "back WW1N LIS 06:00" in line
     ]
     # in the parties' order: the single ticket first
     single, two = same
@@ -472,7 +472,7 @@ async def test_with_no_wish_naming_the_tickets_the_same_flights_are_one_row(mode
     lines = model.variables("rank_flights")["lines"].splitlines()
     assert len(lines) == 16
     (same,) = [
-        line for line in lines if "out WWN1 NYC 06:00" in line and "back WWN1 LIS 06:00" in line
+        line for line in lines if "out WW1N NYC 06:00" in line and "back WW1N LIS 06:00" in line
     ]
     assert ", one ticket" not in same.split(" | ")[-2]  # the cheaper one-way tickets alone
 
@@ -496,8 +496,8 @@ BEST_FIRST = "the best on each of these first, then the most balanced"
 
 
 async def test_at_the_limit_every_row_is_ranked_and_one_more_starts_the_cut(model, airline, hotels):
-    """N1 out, at 06:00, breaks the liking. Each row of it with another flight back is beaten
-    by the row of the same flights the other way round, alike but for the liking; N1 both
+    """1N out, at 06:00, breaks the liking. Each row of it with another flight back is beaten
+    by the row of the same flights the other way round, alike but for the liking; 1N both
     ways is beaten by no other, every cheaper pair of nonstop flights landing at 03:00."""
     model.translation = translated(
         soft=[
@@ -526,8 +526,8 @@ async def test_at_the_limit_every_row_is_ranked_and_one_more_starts_the_cut(mode
         f"Of 16 choices of flights open, code kept the 13 {unbeaten}, for the model to rank."
         in plan.note
     )
-    (early,) = [line for line in one_more["lines"].splitlines() if " out WWN1 " in line]
-    assert " back WWN1 " in early and early.endswith("| breaks: not early out")
+    (early,) = [line for line in one_more["lines"].splitlines() if " out WW1N " in line]
+    assert " back WW1N " in early and early.endswith("| breaks: not early out")
 
 
 @pytest.mark.parametrize("importance", ["high", "normal", "low"])
@@ -559,10 +559,10 @@ async def test_a_soft_requirement_of_any_importance_removes_no_row_and_marks_the
         f"code kept 12 of them for the model to rank: {BEST_FIRST}."
     ) in plan.note
     lines = asked["lines"].splitlines()
-    assert all(line.endswith("| breaks: nothing") for line in lines if "C1+" not in line)
-    assert all(line.endswith("| breaks: nonstop") for line in lines if "C1+" in line)
+    assert all(line.endswith("| breaks: nothing") for line in lines if "1C+" not in line)
+    assert all(line.endswith("| breaks: nonstop") for line in lines if "1C+" in line)
     # the cheapest, with a stop each way
-    assert any(" out WWC1+" in line and " back WWC1+" in line for line in lines)
+    assert any(" out WW1C+" in line and " back WW1C+" in line for line in lines)
 
 
 async def test_an_order_key_repeating_no_concern_is_named_in_the_cut_as_the_parties_own_ordering(
@@ -654,10 +654,10 @@ async def test_with_a_key_the_rows_are_listed_in_the_parties_order_and_the_codes
     lowest = [min(cents_on(line)) for line in asked["lines"].splitlines()]
     bands = [math.floor(math.log(t / lowest[0]) / math.log(1.02) + 1e-9) for t in lowest]
     assert lowest[0] == min(lowest) and bands == sorted(bands)  # the lowest total first, in bands
-    assert "out WWC1+WWC1x NYC 08:00" in line_of(
+    assert "out WW1C+WW91C NYC 08:00" in line_of(
         asked["lines"], "R01"
-    ) and "back WWC1+WWC1x LIS 08:00" in line_of(asked["lines"], "R01")
-    assert numbers(plan.alternatives[0]) == ("C1", "C1")  # R01 as listed
+    ) and "back WW1C+WW91C LIS 08:00" in line_of(asked["lines"], "R01")
+    assert numbers(plan.alternatives[0]) == ("1C", "1C")  # R01 as listed
     assert asked["listing"].startswith(
         "The lines are in the parties' own order, as stated above: by total, lower first"
     )
@@ -673,11 +673,11 @@ async def test_the_parties_keys_order_the_rows_listed_and_the_rows_after_the_ran
 
     shown = model.variables("rank_flights")["lines"]
     assert len(rows_in(shown)) == 4
-    assert " out WWN2 " in line_of(shown, "R01") and " back WWN2 " in line_of(shown, "R01")
+    assert " out WW2N " in line_of(shown, "R01") and " back WW2N " in line_of(shown, "R01")
     # 22 hours: kept for its price, last by the key
-    assert " out WWC1+" in line_of(shown, "R04") and " back WWC1+" in line_of(shown, "R04")
+    assert " out WW1C+" in line_of(shown, "R04") and " back WW1C+" in line_of(shown, "R04")
     first = plan.alternatives[0]
-    assert numbers(first) == ("N2", "N2")  # 12 hours, the least
+    assert numbers(first) == ("2N", "2N")  # 12 hours, the least
 
 
 async def test_with_every_term_dismissed_code_orders_the_rows_by_price(model, airline, hotels):

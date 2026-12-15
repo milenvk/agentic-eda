@@ -13,7 +13,7 @@ second, so each plan needs two alternatives or more, a premise read on the trips
 import days
 import pytest
 from conftest import ANNA_ID
-from records import events, exchange, of_trip, told
+from records import events, exchange, messages_of, of_trip, told
 from scripted import (
     FRONT_DESK,
     answered,
@@ -117,14 +117,16 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     with anna.socket() as socket:
         confirmed = exchange(anna, YES, types.ITINERARY_APPROVED)
         approval = confirmed.fact(types.ITINERARY_APPROVED)
-        # The reply and the approval reach the socket as frames `{seq, text}`, each read from
-        # the row written by the Front Desk.
-        wanted = {confirmed.reply["data"]["seq"], told(approval)["data"]["seq"]}
+        # The turn's entries and the approval reach the socket as frames of the fields of the
+        # rows written by the Front Desk: the record of the choice sent, the model's words, and
+        # the record of the fact.
+        wanted = {e["data"]["seq"] for e in confirmed.records()}
+        wanted |= {confirmed.reply["data"]["seq"], told(approval)["data"]["seq"]}
         frames = {}
         while not wanted <= set(frames):
             frame = socket.frame(seconds=30)
             if "seq" in frame:
-                frames[frame["seq"]] = frame["text"]
+                frames[frame["seq"]] = frame
 
     # What a test checks.
     (selection,) = of_trip(trip_id, types.OPTION_SELECTION_REQUESTED)
@@ -142,13 +144,34 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     stored = {m["seq"]: m for m in anna.messages(last=200)}
     for each in (opened, changed, restated, confirmed):
         seq = each.received["data"]["seq"]
-        assert (stored[seq]["direction"], stored[seq]["content"]) == ("inbound", each.text)
+        assert (stored[seq]["kind"], stored[seq]["text"]) == ("customer", each.text)
         assert each.reply["data"]["seq"] > seq
-    # The messages through the chat channel: the trip told by its reference, the option restated
-    # by code, and the frames of the socket as stored.
-    assert ref in stored[told(created)["data"]["seq"]]["content"]
-    assert f"{ref}-1" in stored[restated.reply["data"]["seq"]]["content"]
-    assert all(stored[seq]["content"] == text for seq, text in frames.items())
+    # The entries through the chat channel: the trip told by its reference in a record, the
+    # option restated by code in a record, the request sent marked by the fields of the turn's
+    # words, and the frames of the socket as the route holds them, with no event.
+    assert stored[told(created)["data"]["seq"]]["kind"] == "record"
+    assert ref in stored[told(created)["data"]["seq"]]["text"]
+    (restatement,) = restated.records()
+    assert stored[restatement["data"]["seq"]]["kind"] == "record"
+    assert f"{ref}-1" in stored[restatement["data"]["seq"]]["text"]
+    request_words = stored[opened.reply["data"]["seq"]]
+    assert request_words["kind"] == "agent"
+    assert request_words["sent"] == [{"desk": "booking_desk", "request": "new_trip"}]
+    assert stored[changed.reply["data"]["seq"]]["sent"] == [
+        {"desk": "booking_desk", "request": "trip_change", "reference": ref}
+    ]
+    assert [frames[seq]["kind"] for seq in sorted(frames)] == ["record", "agent", "record"]
+    # The rows as the Front Desk stored them: the restatement a record of the choice awaiting,
+    # and the choice passed on a record naming the request published.
+    rows = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
+    assert rows[restatement["data"]["seq"]]["record_type"] == "choice_awaiting"
+    (chosen,) = confirmed.records()
+    assert rows[chosen["data"]["seq"]]["event_id"] == selection["id"]
+    assert rows[chosen["data"]["seq"]]["awaiting_seq"] == restatement["data"]["seq"]
+    assert not any(row.get("record_type") == "choice_ended" for row in rows.values())
+    assert all(stored[seq] == frame for seq, frame in frames.items())
+    assert not any("event" in key for entry in stored.values() for key in entry)
+    assert not any("event" in str(frame) for frame in frames.values())
     # The lists of wishes as read, from the audit record.
     assert [(w["id"], w["asked_by"], w["words"]) for w in created["data"]["wishes"]] == [
         ("w1", [ANNA], "A hotel near the river")

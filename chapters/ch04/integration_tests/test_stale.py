@@ -29,6 +29,7 @@ from trips import FIRST, Lisbon, opened
 from walks import budget
 
 from travel_agency import event_types as types
+from travel_agency.reference import trip_reference
 
 LEFT_FOR_THE_NEXT_PHASE = Path("/state/stale.json")
 OPENED, FIRST_CHANGE, SECOND_CHANGE = 5000, 4000, 3500  # the budgets for everything, in USD
@@ -95,8 +96,18 @@ def test_the_second_change_is_refused_and_anna_is_told(anna):
     assert changed["data"]["requirements_revision"] == 2
     reason = refused["data"]["reason"]
     assert "revision 1" in reason and "revision 2 is in force" in reason
-    stored = {m["seq"]: m["content"] for m, _ in messages_of(ANNA_ID)}
-    assert reason.rstrip(".") in stored[telling["data"]["seq"]]
+    assert refused["data"]["request_type"] == types.TRIP_CHANGE_REQUESTED
+    stored = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
+    record = stored[telling["data"]["seq"]]
+    assert (record["record_type"], record["event_id"]) == ("fact_received", refused["id"])
+    # The record names the trip by its reference and the request refused, from the refusal's
+    # fields, and quotes the reason as a part of the booking desk's.
+    ref = trip_reference(trip_id)
+    assert record["reference"] == ref
+    assert [(p["text"], p.get("quoted_from")) for p in record["parts"]] == [
+        (f"Your change of trip {ref} was refused:", None),
+        (reason, "booking_desk"),
+    ]
     # The requirements in force hold the first change and nothing of the second.
     read = trip_read(ANNA_ID, trip_id)
     assert read["requirements_revision"] == 2

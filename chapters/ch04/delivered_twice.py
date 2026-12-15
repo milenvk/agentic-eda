@@ -5,10 +5,12 @@ the chat channel generates the event's id from the customer and that value, so b
 publish `customer.ChatCustomerSent` under one id: a broker promising at-least-once delivery
 may deliver one event twice in the same way. The Front Desk's first activation stores the
 message once, and the second delivery finds the event handled: one
-`customer.ChatCustomerReceived`, one turn, one reply. The script waits a few seconds after the
-reply, counts the deliveries, the messages stored and the replies of its workflow, and passes
-only on two, one and one. The message is fixed, its day counted from the day of the run, and no
-model of the script's own is asked.
+`customer.ChatCustomerReceived`, one turn, one reply. A reply is the front desk's words of a
+turn: the `customer.ChatFrontDeskSent` of kind `agent`, one for each turn, so a record published
+by the same turn (a choice awaiting, a choice ended) is no reply. The script waits a few seconds
+after the reply, counts the deliveries, the messages stored and the replies of its workflow, and
+passes only on two, one and one. The message is fixed, its day counted from the day of the run,
+and no model of the script's own is asked.
 """
 
 import asyncio
@@ -37,6 +39,12 @@ def message(today: date | None = None) -> str:
     )
 
 
+def replies_of(heard: Heard) -> list:
+    """The replies of this run's workflows: the entries of the front desk's words, by the `kind`
+    of each `customer.ChatFrontDeskSent`."""
+    return [e for e in heard.of_run(types.CHAT_FRONT_DESK_SENT) if e.data.get("kind") == "agent"]
+
+
 async def deliver_twice(
     chat: WebChat,
     heard: Heard,
@@ -59,28 +67,28 @@ async def deliver_twice(
 
     def answered():
         sent = heard.of_run(types.CHAT_CUSTOMER_SENT)
-        replies = heard.of_run(types.CHAT_FRONT_DESK_SENT)
-        return replies[0] if len(sent) >= 2 and replies else None
+        return replies_of(heard)[0] if len(sent) >= 2 and replies_of(heard) else None
 
     reply = await heard.until(answered, within)
     if reply is None:
         print(f"\nThe act stops: no reply to David's message in {within:g} seconds.", flush=True)
         return False
-    print(f"\nThe agency's reply:\n  {reply.data['text']}", flush=True)
+    print(f"\nThe front desk's reply:\n  {reply.data['text']}", flush=True)
     await asyncio.sleep(grace)
     delivered = len(heard.of_run(types.CHAT_CUSTOMER_SENT))
     received = len(heard.of_run(types.CHAT_CUSTOMER_RECEIVED))
-    replies = len(heard.of_run(types.CHAT_FRONT_DESK_SENT))
+    replies = len(replies_of(heard))
     counts = (
         f"{delivered} {'delivery' if delivered == 1 else 'deliveries'} of {first}, {received} "
-        f"customer.ChatCustomerReceived, and {replies} {'reply' if replies == 1 else 'replies'}, "
-        f"counted {grace:g} seconds after the reply"
+        f"customer.ChatCustomerReceived, and {replies} {'reply' if replies == 1 else 'replies'} "
+        f"of the front desk, counted {grace:g} seconds after the reply"
     )
     if (delivered, received, replies) == (2, 1, 1):
         print(f"\n{counts}: the message is stored once and answered once.", flush=True)
         return True
     print(
-        f"\n{counts}: the act expected 2 deliveries, 1 customer.ChatCustomerReceived and 1 reply.",
+        f"\n{counts}: the act expected 2 deliveries, 1 customer.ChatCustomerReceived and 1 "
+        "reply of the front desk.",
         flush=True,
     )
     return False
