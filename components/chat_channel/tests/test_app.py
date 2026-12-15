@@ -13,7 +13,7 @@ import pytest
 from agentic_eda.publishing import derived_id, publish_fact
 from chat_channel import app as served
 from chat_channel.memory_live_relay import InMemoryLiveRelay
-from sockets import Socket, settle
+from sockets import Socket, frames_of, settle
 from travel_agency.event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
 from travel_agency.events.customer import ChatFrontDeskSent
 
@@ -279,19 +279,6 @@ async def test_the_route_holds_each_entry_by_its_fields_and_no_event_and_no_row_
     assert read.status_code == 200, read.text
     assert read.json() == {"messages": ENTRIES}
     assert holds_no_event(read.json())
-
-
-async def frames_of(relay, *seqs: int) -> list[dict]:
-    """The frames reaching Anna's socket for the `seq`s signalled on the relay, in that order."""
-    async with Socket("anna") as socket:
-        assert (await socket.received())["type"] == "websocket.accept"
-        for seq in seqs:
-            await relay.publish("chat:1", {"seq": seq})
-        await settle()
-        frames = []
-        while not socket.nothing_more():
-            frames.append(await socket.frame())
-    return frames
 
 
 async def test_the_frame_is_the_routes_entry_and_a_row_of_another_kind_is_sent_in_no_frame(
