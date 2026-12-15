@@ -140,6 +140,14 @@ def item_words(number: int, items: dict[int, TripItem]) -> str:
     item = items.get(number)
     if item is None:
         return f"item {number}"
+    return an_item(item)
+
+
+def an_item(item: TripItem) -> str:
+    """An item for the customer: "item 2 (a stay in LIS from 10 March 2027 to 14 March 2027)",
+    or "item 1 (flights from NYC to LIS on 10 March 2027, then from LIS to NYC on 17 March
+    2027)"."""
+    number = item.item
     wanted = item.wanted
     if wanted.kind == "stay":
         said = f"a stay in {wanted.city} from {day(wanted.check_in)} to {day(wanted.check_out)}"

@@ -624,7 +624,7 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
         (3, "outbound"),
     ]
     (sent,) = talking.broker.of_type(SENT)
-    told = "Passed on to the support desk: your request for help."
+    told = 'Passed on to the support desk: your request for help ("Second run").'
     assert (sent.data["seq"], sent.data["text"]) == (3, f"{told}\n\nPassed on.")
     assert talking.broker.failed == []
 

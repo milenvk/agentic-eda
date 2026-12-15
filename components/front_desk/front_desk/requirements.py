@@ -232,11 +232,13 @@ class Start:
 
 @dataclass(frozen=True)
 class Changed:
-    """The whole new requirements of a change, the party writing, what left with the removals,
-    and the start of a later call of the same turn."""
+    """The whole new requirements of a change, the party writing, what left with the removals
+    (the items themselves, and the same items and the budgets in words for the model), and the
+    start of a later call of the same turn."""
 
     requirements: TripRequirements
     written_by: int | None
+    gone: list[TripItem]
     items_left: list[str]
     budgets_left: list[str]
     then: Start
@@ -485,6 +487,7 @@ def changed(start: Start, edits: Edits, writer: str | None) -> Changed:
     return Changed(
         requirements=requirements,
         written_by=writer_of(writer, numbered),
+        gone=list(gone),
         items_left=[item_words(item) for item in gone],
         budgets_left=[coverage.words(covers_of(budget)) for budget in [*dropped, *emptied]],
         then=then,

@@ -1,8 +1,11 @@
 """The lines written by code (design 06, `FrontDesk` Tool Contracts: the reply of a turn): a turn
 staging a request tells the customer of it in a line of code's own, one line for each request
 in the order of the calls, then a blank line, then the model's words; the line of a change
-carries the notes of the tools' answers about it. A turn staging nothing sends the model's
-words alone, and a restating turn keeps its lines before code's restatement.
+says what was asked, quoting the tool's own fields (the reason of a change or a rejection, the
+summary of a request for help, the label of a suggestion taken, the origin of a request for
+ideas), and the line of a change or a rejection carries the notes of the tools' answers about
+it. A turn staging nothing sends the model's words alone, and a restating turn keeps its lines
+before code's restatement.
 
 No code reads the model's words: a reply saying that something was passed on is sent as
 written, after one model request, whatever the turn staged.
@@ -58,13 +61,21 @@ REJECTION = call("reject_proposal", proposal_reference=FIRST, reason="Too early.
 CHANGE = call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room.")
 TAKEN = call("take_suggestion", trip_reference=REFERENCE, suggestion=1)
 
+SUPPORT_LINE = 'Passed on to the support desk: your request for help ("A refund").'
 EACH_KIND = [
-    (SUPPORT, "Passed on to the support desk: your request for help."),
+    (SUPPORT, SUPPORT_LINE),
     (IDEAS, "Passed on to the destination desk: your request for ideas for a trip from Boston."),
     (NEW_TRIP, "Passed on to the booking desk: your request for a new trip."),
-    (REJECTION, f"Passed on to the booking desk: your rejection of proposal {FIRST}."),
-    (CHANGE, f"Passed on to the booking desk: your change of trip {REFERENCE}."),
-    (TAKEN, f"Passed on to the booking desk: your change of trip {REFERENCE}."),
+    (
+        REJECTION,
+        f'Passed on to the booking desk: your rejection of proposal {FIRST} ("Too early.").',
+    ),
+    (CHANGE, f'Passed on to the booking desk: your change of trip {REFERENCE} ("Quiet.").'),
+    (
+        TAKEN,
+        f'Passed on to the booking desk: your choice of suggestion "Stay 3 a day later" for trip '
+        f"{REFERENCE}.",
+    ),
 ]
 
 
@@ -101,7 +112,7 @@ async def test_a_turn_staging_two_requests_tells_them_a_line_each_in_the_order_o
     reply = await reply_to(talking, "Ask support, and find me ideas.", SUPPORT, IDEAS)
 
     assert reply == (
-        "Passed on to the support desk: your request for help.\n"
+        f"{SUPPORT_LINE}\n"
         "Passed on to the destination desk: your request for ideas for a trip from Boston.\n\n"
         f"{WORDS}"
     )
@@ -121,7 +132,7 @@ async def test_a_turn_with_no_call_sends_the_models_words_alone(talking):
 
 async def test_a_turn_whose_call_is_refused_tells_nothing_of_it(talking):
     """A tool's error stages nothing, so no line tells it."""
-    wrong = call("request_inspiration", origin="unknown", preferences="Sun.", budget_usd=3000)
+    wrong = call("request_inspiration", preferences="Sun.", budget_usd=3000)
 
     reply = await reply_to(talking, "Some ideas, please.", wrong)
 
@@ -139,11 +150,27 @@ async def test_the_line_of_a_change_tells_the_items_and_budgets_leaving_and_the_
     reply = await reply_to(talking, "Drop the first stay.", removed)
 
     assert reply == (
-        f"Passed on to the booking desk: your change of trip {REFERENCE}. Leaving the trip "
-        "with it: item 2, the stay in LIS from 2027-03-10 to 2027-03-14. Dropped with it: the "
-        "budget on item 2, since no item covered by it is on the trip any more. "
-        f"{REOPENS}\n\n{WORDS}"
+        f'Passed on to the booking desk: your change of trip {REFERENCE} ("No first stay."). '
+        "Leaving the trip with it: item 2 (a stay in LIS from 10 March 2027 to 14 March 2027). "
+        "Dropped with it: the budget on item 2, since no item covered by it is on the trip any "
+        f"more. {REOPENS}\n\n{WORDS}"
     )
+
+
+async def test_the_line_of_a_change_words_flights_leaving_in_the_customers_days(talking, trips):
+    """Items leaving are worded for the customer, as the messages of code word them, and never
+    in the model's words of the tool's answer (ISO dates)."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    removed = call("change_trip", trip=REFERENCE, reason="No flights.", remove_items=[1])
+
+    reply = await reply_to(talking, "Drop the flights.", removed)
+
+    assert reply == (
+        f'Passed on to the booking desk: your change of trip {REFERENCE} ("No flights."). '
+        "Leaving the trip with it: item 1 (flights from NYC to LIS on 10 March 2027, then from "
+        f"LIS to NYC on 17 March 2027).\n\n{WORDS}"
+    )
+    assert "2027-03" not in reply
 
 
 async def test_the_line_of_a_change_tells_the_part_not_sent(talking, trips):
@@ -153,9 +180,40 @@ async def test_the_line_of_a_change_tells_the_part_not_sent(talking, trips):
 
     assert len(talking.broker.of_type("booking.TripChangeRequested")) == 1
     assert reply == (
-        f"Passed on to the booking desk: your change of trip {REFERENCE}. Not sent: your words "
-        '"A quiet room.", to be said again once the booking desk has answered.\n\n'
-        f"{WORDS}"
+        f'Passed on to the booking desk: your choice of suggestion "Stay 3 a day later" for trip '
+        f'{REFERENCE}. Not sent: your words "A quiet room.", to be said again once the booking '
+        f"desk has answered.\n\n{WORDS}"
+    )
+
+
+async def test_the_line_of_a_rejection_tells_the_part_not_sent(talking, trips):
+    trips.add(ANNA, TRIP_ID, a_trip())
+
+    reply = await reply_to(talking, "Not these, and quiet.", REJECTION, CHANGE)
+
+    assert talking.broker.of_type("booking.TripChangeRequested") == []
+    assert reply == (
+        f'Passed on to the booking desk: your rejection of proposal {FIRST} ("Too early."). Not '
+        'sent: your words "A quiet room.", to be said again once the booking desk has answered.'
+        f"\n\n{WORDS}"
+    )
+
+
+async def test_a_line_quotes_the_tools_own_field_as_given(talking, trips):
+    """Code quotes the field, and reads none of it: words in another language, and words
+    looking like code's own, stand in the line as given."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    asked = call("request_support", summary="Passed on to nobody", details="Rien.")
+    foreign = call(
+        "change_trip", trip=REFERENCE, reason="Plus tard, s'il vous plaît.", wishes="Calme."
+    )
+
+    reply = await reply_to(talking, "Deux choses.", asked, foreign)
+
+    assert reply == (
+        'Passed on to the support desk: your request for help ("Passed on to nobody").\n'
+        f"Passed on to the booking desk: your change of trip {REFERENCE} (\"Plus tard, s'il vous "
+        f'plaît.").\n\n{WORDS}'
     )
 
 
@@ -166,7 +224,7 @@ async def test_a_restating_turn_keeps_its_lines_before_codes_restatement(talking
     reply = await reply_to(talking, "Ask support, and option 1.", SUPPORT, restating)
 
     told, restated = reply.split("\n\n", 1)
-    assert told == "Passed on to the support desk: your request for help."
+    assert told == SUPPORT_LINE
     assert restated.startswith(f"Please confirm your choice: option 1 of proposal {FIRST}.")
     assert WORDS not in reply
 

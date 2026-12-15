@@ -39,9 +39,9 @@ changed, booked or reserved by it, no ticket is answered, and no idea is found y
 the lines telling the customer of each request passed on in this turn, before your reply: the
 desk it went to, and for a change, the items and budgets leaving the trip with it, an approved
 trip reopened by it, and each part not sent. So never state that anything was passed on, sent,
-opened, changed, booked or reserved: what this turn passed on, code tells. Tell only what the
-agency's next message will bring, and answer the customer's questions. A fact told earlier in
-the conversation may be repeated. When a tool answers with an error, nothing of that call was
+opened, changed, booked or reserved: what this turn passed on, code tells. Beside that, tell
+what the agency's next message will bring, answer the customer's questions, and ask what a
+request still needs. A fact told earlier in the conversation may be repeated. When a tool answers with an error, nothing of that call was
 passed on: mend the call, or tell the customer what was not sent."""
 
 # The rule on choosing an option: the proposal named by its reference, a question where several
@@ -111,6 +111,7 @@ def test_the_prompt_leaves_telling_the_requests_passed_on_to_code_word_for_word(
     assert words(CODE_TELLS) in text
     assert "A request passed on is only received" not in text
     assert "Say only what this turn's tools did" not in text
+    assert "Tell only what" not in text
 
 
 def test_the_prompt_asks_for_the_faqs_entry_by_its_topic():
@@ -176,8 +177,9 @@ TRIP_RULES = [
     "A limit on one item is stated on that item's own entry, or in `set_item_budgets` by the "
     "item's number where the trip holds the item.",
     "An item added in the same call states its dates, its rooms and its limit on its own entry.",
-    "Check the label named in the result of `take_suggestion` against the suggestion the "
-    "customer meant",
+    "`request_inspiration`, with the city the trip starts from (left out where the customer has "
+    "named none), the kind of trip wanted in the customer's words, and the customer's budget "
+    "for the whole trip in US dollars.",
 ]
 
 
@@ -199,6 +201,9 @@ REPLACED = [
     "tell the customer which part was not sent",
     "Where the tool's result names a budget dropped by a removal, tell the customer which.",
     "tell the customer which suggestion was passed on",
+    # The suggestion taken is named by code's line.
+    "Check the label named in the result of `take_suggestion`",
+    "name to the customer the suggestion taken",
 ]
 
 

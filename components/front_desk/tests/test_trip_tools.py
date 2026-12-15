@@ -1901,8 +1901,9 @@ async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone
     refused = answers[1]["error"]
     assert f"rejection of proposal {REFERENCE}-1" in refused and NEW_OPTIONS in refused
     assert not_sent in refused and "said again" in refused
-    # No line of code tells a call refused beside a rejection: the model tells it.
-    assert "Tell the customer which part was not sent" in refused
+    # The line of the rejection tells the part not sent: the model is not asked to tell it too.
+    assert "The line written by code for the rejection tells the customer" in refused
+    assert "Tell the customer" not in refused
 
 
 @pytest.mark.parametrize("rejection_first", [True, False])

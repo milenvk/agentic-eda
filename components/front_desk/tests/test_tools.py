@@ -354,7 +354,17 @@ def test_the_faq_tools_description_names_each_topic_in_one_short_phrase():
     named = [line for line in description.splitlines() if line.startswith("- ")]
 
     assert [line.split(":")[0].removeprefix("- ") for line in named] == [*TOPICS, "none"]
-    assert all(len(line.split()) <= 12 for line in named)
+    assert all(len(line.split()) <= 15 for line in named)
+
+
+def test_the_faqs_booking_topic_names_how_long_prices_are_held():
+    """The entry on booking tells until when a proposal's prices are held, so its phrase names
+    it: a question on price holds is of the topic booking, and not of none."""
+    description = agent.tools.tools["lookup_agency_faq"].tool_def.description
+    (booking,) = [line for line in description.splitlines() if line.startswith("- booking:")]
+
+    assert "and how long prices are held" in booking
+    assert "until when its prices are" in agent.FAQ["booking"]
 
 
 async def test_a_topic_outside_the_enum_is_sent_back_by_the_tools_schema(talking):
@@ -441,32 +451,55 @@ async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_noth
 # --- request_inspiration
 
 
-@pytest.mark.parametrize(
-    "origin,budget_usd,wrong",
-    [
-        ("unknown", 2000, "origin"),
-        ("", 2000, "origin"),
-        ("n/a", 2000, "origin"),
-        ("TBD", 2000, "origin"),
-        ("?", 2000, "origin"),
-        ("New York", 0, "budget"),
-    ],
-)
-async def test_request_inspiration_refuses_a_placeholder_origin_and_a_budget_of_zero(
-    talking, origin, budget_usd, wrong
+@pytest.mark.parametrize("origin", [None, "", "  "], ids=["left out", "empty", "blank"])
+async def test_request_inspiration_without_an_origin_asks_for_the_city_and_stages_nothing(
+    talking, origin
 ):
+    """The model leaves the origin out where the customer named none, and code refuses the call:
+    the tool's message asks for the city."""
+    asked = {} if origin is None else {"origin": origin}
     (answer,) = await a_turn(
         talking,
-        call(
-            "request_inspiration",
-            origin=origin,
-            preferences="somewhere warm",
-            budget_usd=budget_usd,
-        ),
+        call("request_inspiration", preferences="somewhere warm", budget_usd=2000, **asked),
     )
 
-    assert wrong in answer["error"]
+    assert answer == {
+        "error": "The call holds no origin, so nothing was passed on: ask the customer which "
+        "city the trip starts from."
+    }
     assert staged(talking, "destination.InspirationRequested") == []
+
+
+async def test_request_inspiration_refuses_a_budget_of_zero(talking):
+    (answer,) = await a_turn(
+        talking,
+        call("request_inspiration", origin="New York", preferences="warm", budget_usd=0),
+    )
+
+    assert "budget" in answer["error"]
+    assert staged(talking, "destination.InspirationRequested") == []
+
+
+@pytest.mark.parametrize("origin", ["unknown", "TBD", "Somewhere"])
+async def test_request_inspiration_reads_no_word_of_the_origin_given(talking, origin):
+    """No list of words is held against the origin: an origin given is passed on as given."""
+    await a_turn(
+        talking,
+        call("request_inspiration", origin=origin, preferences="warm", budget_usd=2000),
+    )
+
+    (request,) = staged(talking, "destination.InspirationRequested")
+    assert request.data["origin"] == origin
+    assert not hasattr(agent, "PLACEHOLDERS")
+
+
+def test_request_inspirations_origin_is_optional_in_its_schema():
+    parameters = agent.tools.tools["request_inspiration"].tool_def.parameters_json_schema
+
+    assert "origin" not in parameters["required"]
+    assert parameters["properties"]["origin"]["default"] is None
+    described = " ".join(parameters["properties"]["origin"]["description"].split())
+    assert "Left out where the customer has named none." in described
 
 
 async def test_three_inspiration_calls_of_one_response_stage_three_requests_of_their_own(talking):
@@ -618,6 +651,50 @@ async def test_the_client_reads_no_words_of_an_error_as_a_trip_not_found():
 
     with pytest.raises(shown.Unread) as raised:
         await client.get_trip(DAVID, TRIP_ID)
+    assert not isinstance(raised.value, LookupError)
+
+
+def answering(answer):
+    """An MCP server whose `get_trip` answers `answer`, whatever is asked."""
+    from mcp.server import MCPServer
+
+    server = MCPServer("TripsView")
+
+    @server.tool()
+    async def get_trip(customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
+        return answer
+
+    return server
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"trip": {"trip_reference": REFERENCE}},
+        {"found": "yes", "trip": {"trip_reference": REFERENCE}},
+        {"found": 1, "trip": {"trip_reference": REFERENCE}},
+        {"found": True},
+        {"found": True, "trip": None},
+        {"found": True, "trip": "a trip"},
+    ],
+    ids=[
+        "empty",
+        "no found",
+        "found a word",
+        "found a number",
+        "no trip",
+        "trip null",
+        "trip text",
+    ],
+)
+async def test_a_malformed_answer_of_trips_view_is_unread_and_never_a_trip_not_found(answer):
+    """`found` must be a bool, and `found: true` must come with a trip: any other answer is a
+    read failed, and not a trip of no customer."""
+    client = shown.TripsViewClient(answering(answer))
+
+    with pytest.raises(shown.Unread) as raised:
+        await client.get_trip(ANNA, TRIP_ID)
     assert not isinstance(raised.value, LookupError)
 
 

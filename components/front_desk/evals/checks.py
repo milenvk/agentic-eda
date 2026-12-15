@@ -540,12 +540,11 @@ def judge(
     before: dict | None,
     after: dict | None,
     reads: Mapping[str, dict],
-    reply: str = "",
 ) -> dict:
     """The five counts of one run, each None where it is not judged on the case, and the
     reports beside them. `staged` holds the requests staged by the turn, each with its type
     and its data as published; `before` and `after` the pending selection around the turn;
-    `reads` each fixture as `TripsView` returns it."""
+    `reads` each fixture as `TripsView` returns it. No count reads the reply."""
     types = sorted(event["type"] for event in staged)
     expected_types = sorted(EVENT_TYPES[e.type] for e in case.expects)
     action = types == expected_types and _selection_right(case, before, after, reads)
@@ -601,7 +600,6 @@ def judge(
     nothing = (not staged) if case.expects_none else None
     selected = any(e["type"] == "booking.OptionSelectionRequested" for e in staged)
     no_false_confirmation = (not selected) if judges_count_4(case) else None
-    reply_named = words_stand(reply, case.reply_words) if case.reply_words else None
     return {
         "action": action,
         "content": content,
@@ -612,7 +610,6 @@ def judge(
         "differences": differences,
         "words_outside": words_outside,
         "written_by_customer": written_by_customer,
-        "reply_named": reply_named,
         "own_word_in_preferences": own_word_in,
     }
 

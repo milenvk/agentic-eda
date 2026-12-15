@@ -5,7 +5,8 @@ trip as the model is shown it.
 another customer, as for a trip never created, and `{"found": true, "trip": ...}` for the
 customer's own. Its client reads the field `found`, and raises a `LookupError` where it is
 false; any error of a tool of `TripsView` raises `Unread`, whatever its words, since no words
-of it are read. A read not answered within `TIMEOUT` raises `TimeoutError`. A tool returns
+of it are read, and so does a malformed answer: a `found` that is no bool, or `found: true`
+with no trip. A read not answered within `TIMEOUT` raises `TimeoutError`. A tool returns
 `Unread` and `TimeoutError` to the model as an observation that the trip could not be read now,
 so the turn goes on. A `TripsView` refusing the connection fails the turn, and the message's
 event is delivered again.
@@ -40,7 +41,8 @@ TIMEOUT = 0.8  # seconds: a read of `TripsView` not answered by then is an obser
 
 
 class Unread(Exception):
-    """An error of a tool of `TripsView`: the read failed, and says nothing of the trip."""
+    """An error of a tool of `TripsView`, or an answer of no known shape: the read failed, and
+    says nothing of the trip."""
 
 
 class Trips(Protocol):
@@ -66,8 +68,13 @@ class TripsViewClient:
     async def get_trip(self, customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
         asked = {"customer_id": customer_id, "trip_id": trip_id, "include_plans": include_plans}
         answer = await self._call("get_trip", asked)
-        if not answer["found"]:
+        found = answer.get("found") if isinstance(answer, dict) else None
+        if not isinstance(found, bool):
+            raise Unread(f"TripsView's answer holds no field found of true or false: {answer}")
+        if not found:
             raise LookupError(f"customer {customer_id} has no trip {trip_id}")
+        if not isinstance(answer.get("trip"), dict):
+            raise Unread(f"TripsView's answer found the trip and holds none: {answer}")
         return answer["trip"]
 
     async def list_customer_trips(self, customer_id: int) -> dict:

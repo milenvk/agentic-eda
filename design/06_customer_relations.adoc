@@ -788,10 +788,13 @@ Channel Routing Matrix, What a new trip tells), and one sentence of the customer
    revision, proposals with their references and options, offer validity, and open
    clarification. Timeouts are handled as in `list_customer_trips`. `TripsView`'s answer
    `found: false` is a tool message naming no trip of this customer, and any error of the
-   tool a tool message that the trip could not be read now: the field is read, and no words of
+   tool a tool message that the trip could not be read now, as is an answer of no known shape
+   (a `found` that is no bool, or `found: true` with no trip): the field is read, and no words of
    an error.
-4. `request_inspiration(origin: str, preferences: str, budget_usd: int) -> dict` (ch 4): Rejects
-   placeholder origins or `budget_usd <= 0` in tool validation; stages
+4. `request_inspiration(preferences: str, budget_usd: int, origin: str | None = None) -> dict`
+   (ch 4): The model leaves `origin` out where the customer has named none. The tool refuses a
+   call with no origin, or with `budget_usd <= 0`, with a tool message asking the customer for
+   the city or the budget, and reads no word of an origin given; it stages
    `destination.InspirationRequested(conversation_id=derived_id("FrontDesk", anchor_event_id,
    "conversation", ordinal), customer_id=customer_id, ...)`.
 5. `request_support(summary: str, details: str, trip_reference: str | None = None) -> dict` (ch 4):
@@ -1015,8 +1018,12 @@ customer which part to say again once the Booking agent has answered. So no word
 customer and no withdrawn id of a suggestion is left out of a request without the customer
 being told. Nor does a turn stage both a rejection of a trip's proposal
 (`booking.ProposalRejectionRequested`) and a change request for that trip, since either brings
-new options: the second of the two stages nothing and returns a tool message naming the request
-staged and the part not sent, and the model tells the customer which part to say again.
+new options; the second of the two stages nothing, and the two orders differ. A change after
+the rejection (`change_trip` or `take_suggestion`) returns a tool message naming the rejection
+staged and the part not sent, and the line of the rejection written by code tells the customer
+which part to say again once the Booking agent has answered. A rejection after the change
+returns a tool message naming the change staged: the change brings new options already, so
+the rejection is needed no more, and nothing is left to say again.
 
 A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
 request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
@@ -1025,17 +1032,23 @@ request directly. `OptionSelectionRequested` is the only booking request under t
 it in one line written by code (`turns.passed_on`), one line a request in the order of the
 calls, then a blank line, then the model's words; a turn restating a selection sends code's
 restatement in place of the model's words (Confirming a Selection, below). A line names the
-desk sent to and the request: a new trip, a change of a trip by its reference, a rejection or
-a choice by the proposal's reference, a request for help, or a request for ideas with the city
-of its start. The line of a change carries the notes of the tools' answers about it: the items
-and the budgets leaving with it, an approved trip reopened by it, and each part of a later call
-for the trip not sent. A turn staging nothing sends the model's words alone, and a turn at the
-limit of model requests sends code's sentence alone, with none of its requests. The prompt
-leaves that telling to code: the model never states that anything was passed on, sent, opened,
-changed, booked or reserved, tells only what the agency's next message will bring, and answers
-the customer's questions. No code reads the model's words: a reply saying something passed on
-with nothing staged is sent as written, and no retry of it counts against the turn's model
-requests.
+desk sent to and says what was asked, quoting the tool's own fields as given: a new trip; a
+change of a trip by its reference, with the reason of each `change_trip` call; a suggestion
+taken, by its label and its trip's reference; a rejection by the proposal's reference, with
+its reason; a choice by the proposal's reference; a request for help, with its summary; or a
+request for ideas, with the city of its start. The line of a change carries the notes of the
+tools' answers about it: the items leaving with it, each worded as code's messages word an
+item (its number, and its places and days, such as 10 March 2027), the budgets leaving with
+it, an approved trip reopened by it, and each part of a later call for the trip not sent; the
+line of a rejection carries each part of a later call for its trip not sent. A turn staging
+nothing sends the model's words alone, and a turn at the limit of model requests sends code's
+sentence alone, with none of its requests. The prompt leaves that telling to code: the model
+never states that anything was passed on, sent, opened, changed, booked or reserved; beside
+that, it tells what the agency's next message will bring, answers the customer's questions,
+and asks what a request still needs. No code reads the model's words: a tool takes them as
+fields, quotes them or passes them on as given, and decides nothing from them, so a reply
+saying something passed on with nothing staged is sent as written, and no retry of it counts
+against the turn's model requests.
 
 === Which Proposal a Reply Names
 
@@ -1075,7 +1088,8 @@ before.
   the model's words. As every turn does, a restating turn tells, before the restatement, each
   request staged in it, in one line written by code for each; the line of a change carries
   the notes of the tools' answers about it: the items and the budgets leaving with it, an
-  approved trip reopened, and each part of a later call for the trip not sent. `propose_selection` called
+  approved trip reopened, and each part of a later call for the trip not sent, and the line
+  of a rejection each part not sent. `propose_selection` called
   after `confirm_selection` in the same turn, for the option just confirmed, restates nothing,
   and answers under a key other than `error`, since a tool's error tells the model that
   nothing was passed on.

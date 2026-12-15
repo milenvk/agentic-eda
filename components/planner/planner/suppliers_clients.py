@@ -4,7 +4,9 @@ A client translates: it asks in the supplier's terms and answers in the Planner'
 graph never sees a supplier's field names. Every answer refusing the question (an HTTP answer
 of 400 to 499 from the airline; a tool's error, or an MCP error of the question, from the
 hotels) is the supplier's refusal, a LookupError carrying its reason, and the plan of the item
-has no alternative; any other failure raises as it is.
+has no alternative; any other failure raises as it is. The hotels answer rooms too few for the
+parties by the field `too_few_rooms`, read as `TooFewRooms`: no client reads a supplier's words
+to decide.
 """
 
 import os
@@ -157,9 +159,11 @@ class HotelsClient:
                 raise LookupError(failed.message) from failed  # the hotels refused the question
             raise
         if result.is_error:
-            reason = result.content[0].text
-            raise (TooFewRooms if "do not fit" in reason else LookupError)(reason)
-        return [_hotel_offer(stay.city, offer) for offer in result.structured_content["offers"]]
+            raise LookupError(result.content[0].text)
+        answer = result.structured_content
+        if answer["too_few_rooms"]:  # the field is read, and no words of the hotels
+            raise TooFewRooms(f"too few rooms for the parties ({stay.rooms} asked)")
+        return [_hotel_offer(stay.city, offer) for offer in answer["offers"]]
 
 
 def _flight_offer(offer: dict) -> FlightOffer:

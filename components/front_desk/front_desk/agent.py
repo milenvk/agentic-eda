@@ -38,12 +38,14 @@ turn restates nothing, so the customer is not asked to confirm a choice passed o
 answer, and that of a second `confirm_selection`, stands under `passed_on_already` and not
 under `error`, since the prompt reads an error as nothing passed on.
 
-A turn makes at most ten model requests. Tool and output retries are allowed up to the same
-number, so the limit of requests ends a turn gone wrong, and the turn's code answers it.
+A turn makes at most ten model requests. A tool's retries are allowed up to the same number,
+so the limit of requests ends a turn gone wrong, and the turn's code answers it.
 
-No code reads the model's words. The turn's code tells the customer of each request staged, in
-a line of its own before the reply (`turns.passed_on`), and the line of a change carries the
-notes of the tools' answers about it; the prompt leaves that telling to code.
+No code reads the model's words: a tool takes the model's words as fields, passes them on or
+quotes them as given, and decides nothing from them. The turn's code tells the customer of each
+request staged, in a line of its own before the reply (`turns.passed_on`), quoting the tool's
+own fields; the line of a change or a rejection carries the notes of the tools' answers about
+it. The prompt leaves that telling to code.
 """
 
 from collections import Counter
@@ -65,6 +67,7 @@ from travel_agency.events.booking import (
     ProposalRejectionRequested,
     Suggestion,
     TripChangeRequested,
+    TripItem,
     TripRequested,
 )
 from travel_agency.events.destination import InspirationRequested
@@ -107,22 +110,16 @@ class Turn:
     staged: list[EventContract] = field(default_factory=list)  # the requests, in order
     numbered: Counter = field(default_factory=Counter)  # the ids generated, by name
     changes: dict[int, "Change"] = field(default_factory=dict)  # by trip id: its change staged
+    rejections: dict[int, "Rejection"] = field(default_factory=dict)  # by trip id: its rejection
     proposed: bool = False  # whether the turn called `propose_selection`
     restated: selection.Restated | None = None  # the option restated as the turn's reply
     confirmed: bool = False  # whether the turn staged the selection held
 
-    def change_of(self, request: EventContract) -> "Change | None":
-        """The change staged as `request`, or None for a request of another kind."""
-        found = [change for change in self.changes.values() if change.request is request]
-        return found[0] if found else None
-
-    def rejection_of(self, trip_id: int) -> ProposalRejectionRequested | None:
-        """The rejection staged by the turn for a proposal of the trip, or None."""
-        found = [
-            request
-            for request in self.staged
-            if isinstance(request, ProposalRejectionRequested) and request.trip_id == trip_id
-        ]
+    def notes_of(self, request: EventContract) -> "Change | Rejection | None":
+        """The change or the rejection staged as `request`, with the notes of the tools' answers
+        about it, or None for a request of another kind."""
+        held = [*self.changes.values(), *self.rejections.values()]
+        found = [each for each in held if each.request is request]
         return found[0] if found else None
 
     def generated(self, name: str) -> str:
@@ -136,18 +133,28 @@ class Turn:
 @dataclass
 class Change:
     """The change request staged by the turn for one trip: by `change_trip`, with the start of a
-    second call of the turn, or by `take_suggestion`, with the suggestion's label. It holds the
-    notes of the tools' answers too, for the line telling the change in a restating turn: the
-    items and the budgets leaving with it, the approved trip reopened by it, and each part of a
-    later call for the trip not sent."""
+    second call of the turn and the reason of each call, or by `take_suggestion`, with the
+    suggestion's label. It holds the notes of the tools' answers too, for the line telling the
+    change: the items and the budgets leaving with it, the approved trip reopened by it, and
+    each part of a later call for the trip not sent."""
 
     request: TripChangeRequested
     then: requirements.Start | None = None  # the start of a second `change_trip` call
     taken: str | None = None  # the label of the suggestion taken
-    items_left: list[str] = field(default_factory=list)  # each in the words of `items_left`
+    reasons: list[str] = field(default_factory=list)  # the reason of each `change_trip` call
+    items_left: list[TripItem] = field(default_factory=list)  # the items leaving with it
     budgets_left: list[str] = field(default_factory=list)  # each budget's coverage, in words
     reopens: bool = False  # whether the trip was approved
     not_sent: list[str] = field(default_factory=list)  # each part not sent, for the customer
+
+
+@dataclass
+class Rejection:
+    """The rejection staged by the turn for a proposal of one trip, and each part of a later
+    call for the trip not sent, for the customer, as `Change.not_sent` holds them."""
+
+    request: ProposalRejectionRequested
+    not_sent: list[str] = field(default_factory=list)
 
 
 # The turn's tools, one toolset of the agent's.
@@ -251,7 +258,7 @@ async def lookup_agency_faq(
     - fees: the agency's own fees, commission and charges;
     - cancellation: cancelling a trip, and refunds;
     - baggage: baggage and luggage on the flights;
-    - booking: how booking, reserving, confirming and paying work;
+    - booking: how booking, reserving, confirming and paying work, and how long prices are held;
     - none: a question on none of these topics.
 
     Args:
@@ -339,23 +346,27 @@ async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
 
 # --- the tools: what the Front Desk asks of others
 
-PLACEHOLDERS = {"", "unknown", "n/a", "na", "none", "tbd", "?", "origin", "city", "somewhere"}
+NO_ORIGIN = (
+    "The call holds no origin, so nothing was passed on: ask the customer which city the trip "
+    "starts from."
+)
 
 
 @tools.tool(sequential=True)
 async def request_inspiration(
-    ctx: RunContext[Turn], origin: str, preferences: str, budget_usd: int
+    ctx: RunContext[Turn], preferences: str, budget_usd: int, origin: str | None = None
 ) -> dict:
     """Ask the destination desk for ideas for a trip, for a customer with no destination in
     mind. The ideas arrive in a later message.
 
     Args:
-        origin: Where the trip starts, as the customer said it.
         preferences: The kind of trip wanted, in the customer's words.
         budget_usd: The customer's budget for the whole trip, in whole US dollars.
+        origin: Where the trip starts, as the customer said it. Left out where the customer has
+            named none.
     """
-    if origin.strip().lower() in PLACEHOLDERS:
-        return {"error": f"{origin!r} is no origin: ask the customer where the trip starts."}
+    if origin is None or not origin.strip():  # a field left out, and no word of it read
+        return {"error": NO_ORIGIN}
     if budget_usd <= 0:
         return {"error": "The budget is not above zero: ask the customer for it in US dollars."}
     turn = ctx.deps
@@ -475,14 +486,14 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
             f"options, so the rejection of proposal {named} was not passed on, and none is "
             "needed."
         }
-    turn.staged.append(
-        ProposalRejectionRequested(
-            trip_id=found.trip_id,
-            customer_id=turn.customer.customer_id,
-            proposal=found.number,
-            reason=reason,
-        )
+    request = ProposalRejectionRequested(
+        trip_id=found.trip_id,
+        customer_id=turn.customer.customer_id,
+        proposal=found.number,
+        reason=reason,
     )
+    turn.staged.append(request)
+    turn.rejections[found.trip_id] = Rejection(request=request)
     return {
         "passed_on": f"The rejection of proposal {named} is passed on to the booking desk, with "
         "the reason. Its answer, other options or a question, arrives in a later message."
@@ -735,17 +746,16 @@ async def change_trip(
     )
     if not said and not any(vars(edits).values()):
         return {"error": NO_CHANGE}
-    rejected = turn.rejection_of(trip_id)
+    rejected = turn.rejections.get(trip_id)
     if rejected is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
-        return after_rejection(rejected, not_sent)
+        named = reference.proposal_reference(trip_id, rejected.request.proposal)
+        rejected.not_sent.append(told_not_sent(said, edits, f"the rejection of proposal {named}"))
+        return after_rejection(rejected.request, not_sent)
     held = turn.changes.get(trip_id)
     if held is not None and held.taken is not None:
         not_sent = f'the words "{said}" and the changes of this call' if said else "its changes"
-        told = [f'your words "{said}"'] if said else []
-        if any(vars(edits).values()):
-            told.append(f'the changes asked beside the suggestion "{held.taken}"')
-        held.not_sent.append(" and ".join(told))
+        held.not_sent.append(told_not_sent(said, edits, f'the suggestion "{held.taken}"'))
         return one_request(trip_id, described(held), not_sent)
     if held is not None:
         start = held.then
@@ -787,10 +797,12 @@ async def change_trip(
         turn.staged.append(request)
     change = Change(request=request, then=composed.then, reopens=start.approved)
     if held is not None:
+        change.reasons = [*held.reasons]
         change.items_left = [*held.items_left]
         change.budgets_left = [*held.budgets_left]
         change.not_sent = [*held.not_sent]
-    change.items_left += composed.items_left
+    change.reasons.append(reason)
+    change.items_left += composed.gone
     change.budgets_left += composed.budgets_left
     turn.changes[trip_id] = change
     answer = {
@@ -807,6 +819,15 @@ async def change_trip(
     if start.approved:
         answer["approved"] = APPROVED
     return answer
+
+
+def told_not_sent(said: str, edits: requirements.Edits, beside: str) -> str:
+    """The part of a `change_trip` call not sent, for the customer: the call's words, quoted,
+    and the changes of its lists, asked beside the request staged."""
+    told = [f'your words "{said}"'] if said else []
+    if any(vars(edits).values()):
+        told.append(f"the changes asked beside {beside}")
+    return " and ".join(told)
 
 
 def one_request(trip_id: int, staged: str, not_sent: str) -> dict:
@@ -828,8 +849,8 @@ def after_rejection(rejected: ProposalRejectionRequested, not_sent: str) -> dict
         f'reason "{rejected.reason}". The rejection already brings new options for trip '
         f"{reference.trip_reference(rejected.trip_id)}, and a turn stages no change of a trip "
         f"beside a rejection of its proposal. Nothing of this call was passed on: not sent are "
-        f"{not_sent}. Tell the customer which part was not sent, to be said again once the "
-        "booking desk has answered."
+        f"{not_sent}. The line written by code for the rejection tells the customer which part "
+        "was not sent, to be said again once the booking desk has answered."
     }
 
 
@@ -858,9 +879,10 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     if trip_id is None:
         return no_reference(trip_reference)
     turn = ctx.deps
-    rejected = turn.rejection_of(trip_id)
+    rejected = turn.rejections.get(trip_id)
     if rejected is not None:
-        return after_rejection(rejected, f"suggestion {suggestion} of the list")
+        rejected.not_sent.append(f"your choice of suggestion {suggestion}")
+        return after_rejection(rejected.request, f"suggestion {suggestion} of the list")
     held = turn.changes.get(trip_id)
     if held is not None:
         held.not_sent.append(f"your choice of suggestion {suggestion}")

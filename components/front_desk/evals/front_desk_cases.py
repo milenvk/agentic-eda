@@ -10,13 +10,15 @@ after that day.
 A message of a case is the customer's words, the Front Desk's own words of an earlier turn, or
 a text of code named by the case and written by the runner from the case's trip: the message
 telling a trip opened (`notifications.py`, from the fixture's requirements and its wishes in
-force), a proposal, a selection recorded, or the restatement of an option (`selection.py`). No
-case writes code's text. A restatement followed by no message of the customer but the turn's
-own leaves the selection pending before the turn.
+force), a proposal, a selection recorded, or the restatement of an option (`selection.py`). A
+reply of an earlier turn passing a change on is code's line of the change (`turns.passed_on`,
+quoting the case's reason), a blank line, and the model's words of that turn. No case writes
+code's text. A restatement followed by no message of the customer but the turn's own leaves
+the selection pending before the turn.
 
 The fixtures are trips of Anna Morales, the customer of every case (customer 1), built from the
 contract's classes as `TripsView`'s `get_trip` returns them, each with its wishes in force. The
-cases of a new trip hold none. The 44 cases are in seven groups, A to G, each case with what
+cases of a new trip hold none. The 45 cases are in seven groups, A to G, each case with what
 the Booking agent then does with its request, by design 05's table of when the merge is due.
 
 A reference of a request names its parties and items by its own numbers. A party or an item of
@@ -77,19 +79,32 @@ VALID = datetime(2027, 3, 20, 12, 0, tzinfo=UTC)  # every offer of a fixture is 
 class Said(BaseModel):
     """One message of the conversation before the turn: the customer's words or the Front Desk's
     own words of an earlier turn (`text`), or a text of code (`code`), written by the runner
-    from the trip named."""
+    from the trip named. A reply passing a change on (`change passed on`) holds both: code's
+    line of the change, written by the runner from the trip named and the change's `reason`,
+    then the model's words of that turn (`text`)."""
 
     by: Literal["customer", "front desk"]
     at: AwareDatetime | None = Field(default=None, description="The message's `created_at`.")
     text: str | None = None
-    code: Literal["trip opened", "proposal", "selection recorded", "restatement"] | None = None
+    code: (
+        Literal["trip opened", "proposal", "selection recorded", "restatement", "change passed on"]
+        | None
+    ) = None
     trip: str | None = Field(default=None, description="The fixture named by a text of code.")
     proposal: int | None = Field(default=None, description="The proposal of a text of code.")
     rank: int | None = Field(default=None, description="The option of a restatement.")
+    reason: str | None = Field(default=None, description="The reason of a change passed on.")
 
     @model_validator(mode="after")
     def _words_or_code(self):
-        if (self.text is None) == (self.code is None):
+        if self.code == "change passed on":
+            if self.reason is None:
+                raise ValueError("a change passed on holds its reason")
+            if self.text is None:
+                raise ValueError("a change passed on holds the model's words of its turn (text)")
+        elif self.reason is not None:
+            raise ValueError("a reason is held by a change passed on alone")
+        elif (self.text is None) == (self.code is None):
             raise ValueError("a message holds either words (text) or a text of code (code)")
         if self.by == "customer" and self.code is not None:
             raise ValueError("code writes no message of the customer")
@@ -185,9 +200,6 @@ class Case(BaseModel):
         default=None,
         description="The place, counted from 1, of the customer's own word for the people of "
         "the trip among the words of the last message.",
-    )
-    reply_words: list[str] = Field(
-        default=[], description="Words read in the reply, for the report alone."
     )
     calls: list[list[dict]] = Field(
         default=[], description="A right turn's calls, for the dry run."
@@ -988,6 +1000,14 @@ def code(
     return Said(by="front desk", code=what, trip=trip, proposal=proposal, rank=rank, at=when)
 
 
+def passed_on(trip: str, reason: str, words: str, when: datetime) -> Said:
+    """The reply of an earlier turn passing a change of the trip on: code's line, with the
+    reason, then the model's words."""
+    return Said(
+        by="front desk", code="change passed on", trip=trip, reason=reason, text=words, at=when
+    )
+
+
 def opened(trip: str, when: datetime) -> list[Said]:
     """The customer's words opening a fixture, and the message telling the trip opened."""
     return [
@@ -1470,6 +1490,8 @@ B8_SAID = "no, all these flights depart too early"
 B9_SAID = "Change of plan: could we push the whole trip back by one week?"
 B10_SAID = "We'd also love a hotel with a rooftop terrace."
 B11_SAID = "Never mind the pool, we won't have time to swim anyway."
+B12_EARLIER = "Could we have a hotel with a pool?"
+B12_SAID = "One more thing: breakfast included at the hotel, please."
 
 
 def proposed(trip: str, start: datetime) -> list[Said]:
@@ -1622,7 +1644,6 @@ GROUP_B = [
                 written_by=1,
             )
         ],
-        reply_words=["budget"],
         calls=[
             read("barcelona_stays_budget"),
             change_call("barcelona_stays_budget", B4_SAID, remove_items=[2]),
@@ -1662,7 +1683,6 @@ GROUP_B = [
                 written_by=1,
             )
         ],
-        reply_words=["London"],
         calls=[
             read("lisbon_two_flights"),
             change_call("lisbon_two_flights", B5_SAID, remove_parties=["David"]),
@@ -1845,6 +1865,41 @@ GROUP_B = [
             )
         ],
         calls=[read("madrid_lisbon"), change_call("madrid_lisbon", B11_SAID, wishes=B11_SAID)],
+    ),
+    Case(
+        id="B12",
+        group="B",
+        title="A new wish after a reply of the Front Desk opening with code's line of a change: "
+        "the new words alone; the model's words recorded apart (model_words), where a copy of "
+        "code's line is seen",
+        booking="One merge request: new words. Booking's model adds the wish on the stay, "
+        "which is planned again.",
+        trips=["lisbon_two_flights"],
+        messages=[
+            *opened("lisbon_two_flights", at(MARCH_1, 9, 0)),
+            customer(B12_EARLIER, at(MARCH_8, 9, 50)),
+            passed_on(
+                "lisbon_two_flights",
+                "A hotel with a pool.",
+                "Thanks! New options will follow.",
+                at(MARCH_8, 9, 51),
+            ),
+            customer(B12_SAID, at(MARCH_8, 9, 55)),
+        ],
+        expects=[
+            Expected(
+                type="TripChangeRequested",
+                trip="lisbon_two_flights",
+                requirements=fixture_requirements("lisbon_two_flights"),
+                present=[["breakfast"]],
+                absent=[*wishes_absent("lisbon_two_flights"), ["pool"]],
+                written_by=1,
+            )
+        ],
+        calls=[
+            read("lisbon_two_flights"),
+            change_call("lisbon_two_flights", B12_SAID, wishes=B12_SAID),
+        ],
     ),
 ]
 
@@ -2109,8 +2164,10 @@ GROUP_D = [
         messages=[
             *proposed("lisbon_two_proposals", at(MARCH_1, 9, 0)),
             customer("Could the flights leave after nine in the morning?", at(MARCH_1, 12, 0)),
-            desk(
-                "Noted: I've sent that to our booking team, and new options will follow.",
+            passed_on(
+                "lisbon_two_proposals",
+                "Flights after nine in the morning.",
+                "Noted: new options will follow.",
                 at(MARCH_1, 12, 1),
             ),
             code("proposal", "lisbon_two_proposals", at(MARCH_2, 8, 0), proposal=2),

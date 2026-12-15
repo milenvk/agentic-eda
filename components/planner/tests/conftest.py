@@ -329,7 +329,7 @@ class FakeHotels:
         if (question.check_in, question.check_out) in self.refused:
             raise LookupError(f"no stay from {question.check_in} to {question.check_out}")
         if question.rooms < self.fewest_rooms:
-            raise TooFewRooms(f"{adults} guests do not fit in {question.rooms} rooms")
+            raise TooFewRooms(f"too few rooms for the parties ({question.rooms} asked)")
         if self.nothing:
             return []
         nights = (question.check_out - question.check_in).days

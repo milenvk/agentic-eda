@@ -1381,7 +1381,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (`MOST_JOURNEYS`), or a stay ending on or before the day it begins, is searched on no day
   and answered with a plan with no alternative and its reason. A plan request for a stay always
   states its rooms (the customer's number, or one room per party, set by booking). Where the
-  supplier refuses that number as too few for the parties, the stays specialist searches in
+  supplier answers that number too few for the parties (its field `too_few_rooms`, read by the
+  Planner's client with no word of the answer), the stays specialist searches in
   code the next number up, never more rooms than adults, and the plan's note says so; a plan
   holds stays of one number of rooms. The stays specialist weighs the
   sim's rooms-left field, and from ch 7 flags an offer as the last room and carries a backup on
@@ -1565,8 +1566,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
-  typed deltas; code writes the reply's line for each request staged, and no code reads the
-  model's words; and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
+  typed deltas; code writes the reply's line for each request staged, quoting the tool's own
+  fields, and no code reads the model's words; and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
   only after a restatement of the selection, written by code, and the customer's confirmation
   in a later message, under four conditions checked in code; a change, a rejection, and a
   suggestion taken are sent directly. It consumes booking's facts about its customers' trips
@@ -1878,7 +1879,9 @@ code a flight search takes, so nearby airports (JFK and Newark) appear in one se
   hotel's stars, area, and amenities, a rooms-left field, the rooms quoted and their type (a
   family room where more than two guests share one), the plan's cancellation policy in words
   with the last hour of its free cancellation as a number of hours before arrival (none for
-  no refund), and the total for the stay; a hotel without rooms enough is left out. Its agent face over A2A
+  no refund), and the total for the stay; a hotel without rooms enough is left out, and a
+  party too large for the rooms asked is answered with no offer and `too_few_rooms` true, a
+  field and no error. Its agent face over A2A
   (ch 7): a hotel's LLM-backed agent that negotiates a rate, with deterministic mode switches
   where an act needs fixed timing or non-convergence (slow counter for ch 8, non-converging for
   ch 9's livelock). REST for the

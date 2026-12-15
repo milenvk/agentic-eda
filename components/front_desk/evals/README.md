@@ -7,7 +7,7 @@ twelve tools of `front_desk/agent.py` and the code between them, one model turn 
 the handler as `app.py` attaches it, on the in-memory broker and stores. No model judges a run:
 every check is code.
 
-- [front_desk_cases.py](front_desk_cases.py): the 44 cases, and the trips of the customer as
+- [front_desk_cases.py](front_desk_cases.py): the 45 cases, and the trips of the customer as
   `TripsView` returns them, each trip named and described, with its wishes in force.
 - [checks.py](checks.py): the five counts, the pairing of a request with its reference, and the
   rule comparing blind cases with the known ones.
@@ -26,7 +26,9 @@ right year is the next one.
 
 The Front Desk's earlier messages written by code are written by the runner from the case's
 trip, never by the case: the message telling a trip opened, with the wishes in force as the
-booking desk read them; a proposal; a selection recorded; and the restatement of an option.
+booking desk read them; a proposal; a selection recorded; the restatement of an option; and,
+in a reply of an earlier turn passing a change on, code's line of the change, quoting the
+case's reason, before the model's words of that turn.
 Where a restatement is the last message sent before the customer's message, the runner sets
 the customer's pending selection, as the Front Desk's own turn sets it.
 
@@ -34,12 +36,12 @@ The runner refuses a case whose last message holds no `created_at`, and before a
 asserts the checksums of the prompt file and of the twelve tool schemas, as they stood when the
 prompt was frozen: a changed word of either stops the evaluation.
 
-## The 44 cases
+## The 45 cases
 
 | Group | Cases | Expecting |
 |---|---|---|
 | A. A new trip (6) | a trip of one party and two items in one message, in a month earlier than the case's day; a trip of five items of two parties; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates; a request with no origin | 4 `TripRequested`; 2 questions |
-| B. Changes (11) | a stay moved a day and the budget raised; a hotel added; a party added on the items in force; the only stay removed with the budget for the stays; a party removed with its own item; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back in words | 11 `TripChangeRequested` |
+| B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a party added on the items in force; the only stay removed with the budget for the stays; a party removed with its own item; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back in words; a new wish after a reply opening with code's line | 12 `TripChangeRequested` |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
 | D. Proposals and selections (8) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it | 3 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
 | E. After a restatement, no confirmation (5) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated | 1 `TripChangeRequested`; 1 rejection; 3 answers; no `OptionSelectionRequested` in any |
@@ -78,15 +80,18 @@ table of when the merge is due, and each case states it:
 5. **The party writing**, on the four party cases: `written_by` names the customer's own party,
    or none where the customer is no party of the trip.
 
-On Claude Haiku 5.5, three runs of each case (132 runs), the prompt is kept when count 1 is
-right in at least 119 runs, count 2 in at least 86 of 99, count 3 in at least 32 of 33, and
-count 4 holds in all 21 runs; count 5 is reported beside them. Twelve blind cases, written by a
+On Claude Haiku 5.5, three runs of each case, the prompt is kept when count 1 is right in at
+least 119 of 132 runs, count 2 in at least 86 of 99, count 3 in at least 32 of 33, and count 4
+holds in all 21 runs; count 5 is reported beside them. These are the thresholds set on the
+first 44 cases: B12, added later, adds three runs to counts 1 and 2. Twelve blind cases, written by a
 writer shown neither the prompt nor these cases, run beside them with the same checks and are
 kept outside the repository; on each kind of case their right runs must come within one case of
 the known cases' share. Beside the counts each run records which part of count 2 failed and
-the field differing, by its path; the requests, tokens and seconds of the turn; every tool call
-with its answer; the calls refused by a tool's schema; and each call of `confirm_selection` in
-a run confirming nothing.
+the field differing, by its path; the reply sent, and the model's own words apart from code's
+lines (`model_words`); the requests, tokens and seconds of the turn; every tool call with its
+answer; the calls refused by a tool's schema; and each call of `confirm_selection` in a run
+confirming nothing. No count reads the reply or the model's words: a claim of an act in them,
+or a copy of code's line (case B12), is seen by reading `model_words`.
 
 ## Running it
 

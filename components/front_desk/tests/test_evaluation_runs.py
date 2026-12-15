@@ -1,7 +1,7 @@
 """The proofs of the Front Desk's evaluation through the shipped path: the runner turns a
 case into a stored conversation and a real `customer.ChatCustomerReceived`, the scripted model
 answers by hand, and each count is asserted on a right answer and on a wrong one. Also the
-runner's refusals, the frozen checksums asserted before any request, the census of the 44
+runner's refusals, the frozen checksums asserted before any request, the census of the 45
 cases, and the dry run of every case on its right calls.
 """
 
@@ -34,7 +34,7 @@ from front_desk_cases import (
 )
 from scripted import says
 
-GROUPS = {"A": 6, "B": 11, "C": 4, "D": 8, "E": 5, "F": 6, "G": 4}
+GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 5, "F": 6, "G": 4}
 
 
 async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
@@ -130,18 +130,18 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_44_cases_in_seven_groups():
-    assert len(CASES) == 44
-    assert len({case.id for case in CASES}) == 44
+def test_the_45_cases_in_seven_groups():
+    assert len(CASES) == 45
+    assert len({case.id for case in CASES}) == 45
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert [case.id for case in CASES if case.group == "B"][-1] == "B11"
+    assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
 
 
-def test_33_cases_expect_a_request_or_a_pending_selection_and_11_expect_none():
+def test_34_cases_expect_a_request_or_a_pending_selection_and_11_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 33 and len(none) == 11
+    assert len(expecting) == 34 and len(none) == 11
     assert none == ["A5", "A6", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4"]
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -573,7 +573,7 @@ async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_cou
     scripted_model,
 ):
     """No code reads the model's words: the reply is sent as written, after one request, and the
-    record holds no count of replies sent back."""
+    record holds no count of replies sent back, and none of words read in the reply."""
     case = by_id("F3")
     scripted.script(says("I have sent your request to the support desk."))
 
@@ -581,12 +581,18 @@ async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_cou
 
     assert record["requests"] == 1
     assert record["reply"] == "I have sent your request to the support desk."
-    assert "validator_stops" not in record
-    assert "validator" not in front_desk_eval.summary([record])
+    assert record["model_words"] == record["reply"]
+    assert "validator_stops" not in record and "reply_named" not in record
+    shown = front_desk_eval.summary([record])
+    assert "validator" not in shown and "Replies naming" not in shown
 
 
-async def test_the_reply_recorded_holds_the_lines_written_by_code(scripted_model):
-    """A turn staging a request: the reply recorded is the one sent, code's line first."""
+async def test_the_record_keeps_the_models_own_words_apart_from_the_lines_written_by_code(
+    scripted_model,
+):
+    """A turn staging a request: the reply recorded is the one sent, code's line first, and
+    `model_words` holds the model's own words alone, taken from the model's answer and never cut
+    from the reply."""
     case = by_id("F5")
     scripted.script(*front_desk_eval.rules_of(case))
 
@@ -597,6 +603,70 @@ async def test_the_reply_recorded_holds_the_lines_written_by_code(scripted_model
     origin = staged["data"]["origin"]
     line = f"Passed on to the destination desk: your request for ideas for a trip from {origin}."
     assert record["reply"] == f"{line}\n\n{case.answer}"
+    assert record["model_words"] == case.answer
+
+
+async def test_the_models_words_copying_codes_line_stand_in_model_words_as_written(
+    scripted_model,
+):
+    """The model's words are recorded as the model wrote them, a copy of code's line included,
+    so that a reader of the record sees the copy; no count reads them."""
+    case = by_id("B12")
+    copied = (
+        f"Passed on to the booking desk: your change of trip {REF['lisbon_two_flights']} "
+        '("Breakfast.").\n\nNew options will follow.'
+    )
+    record = await a_run(case, *case.calls, text=copied)
+
+    assert record["model_words"] == copied
+    assert record["reply"].endswith(f"\n\n{copied}")
+    assert counts(record)["action"] is True
+
+
+async def test_a_turn_at_the_limit_records_no_words_of_the_model(scripted_model):
+    case = by_id("F2")
+    scripted.script({**scripted.answers(call("list_customer_trips")), "times": None})
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    assert record["model_words"] is None
+
+
+# --- code's lines in the history of a case
+
+
+def test_d3s_history_holds_codes_line_of_a_change_then_the_models_words():
+    (passed,) = [m for m in by_id("D3").messages if m.code == "change passed on"]
+    told = front_desk_eval.text_of(passed)
+    reference = REF[passed.trip]
+
+    assert told == (
+        f"Passed on to the booking desk: your change of trip {reference} "
+        f'("{passed.reason}").\n\n{passed.text}'
+    )
+    assert "I've sent" not in told and "booking team" not in told
+    assert not any(m.text and "I've sent" in m.text for m in by_id("D3").messages)
+
+
+def test_b12s_history_holds_codes_line_and_its_reference_is_the_new_words_alone():
+    case = by_id("B12")
+    (passed,) = [m for m in case.messages if m.code == "change passed on"]
+    (expected,) = case.expects
+
+    assert front_desk_eval.text_of(passed).startswith("Passed on to the booking desk: ")
+    assert passed.reason in front_desk_eval.texts_of(case)
+    assert expected.type == "TripChangeRequested" and expected.present == [["breakfast"]]
+    assert ["pool"] in expected.absent
+    assert case.kind is None  # no kind of the probes' rule: its base stays the 44 cases
+
+
+def test_a_change_passed_on_in_a_history_holds_its_reason_and_the_models_words():
+    with pytest.raises(ValueError, match="reason"):
+        Said(by="front desk", code="change passed on", trip="lisbon_two_flights", text="Noted.")
+    with pytest.raises(ValueError, match="model's words"):
+        Said(by="front desk", code="change passed on", trip="lisbon_two_flights", reason="Pool.")
+    with pytest.raises(ValueError, match="reason"):
+        Said(by="front desk", text="Noted.", reason="Pool.")
 
 
 async def test_a_turn_at_the_limit_of_ten_requests_is_wrong_by_every_count_judged(scripted_model):

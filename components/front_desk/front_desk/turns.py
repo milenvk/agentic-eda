@@ -7,12 +7,13 @@
 - `ChatCustomerReceived` is handled by the model turn: the stored message is answered with the
   window of the conversation, and the reply is stored as an outbound `Message` with the next
   `seq` and published as `ChatFrontDeskSent`, followed by the requests staged by the turn. The
-  reply opens with one line of code's own for each request staged by the turn, then the
-  model's words; a turn restating a selection replies with code's restatement in place of the
-  model's words, and records the pending selection with the restatement's `seq`. No code reads
-  the model's words. An event naming a `seq` with no stored message, or a message of the Front
-  Desk, is a poison pill; one naming a message stored beyond the window's read fails plainly,
-  and is delivered again.
+  reply opens with one line of code's own for each request staged by the turn, quoting the
+  tool's own fields, then the model's words; a turn restating a selection replies with code's
+  restatement in place of the model's words, and records the pending selection with the
+  restatement's `seq`. No code reads the model's words: a line quotes them, and decides nothing
+  from them. An event naming a `seq` with no stored message, or a message of the Front Desk, is
+  a poison pill; one naming a message stored beyond the window's read fails plainly, and is
+  delivered again.
 - A fact of another context is told on the channel of the customer's message starting its
   workflow, found by the routing lookup, as one outbound `Message` and its `*FrontDeskSent`
   event. A workflow started by no stored message (a trip opened by a script) is told on no
@@ -127,7 +128,7 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
         customer.pending_selection = pending
     else:
         said = restated.text if restated is not None else reply
-        reply = told_with(said, [passed_on(each, turn_deps.change_of(each)) for each in staged])
+        reply = told_with(said, [passed_on(each, turn_deps.notes_of(each)) for each in staged])
     message = stage(
         activation,
         channel="chat",
@@ -153,50 +154,62 @@ def told_with(said: str, lines: list[str]) -> str:
     return "\n\n".join(["\n".join(lines), said]) if lines else said
 
 
-def passed_on(request: EventContract, change: agent.Change | None = None) -> str:
+def passed_on(request: EventContract, held: agent.Change | agent.Rejection | None = None) -> str:
     """The line telling the customer of a request staged by the turn, written by code: the
-    model's words never tell it. `change` holds the notes of the tools' answers about a change,
-    told in its line."""
+    model's words never tell it. The line says what was asked, quoting the tool's own fields as
+    given (the reason of a change or a rejection, the summary of a request for help, the label
+    of a suggestion taken, the origin of a request for ideas), and reads none of them. `held`
+    holds the notes of the tools' answers about a change or a rejection, told in its line."""
     match request:
         case OptionSelectionRequested():
             named = proposal_reference(request.trip_id, request.proposal)
             told = f"the booking desk: your choice of option {request.rank} of proposal {named}"
         case ProposalRejectionRequested():
             named = proposal_reference(request.trip_id, request.proposal)
-            told = f"the booking desk: your rejection of proposal {named}"
+            told = f'the booking desk: your rejection of proposal {named} ("{request.reason}")'
         case TripChangeRequested():
-            told = f"the booking desk: your change of trip {trip_reference(request.trip_id)}"
+            named = trip_reference(request.trip_id)
+            taken = held.taken if isinstance(held, agent.Change) else None
+            reasons = held.reasons if isinstance(held, agent.Change) else []
+            if taken is not None:
+                told = f'the booking desk: your choice of suggestion "{taken}" for trip {named}'
+            else:
+                quoted = " and ".join(f'"{reason}"' for reason in reasons or [request.reason])
+                told = f"the booking desk: your change of trip {named} ({quoted})"
         case TripRequested():
             told = "the booking desk: your request for a new trip"
         case SupportRequested():
-            told = "the support desk: your request for help"
+            told = f'the support desk: your request for help ("{request.summary}")'
         case InspirationRequested():
             told = f"the destination desk: your request for ideas for a trip from {request.origin}"
         case _:
             raise TypeError(f"no line tells a {type(request).__name__}")
-    return " ".join([f"Passed on to {told}.", *(notes(change) if change else [])])
+    return " ".join([f"Passed on to {told}.", *(notes(held) if held else [])])
 
 
-def notes(change: agent.Change) -> list[str]:
-    """The notes of the tools' answers about a change, for the customer: the items and the
-    budgets leaving with it, the approved trip reopened by it, and each part not sent."""
+def notes(held: agent.Change | agent.Rejection) -> list[str]:
+    """The notes of the tools' answers about a change, for the customer: the items leaving with
+    it, worded as code's messages word them, the budgets leaving with it, and the approved trip
+    reopened by it; and, for a change or a rejection, each part of a later call not sent."""
     said = []
-    if change.items_left:
-        said.append(f"Leaving the trip with it: {'; '.join(change.items_left)}.")
-    said += [
-        f"Dropped with it: the budget on {covered}, since no item covered by it is on the trip "
-        "any more."
-        for covered in change.budgets_left
-    ]
-    if change.reopens:
-        named = trip_reference(change.request.trip_id)
-        said.append(
-            f"Trip {named} was approved: this change reopens it, so you choose an option again "
-            "once the new options are proposed."
-        )
+    if isinstance(held, agent.Change):
+        if held.items_left:
+            left = "; ".join(notifications.an_item(item) for item in held.items_left)
+            said.append(f"Leaving the trip with it: {left}.")
+        said += [
+            f"Dropped with it: the budget on {covered}, since no item covered by it is on the "
+            "trip any more."
+            for covered in held.budgets_left
+        ]
+        if held.reopens:
+            named = trip_reference(held.request.trip_id)
+            said.append(
+                f"Trip {named} was approved: this change reopens it, so you choose an option "
+                "again once the new options are proposed."
+            )
     said += [
         f"Not sent: {part}, to be said again once the booking desk has answered."
-        for part in change.not_sent
+        for part in held.not_sent
     ]
     return said
 

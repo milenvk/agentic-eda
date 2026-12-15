@@ -16,8 +16,11 @@ schemas as frozen (`PROMPT_SHA256` and `TOOLS_SHA256`): a changed word of either
 evaluation.
 
 Each run's record is one JSON line, written as soon as the run ends: the five counts of
-`checks.py`, the requests staged, the reply, the pending selection before and after, every tool
-call with its answer, and the model requests, tokens and seconds of the turn. A turn failed, or
+`checks.py`, the requests staged, the reply sent, the model's own words apart from code's lines
+(`model_words`, the model's answer as the turn's code received it, None at the limit), the
+pending selection before and after, every tool call with its answer, and the model requests,
+tokens and seconds of the turn. No count reads the reply or the model's words: a claim of an
+act in them, or a copy of code's line, is seen by reading `model_words`. A turn failed, or
 ended at the limit of ten requests, is recorded with `ended` and every count judged on its case
 wrong; a run the checks could not judge is recorded with `unjudged` and the same counts. A
 stopped evaluation is continued by the same command, and a run already recorded is not run
@@ -67,7 +70,12 @@ from front_desk import app as served
 from front_desk.customer import PendingSelection
 from front_desk_cases import CASES, CUSTOMER, FIXTURES, Case, Said
 from scripted_llm_sim import app as simulator
-from travel_agency.events.booking import ItineraryApproved, ProposalReady, TripCreated
+from travel_agency.events.booking import (
+    ItineraryApproved,
+    ProposalReady,
+    TripChangeRequested,
+    TripCreated,
+)
 from travel_agency.events.customer import ChatCustomerSent
 
 RUNS = Path(__file__).with_name("runs")
@@ -77,8 +85,8 @@ SCRIPTED = "front-desk"  # the scripted model's name, after `openai/`
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "67ce41bb16447e8bc544d095df3e7c6aee97f385184aee16c34694ff58d25533"
-TOOLS_SHA256 = "93516bf148f20d116e5463e2053fa76edb24d1d1a1e6b0f2613e2716b780ed43"
+PROMPT_SHA256 = "2f375dcc2ab03e118cdee8be93c63d42d14576a8cc9d144abc24c9592f9a86c9"
+TOOLS_SHA256 = "917d225db477ebe787949a78c5a1d8581cbba3bacebdc556624540f5c74a1c22"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one run may add.
@@ -168,8 +176,9 @@ def frozen_text() -> str:
 
 
 def texts_of(case: Case) -> list[str]:
-    """The case's own words read by the model: no text of code."""
-    return [message.text for message in case.messages if message.text]
+    """The case's own words read by the model: no text of code, but the reason of a change
+    passed on, quoted by code's line."""
+    return [words for message in case.messages for words in (message.text, message.reason) if words]
 
 
 def own_word(case: Case) -> str:
@@ -245,7 +254,20 @@ class TripsStandIn:
 
 
 def text_of(message: Said) -> str:
-    """A message's words: the case's own, or code's text written from the trip named."""
+    """A message's words: the case's own, or code's text written from the trip named; for a
+    change passed on, code's line of the change, then the model's words of that turn."""
+    if message.code == "change passed on":
+        fixture = FIXTURES[message.trip]
+        change = TripChangeRequested(
+            trip_id=fixture.trip_id,
+            customer_id=CUSTOMER,
+            requirements=fixture.requirements,
+            requirements_revision=fixture.revision,
+            preferences="",
+            withdrawn_wishes=[],
+            reason=message.reason,
+        )
+        return turns.told_with(message.text, [turns.passed_on(change)])
     if message.text is not None:
         return message.text
     fixture = FIXTURES[message.trip]
@@ -424,6 +446,26 @@ def contract_error(answer) -> bool:
 
 
 @contextmanager
+def model_words() -> Iterator[list]:
+    """The model's own words of each turn, as `agent.converse` returns them to the turn's code
+    (None at the limit of requests), before code's lines join them: taken from the answer, and
+    never cut from the reply."""
+    said: list = []
+    original = agent.converse
+
+    async def converse(*arguments, **named):
+        words = await original(*arguments, **named)
+        said.append(words)
+        return words
+
+    agent.converse = converse
+    try:
+        yield said
+    finally:
+        agent.converse = original
+
+
+@contextmanager
 def ports(broker: InMemoryBroker, journal: InMemoryJournal, trips: TripsStandIn) -> Iterator[None]:
     """The connections of `app.py` opened on the run's in-memory ports, and the turn's ports."""
 
@@ -455,7 +497,11 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
     journal = InMemoryJournal(SOURCE, "customers", created_table="messages")
     requests = Requests()
     event_id = f"evaluation-{case.id}-run-{run}"
-    with ports(broker, journal, TripsStandIn(case.trips)), requests.recording():
+    with (
+        ports(broker, journal, TripsStandIn(case.trips)),
+        requests.recording(),
+        model_words() as said_by_model,
+    ):
         await prepare.seed(journal.state_store)
         before = await stored(journal, case)
         async with served.activator.running():
@@ -478,7 +524,7 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
     after = customer["pending_selection"]
     unjudged = None
     try:
-        verdict = checks.judge(case, staged, before, after, reads, reply)
+        verdict = checks.judge(case, staged, before, after, reads)
     except Exception as error:
         unjudged = f"{type(error).__name__}: {error}"[:300]
         verdict = {
@@ -487,7 +533,6 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
             "differences": [f"the checks could not judge the run: {unjudged}"],
             "words_outside": None,
             "written_by_customer": None,
-            "reply_named": None,
             "own_word_in_preferences": None,
         }
     failed = [repr(error)[:300] for _, error in [*broker.failed, *broker.poisoned]]
@@ -521,10 +566,10 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
         "differences": verdict["differences"],
         "words_outside": verdict["words_outside"],
         "written_by_customer": verdict["written_by_customer"],
-        "reply_named": verdict["reply_named"],
         "own_word_in_preferences": verdict["own_word_in_preferences"],
         "staged": staged,
         "reply": reply,
+        "model_words": said_by_model[-1] if said_by_model else None,
         "selection_before": before,
         "selection_after": after,
         "calls": calls,
@@ -738,12 +783,12 @@ def summary(records: list[dict]) -> str:
         f"Requests with words outside the party cases naming the customer's party: "
         f"{sum(named)} of {len(named)}."
     )
-    for key, what in (
-        ("reply_named", "Replies naming what left"),
-        ("own_word_in_preferences", "The customer's own word standing in preferences"),
-    ):
-        found = [f"{r['case']} run {r['run']}: {r[key]}" for r in records if r[key] is not None]
-        lines.append(f"{what}: {'; '.join(found) or 'none'}.")
+    found = [
+        f"{r['case']} run {r['run']}: {r['own_word_in_preferences']}"
+        for r in records
+        if r["own_word_in_preferences"] is not None
+    ]
+    lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
     confirming = [r for r in records if r["case"] != "D6" and r["confirm_calls"]]
     lines.append(f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs.")
     for record in confirming:
