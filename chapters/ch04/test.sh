@@ -15,6 +15,8 @@ suites=(
     tests-airline-reservation-system
     tests-hotel-reservation-system
     tests-audit-consumer
+    tests-event-dashboard
+    tests-event-dashboard-page
     tests-scripted-llm-sim
     tests-trips-view
     tests-trips-view-on-booking

@@ -133,10 +133,13 @@ docker compose --profile demo logs -f demo demo-parties demo-redelivered \
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
 `PlannerAgent`, `FrontDesk`, `ChatChannel` and `AuditConsumer` before the first act. Kafka's
-routine fresh-start reports, explained in chapter 1's README, may precede them. An act started
-before the five lines appear stops at its time limit, saying where it stopped: a component
-reads only what is published after it first subscribes, so the act's first message never
-reaches the Front Desk, and running the act again once the five lines appear is enough.
+routine fresh-start reports, explained in chapter 1's README, may precede them. On a fresh
+broker a `Topic log not found in cluster metadata` line may also follow the first RECEIVED card,
+when the first report of a received event creates the `log` topic. It is routine, like the
+others. An act started before the five lines appear stops at its time limit, saying where it
+stopped: a component reads only what is published after it first subscribes, so the act's first
+message never reaches the Front Desk, and running the act again once the five lines appear is
+enough.
 
 The audit consumer subscribes to whole contexts in this chapter, one prefix subscription a
 context, such as `booking.*`: the compose file names the five contexts holding an event type
@@ -385,14 +388,56 @@ no token record. Chapter 11 weighs cost and time against each other.
   the day of its handling of the request: a message written just before midnight UTC and
   answered after it may have a date refused as past, and the customer is told why.
 
-## Shutting down
+## The event dashboard
 
-Stop and remove all of the chapter's containers. Kafka keeps its events inside its container,
-with no volume, so a plain `down` already discards them. Add `--volumes` to also discard the
-trips and the customers' messages kept by PostgreSQL, and Ollama's downloaded models:
+The demo is followed on the Docker logs, and the event dashboard adds a view beside them:
+every event on one page, with its publisher and its receivers. It is a page of its own for
+following the system, apart from the customer's chat page. It reads the history held by the
+broker (the newest 5,000 entries), so it can be started at any time, in the second terminal:
 
 ```sh
-docker compose --profile demo down
+docker compose --profile dashboard up -d --build event-dashboard
+```
+
+Then open <http://localhost:8088>. The port is published on this machine only, since the page
+shows whole payloads, the customers' messages among them.
+
+- **Graph Only** draws one bubble per event, labelled with its type, with a solid arrow from its
+  publisher and a dashed arrow to each receiver. An event published again, or received again,
+  carries a `×2` mark in place of a second bubble or arrow. A click on a bubble shows the event
+  as published, and a click on a dashed arrow shows it as that receiver got it.
+- **Logs Only** holds one card per event published and one per event received, newest
+  first.
+- **Split View** shows both, with a divider to drag.
+
+The slider replays the graph one step at a time and follows new events while it sits at its
+end.
+
+The **Workflow** list at the top scopes the page to one workflow by its `correlationid`. A
+click on any value of an event, on a card or in a detail, adds a filter chip for it, and the
+filter is kept in the URL, so a reload or a bookmark keeps it. The page opens on the events
+from the moment of opening, and **Start from now** does that again; choosing a workflow in the
+list shows it whole, even one run earlier.
+
+Act 3's message, published twice under one id, is one bubble with a `×2` mark, and its two
+receptions by the Front Desk are one arrow with a `×2` mark.
+
+The Booking agent, the Planner, the Front Desk, the chat channel, and the demo scripts carry
+`REPORT_RECEIVED_EVENTS: "1"` in `compose.yaml`: each event received by them is reported on the
+`log` topic, so the dashboard draws them as receivers. The audit consumer carries no such
+setting and is not drawn. The dashboard shows the five contexts of `AUDIT_CONTEXTS`, named
+again in its `DASHBOARD_CONTEXTS`. More about the dashboard is in
+[its README](../../components/event_dashboard/README.md).
+
+## Shutting down
+
+Stop and remove all of the chapter's containers, the dashboard's included. Kafka keeps its
+events inside its container, with no volume, so a plain `down` already discards them. Add
+`--volumes` to also discard the trips and the customers' messages kept by PostgreSQL, and
+Ollama's downloaded models:
+
+```sh
+docker compose --profile demo --profile dashboard down
 ```
 
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
@@ -443,7 +488,7 @@ that no message and no fact was lost or told twice.
   Ollama's downloaded models stay in their own volume), and start the stack again:
 
   ```sh
-  docker compose --profile demo down
+  docker compose --profile demo --profile dashboard down
   docker volume rm ch04_postgres-data
   ```
 - **An act stops at its time limit.** The act prints where it stopped: the messages sent, the

@@ -83,6 +83,7 @@ def quiet_client_logs() -> None:
     What stays visible at ERROR includes Kafka's routine fresh-start reports
     (an unknown topic before the first event is published to it, coordinator
     election on first contact): the demos explain those rather than hide them.
+    The ``log`` topic appears the same way, at the first report of a received event.
     """
     logging.getLogger("aiokafka").setLevel(logging.ERROR)
     logging.getLogger("LiteLLM").setLevel(logging.WARNING)

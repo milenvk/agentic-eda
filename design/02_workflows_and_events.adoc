@@ -953,9 +953,10 @@ Conventions:
   rejected, only answered or left unanswered.
 * On the wire, every event is a CloudEvent; `type` is `<domain>.<Name>` (e.g.
   `booking.TripRequested`), where `<domain>` is the bounded context (`customer`, `planning`,
-  `booking`, `policy`, `servicing`, `support`, `destination`) or the technical `system`
-  namespace outside the domain map
-  (`01_system_overview.adoc`). The book uses the same qualified form. Payload schemas are
+  `booking`, `policy`, `servicing`, `support`, `destination`) or a technical namespace outside
+  the domain map: `system` (`01_system_overview.adoc`), or beside it `log`, the library's own:
+  its one type, `log.EventReceived`, reports a reception for the event dashboard
+  (`04_implementation_design.adoc`, Topic Mapping) and is no part of this catalog. The book uses the same qualified form. Payload schemas are
   Pydantic models (`ch02_semantic_data_contracts`), one `@event` class per event in
   `travel_agency.events`, each bound to its type and its key (one field, or two for
   planning's events: the trip and the item)
@@ -993,8 +994,9 @@ Conventions:
   (`RateNegotiated`, `CarRentalReserved`, `CarRentalUnavailable`, `PaymentAuthorized`,
   `PaymentRefunded`) is an
   input to the aggregate's writer, recorded by a fact of the writer's own. Consumers listed are
-  typical, not exclusive, for the audit consumer, which sees every topic through one
-  context-prefix subscription each (`subscribe("<context>.*")`, from ch 4). The Observer's list is exact: from ch 6 it subscribes by exact event type to the
+  typical, not exclusive, for the audit consumer, which sees the seven business topics and `system`
+  through one context-prefix subscription each (`subscribe("<context>.*")`, from ch 4), and
+  never the receive reports on `log`. The Observer's list is exact: from ch 6 it subscribes by exact event type to the
   events naming it below and to no other (`01_system_overview.adoc`, Ports).
 * Wherever Front Desk is listed as a consumer of a `booking`, `destination`, or `support`
   event, it consumes that event directly from the owning context's topic, loads the

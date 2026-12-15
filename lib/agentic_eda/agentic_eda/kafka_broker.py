@@ -18,6 +18,7 @@ from aiokafka.structs import ConsumerRecord, TopicPartition
 from cloudevents.core.bindings import kafka
 from cloudevents.core.v1.event import CloudEvent
 
+from . import reports
 from .broker import EventHandler, PoisonPill, PortFailure, WireEvent, handlers_for
 from .console import format_event
 from .lanes import Attempts, Lanes, Watermark
@@ -148,6 +149,7 @@ class KafkaEventBroker:
         retry_delay: float = 5.0,
         stop_timeout: float = 30.0,
         max_attempts: int | None = None,
+        report_received: bool = False,
     ) -> None:
         if start not in _START_POSITIONS:
             raise ValueError(
@@ -160,6 +162,7 @@ class KafkaEventBroker:
         self._retry_delay = retry_delay
         self._stop_timeout = stop_timeout
         self._max_attempts = max_attempts
+        self._report_received = report_received
         self._producer: AIOKafkaProducer | None = None
         self._handlers: dict[str, list[EventHandler]] = {}
 
@@ -319,6 +322,8 @@ class KafkaEventBroker:
             handlers = self._handlers_for(event.type)
             if handlers:  # a topic carries its whole context; other types pass by untouched
                 log.info("\n%s", format_event("RECEIVED", event))
+                if self._report_received:
+                    await reports.report(event, self._client_name, self._send_unawaited)
                 for handler in handlers:
                     await handler(event)
         except PortFailure:
@@ -332,6 +337,16 @@ class KafkaEventBroker:
             await self._park(record, error, failed)
         attempts.done(partition, record.offset)
         watermark.finished(partition, record.offset)
+
+    async def _send_unawaited(self, event: WireEvent) -> asyncio.Future:
+        """Queue one event on the producer, with no card, and return its pending delivery."""
+        message = encode(event)
+        return await self._producer.send(
+            topic_for(event.type),
+            message.value,
+            key=message.key.encode() if isinstance(message.key, str) else message.key,
+            headers=list(message.headers.items()),
+        )
 
     async def _park(self, record: ConsumerRecord, error: Exception, attempts: int) -> None:
         """Dead-letter a record that will not be handled, or acknowledge it where there is no cap.

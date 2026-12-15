@@ -18,6 +18,7 @@ import os
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 
+from . import reports
 from .broker import EventBrokerConnection
 from .journal import Journal
 from .kafka_broker import KafkaEventBroker
@@ -46,15 +47,28 @@ async def event_broker(
     ``MAX_ATTEMPTS``, when set, caps the deliveries of one event to a component before
     the adapter parks it on the context's dead-letter topic. Unset, a failing event is
     delivered again without end.
+
+    ``REPORT_RECEIVED_EVENTS``, when ``"1"``, has the adapter publish a ``log.EventReceived``
+    for each event received by the component, for a tool such as the event dashboard. Unset,
+    empty or ``"0"``, nothing is reported.
     """
     max_attempts = os.environ.get("MAX_ATTEMPTS")
+    report_received = _report_received()
     async with KafkaEventBroker(
         os.environ["KAFKA_BOOTSTRAP_SERVERS"],
         client_name=client_name,
         start=start,
         max_attempts=int(max_attempts) if max_attempts else None,
+        report_received=report_received,
     ) as broker:
         yield broker
+
+
+def _report_received() -> bool:
+    value = os.environ.get(reports.SETTING, "")
+    if value not in ("", "0", "1"):
+        raise ValueError(f'{reports.SETTING} must be "1", "0" or empty, not {value!r}')
+    return value == "1"
 
 
 @asynccontextmanager

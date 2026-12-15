@@ -10,6 +10,8 @@ suites=(
     tests-travel-agency
     tests-planner
     tests-audit-consumer
+    tests-event-dashboard
+    tests-event-dashboard-page
     tests-chapter
 )
 

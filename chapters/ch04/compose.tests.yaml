@@ -78,6 +78,17 @@ services:
       dockerfile: components/audit_consumer/Dockerfile
     command: ["pytest", "component/tests", "-q"]
 
+  tests-event-dashboard:
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    command: ["pytest", "component/tests", "-q"]
+
+  tests-event-dashboard-page:
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/page.Dockerfile
+
   tests-trips-view:
     build:
       context: ../..

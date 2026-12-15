@@ -110,11 +110,13 @@ docker compose --profile demo logs -f demo demo-change demo-redelivered \
 
 Wait for `BookingAgent is subscribed and waiting for events` and the same line from
 `PlannerAgent` and `AuditConsumer` before the first act. Kafka's routine fresh-start reports,
-explained in chapter 1's README, may precede them. An act started before the three lines appear
-stops after a minute with a line such as `no booking.TripCreated or booking.TripRequestRejected
-arrived in 60 seconds`: a component reads only what is published after it first subscribes, so
-the act's request never reaches the Booking agent, and running the act again once the three
-lines appear is enough.
+explained in chapter 1's README, may precede them. On a fresh broker a `Topic log not found in
+cluster metadata` line may also follow the first RECEIVED card, when the first report of a
+received event creates the `log` topic. It is routine, like the others. An act started before
+the three lines appear stops after a minute with a line such as `no booking.TripCreated or
+booking.TripRequestRejected arrived in 60 seconds`: a component reads only what is published
+after it first subscribes, so the act's request never reaches the Booking agent, and running the
+act again once the three lines appear is enough.
 
 ## Act 1: a trip of five items, proposed and selected
 
@@ -466,13 +468,53 @@ Chapter 11 weighs cost and time against each other.
   any, as one such wish; and the proposing turn presents code's own combinations or asks code's
   question, saying that the wishes were not weighed.
 
-## Shutting down
+## The event dashboard
 
-Stop and remove all of the chapter's containers. Add `--volumes` to also discard Kafka's
-stored events, the trips in PostgreSQL, and Ollama's downloaded models:
+The demo is followed on the Docker logs, and the event dashboard adds a view beside them:
+every event on one page, with its publisher and its receivers. It reads the history held by
+the broker (the newest 5,000 entries), so it can be started at any time, in the second
+terminal:
 
 ```sh
-docker compose --profile demo down
+docker compose --profile dashboard up -d --build event-dashboard
+```
+
+Then open <http://localhost:8088>. The port is published on this machine only, since the page
+shows whole payloads.
+
+- **Graph Only** draws one bubble per event, labelled with its type, with a solid arrow from its
+  publisher and a dashed arrow to each receiver. An event published again, or received again,
+  carries a `×2` mark in place of a second bubble or arrow. A click on a bubble shows the event
+  as published, and a click on a dashed arrow shows it as that receiver got it.
+- **Logs Only** holds one card per event published and one per event received, newest
+  first.
+- **Split View** shows both, with a divider to drag.
+
+The slider replays the graph one step at a time and follows new events while it sits at its
+end.
+
+The **Workflow** list at the top scopes the page to one workflow by its `correlationid`. A
+click on any value of an event, on a card or in a detail, adds a filter chip for it, and the
+filter is kept in the URL, so a reload or a bookmark keeps it. Choosing one conversation in
+the list shows its events and their receptions alone. The page opens on the events from the
+moment of opening, and **Start from now** does that again; choosing a workflow in the list
+shows it whole, even one run earlier.
+
+Act 3's request, published twice with one id, is one bubble with a `×2` mark, and its two
+receptions by the Booking agent are one arrow with a `×2` mark.
+
+The Booking agent, the Planner, and the demo scripts carry `REPORT_RECEIVED_EVENTS: "1"` in
+`compose.yaml`: each event received by them is reported on the `log` topic, so the dashboard
+draws them as receivers. The audit consumer carries no such setting and is not drawn. More
+about the dashboard is in [its README](../../components/event_dashboard/README.md).
+
+## Shutting down
+
+Stop and remove all of the chapter's containers, the dashboard's included. Add `--volumes` to
+also discard Kafka's stored events, the trips in PostgreSQL, and Ollama's downloaded models:
+
+```sh
+docker compose --profile demo --profile dashboard down
 ```
 
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
@@ -501,16 +543,21 @@ PostgreSQL, with a scripted model in the model provider's place, so it needs no 
 ```
 
 The gate is a Compose project of its own, `ch03-integration`, and removes its containers and
-volumes when it ends, so the demo stack and its trips are left alone. Its tests stand in for
-the customer channel: the five acts; the acts' fixed amounts, checked on the trip of every
-week over two years by asking the two simulators as the Planner asks them (Act 1's budget holds
-the cheapest fare of each item meeting its wish, and every hotel in Lisbon with a pool passes
-Act 2's limit), in a few seconds; and the three partitions of each topic. Then it pauses the
-Booking agent while the Planner answers the five plan requests of one trip, so that the five
-answers are delivered at once: every answer is recorded, and exactly one proposal follows.
-Its last part adds a second Booking agent and pauses the one in a proposing turn for longer
-than Kafka waits for a consumer. The other replica runs the turn and commits the trip. The
-paused one wakes, has its own commit refused by the store, runs the activation again on the
+volumes when it ends, so the demo stack and its trips are left alone. It runs the event
+dashboard too, with no host port. Its tests stand in for the customer channel: the five acts;
+every event of the five acts in the dashboard's history, published, and received by the
+Planner or the Booking agent where either one consumes its type, with a reception by one of the
+tests' own short-lived clients among them; the same events again, in time order, on a
+dashboard started again after the acts, which reads them back from the broker; the acts'
+fixed amounts, checked on the trip of every week over two years by asking the two simulators
+as the Planner asks them (Act 1's budget holds the cheapest fare of each item meeting its
+wish, and every hotel in Lisbon with a pool passes Act 2's limit), in a few seconds; and the
+three partitions of each topic. Then it
+pauses the Booking agent while the Planner answers the five plan requests of one trip, so that
+the five answers are delivered at once: every answer is recorded, and exactly one proposal
+follows. Its last part adds a second Booking agent and pauses the one in a proposing turn for
+longer than Kafka waits for a consumer. The other replica runs the turn and commits the trip.
+The paused one wakes, has its own commit refused by the store, runs the activation again on the
 committed trip, finds the plan handled, and states nothing: one proposal is published.
 
 ## Troubleshooting
@@ -522,7 +569,7 @@ committed trip, finds the plan handled, and states nothing: one proposal is publ
   stack again:
 
   ```sh
-  docker compose --profile demo down
+  docker compose --profile demo --profile dashboard down
   docker volume rm ch03_postgres-data
   ```
 - **Nothing follows the request.** Look at the `booking-agent-1` lines in the stream. A

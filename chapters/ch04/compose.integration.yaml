@@ -51,6 +51,7 @@ services:
       STATE_STORE_SCHEMA: booking
       STATE_STORE_TABLE: trips
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
     depends_on:
       kafka:
         condition: service_healthy
@@ -74,6 +75,7 @@ services:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -139,6 +141,7 @@ services:
       STATE_STORE_TABLE: customers
       TRIPS_VIEW_URL: http://trips-view:8000
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -161,6 +164,7 @@ services:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
       STATE_STORE_SCHEMA: customer
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy

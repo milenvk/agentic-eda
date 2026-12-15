@@ -2103,8 +2103,9 @@ reserved trip (planned, proposed, chosen, and reserved alone), and ch 9's rebook
   `TripsView` (ch 4) is plural because it is one view over every row of `trips`. The first is
   projected from events and holds the trip's history in summary, and the second reads the
   aggregate's committed rows and returns the trip's current state.
-* **Audit Read Model:** maintained by the Audit Consumer. Appends every event, whole, as one
-  line of JSON to a file (`AUDIT_LOG`) in arrival order; a workflow is read out of it by
+* **Audit Read Model:** maintained by the Audit Consumer. Appends every event of the business
+  contexts and `system`, whole, as one line of JSON to a file (`AUDIT_LOG`) in arrival order
+  (the receive reports on `log` are not among them); a workflow is read out of it by
   filtering on its correlation id.
 
 There is no payment read model: the Payment entity lives on the trip, and the payment provider

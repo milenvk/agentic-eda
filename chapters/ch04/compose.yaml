@@ -1,9 +1,9 @@
 # Chapter 4: a customer plans a trip in the web chat. Kafka, PostgreSQL, the chat channel on
 # http://localhost:8000, the Front Desk on PydanticAI with its customers and their messages in
 # the state store, TripsView reading the Booking agent's trips, Chapter 3's Booking agent and
-# Planner with the two suppliers, and the audit consumer, one replica each. The destination
-# and support components of the chapter's design are not among them yet. See README.md for
-# the walkthrough.
+# Planner with the two suppliers, and the audit consumer, one replica each, and, behind its
+# profile, the event dashboard. The destination and support components of the chapter's
+# design are not among them yet. See README.md for the walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -34,6 +34,7 @@ x-act-environment: &act-environment
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
   CHAT_CHANNEL_URL: http://chat-channel:8000
   FORCE_COLOR: "1"
+  REPORT_RECEIVED_EVENTS: "1"
 
 x-act-waits: &act-waits
   kafka:
@@ -76,6 +77,7 @@ services:
       STATE_STORE_SCHEMA: booking
       STATE_STORE_TABLE: trips
       FORCE_COLOR: "1"  # the event cards keep their colors in `docker compose logs`
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the event dashboard
     depends_on:
       kafka:
         condition: service_healthy
@@ -106,6 +108,7 @@ services:
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -183,6 +186,7 @@ services:
       STATE_STORE_TABLE: customers
       TRIPS_VIEW_URL: http://trips-view:8000
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -213,6 +217,7 @@ services:
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
       STATE_STORE_SCHEMA: customer
       FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
     depends_on:
       kafka:
         condition: service_healthy
@@ -236,6 +241,23 @@ services:
       FORCE_COLOR: "1"
     volumes:
       - ${AUDIT_DIR:-./data}:/data  # the audit record's directory, ./data unless AUDIT_DIR is set
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # The event dashboard, started at any time with:
+  #   docker compose --profile dashboard up -d --build event-dashboard
+  event-dashboard:
+    restart: on-failure  # a process that ends with a failure is started again
+    profiles: [dashboard]
+    build:
+      context: ../..
+      dockerfile: components/event_dashboard/Dockerfile
+    ports:
+      - "127.0.0.1:8088:8000"  # on this machine only: the page shows whole payloads
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      DASHBOARD_CONTEXTS: booking,customer,destination,planning,support
     depends_on:
       kafka:
         condition: service_healthy

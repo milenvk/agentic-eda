@@ -14,6 +14,9 @@
   customer of Acts 1 and 2 reads the reader's model from `.env` as the agents do, and LiteLLM
   asks the network for nothing at import, there and in the chapter's own tests; the two fixed
   acts read no `.env`.
+- The event dashboard runs behind its profile, its port published on this machine only, on the
+  audit consumer's contexts; every service opening the broker reports each event received,
+  apart from the audit consumer and the dashboard, neither of them drawn.
 """
 
 import re
@@ -124,10 +127,13 @@ def test_one_replica_of_each_component(path):
         assert "scale" not in service, name
 
 
-def test_the_chat_channel_alone_publishes_a_host_port_8000():
+def test_the_chat_channel_and_the_dashboard_alone_publish_a_host_port():
     services = services_of(CHAPTER / "compose.yaml")
     published = {name: service["ports"] for name, service in services.items() if "ports" in service}
-    assert published == {"chat-channel": ["8000:8000"]}
+    assert published == {
+        "chat-channel": ["8000:8000"],
+        "event-dashboard": ["127.0.0.1:8088:8000"],
+    }
 
 
 def compared(name: str, service: dict) -> dict:
@@ -294,3 +300,38 @@ def test_the_fixed_acts_read_no_env_and_name_no_model():
 def test_the_chapters_own_tests_import_litellm_with_no_network():
     tests = services_of(CHAPTER / "compose.tests.yaml")["tests-chapter"]
     assert LITELLM_LOCAL.items() <= tests["environment"].items()
+
+
+# Every service opening the broker and drawn as a receiver on the dashboard. The audit consumer
+# and the dashboard open the broker too, and are left without the setting: neither is drawn.
+REPORTING = ["booking-agent", "planner", "front-desk", "chat-channel", *ACTS]
+NOT_REPORTING = ["audit-consumer", "event-dashboard"]
+
+
+def test_the_event_dashboard_runs_behind_its_profile_on_the_audit_consumers_contexts():
+    services = services_of(CHAPTER / "compose.yaml")
+    dashboard = services["event-dashboard"]
+    assert dashboard["profiles"] == ["dashboard"]
+    assert dashboard["build"] == {
+        "context": "../..",
+        "dockerfile": "components/event_dashboard/Dockerfile",
+    }
+    contexts = services["audit-consumer"]["environment"]["AUDIT_CONTEXTS"]
+    assert dashboard["environment"]["DASHBOARD_CONTEXTS"] == contexts
+
+
+@pytest.mark.parametrize("name", REPORTING)
+def test_a_service_opening_the_broker_reports_each_event_received(name):
+    services = services_of(CHAPTER / "compose.yaml")
+    assert services[name].get("environment", {}).get("REPORT_RECEIVED_EVENTS") == "1", name
+
+
+@pytest.mark.parametrize("name", NOT_REPORTING)
+def test_the_audit_consumer_and_the_dashboard_report_nothing(name):
+    """Neither carries the setting in its environment, and neither reads an `env_file`, where
+    the setting could be set out of this file's sight."""
+    service = services_of(CHAPTER / "compose.yaml")[name]
+    environment = service.get("environment", {})
+    assert isinstance(environment, dict), f"{name}: environment is not a mapping"
+    assert "REPORT_RECEIVED_EVENTS" not in environment, name
+    assert "env_file" not in service, name

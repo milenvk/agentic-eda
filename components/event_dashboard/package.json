@@ -1,0 +1,14 @@
+{
+  "name": "event-dashboard-page-tests",
+  "version": "0.1.0",
+  "private": true,
+  "description": "The event dashboard page's Node suites: graph.js alone, the page in jsdom, and the static check.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test page_tests/"
+  },
+  "dependencies": {
+    "jsdom": "31.3.0"
+  }
+}

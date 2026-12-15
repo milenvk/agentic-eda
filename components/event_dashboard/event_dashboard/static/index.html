@@ -1,0 +1,496 @@
+<!-- Modified from GoogleCloudPlatform/eventarc-samples (eventarc-agentic-workflows/services/log_events, Apache License 2.0) for this repository. -->
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Event Dashboard</title>
+    <script src="static/vendor/d3.v7.min.js"></script>
+    <script type="module" src="static/draw.js"></script>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      /* --- GLOBAL LAYOUT --- */
+      body {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        height: 100vh;
+        font-family: system-ui, sans-serif;
+        overflow: hidden;
+        background-color: #f8f9fa;
+      }
+
+      /* --- TOP BAR --- */
+      #top-bar {
+        background-color: #ffffff;
+        padding: 10px 20px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        border-bottom: 1px solid #e0e0e0;
+        z-index: 100;
+      }
+      #top-bar h1 {
+        margin: 0;
+        color: #202124;
+        font-size: 1.2rem;
+        white-space: nowrap;
+      }
+      .view-controls {
+        display: flex;
+        gap: 10px;
+      }
+      .view-btn {
+        background-color: #2a2a2a;
+        color: #fff;
+        border: 1px solid #444;
+        padding: 6px 12px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 0.9rem;
+        transition: all 0.2s;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+      .view-btn.active {
+        background-color: #4285f4;
+        border-color: #4285f4;
+        font-weight: bold;
+      }
+      .view-btn:hover:not(.active) {
+        background-color: #444;
+      }
+
+      /* --- FILTER: CORRELATION SWITCH AND CHIPS --- */
+      #filter-bar {
+        background-color: #ffffff;
+        padding: 6px 20px;
+        border-bottom: 1px solid #e0e0e0;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        font-size: 0.85rem;
+        z-index: 90;
+      }
+      #filter-bar label {
+        color: #5f6368;
+        margin-right: 6px;
+      }
+      #correlation {
+        max-width: 40rem;
+        font-size: 0.85rem;
+      }
+      #start-from-now {
+        margin-left: 8px;
+        font-size: 0.85rem;
+        cursor: pointer;
+      }
+      #chip-row {
+        display: flex;
+        gap: 8px;
+        align-items: center;
+      }
+      #clear-chips {
+        display: none;
+      }
+      #chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        min-height: 1.6rem;
+      }
+      #chips:empty::before {
+        content: "No filter: every held entry is shown. Click a value on a card or in a detail to filter by it.";
+        color: #80868b;
+      }
+      .chip {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        background-color: #e8f0fe;
+        color: #174ea6;
+        border: 1px solid #aecbfa;
+        border-radius: 12px;
+        padding: 2px 4px 2px 10px;
+        font-family: ui-monospace, monospace;
+      }
+      .chip button,
+      #clear-chips {
+        border: none;
+        background: none;
+        cursor: pointer;
+        color: #5f6368;
+        font-size: 0.85rem;
+      }
+      .chip button:hover,
+      #clear-chips:hover {
+        color: #d93025;
+      }
+
+      /* --- MAIN CONTENT AREA --- */
+      #main-content {
+        display: flex;
+        flex: 1;
+        min-height: 0;
+      }
+
+      /* --- LEFT PANE: GRAPH --- */
+      #graph-pane {
+        flex: 1;
+        min-width: 400px;
+        display: flex;
+        flex-direction: column;
+        background-color: #f8f9fa;
+        position: relative;
+      }
+      #controls {
+        background: white;
+        padding: 15px;
+        border-bottom: 1px solid #ddd;
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+        z-index: 10;
+      }
+      #time-slider {
+        width: 100%;
+      }
+      #graph-container {
+        flex: 1;
+        overflow: auto;
+      }
+      #topology-graph {
+        width: 100%;
+        display: block;
+      }
+      .node text {
+        font-size: 12px;
+        font-weight: bold;
+        pointer-events: none;
+      }
+      .event-text {
+        font-size: 10px;
+        fill: #333;
+      }
+      .service-text {
+        fill: white;
+      }
+      .node rect.service {
+        fill: #4285f4;
+      }
+      .node circle {
+        fill: #34a853;
+        cursor: pointer;
+      }
+      .node text.mark,
+      text.link-mark {
+        font-size: 11px;
+        font-weight: bold;
+        fill: #b06000;
+      }
+
+      #tooltip {
+        position: absolute;
+        background: rgba(255, 255, 255, 0.97);
+        border: 1px solid #ccc;
+        padding: 10px;
+        border-radius: 4px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+        pointer-events: none;
+        opacity: 0;
+        font-size: 12px;
+        color: #333;
+        z-index: 1000;
+        max-width: 520px;
+        max-height: 70%;
+        overflow: auto;
+      }
+      #tooltip pre {
+        text-align: left;
+        font-size: 10px;
+        background: #eee;
+        padding: 8px;
+        border-radius: 4px;
+        max-height: 250px;
+        overflow: auto;
+        border: 1px solid #ddd;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+      }
+      #tooltip .detail-item {
+        border-top: 1px solid #ddd;
+        margin-top: 8px;
+        padding-top: 6px;
+      }
+
+      /* --- THE RESIZER BAR --- */
+      .resizer {
+        width: 6px;
+        background-color: #333;
+        cursor: col-resize;
+        z-index: 20;
+        transition: background-color 0.2s;
+      }
+      .resizer:hover,
+      .resizer:active {
+        background-color: #4285f4;
+      }
+
+      /* --- RIGHT PANE: LOGS --- */
+      #log-pane {
+        width: 450px;
+        min-width: 250px;
+        background-color: #ffffff;
+        color: #202124;
+        padding: 1rem;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        border-left: 1px solid #e0e0e0;
+      }
+
+      @keyframes floatUpFade {
+        0% {
+          opacity: 0;
+          transform: translateY(30px);
+        }
+        100% {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      .event-container {
+        background-color: #f1f3f4;
+        padding: 1rem;
+        border-radius: 8px;
+        margin-bottom: 1rem;
+        border-left: 4px solid #1e8e3e;
+        overflow-x: auto;
+        animation: floatUpFade 0.5s ease-out forwards;
+      }
+      .event-container.received {
+        border-left-color: #1a73e8;
+        background-color: #eef3fc;
+      }
+      .card-kind {
+        font-size: 0.75rem;
+        font-weight: bold;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+        color: #1e8e3e;
+        margin-bottom: 0.4rem;
+      }
+      .event-container.received .card-kind {
+        color: #1a73e8;
+      }
+      .repeat {
+        color: #b06000;
+        margin-left: 0.5rem;
+      }
+      details {
+        margin-bottom: 1rem;
+      }
+      summary {
+        cursor: pointer;
+        font-size: 0.9rem;
+        padding: 0.5rem;
+        background-color: #e8eaed;
+        border-radius: 4px;
+        outline: none;
+        transition: background-color 0.2s;
+        color: #202124;
+      }
+      summary:hover {
+        background-color: #dadce0;
+      }
+      .metadata-list {
+        margin-top: 0.5rem;
+        padding-left: 1rem;
+        font-size: 0.85rem;
+        line-height: 1.6;
+      }
+      .metadata-key {
+        color: #1a73e8;
+        font-weight: bold;
+        margin-right: 0.5rem;
+      }
+      .metadata-value {
+        color: #202124;
+      }
+      button.value {
+        border: none;
+        background: none;
+        padding: 0;
+        font: inherit;
+        color: #202124;
+        text-align: left;
+        cursor: pointer;
+        word-break: break-all;
+      }
+      button.value:hover {
+        color: #1a73e8;
+        text-decoration: underline;
+      }
+
+      /* --- COLLAPSIBLE LOG PAYLOAD STYLING --- */
+      #log-pane pre.log-payload {
+        color: #e8eaed;
+        font-size: 0.8rem;
+        background: #000;
+        padding: 1rem;
+        border-radius: 4px;
+        margin: 0;
+        border: 1px solid #333;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+        max-height: 120px;
+        overflow: hidden;
+        position: relative;
+        cursor: pointer;
+        transition: max-height 0.3s ease;
+      }
+      #log-pane pre.log-payload:not(.expanded)::after {
+        content: "";
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        height: 40px;
+        background: linear-gradient(transparent, #000);
+        pointer-events: none;
+      }
+      #log-pane pre.log-payload.expanded {
+        max-height: 5000px;
+      }
+
+      /* Animated flowing dashes for consume arrows */
+      @keyframes dash-flow {
+        to {
+          stroke-dashoffset: -20;
+        }
+      }
+      /* Decorations over a hit area take no click, so a click reaches the arrow beneath. */
+      .visible-link,
+      text.link-mark {
+        pointer-events: none;
+      }
+      .link-consumed {
+        stroke-dasharray: 5, 5;
+        animation: dash-flow 1s linear infinite;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- TOP BAR -->
+    <div id="top-bar">
+      <h1>Event Dashboard</h1>
+      <div class="view-controls">
+        <button class="view-btn" id="btn-split" type="button">
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="12" y1="3" x2="12" y2="21"></line>
+          </svg>
+          Split View
+        </button>
+        <button class="view-btn active" id="btn-graph" type="button">
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <circle cx="18" cy="5" r="3"></circle>
+            <circle cx="6" cy="12" r="3"></circle>
+            <circle cx="18" cy="19" r="3"></circle>
+            <line x1="8.59" y1="13.51" x2="15.42" y2="17.49"></line>
+            <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
+          </svg>
+          Graph Only
+        </button>
+        <button class="view-btn" id="btn-logs" type="button">
+          <svg
+            width="14"
+            height="14"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          >
+            <line x1="8" y1="6" x2="21" y2="6"></line>
+            <line x1="8" y1="12" x2="21" y2="12"></line>
+            <line x1="8" y1="18" x2="21" y2="18"></line>
+            <line x1="3" y1="6" x2="3.01" y2="6"></line>
+            <line x1="3" y1="12" x2="3.01" y2="12"></line>
+            <line x1="3" y1="18" x2="3.01" y2="18"></line>
+          </svg>
+          Logs Only
+        </button>
+      </div>
+    </div>
+
+    <!-- FILTER -->
+    <div id="filter-bar">
+      <div>
+        <label for="correlation">Workflow</label>
+        <select id="correlation">
+          <option value="">All events</option>
+        </select>
+        <button id="start-from-now" type="button">Start from now</button>
+      </div>
+      <div id="chip-row">
+        <div id="chips"></div>
+        <button id="clear-chips" type="button">Clear filter</button>
+      </div>
+    </div>
+
+    <!-- MAIN CONTENT AREA -->
+    <div id="main-content">
+      <!-- LEFT PANE -->
+      <div id="graph-pane">
+        <div id="controls">
+          <label for="time-slider"><span id="time-display">Waiting for events...</span></label
+          ><br /><br />
+          <input
+            type="range"
+            id="time-slider"
+            min="0"
+            max="0"
+            value="0"
+            step="1"
+          />
+        </div>
+        <div id="graph-container">
+          <svg id="topology-graph"></svg>
+        </div>
+        <div id="tooltip"></div>
+      </div>
+
+      <!-- RESIZER -->
+      <div class="resizer" id="divider"></div>
+
+      <!-- RIGHT PANE -->
+      <div id="log-pane">
+        <div id="feed"></div>
+      </div>
+    </div>
+  </body>
+</html>

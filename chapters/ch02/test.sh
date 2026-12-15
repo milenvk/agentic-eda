@@ -13,6 +13,8 @@ suites=(
     tests-airline-reservation-system
     tests-hotel-reservation-system
     tests-audit-consumer
+    tests-event-dashboard
+    tests-event-dashboard-page
     tests-chapter
     tests-planner-with-suppliers
 )

@@ -1,0 +1,27 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "event-dashboard"
+version = "0.1.0"
+description = "The event dashboard: each event with its publisher, its receivers, and its content on both sides of each delivery, on one page. A tool of this repository beside the Travel Agency, and not part of it."
+requires-python = ">=3.13"
+# The library in lib/agentic_eda is installed alongside this package; see Dockerfile.
+dependencies = [
+    "starlette==1.10.0",  # the library's own pin
+    "uvicorn==0.56.0",  # the library's own pin
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["event_dashboard"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

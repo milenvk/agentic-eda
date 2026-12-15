@@ -1,8 +1,21 @@
-# The starter's test runner, deliberately separate from compose.yaml: the tests need
-# no Kafka, no model, and no `.env`. `./test.sh` runs it.
+# The starter's test runners, deliberately separate from compose.yaml: the tests need
+# no Kafka, no model, and no `.env`. `./test.sh` loops over these.
 services:
   tests:
     build:
       context: ..
       dockerfile: starter/Dockerfile
     command: ["pytest", "tests", "-q"]
+
+  # The event dashboard, a tool beside the application: its server in its own image, and its
+  # page's Node suites in theirs.
+  tests-event-dashboard:
+    build:
+      context: ..
+      dockerfile: components/event_dashboard/Dockerfile
+    command: ["pytest", "component/tests", "-q"]
+
+  tests-event-dashboard-page:
+    build:
+      context: ..
+      dockerfile: components/event_dashboard/page.Dockerfile
