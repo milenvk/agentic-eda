@@ -12,6 +12,7 @@ from booking_agent.trip import ItemAnswer, Proposal, ReadWish, Trip
 from conftest import ANNA, BEA, DAVID, J, P, budget, d, flights, flown, limit, stay, usd
 from conftest import trip as trip_of
 from pydantic import ValidationError
+from travel_agency.event_types import TRIP_CHANGE_REQUESTED
 from travel_agency.events.booking import (
     ItineraryApproved,
     Items,
@@ -334,7 +335,12 @@ def test_r7_an_id_dropped_by_the_removal_may_be_withdrawn_and_one_never_in_force
     assert [w.id for w in trip.revision.wishes] == ["w2"]
     before = trip.model_dump()
     refusal = trip.change(change_requested(trip, WITHOUT_ANNA, withdrawn=["w9"]))
-    assert refusal == TripActionRefused(trip_id=1, customer_id=1, reason="no wish w9 is in force")
+    assert refusal == TripActionRefused(
+        trip_id=1,
+        customer_id=1,
+        reason="no wish w9 is in force",
+        request_type=TRIP_CHANGE_REQUESTED,
+    )
     assert trip.model_dump() == before
 
 
@@ -704,6 +710,7 @@ def test_d14_a_writer_added_or_removed_by_the_change_is_accepted_and_any_other_i
         trip_id=1,
         customer_id=1,
         reason="the change is written by party 3, neither on the trip before it nor stated by it",
+        request_type=TRIP_CHANGE_REQUESTED,
     )
     assert trip.model_dump() == before
 

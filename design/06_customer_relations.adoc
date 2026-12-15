@@ -706,10 +706,15 @@ types and keys.
   `ClarificationRequested`, `ItineraryApproved`, and `TripActionRefused` are Booking's language
   from Chapter 3 (`02_workflows_and_events.adoc`, the catalog), with requirements of parties,
   items, and budgets, and a proposal named by its number within the trip. `FrontDesk` and
-  `WebPortal` send the requests and `FrontDesk` reads the facts as they are; Chapter 4 adds no
-  field to any of them. The two used most by Customer Relations:
+  `WebPortal` send the requests and `FrontDesk` reads the facts as they are. The two used most
+  by Customer Relations:
 * **`booking.TripActionRefused`** (`order_per="trip_id"`, ch 3): `trip_id: int`,
-  `customer_id: int`, `reason: str`.
+  `customer_id: int`, `reason: str`, and `request_type`, the type of the request refused: a
+  `Literal` of the three requests about a trip (`booking.OptionSelectionRequested`,
+  `booking.ProposalRejectionRequested`, and `booking.TripChangeRequested`, by their constants
+  in `event_types.py`), with `None` as its default. Every refusal of the `Trip` sets it
+  (Chapter 4 and `BookingAgent`: the Trip's Refusals, below). The field is optional only so
+  that a refusal published before it still validates.
 * **`booking.OptionSelectionRequested`** (`order_per="trip_id"`, ch 3, any caller): `trip_id: int`,
   `customer_id: int`, `proposal: int`, `rank: int`. Sent by `FrontDesk` only under the
   confirmation (ch 4, Confirming a Selection) and by `WebPortal` on a click (ch 5).
@@ -728,6 +733,10 @@ types and keys.
 * **Additive fields on existing `booking.*` and `planning.*` contracts (from ch 4 onward):**
   - `Offer.valid_until: AwareDatetime` in `travel_agency.events.planning` (ch 2/3 backport so
     expiry comparisons are timezone-aware everywhere).
+  - `TripActionRefused.request_type` in `travel_agency.events.booking` (the contract entry
+    above): optional, and set by every refusal of the `Trip`. Booking's code is shared by every
+    chapter, so Booking publishes the field in Chapter 3 too, and the catalog states it in
+    Chapter 3's row (`02_workflows_and_events.adoc`), as it states `written_by`.
   - `customer_id: int` (required) on every event built by `BookingAgent`, with no exception:
     each `booking.*` fact it publishes, from `TripCreated` and
     `TripRequestRejected` to `TripCancelled`, `ProposalRejected`, `TripChanged`, and the
@@ -1201,7 +1210,9 @@ Chapter 4 adds no flag, no prompt, and no operation to `BookingAgent`. Every req
 trip sent by Customer Relations (`OptionSelectionRequested`, `ProposalRejectionRequested`, and
 `TripChangeRequested`) is checked by the `Trip` itself, as it is from Chapter 3
 (`05_data_consistency_and_state_model.adoc`, The Trip's Operations), and every refusal reaches
-the requester as an event. What Customer Relations relies on:
+the requester as an event naming the type of the request refused in `request_type`. The
+`Trip` builds every refusal in one constructor, reading the type from the request refused, so
+no refusal names another request. What Customer Relations relies on:
 
 1. **The guards, before anything else:** `approve`, `reject`, and `change` each refuse with
    `TripActionRefused` when the request's `customer_id` is not the trip's, and then when the
@@ -1209,9 +1220,10 @@ the requester as an event. What Customer Relations relies on:
    (`05_data_consistency_and_state_model.adoc`, Open items and reserved items). The
    customer is checked first, so another customer's refusal says nothing about the trip, and
    the refusal carries the requester's `customer_id`, so it reaches the one who asked and
-   tells the trip's owner nothing. A refusal is returned as the event, never raised, so the
-   events published with it are not lost. Each guard has a test on the `Trip`, apart from any
-   check made by `FrontDesk`.
+   tells the trip's owner nothing. A guard's refusal names the type of the request refused in
+   `request_type`, as every other refusal does. A refusal is returned as the event, never
+   raised, so the events published with it are not lost. Each guard has a test on the `Trip`,
+   apart from any check made by `FrontDesk`.
 2. **A stale change:** `change` refuses a `requirements_revision` other than the one in force, and requirements
    failing `open`'s checks, with `TripActionRefused` and the reason; `FrontDesk` tells the
    customer.

@@ -20,10 +20,12 @@ from conftest import (
     booking_requests,
     flights_later,
     holding,
+    last_heard,
     of_trip,
     planner,
     plans_of,
     pool_in_lisbon,
+    recorded,
     script,
     trip_row,
     unanswered,
@@ -176,6 +178,8 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
     ]
     assert replanned.item == LISBON
     assert replanned.price.at_most.amount.amount == limit + by
+    await recorded(again)
+    await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
     requested = of_trip(trip_id, event_types.PLAN_REQUESTED)
     assert [e["data"]["item"] for e in requested if e["causationid"] == change.id] == [LISBON]
     assert len(of_trip(trip_id, event_types.PROPOSAL_READY)) == 2

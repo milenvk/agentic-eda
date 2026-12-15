@@ -952,8 +952,9 @@ option presented (The proposing turn in one pass, below): pricing a combination 
 of no state in `pricing.py`, called by the Trip's `present` and by the code computing the
 combinations shown already priced. The activator commits once, after the activation. An
 operation called on a request (`approve`, `reject`, `change`) returns
-`booking.TripActionRefused` for every refusal of its own, its guards included, so the caller
-is always told; `open` returns `booking.TripRequestRejected`; `record_answer` ignores an answer
+`booking.TripActionRefused` for every refusal of its own, its guards included, each naming
+the type of the request refused in `request_type`, so the caller is always told what was
+refused; `open` returns `booking.TripRequestRejected`; `record_answer` ignores an answer
 to no awaited request, and the activation answers `Nothing`, which acknowledges it. No
 operation and no agent code publishes or touches the store; nothing in chapter 3 calls
 `eda.publish`, which `04_implementation_design.adoc` introduces in chapter 7 for the
@@ -1037,7 +1038,9 @@ Each operation checks its rules in code. An operation called by the model (`scop
 `merge` on the wishes, `present` and `request_clarification` on a proposal) raises `Refused`,
 which returns to the model. An
 operation called on a request (`approve`, `reject`, `change`) returns
-`booking.TripActionRefused` for every refusal of its own. The column Status names, for each
+`booking.TripActionRefused` for every refusal of its own, naming the type of the request
+refused in `request_type`: the Trip's one constructor of a refusal reads that type from the
+request refused, so no refusal names another request. The column Status names, for each
 operation, the status required or refused by it, where there is one, and the status left by
 it.
 

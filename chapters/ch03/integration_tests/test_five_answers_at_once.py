@@ -22,6 +22,7 @@ from conftest import (
     of_trip,
     planner,
     plans_of,
+    recorded,
     script,
     trip_row,
     unanswered,
@@ -48,7 +49,8 @@ async def test_the_planner_answers_the_five_while_the_agent_is_paused(open_chann
     left = json.loads(LEFT_FOR_THE_NEXT_PHASE.read_text())
     channel = await open_channel(left["correlation_id"])
     for _ in range(5):
-        await channel.hear(event_types.PLAN_PROPOSED, patience=PATIENCE)
+        answer = await channel.hear(event_types.PLAN_PROPOSED, patience=PATIENCE)
+    await recorded(answer)
     assert len(of_trip(left["trip_id"], event_types.PLAN_PROPOSED)) == 5
     assert await plans_of(left["trip_id"]) == []  # nothing recorded yet: the agent is paused
 
@@ -58,11 +60,12 @@ async def test_every_answer_is_recorded_and_exactly_one_proposal_follows(open_ch
     left = json.loads(LEFT_FOR_THE_NEXT_PHASE.read_text())
     trip_id = left["trip_id"]
     channel = await open_channel(left["correlation_id"])
-    await channel.hear(event_types.PROPOSAL_READY)
+    ready = await channel.hear(event_types.PROPOSAL_READY)
 
     assert await channel.hears_none_of(
         event_types.PROPOSAL_READY, event_types.CLARIFICATION_REQUESTED, seconds=5
     )
+    await recorded(ready)
     assert len(of_trip(trip_id, event_types.PROPOSAL_READY)) == 1
     assert sorted(plan["item"] for plan in await plans_of(trip_id)) == [1, 2, 3, 4, 5]
     # One commit for the request and one for each answer: a refused commit is not counted.

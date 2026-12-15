@@ -202,7 +202,8 @@ ch 5 (`06_customer_relations.adoc`).
    in code, after two guards (the requester is the trip's customer, and the trip is not
    approved, except for a change, which reopens an approved trip);
    every refusal of its own, the guards included, is `booking.TripActionRefused`
-   (the requester's `customer_id` and the reason):
+   (the requester's `customer_id`, the reason, and `request_type`, the type of the request
+   refused):
    - `OptionSelectionRequested`: `booking.ItineraryApproved` (the proposal's number and reference, the
      chosen option's rank, and the revision now in force, since choosing a past proposal puts
      its requirements back in force), from any proposal on the trip. A selection of an option
@@ -450,7 +451,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | `booking.ItineraryApproved` (the proposal's number and reference, rank, revision),
   `booking.ProposalRejected` (the proposal's number, reason), `booking.TripChanged` (the
   requirements, revision, reason), or `booking.TripActionRefused` (the requester's
-  `customer_id`, reason)
+  `customer_id`, reason, and `request_type`, the type of the request refused)
 | Booking agent, the Trip's operations in code (`approve`, `reject`, `change`)
 | approval: `FrontDesk`, Policy Gate from ch 8, reservation step from ch 7, Observer;
   rejection and change: Observer, audit; refusal: `FrontDesk`, audit
@@ -1027,7 +1028,7 @@ Conventions:
 | ProposalRejected | Booking agent, naming the `proposal`, with the customer's `reason`; published for others to read, in the activation that goes on to a new proposing turn | Observer, audit | ch 3
 | TripChanged | Booking agent, with the `requirements` as they now stand, their `requirements_revision`, `wishes` (the list in force after code's steps and the merge, of the shape of `TripCreated`'s; empty when none is in force), and the customer's `reason`; published together with the plan requests caused by the change, their sibling | Observer, audit | ch 3
 | ClarificationRequested | Booking agent, when no combination is valid, when the proposing turn asks instead of proposing after a rejection, when nothing further is left to propose, when code computed no combination for the turn, or on `PlanningTimedOut` (ch 8, with the cause `nothing found`, naming in `items` the items whose request was not answered, and the reason "the planner did not answer in time" in the question, where an answered item with no alternative carries planning's `unavailable_reason`): the `requirements_revision`, a `cause` filled by code (one of `nothing found`, `dates do not meet`, `firm budget not met`, `nothing further found`), the `items` concerned by number, the `question`, and `suggestions`, of the same shape as `ProposalReady`'s, each carrying the requirements computed for it (a list of none is allowed); no cap on questions. The event is the trip's question in general: it also answers a request with unclear or inconsistent requirements, a case raised by no step of ch 3 | Front Desk (delivers on originating channel), audit | ch 3
-| TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, a selection or a rejection on an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force, withdrawing an id not in force, or failing the checks; carrying the requester's `customer_id` and the `reason` | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
+| TripActionRefused | Booking agent, when the Trip refuses a request about a trip: another customer's trip, a selection or a rejection on an approved trip, an expired offer, a rejection of an unknown or past proposal or while plan requests are awaited, a change against a revision other than the one in force, withdrawing an id not in force, or failing the checks; carrying the requester's `customer_id`, the `reason`, and `request_type`, the type of the request refused (`booking.OptionSelectionRequested`, `booking.ProposalRejectionRequested`, or `booking.TripChangeRequested`), set by every refusal and optional on the contract, so a refusal published before the field still validates | Front Desk (delivers on originating channel), the demo script in ch 3, audit | ch 3
 | RateNegotiationRequested | Booking agent, in the activation that starts the reservation step: one per stay item of the accepted option, keyed by a `negotiation_id` of its own generation, carrying the Negotiator's brief and `customer_id` | Hotel Negotiator (its one inbound request type), audit | ch 7
 | RateNegotiated | Hotel Negotiator, answering one `RateNegotiationRequested` and repeating its `negotiation_id` and `customer_id`; keyed by `trip_id`; an edge observation | Booking agent (the barrier), audit | ch 7
 | FlightReserved | Booking agent (reservation step, via the Airline Reservation System sim), one per ticket of a flights item, naming the ticket's journeys, its airline, and the airline's order; holds with an expiry | Rental Car agent, Observer | ch 7

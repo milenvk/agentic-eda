@@ -58,11 +58,16 @@ def waited[T](found: Callable[[], T | None], what: str, patience: float = PATIEN
 
 def audit_record() -> list[dict]:
     """Every event recorded so far by the audit consumer, in the order recorded: none before
-    its first, since the consumer creates the file then."""
+    its first, since the consumer creates the file then.
+
+    An event's line ends with a newline, and the consumer appends the line while the tests read:
+    a last line with no newline is still being written, so it is left for the next reading. A
+    whole line failing to parse still raises."""
     if not os.path.exists(os.environ["AUDIT_LOG"]):
         return []
     with open(os.environ["AUDIT_LOG"]) as record:
-        return [json.loads(line) for line in record]
+        *whole, _ = record.read().split("\n")
+    return [json.loads(line) for line in whole]
 
 
 def events(event_type: str, **attributes) -> list[dict]:

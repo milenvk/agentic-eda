@@ -270,9 +270,40 @@ async def plans_of(trip_id: int) -> list[dict]:
 
 
 def audit_record() -> list[dict]:
-    """Every event the audit consumer has recorded so far."""
+    """Every event the audit consumer has recorded so far.
+
+    An event's line ends with a newline, and the consumer appends the line while the tests read:
+    a last line with no newline is still being written, so it is left for the next reading. A
+    whole line failing to parse still raises."""
     with open(os.environ["AUDIT_LOG"]) as record:
-        return [json.loads(line) for line in record]
+        *whole, _ = record.read().split("\n")
+    return [json.loads(line) for line in whole]
+
+
+EVERY = 0.5  # seconds between two readings of the audit record
+
+
+async def recorded(event: WireEvent) -> None:
+    """Wait until the audit record holds an event, found by its id, for up to `PATIENCE` seconds.
+
+    The audit consumer reads Kafka on its own, so an event heard on a channel may not be recorded
+    yet. A test waits for the last event heard on its channel before reading the record: a key's
+    events on one topic are recorded in their order, so the earlier ones are recorded too."""
+    deadline = asyncio.get_running_loop().time() + PATIENCE
+    while not any(e["id"] == event.id for e in audit_record()):
+        if asyncio.get_running_loop().time() >= deadline:
+            raise AssertionError(f"the audit record never held {event.type} {event.id}")
+        await asyncio.sleep(EVERY)
+
+
+def last_heard(channel, event_type: str) -> WireEvent:
+    """The last event of a type heard on a channel while it waited for another.
+
+    Events of two topics are recorded in no fixed order, so a test reading the record for a
+    second topic waits for that topic's last event heard as well."""
+    heard = [event for event in channel.passed if event.type == event_type]
+    assert heard, f"no {event_type} was heard on the channel"
+    return heard[-1]
 
 
 def of_trip(trip_id: int, event_type: str) -> list[dict]:
