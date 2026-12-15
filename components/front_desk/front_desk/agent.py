@@ -29,14 +29,17 @@ request for one trip, since either brings new options: the second of the two sta
 and its answer names the request staged. A `change_trip` call stating no change stages
 nothing, since a change accepted on an approved trip reopens it.
 
-A selection takes two of the customer's messages (`selection.py`). `propose_selection` holds
-the option chosen, and the turn's code stores a record of the choice awaiting, restating it,
-and records the pending selection with that record's `seq`. `confirm_selection` stages
-`booking.OptionSelectionRequested` for the selection held at the start of the turn, under the
-four conditions, and clears it. `propose_selection` of the option just confirmed in the same
-turn restates nothing, so the customer is not asked to confirm a choice passed on already. Its
-answer, and that of a second `confirm_selection`, stands under `passed_on_already` and not
-under `error`, since the prompt reads an error as nothing passed on.
+A selection takes two of the customer's messages, on the pending selection held by code
+(`selection.py`). The two tools read and write the turn's one variable of it alone, and never
+the `Customer`'s pending selection. Any call of `propose_selection` takes the selection loaded
+out of the variable at its entry, whatever follows; accepted, it sets the option chosen there,
+and the turn's code stores a record of the choice awaiting, restating it.
+`confirm_selection` stages `booking.OptionSelectionRequested` for the selection loaded, where the turn's own message came after its record, and takes it out of the variable,
+noting its trip as sent: a later `propose_selection` for that trip in the turn sets nothing,
+so the customer is not asked to confirm a choice passed on already. Their answers are
+sentences, kept until the tools answer in fields. An answer passing on nothing more stands
+under `passed_on_already` and not under `error`, since the prompt reads an error as nothing
+passed on.
 
 A turn makes at most ten model requests. A tool's retries are allowed up to the same number,
 so the limit of requests ends a turn gone wrong, and the turn's code answers it.
@@ -87,7 +90,7 @@ from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_of, trip_id_of
 
 from . import history, model, prompts, requirements, selection, trips
-from .customer import Customer, PendingSelection
+from .customer import Customer
 from .requirements import (
     BudgetStated,
     DatesWidened,
@@ -117,14 +120,12 @@ class Turn:
     seq: int  # the `seq` of the turn's own message
     earliest: int  # the `seq` of the earliest message shown to the turn
     count: int  # the customer's count of messages, as loaded
-    held: PendingSelection | None = None  # the pending selection, as loaded
+    # The turn's one variable of the pending selection, read and written by the two tools.
+    selection: selection.Pending = field(default_factory=lambda: selection.Pending(None))
     staged: list[EventContract] = field(default_factory=list)  # the requests, in order
     numbered: Counter = field(default_factory=Counter)  # the ids generated, by name
     changes: dict[int, "Change"] = field(default_factory=dict)  # by trip id: its change staged
     rejections: dict[int, "Rejection"] = field(default_factory=dict)  # by trip id: its rejection
-    proposed: bool = False  # whether the turn called `propose_selection`
-    restated: selection.Restated | None = None  # the option restated, told in a record
-    confirmed: bool = False  # whether the turn staged the selection held
 
     def taken(self, request: EventContract) -> bool:
         """Whether `request` is a change staged by `take_suggestion`."""
@@ -603,19 +604,15 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
         rank: The option's number in the proposal, from 1, as the proposal's message shows it.
     """
     turn = ctx.deps
-    held = turn.held
-    # The option just confirmed is not restated: its restatement would ask a second "yes".
-    just_confirmed = turn.confirmed and proposal_of(proposal_reference) == (
-        held.trip_id,
-        held.proposal,
-    )
-    if just_confirmed and rank == held.rank:
-        named = reference.proposal_reference(held.trip_id, held.proposal)
+    taken = turn.selection.called()  # whatever follows: accepted, or refused for any reason
+    found_trip = proposal_of(proposal_reference.strip())
+    sent = turn.selection.sent_for(found_trip[0] if found_trip else None)
+    if sent is not None:  # its restatement would ask a second "yes"
+        named = reference.proposal_reference(sent.trip_id, sent.proposal)
         return {
-            "passed_on_already": f"Option {rank} of proposal {named} is passed on to the "
+            "passed_on_already": f"Option {sent.rank} of proposal {named} is passed on to the "
             "booking desk in this turn already, so it is not restated."
         }
-    turn.proposed = True
     found = await named_proposal(turn, proposal_reference)
     if isinstance(found, dict):
         return found
@@ -624,7 +621,8 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
     except LookupError as missing:
         return {"error": str(missing)}
     named = reference.proposal_reference(found.trip_id, found.number)
-    turn.restated = selection.Restated(found.trip_id, found.number, rank, option, turn.sent)
+    restated = selection.Restated(found.trip_id, found.number, rank, option, turn.sent)
+    turn.selection.propose(restated, taken)
     return {
         "restated": f"Option {rank} of proposal {named} is restated to the customer by code, as "
         "this turn's reply in place of yours. The customer confirms it in the next message, "
@@ -639,37 +637,54 @@ async def confirm_selection(ctx: RunContext[Turn]) -> dict:
     message sent to the customer, and earlier than the customer's message; where it is not,
     nothing is passed on, and the answer says why."""
     turn = ctx.deps
-    held = turn.held
-    if turn.confirmed:
+    outcome = turn.selection.confirm(turn.customer.customer_id)
+    if isinstance(outcome, OptionSelectionRequested):
+        turn.staged.append(outcome)
+        named = reference.proposal_reference(outcome.trip_id, outcome.proposal)
+        return {
+            "passed_on": f"The choice of option {outcome.rank} of proposal {named} is passed on "
+            "to the booking desk. Its answer, the selection recorded or the reason of a refusal, "
+            "arrives in a later message."
+        }
+    if outcome == "sent_already":
         return {
             "passed_on_already": "The selection is passed on in this turn already: nothing "
             "more was."
         }
-    last_sent = None
-    if held is not None and not turn.proposed:
-        found = await turn.messages.find(
-            customer_id=turn.customer.customer_id, direction="outbound", last=1
+    return {"error": unsent(outcome, turn.selection.held)}
+
+
+# The answers of `confirm_selection` sending nothing, kept as sentences until the tools answer
+# in fields.
+NOTHING_HELD = (
+    "No selection awaits the customer's confirmation, so nothing was passed on. Where the "
+    "customer chooses an option, call propose_selection with the proposal's reference "
+    "and the option's rank: the customer confirms it in the next message."
+)
+PROPOSED = (
+    "propose_selection was called in this turn, so nothing was passed on: a selection "
+    "is confirmed in the message after its restatement."
+)
+
+
+def unsent(why: selection.Unsent, held: "selection.Held | selection.Restated | None") -> str:
+    """Why `confirm_selection` sent nothing, for the model. A selection loaded with no record
+    of its choice awaiting, as an earlier build stored it, is told as none awaiting: it ends at
+    the turn's end, and the customer names the option again."""
+    if why == "proposed":
+        return PROPOSED
+    if why == "before_record":
+        chosen = held.selection
+        named = (
+            f"option {chosen.rank} of proposal "
+            f"{reference.proposal_reference(chosen.trip_id, chosen.proposal)}"
         )
-        last_sent = found[0] if found else None
-    refused = selection.refusal(held, turn.proposed, last_sent, turn.sent, turn.seq)
-    if refused is not None:
-        return {"error": refused}
-    turn.staged.append(
-        OptionSelectionRequested(
-            trip_id=held.trip_id,
-            customer_id=turn.customer.customer_id,
-            proposal=held.proposal,
-            rank=held.rank,
+        return (
+            f"The customer's message was sent before the restatement of {named} was saved, so "
+            f"it confirms nothing, and nothing was passed on. Restate {named} with "
+            "propose_selection, for the customer to confirm it in the next message."
         )
-    )
-    turn.customer.pending_selection = None
-    turn.confirmed = True
-    named = reference.proposal_reference(held.trip_id, held.proposal)
-    return {
-        "passed_on": f"The choice of option {held.rank} of proposal {named} is passed on to the "
-        "booking desk. Its answer, the selection recorded or the reason of a refusal, arrives "
-        "in a later message."
-    }
+    return NOTHING_HELD
 
 
 # --- the tools: a trip opened, changed, or a suggestion taken

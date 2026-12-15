@@ -6,19 +6,22 @@
   delivery.
 - `ChatCustomerReceived` is handled by the model turn: the stored message is answered with the
   window of the conversation, and the turn stages its entries, each with the next `seq` and
-  each announced by its own `ChatFrontDeskSent`: first its records (a choice sent, a choice
-  awaiting), then the model's words as an `agent` entry holding one `sent` item for each
-  request staged by a staging tool, followed by the requests themselves. A turn restating a
-  selection records the pending selection with the `seq` of the record of the choice awaiting.
-  At the limit of model requests, the turn's one entry is the record of the turn failed. No
-  code reads the model's words, and code writes no line for a request: the model tells it, and
-  the channel marks it from the `sent` item. An event naming a `seq` with no stored message, or
-  an entry of the Front Desk, is a poison pill; one naming a message stored beyond the window's
-  read fails plainly, and is delivered again.
+  each announced by its own `ChatFrontDeskSent`: first its records of the pending selection (a
+  choice sent, ended or awaiting, `selection.close`), then the model's words as an `agent`
+  entry holding one `sent` item for each request staged by a staging tool, followed by the
+  requests themselves. At the limit of model requests, the turn's one entry of its own is the
+  record of the turn failed. No code reads the model's words, and code writes no line for a
+  request: the model tells it, and the channel marks it from the `sent` item. An event naming a
+  `seq` with no stored message, or an entry of the Front Desk, is a poison pill; one naming a
+  message stored beyond the window's read fails plainly, and is delivered again.
 - A fact of another context is told on the channel of the customer's message starting its
   workflow, found by the routing lookup, as one record of the fact received and its
   `*FrontDeskSent` event. A workflow started by no stored message (a trip opened by a script)
   is told on no channel.
+
+An entry of a customer-facing kind (`messages.CUSTOMER_FACING`) ends a pending selection set by
+an earlier activation, in the one function staging entries (`stage`): the record of its ending
+is staged just before the entry, so no writer of an entry can leave it out.
 
 Every entry is staged on the activation, and every event handed to its `answer`: the activator
 commits the `Customer`, whose version rises by one in every activation, with the entries
@@ -27,7 +30,6 @@ is computed here by the activator's own rule (`published_ids`), so it names the 
 published.
 """
 
-import copy
 from collections import Counter
 from datetime import UTC, date, datetime
 
@@ -44,9 +46,9 @@ from travel_agency.events.customer import (
     ChatFrontDeskSent,
 )
 
-from . import agent, history, records
-from .customer import Customer, PendingSelection
-from .messages import Message
+from . import agent, history, records, selection
+from .customer import Customer
+from .messages import CUSTOMER_FACING, Message
 from .trips import Trips
 
 
@@ -78,18 +80,18 @@ async def handle(request: EventContract) -> None:
 async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     """The model turn answering the stored message `request.seq`.
 
-    The turn reads its window, runs the model with the day of its own message and the
-    customer's name, and stages its entries, each taking the next `seq`, and all the one time
-    read after the turn's last model request, read again on a rerun. A choice passed on is told
-    in a record of the choice sent, naming the request's id; a choice restated in a record of
-    the choice awaiting, and the pending selection is recorded with that record's `seq`. Then
-    the model's words are stored as the `agent` entry, with one `sent` item for each request
-    staged by a staging tool, in the order of the calls. At the limit of model requests, the
-    record of the turn failed is the turn's one entry, nothing staged by the turn is sent, and
-    the pending selection is put back as it stood before the turn. A model call that raises
-    fails the activation, and the event is delivered again: the message is stored already. An
-    event naming a `seq` with no stored message, or an entry of the Front Desk, is a poison
-    pill.
+    The turn reads its window and the selection loaded with the `Customer`, runs the model with
+    the day of its own message and the customer's name, and stages its entries, each taking
+    the next `seq`, and all the one time read after the turn's last model request, read again
+    on a rerun. The records of the pending selection come first (`selection.close`): a choice
+    passed on names the request's id, and a choice set in this turn is recorded as the
+    `Customer`'s pending selection with the `seq` of its record. Then the model's words are
+    stored as the `agent` entry, with one `sent` item for each request staged by a staging
+    tool, in the order of the calls. At the limit of model requests, the record of the turn
+    failed is the turn's one entry of its own, and nothing staged or set by the turn stands: a
+    selection loaded ends there, as at any entry (`stage`). A model call that raises fails the
+    activation, and the event is delivered again: the message is stored already. An event
+    naming a `seq` with no stored message, or an entry of the Front Desk, is a poison pill.
     """
     customer: Customer = activation.state
     count = customer.message_count
@@ -98,7 +100,7 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     except LookupError as missing:
         raise PoisonPill(f"{activation.event.type} {activation.event.id}: {missing}") from missing
     (own,) = [message for message in window if message["seq"] == request.seq]
-    pending = copy.deepcopy(customer.pending_selection)
+    held = await selection.loaded(opened.messages, customer, own)
     turn_deps = agent.Turn(
         customer=customer,
         trips=opened.trips,
@@ -109,41 +111,32 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
         seq=request.seq,
         earliest=window[0]["seq"],
         count=count,
-        held=copy.deepcopy(pending),
+        selection=selection.Pending(held),
     )
     reply = await agent.converse(turn_deps, window, request.seq)
     told = {"channel": "chat", "direction": "outbound", "correlation_id": own["correlation_id"]}
     told["created_at"] = now()  # one reading for the turn's entries, after its last request
     if reply is None:
-        customer.pending_selection = pending
-        entry = stage(activation, **told, **records.turn_failed())
-        activation.answer(announced(entry))
+        stage(activation, **told, **records.turn_failed())
+        activation.answer(*announced_all(activation))
         return
     staged = turn_deps.staged
     ids = published_ids(activation, staged)
-    entries = []
-    for request_staged, id in zip(staged, ids):
-        if isinstance(request_staged, OptionSelectionRequested):
-            chosen = records.choice_sent(request_staged, id, pending.restatement_seq)
-            entries.append(stage(activation, **told, **chosen))
-    restated = turn_deps.restated
-    if restated is not None:
-        awaiting = stage(activation, **told, **records.choice_awaiting(restated))
-        entries.append(awaiting)
-        customer.pending_selection = PendingSelection(
-            trip_id=restated.trip_id,
-            proposal=restated.proposal,
-            rank=restated.rank,
-            restatement_seq=awaiting.seq,
-        )
+    chosen = {
+        each.trip_id: id
+        for each, id in zip(staged, ids)
+        if isinstance(each, OptionSelectionRequested)
+    }
+    selection.close(
+        turn_deps.selection, customer, chosen, lambda **record: stage(activation, **told, **record)
+    )
     sent = [
         records.sent_item(each, id, taken=turn_deps.taken(each))
         for each, id in zip(staged, ids)
         if not isinstance(each, OptionSelectionRequested)
     ]
-    words = stage(activation, **told, kind="agent", content=reply, sent=sent)
-    entries.append(words)
-    activation.answer(*[announced(entry) for entry in entries], *staged)
+    stage(activation, **told, kind="agent", content=reply, sent=sent)
+    activation.answer(*announced_all(activation), *staged)
 
 
 def published_ids(activation: Activation, facts: list[EventContract]) -> list[str]:
@@ -169,6 +162,15 @@ def announced(entry: Message) -> ChatFrontDeskSent:
     return ChatFrontDeskSent(
         customer_id=entry.customer_id, seq=entry.seq, text=entry.content, kind=entry.kind
     )
+
+
+def announced_all(activation: Activation) -> list[ChatFrontDeskSent]:
+    """The events announcing each customer-facing entry staged by the activation, in order."""
+    return [
+        announced(entry)
+        for entry in activation.staged
+        if isinstance(entry, Message) and entry.kind in CUSTOMER_FACING
+    ]
 
 
 def day_of(message: dict) -> date:
@@ -212,7 +214,7 @@ async def tell(activation: Activation, fact: EventContract) -> None:
         activation.answer(eda.Nothing(reason=f"no {started['channel']} channel in Chapter 4"))
         return
     record = records.fact_received(fact, activation.event.id)
-    entry = stage(
+    stage(
         activation,
         channel="chat",
         direction="outbound",
@@ -220,14 +222,19 @@ async def tell(activation: Activation, fact: EventContract) -> None:
         created_at=now(),
         **record,
     )
-    activation.answer(announced(entry))
+    activation.answer(*announced_all(activation))
 
 
 def stage(activation: Activation, **written) -> Message:
     """A new entry of the customer's conversation, numbered from the `Customer`'s count, and
-    staged for the commit. Its `kind` is named by every caller: the class refuses an entry
-    with none."""
+    staged for the commit. Every caller names its `kind`. An entry of a customer-facing kind
+    (`CUSTOMER_FACING`) ends the pending selection set by an earlier activation: the record of
+    its ending (`later_entry`) is staged first, on the entry's channel, with its time and its
+    correlation id."""
     customer: Customer = activation.state
+    if written["kind"] in CUSTOMER_FACING and selection.held_over(customer, activation.staged):
+        heading = {key: written[key] for key in ("channel", "direction", "correlation_id")}
+        stage(activation, **heading, created_at=written["created_at"], **selection.ended(customer))
     customer.message_count += 1
     message = Message(customer_id=customer.customer_id, seq=customer.message_count, **written)
     activation.create(message)

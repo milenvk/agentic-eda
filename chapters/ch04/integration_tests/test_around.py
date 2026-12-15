@@ -1,13 +1,13 @@
 """Phase `around` of the gate: what happens around a turn of the Front Desk, on the running stack.
 
 A customer's message is stored before its turn runs; a "yes" sent while an option is restated
-confirms nothing; a message delivered twice is stored once, and a stored message delivered again
-runs no second turn; a trip opened by a script is told to nobody; a selection naming another
-customer's proposal, and the "yes" following it, send nothing; the answers of
-`DestinationInspirationAgent` and `SupportAdapter` are told; a change removing the only stay drops
-the budget for the stays and passes Booking's own checks; a suggestion leaving a wish out is
-taken; a party leaves a trip of two with no model request of Booking before its plans; and a reply
-reaches the socket as its row holds it.
+confirms nothing, and its turn ends the choice in a record; a message delivered twice is stored
+once, and a stored message delivered again runs no second turn; a trip opened by a script is told
+to nobody; a selection naming another customer's proposal, and the "yes" following it, send
+nothing; the answers of `DestinationInspirationAgent` and `SupportAdapter` are told; a change
+removing the only stay drops the budget for the stays and passes Booking's own checks; a
+suggestion leaving a wish out is taken; a party leaves a trip of two with no model request of
+Booking before its plans; and a reply reaches the socket as its row holds it.
 
 The customers write through the chat channel's routes. The tests publish through the port only
 for a delivery repeated under one id, a trip opened by a script, and the answers of
@@ -136,11 +136,12 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     sent = types.CHAT_FRONT_DESK_SENT
     restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
     received_yes = one(types.CHAT_CUSTOMER_RECEIVED, yes, causationid=confirming)
-    words(received_yes, f"the words answering {yes!r}")
+    answering = words(received_yes, f"the words answering {yes!r}")
     later(anna, "Thank you, that is all for the moment.")
 
     # The "yes" was sent while the option was restated: stored after the restatement, its time
-    # earlier than the restatement's. Nothing is sent, and the tool's answer says why.
+    # earlier than the restatement's. Nothing is sent, the tool's answer says why, and the
+    # turn's words end the choice, told in a record just before them.
     stored = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
     said, answer = stored[received_yes["data"]["seq"]], stored[restatement["data"]["seq"]]
     assert said["seq"] > answer["seq"]
@@ -149,7 +150,15 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     assert of_trip(trip_id, types.OPTION_SELECTION_REQUESTED) == []
     (why,) = [r for r in answered(FRONT_DESK) if CONFIRMS_NOTHING in r["last_message"]]
     assert "was sent before the restatement" in why["last_message"]
-    assert stored[told(received_yes)["data"]["seq"]]["content"] == NOT_CONFIRMED
+    assert stored[answering["data"]["seq"]]["content"] == NOT_CONFIRMED
+    ending = one(sent, "the choice ended", causationid=received_yes["id"], data={"kind": "record"})
+    assert ending["data"]["seq"] == answering["data"]["seq"] - 1
+    row = stored[ending["data"]["seq"]]
+    assert (row["record_type"], row["cause"], row["awaiting_seq"]) == (
+        "choice_ended",
+        "later_entry",
+        restatement["data"]["seq"],
+    )
     assert unanswered() == []
 
 

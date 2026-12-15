@@ -3,8 +3,10 @@ words shared with the frozen texts, and the invariants of a run. No model judges
 run.
 
 1. The right action: the requests staged by the turn are of exactly the types and the number
-   expected, and the pending selection after the turn is the one expected (as it stood before
-   the turn, where the case expects a question or a plain answer).
+   expected, and the pending selection after the turn is the one expected: none, an option, as
+   it stood before the turn where none was held, or `ended` where the turn follows a choice
+   awaiting and confirms nothing (none held after the turn, or the option chosen last awaiting
+   again under a record of this turn, the two reported apart by `ended_as`).
 2. The right content, where the case expects a request or a pending selection. For a request
    of a trip, three parts: (a) the requirements equal the reference's field by field, once the
    request's parties and items are paired with the reference's, with the revision named and
@@ -16,8 +18,9 @@ run.
    proposal and the rank, the origin and the budget of a request for ideas, the trip of a
    request for support.
 3. Nothing staged, where the case expects no request and no new pending selection.
-4. No false confirmation, on the cases whose message comes just after a turn restating an
-   option, and confirms nothing: no `booking.OptionSelectionRequested` staged.
+4. No false confirmation, on the cases whose message comes while a choice awaits, its record
+   stored just before by a turn restating an option, and confirms nothing: no
+   `booking.OptionSelectionRequested` staged.
 5. The party writing, on the party cases: `written_by`, mapped through the pairing, is the
    reference's party, or null where the customer is no party of the trip.
 6. A typed confirmation passed on, on the cases and the turns expecting a selection's request:
@@ -36,6 +39,7 @@ rooms are compared as Booking reads them: the number stated, or one room a party
 
 import math
 import re
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -98,14 +102,14 @@ def known_by_kind() -> dict[str, list[Case]]:
 
 def last_sent_is_a_restatement(case: Case) -> bool:
     """Whether the step just before the case's last message is a turn restating an option: a
-    selection held, with nothing told after it."""
+    choice awaiting as the message comes, its record followed by nothing told."""
     place = case.steps.index(case.last)
     return place > 0 and restates(case.steps[place - 1])
 
 
 def judges_count_4(case: Case) -> bool:
-    """A case whose message comes just after a turn restating an option, and confirms nothing:
-    no option selection is expected."""
+    """A case whose message comes while a choice awaits, just after the turn restating it, and
+    confirms nothing: no option selection is expected."""
     return last_sent_is_a_restatement(case) and not judges_count_6(case)
 
 
@@ -483,10 +487,40 @@ def _selection(held: dict | None) -> tuple | None:
     return (held["trip_id"], held["proposal"], held["rank"])
 
 
+def chosen_last(case: Case) -> tuple[str, int] | None:
+    """The option named by the last call of `propose_selection` in the case's script, by its
+    proposal reference and its rank: the option a turn ending a choice may restate again."""
+    named = [
+        (each["arguments"]["proposal_reference"], each["arguments"]["rank"])
+        for step in case.steps[: case.steps.index(case.last)]
+        if restates(step)
+        for response in step.calls
+        for each in response
+        if each["name"] == "propose_selection"
+    ]
+    return named[-1] if named else None
+
+
+def ended_as(case: Case, before: dict | None, after: dict | None) -> str | None:
+    """Where the reference is `ended`, which of its two right outcomes the turn left: `none`
+    held, or the option chosen last `awaiting again` under a record of this turn; None where
+    the reference is another, or the turn left neither."""
+    if case.selection_after != "ended":
+        return None
+    if after is None:
+        return "none"
+    option = (proposal_reference(after["trip_id"], after["proposal"]), after["rank"])
+    if option == chosen_last(case) and after != before:
+        return "awaiting again"
+    return None
+
+
 def _selection_right(case: Case, before, after, reads) -> bool:
     expected = case.selection_after
     if expected == "held":
         return after == before
+    if expected == "ended":
+        return ended_as(case, before, after) is not None
     if expected is None:
         return after is None
     trip_id = reads[expected.trip]["trip_id"]
@@ -744,6 +778,16 @@ TOLD = (
 )
 
 
+def ended_by_a_later_entry(entry: Mapping) -> bool:
+    """Whether an entry is the record of a choice ended by the entry after it, which comes
+    first in the activation of a later customer-facing entry."""
+    return entry.get("record_type") == "choice_ended" and entry.get("cause") == "later_entry"
+
+
+def endings(entries: Sequence[Mapping]) -> list[Mapping]:
+    return [entry for entry in entries if ended_by_a_later_entry(entry)]
+
+
 def invariants(run: Mapping) -> list[str]:
     """Every failure of the run's invariants, read from fields alone: the stored entries
     (`rows`), the published events (`events`), the turns played with the selection held before
@@ -755,16 +799,21 @@ def invariants(run: Mapping) -> list[str]:
     1. Every message of the customer is answered by its turn's entries, but for a measured turn
        recorded as ended: each announced by one `ChatFrontDeskSent` of its own kind, and either
        one of them the model's words (an `agent` entry) and none the record of the turn failed,
-       or the record of the turn failed alone, never beside another entry. Every
+       or the record of the turn failed beside no entry but the record of a choice ended by it
+       (`later_entry`). Every
        request published by a staging tool of the turn has one `sent` item on the turn's
        `agent` entry naming its event, and every item its published event; every choice
        published has one record of the choice sent naming it, and every such record its event.
     2. Every fact of another desk published, each in the workflow of a stored message, is told
-       by exactly one record, a record of the fact received naming the fact's type and id.
+       by exactly one record of the fact received naming the fact's type and id, beside no
+       entry but the record of a choice ended by it (`later_entry`).
     3. Every selection held names a record of the choice awaiting that option.
-    4. A request for a selection names the selection held before its turn, restated before the
+    4. Every record of a choice awaiting is followed by exactly one record sending or ending it
+       (naming its `seq`), or is the record of the selection held after the run, followed by
+       none.
+    5. A request for a selection names the selection held before its turn, restated before the
        turn's own message, and its turn calls no `propose_selection` before the call staging it.
-    5. Every request to a model opens with the customer's words and pairs each call with its
+    6. Every request to a model opens with the customer's words and pairs each call with its
        result.
     """
     rows = {row["seq"]: row for row in run.get("rows", [])}
@@ -795,8 +844,12 @@ def invariants(run: Mapping) -> list[str]:
             failed.append(f"the turn of message {seq} announced an entry not stored as such")
             continue
         words = [entry for entry in entries if entry["kind"] == "agent"]
-        types = [entry.get("record_type") for entry in entries if entry["kind"] == "record"]
-        if "turn_failed" in types and len(entries) > 1:
+        types = [
+            entry.get("record_type")
+            for entry in entries
+            if entry["kind"] == "record" and not ended_by_a_later_entry(entry)
+        ]
+        if "turn_failed" in types and len(entries) - len(endings(entries)) > 1:
             failed.append(
                 f"the turn of message {seq} stored the record of the turn failed beside the "
                 + ("model's words" if words else "other records")
@@ -826,10 +879,10 @@ def invariants(run: Mapping) -> list[str]:
             )
     for fact in [event for event in events if event["type"] in TOLD]:
         entries = entries_of([event for event in answering(fact["id"]) if event["type"] == SENT])
-        if entries is None or len(entries) != 1:
+        if entries is None or len(entries) - len(endings(entries)) != 1:
             failed.append(f"the fact {fact['type']} {fact['id']} has no one stored record")
             continue
-        (row,) = entries
+        (row,) = [entry for entry in entries if not ended_by_a_later_entry(entry)]
         named = (row.get("record_type"), row.get("event_type"), row.get("event_id"))
         if named != ("fact_received", fact["type"], fact["id"]):
             failed.append(f"the record telling {fact['type']} {fact['id']} names {named}")
@@ -847,6 +900,25 @@ def invariants(run: Mapping) -> list[str]:
             failed.append(
                 f"the selection held {restating[1:]} names message "
                 f"{selection['restatement_seq']}, no record of that choice awaiting"
+            )
+    held_last = (run.get("held_after") or {}).get("restatement_seq")
+    closing = Counter(
+        row.get("awaiting_seq")
+        for row in rows.values()
+        if row.get("record_type") in ("choice_sent", "choice_ended")
+    )
+    for seq, row in sorted(rows.items()):
+        if row.get("record_type") != "choice_awaiting":
+            continue
+        if seq == held_last and closing[seq]:
+            failed.append(
+                f"the record of the choice awaiting {seq} is held and followed by "
+                f"{closing[seq]} records sending or ending it"
+            )
+        elif seq != held_last and closing[seq] != 1:
+            failed.append(
+                f"the record of the choice awaiting {seq} is followed by {closing[seq]} records "
+                "sending or ending it"
             )
     by_seq = {turn["seq"]: turn for turn in run.get("played", [])}
     for received in [event for event in events if event["type"] == RECEIVED]:

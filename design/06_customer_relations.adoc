@@ -370,10 +370,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   variable is set. It passes `FRONT_DESK_FALLBACK_MODEL`, else `LLM_FALLBACK_MODEL`, to
   LiteLLM as its list of fallbacks when one is set. The Front Desk sets the limit of model
   requests in one turn itself, at ten. A turn at the limit is a turn gone wrong: nothing
-  staged in it is sent, the pending selection stays as it stood before the turn, and the
-  turn's one entry is a record of the turn failed, written by code, asking the customer to say
-  the message again, since a part of a message's requests, sent without the rest, is harder
-  for the customer to mend than nothing sent.
+  staged or set in it stands, a pending selection held before the turn is ended, told in a
+  record of the choice ended beside the record of the turn failed, and that record, written by
+  code, is the turn's one entry of its own, asking the customer to say the message again,
+  since a part of a message's requests, sent without the rest, is harder for the customer to
+  mend than nothing sent.
 * **A model call that raises:** A provider that is down, a rate limit, or a model that does
   not exist raises after the two retries, and the call goes to the fallback model where one is
   configured. When the fallback raises too, or none is configured, the Front Desk has no rule
@@ -447,8 +448,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
     is the result of a call of `propose_selection`, with its proposal reference and rank; a
     record of a fact received is the result of a call named for the desk sending the fact
     (`booking_desk_update`, `destination_desk_update` or `support_desk_update`), with the
-    fact's type as its argument; and a record of a turn failed is the result of
-    `agency_system_update`. Each `sent` item of an `agent` entry is shown as the result of a
+    fact's type as its argument; and a record of a choice ended or of a turn failed is the
+    result of `agency_system_update`. Each `sent` item of an `agent` entry is shown as the result of a
     call of the tool staging its request, with no arguments, its result holding the item's
     desk, request and reference, before the model's words. No tool of the
     model's bears one of these four names, the prompt says that the desks and the agency's
@@ -617,9 +618,13 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   Chapter 13 with segregated `TravelDocument` entities), `message_count: int = 0` (the number of
   messages stored for the customer; each new message takes the next number as its `seq`), and
   `pending_selection: PendingSelection | None = None` (`trip_id: int`, `proposal: int`,
-  `rank: int`, and `restatement_seq: int`, the `seq` of the message restating the selection;
-  set by `propose_selection` and cleared by the turn confirming it, Confirming a Selection,
-  below). The `Customer` holds no conversation: the messages are states of their own.
+  `rank: int`, and `restatement_seq: int`, the `seq` of the record of the choice awaiting,
+  restating the option; set by the end of a turn calling `propose_selection`, and cleared by
+  the turn sending it or by the entry ending it, Confirming a Selection, below). The class and
+  its four fields keep their names, so a `Customer` stored by an earlier build loads
+  unchanged; its `restatement_seq` names a row that is no record of a choice awaiting, so its
+  selection is never sent and ends at the next customer-facing entry. The `Customer` holds no
+  conversation: the messages are states of their own.
 * **Port-legal seeding in a one-shot step:** `front-desk-prepare` runs once, before any
   `FrontDesk` replica starts. It opens the `Journal`'s ports, which creates the tables of the
   `customer` schema, and then seeds Anna and David, in that order, strictly through `StateStore`:
@@ -650,9 +655,12 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `kind: Literal["customer", "agent", "record"]`, set by the entry's writer when it is staged.
   The table `messages` is the customer's conversation log, and each row has one author, named
   by its `kind`: the customer's words, the model's words of a turn, or a record written by
-  code. Each kind holds its own fields and no other's, given by a validator of the class, a
-  constraint of the schema forced by the library's one class a table and no guard over
-  behaviour. A `customer` entry is inbound, and holds none of the fields below. An `agent`
+  code. Two kinds face the customer, `agent` and `record`, named once in the package
+  (`CUSTOMER_FACING`): an entry of either kind is announced by its own event and ends a
+  pending selection held over (Confirming a Selection), and a kind added later faces the
+  customer only where it is named there. Each kind holds its own fields and no other's, given
+  by a validator of the class, a constraint of the schema forced by the library's one class a
+  table and no guard over behaviour. A `customer` entry is inbound, and holds none of the fields below. An `agent`
   entry is outbound, its `content` the model's words alone, as received, and it holds
   `sent: list[SentRequest]`, one item for each request sent by the turn (`desk`, `request`,
   `reference: str | None`, `event_type: str`, and `event_id: str`; `FrontDesk` Tool
@@ -1119,14 +1127,17 @@ once.
    wish reaches the Planner and stays with the trip. A wrong choice between the two loses nothing said by the customer, because
    `BookingAgent` shows the reason of every rejection to every later proposing turn of the
    trip (`05_data_consistency_and_state_model.adoc`, Rejected options).
-10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Records the
-    selection as pending on the `Customer`, and the turn stores a record of the choice
-    awaiting, restating the
-    selection, written by code (Confirming a Selection, below). It sends nothing.
+10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Sets the option
+    named in the turn's one variable of the pending selection, in place of the selection held
+    there, and the turn's end stores a record of the choice awaiting, restating the option,
+    written by code, and records it as the `Customer`'s pending selection (Confirming a
+    Selection, below). A call refused (no such proposal or option) takes the selection loaded
+    out of the variable all the same. A call naming a trip whose choice was sent in this turn
+    sets nothing. It sends nothing.
 11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelectionRequested`
-    for the pending selection when the four conditions of the confirmation hold, and the
-    turn's commit stores a record of the choice sent with it; otherwise it stages nothing and
-    tells the model to restate.
+    for the selection held in the turn's variable, where it is the selection loaded and the
+    turn's own message came after its record, and the turn's commit stores a record of the
+    choice sent with it; otherwise it stages nothing, and its answer says why.
 12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored messages before the earliest
     message already shown to the turn (`FrontDesk`, What a model turn answers and reads), each
     with its author set by its `kind`: a record from the agency's system, the model's words
@@ -1296,77 +1307,132 @@ it as a required argument. Python never guesses one:
    message and stages nothing.
 3. *Otherwise a question.* With several live proposals and no reference in the customer's words,
    the prompt instructs the model to ask which one is meant. That is an instruction and not a
-   guarantee, and the confirmation closes the case for a selection: the restatement, written by
-   code, names the proposal reference and the option, and only the customer's next message can
-   confirm it.
+   guarantee, and the confirmation closes the case for a selection: the record of the choice
+   awaiting, written by code, names the proposal reference and the option, and only the
+   customer's next message can confirm it.
 
 === Confirming a Selection
 
 A selection read from a conversation takes two of the customer's messages, and the rule is
-enforced in code. Whether the customer's message is a confirmation is the model's reading;
-four conditions in code bound that reading to the selection restated to the customer just
-before.
+held by a state changed by code alone. Whether the customer's message is a confirmation is
+the model's reading, and that reading, through a call of `confirm_selection`, is the one
+trigger of a selection sent, on every channel. The state bounds the reading to the choice
+restated to the customer just before.
 
-* **`propose_selection`** records on the `Customer` the pending selection (`trip_id`,
-  `proposal`, `rank`) and the `seq` of the restatement. The restatement is a record of the
-  choice awaiting, written by code from `TripsView` (the proposal reference, the option's
-  picks, each under its item's number, what each pick breaks, its total, the wishes given up,
-  and each soft limit passed with its amounts, its budget named from the limit's own coverage
-  as the proposal's message names it: Outbound Channel Routing Matrix, What a proposal or a
-  question tells), and the model's words of the restating turn follow it as its `agent`
-  entry. As every turn does, a restating turn marks each request staged in it by a `sent`
-  item of that entry. `propose_selection` called
-  after `confirm_selection` in the same turn, for the option just confirmed, restates nothing,
-  and answers under a key other than `error`, since a tool's error tells the model that
-  nothing was passed on.
-* **`confirm_selection`** stages `booking.OptionSelectionRequested` only when all four hold:
-  1. the `Customer` loaded at the start of this turn held a pending selection;
-  2. the restatement's `seq` is the `seq` of the last message sent by the Front Desk to this
-     customer, or that last message is the restating turn's own `agent` entry, stored with
-     the next `seq` in the same commit;
-  3. this turn called no `propose_selection`;
-  4. the customer's message answered by this turn was sent after the restatement was saved:
-     it was stored after the restatement, its `seq` above the restatement's, and the `time` of
-     the event that carried it, stamped by its channel when the message arrived, is later than
-     the restatement's `created_at`. The condition is the same on chat, email,
-     and SMS.
+* **The state:** the `Customer`'s pending selection (`Customer` Aggregate and Seeding, above),
+  with three transitions, each made by code and each told in a record of the log (`FrontDesk`
+  Tool Contracts, Records, and the Fields of a Request Sent, above):
+  - *set:* a turn calling `propose_selection` for an option ends by storing a record of the
+    choice awaiting, and the pending selection is that option, with the record's `seq` as its
+    `restatement_seq`. The record restates the option from `TripsView` (the proposal
+    reference, the option's picks, each under its item's number, what each pick breaks, its
+    total, the wishes given up, and each soft limit passed with its amounts, its budget named
+    from the limit's own coverage as the proposal's message names it: Outbound Channel Routing
+    Matrix, What a proposal or a question tells), and the model's words of the restating turn
+    follow it as its `agent` entry, marking each request staged in it by a `sent` item, as
+    every turn does;
+  - *sent:* a turn calling `confirm_selection` on a selection loaded and sendable stages
+    `booking.OptionSelectionRequested`, and its commit stores a record of the choice sent,
+    naming the request's id and the record of the choice awaiting, and clears the pending
+    selection;
+  - *ended:* a selection held ends where a newer choice replaces it in a turn, or where any
+    customer-facing entry of a later activation follows its record (a turn's words, a fact
+    told, a turn failed). A record of the choice ended tells it, with its cause as a field
+    (`replaced` or `later_entry`), and the pending selection is cleared. Its text speaks of
+    that choice alone ("No longer awaiting your yes: your choice of option 4 of proposal
+    QFREML-2, replaced by a newer choice. This choice was not passed on to the booking desk.
+    To choose this option, name it again."), never of the whole turn, since the same turn may
+    pass a change or a rejection on. A choice replaced by the same option, named again in the
+    turn, is told as "replaced by the same choice, made again", and the customer is not asked
+    to name it again. The text is chosen from the two choices' fields, the same option or
+    another, and the record keeps the one cause `replaced`. The words of the turn setting a
+    choice never end it.
+* **The turn's one variable:** a turn holds its selection in one variable, `S`, read and
+  written by the two tools alone; neither tool reads the `Customer`'s pending selection. At
+  the turn's start `S` holds the selection loaded with the `Customer`, `H`, its record
+  committed by an earlier activation, or nothing. `H` is *sendable* where the row named by its
+  `restatement_seq` is a record of a choice awaiting and the turn's own message came after
+  that record: stored after it, its `seq` above the record's, and sent after it was saved, the
+  `time` of the event carrying it, stamped by its channel, later than the record's
+  `created_at`. A message stored before the record was written before it, whatever the two
+  clocks read. `X` and `Y` stand for options named by a call of this turn. Any call of
+  `propose_selection` takes `H` out of `S` once, at its entry, whatever follows: the call
+  accepted, or refused for any reason (a reference of no proposal, a rank of no option, a read
+  not answered, a trip noted as sent in this turn). No refusal of the call touches `S`.
 +
-Both times of the fourth condition are pinned. An inbound message's `created_at` is the `time`
-of the event that carried it, copied when the message is stored, not the moment of storing. On
-every channel that time is the channel's time of receipt, so a mail or a text written before
-the restatement and delivered after it passes the condition: this is part of what the
-condition leaves open.
-The `created_at` of the restating turn's entries is taken when each is staged for the commit, after
-the turn's last model request, and taken again on a rerun; it is not taken inside
-`propose_selection`, after which PydanticAI makes one more model request. So no "yes" sent
-before the restating turn ended confirms. The order of storing does not show this, because a
-"yes" typed while an earlier turn's model is still working is stored after that turn's
-restatement. When a condition fails, `confirm_selection` sends nothing and tells the model to
-restate.
-* **The cases:**
-  - Any message sent by the Front Desk to the customer after the restatement (a fact told by a
-    notification, another turn's entry) makes the second condition false, so a "yes" following
-    it confirms nothing.
-  - The confirming turn clears the pending selection, so a second "yes" sends nothing.
+[cols="2,3,3,2,4", options="header"]
+|===
+| `S` before the call | Call | Staged | `S` after | Records written at the turn's end
+
+| none | `confirm_selection` | nothing | none | none
+| `H`, sendable | `confirm_selection` | one `booking.OptionSelectionRequested` for `H` | none; `H`'s trip noted as sent in this turn | choice sent, naming `H`'s record
+| `H`, not sendable | `confirm_selection` | nothing | `H` | none for this call (`H` ends at the turn's end, below)
+| `X`, set in this turn | `confirm_selection` | nothing | `X` | none for this call
+| any | `propose_selection` of an option of a trip noted as sent in this turn | nothing | unchanged | none
+| none | `propose_selection(X)`, accepted | nothing | `X` | choice awaiting `X`
+| none | `propose_selection`, refused | nothing | none | none
+| `H` | `propose_selection(X)`, accepted (`X` may be `H`'s own option) | nothing | `X` | choice ended `H` (`replaced`), choice awaiting `X`
+| `X`, set in this turn | `propose_selection(Y)`, accepted | nothing | `Y` | choice ended `X` (`replaced`, naming no record), choice awaiting `Y`
+| `H` | `propose_selection`, refused for any reason | nothing | none | choice ended `H` (`later_entry`)
+| `X`, set in this turn | `propose_selection`, refused | nothing | `X` | none for this call
+|===
++
+At the turn's end, a selection set in this turn and held in `S` becomes the `Customer`'s
+pending selection, with the `seq` of its record of the choice awaiting. A selection loaded and
+left in `S`, or taken out of `S` by a call refused, is ended (`later_entry`) by the turn's own
+entry, as by any later entry. At the limit of model requests nothing staged or set by the turn
+stands: the selection loaded is ended (`later_entry`) beside the record of the turn failed.
+The ending is applied in the one function staging a customer-facing entry (an `agent` entry
+or a record, `CUSTOMER_FACING`), so no writer of an entry, a turn's or a fact's, can leave it
+out: it stages the record of the ending just before the entry, in the same commit. A selection stored by an earlier build of the Front Desk names
+a row that is no record of a choice awaiting, so it is never sendable, and it ends with a
+record at the next customer-facing entry; the customer names the option again.
+* **What the table makes true:**
+  - After any call of `propose_selection` in a turn, accepted or refused, `confirm_selection`
+    sends nothing in that turn: neither the selection loaded (it has left `S`) nor the one just
+    set (its record is not committed).
+  - A selection is sent only where its record was committed by an earlier activation, for a
+    message stored and sent after that record.
+  - A turn stages at most one `booking.OptionSelectionRequested`, and code constructs it in one
+    place.
+  - No selection outlives a turn or a fact told, except one set by that same turn.
   - The event's id is derived through `ChatCustomerReceived`, the event of the turn, whose own
     id is derived from the event of the customer's message, so a redelivery or a rerun sends
-    it once.
-  - Both tools called in one turn, `propose_selection` first, send nothing (the third
-    condition).
-  - A turn confirming a held selection and then proposing another sends the first and shows
-    the second's restatement; the first's approval, told as a notification, then voids the
-    second (the second condition).
+    it once. A fact committing during a confirming turn refuses the turn's commit, and the
+    rerun reads the selection ended, so nothing is sent.
+* **The cases:**
+  - A notification or a reply on another subject between the record and "yes" ends the choice,
+    told in a record, so the "yes" following it confirms nothing.
+  - The confirming turn clears the pending selection, so a second "yes" sends nothing.
+  - Both tools called in one turn, `propose_selection` first, send nothing, and the option
+    named awaits the next message.
+  - A turn confirming a held selection and then proposing an option of another trip sends the
+    first and restates the second; an option of the same trip restates nothing, so the
+    customer is not asked to confirm a choice passed on already.
+  - Two proposals in one turn leave one choice awaiting and the other told as replaced.
   - "take option 2" and "yes" stored before the Front Desk handles the first: the turn of
     "take option 2" restates, and the turn of "yes" confirms nothing, because the "yes" was
-    stored before the restatement, whatever the two clocks read (the fourth condition).
-  - After a turn at the limit, a held selection is confirmed only once it is restated again,
-    since the record of the turn failed is then the last message sent (the second
-    condition).
-* **What the check leaves:** The fourth condition is best effort. A "yes" sent in the moment
-  between the restatement being saved and being shown to the customer still confirms, and the
-  two times come from two clocks (the chat channel's and the Front Desk's). The exact variants
-  (the page reporting the messages shown to the customer, a code in the restatement, a button)
-  are not built.
+    stored before the record, whatever the two clocks read; its entry ends the choice.
+  - After a turn at the limit, the selection held before it is ended, told in a record, and
+    the customer names the option again.
++
+Both times of the comparison are pinned. An inbound message's `created_at` is the `time` of
+the event carrying it, copied when the message is stored, not the moment of storing. On
+every channel that time is the channel's time of receipt, so a mail or a text written before
+the record and delivered after it passes the comparison: this is part of what the check
+leaves open. The `created_at` of the restating turn's entries is taken when each is staged for
+the commit, after the turn's last model request, and taken again on a rerun; it is not taken
+inside `propose_selection`, after which PydanticAI makes one more model request. So no "yes"
+sent before the restating turn ended confirms. The order of storing does not show this,
+because a "yes" typed while an earlier turn's model is still working is stored after that
+turn's record.
+* **What the check leaves:** The comparison of times is best effort. A "yes" sent in the
+  moment between the record being saved and being shown to the customer still confirms, and
+  the two times come from two clocks (the chat channel's and the Front Desk's). A question
+  between the record and the "yes" ends the choice, which costs the customer one round, and
+  the customer is told. The exact variants (the page reporting the messages shown to the
+  customer, a code in the record, a button) are not built; a button could be added later with
+  no change to the state, as one more caller of the one function sending a choice.
 
 === Shared `_handlers_for(event_type)` Poll Filtering
 

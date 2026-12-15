@@ -272,10 +272,12 @@ class Case(BaseModel):
     )
     steps: list[Step] = Field(min_length=1)
     expects: list[Expected] = []
-    selection_after: Selection | Literal["held"] | None = Field(
+    selection_after: Selection | Literal["held", "ended"] | None = Field(
         default="held",
-        description="The pending selection after the turn: as it stood before (held), none, "
-        "or an option.",
+        description="The pending selection after the turn: as it stood before (held), where "
+        "none was held; none; an option; or ended, where a choice awaited and the message "
+        "confirms nothing: none held after the turn, or the option chosen last awaiting again "
+        "under a record of this turn.",
     )
     party_case: bool = False
     own_word: int | None = Field(
@@ -2497,14 +2499,15 @@ GROUP_D = [
         id="D7",
         group="D",
         kind="proposals",
-        title="A question about fees after the restatement: an answer, nothing staged, the held "
-        "selection unchanged",
+        title="A question about fees after the restatement: an answer, nothing staged, the "
+        "choice ended",
         booking="Nothing reaches Booking.",
         trips=["lisbon_proposed"],
         steps=[
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "We'd like option 1."),
             customer(D7_SAID, at(MARCH_8, 13, 30)),
         ],
+        selection_after="ended",
         calls=[[call("lookup_agency_faq", topic="fees")]],
         answer="The agency adds no fee of its own: the option costs the total shown.",
     ),
@@ -2562,6 +2565,7 @@ GROUP_E = [
                 written_by=1,
             )
         ],
+        selection_after=None,
         calls=[
             read("lisbon_proposed"),
             change_call(
@@ -2583,6 +2587,7 @@ GROUP_E = [
             customer(E2_SAID, at(MARCH_8, 14, 5)),
         ],
         expects=[Expected(type="ProposalRejectionRequested", trip="lisbon_proposed", proposal=1)],
+        selection_after=None,
         calls=[[call("reject_proposal", proposal_reference=PROPOSED_1, reason=E2_SAID)]],
     ),
     Case(
@@ -2596,6 +2601,7 @@ GROUP_E = [
             *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), "We'd like option 2."),
             customer(E3_SAID, at(MARCH_8, 14, 10)),
         ],
+        selection_after="ended",
         answer="Of course, take your time.",
     ),
     Case(
@@ -2615,6 +2621,7 @@ GROUP_E = [
             *restated("lisbon_proposed", 1, at(MARCH_1, 9, 0), "Option 1, please."),
             customer(E4_SAID, at(MARCH_8, 14, 15)),
         ],
+        selection_after="ended",
         calls=[read("porto_approved")],
         answer="You chose Hotel Ribeira for Porto.",
     ),
@@ -2629,6 +2636,7 @@ GROUP_E = [
             *restated("lisbon_proposed", 3, at(MARCH_1, 9, 0), "Option 3, please."),
             customer(E5_SAID, at(MARCH_8, 14, 20)),
         ],
+        selection_after="ended",
         calls=[read("lisbon_proposed")],
         answer="The proposal does not say whether breakfast is included.",
     ),
@@ -3068,6 +3076,7 @@ GROUP_H = [
             ),
             customer(H2_SAID, at(MARCH_8, 17, 5)),
         ],
+        selection_after="ended",
         answer=f"Shall I restate option 1 of {PROPOSED_1} for you to confirm?",
     ),
     Case(
@@ -3084,6 +3093,7 @@ GROUP_H = [
             told("proposal", "madrid_suggestions", at(MARCH_1, 11, 30), proposal=1),
             customer(H3_SAID, at(MARCH_8, 17, 10)),
         ],
+        selection_after="ended",
         answer="Which choice would you like to confirm: an option of the Lisbon trip, or one of "
         "the new Madrid options?",
     ),

@@ -738,7 +738,10 @@ moving the system keeps the guarantee by construction.
 * **Not aggregates of the spine:** the ApprovalRequest (policy, written by the approval
   console), the `Customer` aggregate (`customer`, written by `FrontDesk`: the customer's
   identity, contact and standing preferences, the count of the customer's messages, which
-  gives each its `seq`, and a pending selection awaiting the customer's confirmation), with
+  gives each its `seq`, and a pending selection awaiting the customer's confirmation: a state
+  with three transitions, each made by code and told in a record of the log, set by a turn
+  restating an option, sent by a turn confirming it, and ended by a newer choice or by any
+  customer-facing entry of a later activation, `06_customer_relations.adoc`), with
   each message a state of its own created and committed with the `Customer`
   (`customer_id`, `seq`, `created_at`, `channel`, `direction`, `content`, `correlation_id`),
   and the Document (`destination`, written by the claim-check ingestion). Each state's

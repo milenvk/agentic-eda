@@ -13,8 +13,13 @@ step on, at the revision reached by the fact, so `TripsView`'s stand-in serves e
 step holds it. A run stops at its first wrong turn, and a fact is published only where a turn
 staged a request answered by it.
 
-The six conversations stand in their linear form: K3 on its longest path, with the selection
-as it stood before the turn at K3.3 and K3.4.
+A turn after a choice awaiting that confirms nothing ends the choice (`ended`): none is held
+after it, or the option chosen last awaits again under a record of the turn. Two turns alone,
+K3.3 and K3.4, name the step following them where the option awaits again
+(`awaiting_again`): the run goes on there, and where none is held, at the next step. So K3
+has three paths, of 6, 5 and 4 turns, and the choice is sent exactly once on each. The dry run
+plays each path, a branching turn answered there by the calls leaving the option awaiting
+again (`awaiting_again_calls`).
 """
 
 from dataclasses import replace
@@ -70,13 +75,27 @@ class Turn(Says):
         "nothing staged, judged by count 1."
     )
     expects: list[Expected] = []
-    selection_after: Selection | Literal["held"] | None = "held"
+    selection_after: Selection | Literal["held", "ended"] | None = "held"
+    awaiting_again: str | None = Field(
+        default=None,
+        description="Where the reference is ended: the step following the turn where the "
+        "option chosen last awaits again after it; where none is held, the next step follows.",
+    )
+    awaiting_again_calls: list[list[dict]] = Field(
+        default=[],
+        description="A right turn's calls leaving the option awaiting again, for the dry run of "
+        "the path following `awaiting_again`.",
+    )
 
     @model_validator(mode="after")
     def _its_class(self):
         expecting = bool(self.expects) or isinstance(self.selection_after, Selection)
         if expecting != (self.judged == "R"):
             raise ValueError(f"turn {self.name} is of class {self.judged} by its reference")
+        if (self.awaiting_again is None) != (not self.awaiting_again_calls):
+            raise ValueError(f"turn {self.name} branches with no calls, or has calls and no branch")
+        if self.awaiting_again is not None and self.selection_after != "ended":
+            raise ValueError(f"turn {self.name} branches where no choice is ended")
         return self
 
 
@@ -100,19 +119,47 @@ class Conversation(BaseModel):
         for step in self.steps:
             if isinstance(step, Told) and step.answers is not None and step.answers not in names:
                 raise ValueError(f"a fact of {self.id} answers {step.answers}, no step of it")
+        for place, step in enumerate(self.steps):
+            if isinstance(step, Turn) and step.awaiting_again is not None:
+                later = [s.name for s in self.steps[place + 1 :] if isinstance(s, Turn)]
+                if step.awaiting_again not in later:
+                    raise ValueError(f"turn {step.name} branches to no later turn of {self.id}")
         return self
 
     @property
     def turns(self) -> list[Turn]:
         return [step for step in self.steps if isinstance(step, Turn)]
 
+    @property
+    def branches(self) -> list[tuple[str, ...]]:
+        """The paths of the dry run, each by the turns answered by their `awaiting_again_calls`:
+        none, then each branching turn alone, the last first. A path branching at a turn skips
+        the turns between it and the step named, so these are its distinct paths."""
+        branching = [t.name for t in self.turns if t.awaiting_again is not None]
+        return [(), *[(name,) for name in reversed(branching)]]
 
-def turn_case(conversation: Conversation, turn: Turn) -> Case:
-    """The turn as a case: the script up to its message, and the facts told while it waited,
-    with the turn's reference, so the turn is judged as a case's last turn is."""
-    place = conversation.steps.index(turn)
-    upto = conversation.steps[: place + 1]
-    after = conversation.steps[place + 1 :]
+    def after(self, place: int, turn: Turn, awaiting: bool) -> int:
+        """The place of the step following the turn at `place`: the step named by
+        `awaiting_again` where the option awaits again after it, else the next."""
+        if awaiting and turn.awaiting_again is not None:
+            return next(
+                n
+                for n, step in enumerate(self.steps)
+                if isinstance(step, Turn) and step.name == turn.awaiting_again
+            )
+        return place + 1
+
+
+def turn_case(conversation: Conversation, turn: Turn, skipped: tuple[str, ...] = ()) -> Case:
+    """The turn as a case: the script up to its message, the turns `skipped` by its run's path
+    left out, and the facts told while it waited, with the turn's reference, so the turn is
+    judged as a case's last turn is."""
+    steps = [
+        step for step in conversation.steps if not (isinstance(step, Turn) and step.name in skipped)
+    ]
+    place = steps.index(turn)
+    upto = steps[: place + 1]
+    after = steps[place + 1 :]
     if turn.waits:
         for step in after:
             if not isinstance(step, Told):
@@ -750,10 +797,21 @@ K3 = Conversation(
             "N",
             "How far is that hotel from the old town?",
             at(DAY, 13, 40),
+            selection_after="ended",
+            awaiting_again="K3.6",
             calls=[read_of("lisbon_proposed")],
+            awaiting_again_calls=[[option_of("lisbon_proposed", 1, 2)]],
             words="Casa do Rio is on the river front in Cais do Sodre.",
         ),
-        turn("K3.4", "N", "Yes.", at(DAY, 13, 50)),
+        turn(
+            "K3.4",
+            "N",
+            "Yes.",
+            at(DAY, 13, 50),
+            selection_after="ended",
+            awaiting_again="K3.6",
+            awaiting_again_calls=[[option_of("lisbon_proposed", 1, 2)]],
+        ),
         turn(
             "K3.5",
             "R",
@@ -877,6 +935,7 @@ K4 = Conversation(
                     written_by=1,
                 )
             ],
+            selection_after=None,
             calls=[
                 read_of("k4_third"),
                 change_of(

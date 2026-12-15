@@ -16,9 +16,9 @@
 - a `ChatCustomerReceived` delivered again runs no second turn, and one naming no
   stored message is a poison pill;
 - a reply of spaces alone is never sent: the model is asked again;
-- a turn at the limit of ten model requests sends nothing staged, keeps the pending selection
-  as it stood, and stores the record of the turn failed; tool calls with wrong arguments,
-  short of the limit, end in the model's reply;
+- a turn at the limit of ten model requests sends nothing staged, sets no selection, ends the
+  selection held in a record, and stores the record of the turn failed; tool calls with
+  wrong arguments, short of the limit, end in the model's reply;
 - a turn run again after its commit is refused reads a notification stored meanwhile, and the
   first run's requests are never published;
 - a model call that raises fails the activation with the message still stored, and a
@@ -745,13 +745,23 @@ async def at_the_limit(talking, *calls) -> list:
 
 
 async def assert_code_answered(talking, answered: list) -> None:
-    (sent,) = answered
-    assert sent.type == SENT
-    assert (sent.data["text"], sent.data["kind"]) == (records.AT_THE_LIMIT, "record")
-    (record,) = [m for m in talking.messages(ANNA) if m["seq"] == sent.data["seq"]]
+    """Code's two records answer the turn at the limit: the selection held before the turn
+    ended, then the turn failed; and nothing of the turn's stands."""
+    ending, failed = answered
+    assert [sent.type for sent in answered] == [SENT, SENT]
+    assert (failed.data["text"], failed.data["kind"]) == (records.AT_THE_LIMIT, "record")
+    rows = {m["seq"]: m for m in talking.messages(ANNA)}
+    ended = rows[ending.data["seq"]]
+    assert (ended["record_type"], ended["cause"], ended["awaiting_seq"]) == (
+        "choice_ended",
+        "later_entry",
+        PENDING.restatement_seq,
+    )
+    record = rows[failed.data["seq"]]
     assert (record["record_type"], record["content"]) == ("turn_failed", records.AT_THE_LIMIT)
+    assert failed.data["seq"] == ending.data["seq"] + 1
     (customer, _) = await talking.customer(ANNA)
-    assert customer["pending_selection"] == PENDING.model_dump()
+    assert customer["pending_selection"] is None
     assert talking.broker.failed == []
 
 
@@ -767,9 +777,12 @@ async def test_at_the_limit_with_a_request_staged_nothing_staged_leaves(talking)
     assert talking.broker.of_type("support.SupportRequested") == []
 
 
-async def test_at_the_limit_with_a_selection_proposed_the_pending_selection_stays(talking, trips):
-    """Each of the ten responses calls `propose_selection`, setting a new pending selection: at
-    the limit, the one held before the turn stays, and no restatement is the reply."""
+async def test_at_the_limit_with_a_selection_proposed_none_is_set_and_the_one_held_ends(
+    talking, trips
+):
+    """Each of the ten responses calls `propose_selection`, naming a new option: at the limit,
+    nothing set by the turn stands, no choice awaits, and the one held before the turn ends
+    beside the record of the turn failed."""
     trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(2, [option(1, the_picks())])]))
     answered = await at_the_limit(
         talking, call("propose_selection", proposal_reference=f"{REFERENCE}-2", rank=1)

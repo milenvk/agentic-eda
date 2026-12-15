@@ -167,6 +167,8 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     assert rows[restatement["data"]["seq"]]["record_type"] == "choice_awaiting"
     (chosen,) = confirmed.records()
     assert rows[chosen["data"]["seq"]]["event_id"] == selection["id"]
+    assert rows[chosen["data"]["seq"]]["awaiting_seq"] == restatement["data"]["seq"]
+    assert not any(row.get("record_type") == "choice_ended" for row in rows.values())
     assert all(stored[seq] == frame for seq, frame in frames.items())
     assert not any("event" in key for entry in stored.values() for key in entry)
     assert not any("event" in str(frame) for frame in frames.values())

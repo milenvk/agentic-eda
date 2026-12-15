@@ -36,6 +36,11 @@ RecordType = Literal[
     "fact_received", "choice_awaiting", "choice_sent", "choice_ended", "turn_failed"
 ]
 
+# The kinds of entry facing the customer: an entry of either is announced by an event of its
+# own and ends a pending selection held over (`turns.stage`). A kind added later faces the
+# customer only where it is named here.
+CUSTOMER_FACING = frozenset({"agent", "record"})
+
 # Code's label for each source of a quoted part, in a record's whole text.
 LABELS = {
     "booking_desk": "From the booking desk",

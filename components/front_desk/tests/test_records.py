@@ -43,6 +43,7 @@ from facts import (
     everything,
 )
 from front_desk import agent, records, selection
+from front_desk.customer import PendingSelection
 from front_desk.messages import Message, Part, SentRequest
 from pydantic import BaseModel, TypeAdapter, ValidationError
 from scripted import call
@@ -54,7 +55,6 @@ from travel_agency.event_types import (
 from travel_agency.events import customer
 from travel_agency.events.booking import (
     BrokenLimit,
-    OptionSelectionRequested,
     Party,
     ProposalRejectionRequested,
     TripChangeRequested,
@@ -548,7 +548,11 @@ WRITERS = {
     "fact_received": {"fact": EventContract, "event_id": str, "return": dict},
     "choice_awaiting": {"restated": selection.Restated, "return": dict},
     "choice_sent": {
-        "request": OptionSelectionRequested, "event_id": str, "awaiting_seq": int, "return": dict
+        "chosen": PendingSelection, "event_id": str, "awaiting_seq": int, "return": dict
+    },
+    "choice_ended": {
+        "choice": PendingSelection | selection.Restated, "cause": records.Cause,
+        "awaiting_seq": int | None, "by": selection.Restated | None, "return": dict
     },
     "turn_failed": {"return": dict},
     "sent_item": {"request": EventContract, "event_id": str, "taken": bool, "return": SentRequest},
@@ -687,8 +691,9 @@ async def test_a_turn_at_the_limit_stores_a_record_of_the_turn_failed_alone(talk
 async def test_one_chat_front_desk_sent_for_each_customer_facing_row_and_none_for_another(
     talking, trips
 ):
-    """Over a message, a restating turn passing a request on, and a fact told: each outbound
-    row has its own event, under its `seq` and its kind, and a customer's row has none."""
+    """Over a message, a restating turn passing a request on, and a fact told, ending the choice:
+    each outbound row has its own event, under its `seq` and its kind, and a customer's row has
+    none."""
     trips.add(ANNA, TRIP_ID, a_trip())
     support = call("request_support", summary="A refund", details="The stay was cancelled.")
     restating = call("propose_selection", proposal_reference=FIRST, rank=1)
@@ -700,7 +705,8 @@ async def test_one_chat_front_desk_sent_for_each_customer_facing_row_and_none_fo
     announced = sorted((e.data["seq"], e.data["kind"]) for e in talking.broker.of_type(SENT))
     outbound = [(row["seq"], row["kind"]) for row in rows if row["direction"] == "outbound"]
     assert announced == outbound
-    assert [row["kind"] for row in rows] == ["customer", "record", "agent", "record"]
+    assert [row["kind"] for row in rows] == ["customer", "record", "agent", "record", "record"]
+    assert [row.get("record_type") for row in rows[3:]] == ["choice_ended", "fact_received"]
     for event in talking.broker.of_type(SENT):
         (row,) = [row for row in rows if row["seq"] == event.data["seq"]]
         assert event.data["text"] == row["content"]

@@ -114,9 +114,23 @@ def one(event_type: str, what: str, **attributes) -> dict:
 
 
 def told(fact: dict) -> dict:
-    """The `ChatFrontDeskSent` telling a fact, waited for: its one record."""
-    what = f"{fact['type']} {fact['id']}"
-    return one(event_types.CHAT_FRONT_DESK_SENT, what, causationid=fact["id"])
+    """The `ChatFrontDeskSent` of the record telling a fact, waited for: the fact's activation
+    stages it after the record of a choice ended by it, if one was held, and that record has
+    its own event."""
+    what = f"{event_types.CHAT_FRONT_DESK_SENT} for {fact['type']} {fact['id']}"
+
+    def found():
+        each = events(event_types.CHAT_FRONT_DESK_SENT, causationid=fact["id"])
+        if not each:
+            return None
+        rows = {m["seq"]: m for m, _ in messages_of(each[0]["data"]["customer_id"])}
+        telling = [
+            e for e in each if rows.get(e["data"]["seq"], {}).get("record_type") == "fact_received"
+        ]
+        assert len(telling) <= 1, f"{len(telling)} records of {what}"
+        return telling[0] if telling else None
+
+    return waited(found, what)
 
 
 def words(received: dict, what: str) -> dict:
@@ -177,6 +191,17 @@ def exchange(chat: Chat, text: str, *facts: str) -> Exchange:
     return Exchange(text, posted, received, reply).then(*facts)
 
 
+def record_of(stored: dict, told_event: dict) -> dict:
+    """The stored row of an entry announced, or nothing where none is stored."""
+    return stored.get(told_event["data"]["customer_id"], {}).get(told_event["data"]["seq"], {})
+
+
+def an_ending(row: dict) -> bool:
+    """Whether a row is the record of a choice ended by a later entry, staged by the entry's
+    activation just before the entry."""
+    return row.get("record_type") == "choice_ended" and row.get("cause") == "later_entry"
+
+
 # --- the stores, and TripsView
 
 
@@ -227,9 +252,10 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
 
     Every `ChatCustomerSent`, counted once by its event's id, has one inbound message, and its
     turn either one entry of the model's words beside its other records and no record of the
-    turn failed, or the record of the turn failed alone, never beside another entry; every fact
-    of the eight classes in a workflow begun by a stored message has one record and one
-    `ChatFrontDeskSent`; every `seq` of a customer occurs once, with no gap;
+    turn failed, or the record of the turn failed beside nothing but the record of a choice it
+    ended; every fact of the eight classes in a workflow begun by a stored message has one
+    record of the fact and one `ChatFrontDeskSent` for it, beside nothing but the record of a
+    choice it ended; every `seq` of a customer occurs once, with no gap;
     every row of `messages` stands at version 1; a customer's outbound entries stored are the
     ones told, by their `seq`, so an entry stored twice and told once is found; and each entry
     is told under its own `kind`."""
@@ -237,7 +263,6 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
     sent = events(event_types.CHAT_CUSTOMER_SENT)
     received = Counter(e["causationid"] for e in events(event_types.CHAT_CUSTOMER_RECEIVED))
     told_events = events(event_types.CHAT_FRONT_DESK_SENT)
-    by_cause = Counter(e["causationid"] for e in told_events)
     words_by_cause = Counter(
         e["causationid"] for e in told_events if e["data"].get("kind") == "agent"
     )
@@ -268,15 +293,11 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
         workflows.add(correlation)
         (receipt,) = events(event_types.CHAT_CUSTOMER_RECEIVED, causationid=message["id"])
         turn = [e for e in told_events if e["causationid"] == receipt["id"]]
-        failed = [
-            e
-            for e in turn
-            if stored[customer_id].get(e["data"]["seq"], {}).get("record_type") == "turn_failed"
-        ]
-        if failed and len(turn) > 1:
-            others = len(turn) - len(failed)
+        failed = [e for e in turn if record_of(stored, e).get("record_type") == "turn_failed"]
+        others = [e for e in turn if e not in failed and not an_ending(record_of(stored, e))]
+        if failed and others:
             breaches.append(
-                f"{message['id']}: the record of the turn failed beside {others} other entries"
+                f"{message['id']}: the record of the turn failed beside {len(others)} other entries"
             )
         elif not failed and words_by_cause[receipt["id"]] != 1:
             breaches.append(f"{message['id']}: {words_by_cause[receipt['id']]} entries of words")
@@ -284,8 +305,13 @@ def nothing_lost_and_nothing_told_twice() -> list[str]:
         for fact in events(event_type):
             if fact.get("correlationid") not in workflows:
                 continue
-            if by_cause[fact["id"]] != 1:
-                breaches.append(f"{event_type} {fact['id']}: told {by_cause[fact['id']]} times")
+            telling = [e for e in told_events if e["causationid"] == fact["id"]]
+            facts = [
+                e for e in telling if record_of(stored, e).get("record_type") == "fact_received"
+            ]
+            others = [e for e in telling if e not in facts and not an_ending(record_of(stored, e))]
+            if len(facts) != 1 or others:
+                breaches.append(f"{event_type} {fact['id']}: told {len(telling)} times")
     told_seqs = {}
     for e in events(event_types.CHAT_FRONT_DESK_SENT):
         told_seqs.setdefault(e["data"]["customer_id"], set()).add(e["data"]["seq"])

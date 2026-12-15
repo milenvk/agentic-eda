@@ -186,9 +186,11 @@ ch 5 (`06_customer_relations.adoc`).
    SMS, the Front Desk's model reads the customer's message and calls a tool; Python fills
    the customer, turns a trip reference and a proposal reference into the trip and the
    proposal's number, reads the revision from `TripsView`, and composes whole requirements
-   from typed deltas (`06_customer_relations.adoc`). A selection is restated first, and
-   `booking.OptionSelectionRequested` (`trip_id`, `customer_id`, `proposal`, `rank`) is sent only when the
-   customer's next message confirms it, under conditions enforced in code. A rejection is
+   from typed deltas (`06_customer_relations.adoc`). A selection is set first as the pending
+   selection, a state of the `Customer` changed by code alone, and restated in a record of the
+   choice awaiting; `booking.OptionSelectionRequested` (`trip_id`, `customer_id`, `proposal`, `rank`) is
+   sent only when the customer's next message confirms it on that state, and any later
+   customer-facing entry or a newer choice ends it, told in a record. A rejection is
    sent as `booking.ProposalRejectionRequested` (`proposal`, the customer's reason), and a change, or a
    suggestion taken, as `booking.TripChangeRequested` (the whole revised requirements,
    the revision read when they were composed, and the reason). In ch 3 the demo script writes

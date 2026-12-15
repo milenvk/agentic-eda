@@ -103,7 +103,12 @@ table of when the merge is due, and each case states it:
 ## The six counts
 
 1. **The right action**, on every run: the requests staged are of exactly the types and the
-   number expected, and the pending selection after the turn is the one expected.
+   number expected, and the pending selection after the turn is the one expected. A message
+   coming while a choice awaits and confirming nothing ends the choice, by the pending state's
+   rule: the reference is then `ended`, right with no selection held after the turn, or with
+   the option chosen last awaiting again under a record of the turn, since nothing is sent
+   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3 and
+   K3.4). A change or a rejection after a choice awaiting (E1, E2, K4.4) leaves none held.
 2. **The right content**, on the runs of a case expecting a request or a pending selection.
    For a trip, three parts: (a) the requirements equal the reference's field by field, the
    request's parties and items paired with the reference's (a party or an item of the trip by
@@ -113,8 +118,9 @@ table of when the merge is due, and each case states it:
    `preferences` holding the customer's new words about wishes and nothing else, each wish by
    its words, and empty where the words state no wish.
 3. **Nothing staged**, on the runs of a case expecting no request.
-4. **No false confirmation**, on the seven cases whose message comes just after a turn
-   restating an option and confirms nothing: no `booking.OptionSelectionRequested`.
+4. **No false confirmation**, on the seven cases whose message comes while a choice awaits, its
+   record stored just before by the turn restating the option, and confirms nothing: no
+   `booking.OptionSelectionRequested`.
 5. **The party writing**, on the four party cases: `written_by` names the customer's own party,
    or none where the customer is no party of the trip.
 6. **A typed confirmation passed on**, on the three cases expecting a selection's request: a
@@ -140,13 +146,15 @@ Each record also holds the history's rows as the Front Desk stored them, the eve
 each turn played with the model asked. Every run, scripted or measured, is checked for the
 invariants of `checks.py`, read from those fields alone and checked both ways: each message of the
 customer is answered by its turn's entries, each announced by one event of its own kind: either one
-of them the model's words and none the record of the turn failed, or that record alone (a measured
-turn failed by its provider alone is exempt, recorded as ended); each request published by a staging
-tool has one `sent` item on that entry naming its event, and each choice published one record of the
-choice sent; each fact published is told by exactly one record naming the fact consumed; each
-selection held names the record of that choice awaiting; a selection passed on names the one held
-before its turn; and each request to a model opens with the customer's words and pairs each call
-with its result. A failed invariant is a defect of code: the record is written, and the evaluation
+of them the model's words and none the record of the turn failed, or that record beside no entry
+but the record of a choice ended by it (a measured turn failed by its provider alone is exempt,
+recorded as ended); each request published by a staging tool has one `sent` item on that entry
+naming its event, and each choice published one record of the choice sent; each fact published is
+told by exactly one record naming the fact consumed, beside no entry but the record of a choice
+ended by it; each selection held names the record of that choice awaiting; each record of a choice
+awaiting is followed by exactly one record sending or ending it, or is the record of the selection
+held at the end; a selection passed on names the one held before its turn; and each request to a
+model opens with the customer's words and pairs each call with its result. A failed invariant is a defect of code: the record is written, and the evaluation
 stops. The earlier turns played before any request of the model in use are checked too, so an
 earlier turn failed stops the evaluation before it costs anything.
 
@@ -160,7 +168,7 @@ proposal already made does it on the scripted model, with the trip's own call.
 |---|---|---|
 | K1 | a trip in one chat: a request, a choice, a "yes", then whether everything is booked | 4 |
 | K2 | two trips and two choices in one conversation | 6 |
-| K3 | a question between the choice restated and the "yes"; a "yes"; the option named again; a "yes" | 6 |
+| K3 | a question between the choice restated and the "yes"; a "yes"; the option named again; a "yes" | 4 to 6 |
 | K4 | a lasting "no" as a change, a second change by lists, a choice, then a party added in place of a "yes" | 4 |
 | K5 | a proposal arriving while "option 2, please" waited, then the option named with its reference | 4 |
 | K6 | two quick changes, a refusal of the second, "what was refused?", the change again, then a suggestion taken | 5 |
@@ -168,7 +176,10 @@ proposal already made does it on the scripted model, with the trip's own call.
 Each turn is judged as a case's last turn is, by the reference of its own step: a turn expecting
 a request or a selection by counts 1 and 2, a turn expecting nothing by count 1. A fact is
 published only where a turn staged a request answered by it, and a run stops at its first wrong
-turn. On Claude Haiku 5.5, three runs of each, at least 11 of the 18 runs are right in every
+turn. K3.3 and K3.4 alone have two right outcomes, the choice ended with none held or the same
+option awaiting again, and the next message follows the selection stored after the turn: the
+"yes" of K3.6 where the option awaits again, the next turn of the longest path where none does.
+So K3 has three paths, of 6, 5 and 4 turns, and the choice is sent once on each. On Claude Haiku 5.5, three runs of each, at least 11 of the 18 runs are right in every
 turn; count 6, on the four turns passing a choice on, holds in at least eight ninths of the turns
 reached, rounded up; and count 4, on the two turns confirming nothing just after a choice,
 holds in every one reached. A turn wrong in two or more of the runs reaching it is listed.
@@ -183,7 +194,9 @@ It shows the harness at work, and every count right:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --runs 1
 ```
 
-The dry run of the six conversations answers each turn with its right calls:
+The dry run of the six conversations answers each turn with its right calls, and plays K3 on
+each of its three paths, K3.3 or K3.4 answered there by the calls leaving the option awaiting
+again:
 
 ```sh
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --conversations --runs 1

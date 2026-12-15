@@ -1590,8 +1590,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   a request passed on by a staging tool, later turns see records as results of calls and never
   as the model's own words, and no code reads the model's words; and from ch 7 it publishes
   `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
-  only after a restatement of the selection, written by code, and the customer's confirmation
-  in a later message, under four conditions checked in code; a change, a rejection, and a
+  only after a restatement of the selection, written by code in a record of the choice
+  awaiting, and the customer's confirmation in a later message, read by the model through
+  `confirm_selection` on the pending selection, a state set, sent and ended by code alone and
+  each change told in a record; a change, a rejection, and a
   suggestion taken are sent directly. It consumes booking's facts about its customers' trips
   (`TripCreated`, `TripRequestRejected`, `ProposalReady`, `ClarificationRequested`,
   `ItineraryApproved`, `TripActionRefused`), `destination.SuggestionPackReady`, and

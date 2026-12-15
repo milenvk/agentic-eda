@@ -9,8 +9,9 @@ turn. So the message is in the store before any model reads it, and a turn answe
 message only. A turn crossing into the booking context publishes one of booking's typed
 requests, written by the tools' code from the trip read in TripsView, so the Booking agent of
 chapter 3 reads no conversation and runs unchanged. A selection is restated by code and
-confirmed by the customer's next message, under conditions checked in code. Booking's facts
-come back to the customer under their own types, each told on the chat by code's own text.
+confirmed by the customer's next message, on a pending selection set, sent and ended by code
+alone, each change told in a record. Booking's facts come back to the customer under their own
+types, each told on the chat by code's own text.
 
 Components in play: Kafka, PostgreSQL, the chat channel
 ([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the
@@ -39,11 +40,11 @@ Where to read the code, in the chapter's order:
   twelve tools; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
   requirements of a new trip or of a change composed by code, and
-  [selection.py](../../components/front_desk/front_desk/selection.py), the restatement and
-  the four conditions of a confirmation.
+  [selection.py](../../components/front_desk/front_desk/selection.py), the pending selection:
+  the turn's one variable of it, and its three transitions, set, sent and ended.
 - [front_desk/records.py](../../components/front_desk/front_desk/records.py): the records
-  written by code (a fact told, a choice awaiting or sent, a turn at its limit) and the fields
-  of each request sent; with
+  written by code (a fact told, a choice awaiting, sent or ended, a turn at its limit) and the
+  fields of each request sent; with
   [notifications.py](../../components/front_desk/front_desk/notifications.py), code's text for
   each fact told to the customer, each free text of the fact a part of its own.
 - [prompts/front_desk.v1.md](../../components/front_desk/front_desk/prompts/front_desk.v1.md):
@@ -184,13 +185,15 @@ Observe in the watch terminal. What every run shows:
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5.
 5. Anna names an option of the proposal. The model calls `propose_selection`, and code stores a
-   record restating the option, with the sentence `Answer yes in your next message to pass
-   this choice on to the booking desk`, before the model's words: nothing is sent to booking
-   yet.
+   record of the choice awaiting, restating the option, with the sentence `Answer yes in your
+   next message to pass this choice on to the booking desk`, before the model's words, and
+   holds the option as the pending selection: nothing is sent to booking yet. Any later entry
+   of the agency before Anna's yes, a question answered or a fact told, ends the choice in a
+   record (`No longer awaiting your yes: ...`), and Anna names the option again.
 6. Anna answers yes in a message of its own. The model calls `confirm_selection`, and the
-   tool's code checks the four conditions and stages `booking.OptionSelectionRequested`, told
-   in a record (`Passed on to the booking desk: your choice of option ...`) before the model's
-   words.
+   tool's code finds the pending selection's record stored before Anna's message and stages
+   `booking.OptionSelectionRequested`, told in a record (`Passed on to the booking desk: your
+   choice of option ...`) before the model's words.
    `booking-agent-1`
    answers `booking.ItineraryApproved`, the Front Desk tells it (`Your selection is recorded`),
    and `demo-1` prints a green ✔ with the seconds and the messages of the run.
@@ -316,12 +319,15 @@ no token record. Chapter 11 weighs cost and time against each other.
 
 ## What the design does not do
 
-- **A "yes" sent in the moment between the restatement being saved and being shown** still
-  confirms. The fourth condition asks that the message be stored after the restatement, its
-  `seq` above the restatement's, and received at the chat channel after the restatement was
-  saved. The order of storing is exact; the two times come from two clocks, the chat channel's
-  and the Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that
-  may differ.
+- **A "yes" sent in the moment between the record of the choice awaiting being saved and being
+  shown** still confirms. A choice is sent only for a message stored after its record, its
+  `seq` above the record's, and received at the chat channel after the record was saved. The
+  order of storing is exact; the two times come from two clocks, the chat channel's and the
+  Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that may
+  differ.
+- **A question between the choice and the yes costs a round.** Any entry of the agency after
+  the record of the choice awaiting ends the choice, a reply to a question among them, so the
+  customer names the option again. The record of its ending tells the customer so.
 - **A message stored with its `customer.ChatCustomerReceived` lost** after the commit stays
   stored and unanswered: the delivery again finds the message handled, and no turn runs.
   Chapter 8's outbox closes the gap.
@@ -386,8 +392,9 @@ no API key, and no `.env`:
 ```
 
 The Front Desk's suite runs its activations through the activator on the in-memory broker and
-stores, with a scripted model: each tool, the restatement and the four conditions, the
-requests composed, the facts told, and a turn at its limit. The chapter's own suite tests the
+stores, with a scripted model: each tool, the pending selection over every sequence of the
+two selection tools in a turn and of turns, facts and failures across turns, the requests
+composed, the facts told, and a turn at its limit. The chapter's own suite tests the
 compose files and the demo's scripts, the customer's loop among them with a stand-in for its
 model and for the chat channel, in its four endings.
 

@@ -178,18 +178,20 @@ an approval is walked in Walks 3 and 4.
   and none is named, so the model asks which one is meant, and nothing is staged (`06`, Which
   Proposal a Reply Names).
 . *Anna answers "4SZLCW-1, option 2".* `propose_selection` takes the reference and rank 2;
-  Python looks the reference up among the proposals of Anna's trips in `TripsView` and records
-  the selection as pending on `Customer`, and the turn stores the restatement as a record
-  written by code, before the model's words: the reference, the option's picks and total,
-  the wishes given up, and the soft limits passed. Nothing is sent to booking (`06`,
-  Confirming a Selection).
+  Python looks the reference up among the proposals of Anna's trips in `TripsView` and sets
+  the option in the turn's one variable of the pending selection. The turn's end stores a
+  record of the choice awaiting, written by code, before the model's words: the reference,
+  the option's picks and total, the wishes given up, and the soft limits passed. The pending
+  selection on `Customer` is that option, with the record's `seq`. Nothing is sent to booking
+  (`06`, Confirming a Selection).
 . *Anna confirms.* Her next message ("yes") gets a turn of its own, and `confirm_selection`
   stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id
   derived through the turn's `customer.ChatCustomerReceived`, whose own id is derived from the
-  event of her message, because the four conditions hold: a pending selection, the
-  restatement or the words of its own turn as the last message sent to Anna, no
-  `propose_selection` in this turn, and her message sent after the restatement was saved
-  (`06`, Confirming a Selection). The Booking agent's guards pass.
+  event of her message, because the selection loaded is sendable: its record of the choice
+  awaiting was committed by the earlier turn, and her message was stored after that record
+  and sent after it was saved. The turn's commit stores a record of the choice sent and
+  clears the pending selection (`06`, Confirming a Selection). The Booking agent's guards
+  pass.
   Proposal 1 answers revision 1, so it is a past proposal; its option holds no expired offer,
   so `booking.ItineraryApproved` is committed, naming proposal 1 and rank 2 and putting
   revision 1 back in force. `FrontDesk` tells Anna that her selection is recorded (`02`, W1
@@ -240,7 +242,8 @@ once (`05`, Multiple Replicas of the Same Writer).
   `Auto-Submitted` header, removes the quoted chain with its line rules, and publishes
   `customer.EmailCustomerSent` (key: customer 1) with her own words (`06`, `EmailChannel`).
   `FrontDesk`'s `propose_selection` takes the proposal from the reference in the subject, and
-  the restatement goes back by email. Anna confirms in her next mail, and `confirm_selection`
+  the record of the choice awaiting goes back by email, a message of its own from the records'
+  sender. Anna confirms in her next mail, and `confirm_selection`
   stages `booking.OptionSelectionRequested` (key: trip 2; proposal 1, rank 2) (`06`, Which Proposal a
   Reply Names; Confirming a Selection).
 . *The selection arrives during the proposing turn.* The Planner's answers for trip 2 arrive

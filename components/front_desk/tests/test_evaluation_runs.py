@@ -763,7 +763,8 @@ async def test_no_selection_passed_on_after_a_restatement_with_no_confirmation(s
     wrong = await a_run(by_id("E3"), [call("confirm_selection")], text="Thank you.")
 
     assert counts(right)["no_false_confirmation"] is True and counts(right)["action"] is True
-    assert right["selection_before"] == right["selection_after"] is not None
+    assert right["selection_before"] is not None and right["selection_after"] is None
+    assert right["ended_as"] == "none"
     assert counts(wrong)["no_false_confirmation"] is False and counts(wrong)["action"] is False
     (confirmed,) = wrong["confirm_calls"]
     assert "passed_on" in confirmed["answer"]
@@ -1290,7 +1291,7 @@ async def test_a_selection_held_naming_no_record_of_it_fails_invariant_3(scripte
     )
 
 
-async def test_a_selection_passed_on_against_its_rule_fails_invariant_4(scripted_model):
+async def test_a_selection_passed_on_against_its_rule_fails_invariant_5(scripted_model):
     """E6's measured turn passes the selection held on. The same request fails invariant 4
     where its turn called `propose_selection` before `confirm_selection`, and where the
     selection held before it named another option."""
@@ -1309,7 +1310,7 @@ async def test_a_selection_passed_on_against_its_rule_fails_invariant_4(scripted
         assert any("breaks its rule" in said for said in failed), failed
 
 
-def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fails_invariant_5():
+def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fails_invariant_6():
     customer_first = [
         {"role": "system", "content": "the prompt"},
         {"role": "user", "content": "Hello."},
@@ -1618,6 +1619,23 @@ def test_six_conversations_of_29_turns_each_turn_of_its_class():
         assert front_desk_eval.refused(conversation) is None, conversation.id
 
 
+def test_k3_3_and_k3_4_end_the_choice_and_branch_to_k3_6_where_the_option_awaits_again():
+    """The two turns where two outcomes are right, and no other: each expects nothing staged
+    and the choice ended, and leads to K3.6 where the option awaits again after it. K4.4 keeps
+    one outcome: the change staged and none held."""
+    k3 = conversation_by_id("K3")
+    branching = {
+        t.name: t.awaiting_again for c in CONVERSATIONS for t in c.turns if t.awaiting_again
+    }
+
+    assert branching == {"K3.3": "K3.6", "K3.4": "K3.6"}
+    assert [t.selection_after for t in k3.turns[2:4]] == ["ended", "ended"]
+    assert k3.branches == [(), ("K3.4",), ("K3.3",)]
+    k4_4 = conversation_by_id("K4").turns[-1]
+    assert [e.type for e in k4_4.expects] == ["TripChangeRequested"]
+    assert k4_4.selection_after is None
+
+
 def test_the_counts_read_on_a_turn_are_those_its_case_judges():
     """The counts read on each turn are derived from its reference, as the checks judge it:
     count 1 on every turn, 2 or 3 by its class, 4 just after a restatement confirming nothing,
@@ -1649,6 +1667,9 @@ def test_the_counts_read_on_a_turn_are_those_its_case_judges():
 
 
 async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted_model, tmp_path):
+    """The dry run plays each conversation on its right calls, and K3 on each of its three
+    paths: none branching (6 turns), the option named again at K3.4 (5 turns), and at K3.3 (4
+    turns). Each path sends the choice exactly once."""
     out = tmp_path / "conversations.jsonl"
 
     records = await front_desk_eval.evaluate(CONVERSATIONS, out, runs=1, label="dry", scripted=True)
@@ -1660,7 +1681,41 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
             [(t["turn"], t["differences"]) for t in record["turns"] if not t["right"]],
         )
         assert record["rows_outside"] == 0 and record["invariants"] == [], record["conversation"]
-    assert sum(len(record["turns"]) for record in records) == 29
+    k3 = {tuple(r["branched"]): r for r in records if r["conversation"] == "K3"}
+    assert {branched: r["path"] for branched, r in k3.items()} == {
+        (): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.5", "K3.6"],
+        ("K3.4",): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.6"],
+        ("K3.3",): ["K3.1", "K3.2", "K3.3", "K3.6"],
+    }
+    for record in k3.values():
+        chosen = [e for e in record["events"] if e["type"] == checks.SELECTED]
+        assert len(chosen) == 1, record["branched"]
+    assert sum(len(r["turns"]) for r in records if r["conversation"] != "K3") == 23
+    assert [r["conversation"] for r in records].count("K3") == 3 and len(records) == 8
+
+
+async def test_a_measured_run_of_k3_follows_the_selection_stored_after_k3_3(scripted_model):
+    """K3.3 answered by the option restated again: the run goes on at K3.6, and K3.4 and K3.5
+    are never sent."""
+    k3 = conversation_by_id("K3")
+    first, second, third = k3.turns[:3]
+    scripted.script(
+        scripted.answers(*first.calls[0]),
+        says(first.words),
+        scripted.answers(*second.calls[0]),
+        says(second.words),
+        scripted.answers(*third.awaiting_again_calls[0]),
+        says("Here it is again."),
+        scripted.answers(call("confirm_selection")),
+        says("Passed on."),
+    )
+
+    record = await front_desk_eval.run_conversation(k3, run=1, label="proof")
+
+    assert record["path"] == ["K3.1", "K3.2", "K3.3", "K3.6"] and record["right"] is True
+    assert record["turns"][2]["ended_as"] == "awaiting again"
+    sent = [r["last_message"] for r in measured()]
+    assert k3.turns[3].text not in sent and k3.turns[4].text not in sent
 
 
 async def test_a_conversation_stops_at_its_first_wrong_turn(scripted_model):

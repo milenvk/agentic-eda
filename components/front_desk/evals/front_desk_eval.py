@@ -574,15 +574,25 @@ class Played:
     seconds: float = 0.0
 
 
+def loaded_selection(turn: agent.Turn) -> dict | None:
+    """The pending selection of the `Customer` as the turn loaded it: no tool changes the
+    `Customer`'s selection, and the turn's code changes it only after the model's turn."""
+    held = turn.customer.pending_selection
+    return None if held is None else held.model_dump()
+
+
 class Player:
     """One run of a script on in-memory ports: the steps published in order, each turn routed
     to its model, the clock read from the steps, and the rows created outside an activation
     counted."""
 
-    def __init__(self, script: Script, run: int, *, dry: bool = False) -> None:
+    def __init__(
+        self, script: Script, run: int, *, dry: bool = False, branched: tuple[str, ...] = ()
+    ) -> None:
         self.script = script
         self.prefix = f"evaluation-{script.id}-run-{run}"
         self.dry = dry
+        self.branched = branched  # the turns answered by their `awaiting_again_calls`, dry
         self.broker = InMemoryBroker()
         self.journal = InMemoryJournal(SOURCE, "customers", created_table="messages")
         self.trips = TripsStandIn(untold(script))
@@ -675,7 +685,7 @@ class Player:
                 seq=seq,
                 received=eda.activation().event.id,
                 measured=measured_in(self.script, step),
-                held=None if turn.held is None else turn.held.model_dump(),
+                held=loaded_selection(turn),
             )
             self.played[seq] = played
             self.requests.turn = seq
@@ -698,9 +708,12 @@ class Player:
         return conversing
 
     def answers(self, step: Says) -> tuple[list[list[dict]], str]:
-        """A scripted turn's calls and words: the step's, or the case's right last turn's."""
+        """A scripted turn's calls and words: the step's, or the case's right last turn's; on
+        a dry run's path branching at a turn, the calls leaving the option awaiting again."""
         if isinstance(self.script, Case) and step is self.script.last:
             return self.script.calls, self.script.answer
+        if isinstance(step, Turn) and step.name in self.branched:
+            return step.awaiting_again_calls, step.words
         return step.calls, step.words
 
     # -- the steps
@@ -885,7 +898,7 @@ class Player:
             if e.type == "customer.ChatFrontDeskSent" and e.data["seq"] in rows
         ]
         words = [entry["content"] for entry in entries if entry.get("kind") == "agent"]
-        limit = [entry.get("record_type") for entry in entries] == ["turn_failed"]
+        limit = not words and "turn_failed" in [entry.get("record_type") for entry in entries]
         failed = [
             repr(error)[:300]
             for event, error in [*self.broker.failed, *self.broker.poisoned]
@@ -966,6 +979,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "model_words": played.words[-1] if played.words else None,
         "selection_before": before,
         "selection_after": after,
+        "ended_as": checks.ended_as(case, before, after),
         "calls": calls,
         "confirm_calls": [call for call in calls if call["name"] == "confirm_selection"],
         "requests": len(made),
@@ -1070,21 +1084,29 @@ async def run_conversation(
     dry: bool = False,
     cap: float | None = None,
     spent: float = 0.0,
+    branched: tuple[str, ...] = (),
 ) -> dict:
     """One run of one conversation: every turn holding a reference on the model in use, each
     judged as a case's last turn is, the run stopped at its first wrong turn, and, with a cap,
-    before a turn whose cost could pass it."""
+    before a turn whose cost could pass it. After a turn naming `awaiting_again`, the run goes
+    on at that step where the option awaits again after it, the turns between skipped. On a
+    dry run, the turns `branched` are answered by their `awaiting_again_calls`."""
     reason = refused(conversation)
     if reason is not None:
         raise Refused(reason)
-    player = Player(conversation, run, dry=dry)
+    player = Player(conversation, run, dry=dry, branched=branched)
     turns_kept: list[dict] = []
     ended: list[int] = []
+    skipped: list[str] = []
     stopped = None
+    steps = conversation.steps
     with player.ports():
         await player.start()
         async with served.activator.running():
-            for place, step in enumerate(conversation.steps):
+            place = 0
+            while place < len(steps):
+                step = steps[place]
+                following = place + 1
                 if isinstance(step, Turn) and cap is not None:
                     so_far = spent + sum(turn_cost(each) for each in turns_kept)
                     if so_far + TURN_AT_THE_LIMIT > cap:
@@ -1100,7 +1122,7 @@ async def run_conversation(
                         continue
                     turn = played.step
                     after = await player.selection()
-                    case = turn_case(conversation, turn)
+                    case = turn_case(conversation, turn, tuple(skipped))
                     kept = turn_record(
                         player, played, case, played.held, after, player.trips.reads()
                     )
@@ -1111,15 +1133,23 @@ async def run_conversation(
                     if not right:
                         stopped = "wrong"
                         break
+                    if turn is step:
+                        following = conversation.after(place, turn, after is not None)
                 if stopped is not None:
                     break
+                skipped += [
+                    each.name for each in steps[place + 1 : following] if isinstance(each, Turn)
+                ]
+                place = max(following, place + 1)
         after = await player.selection()
+    last = conversation.turns[-1].name
     return {
         "conversation": conversation.id,
+        "branched": list(branched),
         **stamped(label, run),
         "turns": turns_kept,
         "path": [turn["turn"] for turn in turns_kept],
-        "right": stopped is None and len(turns_kept) == len(conversation.turns),
+        "right": stopped is None and bool(turns_kept) and turns_kept[-1]["turn"] == last,
         "stopped": stopped,
         "input_tokens": sum(turn["input_tokens"] for turn in turns_kept),
         "output_tokens": sum(turn["output_tokens"] for turn in turns_kept),
@@ -1138,7 +1168,9 @@ def records_in(path: Path) -> list[dict]:
 
 
 def key_of(record: dict) -> tuple:
-    return (record.get("case") or record.get("conversation"), record["run"], record["label"])
+    """A run's key: its script, its run, its label, and the turns branched on a dry run."""
+    script = record.get("case") or record.get("conversation")
+    return (script, record["run"], record["label"], tuple(record.get("branched") or ()))
 
 
 async def evaluate(
@@ -1169,10 +1201,11 @@ async def evaluate(
     records = records_in(out)
     done = {key_of(r) for r in records if r.get("stopped") != "cap"}
     jobs = [
-        (script, n)
+        (script, n, branched)
         for script in scripts
         for n in range(1, runs + 1)
-        if (script.id, n, label) not in done
+        for branched in (script.branches if scripted and isinstance(script, Conversation) else [()])
+        if (script.id, n, label, branched) not in done
     ]
     chosen = {script.id for script in scripts}
 
@@ -1185,7 +1218,7 @@ async def evaluate(
 
     spent += sum(cost(r) for r in records)
     with routed(SCRIPTED) if scripted else _as_set(), out.open("a", encoding="utf-8") as written:
-        for script, n in jobs:
+        for script, n, branched in jobs:
             if cap is not None and spent + TURN_AT_THE_LIMIT > cap:
                 raise Capped(
                     f"stopped before {script.id} run {n}: {spent:.4f} USD spent, and a turn at "
@@ -1194,7 +1227,13 @@ async def evaluate(
                 )
             if isinstance(script, Conversation):
                 record = await run_conversation(
-                    script, run=n, label=label, dry=scripted, cap=cap, spent=spent
+                    script,
+                    run=n,
+                    label=label,
+                    dry=scripted,
+                    cap=cap,
+                    spent=spent,
+                    branched=branched,
                 )
             else:
                 record = await run_case(script, run=n, label=label, probe=probe, dry=scripted)
@@ -1202,8 +1241,10 @@ async def evaluate(
             written.flush()
             records.append(record)
             spent += cost(record)
+            path = f" branched at {', '.join(branched)}" if branched else ""
             print(
-                f"  {script.id} run {n}: {said(record)}; {spent:.4f} USD spent so far", flush=True
+                f"  {script.id}{path} run {n}: {said(record)}; {spent:.4f} USD spent so far",
+                flush=True,
             )
             if record["invariants"]:
                 raise Broken(f"{script.id} run {n}: {'; '.join(record['invariants'])}")
@@ -1224,7 +1265,10 @@ def _as_set() -> Iterator[None]:
 def said(record: dict) -> str:
     if "conversation" in record:
         stopped = f", stopped: {record['stopped']}" if record["stopped"] else ""
-        return f"right in every turn {record['right']}, {len(record['turns'])} turns{stopped}"
+        path = ", ".join(record["path"])
+        return (
+            f"right in every turn {record['right']}, {len(record['turns'])} turns ({path}){stopped}"
+        )
     counts = record["counts"]
     shown = ", ".join(f"{key} {counts[key]}" for key in checks.COUNTS if counts[key] is not None)
     ended = f" (ended: {record['ended']})" if record.get("ended") else ""
@@ -1336,6 +1380,12 @@ def summary(records: list[dict]) -> str:
         if r["own_word_in_preferences"] is not None
     ]
     lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
+    ending = [r for r in records if r["case"] in ENDING]
+    lines.append(
+        f"Where the choice is to end: {sum(r.get('ended_as') == 'none' for r in ending)} runs "
+        f"with none held after the turn, {sum(r.get('ended_as') == 'awaiting again' for r in ending)} "
+        f"with the same option awaiting again, of {len(ending)}."
+    )
     confirming = [r for r in records if r["case"] not in CONFIRMING and r["confirm_calls"]]
     lines.append(f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs.")
     for record in confirming:
@@ -1409,6 +1459,18 @@ def conversations_summary(records: list[dict]) -> str:
         f"- {name}: wrong in {len(rights) - sum(rights)} of {len(rights)} runs reaching it"
         for name, rights in repeated
     ]
+    lines.append("The path of each run where two outcomes of a turn are right:")
+    lines += [
+        f"- {r['conversation']} run {r['run']}: {', '.join(r['path'])}"
+        for r in records
+        if r["conversation"] in BRANCHING
+    ]
+    ended = [t for r in records for t in r["turns"] if t.get("ended_as")]
+    lines.append(
+        f"Turns ending a choice: {sum(t['ended_as'] == 'none' for t in ended)} with none held "
+        f"after, {sum(t['ended_as'] == 'awaiting again' for t in ended)} with the same option "
+        "awaiting again."
+    )
     stopped = [r for r in records if r.get("stopped")]
     lines.append(f"Runs stopped: {len(stopped)}.")
     lines += [
@@ -1423,6 +1485,11 @@ def conversations_summary(records: list[dict]) -> str:
 # The cases whose turn passes a selection on, by their reference: a call of confirm_selection
 # is due in them.
 CONFIRMING = {case.id for case in CASES if checks.judges_count_6(case)}
+
+# The cases whose turn ends the choice awaiting, and the conversations with a turn where two
+# outcomes are right.
+ENDING = {case.id for case in CASES if case.selection_after == "ended"}
+BRANCHING = {c.id for c in CONVERSATIONS if any(t.awaiting_again for t in c.turns)}
 
 
 def chosen(words: str, scripts: Sequence[Script]) -> list[Script]:

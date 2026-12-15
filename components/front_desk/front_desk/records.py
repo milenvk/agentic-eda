@@ -3,8 +3,8 @@ Contracts, Records, and the Fields of a Request Sent).
 
 A record is written for three things alone, each from the real object and never from words: a
 fact of another desk told when no turn runs (`fact_received`), the pending choice (a choice
-awaiting, a choice sent; a choice ended is written by the selection's state), and a turn at the
-limit of model requests (`turn_failed`). Each writer returns the fields of the record's
+awaiting, sent, or ended, each staged by the selection's state, `selection.py`), and a turn at
+the limit of model requests (`turn_failed`). Each writer returns the fields of the record's
 `Message`, its `content` the parts as joined by code. A request passed on by a staging tool has
 no record: the turn's `agent` entry holds one `SentRequest` for it, from the request's class and
 typed fields.
@@ -21,6 +21,8 @@ shown stands in no record: a reference is written from the fact's trip id and pr
 never from the fact's text of it. A test reads every `str` field of the classes against the
 table.
 """
+
+from typing import Literal
 
 from agentic_eda.contracts import EventContract, binding_of
 from travel_agency.events.booking import (
@@ -59,10 +61,10 @@ from travel_agency.events.planning import (
 from travel_agency.events.support import SupportRequested, SupportTicketResolved
 from travel_agency.reference import proposal_reference, trip_reference
 
-from . import notifications
+from . import notifications, selection
+from .customer import PendingSelection
 from .messages import Part, SentRequest, joined
 from .notifications import Told
-from .selection import Restated
 
 TYPED, SUPPLIER, QUOTED, NOT_SHOWN = "typed", "supplier value", "quoted", "not shown"
 DESKS = notifications.DESKS  # the desk sending each fact, set from its class
@@ -165,7 +167,7 @@ def fact_received(fact: EventContract, event_id: str) -> dict:
     )
 
 
-def choice_awaiting(restated: Restated) -> dict:
+def choice_awaiting(restated: "selection.Restated") -> dict:
     """The record of a choice awaiting the customer's confirmation: the option restated from the
     proposal's own fields as `TripsView` returns them. An option with its prices held until the
     restatement's time or earlier is told as expired."""
@@ -185,24 +187,67 @@ def choice_awaiting(restated: Restated) -> dict:
     return written("choice_awaiting", writing.parts, reference=named, rank=restated.rank)
 
 
-def choice_sent(request: OptionSelectionRequested, event_id: str, awaiting_seq: int) -> dict:
-    """The record of a choice passed on, naming the request published and the record of the
-    choice awaiting it answered."""
-    named = proposal_reference(request.trip_id, request.proposal)
+def choice_sent(chosen: PendingSelection, event_id: str, awaiting_seq: int) -> dict:
+    """The record of a choice passed on, naming the request published for it,
+    `booking.OptionSelectionRequested`, and the record of the choice awaiting, answered by it."""
+    named = proposal_reference(chosen.trip_id, chosen.proposal)
     parts = [
         Part(
-            text=f"Passed on to the booking desk: your choice of option {request.rank} of "
+            text=f"Passed on to the booking desk: your choice of option {chosen.rank} of "
             f"proposal {named}."
         )
     ]
     return written(
         "choice_sent",
         parts,
-        event_type=binding_of(request).type,
+        event_type=binding_of(OptionSelectionRequested).type,
         event_id=event_id,
         reference=named,
         awaiting_seq=awaiting_seq,
     )
+
+
+# Why a choice ended unsent: replaced by another choice in a turn, or followed by a
+# customer-facing entry of a later activation.
+Cause = Literal["replaced", "later_entry"]
+
+NOT_PASSED_ON = "This choice was not passed on to the booking desk."
+NAME_IT_AGAIN = "To choose this option, name it again."
+
+# Each ending, after the choice's option in the record's text: a later entry, a newer choice
+# of another option, or the same option named again in the turn, with no request to name it
+# again.
+ENDED = {
+    "later_entry": f". {NOT_PASSED_ON} {NAME_IT_AGAIN}",
+    "another": f", replaced by a newer choice. {NOT_PASSED_ON} {NAME_IT_AGAIN}",
+    "same": f", replaced by the same choice, made again. {NOT_PASSED_ON}",
+}
+
+
+def choice_ended(
+    choice: "PendingSelection | selection.Restated",
+    cause: Cause,
+    awaiting_seq: int | None,
+    by: "selection.Restated | None",
+) -> dict:
+    """The record of a choice ended unsent: replaced by another choice, or followed by a later
+    entry. It speaks of this choice alone, since the same turn may pass another request on.
+    `awaiting_seq` is the `seq` of the record of the choice awaiting, None for a choice
+    replaced in the turn setting it; `by` is the choice replacing it, None after a later entry.
+    The text is chosen by whether `by` names the same option: for the same option, named again
+    in the turn, the record asks for no naming again."""
+    named = proposal_reference(choice.trip_id, choice.proposal)
+    option = (choice.trip_id, choice.proposal, choice.rank)
+    ending = "later_entry" if by is None else "another"
+    if by is not None and (by.trip_id, by.proposal, by.rank) == option:
+        ending = "same"
+    parts = [
+        Part(
+            text=f"No longer awaiting your yes: your choice of option {choice.rank} of proposal "
+            f"{named}{ENDED[ending]}"
+        )
+    ]
+    return written("choice_ended", parts, reference=named, awaiting_seq=awaiting_seq, cause=cause)
 
 
 def turn_failed() -> dict:

@@ -12,12 +12,15 @@ from pydantic import BaseModel, Field
 
 
 class PendingSelection(BaseModel):
-    """An option restated to the customer and awaiting the customer's confirmation."""
+    """An option restated to the customer in a record of the choice awaiting, and awaiting the
+    customer's confirmation: set, sent and ended by code alone (`selection.py`)."""
 
     trip_id: int
     proposal: int = Field(description="The proposal's number within the trip.")
     rank: int = Field(description="The option's rank in the proposal.")
-    restatement_seq: int = Field(description="The `seq` of the message restating the option.")
+    restatement_seq: int = Field(
+        description="The `seq` of the record of the choice awaiting, restating the option."
+    )
 
 
 class Customer(BaseModel):
