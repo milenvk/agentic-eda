@@ -32,10 +32,34 @@ from travel_agency.events.planning import JourneyFlights, Money
 from travel_agency.events.support import SupportTicketResolved
 
 from . import coverage
+from .messages import CodePart
 
 STRENGTHS = {"must": ", a must", "important": "", "nice to have": ", nice to have"}
 # A limit passed, by its end: the side of the limit the option stands on, and the limit's words.
 ENDS = {"at_most": ("Over", "highest"), "at_least": ("Under", "lowest")}
+
+
+# The call showing a fact's text in the model's window, named for the desk sending the fact. No
+# tool of the agent's has one of these names.
+SENDERS = {
+    TripCreated: "booking_desk_update",
+    TripRequestRejected: "booking_desk_update",
+    ProposalReady: "booking_desk_update",
+    ClarificationRequested: "booking_desk_update",
+    ItineraryApproved: "booking_desk_update",
+    TripActionRefused: "booking_desk_update",
+    SuggestionPackReady: "destination_desk_update",
+    SupportTicketResolved: "support_desk_update",
+}
+
+
+def part(fact: EventContract) -> CodePart:
+    """The fact's text as a part of code's in its message, shown in the model's window as the
+    result of a call of its desk's update, with the fact's type as the call's argument: both
+    from the fact's class, never from its words."""
+    return CodePart(
+        tool=SENDERS[type(fact)], arguments={"event": type(fact).__name__}, text=told(fact)
+    )
 
 
 @singledispatch

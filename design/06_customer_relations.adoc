@@ -378,7 +378,35 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   as they are, so the window opens on the turn's own message, and the earlier messages are
   read on the model's asking. A message sent by the Front Desk after
   the turn's own, told while it waited, stands just before it in the request, marked by code
-  as not seen by the customer when writing. When several messages are stored before the
+  as not seen by the customer when writing.
+  - *Code's texts are never the model's words.* The model reads as its own response only the
+    model's own words. A message of the Front Desk reaches it in the form set by its writer's
+    fields (`Message.code_parts` and `Message.model_words`, The `Message` State, below), and
+    never by reading its words: each of code's texts is the result of a call in a response of
+    the model's, and the model's words follow as the model's own response. A line telling a
+    request is the result of the call of the tool staging the request (`confirm_selection` for
+    a choice, `change_trip` or `take_suggestion` for a change, and so on), its arguments
+    rebuilt from the request's own fields; a restatement is the result of the call of
+    `propose_selection`, with the option's proposal reference and rank; a fact told is the
+    result of a call named for the desk sending it (`booking_desk_update`,
+    `destination_desk_update` or `support_desk_update`), with the fact's type as its argument;
+    the sentence of a turn at the limit is the result of `agency_system_update`. No tool of the
+    model's bears one of these four names, the prompt says that the desks and the agency's
+    system send those results and the model never calls them, and the evaluation records a
+    call of a name no tool bears. A message told while the turn's own waited opens with the
+    marker in the result of its first call, or in a result of `agency_system_update` of its
+    own where it holds the model's words alone. So the history shows the model calling
+    `confirm_selection` and code telling the choice, and never the model writing code's line;
+    and code's texts stand apart both from the customer's words, in the user's role, and from
+    the model's. Each call's id is generated from the message's `seq` and the part's position,
+    so a turn run again sends the same request. PydanticAI 2.80.0 pairs each call of a history
+    with its result by id, drops a result answering no call, and joins the adjacent requests
+    and responses of a history into one each; `model.py` sends each call and each result as
+    one message of the OpenAI shape, which LiteLLM passes on the `openai/` and `ollama_chat/`
+    routes and joins into content blocks of one message on the `anthropic/` route. A message
+    stored before the two fields existed holds neither, and is read as wholly the model's
+    words, as every message of the Front Desk was read before them.
+  When several messages are stored before the
   first is handled (a burst, or a Front Desk started on a backlog), each gets a turn of its
   own, in order, and none is answered or acted on twice. The tool `read_earlier_messages`
   returns the 20 messages before the earliest message already shown to the turn, so a long
@@ -554,8 +582,18 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `channel: Literal["chat", "email", "sms"]`, `direction: Literal["inbound", "outbound"]`,
   `content: str`, and `correlation_id: str` (the correlation id of the event causing the
   message: for a customer's chat message, the correlation id of its `ChatCustomerSent`, set
-  by `ChatChannel` to that event's own derived id). A reader in another component reads
-  plain values through `StateView` (`ChatChannel`, above). A message is
+  by `ChatChannel` to that event's own derived id); and, for a message of the Front Desk, its
+  parts, set by its writer when it is staged: `code_parts: list[CodePart] | None = None`, code's
+  texts in order, each with the call showing it in the model's window (`tool: str`,
+  `arguments: dict`, `text: str`), and `model_words: str | None = None`, the model's words,
+  after code's texts. `content` stays the whole text the customer reads. The turn writes each
+  line of a request staged, a restatement, or the sentence at the limit as a part of code's,
+  and the model's words as received from the model; the activation telling a fact writes the
+  fact's text as one part of code's. A message of the Front Desk naming neither part is
+  refused when it is staged, and a message of the customer names none. The two fields are an
+  additive change (`05_data_consistency_and_state_model.adoc`): a message stored before them
+  holds neither and is read as wholly the model's words, with no row rewritten. A reader in
+  another component reads plain values through `StateView` (`ChatChannel`, above). A message is
   identified by its customer and its `seq`; its state id is generated from the activation's
   event id and the state's position, so a redelivery creates nothing twice. Only the creating
   activation writes a message, and every reader holds `StateView`. No log port exists: a
@@ -988,7 +1026,9 @@ once.
     for the pending selection when the four conditions of the confirmation hold, and
     otherwise stages nothing and tells the model to restate.
 12. `read_earlier_messages() -> list` (ch 4): Returns the 20 stored messages before the earliest
-    message already shown to the turn (`FrontDesk`, What a model turn answers and reads).
+    message already shown to the turn (`FrontDesk`, What a model turn answers and reads), each
+    part of a message of the Front Desk an entry of its own, as its writer set it: code's
+    texts from the agency's system, the model's words from the front desk.
 13. `save_preference(note: str, replaces_index: int | None = None) -> dict` (ch 7, behind
     `PREFERENCES_ENABLED=1`): Updates `Customer.preferences` in memory and stages
     `customer.PreferencesUpdated`.
@@ -1042,7 +1082,10 @@ item (its number, and its places and days, such as 10 March 2027), the budgets l
 it, an approved trip reopened by it, and each part of a later call for the trip not sent; the
 line of a rejection carries each part of a later call for its trip not sent. A turn staging
 nothing sends the model's words alone, and a turn at the limit of model requests sends code's
-sentence alone, with none of its requests. The prompt leaves that telling to code: the model
+sentence alone, with none of its requests. The reply is stored with code's texts and the
+model's words apart, so a later turn shows each line as the result of its tool's call and the
+model's words alone as the model's own (`FrontDesk`, What a model turn answers and reads).
+The prompt leaves that telling to code: the model
 never states that anything was passed on, sent, opened, changed, booked or reserved; beside
 that, it tells what the agency's next message will bring, answers the customer's questions,
 and asks what a request still needs. No code reads the model's words: a tool takes them as

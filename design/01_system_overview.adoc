@@ -1154,6 +1154,15 @@ proposes; a deterministic owner commits. In the Booking agent both halves live i
 component: the LLM proposes which of the Trip's intent-named operations to call (it names the
 options, and code verifies each one), and the operation enforces the invariant and commits.
 
+The rule has a second half: code reads no natural language. A decision taken by code is taken
+from a field, an enum, a number, or a tool's call, never by matching words, keywords, or
+patterns in free text, a customer's or a model's. Where meaning must be read from words, a
+model reads it and states it in a typed field or a tool's call, and code decides from that.
+Formats are not words: a date, an amount, an airport code, or an identifier in a typed field
+is parsed by code. The same line holds the other way. Code's text stays code's: a model is
+never shown the lines and notices written by code as its own words, and no message tells the
+customer of a request, a booking, or any other fact before code has staged or received it.
+
 Chapter 1's request-response scenario and its cascade figure use design-true components only:
 the Booking agent calls the Planner agent, the Planner calls the Airline Reservation
 System and the Hotel Reservation System in parallel, and a slow Airline Reservation System is
@@ -1567,7 +1576,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
   typed deltas; code writes the reply's line for each request staged, quoting the tool's own
-  fields, and no code reads the model's words; and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
+  fields, stores it apart from the model's words, and shows it to later turns as the result of
+  its tool's call, never as the model's own words, and no code reads the model's words; and from ch 7 it publishes `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
   only after a restatement of the selection, written by code, and the customer's confirmation
   in a later message, under four conditions checked in code; a change, a rejection, and a
   suggestion taken are sent directly. It consumes booking's facts about its customers' trips

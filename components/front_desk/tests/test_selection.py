@@ -172,6 +172,52 @@ async def test_1_a_selection_proposed_and_confirmed_in_the_next_message_sends_on
     assert await pending(talking) is None
 
 
+CHOSEN_1 = f"Passed on to the booking desk: your choice of option 1 of proposal {FIRST}."
+
+
+async def test_the_next_window_shows_the_restatement_and_the_choice_as_results_of_their_calls(
+    talking, trips
+):
+    """The restatement is the result of the call of `propose_selection`, and code's line of the
+    choice the result of the call of `confirm_selection`, each rebuilt from the stored fields:
+    no response of the model's holds either text, so the history shows the model calling
+    `confirm_selection`, never writing code's line."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
+    await turn(talking, "Yes, please.", "chat-2", CONFIRM)
+    await turn(talking, "Thanks.", "chat-3")
+
+    restatement, chosen = talking.messages(ANNA)[1], talking.messages(ANNA)[3]
+    proposed = {"tool": "propose_selection", "arguments": {"proposal_reference": FIRST, "rank": 1}}
+    assert restatement["code_parts"] == [{**proposed, "text": RESTATED_1}]
+    assert restatement["model_words"] is None
+    assert chosen["code_parts"] == [
+        {"tool": "confirm_selection", "arguments": {}, "text": CHOSEN_1}
+    ]
+    assert chosen["model_words"] == MODEL_WORDS
+    messages = scripted.requests()[-1]["messages"][1:]  # after the instructions
+    shown = [
+        (m["role"], m.get("content"), [c["function"]["name"] for c in m.get("tool_calls") or []])
+        for m in messages
+    ]
+    assert shown == [
+        ("user", f"Take option 1 of {FIRST}.", []),
+        ("assistant", None, ["propose_selection"]),
+        ("tool", RESTATED_1, []),
+        ("user", "Yes, please.", []),
+        ("assistant", None, ["confirm_selection"]),
+        ("tool", CHOSEN_1, []),
+        ("assistant", MODEL_WORDS, []),
+        ("user", "Thanks.", []),
+    ]
+    assert messages[1]["tool_calls"][0]["function"]["arguments"] == (
+        f'{{"proposal_reference":"{FIRST}","rank":1}}'
+    )
+    assert [m["tool_call_id"] for m in messages if m["role"] == "tool"] == [
+        c["id"] for m in messages for c in m.get("tool_calls") or []
+    ]
+
+
 async def test_2_both_tools_in_one_turn_propose_first_send_none(talking, trips):
     trips.add(ANNA, TRIP_ID, a_trip())
     trips.delay = 0.05  # the read of propose_selection is slow: confirm_selection waits for it

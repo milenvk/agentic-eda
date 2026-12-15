@@ -72,5 +72,9 @@ def says(text: str, *, model: str = MODEL, times: int = 1, **match) -> dict:
 
 
 def tool_answers(record: dict) -> list[dict]:
-    """The tools' answers held by a request, in order, each as the model read it."""
-    return [json.loads(m["content"]) for m in record["messages"] if m.get("role") == "tool"]
+    """The answers of the turn's own tool calls held by a request, in order, each as the model
+    read it: those after the turn's own message, the last of the customer's. The results before
+    it show code's texts of earlier messages (`agent.shown`)."""
+    messages = record["messages"]
+    own = max(n for n, m in enumerate(messages) if m.get("role") == "user")
+    return [json.loads(m["content"]) for m in messages[own + 1 :] if m.get("role") == "tool"]

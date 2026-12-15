@@ -104,9 +104,26 @@ async def told(desk, fact, *, said: str = "chat-1", id: str = "fact-1") -> str:
     return sent.data["text"]
 
 
+# The call showing each fact in the model's window, named for the desk sending it, and the
+# fact's type, its argument.
+SHOWN = {
+    "booking.TripCreated": ("booking_desk_update", "TripCreated"),
+    "booking.TripRequestRejected": ("booking_desk_update", "TripRequestRejected"),
+    "booking.ProposalReady": ("booking_desk_update", "ProposalReady"),
+    "booking.ClarificationRequested": ("booking_desk_update", "ClarificationRequested"),
+    "booking.ItineraryApproved": ("booking_desk_update", "ItineraryApproved"),
+    "booking.TripActionRefused": ("booking_desk_update", "TripActionRefused"),
+    "destination.SuggestionPackReady": ("destination_desk_update", "SuggestionPackReady"),
+    "support.SupportTicketResolved": ("support_desk_update", "SupportTicketResolved"),
+}
+
+
 @pytest.mark.parametrize("event_type", list(TOLD_TEXTS))
 async def test_each_fact_is_told_once_on_chat_with_its_text_and_no_id(desk, event_type):
+    """The message is wholly code's: its one part is shown in the model's window as the result
+    of a call of its desk's update, with the fact's type."""
     fact, text = TOLD_TEXTS[event_type]
+    tool, name = SHOWN[event_type]
     await desk.say(ANNA, "A trip to Lisbon, please.", "chat-1")
     await desk.settled()
     await desk.tell(fact, "fact-1", correlation="chat-1")
@@ -126,6 +143,8 @@ async def test_each_fact_is_told_once_on_chat_with_its_text_and_no_id(desk, even
         "direction": "outbound",
         "content": text,
         "correlation_id": "chat-1",
+        "code_parts": [{"tool": tool, "arguments": {"event": name}, "text": text}],
+        "model_words": None,
     }
     assert not [id for id in IDS if id in text]
     assert desk.broker.failed == [] and desk.broker.poisoned == []

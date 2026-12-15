@@ -46,6 +46,11 @@ quotes them as given, and decides nothing from them. The turn's code tells the c
 request staged, in a line of its own before the reply (`turns.passed_on`), quoting the tool's
 own fields; the line of a change or a rejection carries the notes of the tools' answers about
 it. The prompt leaves that telling to code.
+
+The model reads as its own words only the model's own words. Every text of code's in the window
+(a line, a restatement, a fact told, the reply at the limit) reaches it as the result of a
+call, told apart from the customer's words and the model's by the fields set when the message
+was stored, never by its words (`conversation`).
 """
 
 from collections import Counter
@@ -59,7 +64,15 @@ from agentic_eda.state_view import StateView
 from pydantic import ValidationError
 from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import UsageLimits
 from travel_agency.events.booking import (
@@ -141,6 +154,7 @@ class Change:
     request: TripChangeRequested
     then: requirements.Start | None = None  # the start of a second `change_trip` call
     taken: str | None = None  # the label of the suggestion taken
+    suggestion: int | None = None  # the number of the suggestion taken, as the call gave it
     reasons: list[str] = field(default_factory=list)  # the reason of each `change_trip` call
     items_left: list[TripItem] = field(default_factory=list)  # the items leaving with it
     budgets_left: list[str] = field(default_factory=list)  # each budget's coverage, in words
@@ -203,32 +217,70 @@ TOLD_MEANWHILE = (
     "writing.)"
 )
 
+# The name of the call showing a text of the Front Desk's own code standing alone in the
+# window: the reply at the limit, or `TOLD_MEANWHILE` before the model's words alone. No tool of
+# the agent's has this name, nor any name of a desk's update (`notifications.SENDERS`).
+AGENCY_SYSTEM = "agency_system_update"
+
 
 def conversation(window: list[dict], seq: int) -> tuple[list, str]:
     """The window as the model reads it: the customer's messages as the user's, the Front
-    Desk's as the model's own, in order, and the turn's own message last, as the message to
+    Desk's as `shown` shows them, in order, and the turn's own message last, as the message to
     answer. A message of the Front Desk stored after the turn's own (a fact told meanwhile)
     comes just before it, opened by `TOLD_MEANWHILE`: the last message of a request is the one
-    answered, and a request ending with the model's own words would be read on some routes as
-    a reply to continue, while the marker keeps the customer from being read as answering a
-    message not yet seen."""
+    answered, and the marker keeps the customer from being read as answering a message not yet
+    seen."""
     (own,) = [message for message in window if message["seq"] == seq]
-    others = [message for message in window if message["seq"] != seq]
-    earlier = [
-        ModelRequest(parts=[UserPromptPart(content=m["content"])])
-        if m["direction"] == "inbound"
-        else ModelResponse(parts=[TextPart(content=told(m, seq))])
-        for m in others
-    ]
+    earlier = []
+    for message in window:
+        if message["seq"] == seq:
+            continue
+        if message["direction"] == "inbound":
+            earlier.append(ModelRequest(parts=[UserPromptPart(content=message["content"])]))
+        else:
+            earlier += shown(message, message["seq"] > seq)
     return earlier, own["content"]
 
 
-def told(message: dict, seq: int) -> str:
-    """A message of the Front Desk as the model reads it: marked where it was stored after
-    message `seq`."""
-    if message["seq"] > seq:
-        return f"{TOLD_MEANWHILE}\n{message['content']}"
-    return message["content"]
+def shown(message: dict, meanwhile: bool) -> list[ModelMessage]:
+    """A message of the Front Desk as the model reads it, from the fields set by its writer and
+    never from its words. Each of code's texts is the result of a call in a response of the
+    model's, as the message's writer set it: the call of the tool staging the request told or
+    restating the option, rebuilt from their fields, the call of the update of the desk
+    sending a fact told, with the fact's type, or `AGENCY_SYSTEM` for the reply at the limit.
+    The model's words follow, as its own response. So the model's responses hold its own words
+    alone, and code's texts stand apart from both the customer's words and the model's. A
+    message stored after the turn's own is
+    opened by `TOLD_MEANWHILE`, in the result of its first call, or of a call of its own where
+    the message holds the model's words alone."""
+    parts, words = parts_of(message)
+    if meanwhile:
+        if parts:
+            parts = [{**parts[0], "text": f"{TOLD_MEANWHILE}\n{parts[0]['text']}"}, *parts[1:]]
+        else:
+            parts = [{"tool": AGENCY_SYSTEM, "arguments": {}, "text": TOLD_MEANWHILE}]
+    calls, results = [], []
+    for number, part in enumerate(parts, start=1):
+        called, id = part["tool"], f"told-{message['seq']}-{number}"
+        calls.append(ToolCallPart(tool_name=called, args=part["arguments"], tool_call_id=id))
+        results.append(ToolReturnPart(tool_name=called, content=part["text"], tool_call_id=id))
+    read: list[ModelMessage] = []
+    if calls:
+        read += [ModelResponse(parts=calls), ModelRequest(parts=results)]
+    if words is not None:
+        read.append(ModelResponse(parts=[TextPart(content=words)]))
+    return read
+
+
+def parts_of(message: dict) -> tuple[list[dict], str | None]:
+    """Code's texts and the model's words of a stored message of the Front Desk, as its writer
+    set them. A message stored before the two fields were added holds neither, and is read as
+    wholly the model's words."""
+    parts = message.get("code_parts") or []
+    words = message.get("model_words")
+    if not parts and words is None:
+        return [], message["content"]
+    return parts, words
 
 
 # --- the tools: what the Front Desk answers itself
@@ -333,15 +385,24 @@ async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
     )
     if found:
         turn.earliest = found[0]["seq"]
-    return [
-        {
-            "seq": message["seq"],
-            "from": "customer" if message["direction"] == "inbound" else "front desk",
-            "at": message["created_at"],
-            "text": message["content"],
-        }
-        for message in found
-    ]
+    return [entry for message in found for entry in entries(message)]
+
+
+def entries(message: dict) -> list[dict]:
+    """A stored message as `read_earlier_messages` returns it: the customer's words; or, for a
+    message of the Front Desk, each of code's texts from the agency's system, then the model's
+    words from the front desk, as the message's writer set them apart."""
+
+    def entry(by: str, text: str) -> dict:
+        return {"seq": message["seq"], "from": by, "at": message["created_at"], "text": text}
+
+    if message["direction"] == "inbound":
+        return [entry("customer", message["content"])]
+    parts, words = parts_of(message)
+    read = [entry("agency's system", part["text"]) for part in parts]
+    if words is not None:
+        read.append(entry("front desk", words))
+    return read
 
 
 # --- the tools: what the Front Desk asks of others
@@ -917,7 +978,9 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     )
     turn.staged.append(request)
     approved = read["status"] == "approved"
-    turn.changes[trip_id] = Change(request=request, taken=chosen.label, reopens=approved)
+    turn.changes[trip_id] = Change(
+        request=request, taken=chosen.label, suggestion=suggestion, reopens=approved
+    )
     answer = {
         "passed_on": f'The suggestion "{chosen.label}" of trip '
         f"{reference.trip_reference(trip_id)} is passed on to the booking desk. Its answer, "

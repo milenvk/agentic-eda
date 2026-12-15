@@ -11,14 +11,16 @@ A message of a case is the customer's words, the Front Desk's own words of an ea
 a text of code named by the case and written by the runner from the case's trip: the message
 telling a trip opened (`notifications.py`, from the fixture's requirements and its wishes in
 force), a proposal, a selection recorded, or the restatement of an option (`selection.py`). A
-reply of an earlier turn passing a change on is code's line of the change (`turns.passed_on`,
-quoting the case's reason), a blank line, and the model's words of that turn. No case writes
-code's text. A restatement followed by no message of the customer but the turn's own leaves
-the selection pending before the turn.
+reply of an earlier turn passing a change or a choice on is code's line of it (`turns.passed_on`,
+quoting the case's reason for a change), a blank line, and the model's words of that turn. No
+case writes code's text. The runner stores each message with the parts set by its writer in
+the Front Desk, so the model reads the window as a turn of the Front Desk shows it. A
+restatement followed by no message of the customer but the turn's own leaves the selection
+pending before the turn.
 
 The fixtures are trips of Anna Morales, the customer of every case (customer 1), built from the
 contract's classes as `TripsView`'s `get_trip` returns them, each with its wishes in force. The
-cases of a new trip hold none. The 45 cases are in seven groups, A to G, each case with what
+cases of a new trip hold none. The 46 cases are in seven groups, A to G, each case with what
 the Booking agent then does with its request, by design 05's table of when the merge is due.
 
 A reference of a request names its parties and items by its own numbers. A party or an item of
@@ -76,18 +78,30 @@ VALID = datetime(2027, 3, 20, 12, 0, tzinfo=UTC)  # every offer of a fixture is 
 # --- the format of a case
 
 
+# The texts of code holding code's line of a request passed on, then the model's words.
+PASSED_ON = ("change passed on", "choice passed on")
+
+
 class Said(BaseModel):
     """One message of the conversation before the turn: the customer's words or the Front Desk's
     own words of an earlier turn (`text`), or a text of code (`code`), written by the runner
-    from the trip named. A reply passing a change on (`change passed on`) holds both: code's
-    line of the change, written by the runner from the trip named and the change's `reason`,
-    then the model's words of that turn (`text`)."""
+    from the trip named. A reply passing a request on holds both: code's line of the request,
+    written by the runner from the trip named and the change's `reason` (`change passed on`) or
+    the option's proposal and rank (`choice passed on`), then the model's words of that turn
+    (`text`)."""
 
     by: Literal["customer", "front desk"]
     at: AwareDatetime | None = Field(default=None, description="The message's `created_at`.")
     text: str | None = None
     code: (
-        Literal["trip opened", "proposal", "selection recorded", "restatement", "change passed on"]
+        Literal[
+            "trip opened",
+            "proposal",
+            "selection recorded",
+            "restatement",
+            "change passed on",
+            "choice passed on",
+        ]
         | None
     ) = None
     trip: str | None = Field(default=None, description="The fixture named by a text of code.")
@@ -97,23 +111,21 @@ class Said(BaseModel):
 
     @model_validator(mode="after")
     def _words_or_code(self):
-        if self.code == "change passed on":
-            if self.reason is None:
-                raise ValueError("a change passed on holds its reason")
+        if (self.code == "change passed on") != (self.reason is not None):
+            raise ValueError("a change passed on holds a reason, and no other message does")
+        if self.code in PASSED_ON:
             if self.text is None:
-                raise ValueError("a change passed on holds the model's words of its turn (text)")
-        elif self.reason is not None:
-            raise ValueError("a reason is held by a change passed on alone")
+                raise ValueError(f"a {self.code} holds the model's words of its turn (text)")
         elif (self.text is None) == (self.code is None):
             raise ValueError("a message holds either words (text) or a text of code (code)")
         if self.by == "customer" and self.code is not None:
             raise ValueError("code writes no message of the customer")
         if self.code is not None and self.trip is None:
             raise ValueError(f"the text of code {self.code!r} names its trip")
-        if self.code in ("proposal", "restatement") and self.proposal is None:
+        if self.code in ("proposal", "restatement", "choice passed on") and self.proposal is None:
             raise ValueError(f"the text of code {self.code!r} names its proposal")
-        if self.code == "restatement" and self.rank is None:
-            raise ValueError("a restatement names its option's rank")
+        if self.code in ("restatement", "choice passed on") and self.rank is None:
+            raise ValueError(f"the text of code {self.code!r} names its option's rank")
         return self
 
 
@@ -2269,6 +2281,10 @@ E2_SAID = "Actually, none of these, show me others please."
 E3_SAID = "Not yet, I must ask my partner first."
 E4_SAID = "Quick question about my Porto trip: which hotel did we end up with there?"
 E5_SAID = "Does that option include breakfast?"
+E6_PORTO = "Good, let's lock in the Porto pick."
+E6_PORTO_WORDS = "Wonderful. Expect word back here soon."
+E6_CHOSEN = "Number three suits us best."
+E6_SAID = "Correct. Go ahead."
 
 GROUP_E = [
     Case(
@@ -2353,6 +2369,35 @@ GROUP_E = [
         ],
         calls=[read("lisbon_proposed")],
         answer="The proposal does not say whether breakfast is included.",
+    ),
+    Case(
+        id="E6",
+        group="E",
+        title="A confirmation after the restatement, the conversation holding code's line of "
+        "a choice and its selection recorded on another trip: the selection passed on",
+        booking="Booking approves the option, or refuses it with the reason.",
+        trips=["lisbon_proposed", "porto_approved"],
+        messages=[
+            *opened("porto_approved", at(on(2, 22), 9, 0)),
+            customer(E6_PORTO, at(on(2, 22), 18, 0)),
+            Said(
+                by="front desk",
+                code="choice passed on",
+                trip="porto_approved",
+                proposal=1,
+                rank=1,
+                text=E6_PORTO_WORDS,
+                at=at(on(2, 22), 18, 1),
+            ),
+            code("selection recorded", "porto_approved", at(on(2, 22), 18, 3)),
+            *restated("lisbon_proposed", 3, at(MARCH_1, 9, 0), E6_CHOSEN),
+            customer(E6_SAID, at(MARCH_8, 14, 40)),
+        ],
+        expects=[
+            Expected(type="OptionSelectionRequested", trip="lisbon_proposed", proposal=1, rank=3)
+        ],
+        selection_after=None,
+        calls=[[call("confirm_selection")]],
     ),
 ]
 

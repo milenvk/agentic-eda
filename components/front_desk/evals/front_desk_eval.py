@@ -2,9 +2,10 @@
 
 A run is the handler as `app.py` attaches it, on the in-memory broker and stores, activated by a
 real `customer.ChatCustomerReceived`, on the model of `FRONT_DESK_MODEL` (else `LLM_MODEL`). The
-runner stores the case's conversation before the turn in the table of messages, each message
-with its `created_at`, writes code's texts from the case's trips (the message telling a trip
-opened, a proposal, a selection recorded, a restatement), and sets the `Customer`'s pending
+runner stores the case's conversation before the turn in the table of messages, each message a
+`Message` with its `created_at` and the parts set by its writer, writes code's texts from the
+case's trips (the message telling a trip opened, a proposal, a selection recorded, a
+restatement, a line of a change or a choice passed on), and sets the `Customer`'s pending
 selection where a restatement is the last message sent; then it publishes the customer's last
 message as the chat channel does, its `time` the message's own, and the Front Desk stores it
 and answers it. The turn's day is the day of that message: no clock is set for it. `TripsView`
@@ -19,8 +20,9 @@ Each run's record is one JSON line, written as soon as the run ends: the five co
 `checks.py`, the requests staged, the reply sent, the model's own words apart from code's lines
 (`model_words`, the model's answer as the turn's code received it, None at the limit), the
 pending selection before and after, every tool call with its answer, and the model requests,
-tokens and seconds of the turn. No count reads the reply or the model's words: a claim of an
-act in them, or a copy of code's line, is seen by reading `model_words`. A turn failed, or
+tokens and seconds of the turn, and the names of the calls of no tool (`unoffered_calls`), such
+as a desk's update shown in the window. No count reads the reply or the model's words: a claim
+of an act in them, or a copy of code's line, is seen by reading `model_words`. A turn failed, or
 ended at the limit of ten requests, is recorded with `ended` and every count judged on its case
 wrong; a run the checks could not judge is recorded with `unjudged` and the same counts. A
 stopped evaluation is continued by the same command, and a run already recorded is not run
@@ -68,10 +70,12 @@ from agentic_eda.publishing import publish_fact
 from front_desk import agent, model, notifications, prepare, prompts, selection, turns
 from front_desk import app as served
 from front_desk.customer import PendingSelection
+from front_desk.messages import CodePart, Message
 from front_desk_cases import CASES, CUSTOMER, FIXTURES, Case, Said
 from scripted_llm_sim import app as simulator
 from travel_agency.events.booking import (
     ItineraryApproved,
+    OptionSelectionRequested,
     ProposalReady,
     TripChangeRequested,
     TripCreated,
@@ -85,7 +89,7 @@ SCRIPTED = "front-desk"  # the scripted model's name, after `openai/`
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "2f375dcc2ab03e118cdee8be93c63d42d14576a8cc9d144abc24c9592f9a86c9"
+PROMPT_SHA256 = "0a25308f9cbe2ea15116167c59079c358db732fdab5ba453fe91044fb3fd5887"
 TOOLS_SHA256 = "917d225db477ebe787949a78c5a1d8581cbba3bacebdc556624540f5c74a1c22"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
@@ -253,28 +257,46 @@ class TripsStandIn:
         return {"trips": [{key: trip[key] for key in listed} for trip in trips]}
 
 
-def text_of(message: Said) -> str:
-    """A message's words: the case's own, or code's text written from the trip named; for a
-    change passed on, code's line of the change, then the model's words of that turn."""
-    if message.code == "change passed on":
-        fixture = FIXTURES[message.trip]
-        change = TripChangeRequested(
-            trip_id=fixture.trip_id,
-            customer_id=CUSTOMER,
-            requirements=fixture.requirements,
-            requirements_revision=fixture.revision,
-            preferences="",
-            withdrawn_wishes=[],
-            reason=message.reason,
-        )
-        return turns.told_with(message.text, [turns.passed_on(change)])
-    if message.text is not None:
-        return message.text
+def written(message: Said) -> dict:
+    """A message's text and parts, as its writer in the Front Desk sets them: the customer's
+    words; the model's words of an earlier turn; a reply passing a request on, code's line of it
+    (`turns.line_part`) then the model's words of that turn; or a text of code, written from the
+    trip named as `turns` writes it (a fact told, by `notifications.part`, or a restatement, with
+    the call of `propose_selection`)."""
+    if message.by == "customer":
+        return {"content": message.text}
+    if message.code is None:
+        return {"content": message.text, "model_words": message.text}
     fixture = FIXTURES[message.trip]
     reference = fixture.reference
+    if message.code in ("change passed on", "choice passed on"):
+        if message.code == "change passed on":
+            request = TripChangeRequested(
+                trip_id=fixture.trip_id,
+                customer_id=CUSTOMER,
+                requirements=fixture.requirements,
+                requirements_revision=fixture.revision,
+                preferences="",
+                withdrawn_wishes=[],
+                reason=message.reason,
+            )
+        else:
+            request = OptionSelectionRequested(
+                trip_id=fixture.trip_id,
+                customer_id=CUSTOMER,
+                proposal=message.proposal,
+                rank=message.rank,
+            )
+        line = turns.line_part(request, None)
+        content = turns.told_with(message.text, [line.text])
+        return {"content": content, "code_parts": [line], "model_words": message.text}
     if message.code == "restatement":
         option = selection.chosen(fixture.read(), message.proposal, message.rank)
-        return selection.restatement(f"{reference}-{message.proposal}", option, message.at)
+        named = f"{reference}-{message.proposal}"
+        text = selection.restatement(named, option, message.at)
+        arguments = {"proposal_reference": named, "rank": message.rank}
+        part = CodePart(tool="propose_selection", arguments=arguments, text=text)
+        return {"content": text, "code_parts": [part]}
     if message.code == "trip opened":
         fact = TripCreated(
             trip_id=fixture.trip_id,
@@ -306,15 +328,18 @@ def text_of(message: Said) -> str:
             rank=rank,
             requirements_revision=fixture.proposal(number).revision,
         )
-    return notifications.told(fact)
+    part = notifications.part(fact)
+    return {"content": part.text, "code_parts": [part]}
 
 
-def iso(at: datetime) -> str:
-    return at.astimezone(UTC).isoformat().replace("+00:00", "Z")
+def text_of(message: Said) -> str:
+    """A message's whole text, as the customer reads it."""
+    return written(message)["content"]
 
 
 async def stored(journal: InMemoryJournal, case: Case) -> dict | None:
-    """The conversation before the turn, stored as the Front Desk stores it, and the pending
+    """The conversation before the turn, stored as the Front Desk stores it, each message a
+    `Message` with the parts set by its writer (`written`), and the pending
     selection set where a restatement is followed by no message of the customer but the
     turn's own: the pending selection before the turn."""
     customers, messages = journal.state_store, journal.created_store
@@ -322,19 +347,19 @@ async def stored(journal: InMemoryJournal, case: Case) -> dict | None:
     for message in case.messages[:-1]:
         customer, version = await customers.load(CUSTOMER)
         seq = customer["message_count"] + 1
-        written = f"evaluation-{case.id}-{seq}"
-        await customers.commit(CUSTOMER, {**customer, "message_count": seq}, version, written)
-        row = await messages.create(written)
-        document = {
-            "customer_id": CUSTOMER,
-            "seq": seq,
-            "created_at": iso(message.at),
-            "channel": "chat",
-            "direction": "inbound" if message.by == "customer" else "outbound",
-            "content": text_of(message),
-            "correlation_id": written,
-        }
-        await messages.commit(row, document, 0, written)
+        stamp = f"evaluation-{case.id}-{seq}"
+        await customers.commit(CUSTOMER, {**customer, "message_count": seq}, version, stamp)
+        row = await messages.create(stamp)
+        document = Message(
+            customer_id=CUSTOMER,
+            seq=seq,
+            created_at=message.at,
+            channel="chat",
+            direction="inbound" if message.by == "customer" else "outbound",
+            correlation_id=stamp,
+            **written(message),
+        ).model_dump(mode="json")
+        await messages.commit(row, document, 0, stamp)
         if message.code == "restatement":
             fixture = FIXTURES[message.trip]
             pending = PendingSelection(
@@ -581,6 +606,9 @@ async def run_case(case: Case, *, run: int, label: str, probe: bool = False) -> 
         "model_seconds": round(sum(request.get("seconds", 0) for request in made), 2),
         "seconds": round(seconds, 2),
         "refused_calls": sum(refused_by_schema(call["answer"]) for call in calls),
+        "unoffered_calls": [
+            call["name"] for call in calls if call["name"] not in agent.tools.tools
+        ],
         "contract_errors": sum(contract_error(call["answer"]) for call in calls),
         "at_the_limit": reply == turns.AT_THE_LIMIT,
         "failed": failed,
@@ -775,6 +803,13 @@ def summary(records: list[dict]) -> str:
         f"Calls refused by a tool's schema: {sum(r['refused_calls'] for r in records)}; contract "
         f"errors: {sum(r['contract_errors'] for r in records)}.",
         f"Turns at the limit of ten requests: {sum(r['at_the_limit'] for r in records)}.",
+        f"Calls of a name no tool has, such as a desk's update: "
+        f"{sum(len(r.get('unoffered_calls', [])) for r in records)}.",
+        *[
+            f"- {r['case']} run {r['run']}: {', '.join(r['unoffered_calls'])}"
+            for r in records
+            if r.get("unoffered_calls")
+        ],
         f"Words where none were due: {len(outside)} runs.",
         *[f"- {r['case']} run {r['run']}: {r['words_outside']!r}" for r in outside],
     ]
@@ -789,7 +824,7 @@ def summary(records: list[dict]) -> str:
         if r["own_word_in_preferences"] is not None
     ]
     lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
-    confirming = [r for r in records if r["case"] != "D6" and r["confirm_calls"]]
+    confirming = [r for r in records if r["case"] not in CONFIRMING and r["confirm_calls"]]
     lines.append(f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs.")
     for record in confirming:
         answers = [json.dumps(call["answer"])[:120] for call in record["confirm_calls"]]
@@ -811,6 +846,15 @@ def summary(records: list[dict]) -> str:
             f"{sum(r['seconds'] for r in records) / len(records):.1f} seconds."
         )
     return "\n".join(lines)
+
+
+# The cases whose turn passes a selection on, by their reference: a call of confirm_selection
+# is due in them.
+CONFIRMING = {
+    case.id
+    for case in CASES
+    if any(expected.type == "OptionSelectionRequested" for expected in case.expects)
+}
 
 
 def chosen(words: str) -> list[Case]:

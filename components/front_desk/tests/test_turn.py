@@ -9,6 +9,9 @@
   customer is in it; a message of the Front Desk stored after it stands before it, marked as
   told while it waited; a request opens with the customer's words, the window reaching back
   past a run of the Front Desk's messages; `read_earlier_messages` reads back 20 at a time;
+- the model's own words alone stand as its responses: each of code's texts is the result of a
+  call, set apart by the fields of its message and never by its words (`agent.shown`); a
+  message stored before those fields is read as wholly the model's words;
 - a `ChatCustomerReceived` delivered again runs no second turn, and one naming no
   stored message is a poison pill;
 - a reply of spaces alone is never sent: the model is asked again;
@@ -23,12 +26,14 @@
   (the lines written by code are tested in `test_told_by_code.py`).
 """
 
+import json
 from datetime import UTC, datetime, timedelta, timezone
 
 import scripted
 from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from facts import TRIP_ID, option, the_picks
+from facts import trip_created as fact_of_a_trip_opened
 from front_desk import agent, turns
 from front_desk.customer import PendingSelection
 from scripted import call
@@ -44,13 +49,41 @@ MARKER = (
 
 
 def marked(content: str) -> str:
-    """A message of the Front Desk stored after the turn's own, as the model reads it."""
+    """A text of code's stored after the turn's own, as the model reads it."""
     return f"{MARKER}\n{content}"
 
 
 def conversation(record: dict) -> list[tuple[str, str]]:
-    """The messages of a request after the instructions, as (role, content)."""
-    return [(m["role"], m["content"]) for m in record["messages"] if m["role"] != "system"]
+    """The messages of a request after the instructions, as (role, content): a response's
+    words as ("assistant", words), each of its calls as ("call", "name arguments"), and each
+    result as ("result", content)."""
+    shown = []
+    for m in record["messages"]:
+        if m["role"] == "system":
+            continue
+        if m["role"] == "tool":
+            shown.append(("result", m["content"]))
+            continue
+        if m["role"] != "assistant" or m.get("content"):
+            shown.append((m["role"], m.get("content")))
+        for made in m.get("tool_calls") or []:
+            arguments = json.dumps(json.loads(made["function"]["arguments"]))
+            shown.append(("call", f"{made['function']['name']} {arguments}"))
+    return shown
+
+
+def fact(text: str, event: str = "ProposalReady") -> list[dict]:
+    """The parts of a message telling a fact of the booking desk, as `notifications.part` sets
+    them."""
+    return [{"tool": "booking_desk_update", "arguments": {"event": event}, "text": text}]
+
+
+def update(event: str = "ProposalReady") -> str:
+    """The call of a booking desk's update, as a request shows it."""
+    return f'booking_desk_update {{"event": "{event}"}}'
+
+
+SYSTEM = "agency_system_update {}"  # the call of the agency's system, as a request shows it
 
 
 def instructions(record: dict) -> str:
@@ -78,6 +111,8 @@ async def test_a_stored_message_is_answered_by_one_turn_and_its_reply_stored_wit
         "direction": "outbound",
         "content": "Lisbon is lovely in March.",
         "correlation_id": "chat-1",
+        "code_parts": [],
+        "model_words": "Lisbon is lovely in March.",
     }
     (received,) = talking.broker.of_type(RECEIVED)
     (sent,) = talking.answered(received.id)
@@ -182,7 +217,9 @@ async def test_two_messages_stored_before_the_first_is_handled_get_one_turn_and_
     assert conversation(first) == [("user", "First question.")]
     assert conversation(second) == [
         ("user", "First question."),
-        ("assistant", marked("Answer to the first.")),
+        ("call", SYSTEM),
+        ("result", MARKER),
+        ("assistant", "Answer to the first."),
         ("user", "Second question."),
     ]
     assert [(m["seq"], m["content"]) for m in talking.messages(ANNA)] == [
@@ -223,6 +260,7 @@ async def waiting(talking, *told: tuple[str, str], at: str = "2027-02-01T09:00:0
             direction="outbound",
             content=content,
             correlation_id="c0",
+            code_parts=fact(content),
         )
     received = ChatCustomerReceived(customer_id=ANNA, seq=2)
     attributes = {"time": told[-1][1] if told else at, "correlationid": "c1"}
@@ -239,7 +277,8 @@ async def test_a_message_told_while_the_customers_waited_stands_before_it_marked
     (request,) = scripted.requests()
     assert conversation(request) == [
         ("user", STARTED),
-        ("assistant", marked("Proposal X-3 is ready.")),
+        ("call", update()),
+        ("result", marked("Proposal X-3 is ready.")),
         ("user", "These are too expensive, show me others."),
     ]
 
@@ -255,15 +294,53 @@ async def test_every_message_told_while_the_customers_waited_is_shown_and_marked
     )
 
     (request,) = scripted.requests()
-    both = marked("Proposal X-3 is ready.") + "\n\n" + marked("Proposal Y-1 is ready.")
     assert conversation(request) == [
         ("user", STARTED),
-        ("assistant", both),  # one response of the model's, each message a paragraph
+        ("call", update()),
+        ("result", marked("Proposal X-3 is ready.")),
+        ("call", update()),
+        ("result", marked("Proposal Y-1 is ready.")),
         ("user", "These are too expensive, show me others."),
     ]
 
 
 async def test_a_message_told_before_the_customers_is_not_marked(talking):
+    await talking.store_message(
+        ANNA,
+        created_at="2027-02-01T08:58:00Z",
+        channel="chat",
+        direction="inbound",
+        content="Hello.",
+        correlation_id="c0",
+    )
+    await talking.store_message(
+        ANNA,
+        created_at="2027-02-01T08:59:00Z",
+        channel="chat",
+        direction="outbound",
+        content="Proposal X-2 is ready.",
+        correlation_id="c0",
+        code_parts=fact("Proposal X-2 is ready."),
+    )
+    scripted.script(scripted.says("Noted."))
+    await talking.say(ANNA, "Show me others.", "chat-1")
+    await talking.settled()
+
+    (request,) = scripted.requests()
+    assert conversation(request) == [
+        ("user", "Hello."),
+        ("call", update()),
+        ("result", "Proposal X-2 is ready."),
+        ("user", "Show me others."),
+    ]
+
+
+async def test_a_message_stored_before_its_parts_were_recorded_is_read_as_the_models_words(
+    talking,
+):
+    """A message of the Front Desk holding neither field, as stored before they were added, is
+    shown as it was then: the model's own response, marked as told while the customer's
+    message waited where it was stored after it."""
     await talking.store_message(
         ANNA,
         created_at="2027-02-01T08:58:00Z",
@@ -300,6 +377,7 @@ async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_des
     message of hers before it, so the window reaches back to her nearest earlier message."""
 
     async def stored(direction: str, content: str, second: int) -> int:
+        parts = {"code_parts": fact(content)} if direction == "outbound" else {}
         return await talking.store_message(
             ANNA,
             created_at=f"2027-02-01T08:00:{second:02d}Z",
@@ -307,6 +385,7 @@ async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_des
             direction=direction,
             content=content,
             correlation_id="c0",
+            **parts,
         )
 
     await stored("inbound", "Plan seven trips.", 0)
@@ -322,12 +401,126 @@ async def test_a_request_opens_with_the_customers_words_after_a_run_of_front_des
 
     assert talking.broker.failed == []
     (request,) = scripted.requests()
-    facts = "\n\n".join(f"Fact {n}." for n in range(19))
+    facts = [shown for n in range(19) for shown in (("call", update()), ("result", f"Fact {n}."))]
     assert conversation(request) == [
         ("user", "Plan seven trips."),
-        ("assistant", facts + "\n\n" + marked("Proposal X-3 is ready.")),
+        *facts,
+        ("call", update()),
+        ("result", marked("Proposal X-3 is ready.")),
         ("user", "Thanks."),
     ]
+
+
+# --- code's texts apart from the model's words
+
+
+def responses(record: dict) -> list[str]:
+    """Every response's words in a request, as the model reads its own."""
+    return [
+        m["content"] for m in record["messages"] if m["role"] == "assistant" and m.get("content")
+    ]
+
+
+def paired(record: dict) -> bool:
+    """Whether each call of a response in the request has its one result, the call's ids and
+    the results' ids in the same order, the results standing just after their response."""
+    messages = record["messages"]
+    for n, m in enumerate(messages):
+        made = [c["id"] for c in m.get("tool_calls") or []]
+        if not made:
+            continue
+        results = [r.get("tool_call_id") for r in messages[n + 1 : n + 1 + len(made)]]
+        if results != made:
+            return False
+    return True
+
+
+LINE = 'Passed on to the support desk: your request for help ("A refund").'
+
+
+async def test_a_reply_passing_a_request_on_is_shown_as_the_call_its_line_and_the_words(talking):
+    """The reply is stored with its parts apart, and the next turn shows code's line as the
+    result of the call of `request_support`, rebuilt from the request's fields, and the model's
+    words alone as its response."""
+    scripted.script(
+        scripted.answers(
+            call("request_support", summary="A refund", details="The stay was cancelled."),
+            last_contains=["refund"],
+        ),
+        scripted.says("Support answers here soon.", last_contains=['"passed_on"']),
+        scripted.says("You're welcome.", last_contains=["Thanks."]),
+    )
+    await talking.say(ANNA, "I want a refund for the cancelled stay.", "chat-1")
+    await talking.settled()
+    await talking.say(ANNA, "Thanks.", "chat-2")
+    await talking.settled()
+
+    reply = talking.messages(ANNA)[1]
+    assert reply["content"] == f"{LINE}\n\nSupport answers here soon."
+    arguments = {"summary": "A refund", "details": "The stay was cancelled."}
+    assert reply["code_parts"] == [
+        {"tool": "request_support", "arguments": arguments, "text": LINE}
+    ]
+    assert reply["model_words"] == "Support answers here soon."
+    last = scripted.requests()[-1]
+    assert conversation(last) == [
+        ("user", "I want a refund for the cancelled stay."),
+        ("call", f"request_support {json.dumps(arguments)}"),
+        ("result", LINE),
+        ("assistant", "Support answers here soon."),
+        ("user", "Thanks."),
+    ]
+    assert responses(last) == ["Support answers here soon."]
+    assert paired(last)
+
+
+async def test_the_reply_at_the_limit_is_shown_as_the_agency_systems_and_never_the_models(
+    talking,
+):
+    scripted.script(scripted.says("  ", times=10), scripted.says("Noted.", last_contains=["Hi."]))
+    await talking.say(ANNA, "Hello?", "chat-1")
+    await talking.settled()
+    await talking.say(ANNA, "Hi.", "chat-2")
+    await talking.settled()
+
+    reply = talking.messages(ANNA)[1]
+    assert reply["code_parts"] == [
+        {"tool": "agency_system_update", "arguments": {}, "text": turns.AT_THE_LIMIT}
+    ]
+    assert reply["model_words"] is None
+    last = scripted.requests()[-1]
+    assert conversation(last) == [
+        ("user", "Hello?"),
+        ("call", SYSTEM),
+        ("result", turns.AT_THE_LIMIT),
+        ("user", "Hi."),
+    ]
+    assert responses(last) == [] and paired(last)
+
+
+async def test_a_fact_told_is_shown_as_its_desks_update_and_the_turns_message_stays_last(talking):
+    """A fact told before the customer's message: the window's last call is its desk's update,
+    its result the fact's text, and the customer's message stands after it, the last."""
+    scripted.script(scripted.says("Noted.", times=None))
+    await talking.say(ANNA, "A trip to Lisbon, please.", "chat-1")
+    await talking.settled()
+    await talking.tell(fact_of_a_trip_opened(), "fact-1", correlation="chat-1")
+    await talking.settled()
+    await talking.say(ANNA, "Great, thanks.", "chat-2")
+    await talking.settled()
+
+    told = talking.messages(ANNA)[2]
+    assert told["code_parts"][0]["tool"] == "booking_desk_update"
+    assert told["code_parts"][0]["arguments"] == {"event": "TripCreated"}
+    assert told["model_words"] is None
+    last = scripted.requests()[-1]
+    assert conversation(last)[-3:] == [
+        ("call", update("TripCreated")),
+        ("result", told["content"]),
+        ("user", "Great, thanks."),
+    ]
+    assert last["messages"][-1] == {"role": "user", "content": "Great, thanks."}
+    assert told["content"] not in str(responses(last)) and paired(last)
 
 
 async def test_with_25_messages_stored_first_the_first_turn_holds_its_own_message(talking):
@@ -594,6 +787,7 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
             direction="outbound",
             content=NOTIFICATION,
             correlation_id="flow-of-the-proposal",
+            code_parts=fact(NOTIFICATION),
         )
 
     first_received = derived_id(SOURCE, "chat-1", RECEIVED, 0)
@@ -613,7 +807,7 @@ async def test_a_turn_run_again_reads_a_notification_stored_meanwhile_and_sends_
     requests = scripted.requests()
     assert len(requests) == 4
     assert NOTIFICATION not in str(requests[0]["messages"])
-    assert ("assistant", marked(NOTIFICATION)) in conversation(requests[2])
+    assert ("result", marked(NOTIFICATION)) in conversation(requests[2])
     assert conversation(requests[2])[-1] == ("user", "Something is wrong with my booking.")
     assert instructions(requests[0]) == instructions(requests[2])
     (ticket,) = talking.broker.of_type("support.SupportRequested")

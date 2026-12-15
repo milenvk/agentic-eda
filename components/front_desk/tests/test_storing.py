@@ -28,6 +28,8 @@ async def test_a_message_is_stored_with_the_next_seq_and_the_events_time(desk):
         "direction": "inbound",
         "content": "Lisbon in March?",
         "correlation_id": "chat-1",
+        "code_parts": None,
+        "model_words": None,
     }
     (customer, _) = await desk.customer(ANNA)
     assert customer["message_count"] == 1

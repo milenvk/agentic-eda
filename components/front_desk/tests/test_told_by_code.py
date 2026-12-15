@@ -9,6 +9,11 @@ before code's restatement.
 
 No code reads the model's words: a reply saying that something was passed on is sent as
 written, after one model request, whatever the turn staged.
+
+The reply is stored with its parts apart, set by the turn: each line with the call showing it
+in a later window (the tool staging its request, with arguments rebuilt from the request's own
+fields), and the model's words; `read_earlier_messages` returns code's texts
+from the agency's system and the model's words from the front desk.
 """
 
 import pytest
@@ -90,6 +95,92 @@ async def test_a_turn_staging_a_request_tells_it_in_a_line_of_code_before_the_mo
     reply = await reply_to(talking, "Please see to it.", staging)
 
     assert reply == f"{line}\n\n{WORDS}"
+
+
+# The call showing each line, rebuilt from the request's own fields.
+CALLS = [
+    ("request_support", {"summary": "A refund", "details": "The stay was cancelled."}),
+    ("request_inspiration", {"preferences": "Sun.", "budget_usd": 3000, "origin": "Boston"}),
+    ("request_trip", {}),
+    ("reject_proposal", {"proposal_reference": FIRST, "reason": "Too early."}),
+    ("change_trip", {"trip": REFERENCE, "reason": "Quiet.", "wishes": "A quiet room."}),
+    ("take_suggestion", {"trip_reference": REFERENCE, "suggestion": 1}),
+]
+
+
+@pytest.mark.parametrize(
+    "staging, line, shown",
+    [(staging, line, shown) for (staging, line), shown in zip(EACH_KIND, CALLS)],
+    ids=["support", "ideas", "new trip", "rejection", "change", "taken"],
+)
+async def test_a_reply_is_stored_with_its_line_its_call_and_the_models_words_apart(
+    talking, trips, staging, line, shown
+):
+    trips.add(ANNA, TRIP_ID, a_trip())
+
+    await reply_to(talking, "Please see to it.", staging)
+
+    stored = talking.messages(ANNA)[-1]
+    tool, arguments = shown
+    assert stored["code_parts"] == [{"tool": tool, "arguments": arguments, "text": line}]
+    assert stored["model_words"] == WORDS
+
+
+async def test_a_reply_staging_two_requests_stores_a_part_each_in_the_order_of_the_calls(talking):
+    await reply_to(talking, "Ask support, and find me ideas.", SUPPORT, IDEAS)
+
+    stored = talking.messages(ANNA)[-1]
+    assert [part["tool"] for part in stored["code_parts"]] == [
+        "request_support",
+        "request_inspiration",
+    ]
+    assert stored["model_words"] == WORDS
+
+
+async def test_a_reply_staging_nothing_stores_no_part_of_code(talking):
+    await reply_to(talking, "Hello.")
+
+    stored = talking.messages(ANNA)[-1]
+    assert (stored["code_parts"], stored["model_words"]) == ([], WORDS)
+
+
+async def test_a_reply_copying_codes_line_stores_the_copy_as_the_models_words(talking):
+    """The model's words are the answer as the turn's code received it: a copy of code's line
+    written by the model stays the model's, and no part of code's is made of it."""
+    copied = f"{SUPPORT_LINE} {WORDS}"
+    scripted.script(scripted.says(copied))
+    await talking.say(ANNA, "A refund, please.", "chat-1")
+    await talking.settled()
+
+    stored = talking.messages(ANNA)[-1]
+    assert (stored["code_parts"], stored["model_words"]) == ([], copied)
+    assert talking.broker.of_type("support.SupportRequested") == []
+
+
+def test_earlier_messages_tell_codes_texts_and_the_models_words_apart():
+    """`read_earlier_messages` returns each part of a message of the Front Desk on its own,
+    code's texts from the agency's system; a message stored before the parts were recorded is
+    the front desk's words, as it was read then."""
+    at = "2027-02-01T09:00:00Z"
+    customer = {"seq": 1, "created_at": at, "direction": "inbound", "content": "A refund."}
+    reply = {
+        "seq": 2,
+        "created_at": at,
+        "direction": "outbound",
+        "content": f"{SUPPORT_LINE}\n\n{WORDS}",
+        "code_parts": [{"tool": "request_support", "arguments": {}, "text": SUPPORT_LINE}],
+        "model_words": WORDS,
+    }
+    older = {"seq": 3, "created_at": at, "direction": "outbound", "content": "Hello again."}
+
+    read = [entry for message in (customer, reply, older) for entry in agent.entries(message)]
+
+    assert read == [
+        {"seq": 1, "from": "customer", "at": at, "text": "A refund."},
+        {"seq": 2, "from": "agency's system", "at": at, "text": SUPPORT_LINE},
+        {"seq": 2, "from": "front desk", "at": at, "text": WORDS},
+        {"seq": 3, "from": "front desk", "at": at, "text": "Hello again."},
+    ]
 
 
 async def test_a_turn_confirming_a_selection_tells_the_choice_in_a_line_of_code(talking, trips):

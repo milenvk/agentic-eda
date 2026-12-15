@@ -7,7 +7,7 @@ twelve tools of `front_desk/agent.py` and the code between them, one model turn 
 the handler as `app.py` attaches it, on the in-memory broker and stores. No model judges a run:
 every check is code.
 
-- [front_desk_cases.py](front_desk_cases.py): the 45 cases, and the trips of the customer as
+- [front_desk_cases.py](front_desk_cases.py): the 46 cases, and the trips of the customer as
   `TripsView` returns them, each trip named and described, with its wishes in force.
 - [checks.py](checks.py): the five counts, the pairing of a request with its reference, and the
   rule comparing blind cases with the known ones.
@@ -36,7 +36,7 @@ The runner refuses a case whose last message holds no `created_at`, and before a
 asserts the checksums of the prompt file and of the twelve tool schemas, as they stood when the
 prompt was frozen: a changed word of either stops the evaluation.
 
-## The 45 cases
+## The 46 cases
 
 | Group | Cases | Expecting |
 |---|---|---|
@@ -44,7 +44,7 @@ prompt was frozen: a changed word of either stops the evaluation.
 | B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a party added on the items in force; the only stay removed with the budget for the stays; a party removed with its own item; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back in words; a new wish after a reply opening with code's line | 12 `TripChangeRequested` |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
 | D. Proposals and selections (8) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it | 3 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
-| E. After a restatement, no confirmation (5) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated | 1 `TripChangeRequested`; 1 rejection; 3 answers; no `OptionSelectionRequested` in any |
+| E. After a restatement (6) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated; a confirmation, with code's line of a choice and its selection recorded on another trip earlier in the conversation | 1 `TripChangeRequested`; 1 rejection; 3 answers; 1 `OptionSelectionRequested`, for the confirmation alone |
 | F. Reads and other contexts (6) | whether an offer is still valid; which trips the customer has; a request with nothing to do with travel; the agency's commission; ideas for somewhere warm; a problem for the support desk | 4 answers; `InspirationRequested`; `SupportRequested` |
 | G. The party writing (4) | two parties each stating a wish, the customer one of them; two parties with the customer in neither; "we both" inside one party; a wish said with "I" | 2 `TripRequested`; 2 `TripChangeRequested` |
 
@@ -83,15 +83,21 @@ table of when the merge is due, and each case states it:
 On Claude Haiku 5.5, three runs of each case, the prompt is kept when count 1 is right in at
 least 119 of 132 runs, count 2 in at least 86 of 99, count 3 in at least 32 of 33, and count 4
 holds in all 21 runs; count 5 is reported beside them. These are the thresholds set on the
-first 44 cases: B12, added later, adds three runs to counts 1 and 2. Twelve blind cases, written by a
-writer shown neither the prompt nor these cases, run beside them with the same checks and are
+first 44 cases: B12 and E6, added later, add six runs to counts 1 and 2. Twelve blind cases,
+written by a writer shown neither the prompt nor these cases, run beside them with the same checks and are
 kept outside the repository; on each kind of case their right runs must come within one case of
 the known cases' share. Beside the counts each run records which part of count 2 failed and
 the field differing, by its path; the reply sent, and the model's own words apart from code's
 lines (`model_words`); the requests, tokens and seconds of the turn; every tool call with its
-answer; the calls refused by a tool's schema; and each call of `confirm_selection` in a run
+answer; the calls refused by a tool's schema; each call of a name no tool bears, such as a
+desk's update shown in the conversation; and each call of `confirm_selection` in a run
 confirming nothing. No count reads the reply or the model's words: a claim of an act in them,
-or a copy of code's line (case B12), is seen by reading `model_words`.
+or a copy of code's line (cases B12 and E6), is seen by reading `model_words`.
+
+The runner stores each case's conversation as the Front Desk stores its messages, code's texts
+apart from the model's words, so the model reads it in the turn's own form: each of code's
+texts as the result of a call (the call of the tool passing a request on or restating an
+option, or of the update of the desk sending a fact), and the model's words alone as its own.
 
 ## Running it
 

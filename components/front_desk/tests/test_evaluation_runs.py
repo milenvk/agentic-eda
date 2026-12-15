@@ -1,8 +1,9 @@
 """The proofs of the Front Desk's evaluation through the shipped path: the runner turns a
 case into a stored conversation and a real `customer.ChatCustomerReceived`, the scripted model
 answers by hand, and each count is asserted on a right answer and on a wrong one. Also the
-runner's refusals, the frozen checksums asserted before any request, the census of the 45
-cases, and the dry run of every case on its right calls.
+runner's refusals, the frozen checksums asserted before any request, the census of the 46
+cases, the history of a case stored with the parts set by each writer and shown through the
+turn's own window, and the dry run of every case on its right calls.
 """
 
 import json
@@ -34,7 +35,7 @@ from front_desk_cases import (
 )
 from scripted import says
 
-GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 5, "F": 6, "G": 4}
+GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4}
 
 
 async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
@@ -130,18 +131,18 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_45_cases_in_seven_groups():
-    assert len(CASES) == 45
-    assert len({case.id for case in CASES}) == 45
+def test_the_46_cases_in_seven_groups():
+    assert len(CASES) == 46
+    assert len({case.id for case in CASES}) == 46
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
 
 
-def test_34_cases_expect_a_request_or_a_pending_selection_and_11_expect_none():
+def test_35_cases_expect_a_request_or_a_pending_selection_and_11_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 34 and len(none) == 11
+    assert len(expecting) == 35 and len(none) == 11
     assert none == ["A5", "A6", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4"]
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -658,6 +659,107 @@ def test_b12s_history_holds_codes_line_and_its_reference_is_the_new_words_alone(
     assert expected.type == "TripChangeRequested" and expected.present == [["breakfast"]]
     assert ["pool"] in expected.absent
     assert case.kind is None  # no kind of the probes' rule: its base stays the 44 cases
+
+
+def test_e6s_history_holds_codes_choice_and_selection_recorded_on_another_trip():
+    """The defect's shape: on another trip, code's line of a choice and Booking's selection
+    recorded; on the case's own trip, a restatement pending, and a confirmation last."""
+    case = by_id("E6")
+    texts = [m.code for m in case.messages if m.by == "front desk"]
+    (choice,) = [m for m in case.messages if m.code == "choice passed on"]
+    (restated,) = [m for m in case.messages if m.code == "restatement"]
+    (expected,) = case.expects
+
+    assert texts == [
+        "trip opened",
+        "choice passed on",
+        "selection recorded",
+        "trip opened",
+        "proposal",
+        "restatement",
+    ]
+    assert choice.trip == "porto_approved" and restated.trip == "lisbon_proposed"
+    assert (choice.proposal, choice.rank) == FIXTURES["porto_approved"].accepted
+    assert front_desk_eval.text_of(choice) == (
+        f"Passed on to the booking desk: your choice of option 1 of proposal "
+        f"{REF['porto_approved']}-1.\n\n{choice.text}"
+    )
+    assert (expected.type, expected.trip, expected.proposal, expected.rank) == (
+        "OptionSelectionRequested",
+        "lisbon_proposed",
+        1,
+        restated.rank,
+    )
+    assert case.selection_after is None and case.calls == [[call("confirm_selection")]]
+    assert case.kind is None  # no kind of the probes' rule: its base stays the 44 cases
+
+
+def test_each_message_of_a_case_is_stored_with_the_parts_its_writer_sets():
+    """Code's texts are parts of code's, each with the call showing it; the model's words of
+    an earlier turn are the model's; the customer's words hold no part."""
+    case = by_id("E6")
+    written = [front_desk_eval.written(m) for m in case.messages]
+    tools = [[part.tool for part in w.get("code_parts") or []] for w in written]
+
+    assert tools == [
+        [],
+        ["booking_desk_update"],
+        [],
+        ["confirm_selection"],
+        ["booking_desk_update"],
+        [],
+        ["booking_desk_update"],
+        ["booking_desk_update"],
+        [],
+        ["propose_selection"],
+        [],
+    ]
+    choice = written[3]
+    assert choice["model_words"] == case.messages[3].text
+    assert choice["code_parts"][0].arguments == {}
+    assert written[9]["code_parts"][0].arguments == {
+        "proposal_reference": f"{REF['lisbon_proposed']}-1",
+        "rank": 3,
+    }
+    assert written[4]["code_parts"][0].arguments == {"event": "ItineraryApproved"}
+    assert written[2] == {"content": case.messages[2].text}  # the customer's words alone
+
+
+async def test_a_case_history_reaches_the_model_through_the_turns_own_window(scripted_model):
+    """E6's request, as the model reads it: no response of the model's holds a text of code's,
+    each of code's texts is the result of its call, and the customer's confirmation is last."""
+    case = by_id("E6")
+
+    record = await a_run(case, *case.calls)
+
+    first = [m for m in scripted.requests()[0]["messages"] if m["role"] != "system"]
+    responses = [m.get("content") for m in first if m["role"] == "assistant" and m.get("content")]
+    assert responses == [by_id("E6").messages[3].text]
+    called = [c["function"]["name"] for m in first for c in m.get("tool_calls") or []]
+    assert called == [
+        "booking_desk_update",
+        "confirm_selection",
+        "booking_desk_update",
+        "booking_desk_update",
+        "booking_desk_update",
+        "propose_selection",
+    ]
+    results = [m["tool_call_id"] for m in first if m["role"] == "tool"]
+    assert results == [c["id"] for m in first for c in m.get("tool_calls") or []]
+    assert first[-1] == {"role": "user", "content": case.last.text}
+    assert [e["type"] for e in record["staged"]] == ["booking.OptionSelectionRequested"]
+    assert counts(record)["action"] is True and record["unoffered_calls"] == []
+
+
+async def test_a_call_of_a_desks_update_is_recorded_as_a_call_of_no_tool(scripted_model):
+    case = by_id("E6")
+
+    record = await a_run(case, [call("booking_desk_update", event="ItineraryApproved")])
+
+    assert record["unoffered_calls"] == ["booking_desk_update"]
+    summary = front_desk_eval.summary([record])
+    assert "Calls of a name no tool has, such as a desk's update: 1." in summary
+    assert "- E6 run 1: booking_desk_update" in summary
 
 
 def test_a_change_passed_on_in_a_history_holds_its_reason_and_the_models_words():
