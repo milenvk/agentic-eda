@@ -57,8 +57,8 @@ COUNTS = (
     "confirmation",
 )
 
-# The thresholds, on 153 runs of the 51 cases: at least, or at most for count 4. Each
-# is the count's share of its base, rounded up to the next whole number of runs.
+# The thresholds, on 153 runs of the 51 cases: at least, or at most for count 4. Each is the
+# count's share of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
     "action": (138, 153),
     "content": (97, 111),

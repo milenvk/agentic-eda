@@ -361,9 +361,8 @@ async def test_the_last_stay_removed_drops_the_budget_for_the_stays_and_says_so(
 async def test_the_only_item_of_a_kind_swapped_in_one_call_keeps_the_budget_for_that_kind(
     talking, trips, kind, removed, added
 ):
-    """A budget for a kind leaves only where no item of that
-    kind is left once the items added by the call are in. Accepted by the Booking agent's
-    checks."""
+    """A budget for a kind leaves only where no item of that kind is left once the items added
+    by the call are in. Accepted by the Booking agent's checks."""
     for_kind = budget(kinds(kind), at_most=limit(800))
     in_force = [for_kind, budget(everything(), at_most=limit(3000))]
     stated = one_stay().model_copy(update={"budgets": in_force})
@@ -393,9 +392,9 @@ async def test_the_only_item_of_a_kind_swapped_in_one_call_keeps_the_budget_for_
 async def test_the_last_stay_removed_with_an_entry_for_the_stays_is_told_as_staged(
     talking, trips, added, expected, left
 ):
-    """The entry meets the budget for the stays; with a stay
-    added that budget stays, and with none it leaves with the removal, and the tool's result
-    says so. Both are accepted by the Booking agent's checks."""
+    """The entry meets the budget for the stays; with a stay added that budget stays, and with
+    none it leaves with the removal, and the tool's result says so. Both are accepted by the
+    Booking agent's checks."""
     stays = budget(kinds("stay"), at_most=limit(800), at_least=limit(200))
     trips.add(
         ANNA,
@@ -414,8 +413,8 @@ async def test_the_last_stay_removed_with_an_entry_for_the_stays_is_told_as_stag
 
 
 async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking, trips):
-    """The flights removed, a budget on the flights and
-    the stays still covers the stays, as the Booking agent reads it."""
+    """The flights removed, a budget on the flights and the stays still covers the stays, as the
+    Booking agent reads it."""
     both_kinds = budget(kinds("flights", "stay"), at_most=limit(3000))
     trips.add(ANNA, TRIP_ID, trip_read(budgets=[both_kinds]))
 
@@ -447,10 +446,10 @@ async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking
 async def test_a_removal_leaving_two_budgets_on_the_same_items_is_staged_as_composed(
     talking, trips, in_force, removed
 ):
-    """A removal leaving two budgets on the same items, in four of its forms (the fourth
-    of them: a budget for everything beside a budget on items 1
-    and 2, item 3 removed): the refusal is the Booking agent's, which compares the items
-    covered; the tool's result names no budget dropped."""
+    """A removal leaving two budgets on the same items, in four of its forms (the fourth: a
+    budget for everything beside a budget on items 1 and 2, item 3 removed): the refusal is the
+    Booking agent's, which compares the items covered; the tool's result names no budget
+    dropped."""
     trips.add(ANNA, TRIP_ID, trip_read(budgets=in_force))
 
     (answer,) = await a_turn(talking, [change(remove_items=removed)])

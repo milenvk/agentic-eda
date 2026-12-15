@@ -1,7 +1,7 @@
 """The app hosting the Front Desk: one activator, declaring the ten classes consumed in Chapter 4,
-the classes of its answers, its state, the `Customer`, and the `Message` created with
-it; on PostgreSQL as in memory, a customer whose id equals a created message's id is never
-taken for handled by that message's note; and on PostgreSQL the app's own
+the classes of its answers, its state, the `Customer`, and the `Message` created with it; on
+PostgreSQL as in memory, a customer whose id equals a created message's id is never taken for
+handled by that message's note; and on PostgreSQL the app's own
 lifespan tells a fact of a chat workflow on chat, and opens the client of `TripsView`."""
 
 import importlib

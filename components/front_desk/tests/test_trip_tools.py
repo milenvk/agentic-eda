@@ -258,8 +258,8 @@ async def test_two_parties_of_one_name_stage_nothing_and_say_so(talking):
 
 
 async def test_a_held_infant_is_a_child_of_age_0_with_no_seat_of_its_own(talking):
-    """Each infant held on a lap, beside the seated children
-    stated by their ages. Accepted by the Booking agent's checks."""
+    """Each infant held on a lap, beside the seated children stated by their ages. Accepted by
+    the Booking agent's checks."""
     opened = call(
         "request_trip",
         parties=[party("Anna", adults=2, children=[7, 0], infants_held=1)],
@@ -758,9 +758,8 @@ async def test_a_move_of_a_stay_moves_its_window_with_it(talking, trips):
 
 
 def test_the_window_tells_the_model_that_a_linked_stay_is_widened_through_its_flights():
-    """The description of a window and of
-    `change_trip`. Such a stay is never named in `widen_dates`, and its other end keeps its
-    dates."""
+    """The description of a window and of `change_trip`. Such a stay is never named in
+    `widen_dates`, and its other end keeps its dates."""
     linked = (
         "A stay whose check-in or check-out falls on a journey of the trip's flights is widened "
         "only through the flights"
@@ -793,8 +792,8 @@ async def test_a_window_of_no_day_and_rooms_on_flights_stage_nothing(talking, tr
 
 @pytest.mark.parametrize("rooms", [0, -1])
 async def test_rooms_below_one_return_the_contract_error_with_nothing_staged(talking, trips, rooms):
-    """An item edited in place is validated with the whole
-    requirements, so the turn is answered and nothing fails at publishing."""
+    """An item edited in place is validated with the whole requirements, so the turn is answered
+    and nothing fails at publishing."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
     (answer,) = await a_turn(talking, [change(set_rooms=[{"item": 2, "rooms": rooms}])])
@@ -811,8 +810,8 @@ async def test_rooms_below_one_return_the_contract_error_with_nothing_staged(tal
     [{}, {"written_by": "Anna"}, {"wishes": "   "}],
 )
 async def test_a_call_stating_no_change_stages_nothing_and_says_so(talking, trips, lists):
-    """A change accepted on an approved trip reopens it, so a call stating no
-    change is refused, a party writing alone among them."""
+    """A change accepted on an approved trip reopens it, so a call stating no change is refused,
+    a party writing alone among them."""
     trips.add(ANNA, TRIP_ID, trip_read(status="approved"))
 
     (answer,) = await a_turn(talking, [change(**lists)])
@@ -1183,8 +1182,8 @@ async def test_a_second_call_replaces_the_first_request_in_its_place(talking, tr
 
 
 async def test_a_second_call_names_no_item_added_by_the_first(talking, trips):
-    """An item added in the turn is not shown by `get_trip`, so a later call of the
-    turn cannot name it by number."""
+    """An item added in the turn is not shown by `get_trip`, so a later call of the turn cannot
+    name it by number."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
     answers = await a_turn(

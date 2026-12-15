@@ -11,13 +11,13 @@
 == Purpose and Ground Rules
 
 This document is the upfront, whole-application design for the book's running project. The book
-introduces the system chapter by chapter, but the destination is fixed in advance so
-that every chapter's addition lands in a coherent final architecture. The design obeys these
+introduces the system chapter by chapter, but the destination is fixed in advance so that
+every chapter's addition lands in a coherent final architecture. The design obeys these
 decisions:
 
 * **The chapters are the complexity budget.** A component exists only if a chapter's practical
-  implementation needs it to teach its pattern. The application serves the book's teaching,
-  not an industry-complete enterprise application. A use case stays whenever it is the
+  implementation needs it to teach its pattern. The application serves the book's teaching, not
+  an industry-complete enterprise application. A use case stays whenever it is the
   only one that demonstrates a pattern well; the number of subdomains is not a target.
 * **Business model:** a digital-first B2C travel agency that lands a corporate (B2B) client
   mid-book, as Chapter 8 already implies.
@@ -1221,9 +1221,8 @@ head:
   material.
 * **The book names a standard only where it explains a design choice:** NDC and ONE Order
   beside event sourcing's single record of the trip (ch 6); schema.org's statuses in the
-  glossary; ISO 31030 beside the Duty-of-Care Monitor (ch 8); ACRISS beside the
-  Rental Car agent (ch 7); PCI DSS beside the payment provider adapter
-  (ch 10).
+  glossary; ISO 31030 beside the Duty-of-Care Monitor (ch 8); ACRISS beside the Rental Car
+  agent (ch 7); PCI DSS beside the payment provider adapter (ch 10).
 * **Excluded:** NDC's message families, OpenTravel's XML, and the airline industry data model
   as a whole.
 

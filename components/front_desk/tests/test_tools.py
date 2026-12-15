@@ -8,8 +8,8 @@ Conversational Tools 1 to 5, 9 and 12):
   tool observation, and the turn goes on;
 - the trip shown to the model holds each budget and each limit passed with its coverage in
   the form of its key, the budgets of every suggestion too, joins no limit to a budget in
-  force, and numbers no budget; it holds the wishes in force, each under its id;
-  and a plan is shown apart from every option;
+  force, and numbers no budget; it holds the wishes in force, each under its id; and a plan is
+  shown apart from every option;
 - `lookup_agency_faq` answers the topic chosen by the model among its entries and none, with
   no model call of its own and no word of the customer's read, and states no fee and no term
   not shown by the agency's messages; `reject_proposal`,

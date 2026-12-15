@@ -1026,8 +1026,8 @@ NOT_JUDGED = dict.fromkeys(
 
 
 def test_asked_by_and_strength_are_not_judged_where_a_wish_applies_wrongly():
-    # base-2 read once, across the trip or widened to items 1 to 5, by
-    # both parties and of the reference's strength; the error of where it applies counts once
+    # base-2 read once, across the trip or widened to items 1 to 5, by both parties and of the
+    # reference's strength; the error of where it applies counts once
     words = by_id("base-2").words
     for on in ("trip", [1, 2, 3, 4, 5]):
         found = reading("base-2", (BOTH, on, "important", words))
@@ -1074,8 +1074,8 @@ def test_strength_two_wishes_on_one_item_with_their_strengths_swapped_is_wrong()
 
 
 def test_strength_a_wish_written_twice_one_of_them_of_a_strength_refused_is_wrong():
-    # Anna's nonstop wish written as a must and again as
-    # nice to have; every wish paired with a reference wish needs a strength it accepts
+    # Anna's nonstop wish written as a must and again as nice to have; every wish paired with a
+    # reference wish needs a strength it accepts
     twice = reading(
         "base-1",
         ([ANNA], [1, 3], "must"),
