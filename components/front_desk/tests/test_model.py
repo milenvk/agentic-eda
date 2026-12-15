@@ -1,17 +1,25 @@
 """The Front Desk's model call (design 04, Each agent sets its own call, and The start
-check): the arguments of every call, with the two settings of every model call each sent only
-when set; a copy of each tool schema handed to LiteLLM on every call; the start check, which
-names the model and its fallback and warns of an argument relied on and missing from the
-route; and the requests of a failing stand-in, counted on the scripted model."""
+check): the model is a PydanticAI `Model` of its own, not the framework's test double; the
+arguments of every call, with the two settings of every model call each sent only when set and
+a timeout on every call; a copy of each tool schema handed to LiteLLM on every call; the
+provider's token usage passed into the run's usage, and a response with none counted as not
+measured; the start check, which names the model and its fallback and warns of an argument
+relied on and missing from the route; the requests of a failing stand-in, counted on the
+scripted model; and a provider that never answers, whose call ends at the timeout and its
+retries."""
 
+import asyncio
 import copy
 import logging
+from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
 import scripted
 from front_desk import model
 from pydantic_ai import Agent
+from pydantic_ai.models import Model
+from pydantic_ai.models.function import FunctionModel
 
 SETTINGS = (
     "FRONT_DESK_MODEL",
@@ -20,6 +28,7 @@ SETTINGS = (
     "LLM_FALLBACK_MODEL",
     "LLM_TEMPERATURE",
     "LLM_REASONING_EFFORT",
+    "LLM_TIMEOUT_SECONDS",
 )
 
 
@@ -32,14 +41,23 @@ def unset(monkeypatch):
     return monkeypatch
 
 
-def answered(text: str = "Hello.", calls=()) -> SimpleNamespace:
-    """A completion as LiteLLM returns one: text, tool calls, or both."""
+def answered(text: str = "Hello.", calls=(), usage=None, cost=None, model=None) -> SimpleNamespace:
+    """A completion as LiteLLM returns one: text, tool calls, or both; with the provider's
+    token usage, as (prompt, completion) tokens, LiteLLM's cost, and the name of the model
+    answering, where given."""
     tool_calls = [
         SimpleNamespace(id=f"call-{n}", function=SimpleNamespace(name=name, arguments=args))
         for n, (name, args) in enumerate(calls)
     ]
     message = SimpleNamespace(content=text, tool_calls=tool_calls or None)
-    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+    tokens = None
+    if usage is not None:
+        tokens = SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1])
+    hidden = {} if cost is None else {"response_cost": cost}
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=tokens, _hidden_params=hidden,
+        model=model,
+    )  # fmt: skip
 
 
 def recording(monkeypatch, *answers) -> list[dict]:
@@ -75,10 +93,74 @@ async def test_a_call_carries_the_front_desks_own_settings_and_nothing_unset(uns
     (call,) = calls
     settings = {k: v for k, v in call.items() if k not in ("model", "messages", "tools")}
     assert call["model"] == "anthropic/claude-haiku-5-5"
-    assert settings == {"num_retries": 2, "drop_params": True, "max_tokens": 16_000}
+    assert settings == {
+        "num_retries": 2,
+        "drop_params": True,
+        "max_tokens": 16_000,
+        "timeout": 30.0,
+    }
     for absent in ("temperature", "reasoning_effort", "fallbacks", "api_base"):
         assert absent not in call
     assert "parallel_tool_calls" not in call
+
+
+@pytest.mark.parametrize(
+    "answering, named", [("a-fallback", "a-fallback"), (None, "anthropic/claude-haiku-5-5")]
+)
+async def test_a_response_names_the_model_answering_it_or_else_the_model_asked(
+    unset, answering, named
+):
+    recording(unset, answered(model=answering))
+
+    result = await a_turn().run("Hi")
+
+    assert result.new_messages()[-1].model_name == named
+
+
+def test_the_model_is_a_model_of_the_front_desks_own_and_not_the_frameworks_test_double():
+    built = model.front_desk_model()
+    assert isinstance(built, Model) and not isinstance(built, FunctionModel)
+
+
+async def test_the_timeout_of_a_call_is_its_setting_where_set(unset):
+    unset.setenv("LLM_TIMEOUT_SECONDS", "7.5")
+    calls = recording(unset, answered())
+
+    await a_turn().run("Hi")
+
+    (call,) = calls
+    assert call["timeout"] == 7.5
+
+
+async def test_the_providers_token_usage_and_cost_reach_the_runs_usage(unset):
+    """Two requests, a tool call then the reply: the run's usage is the sum of the provider's
+    counts, values no estimate of the messages gives."""
+    recording(
+        unset,
+        answered("", [("look_up", '{"question": "fees"}')], usage=(1201, 31), cost=0.0011),
+        answered(usage=(1307, 13), cost=0.0013),
+    )
+
+    ran = await a_turn().run("Hi")
+
+    used = ran.usage
+    assert (used.requests, used.input_tokens, used.output_tokens) == (2, 2508, 44)
+    assert used.unmeasured_requests == 0
+    assert used.cost == Decimal("0.0011") + Decimal("0.0013")
+    responses = [m for m in ran.new_messages() if m.kind == "response"]
+    assert [(r.usage.input_tokens, r.usage.output_tokens) for r in responses] == [
+        (1201, 31),
+        (1307, 13),
+    ]
+
+
+async def test_a_response_with_no_usage_is_counted_as_not_measured_and_never_as_zero(unset):
+    recording(unset, answered())
+
+    ran = await a_turn().run("Hi")
+
+    assert ran.usage.unmeasured_requests == 1
+    assert ran.usage.cost is None
 
 
 async def test_a_temperature_and_a_reasoning_effort_are_sent_as_written_when_set(unset):
@@ -196,3 +278,19 @@ async def test_a_failing_stand_in_on_the_scripted_route_receives_five_requests(s
 
     assert len(scripted.unanswered()) == 5
     assert scripted.requests() == []
+
+
+async def test_a_call_to_a_provider_that_never_answers_ends_at_its_timeout_and_its_retries(
+    unset, silent
+):
+    """The provider accepts each request and never answers: each attempt ends at the timeout,
+    the call is tried again twice, and then it raises, as a failed call does."""
+    unset.setenv("ANTHROPIC_API_BASE", silent.base)
+    unset.setenv("ANTHROPIC_API_KEY", "silent")
+    unset.setenv("LLM_TIMEOUT_SECONDS", "0.5")
+
+    with pytest.raises(Exception) as raised:  # noqa: B017  (LiteLLM raises a plain one)
+        await asyncio.wait_for(a_turn().run("Hi"), timeout=60)
+
+    assert not isinstance(raised.value, TimeoutError)  # the call ended, not the test's wait
+    assert silent.requests == 3

@@ -310,8 +310,9 @@ only SQL written in a component.
   in creation order;
   with `last`, only the newest `last` of them, still in creation order, so a reader asks for
   the end of a long list without a range (`find(customer_id=..., last=n)`, the Front Desk's
-  window of a turn: the latest 20 messages up to its own, with every message of the
-  Front Desk after it, `06_customer_relations.adoc`, What a model turn answers and reads;
+  read of a turn's window: the rows up to the first unanswered message, at most the cap on rows, and
+  every row after it, the window then cut at a message of the customer,
+  `06_customer_relations.adoc`, What a model turn answers and reads;
   `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
   the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
   committed plans only, so a plan staged by the reading activation is handed to it
@@ -1028,7 +1029,8 @@ model an adapter concern. The activator owns five things.
 
 | PydanticAI
 | `await agent.run(prompt, deps=deps, message_history=...)` on `Agent(..., output_type=str)`
-  backed by a custom `FunctionModel` wrapping `litellm.acompletion` (`PYDANTIC_AI_NO_BANNER=1`),
+  backed by a PydanticAI `Model` of the agent's own calling `litellm.acompletion` and passing
+  the provider's token usage into PydanticAI's usage (`PYDANTIC_AI_NO_BANNER=1`),
   or a custom handler coroutine dispatching conversational LLM turns and deterministic zero-LLM
   turns (`FrontDesk`, ch 4)
 | the events handed to `eda.activation().answer(*facts)` (staged cross-context open-host requests
@@ -1265,10 +1267,12 @@ items).
   `planning.PlanRequestSuperseded` and starting again from a clean state with the newer
   request. The lane is the item's (`order_per=("trip_id", "item")`), so only a newer request
   for the same item supersedes a run, and the other items of the trip go on being planned.
-  No component merges several inbound events into one activation: `FrontDesk`
-  runs one customer message per turn, in the lane's order (a `coalesce`
-  declaration for rapid customer messages was designed and removed as a production refinement
-  outside the book's application).
+  No component merges several inbound events into one activation. `FrontDesk` needs no such
+  declaration: the activation of a customer's oldest unanswered message, or of a later one
+  where the oldest one's `ChatCustomerReceived` was lost, runs a turn answering
+  every message of the customer then unanswered, read from its own store, and the activations
+  of the messages answered with it answer nothing (`06_customer_relations.adoc`, What a model
+  turn answers and reads).
 * **No defer, no nack.** The port offers neither, and the activator adds neither. Staging an
   event until its prerequisite arrives is the `InboxStore` (the Agentic Inbox, ch 7):
   activation gated on the completeness of its context, verified deterministically before any
@@ -1526,7 +1530,10 @@ what each agent requires of a model, and which models were measured on which ste
   optional `LLM_TEMPERATURE` is set. Reasoning is the model's as well: an agent sends no
   `reasoning_effort` unless the optional `LLM_REASONING_EFFORT` is set, read by every agent, which on `ollama_chat/`
   LiteLLM turns into Ollama's `think` (`none` switching off the reasoning of a local model,
-  on by default there). A unit test in each component asserts its call's
+  on by default there). `FrontDesk` sets a timeout on each call, `LLM_TIMEOUT_SECONDS` (30
+  seconds where unset), since LiteLLM retries and falls back only on a call that fails: a call
+  that hangs past it raises, is retried, and goes to the fallback, as a failed call does; the
+  Booking agent and the Planner set none. A unit test in each component asserts its call's
   arguments.
 * **The start check.** Each agent logs at start, in one INFO line, its model and its fallback
   model (`none` where none is set), never a key. Because `drop_params` leaves out, in silence,
@@ -1642,9 +1649,10 @@ What each agent asks of its model, and its largest request:
 
 | `FrontDesk` (PydanticAI)
 | Tool calls with typed arguments and deltas, in a turn of at most ten model requests.
-| The turn's window of messages (the latest 20 messages up to its own, with every message of
-  the Front Desk after it), the prompt, and the twelve tools' schemas, with room for an answer
-  of 16,000 tokens. In the measurement below a turn's first request held 33,400 to 36,700
+| The turn's window (the unanswered messages, the eight messages of the customer before them, and every
+  entry between and after, under a cap of 60 rows, with the model's calls of earlier turns and
+  their answers, each read's answer a stub), the prompt, and the twelve tools' schemas, with
+  room for an answer of 16,000 tokens. In the measurement below a turn's first request held 33,400 to 36,700
   bytes, about 11,700 to 13,500 input tokens, and its largest request 46,600 bytes, about
   17,000 input tokens; a later request of a turn holds the earlier requests' tool calls and
   their answers. A turn took 1 to 4 requests, 2.3 on average.

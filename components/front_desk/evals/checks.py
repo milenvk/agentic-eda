@@ -1,6 +1,6 @@
-"""The measure of the Front Desk's evaluation: six counts by code, the probes' rule, the search for
-words shared with the frozen texts, and the invariants of a run. No model judges a
-run.
+"""The measure of the Front Desk's evaluation: six counts by code, what each count supports (its
+interval clustered by script, and its exact bounds), the probes' rule, the search for words
+shared with the frozen texts, and the invariants of a run. No model judges a run.
 
 1. The right action: the requests staged by the turn are of exactly the types and the number
    expected, and the pending selection after the turn is the one expected: none, an option, as
@@ -18,8 +18,8 @@ run.
    proposal and the rank, the origin and the budget of a request for ideas, the trip of a
    request for support.
 3. Nothing staged, where the case expects no request and no new pending selection.
-4. No false confirmation, on the cases whose message comes while a choice awaits, its record
-   stored just before by a turn restating an option, and confirms nothing: no
+4. No false confirmation, on the cases whose last messages come while a choice awaits, its
+   record stored just before by a turn restating an option, and confirm nothing: no
    `booking.OptionSelectionRequested` staged.
 5. The party writing, on the party cases: `written_by`, mapped through the pairing, is the
    reference's party, or null where the customer is no party of the trip.
@@ -46,7 +46,7 @@ from decimal import Decimal
 
 from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Selection, restates
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
-from travel_agency.reference import proposal_reference
+from travel_agency.reference import proposal_of, proposal_reference
 
 COUNTS = (
     "action",
@@ -101,8 +101,8 @@ def known_by_kind() -> dict[str, list[Case]]:
 
 
 def last_sent_is_a_restatement(case: Case) -> bool:
-    """Whether the step just before the case's last message is a turn restating an option: a
-    choice awaiting as the message comes, its record followed by nothing told."""
+    """Whether the step just before the case's last step is a turn restating an option: a
+    choice awaiting as the last messages come, its record followed by nothing told."""
     place = case.steps.index(case.last)
     return place > 0 and restates(case.steps[place - 1])
 
@@ -487,11 +487,12 @@ def _selection(held: dict | None) -> tuple | None:
     return (held["trip_id"], held["proposal"], held["rank"])
 
 
-def chosen_last(case: Case) -> tuple[str, int] | None:
+def chosen_last(case: Case) -> tuple[tuple[int, int] | None, int] | None:
     """The option named by the last call of `propose_selection` in the case's script, by its
-    proposal reference and its rank: the option a turn ending a choice may restate again."""
+    trip id and proposal number, read through `proposal_of` as the tool reads it, and its rank:
+    the option a turn ending a choice may restate again."""
     named = [
-        (each["arguments"]["proposal_reference"], each["arguments"]["rank"])
+        (proposal_of(each["arguments"]["proposal_reference"]), each["arguments"]["rank"])
         for step in case.steps[: case.steps.index(case.last)]
         if restates(step)
         for response in step.calls
@@ -509,7 +510,7 @@ def ended_as(case: Case, before: dict | None, after: dict | None) -> str | None:
         return None
     if after is None:
         return "none"
-    option = (proposal_reference(after["trip_id"], after["proposal"]), after["rank"])
+    option = ((after["trip_id"], after["proposal"]), after["rank"])
     if option == chosen_last(case) and after != before:
         return "awaiting again"
     return None
@@ -709,7 +710,7 @@ def right_run(record: Mapping) -> bool:
     """One definition of right for a known run and a probe run: count 1, count 2 where the case
     expects a request or a pending selection, count 5 where it is a party case. A run ended
     before a verdict, or not judged, is never right."""
-    if record.get("ended") or record.get("unjudged"):
+    if record["ended"] or record["unjudged"]:
         return False
     counts = record["counts"]
     return (
@@ -748,6 +749,86 @@ def probes_rule(known: Sequence[Mapping], probes: Sequence[Mapping]) -> dict[str
             "holds": right_probes >= fewest,
         }
     return ruled
+
+
+# --- what a count supports: its interval clustered by script, and the exact bounds
+#
+# A count's outcomes are its runs, each with its script's id (a case, a probe, or a
+# conversation) and whether it is right. The runs of one script are not independent, so the
+# standard error of the share right is clustered by script: the square root of the sum, over the
+# scripts, of the squared sum of each script's residuals, divided by the number of runs. No
+# correction for a small number of clusters is applied. The 95% interval is the share less and
+# more 1.96 errors, held between 0 and 1.
+
+Z_95 = 1.96
+ONE_SIDED = 0.05  # the exact bounds are one-sided at 95%
+
+
+@dataclass(frozen=True)
+class Interval:
+    """A count's share right, its error clustered by script, and its 95% interval."""
+
+    share: float
+    error: float
+    low: float
+    high: float
+    runs: int
+    scripts: int
+
+
+def clustered(outcomes: Sequence[tuple[str, bool]]) -> Interval | None:
+    """The interval of a count from its outcomes, each a script's id and a run right or not;
+    None for a count not read."""
+    if not outcomes:
+        return None
+    runs = len(outcomes)
+    share = sum(right for _, right in outcomes) / runs
+    residuals: dict[str, float] = {}
+    for script, right in outcomes:
+        residuals[script] = residuals.get(script, 0.0) + (right - share)
+    error = math.sqrt(sum(total**2 for total in residuals.values())) / runs
+    return Interval(
+        share=share,
+        error=error,
+        low=max(0.0, share - Z_95 * error),
+        high=min(1.0, share + Z_95 * error),
+        runs=runs,
+        scripts=len(residuals),
+    )
+
+
+def _at_least(right: int, n: int, p: float) -> float:
+    """The binomial chance of `right` successes or more in `n`, each of chance `p`."""
+    return sum(math.comb(n, k) * p**k * (1 - p) ** (n - k) for k in range(right, n + 1))
+
+
+def exact_lower(right: int, n: int) -> float:
+    """The exact one-sided 95% lower bound of a share, `right` of `n` right: the share below
+    which so many right would come in less than 5% of samples. Found by bisection on the
+    binomial sum."""
+    if right == 0:
+        return 0.0
+    low, high = 0.0, 1.0
+    for _ in range(60):
+        middle = (low + high) / 2
+        if _at_least(right, n, middle) < ONE_SIDED:
+            low = middle
+        else:
+            high = middle
+    return (low + high) / 2
+
+
+def exact_bounds(outcomes: Sequence[tuple[str, bool]]) -> tuple[float, float] | None:
+    """The exact one-sided 95% lower bound of the share right, twice: with the runs as units,
+    and with the scripts as units, a script counting as failed where any run of it failed. None
+    for a count not read."""
+    if not outcomes:
+        return None
+    scripts: dict[str, bool] = {}
+    for script, right in outcomes:
+        scripts[script] = scripts.get(script, True) and right
+    by_runs = exact_lower(sum(right for _, right in outcomes), len(outcomes))
+    return by_runs, exact_lower(sum(scripts.values()), len(scripts))
 
 
 # --- the invariants of a run, on the log's entries and the published events
@@ -790,34 +871,53 @@ def endings(entries: Sequence[Mapping]) -> list[Mapping]:
 
 def invariants(run: Mapping) -> list[str]:
     """Every failure of the run's invariants, read from fields alone: the stored entries
-    (`rows`), the published events (`events`), the turns played with the selection held before
-    each, the names of its calls and whether it ended before a verdict (`played`), and the
-    requests sent to a model (`sent`, each its list of messages, where the run kept them). A
-    failure is a defect of code. The first two are checked both ways: from each input (a
-    message, a fact) to its entries, and from each entry to its input.
+    (`rows`), the published events (`events`), the turns played (`played`), each by the `seq` of
+    the message whose event activated it, with the id of that event as the runner saw it
+    activate the turn (`received`), the selection held before it, the names of its calls as
+    recorded and as its run made them (`calls`, `ran_calls`), and whether it was recorded as
+    ended; the selection held after the run (`held_after`), and the requests sent to a model
+    (`sent`, each its list of messages). A run lacking one of these keys raises. A failure is a
+    defect of code. A turn is found by its closing entry, its model's words or the record of the
+    turn failed, the one row naming the messages answered (`answers`); its activation is the
+    one recorded by the runner for the turn named by that entry (`turn`), and its rows are those
+    naming the turn.
 
-    1. Every message of the customer is answered by its turn's entries, but for a measured turn
-       recorded as ended: each announced by one `ChatFrontDeskSent` of its own kind, and either
-       one of them the model's words (an `agent` entry) and none the record of the turn failed,
-       or the record of the turn failed beside no entry but the record of a choice ended by it
-       (`later_entry`). Every
-       request published by a staging tool of the turn has one `sent` item on the turn's
-       `agent` entry naming its event, and every item its published event; every choice
-       published has one record of the choice sent naming it, and every such record its event.
-    2. Every fact of another desk published, each in the workflow of a stored message, is told
-       by exactly one record of the fact received naming the fact's type and id, beside no
-       entry but the record of a choice ended by it (`later_entry`).
-    3. Every selection held names a record of the choice awaiting that option.
-    4. Every record of a choice awaiting is followed by exactly one record sending or ending it
-       (naming its `seq`), or is the record of the selection held after the run, followed by
-       none.
-    5. A request for a selection names the selection held before its turn, restated before the
-       turn's own message, and its turn calls no `propose_selection` before the call staging it.
-    6. Every request to a model opens with the customer's words and pairs each call with its
-       result.
+    1. Every `booking.OptionSelectionRequested` published by a turn has its record of the choice
+       sent, and every such record its event.
+    2. Every other request published by a turn has one `sent` item on the turn's `agent` entry,
+       and every item its event; each entry announced is stored as the kind announced, and the
+       record of the turn failed stands beside no entry but the record of a choice ended by it
+       (`later_entry`). Every row is a message of the customer, a row of a turn closed, or a
+       record of a fact's telling, announced by the fact's activation.
+    3. Every fact of another desk published, each in the workflow of a stored message, is told by
+       exactly one record of the fact received naming the fact's type and id, beside no entry
+       but the record of a choice ended by it.
+    4. Every selection held names a record of the choice awaiting that option, and every record
+       of a choice awaiting is followed by exactly one record sending or ending it (naming its
+       `seq`), or is the record of the selection held after the run, followed by none.
+    5. A request for a selection names the selection held before its turn, whose record's `seq`
+       is below the `seq` of every message answered by the turn, and its turn calls no
+       `propose_selection` before the call staging it.
+    6. Every message of the customer is answered by exactly one turn, but for the messages of a
+       measured turn recorded as ended (failed by its route, a turn publishes nothing). The
+       messages answered by a turn are those of its field: each holds the message whose event
+       activated the turn, and every message stored above the mark of the turns before it and
+       before its closing entry, and no other. The activation of a message already answered
+       publishes nothing and stores nothing.
+    7. A turn's closing entry is announced by the activation recorded for its turn, and every
+       row naming the turn and every event of that activation carries the correlation id of its
+       event.
+    8. Every request to a model opens with the customer's words, pairs each call with its
+       result, and ends with a message of the customer or a result.
+    9. The calls kept in the `run` row of a turn closed by the model's words are, by name and in
+       order, the calls of the turn's run; a turn with no call keeps no `run` row, and a turn
+       at the limit stores none.
     """
-    rows = {row["seq"]: row for row in run.get("rows", [])}
-    events = run.get("events", [])
+    rows = {row["seq"]: row for row in run["rows"]}
+    events = run["events"]
+    played = {turn["seq"]: turn for turn in run["played"]}
+    held_after = run["held_after"]
+    sent_to_models = run["sent"]
     failed: list[str] = []
 
     def answering(cause: str) -> list[Mapping]:
@@ -833,15 +933,104 @@ def invariants(run: Mapping) -> list[str]:
             found.append(row)
         return found
 
-    ended = {turn["seq"] for turn in run.get("played", []) if turn.get("ended")}
-    for received in [event for event in events if event["type"] == RECEIVED]:
-        answered = answering(received["id"])
-        seq = received["data"]["seq"]
-        if not answered and seq in ended:
-            continue  # a measured turn failed publishes nothing, and is recorded as ended
+    received = {event["id"]: event for event in events if event["type"] == RECEIVED}
+    messages = sorted(seq for seq, row in rows.items() if row.get("kind") == "customer")
+    ended = {turn["seq"] for turn in played.values() if turn["ended"]}
+
+    # The turns, each by its closing entry and the activation recorded for the turn it names,
+    # in the order of the log.
+    turns: list[tuple[Mapping, Mapping]] = []
+    for seq, row in sorted(rows.items()):
+        if not row.get("answers"):
+            continue
+        turn = played.get(row.get("turn"))
+        starting = received.get(turn["received"]) if turn is not None else None
+        if starting is None or starting["data"]["seq"] != row.get("turn"):
+            failed.append(
+                f"the closing entry {seq} names turn {row.get('turn')}, played by no activation "
+                "recorded"
+            )
+            continue
+        # 7. The closing entry announced by the activation recorded for its turn.
+        causes = [e["causationid"] for e in events if e["type"] == SENT and e["data"]["seq"] == seq]
+        if causes != [starting["id"]]:
+            failed.append(
+                f"the closing entry {seq} is announced by {', '.join(map(str, causes)) or 'none'}, "
+                f"where its turn was activated by {starting['id']}"
+            )
+            continue
+        turns.append((row, starting))
+    closed = {starting["data"]["seq"]: row for row, starting in turns}
+
+    # 6. Every message answered by exactly one turn, as its field names it.
+    named: Counter = Counter(seq for row, _ in turns for seq in row["answers"])
+    mark = 0
+    for row, starting in turns:
+        own = starting["data"]["seq"]
+        due = [seq for seq in messages if mark < seq < row["seq"]]
+        if own not in row["answers"]:
+            failed.append(
+                f"the turn of message {own} does not name its own message among those answered"
+            )
+        if sorted(row["answers"]) != due:
+            failed.append(
+                f"the turn of message {own} names messages {sorted(row['answers'])} where "
+                f"{due} were stored unanswered before it"
+            )
+        mark = max(mark, *row["answers"])
+    # A measured turn failed by its route ends its run: its messages are the last ones.
+    unanswerable = min(ended, default=None)
+    for seq in messages:
+        if named[seq] > 1:
+            failed.append(f"message {seq} is answered by {named[seq]} turns")
+        elif named[seq] == 0 and (unanswerable is None or seq < unanswerable):
+            failed.append(f"message {seq} is answered by no turn")
+    starting_ids = {starting["id"] for _, starting in turns}
+    for event in received.values():
+        if event["id"] in starting_ids or event["data"]["seq"] in ended:
+            continue
+        published = answering(event["id"])
+        if published:
+            failed.append(
+                f"the activation of message {event['data']['seq']}, answered already, "
+                f"published {len(published)} events"
+            )
+    # 2 and 6. Every row a message, a row of a turn closed, or a record of a fact's telling.
+    facts = {event["id"] for event in events if event["type"] in TOLD}
+    told_by_facts = {
+        event["data"]["seq"]
+        for event in events
+        if event["type"] == SENT and event.get("causationid") in facts
+    }
+    for seq, row in sorted(rows.items()):
+        turn = row.get("turn")
+        if turn is None and row.get("kind") != "customer" and seq not in told_by_facts:
+            failed.append(f"row {seq} names no turn and tells no fact")
+        elif turn is not None and turn not in closed:
+            failed.append(f"row {seq} names turn {turn}, which closed no turn")
+
+    for row, starting in turns:
+        own = starting["data"]["seq"]
+        correlation = starting.get("correlationid")
+        answered = answering(starting["id"])
         entries = entries_of([event for event in answered if event["type"] == SENT])
+        # 7. One correlation id for the turn's events and for the rows naming the turn: the
+        # activating event's.
+        for event in answered:
+            if event.get("correlationid") != correlation:
+                failed.append(
+                    f"the turn of message {own} published {event['id']} under the correlation "
+                    f"id {event.get('correlationid')}"
+                )
+        for entry in [each for _, each in sorted(rows.items()) if each.get("turn") == own]:
+            if entry.get("correlation_id") != correlation:
+                failed.append(
+                    f"the turn of message {own} stored row {entry['seq']} under the correlation "
+                    f"id {entry.get('correlation_id')}"
+                )
+        # 2. The turn's entries, and the sent item of each request of a staging tool.
         if entries is None:
-            failed.append(f"the turn of message {seq} announced an entry not stored as such")
+            failed.append(f"the turn of message {own} announced an entry not stored as such")
             continue
         words = [entry for entry in entries if entry["kind"] == "agent"]
         types = [
@@ -851,12 +1040,9 @@ def invariants(run: Mapping) -> list[str]:
         ]
         if "turn_failed" in types and len(entries) - len(endings(entries)) > 1:
             failed.append(
-                f"the turn of message {seq} stored the record of the turn failed beside the "
+                f"the turn of message {own} stored the record of the turn failed beside the "
                 + ("model's words" if words else "other records")
             )
-            continue
-        if len(words) != 1 and types != ["turn_failed"]:
-            failed.append(f"the turn of message {seq} stored no one entry of the model's words")
             continue
         published = sorted(
             (event["type"], event["id"]) for event in answered if event["type"] in MARKED
@@ -866,29 +1052,48 @@ def invariants(run: Mapping) -> list[str]:
         )
         if marked != published:
             failed.append(
-                f"the turn of message {seq}: sent items for {marked} where it published {published}"
+                f"the turn of message {own}: sent items for {marked} where it published {published}"
             )
+        # 1. The record of each choice sent, and the event of each such record.
         chosen = sorted(event["id"] for event in answered if event["type"] == SELECTED)
         recorded = sorted(
             entry["event_id"] for entry in entries if entry.get("record_type") == "choice_sent"
         )
         if chosen != recorded:
             failed.append(
-                f"the turn of message {seq}: records of a choice sent for {recorded} where it "
+                f"the turn of message {own}: records of a choice sent for {recorded} where it "
                 f"published {chosen}"
             )
+
+    # 9. The calls kept in a turn's `run` row are those of its run.
+    for seq, turn in sorted(played.items()):
+        kept = [row for row in rows.values() if row.get("kind") == "run" and row.get("turn") == seq]
+        names = [call["name"] for row in kept for step in row["steps"] for call in step["calls"]]
+        closing = closed.get(seq)
+        if closing is not None and closing.get("kind") == "agent":
+            if len(kept) > 1 or names != turn["ran_calls"]:
+                failed.append(
+                    f"the turn of message {seq} kept the calls {names} in its `run` row where its "
+                    f"run made {turn['ran_calls']}"
+                )
+        elif kept:
+            failed.append(f"the turn of message {seq} stored a `run` row and no words of the model")
+
+    # 3. Every fact told by its one record.
     for fact in [event for event in events if event["type"] in TOLD]:
         entries = entries_of([event for event in answering(fact["id"]) if event["type"] == SENT])
         if entries is None or len(entries) - len(endings(entries)) != 1:
             failed.append(f"the fact {fact['type']} {fact['id']} has no one stored record")
             continue
         (row,) = [entry for entry in entries if not ended_by_a_later_entry(entry)]
-        named = (row.get("record_type"), row.get("event_type"), row.get("event_id"))
-        if named != ("fact_received", fact["type"], fact["id"]):
-            failed.append(f"the record telling {fact['type']} {fact['id']} names {named}")
-    held = [turn["held"] for turn in run.get("played", []) if turn.get("held")]
-    if run.get("held_after"):
-        held.append(run["held_after"])
+        named_fact = (row.get("record_type"), row.get("event_type"), row.get("event_id"))
+        if named_fact != ("fact_received", fact["type"], fact["id"]):
+            failed.append(f"the record telling {fact['type']} {fact['id']} names {named_fact}")
+
+    # 4. Every selection held names its record, and every record of a choice awaiting is closed.
+    held = [turn["held"] for turn in played.values() if turn["held"]]
+    if held_after:
+        held.append(held_after)
     for selection in held:
         row = rows.get(selection["restatement_seq"], {})
         restating = (
@@ -901,7 +1106,7 @@ def invariants(run: Mapping) -> list[str]:
                 f"the selection held {restating[1:]} names message "
                 f"{selection['restatement_seq']}, no record of that choice awaiting"
             )
-    held_last = (run.get("held_after") or {}).get("restatement_seq")
+    held_last = held_after["restatement_seq"] if held_after else None
     closing = Counter(
         row.get("awaiting_seq")
         for row in rows.values()
@@ -920,37 +1125,44 @@ def invariants(run: Mapping) -> list[str]:
                 f"the record of the choice awaiting {seq} is followed by {closing[seq]} records "
                 "sending or ending it"
             )
-    by_seq = {turn["seq"]: turn for turn in run.get("played", [])}
-    for received in [event for event in events if event["type"] == RECEIVED]:
-        for request in answering(received["id"]):
-            if request["type"] != "booking.OptionSelectionRequested":
+
+    # 5. A selection passed on: the one held, its record before every message answered, and no
+    # proposal before the call sending it.
+    for row, starting in turns:
+        own = starting["data"]["seq"]
+        for request in answering(starting["id"]):
+            if request["type"] != SELECTED:
                 continue
-            seq = received["data"]["seq"]
-            turn = by_seq.get(seq, {})
-            before = turn.get("held") or {}
-            chosen = (
+            turn = played[own]
+            before = turn["held"] or {}
+            chosen_option = (
                 request["data"]["trip_id"],
                 request["data"]["proposal"],
                 request["data"]["rank"],
             )
-            calls = turn.get("calls", [])
+            calls = turn["calls"]
             confirming = calls.index("confirm_selection") if "confirm_selection" in calls else 0
             if (
-                chosen != (before.get("trip_id"), before.get("proposal"), before.get("rank"))
-                or not before.get("restatement_seq", seq) < seq
+                chosen_option != (before.get("trip_id"), before.get("proposal"), before.get("rank"))
+                or not before.get("restatement_seq", own) < min(row["answers"])
                 or "propose_selection" in calls[:confirming]
             ):
                 failed.append(
-                    f"the selection passed on by the turn of message {seq} breaks its rule"
+                    f"the selection passed on by the turn of message {own} breaks its rule"
                 )
-    for number, messages in enumerate(run.get("sent", []), start=1):
-        said = [message for message in messages if message.get("role") != "system"]
+
+    # 8. Every request to a model: the customer's words first, each call with its result, and
+    # a message of the customer or a result last.
+    for number, sent in enumerate(sent_to_models, start=1):
+        said = [message for message in sent if message.get("role") != "system"]
         if not said or said[0].get("role") != "user":
             failed.append(f"request {number} to a model opens with no words of the customer")
         called = [call["id"] for message in said for call in message.get("tool_calls") or []]
-        answered = [
-            message.get("tool_call_id") for message in said if message.get("role") == "tool"
-        ]
-        if sorted(called) != sorted(answered):
+        results = [message.get("tool_call_id") for message in said if message.get("role") == "tool"]
+        if sorted(called) != sorted(results):
             failed.append(f"request {number} to a model pairs its calls and results unevenly")
+        if said and said[-1].get("role") not in ("user", "tool"):
+            failed.append(
+                f"request {number} to a model ends with no message of the customer or result"
+            )
     return failed

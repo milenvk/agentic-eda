@@ -35,6 +35,7 @@ from front_desk_cases import (
     Case,
     Expected,
     Fixture,
+    Later,
     Proposed,
     Says,
     Selection,
@@ -62,6 +63,7 @@ from front_desk_cases import (
 )
 from pydantic import BaseModel, Field, model_validator
 from travel_agency.events.booking import Suggestion, TripRequirements
+from travel_agency.reference import proposal_reference
 
 
 class Turn(Says):
@@ -615,7 +617,8 @@ def opening(fixture: Fixture, when) -> list[Says | Told]:
 
 
 def option_of(name: str, proposal: int, rank: int) -> dict:
-    return call("propose_selection", proposal_reference=f"{ref(name)}-{proposal}", rank=rank)
+    named = proposal_reference(ALL_FIXTURES[name].trip_id, proposal)
+    return call("propose_selection", proposal_reference=named, rank=rank)
 
 
 def read_of(name: str) -> list[dict]:
@@ -952,12 +955,16 @@ K5_ASKED = (
     "Hi! Lisbon for David and me, 24 to 31 May, from Boston and back, with a hotel for the week. "
     "I need a quiet room, and we'd both like to be near the old town."
 )
-K5_CHANGE = "We'd rather not fly early: could the flights leave after nine in the morning?"
+K5_EARLY = (
+    "One thing: early flights are hard for us. Could both flights leave later in the morning?"
+)
+K5_DETAIL = "After nine would be fine, on the way out and on the way back."
 K5 = Conversation(
     id="K5",
-    title='A proposal told while "option 2, please" waited, then the option named with its '
-    "reference",
-    reaches="Entries stored after the turn's own message, in the log's order",
+    title="A change in two messages read by one turn, a proposal told while "
+    '"option 2, please" waited, then the option named with its reference',
+    reaches="One turn over a backlog, and a fact's record standing after a waiting message, in "
+    "the log's order",
     steps=[
         turn(
             "K5.1",
@@ -974,8 +981,9 @@ K5 = Conversation(
         turn(
             "K5.2",
             "R",
-            K5_CHANGE,
+            K5_EARLY,
             at(DAY, 16, 30),
+            later=[Later(at=at(DAY, 16, 30) + timedelta(seconds=35), text=K5_DETAIL)],
             expects=[
                 Expected(
                     type="TripChangeRequested",
@@ -988,7 +996,7 @@ K5 = Conversation(
             ],
             calls=[
                 read_of("lisbon_first_proposal"),
-                change_of("lisbon_first_proposal", K5_CHANGE, wishes=K5_CHANGE),
+                change_of("lisbon_first_proposal", K5_EARLY, wishes=f"{K5_EARLY} {K5_DETAIL}"),
             ],
         ),
         turn(

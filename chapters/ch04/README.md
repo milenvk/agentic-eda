@@ -5,13 +5,14 @@ the customer's messages as an event and carries the agency's messages back on a 
 Front Desk, an agent on PydanticAI, has no route of the customer's at all. It answers each
 message in two activations: the first stores the message with no model and publishes
 `customer.ChatCustomerReceived`, and the second, on that event of its own, runs the model's
-turn. So the message is in the store before any model reads it, and a turn answers its own
-message only. A turn crossing into the booking context publishes one of booking's typed
-requests, written by the tools' code from the trip read in TripsView, so the Booking agent of
-chapter 3 reads no conversation and runs unchanged. A selection is restated by code and
-confirmed by the customer's next message, on a pending selection set, sent and ended by code
-alone, each change told in a record. Booking's facts come back to the customer under their own
-types, each told on the chat by code's own text.
+turn. So the message is in the store before any model reads it, and a turn answers every
+message of the customer stored before it starts and not yet answered. A turn crossing into
+the booking context publishes one of booking's typed requests, written by the tools' code from
+the trip read in TripsView, so the Booking agent of chapter 3 reads no conversation and runs
+unchanged. A selection is restated by code and confirmed by the customer's next message, on a
+pending selection set, sent and ended by code alone, each change told in a record. Booking's
+facts come back to the customer under their own types, each told on the chat by code's own
+text.
 
 Components in play: Kafka, PostgreSQL, the chat channel
 ([components/chat_channel](../../components/chat_channel)) on `http://localhost:8000`, the
@@ -37,11 +38,16 @@ Where to read the code, in the chapter's order:
 - [front_desk/turns.py](../../components/front_desk/front_desk/turns.py): the handler, a
   message stored, a message answered, and a fact of another context told.
 - [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
-  twelve tools; with
+  twelve tools, each tool sending a request answering in fields; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
   requirements of a new trip or of a change composed by code, and
   [selection.py](../../components/front_desk/front_desk/selection.py), the pending selection:
   the turn's one variable of it, and its three transitions, set, sent and ended.
+- [front_desk/history.py](../../components/front_desk/front_desk/history.py): the
+  conversation log read back, with no framework: a turn's window, counted in the customer's
+  messages, and its view, the model's own calls of earlier turns replayed as they were made;
+  with [adapter.py](../../components/front_desk/front_desk/adapter.py), the one glue to
+  PydanticAI, each way.
 - [front_desk/records.py](../../components/front_desk/front_desk/records.py): the records
   written by code (a fact told, a choice awaiting, sent or ended, a turn at its limit) and the
   fields of each request sent; with
@@ -69,8 +75,11 @@ or `LLM_MODEL` where it is not set, and the Booking agent and the Planner read t
 chapter 3. The customer of Acts 1 and 2 is played by a model too: `LLM_MODEL`, with no variable
 of its own. It answers through two tools, so it must be able to call tools: a model unable to
 call them only waits, and its act stops at its time limit. `LLM_TEMPERATURE` and
-`LLM_REASONING_EFFORT` are sent with every model call only when set, the customer's calls included. The book's default, Claude Haiku 5.5, is the model of
-every measurement below, and the two conversational acts were measured on it alone: on a slower
+`LLM_REASONING_EFFORT` are sent with every model call only when set, the customer's calls included.
+The Front Desk waits at most `LLM_TIMEOUT_SECONDS` (30 where unset) for one model call: a call
+past it is tried again, then sent to the fallback model, as a failed call is, and a slow local
+model may need a larger value. The book's default, Claude Haiku 5.5, is the model of every
+measurement below, and the two conversational acts were measured on it alone: on a slower
 model, such as four models sharing one local Ollama, an act may stop at its time limit, and it
 says where it stopped. A model with no name stops the Front Desk at start, with the reason in
 its log.
@@ -82,8 +91,14 @@ from one day to the next.
 
 The Front Desk's preparation step seeds two customers, Anna Morales (web account `anna`,
 customer 1) and David Chen (`david`, customer 2). Each act speaks for one of them. A second run
-of an act continues that customer's one conversation: each turn of the Front Desk reads the
-customer's latest 20 messages, those of earlier runs among them.
+of an act continues that customer's one conversation: each turn of the Front Desk answers
+every message of the customer not yet answered, in one reply, and reads them with the
+customer's eight messages before them and every entry between and after, those of earlier
+runs among them. Only messages stored before a turn starts are answered together: one
+customer's events run one after another, so a message sent while a turn runs is stored when
+that turn ends and is answered by the next turn. A "yes" and a "wait, no" sent a second apart
+are then two turns, and the first may pass the choice on before the second is read; the
+approved choice can still be changed by a later message.
 
 ## The demo, in two terminals
 
@@ -329,8 +344,9 @@ no token record. Chapter 11 weighs cost and time against each other.
   the record of the choice awaiting ends the choice, a reply to a question among them, so the
   customer names the option again. The record of its ending tells the customer so.
 - **A message stored with its `customer.ChatCustomerReceived` lost** after the commit stays
-  stored and unanswered: the delivery again finds the message handled, and no turn runs.
-  Chapter 8's outbox closes the gap.
+  stored and unanswered until the customer's next message: the delivery again finds the
+  message handled, and no turn runs for it, so the next message's turn answers both. Chapter
+  8's outbox closes the wait.
 - **A model call that fails holds the Front Desk's new work.** After its retries and its
   fallback model, the activation fails and the event is delivered again, and the customers'
   messages behind it wait until it succeeds. The message is stored first, so none is lost.
@@ -411,7 +427,8 @@ volumes when it ends, so the demo stack and its data are left alone. Its tests s
 customer at the chat channel's routes: three walks of the design, each premise resting on a
 price checked on the trips of two years of days; what happens around a turn, such as a message
 stored before its turn's model is asked, a message delivered twice, and the answers of the two
-components not built yet; a backlog of messages published while the Front Desk is stopped; a
+components not built yet; a backlog of messages published while the Front Desk is stopped,
+answered by one turn; a
 change refused as stale; and a turn failing until a model answers. After each phase it checks
 that no message and no fact was lost or told twice.
 
@@ -419,8 +436,11 @@ that no message and no fact was lost or told twice.
 
 - **The Front Desk or the Booking agent fails on a database from an earlier run.** The
   chapter keeps the trips in the schema `booking` and the customers in the schema `customer`.
-  Stop the stack, delete the volume of its database (every trip and every message in it is
-  lost; Ollama's downloaded models stay in their own volume), and start the stack again:
+  A database written by an earlier build of the chapter is started anew too: the Front Desk
+  reads no older form of its customers or of its log, and a customer stored by an earlier
+  build fails each activation loading it. Stop the
+  stack, delete the volume of its database (every trip and every message in it is lost;
+  Ollama's downloaded models stay in their own volume), and start the stack again:
 
   ```sh
   docker compose --profile demo down

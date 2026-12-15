@@ -10,12 +10,12 @@ a socket of that customer reads the stored row and sends the entry's frame.
 
 The frame is one shape on the socket and on the stored-messages route, built by `entry` from
 the row's fields: `{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items,
-and no event type and no event id, since the chat shows no events. A row of any other kind, such
-as a turn's calls, is sent on no route. The channel reads the Front Desk's tables `customers`
-and `messages` through `StateView`, as plain values, and only the fields named for it: of a
-customer, `customer_id` and `web_account_id`; of a message, `seq`, `direction` (for a row stored
-before `kind` alone), `kind`, `content`, a record's `parts`, and of each `sent` item its `desk`,
-`request` and `reference`. It imports no class of the Front Desk, calls no model, and reads no
+and no event type and no event id, since the chat shows no events. A row of a hidden kind, a
+turn's calls, is sent on no route, and a row of no kind or of a kind in neither table raises
+(`SHOWN`, `HIDDEN`). The channel reads the Front Desk's tables `customers` and `messages`
+through `StateView`, as plain values, and only the fields named for it: of a customer,
+`customer_id` and `web_account_id`; of a message, `seq`, `kind`, `content`, a record's `parts`,
+and of each `sent` item its `desk`, `request` and `reference`. It imports no class of the Front Desk, calls no model, and reads no
 trip.
 """
 
@@ -123,12 +123,23 @@ class Messages(BaseModel):
     messages: list[Entry]
 
 
+# The kinds of the Front Desk's entries, as the channel shows them: each shown kind has its own
+# element on the page, and a turn's calls are hidden from the customer. The channel imports no
+# class of the Front Desk's, so this is a second copy of its table of kinds (`PLACEMENTS`, in
+# `front_desk/messages.py`), kept by hand: a kind in neither list raises.
+SHOWN = frozenset({"customer", "agent", "record"})
+HIDDEN = frozenset({"run"})
+
+
 def entry(row: dict) -> Entry | None:
-    """The entry of a stored row, from its fields; None for a row of another kind (a turn's
-    calls, or a kind unknown here). A row stored before `kind` takes the page's safe
-    reading: an inbound one is the customer's words, and an outbound one is shown as the front
-    desk's words, with no marker, and never as a record."""
-    kind = row.get("kind") or ("customer" if row["direction"] == "inbound" else "agent")
+    """The entry of a stored row, from its fields; None for a row of a hidden kind. A row of no
+    kind, or of a kind in neither table, raises: an earlier volume is started anew, and a kind
+    added later is never hidden in silence."""
+    kind = row.get("kind")
+    if kind in HIDDEN:
+        return None
+    if kind not in SHOWN:
+        raise ValueError(f"no showing for an entry of kind {kind!r}")
     if kind == "customer":
         return Entry(seq=row["seq"], kind=kind, text=row["content"])
     if kind == "agent":
@@ -140,7 +151,7 @@ def entry(row: dict) -> Entry | None:
     if kind == "record":
         parts = [Part(text=p["text"], quoted_from=p.get("quoted_from")) for p in row["parts"]]
         return Entry(seq=row["seq"], kind=kind, text=row["content"], parts=parts)
-    return None
+    raise ValueError(f"no entry is built for a shown kind {kind!r}")
 
 
 def frame_of(shown: Entry) -> dict:
@@ -266,7 +277,7 @@ async def chat_page() -> str:
 @app.get("/customers/{web_account_id}/messages", response_model_exclude_none=True)
 async def read_messages(web_account_id: str, last: int = Query(50, ge=1)) -> Messages:
     """The entries of the customer's latest `last` stored rows, ordered by `seq`, each in the
-    frame's shape; a row of another kind is left out (`entry`)."""
+    frame's shape; a row of a hidden kind is left out (`entry`)."""
     customer_id = await customer_of(web_account_id)
     found = await opened.messages.find(customer_id=customer_id, last=last)
     shown = [e for e in map(entry, found) if e is not None]

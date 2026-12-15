@@ -47,6 +47,18 @@ def test_a_tool_call_is_answered_in_the_providers_shape(client):
     assert choice["finish_reason"] == "tool_calls" and choice["message"]["content"] is None
 
 
+def test_a_tool_calls_arguments_given_as_text_are_sent_as_given(client):
+    """A model may write arguments that are no JSON object: a rule gives them as text, and the
+    answer carries that text as it is."""
+    broken = {"name": "get_trip", "arguments": '{"trip_reference": "QF'}
+    client.put("/rules", json=[{"model": "front-desk", "answer": {"tool_calls": [broken]}}])
+
+    choice = ask(client, "front-desk", "My trip?").json()["choices"][0]
+
+    (call,) = choice["message"]["tool_calls"]
+    assert call["function"]["arguments"] == '{"trip_reference": "QF'
+
+
 def test_every_text_of_a_rule_must_appear_and_any_message_may_hold_it(client):
     client.put("/rules", json=[says("Both.", model="planner", contains=["flights", "Madrid"])])
 
@@ -150,3 +162,35 @@ def test_a_rule_may_ask_for_a_text_in_the_last_message_only(client):
 
     assert ask(client, "a", "What is your fee?").status_code == 200
     assert ask(client, "a", "What is your fee?", "And the baggage?").status_code == 500
+
+
+def test_a_rule_may_ask_for_the_opening_request_of_a_turn(client):
+    """`opening` reads the last message of the user, whatever calls of the names in
+    `after_opening` the system put after it, and fits no later request of the same turn."""
+    rule = {
+        "model": "front-desk",
+        "opening": ["Yes, please."],
+        "after_opening": ["agency_system_update"],
+        "answer": {"content": "Opened."},
+        "times": None,
+    }
+    client.put("/rules", json=[rule])
+    said = {"role": "user", "content": "Yes, please."}
+    later = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "fd_3_1", "type": "function",
+         "function": {"name": "agency_system_update", "arguments": "{}"}}]}  # fmt: skip
+    noted = {"role": "tool", "tool_call_id": "fd_3_1",
+             "content": '{"record_type": "choice_ended", "text": "No longer awaiting."}'}  # fmt: skip
+    own = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "call_1", "type": "function",
+         "function": {"name": "confirm_selection", "arguments": "{}"}}]}  # fmt: skip
+    answered = {"role": "tool", "tool_call_id": "call_1", "content": '{"outcome": "sent"}'}
+
+    def asked(*messages) -> int:
+        body = {"model": "front-desk", "messages": list(messages)}
+        return client.post("/v1/chat/completions", json=body).status_code
+
+    assert asked(said) == 200
+    assert asked(said, later, noted) == 200
+    assert asked(said, later, noted, own, answered) == 500
+    assert asked({"role": "user", "content": "No."}) == 500

@@ -16,7 +16,7 @@ from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.postgres_state_store import PostgresStateStore
 from conftest import ANNA, DAVID
 from facts import itinerary_approved
-from front_desk import prepare, turns
+from front_desk import notifications, prepare, turns
 from front_desk.customer import Customer
 from front_desk.messages import Message
 from travel_agency.events.booking import (
@@ -72,6 +72,8 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
         SupportTicketResolved,
     }
     assert len(declared["consumes"].classes) == 10
+    told = set(declared["consumes"].classes) - {ChatCustomerSent, ChatCustomerReceived}
+    assert told == set(notifications.DESKS)  # every fact consumed is told, by its desk
     assert set(declared["produces"].__produces__) == {
         ChatCustomerReceived,
         ChatFrontDeskSent,

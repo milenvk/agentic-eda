@@ -46,6 +46,7 @@ READERS_SETTINGS = {
     "PLANNER_RANK_ROWS",
     "LLM_TEMPERATURE",
     "LLM_REASONING_EFFORT",
+    "LLM_TIMEOUT_SECONDS",
 }
 # A prompt version, and the behaviour flags of design 06, switched on by later chapters.
 NOT_IN_CHAPTER_4 = {

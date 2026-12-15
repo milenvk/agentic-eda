@@ -1,13 +1,13 @@
 """Phase `around` of the gate: what happens around a turn of the Front Desk, on the running stack.
 
-A customer's message is stored before its turn runs; a "yes" sent while an option is restated
-confirms nothing, and its turn ends the choice in a record; a message delivered twice is stored
-once, and a stored message delivered again runs no second turn; a trip opened by a script is told
-to nobody; a selection naming another customer's proposal, and the "yes" following it, send
-nothing; the answers of `DestinationInspirationAgent` and `SupportAdapter` are told; a change
-removing the only stay drops the budget for the stays and passes Booking's own checks; a
-suggestion leaving a wish out is taken; a party leaves a trip of two with no model request of
-Booking before its plans; and a reply reaches the socket as its row holds it.
+A customer's message is stored before its turn runs; a "yes" sent while an option is restated is
+stored after the restating turn and confirms nothing, and its turn ends the choice in a record; a
+message delivered twice is stored once, and a stored message delivered again runs no second turn; a
+trip opened by a script is told to nobody; a selection naming another customer's proposal, and the
+"yes" following it, send nothing; the answers of `DestinationInspirationAgent` and `SupportAdapter`
+are told; a change removing the only stay drops the budget for the stays and passes Booking's own
+checks; a suggestion leaving a wish out is taken; a party leaves a trip of two with no model request
+of Booking before its plans; and a reply reaches the socket as its row holds it.
 
 The customers write through the chat channel's routes. The tests publish through the port only
 for a delivery repeated under one id, a trip opened by a script, and the answers of
@@ -68,10 +68,10 @@ pytestmark = pytest.mark.around
 
 HELD = 5  # seconds the scripted model holds a request of the Front Desk
 WELCOME = "You are welcome."
-CONFIRMS_NOTHING = "confirms nothing"  # in confirm_selection's answer, for a message too early
+CONFIRMS_NOTHING = '"before_record"'  # confirm_selection's outcome, for a message too early
 NOT_CONFIRMED = "Please read the option restated above, and answer it in a new message."
 NOT_YOURS = "That reference is not one of your proposals."
-NO_SELECTION = "No selection awaits"  # in confirm_selection's answer, with nothing restated
+NO_SELECTION = '"nothing_held"'  # confirm_selection's outcome, with no choice awaiting
 NOTHING_AWAITS = "Please name an option of one of your own proposals."
 
 
@@ -118,7 +118,7 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
         ]
     )
     # The request following propose_selection's answer is held, ahead of every other rule.
-    restated = ['"restated"', f"{ref}-1"]
+    restated = ['"confirmed_by"', f"{ref}-1"]
     held = says(FRONT_DESK, REPLY, last_contains=restated, delay_seconds=HELD)
     scripted("POST", "/rules", [held])
 
@@ -139,9 +139,10 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     answering = words(received_yes, f"the words answering {yes!r}")
     later(anna, "Thank you, that is all for the moment.")
 
-    # The "yes" was sent while the option was restated: stored after the restatement, its time
-    # earlier than the restatement's. Nothing is sent, the tool's answer says why, and the
-    # turn's words end the choice, told in a record just before them.
+    # The "yes" was sent while the option was restated: stored after the restatement, since a
+    # customer's activations run one after another, its time earlier than the restatement's.
+    # Nothing is sent, the tool's answer says why, and the turn's words end the choice, told in a
+    # record just before them.
     stored = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
     said, answer = stored[received_yes["data"]["seq"]], stored[restatement["data"]["seq"]]
     assert said["seq"] > answer["seq"]
@@ -149,7 +150,7 @@ def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     assert f"option 2 of proposal {ref}-1" in answer["content"]
     assert of_trip(trip_id, types.OPTION_SELECTION_REQUESTED) == []
     (why,) = [r for r in answered(FRONT_DESK) if CONFIRMS_NOTHING in r["last_message"]]
-    assert "was sent before the restatement" in why["last_message"]
+    assert f'"held":{{"proposal":"{ref}-1","rank":2}}' in why["last_message"]
     assert stored[answering["data"]["seq"]]["content"] == NOT_CONFIRMED
     ending = one(sent, "the choice ended", causationid=received_yes["id"], data={"kind": "record"})
     assert ending["data"]["seq"] == answering["data"]["seq"] - 1
@@ -346,8 +347,8 @@ def test_the_only_stay_removed_drops_the_budget_for_the_stays(anna):
     # told by now.
     assert of_trip(trip_id, types.TRIP_ACTION_REFUSED) == []
     assert trip_read(ANNA_ID, trip_id)["budgets"] == []
-    (passed,) = [r for r in answered(FRONT_DESK) if '"budgets_left"' in r["last_message"]]
-    assert "the budget on the stays" in passed["last_message"]
+    (passed,) = [r for r in answered(FRONT_DESK) if '"budgets_dropped"' in r["last_message"]]
+    assert '"budgets_dropped":["the stays"]' in passed["last_message"]
     assert unanswered() == []
 
 

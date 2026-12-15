@@ -37,8 +37,8 @@ decisions:
   `customer`, with automatic mail dropped and quoted text removed in code, and outbound SMTP to
   Mailpit), and `SmsChannel` (ch 5, registered-phone
   admission onto `customer` and 160-character multi-segment splitting). No router stands
-  between a channel and the conversation: every message of a known customer is one turn of
-  `FrontDesk`. Behind them,
+  between a channel and the conversation: every message of a known customer is answered by a
+  turn of `FrontDesk`, which answers every message of the customer not yet answered. Behind them,
   `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over the `Customer`
   and its messages, states of the `StateStore` (`06_customer_relations.adoc`), reading live
   `Trip` status over `TripsView`'s `/mcp` surface, writing open-host requests
@@ -1158,6 +1158,19 @@ proposes; a deterministic owner commits. In the Booking agent both halves live i
 component: the LLM proposes which of the Trip's intent-named operations to call (it names the
 options, and code verifies each one), and the operation enforces the invariant and commits.
 
+The Booking agent, the Planner and `FrontDesk` follow one pattern: the framework runs one
+turn; the application's records are the turn's memory; reasoning proposes in calls; a
+deterministic owner commits state, records and events together. Two standing departures, to
+be redesigned before Chapters 7 and 8, keep a framework's state past a run: the Booking agent's ADK
+session, keyed by the trip and kept across its activations as the trip's reasoning trace and
+never sent to its model, and the Planner's LangGraph checkpoint, kept under the request's key
+(`04_implementation_design.adoc`, The Agent Activator). No other framework's session or
+checkpoint outlives a run. For a task agent the memory is its aggregate, read into a brief:
+the Booking agent sends its model nothing of an earlier run, and the Planner holds no state
+between requests. For the conversational `FrontDesk` it is the `Customer` and its conversation
+log, each entry with one author, the model's real calls of earlier turns among them, replayed
+by a view of the application's own through a thin adapter, the only glue to the framework.
+
 The rule has a second half: code reads no natural language. A decision taken by code is taken
 from a field, an enum, a number, or a tool's call, never by matching words, keywords, or
 patterns in free text, a customer's or a model's. Where meaning must be read from words, a
@@ -1564,7 +1577,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | PydanticAI
 | 4
 | Customer Relations' headless conversational agent (`Agent(..., output_type=str)` over
-  PydanticAI `FunctionModel` and LiteLLM), holding zero HTTP or WebSocket routes (`ChatChannel`,
+  a PydanticAI `Model` of its own calling LiteLLM), holding zero HTTP or WebSocket routes (`ChatChannel`,
   `WebPortal`, `EmailChannel`, and `SmsChannel` own external transports; see
   `06_customer_relations.adoc`). Owns the `Customer` aggregate in `StateStore(table="customers")`,
   with each message a state of its own (`messages` table) created with the `Customer` and
@@ -1574,10 +1587,14 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `customer.ChatCustomerReceived`; the second, on that event, reads the customer's stored
   messages, runs the model turn, stores the turn's entries, and publishes one
   `ChatFrontDeskSent` for each customer-facing entry. Email
-  and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and acts on the message
-  that caused it, and on no later message of the customer; it is sent the latest 20 messages up
-  to that one and every message sent by `FrontDesk` since, and its tool
-  `read_earlier_messages` reads further back. Inside the turn it answers greetings,
+  and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and
+  acts on every message of the customer not yet answered, up to the newest stored, in one
+  reply, the `Customer`'s answered mark set by its commit, and the activations of the messages
+  answered with it answer nothing; its window is counted in the customer's messages, the
+  unanswered ones and the eight before them with every entry between and after, under a cap
+  on rows, so it opens on the customer's words; the model's own calls of
+  earlier turns are replayed from the log as they were made, by a view with no framework in it
+  and a thin adapter; and its tool `read_earlier_messages` reads further back. Inside the turn it answers greetings,
   out-of-scope refusals, slot gathering, and the agency's FAQ (`lookup_agency_faq`), reads trips from `TripsView`'s `/mcp`
   (`list_customer_trips`, `get_trip`), and sends open-host requests through typed tools
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
@@ -1678,8 +1695,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   every ADK agent does; an activation runs on the activator's own `Runner` and session
   service, and the host's dev UI keeps sessions of its own
   (`04_implementation_design.adoc`, The Agent Activator). A checkpoint
-  between turns (ADK session state) lets ch 8 run a negotiation across a slow counter, the
-  book's first session kept across turns. Nobody negotiates before the customer's selection is
+  between turns (ADK session state) lets ch 8 run a negotiation across a slow counter: a
+  session kept across turns on purpose, beside the Booking agent's session and the Planner's
+  checkpoint, the two standing departures to be redesigned before Chapters 7 and 8 (Realism
+  rule: what is an agent and what is not). Nobody negotiates before the customer's selection is
   approved.
 
 | Rental Car agent
@@ -1996,9 +2015,11 @@ abstracting an abstraction. Concretely:
 * **Plain-Python agents** call the LiteLLM SDK directly; the model is a config string
   (`gemini/...`, `anthropic/...`, `ollama_chat/...`), and the cloud-key-default /
   Ollama-fallback strategy is a LiteLLM `fallbacks` configuration rather than code.
-* **PydanticAI agents** (`FrontDesk`, ch 4) use PydanticAI's `FunctionModel` wrapping
-  `litellm.acompletion`, keeping model selection, retries, and provider fallbacks inside
-  LiteLLM configuration while preserving PydanticAI's typed `RunContext` tools.
+* **PydanticAI agents** (`FrontDesk`, ch 4) use a PydanticAI `Model` of their own calling
+  `litellm.acompletion` and passing the provider's token usage into PydanticAI's usage,
+  keeping model selection, retries, and provider fallbacks inside LiteLLM configuration while
+  preserving PydanticAI's typed `RunContext` tools. PydanticAI's `FunctionModel` is documented
+  for tests, and gives the run no usage of the provider's.
 * **ADK agents** use ADK's own `LiteLlm` wrapper (`Agent(model=LiteLlm(model=...))`); the
   framework's native model abstraction *is* LiteLLM, which is the precedent for this decision.
 * **LlamaIndex, LangGraph, and CrewAI agents** either use their LiteLLM integrations or

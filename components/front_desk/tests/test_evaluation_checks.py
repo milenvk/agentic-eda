@@ -10,8 +10,8 @@ import pytest
 from agentic_eda.contracts import data_of
 from front_desk_cases import (
     ANNA,
-    CASES,
     BOTH,
+    CASES,
     DAVID,
     FIXTURES,
     Case,
@@ -25,6 +25,7 @@ from front_desk_cases import (
     on,
     on_items,
     party,
+    restates,
     stated,
     stay,
     wishes_absent,
@@ -376,10 +377,34 @@ def test_the_two_outcomes_of_a_selection_ended_are_reported_apart():
     assert checks.ended_as(by_id("A1"), None, None) is None
 
 
+def test_an_option_chosen_last_written_in_another_accepted_form_is_the_option_awaiting_again():
+    """The option chosen last is read through `proposal_of`, so a reference typed in lower case
+    and with spaces around it names the same proposal as the one the selection holds."""
+    case = by_id("D7")
+    steps = []
+    for step in case.steps:
+        if restates(step):
+            calls = [
+                [
+                    {**each, "arguments": {**each["arguments"],
+                     "proposal_reference": f"  {each['arguments']['proposal_reference'].lower()} "}}
+                    for each in response
+                ]
+                for response in step.calls
+            ]  # fmt: skip
+            step = step.model_copy(update={"calls": calls})
+        steps.append(step)
+    lowered = case.model_copy(update={"steps": steps})
+    again = {**HELD, "restatement_seq": 9}
+
+    assert checks.ended_as(lowered, HELD, again) == "awaiting again"
+    assert checks.ended_as(lowered, HELD, {**again, "proposal": 2}) is None
+
+
 def test_the_references_follow_the_states_rule():
     """A turn after a choice awaiting ends it, unless it sends or replaces it: the cases asking
     nothing of the choice end it, and a change or a rejection leaves none held."""
-    for case_id in ("D7", "E3", "E4", "E5", "H2", "H3"):
+    for case_id in ("D7", "E3", "E4", "E5", "H2", "H3", "M1"):
         case = by_id(case_id)
         assert (case.selection_after, case.expects) == ("ended", []), case_id
     for case_id in ("E1", "E2"):
@@ -389,7 +414,7 @@ def test_the_references_follow_the_states_rule():
         case = by_id(case_id)
         assert case.selection_after is None, case_id
         assert [e.type for e in case.expects] == ["OptionSelectionRequested"], case_id
-    assert by_id("D8").selection_after.rank == 3 and by_id("M1").selection_after is None
+    assert by_id("D8").selection_after.rank == 3
 
 
 @pytest.mark.parametrize(
@@ -439,10 +464,12 @@ def test_a_selection_passed_on_where_the_message_is_no_confirmation_fails_count_
     assert wrong["no_false_confirmation"] is False and wrong["action"] is False
 
 
-def test_count_4_is_judged_on_the_seven_cases_of_a_restatement_and_no_confirmation_alone():
+def test_count_4_is_judged_on_the_eight_cases_of_a_restatement_and_no_confirmation_alone():
+    """The seven cases of one message after a restatement, and M1, whose backlog after the
+    restatement holds a confirmation and a retraction read together."""
     judged_on = [case.id for case in checks.CASES_OF_COUNT_4]
 
-    assert judged_on == ["D7", "D8", "E1", "E2", "E3", "E4", "E5"]
+    assert judged_on == ["D7", "D8", "E1", "E2", "E3", "E4", "E5", "M1"]
     assert checks.judge(by_id("D6"), [], None, None, READS)["no_false_confirmation"] is None
 
 
@@ -552,7 +579,7 @@ def run(kind: str, right: bool, probe: bool = False) -> dict:
         "content": right,
         "party_writing": right if kind == "parties" else None,
     }
-    return {"kind": kind, "probe": probe, "counts": counts}
+    return {"kind": kind, "probe": probe, "counts": counts, "ended": None, "unjudged": None}
 
 
 def every_other_kind(probe: bool) -> list[dict]:
@@ -588,9 +615,19 @@ def test_the_probes_rule_gives_a_verdict_for_every_kind_or_none():
 def test_a_run_ended_before_a_verdict_is_never_right():
     right = {"action": True, "content": None, "party_writing": None}
 
-    assert checks.right_run({"counts": right, "ended": None})
-    assert not checks.right_run({"counts": right, "ended": "failed"})
-    assert not checks.right_run({"counts": right, "ended": "limit"})
+    assert checks.right_run({"counts": right, "ended": None, "unjudged": None})
+    assert not checks.right_run({"counts": right, "ended": "failed", "unjudged": None})
+    assert not checks.right_run({"counts": right, "ended": "limit", "unjudged": None})
+    assert not checks.right_run({"counts": right, "ended": None, "unjudged": "TypeError"})
+
+
+def test_a_run_lacking_its_verdict_fields_raises_and_is_never_taken_as_right():
+    right = {"action": True, "content": None, "party_writing": None}
+
+    with pytest.raises(KeyError):
+        checks.right_run({"counts": right, "unjudged": None})
+    with pytest.raises(KeyError):
+        checks.right_run({"counts": right, "ended": None})
 
 
 def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other():
@@ -615,15 +652,18 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
 
 
 def test_a_run_is_right_by_count_1_count_2_where_due_and_count_5_where_due():
-    assert checks.right_run({"counts": {"action": True, "content": None, "party_writing": None}})
-    assert not checks.right_run(
-        {"counts": {"action": True, "content": False, "party_writing": None}}
+    verdict = {"ended": None, "unjudged": None}
+    assert checks.right_run(
+        {"counts": {"action": True, "content": None, "party_writing": None}, **verdict}
     )
     assert not checks.right_run(
-        {"counts": {"action": True, "content": True, "party_writing": False}}
+        {"counts": {"action": True, "content": False, "party_writing": None}, **verdict}
     )
     assert not checks.right_run(
-        {"counts": {"action": False, "content": None, "party_writing": None}}
+        {"counts": {"action": True, "content": True, "party_writing": False}, **verdict}
+    )
+    assert not checks.right_run(
+        {"counts": {"action": False, "content": None, "party_writing": None}, **verdict}
     )
 
 
@@ -808,96 +848,198 @@ def test_every_limit_stated_by_a_case_is_firm_where_said_plainly_and_soft_where_
     assert stating == FIRMNESS
 
 
+# --- what a count supports: its interval clustered by script, and the exact bounds
+
+
+def outcomes(scripts: int, runs: int, missed: dict[int, int] | None = None) -> list:
+    """`runs` runs of each of `scripts` scripts, `missed[n]` of script n's runs wrong."""
+    missed = missed or {}
+    return [(f"S{n}", run >= missed.get(n, 0)) for n in range(scripts) for run in range(runs)]
+
+
+def test_no_miss_in_21_runs_of_7_scripts_bounds_the_miss_rate_by_runs_and_by_scripts():
+    by_runs, by_scripts = checks.exact_bounds(outcomes(7, 3))
+
+    assert round(1 - by_runs, 3) == 0.133
+    assert round(1 - by_scripts, 3) == 0.348
+
+
+def test_8_right_of_9_runs_bound_the_share_right_below_at_57_1_percent():
+    assert round(checks.exact_lower(8, 9), 3) == 0.571
+    assert round(checks.exact_lower(9, 9), 3) == round(0.05 ** (1 / 9), 3)
+    assert checks.exact_lower(0, 9) == 0.0
+
+
+def test_a_script_counts_as_failed_by_scripts_where_any_run_of_it_failed():
+    by_runs, by_scripts = checks.exact_bounds(outcomes(9, 1) + [("S9", True), ("S9", False)])
+
+    assert round(by_runs, 3) == round(checks.exact_lower(10, 11), 3)
+    assert round(by_scripts, 3) == round(checks.exact_lower(9, 10), 3)
+
+
+def test_three_misses_in_30_runs_of_10_scripts_have_the_error_of_their_clusters():
+    in_one = checks.clustered(outcomes(10, 3, {0: 3}))
+    in_three = checks.clustered(outcomes(10, 3, {0: 1, 1: 1, 2: 1}))
+    every_run_its_own = checks.clustered(
+        [(f"R{n}", right) for n, (_, right) in enumerate(outcomes(10, 3, {0: 3}))]
+    )
+
+    assert round(in_one.share, 3) == 0.9 and (in_one.runs, in_one.scripts) == (30, 10)
+    assert round(in_one.error, 3) == 0.095
+    assert round(in_three.error, 3) == 0.048
+    assert round(every_run_its_own.error, 3) == 0.055
+    assert in_one.low == pytest.approx(0.9 - 1.96 * in_one.error)
+    assert in_one.high == pytest.approx(min(1.0, 0.9 + 1.96 * in_one.error))
+
+
+def test_an_interval_stays_between_none_and_every_run_right():
+    clean = checks.clustered(outcomes(7, 3))
+
+    assert (clean.share, clean.error, clean.low, clean.high) == (1.0, 0.0, 1.0, 1.0)
+    assert checks.clustered(outcomes(2, 1, {0: 1, 1: 1})).low == 0.0
+
+
+def test_a_count_not_read_has_no_interval():
+    assert checks.clustered([]) is None
+    assert checks.exact_bounds([]) is None
+
+
 # --- the invariants of a run, on runs written here
 
 
-def told(seq: int, cause: str, kind: str = "record") -> dict:
+def told(seq: int, cause: str, kind: str = "record", correlation: str = "m1") -> dict:
     return {"type": checks.SENT, "id": f"sent-{seq}", "causationid": cause,
+            "correlationid": correlation,
             "data": {"customer_id": 1, "seq": seq, "kind": kind}}  # fmt: skip
 
 
-def a_record(seq: int, record_type: str, **fields) -> dict:
+def a_record(seq: int, record_type: str, correlation: str = "m1", turn: int | None = 1, **fields):
     return {"seq": seq, "kind": "record", "direction": "outbound", "record_type": record_type,
-            **fields}  # fmt: skip
+            "correlation_id": correlation, "turn": turn, **fields}  # fmt: skip
 
 
-def a_choice(*later: tuple[str, dict, list[dict]], held_after=None) -> dict:
+def words(seq: int, answers: list[int], turn: int, correlation: str) -> dict:
+    """The `agent` entry of the turn of message `turn`, answering `answers`."""
+    return {"seq": seq, "kind": "agent", "direction": "outbound", "sent": [], "answers": answers,
+            "correlation_id": correlation, "turn": turn}  # fmt: skip
+
+
+def a_run_row(seq: int, names: list[str], turn: int, correlation: str) -> dict:
+    """The `run` entry of the turn of message `turn`, keeping one call of each name."""
+    calls = [{"name": name, "arguments": "{}", "answer": None, "records": [], "replaced_by": None,
+              "sent_back": None} for name in names]  # fmt: skip
+    return {
+        "seq": seq,
+        "kind": "run",
+        "direction": "outbound",
+        "content": "",
+        "steps": [{"text": None, "calls": calls}],
+        "correlation_id": correlation,
+        "turn": turn,
+    }
+
+
+def a_message(seq: int, correlation: str) -> dict:
+    return {"seq": seq, "kind": "customer", "direction": "inbound", "correlation_id": correlation,
+            "turn": None}  # fmt: skip
+
+
+def received(seq: int, correlation: str) -> dict:
+    return {"type": checks.RECEIVED, "id": f"r{seq}", "correlationid": correlation,
+            "data": {"customer_id": 1, "seq": seq}}  # fmt: skip
+
+
+def played(seq: int, *, held=None, calls=(), ended: bool = False) -> dict:
+    """The turn of message `seq` as the runner played it: activated by `r<seq>`, its run making
+    the calls named, all kept."""
+    return {"seq": seq, "received": f"r{seq}", "held": held, "calls": list(calls),
+            "ran_calls": list(calls), "ended": ended}  # fmt: skip
+
+
+def a_choice(*later: tuple[str, dict, list[dict]], held_after=None, more_played=()) -> dict:
     """A run of a choice restated in the turn of message 1 (its record 2, then the model's
     words 3), then each later activation given: its cause, its event, and its records."""
     reference = proposal_reference(LISBON, 1)
     rows = [
-        {"seq": 1, "kind": "customer", "direction": "inbound"},
+        a_message(1, "m1"),
         a_record(2, "choice_awaiting", reference=reference, rank=1),
-        {"seq": 3, "kind": "agent", "direction": "outbound", "sent": []},
+        words(3, [1], 1, "m1"),
     ]
-    events = [
-        {"type": checks.RECEIVED, "id": "r1", "data": {"customer_id": 1, "seq": 1}},
-        told(2, "r1"),
-        told(3, "r1", "agent"),
-    ]
+    events = [received(1, "m1"), told(2, "r1"), told(3, "r1", "agent")]
     for cause, event, entries in later:
         events.append(event)
         for entry in entries:
             rows.append(entry)
-            events.append(told(entry["seq"], cause, entry["kind"]))
-    return {"rows": rows, "events": events, "played": [], "held_after": held_after}
+            events.append(told(entry["seq"], cause, entry["kind"], entry["correlation_id"]))
+    turns = [played(1), *more_played]
+    return {"rows": rows, "events": events, "played": turns, "held_after": held_after, "sent": []}
 
 
 ENDED_2 = {"reference": proposal_reference(LISBON, 1), "awaiting_seq": 2, "cause": "later_entry"}
 
 
 def a_fact(*entries: dict) -> tuple[str, dict, list[dict]]:
-    fact = {"type": "booking.ProposalReady", "id": "f1", "data": {"customer_id": 1}}
+    fact = {"type": "booking.ProposalReady", "id": "f1", "correlationid": "m1",
+            "data": {"customer_id": 1}}  # fmt: skip
     return "f1", fact, list(entries)
 
 
 def a_turn_failed(*entries: dict) -> tuple[str, dict, list[dict]]:
-    received = {"type": checks.RECEIVED, "id": "r4", "data": {"customer_id": 1, "seq": 4}}
-    return "r4", received, list(entries)
+    return "r4", received(4, "m4"), list(entries)
+
+
+def fact_told(seq: int, **fields) -> dict:
+    """A record of a fact received, written by the fact's telling: it names no turn."""
+    return a_record(seq, "fact_received", turn=None, **fields)
 
 
 def test_a_fact_told_after_a_choice_awaiting_is_told_beside_the_record_of_its_ending():
-    fact = a_record(5, "fact_received", event_type="booking.ProposalReady", event_id="f1")
-    run = a_choice(a_fact(a_record(4, "choice_ended", **ENDED_2), fact))
+    fact = fact_told(5, event_type="booking.ProposalReady", event_id="f1")
+    ending = a_record(4, "choice_ended", turn=None, **ENDED_2)
+    run = a_choice(a_fact(ending, fact))
 
     assert checks.invariants(run) == []
 
 
-def test_a_fact_told_by_two_records_of_it_or_beside_another_record_fails_invariant_2():
-    fact = a_record(5, "fact_received", event_type="booking.ProposalReady", event_id="f1")
-    again = a_record(4, "fact_received", event_type="booking.ProposalReady", event_id="f1")
-    sent = a_record(4, "choice_sent", awaiting_seq=2, event_type=checks.SELECTED, event_id="s")
+def test_a_fact_told_by_two_records_of_it_or_beside_another_record_fails_invariant_3():
+    fact = fact_told(5, event_type="booking.ProposalReady", event_id="f1")
+    again = fact_told(4, event_type="booking.ProposalReady", event_id="f1")
+    sent = a_record(4, "choice_sent", turn=None, awaiting_seq=2, event_type=checks.SELECTED,
+                    event_id="s")  # fmt: skip
 
     for beside in (again, sent):
         failed = checks.invariants(a_choice(a_fact(beside, fact)))
         assert "the fact booking.ProposalReady f1 has no one stored record" in failed
 
 
+def a_turn_failed_run(*entries: dict) -> dict:
+    run = a_choice(a_turn_failed(*entries), more_played=[played(4)])
+    run["rows"].insert(3, a_message(4, "m4"))
+    return run
+
+
 def test_a_turn_failed_after_a_choice_awaiting_is_told_beside_the_record_of_its_ending():
-    inbound = {"seq": 4, "kind": "customer", "direction": "inbound"}
-    run = a_choice(
-        a_turn_failed(a_record(5, "choice_ended", **ENDED_2), a_record(6, "turn_failed"))
-    )
-    run["rows"].insert(3, inbound)
+    ending = a_record(5, "choice_ended", "m4", turn=4, **ENDED_2)
+    failed = a_record(6, "turn_failed", "m4", turn=4, answers=[4])
 
-    assert checks.invariants(run) == []
+    assert checks.invariants(a_turn_failed_run(ending, failed)) == []
 
-    replaced = a_record(5, "choice_ended", **{**ENDED_2, "cause": "replaced"})
-    run = a_choice(a_turn_failed(replaced, a_record(6, "turn_failed")))
-    run["rows"].insert(3, inbound)
-    assert any("record of the turn failed beside" in each for each in checks.invariants(run))
+    replaced = a_record(5, "choice_ended", "m4", turn=4, **{**ENDED_2, "cause": "replaced"})
+    found = checks.invariants(a_turn_failed_run(replaced, failed))
+    assert any("record of the turn failed beside" in each for each in found)
 
 
 def test_every_record_of_a_choice_awaiting_is_followed_by_one_sending_or_ending_it_or_is_held():
-    fact = a_record(6, "fact_received", event_type="booking.ProposalReady", event_id="f1")
-    ending = a_record(5, "choice_ended", **ENDED_2)
+    fact = fact_told(6, event_type="booking.ProposalReady", event_id="f1")
+    ending = a_record(5, "choice_ended", turn=None, **ENDED_2)
     held = {"trip_id": LISBON, "proposal": 1, "rank": 1, "restatement_seq": 2}
     unended = "the record of the choice awaiting 2 is followed by 0 records sending or ending it"
 
     assert checks.invariants(a_choice(held_after=held)) == []
     assert unended in checks.invariants(a_choice())
     assert checks.invariants(a_choice(a_fact(ending, fact))) == []
-    twice = a_choice(a_fact(ending, a_record(4, "choice_ended", **ENDED_2), fact))
+    again = a_record(4, "choice_ended", turn=None, **ENDED_2)
+    twice = a_choice(a_fact(ending, again, fact))
     assert any(
         "followed by 2 records sending or ending it" in each for each in checks.invariants(twice)
     )
@@ -905,3 +1047,217 @@ def test_every_record_of_a_choice_awaiting_is_followed_by_one_sending_or_ending_
         "is held and followed by 1 records sending or ending it" in each
         for each in checks.invariants(a_choice(a_fact(ending, fact), held_after=held))
     )
+
+
+def a_backlog(answers: list[int], *, later_answered_by: list[int] | None = None) -> dict:
+    """A run of one earlier turn over message 1 (its words 2), then a backlog of messages 3 and
+    4 answered by the turn of message 3 (its words 5, naming `answers`), and the activation of
+    message 4 (`later_answered_by`: the entries it published, none where it answered nothing)."""
+    rows = [
+        a_message(1, "m1"),
+        words(2, [1], 1, "m1"),
+        a_message(3, "m3"),
+        a_message(4, "m4"),
+        words(5, answers, 3, "m3"),
+    ]
+    events = [
+        received(1, "m1"),
+        told(2, "r1", "agent"),
+        received(3, "m3"),
+        received(4, "m4"),
+        told(5, "r3", "agent", "m3"),
+    ]
+    turns = [played(1), played(3)]
+    for seq in later_answered_by or []:
+        rows.append(words(seq, [4], 4, "m4"))
+        events.append(told(seq, "r4", "agent", "m4"))
+        turns.append(played(4))
+    return {"rows": rows, "events": events, "played": turns, "held_after": None, "sent": []}
+
+
+def test_a_backlog_answered_by_one_turn_holds_every_invariant():
+    assert checks.invariants(a_backlog([3, 4])) == []
+
+
+def test_a_message_answered_twice_or_never_fails_invariant_6():
+    twice = checks.invariants(a_backlog([3, 4], later_answered_by=[6]))
+    never = checks.invariants(a_backlog([3]))
+
+    assert "message 4 is answered by 2 turns" in twice
+    assert "message 4 is answered by no turn" in never
+
+
+def test_the_activation_of_a_message_answered_already_publishing_anything_fails_invariant_6():
+    run = a_backlog([3, 4])
+    run["rows"].append(fact_told(6, correlation="m4", event_type="x", event_id="y"))
+    run["events"].append(told(6, "r4", "record", "m4"))
+
+    assert "the activation of message 4, answered already, published 1 events" in (
+        checks.invariants(run)
+    )
+
+
+def test_the_activation_of_a_message_answered_already_storing_a_row_fails_invariant_6():
+    """A row stored with no event: one naming the activation of message 4, answered already, as
+    its turn, and one naming no turn and announced by no fact."""
+    naming_4 = a_backlog([3, 4])
+    naming_4["rows"].append(a_run_row(6, ["get_trip"], 4, "m4"))
+    naming_none = a_backlog([3, 4])
+    naming_none["rows"].append(a_run_row(6, ["get_trip"], None, "m4"))
+
+    assert "row 6 names turn 4, which closed no turn" in checks.invariants(naming_4)
+    assert "row 6 names no turn and tells no fact" in checks.invariants(naming_none)
+
+
+def test_a_turn_naming_a_message_it_did_not_answer_fails_invariant_6():
+    earlier = checks.invariants(a_backlog([1, 3, 4]))
+    activating_left_out = checks.invariants(a_backlog([4]))
+
+    assert "message 1 is answered by 2 turns" in earlier
+    assert any("names messages [1, 3, 4] where" in each for each in earlier)
+    assert "the turn of message 3 does not name its own message among those answered" in (
+        activating_left_out
+    )
+
+
+def test_a_row_or_an_event_of_a_turn_under_another_correlation_id_fails_invariant_7():
+    run = a_backlog([3, 4])
+    run["rows"][-1]["correlation_id"] = "m4"
+    wrong_row = checks.invariants(run)
+    run = a_backlog([3, 4])
+    run["events"][-1]["correlationid"] = "m4"
+    wrong_event = checks.invariants(run)
+
+    assert "the turn of message 3 stored row 5 under the correlation id m4" in wrong_row
+    assert "the turn of message 3 published sent-5 under the correlation id m4" in wrong_event
+
+
+def test_a_turn_announced_by_another_activation_than_the_one_recorded_fails_invariant_7():
+    """The turn of message 3 closing under the causation and the correlation of message 4, the
+    newest of its backlog: every id agrees with itself, and the activation recorded by the
+    runner, the event of message 3, tells it apart."""
+    run = a_backlog([3, 4])
+    run["rows"][-1]["correlation_id"] = "m4"
+    run["events"][-1] = told(5, "r4", "agent", "m4")
+
+    assert "the closing entry 5 is announced by r4, where its turn was activated by r3" in (
+        checks.invariants(run)
+    )
+
+
+def test_a_closing_entry_naming_a_turn_no_activation_played_fails_invariant_7():
+    run = a_backlog([3, 4])
+    run["played"] = [played(1)]
+
+    assert "the closing entry 5 names turn 3, played by no activation recorded" in (
+        checks.invariants(run)
+    )
+
+
+def test_a_turn_whose_run_row_differs_from_its_run_fails_invariant_9():
+    """The turn of message 3 made two calls: its `run` row keeps them, or the invariant fails,
+    whether the row is lost, keeps another call, or names another turn."""
+    run = a_backlog([3, 4])
+    run["played"][1] = played(3, calls=["get_trip", "change_trip"])
+    kept = a_run_row(5, ["get_trip", "change_trip"], 3, "m3")
+    for row in run["rows"][4:]:
+        row["seq"] += 1
+    run["rows"].insert(4, kept)
+    run["events"][-1] = told(6, "r3", "agent", "m3")
+    assert checks.invariants(run) == []
+
+    lost = {**run, "rows": [row for row in run["rows"] if row["kind"] != "run"]}
+    other = {**run, "rows": [{**row, "steps": [{"text": None, "calls": row["steps"][0]["calls"][:1]}]}
+                             if row["kind"] == "run" else row for row in run["rows"]]}  # fmt: skip
+    moved = {**run, "rows": [{**row, "turn": 1} if row["kind"] == "run" else row
+                             for row in run["rows"]]}  # fmt: skip
+    made = "where its run made ['get_trip', 'change_trip']"
+
+    assert f"the turn of message 3 kept the calls [] in its `run` row {made}" in (
+        checks.invariants(lost)
+    )
+    assert f"the turn of message 3 kept the calls ['get_trip'] in its `run` row {made}" in (
+        checks.invariants(other)
+    )
+    assert f"the turn of message 3 kept the calls [] in its `run` row {made}" in (
+        checks.invariants(moved)
+    )
+
+
+def test_a_turn_at_the_limit_storing_a_run_row_fails_invariant_9():
+    ending = a_record(5, "choice_ended", "m4", turn=4, **ENDED_2)
+    run = a_turn_failed_run(ending, a_record(6, "turn_failed", "m4", turn=4, answers=[4]))
+    run["played"][1] = played(4, calls=["get_trip"])
+    assert checks.invariants(run) == []
+
+    run["rows"].append(a_run_row(7, ["get_trip"], 4, "m4"))
+    assert "the turn of message 4 stored a `run` row and no words of the model" in (
+        checks.invariants(run)
+    )
+
+
+def a_choice_sent(*, past: bool) -> dict:
+    """A run whose turn of message 1 restates a choice (its record 2, its words 3), then a turn
+    over a backlog sending that choice. Where `past`, the backlog's first message is message 0,
+    stored before the record of the choice awaiting and left by the turn of message 1."""
+    reference = proposal_reference(LISBON, 1)
+    held = {"trip_id": LISBON, "proposal": 1, "rank": 1, "restatement_seq": 2}
+    backlog = [4, 5] if not past else [0, 5]
+    rows = [
+        a_message(backlog[0], f"m{backlog[0]}"),
+        a_message(1, "m1"),
+        a_record(2, "choice_awaiting", "m1", reference=reference, rank=1),
+        words(3, [1], 1, "m1"),
+        a_message(backlog[1], f"m{backlog[1]}"),
+        a_record(6, "choice_sent", f"m{backlog[0]}", turn=backlog[0], awaiting_seq=2,
+                 event_type=checks.SELECTED, event_id="s1", reference=reference),
+        a_run_row(7, ["confirm_selection"], backlog[0], f"m{backlog[0]}"),
+        words(8, backlog, backlog[0], f"m{backlog[0]}"),
+    ]  # fmt: skip
+    first = f"r{backlog[0]}"
+    selected = {"type": checks.SELECTED, "id": "s1", "causationid": first,
+                "correlationid": f"m{backlog[0]}",
+                "data": {"trip_id": LISBON, "proposal": 1, "rank": 1}}  # fmt: skip
+    events = [
+        received(1, "m1"),
+        told(2, "r1", "record"),
+        told(3, "r1", "agent"),
+        received(backlog[0], f"m{backlog[0]}"),
+        received(backlog[1], f"m{backlog[1]}"),
+        told(6, first, "record", f"m{backlog[0]}"),
+        told(8, first, "agent", f"m{backlog[0]}"),
+        selected,
+    ]
+    turns = [played(1), played(backlog[0], held=held, calls=["confirm_selection"])]
+    rows = sorted(rows, key=lambda row: row["seq"])
+    return {"rows": rows, "events": events, "played": turns, "held_after": None, "sent": []}
+
+
+def test_a_choice_sent_by_a_turn_over_a_message_stored_before_its_record_fails_invariant_5():
+    """The choice may be sent only where every message answered by the turn came after the
+    record of the choice awaiting: here message 0 of the backlog stands before record 2."""
+    past = checks.invariants(a_choice_sent(past=True))
+    after = checks.invariants(a_choice_sent(past=False))
+
+    assert "the selection passed on by the turn of message 0 breaks its rule" in past
+    assert after == []
+
+
+def test_a_request_to_the_model_ending_on_its_own_words_fails_invariant_8():
+    user = {"role": "user", "content": "Hello"}
+    assistant = {"role": "assistant", "content": "Hi."}
+    run = {"rows": [], "events": [], "played": [], "held_after": None}
+
+    assert checks.invariants({**run, "sent": [[user]]}) == []
+    assert "request 1 to a model ends with no message of the customer or result" in (
+        checks.invariants({**run, "sent": [[user, assistant]]})
+    )
+
+
+def test_a_run_lacking_a_key_of_its_invariants_raises():
+    run = {"rows": [], "events": [], "played": [], "held_after": None, "sent": []}
+
+    assert checks.invariants(run) == []
+    for key in run:
+        with pytest.raises(KeyError):
+            checks.invariants({k: v for k, v in run.items() if k != key})

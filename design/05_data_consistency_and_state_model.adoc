@@ -213,7 +213,11 @@ stores the turn's entries, each with the next `seq`, and publishes one
 `customer.ChatFrontDeskSent` for each customer-facing entry. Both events
 are keyed by the customer on one topic, so a customer's two activations do not overlap, and a
 second message sent during a model turn is stored when that turn ends. The customer's
-message is in the store before the model runs, and stays there when the turn fails.
+message is in the store before the model runs, and stays there when the turn fails. A turn
+answers every message of the customer above the `Customer`'s answered mark, and sets the mark
+in its commit, so the activation of a message answered by an earlier turn answers nothing. So
+a turn answers the messages stored before it starts, and a message sent while it runs is
+answered by the next turn: no message of the customer's refuses a turn's commit.
 
 A fact told to the customer (`booking.ProposalReady`, for one) is handled beside them,
 because its key is the trip's, and stores its own message. A notification committed during a
@@ -233,9 +237,11 @@ its retries and its fallback model fails the activation, because the Front Desk 
 to answer by, and the event is delivered again; on Kafka that pauses new work on the
 consumer until the event succeeds or, with `max_attempts` set, is parked (The Activation
 Protocol, below). And a publish of `customer.ChatCustomerReceived` failing after the storing
-commit leaves the message stored and unanswered: the redelivered `customer.ChatCustomerSent`
-is skipped as handled, and no model turn runs. This is the first gap of The Activation
-Protocol, below, closed by ch 8's outbox, which uses it as an example.
+commit leaves the message stored and unanswered until the customer's next message: the
+redelivered `customer.ChatCustomerSent` is skipped as handled, and no model turn runs for it,
+but the message stays above the `Customer`'s answered mark, so the next message's turn answers
+it, under that message's correlation id. This is the first gap of The Activation Protocol,
+below, closed by ch 8's outbox, which uses it as an example.
 
 == Causation Chains: Linking Events Across Aggregates
 
@@ -440,7 +446,8 @@ force at that point and not against the finished system.
   inbound event is acknowledged as handled. Nothing records the lost fact, so a trip awaiting
   an answer with no `planning.PlanRequested` on the broker stalls silently, and from ch 4 a
   customer's message stored with no `customer.ChatCustomerReceived` on the broker stays
-  unanswered (The Customer under the Version Check, above; ch 8 uses it as an example). Its
+  unanswered until the customer's next message, whose turn answers it (The Customer under the
+  Version Check, above; ch 8 uses it as an example). Its
   harsher case is a request told and never published: a record of a choice sent, or the fields
   of a request sent on a turn's entry, committed with the turn while the request's event is
   lost after the commit, so the customer is shown a request that never reached its desk. The outbox
@@ -2008,7 +2015,11 @@ change is a new optional field with a default, free at load; a breaking change b
 migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
 so the activator has no upcast step. The one tightening, the patterns on the shared contracts'
 codes, refuses only values written before every producer wrote codes, so a volume written by an
-earlier build is started anew rather than upcast.
+earlier build is started anew rather than upcast. The same holds for the `Customer`'s answered
+mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
+an earlier build, holding none, fails at load, and no log of an earlier build is read to
+derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
+`kind`, nor the Front Desk a pending selection naming no record of a choice awaiting.
 
 ==== Operations added in later chapters
 
@@ -2259,7 +2270,8 @@ offers may hold offers lapsing soon (A selection, case by case); a request namin
 trip is not answered (Guards on every request about a trip); a Front Desk turn runs twice
 when a notification commits during it, a Front Desk model call that raises is delivered
 again, and a lost publish of `customer.ChatCustomerReceived` leaves a message unanswered
-until ch 8 (The Customer under the Version Check). Two more are accepted because they need
+until the customer's next message, whose turn answers it, a wait closed by ch 8's outbox (The
+Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries
 and is not trimmed to the broker's record size, as a plan is; and the requests of the model
 turns grow with the journeys of a flights item (the Planner plans at most eight in one item).

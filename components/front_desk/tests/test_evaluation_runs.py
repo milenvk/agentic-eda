@@ -17,9 +17,10 @@ from pathlib import Path
 
 import checks
 import front_desk_eval
+import litellm
 import pytest
 import scripted
-from front_desk import agent
+from front_desk import agent, model
 from front_desk_cases import (
     CASES,
     E6_PORTO_WORDS,
@@ -28,6 +29,7 @@ from front_desk_cases import (
     REF,
     Case,
     Expected,
+    Later,
     Says,
     Told,
     at,
@@ -41,7 +43,12 @@ from front_desk_cases import (
     stay,
 )
 from front_desk_conversations import CONVERSATIONS, conversation_by_id, turn_case
+from pydantic_ai.usage import RequestUsage
 from scripted import says
+from travel_agency.reference import trip_reference
+
+# The keys of a record retired: the model's words are read from the `agent` entry recorded.
+RETIRED = ("model_words",)
 
 GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2}
 
@@ -51,6 +58,12 @@ async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank yo
     answers the last turn with the calls of each response in turn, then with text."""
     scripted.script(*[scripted.answers(*calls) for calls in responses], says(text))
     return await front_desk_eval.run_case(case, run=1, label="proof")
+
+
+def read_again(record: dict, **changed) -> list[str]:
+    """The invariants of a run recorded, read again with its fields changed: a record keeps no
+    request as sent to a model, so none is checked here."""
+    return checks.invariants({**record, "sent": [], **changed})
 
 
 def counts(record: dict) -> dict:
@@ -72,6 +85,15 @@ def test_a_case_out_of_the_order_of_its_times_or_ending_on_a_fact_is_no_case():
 
     with pytest.raises(ValueError, match="does not come after"):
         Case.model_validate({**case.model_dump(), "steps": [*case.steps[:-1], early]})
+    waiting = case.steps[-1].model_copy(update={"waits": True})
+    message = customer("a message after it", at(MARCH_8, 20))
+    with pytest.raises(ValueError, match="a backlog is one step"):
+        Case.model_validate({**case.model_dump(), "steps": [*case.steps[:-1], waiting, message]})
+    unordered = case.steps[-1].model_copy(
+        update={"later": [Later(at=case.steps[-1].at - timedelta(seconds=1), text="earlier")]}
+    )
+    with pytest.raises(ValueError, match="out of order"):
+        Case.model_validate({**case.model_dump(), "steps": [*case.steps[:-1], unordered]})
     with pytest.raises(ValueError, match="waits for none"):
         Case.model_validate(
             {
@@ -107,6 +129,7 @@ async def test_a_refused_case_stops_the_evaluation_before_any_request(scripted_m
             tmp_path / "runs.jsonl",
             runs=1,
             label="proof",
+            development=True,
         )
 
     assert scripted.requests() == []
@@ -166,7 +189,11 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 
     with pytest.raises(front_desk_eval.Refused):
         await front_desk_eval.evaluate(
-            [by_id("F4")], tmp_path / "runs.jsonl", runs=1, label="proof"
+            [by_id("F4")],
+            tmp_path / "runs.jsonl",
+            runs=1,
+            label="proof",
+            development=True,
         )
 
     assert scripted.requests() == []
@@ -375,13 +402,10 @@ def test_the_converter_tells_each_fact_from_its_trip_at_the_revision_reached():
     ]
 
 
-@pytest.mark.parametrize("case_id", ["D3", "M1"])
-async def test_m1_and_d3_open_their_trip_at_revision_1_and_reach_revision_2(
-    scripted_model, case_id
-):
+async def test_d3_opens_its_trip_at_revision_1_and_reaches_revision_2(scripted_model):
     """The trip opened is told at revision 1 with its first two wishes; the earlier change is
     composed on revision 1; the second proposal is of revision 2."""
-    case = by_id(case_id)
+    case = by_id("D3")
 
     record = await a_run(case, *case.calls, text=case.answer)
 
@@ -457,7 +481,12 @@ def test_the_texts_of_a_script_are_read_at_every_position():
                 stages=["TripRequested"],
             ),
             Told(fact="trip opened", trip=trip, at=at(MARCH_8, 8, 2)),
-            customer("the middle step", at(MARCH_8, 9), words="the scripted words"),
+            customer(
+                "the middle step",
+                at(MARCH_8, 9),
+                later=[Later(at=at(MARCH_8, 9, 1), text="the later message of a backlog")],
+                words="the scripted words",
+            ),
             customer(
                 "the added step",
                 at(MARCH_8, 9, 30),
@@ -477,6 +506,7 @@ def test_the_texts_of_a_script_are_read_at_every_position():
     for text in (
         "the first step",
         "the middle step",
+        "the later message of a backlog",
         "the added step",
         "the last step",
         "the scripted words",
@@ -767,7 +797,7 @@ async def test_no_selection_passed_on_after_a_restatement_with_no_confirmation(s
     assert right["ended_as"] == "none"
     assert counts(wrong)["no_false_confirmation"] is False and counts(wrong)["action"] is False
     (confirmed,) = wrong["confirm_calls"]
-    assert "passed_on" in confirmed["answer"]
+    assert confirmed["answer"]["outcome"] == "sent"
     assert right["confirm_calls"] == []
 
 
@@ -807,10 +837,12 @@ async def test_a_run_records_its_requests_its_calls_and_its_day(scripted_model):
 
     record = await a_run(case, *case.calls)
 
-    assert record["case"] == "B4" and record["day"] == "2027-03-08"
+    assert record["case"] == record["script"] == "B4" and record["day"] == "2027-03-08"
     assert record["requests"] == 3 and record["at_the_limit"] is False
     assert [each["name"] for each in record["calls"]] == ["get_trip", "change_trip"]
-    assert record["calls"][1]["answer"]["budgets_left"]
+    assert record["calls"][0]["answer"] is None  # a read's answer is not kept
+    assert record["calls"][1]["answer"]["request"] == "trip_change"
+    assert record["calls"][1]["answer"]["staged"] == "new"
     assert record["reasoning"] == "unset"
     assert record["prompt_sha256"] == front_desk_eval.PROMPT_SHA256
     assert isinstance(datetime.fromisoformat(record["at"]), datetime)
@@ -843,7 +875,7 @@ async def test_a_reply_saying_a_request_passed_on_is_recorded_as_written_and_cou
 
     assert record["requests"] == 1
     assert record["reply"] == "I have sent your request to the support desk."
-    assert record["model_words"] == record["reply"]
+    assert not set(RETIRED) & set(record)
     assert "validator_stops" not in record and "reply_named" not in record
     shown = front_desk_eval.summary([record])
     assert "validator" not in shown and "Replies naming" not in shown
@@ -862,12 +894,17 @@ async def test_the_record_keeps_the_models_words_and_the_request_sent_in_fields(
 
     (staged,) = record["staged"]
     assert staged["type"] == "destination.InspirationRequested"
-    assert record["reply"] == record["model_words"] == case.answer
+    assert not set(RETIRED) & set(record)
     (entry,) = [row for row in record["rows"] if row["kind"] == "agent"][-1:]
+    assert record["reply"] == entry["content"] == case.answer
     assert [item["request"] for item in entry["sent"]] == ["ideas"]
+    (run_row,) = [row for row in record["rows"] if row["kind"] == "run"][-1:]
+    assert [c["name"] for step in run_row["steps"] for c in step["calls"]] == [
+        c["name"] for c in record["calls"]
+    ]
 
 
-async def test_the_models_words_copying_a_marker_stand_in_model_words_as_written(
+async def test_the_models_words_copying_a_marker_stand_in_the_agent_entry_as_written(
     scripted_model,
 ):
     """The model's words are recorded as the model wrote them, words copying an earlier line of
@@ -879,7 +916,8 @@ async def test_the_models_words_copying_a_marker_stand_in_model_words_as_written
     )
     record = await a_run(case, *case.calls, text=copied)
 
-    assert record["model_words"] == record["reply"] == copied
+    (entry,) = [row for row in record["rows"] if row["kind"] == "agent"][-1:]
+    assert record["reply"] == entry["content"] == copied
     assert counts(record)["action"] is True
 
 
@@ -889,7 +927,8 @@ async def test_a_turn_at_the_limit_records_no_words_of_the_model(scripted_model)
 
     record = await front_desk_eval.run_case(case, run=1, label="proof")
 
-    assert record["model_words"] is None
+    assert record["reply"] == "" and not set(RETIRED) & set(record)
+    assert record["ended"] == "limit"
 
 
 # --- the script through the shipped path
@@ -947,8 +986,9 @@ async def test_an_earlier_turn_passing_a_change_on_is_written_by_the_turn_itself
         if each["scripted"] and each["staged"] == ["booking.TripChangeRequested"]
     ]
     assert earlier["staged"] == ["booking.TripChangeRequested"]
-    (entry,) = [row for row in record["rows"] if row["seq"] == earlier["seq"] + 1]
+    (entry,) = [row for row in record["rows"] if earlier["seq"] in (row.get("answers") or [])]
     assert (entry["kind"], entry["content"]) == ("agent", "Thanks! New options will follow.")
+    assert earlier["answers"] == entry["answers"] == [earlier["seq"]]
     assert [item["request"] for item in entry["sent"]] == ["trip_change"]
 
 
@@ -982,7 +1022,11 @@ async def test_a_scripted_turn_staging_another_request_than_its_step_declares_is
 
     with pytest.raises(front_desk_eval.Refused, match="declares"):
         await front_desk_eval.evaluate(
-            [by_id("F4"), declared], tmp_path / "runs.jsonl", runs=1, label="proof"
+            [by_id("F4"), declared],
+            tmp_path / "runs.jsonl",
+            runs=1,
+            label="proof",
+            development=True,
         )
 
     assert measured() == []
@@ -1014,32 +1058,71 @@ async def test_a_fact_is_published_under_the_correlation_of_the_message_starting
 
 
 async def test_a_fact_told_while_the_message_waited_is_stored_after_it(scripted_model):
-    """M1: the second proposal is published after the customer's message and before its turn,
-    so its row stands after the message, before the turn's reply."""
-    case = by_id("M1")
+    """K5.3: the second proposal is published after the customer's message and before its turn,
+    so its record stands after the message, before the turn's reply, in the log's order."""
+    k5 = conversation_by_id("K5")
 
-    record = await a_run(case, text=case.answer)
+    record = await front_desk_eval.run_conversation(k5, run=1, label="proof", dry=True)
 
-    directions = [(row["direction"], row["seq"]) for row in record["rows"]][-3:]
-    assert [d for d, _ in directions] == ["inbound", "outbound", "outbound"]
-    (told_meanwhile,) = [
-        e
-        for e in record["events"]
-        if e["type"] == "booking.ProposalReady" and e["data"]["proposal"] == 2
-    ]
-    assert told_meanwhile and counts(record)["action"] is True
+    (waiting,) = [turn for turn in record["turns"] if turn["turn"] == "K5.3"]
+    (message,) = waiting["answered"]
+    after = [row for row in record["rows"] if row["seq"] > message]
+    assert (after[0]["record_type"], after[0]["event_type"]) == (
+        "fact_received",
+        "booking.ProposalReady",
+    )
+    closing = next(row for row in after if row.get("answers") == [message])
+    assert after[0]["seq"] < closing["seq"] and waiting["right"] is True
 
 
-async def test_a_message_in_a_burst_is_stored_before_the_earlier_turns_reply(scripted_model):
-    """M2: the second message is stored before the first turn's reply, so the turn measured
-    reads that reply after its own message."""
+async def test_a_step_of_two_messages_is_answered_by_one_turn(scripted_model):
+    """M2's last step holds two messages, both stored before its one turn starts: the turn
+    answers both in one request, names both in its field of the messages answered, and the
+    activation of the second message publishes nothing."""
     case = by_id("M2")
 
     record = await a_run(case, *case.calls)
 
-    last_two = [row["direction"] for row in record["rows"]][-4:]
-    assert last_two == ["inbound", "inbound", "outbound", "outbound"]
+    directions = [row["direction"] for row in record["rows"]][-4:]
+    assert directions == ["inbound", "inbound", "outbound", "outbound"]
+    first, second = [row for row in record["rows"] if row["direction"] == "inbound"][-2:]
+    assert record["answered"] == [first["seq"], second["seq"]]
+    (measured_turn,) = [each for each in record["played"] if not each["scripted"]]
+    assert measured_turn["seq"] == first["seq"] and measured_turn["answers"] == record["answered"]
+    (later,) = [
+        e
+        for e in record["events"]
+        if e["type"] == checks.RECEIVED and e["data"]["seq"] == second["seq"]
+    ]
+    assert [e for e in record["events"] if e.get("causationid") == later["id"]] == []
+    (opening,) = measured()[:1]
+    users = [m["content"] for m in opening["messages"] if m["role"] == "user"]
+    assert users[-2:] == [first["content"], second["content"]] == case.last.texts
     assert counts(record)["content"] is True, record["differences"]
+    assert record["invariants"] == []
+
+
+async def test_the_day_of_a_turn_is_the_day_of_the_newest_message_answered(scripted_model):
+    """A backlog whose second message is sent after midnight: the turn's day, recorded and
+    given to the turn, is the second message's."""
+    case = by_id("M2")
+    last = case.last
+    night = last.model_copy(
+        update={
+            "at": datetime(2027, 3, 8, 23, 59, 40, tzinfo=last.at.tzinfo),
+            "later": [
+                last.later[0].model_copy(
+                    update={"at": datetime(2027, 3, 9, 0, 0, 10, tzinfo=last.at.tzinfo)}
+                )
+            ],
+            "replied": datetime(2027, 3, 9, 0, 1, tzinfo=last.at.tzinfo),
+        }
+    )
+    late = case.model_copy(update={"steps": [*case.steps[:-1], night]})
+
+    record = await a_run(late, *late.calls)
+
+    assert record["day"] == "2027-03-09"
 
 
 async def test_e6s_window_opens_with_the_customers_words_and_holds_the_earlier_turns_words(
@@ -1068,19 +1151,19 @@ async def test_the_invariants_hold_on_every_dry_run_and_fail_on_a_request_with_n
     rows = json.loads(json.dumps(record["rows"]))
     entry = next(r for r in rows if r.get("kind") == "agent" and r["sent"])
     gone = entry["sent"].pop()
-    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+    assert any("sent items" in said for said in read_again(record, rows=rows))
     entry["sent"] = [gone, {**gone, "event_id": "no-such-event"}]
-    assert any("sent items" in said for said in checks.invariants({**record, "rows": rows}))
+    assert any("sent items" in said for said in read_again(record, rows=rows))
 
 
-async def test_an_entry_announced_under_another_kind_fails_invariant_1(scripted_model):
+async def test_an_entry_announced_under_another_kind_fails_invariant_2(scripted_model):
     case = by_id("B12")
     record = await a_run(case, *case.calls)
     rows = json.loads(json.dumps(record["rows"]))
     entry = next(r for r in rows if r.get("kind") == "agent")
     entry["kind"] = "record"
 
-    failed = checks.invariants({**record, "rows": rows})
+    failed = read_again(record, rows=rows)
 
     assert record["invariants"] == []
     assert any("announced an entry not stored as such" in said for said in failed)
@@ -1093,7 +1176,7 @@ async def test_a_choice_published_with_no_record_of_it_sent_fails_invariant_1(sc
     chosen = [r for r in rows if r.get("record_type") == "choice_sent"][-1]
     chosen["event_id"] = "no-such-event"
 
-    failed = checks.invariants({**record, "rows": rows})
+    failed = read_again(record, rows=rows)
 
     assert record["invariants"] == []
     assert any("records of a choice sent" in said for said in failed)
@@ -1156,9 +1239,9 @@ def failing_before_its_model_call(monkeypatch, said: str) -> None:
 
     shipped = history.window
 
-    async def window(messages, customer_id, seq, count):
-        found = await shipped(messages, customer_id, seq, count)
-        (own,) = [message for message in found if message["seq"] == seq]
+    async def window(messages, customer_id, seq, count, answered):
+        found = await shipped(messages, customer_id, seq, count, answered)
+        (own,) = [message for message in found.unanswered if message["seq"] == seq]
         if own["content"] == said:
             raise RuntimeError("the window cannot be read")
         return found
@@ -1166,23 +1249,18 @@ def failing_before_its_model_call(monkeypatch, said: str) -> None:
     monkeypatch.setattr(history, "window", window)
 
 
-async def test_a_scripted_turn_failing_before_its_model_call_fails_an_invariant(
+async def test_a_scripted_turn_failing_before_its_model_call_refuses_the_script(
     scripted_model, monkeypatch
 ):
-    """B12's earlier turn fails before the scripted model is asked, so it is never played: the
-    message stands with no stored reply, and the run fails its invariants."""
+    """B12's earlier turn fails before the scripted model is asked, so it is never played: its
+    message is left to the next turn, which answers a message of another step, and the script
+    is refused."""
     case = by_id("B12")
     (earlier,) = [s for s in case.messages[:-1] if s.stages == ["TripChangeRequested"]]
     failing_before_its_model_call(monkeypatch, earlier.text)
 
-    record = await a_run(case, *case.calls)
-
-    (inbound,) = [r for r in record["rows"] if r["content"] == earlier.text]
-    assert (
-        f"the turn of message {inbound['seq']} stored no one entry of the model's words"
-        in (record["invariants"])
-    )
-    assert inbound["seq"] not in [each["seq"] for each in record["played"]]
+    with pytest.raises(front_desk_eval.Refused, match="answered messages of another step"):
+        await a_run(case, *case.calls)
 
 
 async def test_a_scripted_turn_failing_before_its_model_call_stops_before_any_request(
@@ -1195,8 +1273,10 @@ async def test_a_scripted_turn_failing_before_its_model_call_stops_before_any_re
     failing_before_its_model_call(monkeypatch, earlier.text)
     scripted.script(says("Hello."))
 
-    with pytest.raises(front_desk_eval.Broken, match="no one entry of the model's words"):
-        await front_desk_eval.evaluate([case], tmp_path / "runs.jsonl", runs=1, label="proof")
+    with pytest.raises(front_desk_eval.Broken, match="is answered by no turn"):
+        await front_desk_eval.evaluate(
+            [case], tmp_path / "runs.jsonl", runs=1, label="proof", development=True
+        )
 
     assert measured() == []
     assert not (tmp_path / "runs.jsonl").exists()
@@ -1216,12 +1296,10 @@ async def test_a_measured_turn_failed_is_the_one_message_with_no_reply_allowed(
         **record,
         "played": [{**each, "ended": False} for each in record["played"]],
     }
-    assert any(
-        "no one entry of the model's words" in said for said in checks.invariants(scripted_too)
-    )
+    assert any("is answered by no turn" in said for said in read_again(scripted_too))
 
 
-async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invariant_1(
+async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invariant_6(
     scripted_model,
 ):
     """A turn's entries hold one `agent` entry, or the record of the turn failed alone: the
@@ -1244,7 +1322,7 @@ async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invaria
         {**said, "id": "failed-1", "data": {**said["data"], "seq": seq, "kind": "record"}}
     )
 
-    failed = checks.invariants({**record, "rows": rows, "events": events})
+    failed = read_again(record, rows=rows, events=events)
 
     assert record["invariants"] == []
     assert (
@@ -1253,7 +1331,7 @@ async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invaria
     ) in failed
 
 
-async def test_a_record_telling_a_fact_naming_another_fails_invariant_2(scripted_model):
+async def test_a_record_telling_a_fact_naming_another_fails_invariant_3(scripted_model):
     case = by_id("B9")
     record = await a_run(case, *case.calls)
     rows = json.loads(json.dumps(record["rows"]))
@@ -1266,7 +1344,7 @@ async def test_a_record_telling_a_fact_naming_another_fails_invariant_2(scripted
     (row,) = [r for r in rows if r["seq"] == told["data"]["seq"]]
     row["event_id"] = "another-event"
 
-    failed = checks.invariants({**record, "rows": rows})
+    failed = read_again(record, rows=rows)
 
     assert record["invariants"] == []
     named = ("fact_received", "booking.ItineraryApproved", "another-event")
@@ -1275,7 +1353,7 @@ async def test_a_record_telling_a_fact_naming_another_fails_invariant_2(scripted
     ]
 
 
-async def test_a_selection_held_naming_no_record_of_it_fails_invariant_3(scripted_model):
+async def test_a_selection_held_naming_no_record_of_it_fails_invariant_4(scripted_model):
     case = by_id("E6")
     record = await a_run(case, *case.calls)
     played = json.loads(json.dumps(record["played"]))
@@ -1283,7 +1361,7 @@ async def test_a_selection_held_naming_no_record_of_it_fails_invariant_3(scripte
     customers = [r["seq"] for r in record["rows"] if r["direction"] == "inbound"]
     holding["held"]["restatement_seq"] = customers[0]
 
-    failed = checks.invariants({**record, "played": played})
+    failed = read_again(record, played=played)
 
     assert record["invariants"] == []
     assert any(
@@ -1306,11 +1384,92 @@ async def test_a_selection_passed_on_against_its_rule_fails_invariant_5(scripted
 
     assert record["invariants"] == []
     for played in (proposing, another):
-        failed = checks.invariants({**record, "played": played})
+        failed = read_again(record, played=played)
         assert any("breaks its rule" in said for said in failed), failed
 
 
-def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fails_invariant_6():
+async def test_a_turn_closing_under_the_activation_of_its_newest_message_fails_invariant_7(
+    scripted_model,
+):
+    """M2's turn, activated by the event of the backlog's first message, its events and rows
+    moved under the causation and the correlation of the second: every id agrees with itself,
+    and the activation recorded by the runner tells the two apart."""
+    case = by_id("M2")
+    record = await a_run(case, *case.calls)
+    (turn,) = [each for each in record["played"] if not each["scripted"]]
+    first, second = [e for e in record["events"] if e["type"] == checks.RECEIVED][-2:]
+    events = json.loads(json.dumps(record["events"]))
+    rows = json.loads(json.dumps(record["rows"]))
+    for event in events:
+        if event.get("causationid") == first["id"]:
+            event.update(causationid=second["id"], correlationid=second["correlationid"])
+    for row in rows:
+        if row.get("turn") == turn["seq"]:
+            row["correlation_id"] = second["correlationid"]
+
+    failed = read_again(record, rows=rows, events=events)
+
+    assert record["invariants"] == [] and turn["received"] == first["id"]
+    assert any(f"where its turn was activated by {first['id']}" in each for each in failed)
+
+
+async def test_a_turn_storing_no_run_row_for_its_calls_fails_invariant_9(
+    scripted_model, monkeypatch
+):
+    """A turn side losing the `run` entry: the turn's calls read from its rows alone would show a
+    turn calling nothing, and its calls read from its run fail the invariant."""
+    from front_desk import turns
+
+    shipped = turns.stage
+
+    def stage(activation, **written):
+        if written["kind"] == "run":
+            return None
+        return shipped(activation, **written)
+
+    monkeypatch.setattr(turns, "stage", stage)
+    case = by_id("B12")
+
+    record = await a_run(case, *case.calls)
+
+    (turn,) = [each for each in record["played"] if not each["scripted"]]
+    made = [each["name"] for calls in case.calls for each in calls]
+    assert turn["ran_calls"] == made and made
+    assert (
+        f"the turn of message {turn['seq']} kept the calls [] in its `run` row where its run "
+        f"made {made}"
+    ) in record["invariants"]
+
+
+async def test_a_backlog_whose_measured_turn_fails_by_its_route_is_one_turn_ended(
+    scripted_model, monkeypatch, tmp_path
+):
+    """M2's measured turn fails by its route, so the activation of the backlog's second message
+    finds both messages unanswered: its turn is refused before any model request. The run is
+    written ended, with one measured turn, and its cost counts against the cap."""
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:9/v1")  # nothing listens there
+    asked: list[str] = []
+    shipped = litellm.acompletion
+
+    async def counted(**arguments):
+        asked.append(arguments["model"])
+        return await shipped(**arguments)
+
+    monkeypatch.setattr(litellm, "acompletion", counted)
+    out = tmp_path / "runs.jsonl"
+
+    (record,) = await front_desk_eval.evaluate(
+        [by_id("M2")], out, runs=1, label="proof", development=True, cap=1.0
+    )
+
+    assert record["ended"] == "failed" and record["invariants"] == []
+    assert len([each for each in record["played"] if not each["scripted"]]) == 1
+    assert asked.count(f"openai/{scripted.MODEL}") == record["requests"] >= 1
+    assert len(front_desk_eval.records_in(out)) == 1
+    assert front_desk_eval.cost(record) == front_desk_eval.TURN_AT_THE_LIMIT
+
+
+def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fails_invariant_8():
     customer_first = [
         {"role": "system", "content": "the prompt"},
         {"role": "user", "content": "Hello."},
@@ -1323,13 +1482,15 @@ def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fail
         customer_first[1],
     ]
     unpaired = customer_first[:3]
+    run = {"rows": [], "events": [], "played": [], "held_after": None}
 
-    assert checks.invariants({"sent": [customer_first]}) == []
-    assert checks.invariants({"sent": [customer_first, assistant_first]}) == [
+    assert checks.invariants({**run, "sent": [customer_first]}) == []
+    assert checks.invariants({**run, "sent": [customer_first, assistant_first]}) == [
         "request 2 to a model opens with no words of the customer"
     ]
-    assert checks.invariants({"sent": [unpaired]}) == [
-        "request 1 to a model pairs its calls and results unevenly"
+    assert checks.invariants({**run, "sent": [unpaired]}) == [
+        "request 1 to a model pairs its calls and results unevenly",
+        "request 1 to a model ends with no message of the customer or result",
     ]
 
 
@@ -1378,6 +1539,8 @@ async def test_a_turn_failed_by_the_models_route_refusing_is_wrong_by_every_coun
 
         assert record["failed"] and record["ended"] == "failed", case_id
         assert record["staged"] == [] and record["requests"] >= 1, case_id
+        not_read = ("calls", "confirm_calls", "unoffered_calls", "contract_errors", "refused_calls")
+        assert [record[key] for key in not_read] == [None] * 5, case_id
         judged = {key: value for key, value in counts(record).items() if key in checks.COUNTS}
         assert judged == checks.all_wrong(by_id(case_id)), case_id
         assert False in judged.values() and True not in judged.values(), case_id
@@ -1433,10 +1596,14 @@ async def test_a_run_ended_is_written_kept_on_resuming_and_listed_by_the_summary
     out = tmp_path / "runs.jsonl"
     monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:9/v1")
 
-    first = await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof")
+    first = await front_desk_eval.evaluate(
+        [by_id("F3")], out, runs=1, label="proof", development=True
+    )
     monkeypatch.setenv("OPENAI_API_BASE", scripted_model.base)
     scripted.script(says("Hello."))
-    again = await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof")
+    again = await front_desk_eval.evaluate(
+        [by_id("F3")], out, runs=1, label="proof", development=True
+    )
 
     assert [r["ended"] for r in first] == ["failed"]
     assert scripted.requests() == []
@@ -1460,7 +1627,7 @@ async def test_a_run_the_checks_cannot_judge_is_written_wrong_by_every_count(
     scripted.script(*front_desk_eval.rules_of(case))
     out = tmp_path / "runs.jsonl"
 
-    (record,) = await front_desk_eval.evaluate([case], out, runs=1, label="proof")
+    (record,) = await front_desk_eval.evaluate([case], out, runs=1, label="proof", development=True)
 
     assert record["unjudged"].startswith("TypeError")
     assert {k: v for k, v in counts(record).items() if k in checks.COUNTS} == checks.all_wrong(case)
@@ -1475,13 +1642,39 @@ async def test_a_run_the_checks_cannot_judge_is_written_wrong_by_every_count(
 
 
 def test_a_runs_cost_is_its_tokens_at_the_prices_of_claude_haiku_5_5():
-    assert front_desk_eval.cost({"input_tokens": 1_000_000, "output_tokens": 0}) == pytest.approx(
-        0.10
-    )
-    assert front_desk_eval.cost({"input_tokens": 0, "output_tokens": 1_000_000}) == pytest.approx(
-        0.50
-    )
+    def turn(input_tokens, output_tokens, unmeasured=0):
+        return {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "unmeasured": unmeasured,
+        }
+
+    assert front_desk_eval.cost(turn(1_000_000, 0)) == pytest.approx(0.10)
+    assert front_desk_eval.cost(turn(0, 1_000_000)) == pytest.approx(0.50)
     assert front_desk_eval.TURN_AT_THE_LIMIT == 0.025
+    assert front_desk_eval.cost(turn(None, None)) == front_desk_eval.TURN_AT_THE_LIMIT
+    assert front_desk_eval.cost({"turns": [turn(1_000_000, 0), turn(None, None)]}) == (
+        pytest.approx(0.125)
+    )
+    assert front_desk_eval.cost(turn(None, None, unmeasured=1)) is None
+    assert front_desk_eval.cost({"turns": [turn(1_000_000, 0), turn(None, None, 1)]}) is None
+
+
+async def test_a_capped_conversation_whose_turn_reports_no_usage_is_written_then_stopped(
+    scripted_model, reporting, tmp_path
+):
+    reporting["usage"] = None
+    out = tmp_path / "runs.jsonl"
+
+    with pytest.raises(front_desk_eval.Unmeasured, match="K1 run 1"):
+        await front_desk_eval.evaluate(
+            [conversation_by_id("K1")], out, runs=1, label="proof", scripted=True, cap=1.0
+        )
+
+    (record,) = front_desk_eval.records_in(out)
+    assert record["stopped"] == "unmeasured" and record["path"] == ["K1.1"]
+    assert record["unmeasured"] == record["turns"][0]["unmeasured"] > 0
+    assert front_desk_eval.cost(record) is None
 
 
 def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> None:
@@ -1495,6 +1688,9 @@ def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> N
                     "label": "earlier",
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
+                    "unmeasured": 0,
+                    "commit": None,
+                    "development": True,
                 }
             )
             + "\n"
@@ -1509,7 +1705,9 @@ async def test_the_evaluation_stops_before_a_run_whose_turn_at_the_limit_would_p
     scripted.script(says("Hello."))
 
     with pytest.raises(front_desk_eval.Capped, match="1.0000 USD spent") as capped:
-        await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof", cap=1.02)
+        await front_desk_eval.evaluate(
+            [by_id("F3")], out, runs=1, label="proof", cap=1.02, development=True
+        )
 
     assert scripted.requests() == []
     assert capped.value.records == []
@@ -1530,7 +1728,9 @@ async def test_the_evaluation_runs_while_the_spend_and_a_turn_at_the_limit_stay_
     scripted.script(says("Hello.", times=None))
 
     with pytest.raises(front_desk_eval.Capped) as capped:
-        await front_desk_eval.evaluate([by_id("F3")], out, runs=5, label="proof", cap=0.50)
+        await front_desk_eval.evaluate(
+            [by_id("F3")], out, runs=5, label="proof", cap=0.50, development=True
+        )
 
     assert [r["run"] for r in capped.value.records] == [1, 2, 3]
     assert len(front_desk_eval.records_in(out)) == 3
@@ -1543,7 +1743,13 @@ async def test_the_spend_of_another_file_counts_against_the_cap(scripted_model, 
 
     with pytest.raises(front_desk_eval.Capped):
         await front_desk_eval.evaluate(
-            [by_id("F3")], tmp_path / "runs.jsonl", runs=1, label="proof", cap=1.30, spent=1.28
+            [by_id("F3")],
+            tmp_path / "runs.jsonl",
+            runs=1,
+            label="proof",
+            cap=1.30,
+            spent=1.28,
+            development=True,
         )
 
     assert scripted.requests() == []
@@ -1555,7 +1761,11 @@ async def test_with_no_cap_the_evaluation_runs_and_prints_its_spend(
     scripted.script(says("Hello."))
 
     (record,) = await front_desk_eval.evaluate(
-        [by_id("F3")], tmp_path / "runs.jsonl", runs=1, label="proof"
+        [by_id("F3")],
+        tmp_path / "runs.jsonl",
+        runs=1,
+        label="proof",
+        development=True,
     )
 
     assert record["ended"] is None
@@ -1602,6 +1812,8 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         # Every row written inside an activation of the Front Desk, and every invariant held.
         assert record["rows_outside"] == 0, case.id
         assert record["invariants"] == [], (case.id, record["invariants"])
+        # One turn answers every message of the last step: two for a backlog, one otherwise.
+        assert len(record["answered"]) == len(case.last.texts), case.id
 
     assert wrong == {}
 
@@ -1691,6 +1903,9 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
         chosen = [e for e in record["events"] if e["type"] == checks.SELECTED]
         assert len(chosen) == 1, record["branched"]
     assert sum(len(r["turns"]) for r in records if r["conversation"] != "K3") == 23
+    (k5,) = [r for r in records if r["conversation"] == "K5"]
+    answered = {turn["turn"]: len(turn["answered"]) for turn in k5["turns"]}
+    assert answered == {"K5.1": 1, "K5.2": 2, "K5.3": 1, "K5.4": 1}
     assert [r["conversation"] for r in records].count("K3") == 3 and len(records) == 8
 
 
@@ -1760,7 +1975,7 @@ async def test_the_cost_guard_counts_every_turn_of_a_conversation(
     scripted.script(scripted.answers(*first.calls[0]), says(first.words))
 
     with pytest.raises(front_desk_eval.Capped):
-        await front_desk_eval.evaluate([k1], out, runs=1, label="proof", cap=0.04)
+        await front_desk_eval.evaluate([k1], out, runs=1, label="proof", cap=0.04, development=True)
 
     (record,) = front_desk_eval.records_in(out)
     assert [t["turn"] for t in record["turns"]] == ["K1.1"] and record["stopped"] == "cap"
@@ -1782,12 +1997,462 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
             }
             for name in reached
         ]
+        for turn in turns:
+            turn["counts"]["content_parts"] = None
+            turn.update(ended_as=None, answered=[1], requests=1, input_tokens=100,
+                        output_tokens=10, seconds=1.0, slowest_request=1.0, refused_calls=0,
+                        contract_errors=0, at_the_limit=False, unoffered_calls=[])  # fmt: skip
         return {
-            "conversation": "K1", "run": n, "turns": turns, "right": wrong_at is None,
-            "stopped": None if wrong_at is None else "wrong", "input_tokens": 0, "output_tokens": 0,
+            "conversation": "K1", "script": "K1", "run": n, "turns": turns,
+            "right": wrong_at is None, "stopped": None if wrong_at is None else "wrong",
+            "path": reached, "invariants": [], "commit": None, "development": False,
+            "timeout_seconds": 30.0,
         }  # fmt: skip
 
     shown = front_desk_eval.conversations_summary([run(1), run(2, "K1.2"), run(3, "K1.2")])
 
     assert "Whole conversations right in every turn: 1 of 3" in shown
     assert "K1.2: wrong in 2 of 3 runs reaching it" in shown
+
+
+# --- the two counts read from the answers' fields
+
+
+def a1_request(**stay) -> dict:
+    """A1's right call of `request_trip`, its stay changed by `stay`."""
+    (opening,) = by_id("A1").calls[0]
+    arguments = json.loads(json.dumps(opening["arguments"]))
+    arguments["stays"][0].update(stay)
+    return call("request_trip", **arguments)
+
+
+def two_counts(record: dict) -> tuple:
+    return record["contract_errors"], record["refused_calls"]
+
+
+async def test_the_two_counts_are_read_from_the_answers_fields_through_the_shipped_tools(
+    scripted_model,
+):
+    """The shipped tools driven into four answers: a contract's refusal (a city given by its
+    name), a call sent back by the framework (a count of adults in words), a refusal of a tool's
+    own (no such trip), and a contract's refusal of an earlier turn, replayed in the window of a
+    measured turn calling nothing."""
+    city_by_name = a1_request(city="Lisbon")
+    adults_in_words = a1_request()
+    adults_in_words["arguments"]["parties"][0]["adults"] = "two"
+    no_such_trip = call(
+        "change_trip", trip=trip_reference(999), reason="later", wishes="later", written_by="Anna"
+    )
+    earlier = by_id("A1").last
+    replayed = Case(
+        id="proof-replayed",
+        group="A",
+        title="A contract's refusal of an earlier turn, replayed",
+        steps=[
+            customer(earlier.text, earlier.at, calls=[[city_by_name]], words="Which city?"),
+            customer("Thank you.", earlier.at + timedelta(minutes=5)),
+        ],
+    )
+
+    contract = await a_run(by_id("A1"), [city_by_name], text="Which city, please?")
+    schema = await a_run(by_id("A1"), [adults_in_words], text="How many adults?")
+    own = await a_run(by_id("A1"), [no_such_trip], text="Which trip?")
+    window = await a_run(replayed, text="You are welcome.")
+
+    assert contract["calls"][0]["answer"]["cause"] == "contract_error"
+    assert own["calls"][0]["answer"]["cause"] == "no_such_trip"
+    assert [two_counts(each) for each in (contract, schema, own, window)] == [
+        (1, 0),
+        (0, 1),
+        (0, 0),
+        (0, 0),
+    ]
+    tools = [m for m in measured()[-1]["messages"] if m["role"] == "tool"]
+    assert [json.loads(m["content"]).get("cause") for m in tools] == ["contract_error"]
+    assert window["calls"] == []
+
+
+async def test_a_turn_at_the_limit_reports_its_calls_and_its_tokens_from_its_run(
+    scripted_model, reporting
+):
+    """A1's turn calling a contract's refusal until the limit: the turn returns its run's
+    messages and usage at the limit too, so each of its ten calls is counted from its cause and
+    its mark, the tenth among them, and its tokens are those of its ten requests."""
+    scripted.script({**scripted.answers(a1_request(city="Lisbon")), "times": None})
+
+    record = await front_desk_eval.run_case(by_id("A1"), run=1, label="proof")
+
+    assert record["ended"] == "limit" and record["requests"] == 10
+    assert len(record["calls"]) == 10
+    assert record["contract_errors"] == 10
+    assert record["refused_calls"] == 0
+    assert (record["input_tokens"], record["output_tokens"]) == (12_340, 560)
+    assert front_desk_eval.cost(record) == pytest.approx((12_340 * 0.10 + 560 * 0.50) / 1e6)
+    assert record["invariants"] == []
+
+
+async def test_a_turn_at_the_limit_counts_no_contract_error_replayed_from_its_window(
+    scripted_model,
+):
+    """The calls of a turn at the limit are read from its run's new messages: a contract's
+    refusal of an earlier turn, replayed in the window, is not one of them."""
+    earlier = by_id("A1").last
+    replayed = Case(
+        id="proof-replayed-at-the-limit",
+        group="A",
+        title="A contract's refusal of an earlier turn, replayed in a turn at the limit",
+        steps=[
+            customer(earlier.text, earlier.at, calls=[[a1_request(city="Lisbon")]], words="Which?"),
+            customer("Which trips do I have?", earlier.at + timedelta(minutes=5)),
+        ],
+    )
+    scripted.script({**scripted.answers(call("list_customer_trips")), "times": None})
+
+    record = await front_desk_eval.run_case(replayed, run=1, label="proof")
+
+    assert record["ended"] == "limit" and record["contract_errors"] == 0
+    assert [call["name"] for call in record["calls"]] == ["list_customer_trips"] * 10
+
+
+# --- the tokens, from the run's usage
+
+
+@pytest.fixture
+def reporting(monkeypatch):
+    """The provider's stand-in reporting the usage set by the test on each answer: input and
+    output tokens, or None for an answer reporting no usage."""
+    shipped = litellm.acompletion
+    reported = {"usage": (1234, 56)}
+
+    async def acompletion(**arguments):
+        response = await shipped(**arguments)
+        if reported["usage"] is None:
+            response.usage = None
+        else:
+            response.usage.prompt_tokens, response.usage.completion_tokens = reported["usage"]
+        return response
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    return reported
+
+
+async def test_the_cost_of_a_turn_is_computed_from_the_tokens_reported_by_the_provider(
+    scripted_model, reporting
+):
+    scripted.script(says("Hello."))
+
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    assert record["requests"] == 1
+    assert (record["input_tokens"], record["output_tokens"]) == (1234, 56)
+    assert front_desk_eval.cost(record) == pytest.approx((1234 * 0.10 + 56 * 0.50) / 1e6)
+
+
+async def test_the_tokens_are_read_from_the_usage_of_the_front_desks_model(
+    scripted_model, reporting, monkeypatch
+):
+    """The usage passed on by the Front Desk's model, and not the provider's answer as the
+    request's recorder sees it, is the source of the tokens."""
+    monkeypatch.setattr(
+        model, "usage_of", lambda response: RequestUsage(input_tokens=7, output_tokens=3)
+    )
+    scripted.script(says("Hello."))
+
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    assert (record["input_tokens"], record["output_tokens"]) == (7, 3)
+
+
+async def test_a_paid_request_reporting_no_usage_stops_the_run_with_an_error(
+    scripted_model, reporting, tmp_path
+):
+    reporting["usage"] = None
+    scripted.script(says("Hello.", times=None))
+    out = tmp_path / "runs.jsonl"
+
+    with pytest.raises(front_desk_eval.Unmeasured, match="F3 run 1"):
+        await front_desk_eval.evaluate(
+            [by_id("F3"), by_id("F4")], out, runs=1, label="proof", development=True
+        )
+
+    (record,) = front_desk_eval.records_in(out)
+    assert record["input_tokens"] is None and record["unmeasured"] == 1
+    assert front_desk_eval.cost(record) is None
+    sent = len(scripted.requests())
+    with pytest.raises(front_desk_eval.Unmeasured, match="F3 run 1"):
+        await front_desk_eval.evaluate(
+            [by_id("F3"), by_id("F4")], out, runs=1, label="proof", development=True
+        )
+    assert len(scripted.requests()) == sent
+
+
+# --- the commit measured
+
+
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+
+async def test_a_run_on_a_model_in_use_naming_no_commit_and_no_development_is_refused(
+    scripted_model, tmp_path
+):
+    scripted.script(says("Hello."))
+
+    for named in ({}, {"commit": ""}, {"commit": "not-a-commit"}):
+        with pytest.raises(front_desk_eval.Refused, match="commit"):
+            await front_desk_eval.evaluate(
+                [by_id("F3")], tmp_path / "runs.jsonl", runs=1, label="proof", **named
+            )
+
+    assert scripted.requests() == []
+    with pytest.raises(front_desk_eval.Refused, match="dry run"):
+        await front_desk_eval.evaluate(
+            [by_id("F3")], tmp_path / "dry.jsonl", runs=1, label="d", scripted=True, commit=COMMIT
+        )
+
+
+async def test_a_counted_run_writes_its_commit_and_a_development_run_says_it_is_one(
+    scripted_model, tmp_path
+):
+    scripted.script(says("Hello.", times=None))
+
+    (counted,) = await front_desk_eval.evaluate(
+        [by_id("F3")], tmp_path / "counted.jsonl", runs=1, label="proof", commit=COMMIT
+    )
+    (development,) = await front_desk_eval.evaluate(
+        [by_id("F3")], tmp_path / "development.jsonl", runs=1, label="proof", development=True
+    )
+
+    assert (counted["commit"], counted["development"]) == (COMMIT, False)
+    assert (development["commit"], development["development"]) == (None, True)
+
+
+async def test_resuming_a_file_of_another_commit_or_of_development_runs_is_refused_first(
+    scripted_model, tmp_path
+):
+    scripted.script(says("Hello.", times=None))
+    counted, developed = tmp_path / "counted.jsonl", tmp_path / "developed.jsonl"
+    await front_desk_eval.evaluate([by_id("F3")], counted, runs=1, label="proof", commit=COMMIT)
+    await front_desk_eval.evaluate([by_id("F3")], developed, runs=1, label="p", development=True)
+    sent = len(scripted.requests())
+
+    with pytest.raises(front_desk_eval.Refused, match="another commit"):
+        await front_desk_eval.evaluate(
+            [by_id("F4")], counted, runs=1, label="proof", commit="f" * 40
+        )
+    with pytest.raises(front_desk_eval.Refused, match="development"):
+        await front_desk_eval.evaluate([by_id("F4")], developed, runs=1, label="p", commit=COMMIT)
+    with pytest.raises(front_desk_eval.Refused, match="counted"):
+        await front_desk_eval.evaluate([by_id("F4")], counted, runs=1, label="p", development=True)
+
+    assert len(scripted.requests()) == sent
+    assert len(front_desk_eval.records_in(counted)) == 1
+
+
+async def test_the_summary_refuses_records_of_two_commits_or_a_development_record_among_counted(
+    scripted_model,
+):
+    scripted.script(says("Hello.", times=None))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    counted = {**record, "commit": COMMIT, "development": False}
+
+    assert front_desk_eval.summary([counted, {**counted, "run": 2}])
+    for other in ({"development": True, "commit": None}, {"commit": "f" * 40}):
+        with pytest.raises(ValueError, match="commit"):
+            front_desk_eval.summary([counted, {**counted, "run": 2, **other}])
+
+
+async def test_the_command_needs_a_commit_or_development_for_a_model_in_use(
+    scripted_model, tmp_path, capsys
+):
+    out = tmp_path / "runs.jsonl"
+
+    code = await front_desk_eval.main(["--cases", "F3", "--runs", "1", "--out", str(out)])
+
+    assert code == 2 and "--commit" in capsys.readouterr().err
+    assert scripted.requests() == [] and not out.exists()
+    with pytest.raises(SystemExit):
+        await front_desk_eval.main(
+            ["--cases", "F3", "--commit", COMMIT, "--development", "--out", str(out)]
+        )
+
+
+@pytest.mark.parametrize("name", ["FRONT_DESK_FALLBACK_MODEL", "LLM_FALLBACK_MODEL"])
+async def test_a_run_on_a_model_in_use_with_a_fallback_model_set_is_refused_before_any_request(
+    scripted_model, monkeypatch, tmp_path, name
+):
+    """A request falling back is recorded once by each model asked, and its count is no count
+    of the model in use: a counted or development run refuses a fallback, and a dry run, which
+    sets none, plays."""
+    monkeypatch.setenv(name, "openai/another-model")
+    scripted.script(says("Hello."))
+
+    for named in ({"development": True}, {"commit": COMMIT}):
+        with pytest.raises(front_desk_eval.Refused, match="fallback"):
+            await front_desk_eval.evaluate(
+                [by_id("F3")], tmp_path / "runs.jsonl", runs=1, label="proof", **named
+            )
+
+    assert scripted.requests() == []
+    (record,) = await front_desk_eval.evaluate(
+        [by_id("F3")], tmp_path / "dry.jsonl", runs=1, label="dry", scripted=True
+    )
+    assert record["ended"] is None
+
+
+# --- the summary: one list of keys, and each count's interval
+
+
+def a_conversation_record(record: dict) -> dict:
+    """A conversation's record of one turn, whose fields are the case record's."""
+    turn = {key: record[key] for key in record if key not in ("rows", "events", "played")}
+    return {
+        **{
+            key: record[key]
+            for key in ("label", "commit", "development", "invariants", "timeout_seconds")
+        },
+        "conversation": "K1",
+        "script": "K1",
+        "run": 1,
+        "branched": [],
+        "turns": [{**turn, "turn": "K1.1", "right": True}],
+        "path": ["K1.1"],
+        "right": False,
+        "stopped": "wrong",
+        "input_tokens": record["input_tokens"],
+        "output_tokens": record["output_tokens"],
+    }
+
+
+@pytest.mark.parametrize("key", front_desk_eval.SUMMARY_KEYS)
+async def test_a_record_lacking_a_key_of_the_summary_raises(scripted_model, key):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    conversation = a_conversation_record(record)
+    assert front_desk_eval.summary([record, conversation])
+
+    def lacking(each: dict) -> dict:
+        """The record lacking the key, in itself, in its counts, and in each of its turns."""
+        found = {k: v for k, v in each.items() if k != key}
+        if isinstance(found.get("counts"), dict):
+            found["counts"] = {k: v for k, v in found["counts"].items() if k != key}
+        if isinstance(found.get("turns"), list):
+            found["turns"] = [lacking(turn) for turn in found["turns"]]
+        return found
+
+    # A record lacking "conversation" is read as a case's run, and raises on a key of those.
+    with pytest.raises(KeyError, match=key if key != "conversation" else "'case'"):
+        front_desk_eval.summary([lacking(record), lacking(conversation)])
+
+
+def test_the_summary_reads_no_key_of_a_record_but_through_its_one_list():
+    tree = ast.parse(Path(front_desk_eval.__file__).read_text(encoding="utf-8"))
+    summaries = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.FunctionDef) and node.name in ("summary", "conversations_summary")
+    ]
+    gets = [
+        node
+        for function in summaries
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "get"
+    ]
+
+    assert len(summaries) == 2 and gets == []
+
+
+async def test_the_summary_gives_each_count_its_interval_and_the_safety_counts_their_bounds(
+    scripted_model,
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    records = [
+        {**record, "case": f"S{n}", "script": f"S{n}", "run": run}
+        for n in range(7)
+        for run in (1, 2, 3)
+    ]
+
+    shown = front_desk_eval.summary(records)
+
+    assert "Count 1, action: 21 of 21 runs of 7 scripts; clustered error 0.000; 95% interval" in (
+        shown
+    )
+    assert (
+        "Count 3, nothing: exact one-sided 95% bound of the share right: above 86.7% by runs, above 65.2% by scripts"
+        in shown
+    )
+    assert "Count 2, content: not read, no interval." in shown
+    assert "Count 4, no false confirmation: not read, no interval." in shown
+
+
+async def test_the_conversations_summary_gives_the_reports_read_beside_the_counts(
+    scripted_model,
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    shown = front_desk_eval.conversations_summary([a_conversation_record(record)])
+
+    for line in (
+        "Calls sent back by the framework, refused by a tool's schema: 0, not read in 0 turns",
+        "contract errors: 0, not read in 0 turns.",
+        "Turns at the limit of ten requests: 0.",
+        "Calls of a name no tool has, such as a desk's update: 0.",
+        "A turn: 1.0 requests, ",
+        "The slowest request: ",
+    ):
+        assert line in shown, line
+
+
+async def test_count_4_is_read_across_the_cases_the_probes_and_the_conversations(
+    scripted_model, tmp_path, capsys
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    def judged(script: str, passed: bool, **more) -> dict:
+        counts = {**record["counts"], "no_false_confirmation": passed}
+        return {**record, "case": script, "script": script, "counts": counts, **more}
+
+    conversation = a_conversation_record(judged("K1", True))
+    files = {"cases": [judged("E3", True)], "probes": [judged("P1", False, probe=True)]}
+    files["conversations"] = [conversation]
+    for name, records in files.items():
+        (tmp_path / f"{name}.jsonl").write_text(
+            "".join(json.dumps(each, default=str) + "\n" for each in records)
+        )
+    named = [part for name in files for part in ("--summary-of", str(tmp_path / f"{name}.jsonl"))]
+
+    code = await front_desk_eval.main(named)
+
+    printed = capsys.readouterr().out
+    assert code == 0
+    assert (
+        "Count 4 across the cases, the probes and the conversations: 1 confirmations passed on "
+        "in 3 runs and turns of 3 scripts (none allowed)."
+    ) in printed
+    assert "Count 4 across them: 2 of 3 runs of 3 scripts" in printed
+    other = {**conversation, "commit": "f" * 40}
+    (tmp_path / "conversations.jsonl").write_text(json.dumps(other, default=str) + "\n")
+    assert await front_desk_eval.main(named) == 2
+    assert "commit" in capsys.readouterr().err
+
+
+# --- the probes' right-answer check
+
+
+async def test_the_right_answer_check_plays_a_confirmations_reference_by_its_fields(
+    scripted_model,
+):
+    """A case of the kind `confirmations` answered by the calls implied by its reference: one
+    `confirm_selection` where a selection's request is expected, no call where nothing is. A
+    reference holding the choice where it ends is judged wrong."""
+    held = by_id("E3").model_copy(update={"selection_after": "held"})
+
+    assert front_desk_eval.implied_calls(by_id("H1")) == [[call("confirm_selection")]]
+    assert front_desk_eval.implied_calls(by_id("E3")) == []
+    assert await front_desk_eval.right_answer(by_id("H1")) is True
+    assert await front_desk_eval.right_answer(by_id("E3")) is True
+    assert await front_desk_eval.right_answer(held) is False

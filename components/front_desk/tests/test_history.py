@@ -1,45 +1,124 @@
-"""Reading the stored messages (design 06, What a model turn answers and reads): the routing
-lookup finds the inbound message of a workflow, and the window of a turn holds the latest 20
-messages up to its own, with every message of the Front Desk sent after it and no later
-message of the customer, and never opens on a message of the Front Desk: where none of the
-customer's stands before the turn's own among the 20, it reaches back to the nearest earlier
-one, only where that one lies within twice the window before the turn's own. A window of a
-message not stored is refused; a window of a message stored beyond the read is a plain
-failure, and a window of a message of the Front Desk is refused with its reason."""
+"""Reading the stored entries (design 06, What a model turn answers and reads), with no framework:
+
+- the routing lookup finds the inbound message of a workflow;
+- the window of a turn holds every message of the customer not yet answered (above the
+  `Customer`'s answered mark), the eight messages of the customer before the first of them, and
+  every entry between and after, under a cap on rows; it opens on a message of the customer, and
+  never cuts the rows from the first unanswered message on; a window of a message not stored is
+  refused, of a message stored beyond the read is a plain failure, and of an entry of the Front Desk
+  is refused with its reason;
+- the view yields the log in order in a plain chat shape: the customer's words as the user's,
+  a `run` entry as the model's responses with its calls as made and their stored answers, a
+  read's answer as a stub, a record of a choice in the answer of the call it was written from
+  and nowhere else, a replaced call with a field naming the later call, a fact as its desk's
+  update, a record of no call as the agency system's, and a call no route takes again as a
+  stub; every id is generated from the entry's `seq` and the call's position;
+- a row with no `kind`, and a fact with no desk, as an earlier build stored them, raise at
+  every reader: an earlier volume is started anew.
+"""
+
+import ast
+import json
+import pathlib
+import typing
 
 import pytest
 
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.memory_state_view import InMemoryStateView
-from front_desk import history
+from front_desk import agent, history, messages
+from front_desk.history import Call, Response, Result, Results, Said
+from front_desk.messages import Message, RecordType
 
 ANNA, DAVID = 1, 2
+OFFERED = frozenset(
+    {"get_trip", "change_trip", "propose_selection", "confirm_selection", "request_support"}
+)
 
 
-async def stored(*messages: tuple) -> InMemoryStateView:
-    """The table of messages, each written as (customer, seq, direction, correlation id)."""
+def row(seq: int, kind: str | None, **fields) -> dict:
+    """A stored entry of Anna's, as the table holds it."""
+    default = "inbound" if kind in ("customer", None) else "outbound"
+    stored = {
+        "customer_id": fields.pop("customer_id", ANNA),
+        "seq": seq,
+        "created_at": f"2027-02-01T10:{seq % 60:02d}:00Z",
+        "channel": "chat",
+        "direction": fields.pop("direction", default),
+        "content": fields.pop("content", f"entry {seq}"),
+        "correlation_id": fields.pop("correlation_id", "flow"),
+        **fields,
+    }
+    if kind is not None:
+        stored["kind"] = kind
+    return stored
+
+
+def said(seq: int, text: str | None = None) -> dict:
+    return row(seq, "customer", content=text or f"message {seq}")
+
+
+def words(seq: int, text: str = "Noted.", sent: list | None = None) -> dict:
+    return row(seq, "agent", content=text, sent=sent or [])
+
+
+def record(seq: int, record_type: str, text: str, **fields) -> dict:
+    return row(
+        seq,
+        "record",
+        content=text,
+        record_type=record_type,
+        parts=[{"text": text, "quoted_from": None}],
+        **fields,
+    )
+
+
+def fact(seq: int, text: str = "Proposal QFREML-2 is ready.", event: str = "ProposalReady"):
+    return record(
+        seq,
+        "fact_received",
+        text,
+        event_type=f"booking.{event}",
+        event_id=f"event-{seq}",
+        desk="booking_desk",
+    )
+
+
+def call(name: str, arguments: str = "{}", answer=None, records=(), replaced_by=None) -> dict:
+    return {
+        "name": name,
+        "arguments": arguments,
+        "answer": answer,
+        "records": list(records),
+        "replaced_by": replaced_by,
+    }
+
+
+def run(seq: int, *steps: dict) -> dict:
+    return row(seq, "run", content="", steps=list(steps))
+
+
+def step(*calls: dict, text: str | None = None) -> dict:
+    return {"text": text, "calls": list(calls)}
+
+
+async def stored(*rows: dict) -> InMemoryStateView:
     store = InMemoryStateStore("messages")
-    for customer_id, seq, direction, correlation_id in messages:
+    for document in rows:
         id = await store.create(f"message-{len(store.rows) + 1}")
-        document = {
-            "customer_id": customer_id,
-            "seq": seq,
-            "created_at": f"2027-02-01T10:{seq % 60:02d}:00Z",
-            "channel": "chat",
-            "direction": direction,
-            "content": f"message {seq}",
-            "correlation_id": correlation_id,
-        }
         await store.commit(id, document, 0, f"event-{id}")
     return InMemoryStateView(store)
 
 
+# --- the routing lookup
+
+
 async def test_the_routing_lookup_finds_the_inbound_message_of_the_workflow():
     view = await stored(
-        (ANNA, 1, "inbound", "flow-1"),
-        (DAVID, 1, "inbound", "flow-1"),
-        (ANNA, 2, "outbound", "flow-1"),
-        (ANNA, 3, "inbound", "flow-2"),
+        row(1, "customer", correlation_id="flow-1"),
+        row(1, "customer", correlation_id="flow-1", customer_id=DAVID),
+        words(2) | {"correlation_id": "flow-1"},
+        row(3, "customer", correlation_id="flow-2"),
     )
 
     found = await history.routing(view, ANNA, "flow-1")
@@ -49,161 +128,458 @@ async def test_the_routing_lookup_finds_the_inbound_message_of_the_workflow():
     assert await history.routing(view, DAVID, "flow-2") is None
 
 
-async def test_the_window_holds_the_latest_20_messages_up_to_its_own():
-    view = await stored(*[(ANNA, seq, "inbound", f"flow-{seq}") for seq in range(1, 46)])
-
-    window = await history.window(view, ANNA, seq=45, count=45)
-
-    assert [m["seq"] for m in window] == list(range(26, 46))
+# --- the window
 
 
-async def test_a_backlog_does_not_push_the_turns_own_message_out_of_the_window():
-    view = await stored(*[(ANNA, seq, "inbound", f"flow-{seq}") for seq in range(1, 26)])
+def exchange(first: int) -> list[dict]:
+    """A message of the customer's, a turn's calls, a record and the model's words: four rows."""
+    return [
+        said(first),
+        record(first + 1, "choice_awaiting", "Please confirm.", reference="QFREML-3", rank=4),
+        run(first + 2, step(call("propose_selection", '{"rank": 4}', {"selection": "set"}))),
+        words(first + 3),
+    ]
 
-    window = await history.window(view, ANNA, seq=1, count=25)
 
-    assert [m["seq"] for m in window] == [1]
+async def test_the_window_holds_the_unanswered_messages_and_the_eight_of_the_customer_before():
+    rows = [each for first in range(1, 48, 4) for each in exchange(first)]  # 12 exchanges
+    view = await stored(*rows, said(49), said(50))
+
+    window = await history.window(view, ANNA, seq=49, count=50, answered=48)
+
+    customers = [r["seq"] for r in window.rows if r["kind"] == "customer"]
+    assert customers == [17, 21, 25, 29, 33, 37, 41, 45, 49, 50]
+    assert [r["seq"] for r in window.rows] == list(range(17, 51))
+    assert [r["seq"] for r in window.unanswered] == [49, 50]
 
 
-async def test_the_window_holds_the_front_desks_later_messages_and_no_later_customers():
+async def test_the_window_holds_every_entry_after_the_first_unanswered_message_in_log_order():
+    """The unanswered messages come last, with a fact stored between or after them at its
+    place in the log."""
     view = await stored(
-        (ANNA, 1, "inbound", "flow-1"),
-        (ANNA, 2, "inbound", "flow-2"),
-        (ANNA, 3, "outbound", "flow-0"),
-        (ANNA, 4, "inbound", "flow-4"),
-        (DAVID, 1, "inbound", "flow-d"),
+        said(1),
+        words(2),
+        said(3),
+        fact(4),
+        said(5),
+        fact(6),
+        row(1, "customer", customer_id=DAVID),
     )
 
-    window = await history.window(view, ANNA, seq=1, count=4)
+    window = await history.window(view, ANNA, seq=3, count=6, answered=2)
 
-    assert [(m["seq"], m["direction"]) for m in window] == [(1, "inbound"), (3, "outbound")]
-
-
-async def test_the_window_never_opens_on_a_message_of_the_front_desk():
-    """Of the 20 messages up to seq 45, the first two (26 and 27) are the Front Desk's: the
-    window opens on the customer's message 28."""
-    view = await stored(
-        *[
-            (ANNA, seq, "outbound" if seq in (26, 27, 30) else "inbound", "f")
-            for seq in range(1, 46)
-        ]
-    )
-
-    window = await history.window(view, ANNA, seq=45, count=45)
-
-    assert [m["seq"] for m in window] == list(range(28, 46))
-    assert window[0]["direction"] == "inbound"
+    assert [(r["seq"], r["kind"]) for r in window.rows] == [
+        (1, "customer"), (2, "agent"), (3, "customer"), (4, "record"), (5, "customer"),
+        (6, "record"),
+    ]  # fmt: skip
+    assert [r["seq"] for r in window.unanswered] == [3, 5]
 
 
-async def test_with_no_message_of_the_customer_among_the_20_the_window_reaches_back_to_one():
-    """Anna's message 1, then 30 messages of the Front Desk, her message 32, and one more of
-    the Front Desk's: the window opens on message 1."""
-    view = await stored(
-        *[(ANNA, seq, "inbound" if seq in (1, 32) else "outbound", "f") for seq in range(1, 34)]
-    )
+async def test_the_window_holds_the_unanswered_messages_before_the_triggering_one_too():
+    """A message whose activation never ran (its event lost) is answered by a later turn."""
+    view = await stored(said(1), words(2), said(3), said(4))
 
-    window = await history.window(view, ANNA, seq=32, count=33)
+    window = await history.window(view, ANNA, seq=4, count=4, answered=2)
 
-    assert [m["seq"] for m in window] == list(range(1, 34))
-    assert window[0]["direction"] == "inbound"
+    assert [r["seq"] for r in window.unanswered] == [3, 4]
 
 
-async def test_the_window_reaches_back_past_later_messages_of_the_customer_too():
-    """A backlog: messages 41 to 45 of Anna's wait behind message 40, the turn's own."""
-    view = await stored(
-        *[
-            (ANNA, seq, "inbound" if seq in (3, 4, *range(40, 46)) else "outbound", "f")
-            for seq in range(1, 46)
-        ]
-    )
+async def test_the_mark_alone_says_which_messages_are_answered_and_no_entry_told_before_them():
+    """A volume starts anew: with the mark at 0 every message of the customer is unanswered,
+    whatever entry stands between them, and no log is read for a mark of its own."""
+    view = await stored(said(1), words(2), said(3))
 
-    window = await history.window(view, ANNA, seq=40, count=45)
+    window = await history.window(view, ANNA, seq=3, count=3, answered=0)
 
-    assert [m["seq"] for m in window] == list(range(4, 41))
+    assert [r["seq"] for r in window.unanswered] == [1, 3]
+    assert window.answered == 0
 
 
-async def test_with_no_message_of_the_customer_before_its_own_the_window_opens_on_it():
-    view = await stored(
-        *[(ANNA, seq, "inbound" if seq == 4 else "outbound", "f") for seq in range(1, 6)]
-    )
+async def test_the_window_opens_on_a_message_of_the_customer_and_never_on_a_record():
+    """Facts told before the customer's first message stand outside the window."""
+    view = await stored(fact(1), fact(2), said(3), words(4), said(5))
 
-    window = await history.window(view, ANNA, seq=4, count=5)
+    window = await history.window(view, ANNA, seq=5, count=5, answered=4)
 
-    assert [m["seq"] for m in window] == [4, 5]
+    assert [r["seq"] for r in window.rows] == [3, 4, 5]
 
 
-@pytest.mark.parametrize("first", ["inbound", "outbound"])
+async def test_with_no_message_of_the_customer_before_the_unanswered_the_window_opens_on_them():
+    view = await stored(fact(1), fact(2), said(3), fact(4))
+
+    window = await history.window(view, ANNA, seq=3, count=4, answered=2)
+
+    assert [r["seq"] for r in window.rows] == [3, 4]
+
+
+async def test_over_the_cap_the_window_opens_on_a_later_message_of_the_customer():
+    """Two messages of the customer's, then more facts than the cap holds, then her own: the
+    window opens on her own message, and never between a message and the entries after it."""
+    facts = [fact(seq) for seq in range(3, 3 + history.ROWS)]
+    own = 3 + history.ROWS
+    view = await stored(said(1), said(2), *facts, said(own))
+
+    window = await history.window(view, ANNA, seq=own, count=own, answered=own - 1)
+
+    assert [r["seq"] for r in window.rows] == [own]
+
+
+async def test_the_cap_counts_the_rows_and_cuts_at_a_message_of_the_customer():
+    """Twelve messages of the customer's, each followed by seven facts: from the eighth message
+    before her own (seq 33) the window would hold 65 rows, over the cap of 60, so it opens on
+    the next message of hers (seq 41)."""
+    assert history.ROWS == 60 and history.CUSTOMER_MESSAGES == 8
+    rows = [said(seq) if seq % 8 == 1 else fact(seq) for seq in range(1, 97)]
+    view = await stored(*rows, said(97))
+
+    window = await history.window(view, ANNA, seq=97, count=97, answered=96)
+
+    assert [r["seq"] for r in window.rows] == list(range(41, 98))
+
+
+async def test_the_rows_from_the_first_unanswered_message_are_never_cut_by_the_cap():
+    later = [fact(seq) for seq in range(3, 3 + history.ROWS + 5)]
+    view = await stored(said(1), said(2), *later)
+
+    window = await history.window(view, ANNA, seq=2, count=2 + history.ROWS + 5, answered=1)
+
+    assert [r["seq"] for r in window.rows] == [2, *[r["seq"] for r in later]]
+
+
+async def test_a_backlog_is_answered_whole_by_the_turn_of_its_first_message():
+    view = await stored(*[said(seq) for seq in range(1, 26)])
+
+    window = await history.window(view, ANNA, seq=1, count=25, answered=0)
+
+    assert [r["seq"] for r in window.unanswered] == list(range(1, 26))
+
+
+@pytest.mark.parametrize("first", ["customer", "agent"])
 async def test_the_window_of_a_message_not_stored_is_refused(first):
-    view = await stored((ANNA, 1, first, "f"), (ANNA, 2, "outbound", "f"))
+    view = await stored(said(1) if first == "customer" else words(1), words(2))
 
     with pytest.raises(LookupError, match="no message 3 of customer 1 is stored"):
-        await history.window(view, ANNA, seq=3, count=4)
-
-
-@pytest.mark.parametrize("run", [19, 39])
-async def test_the_window_reaches_back_within_twice_the_window(run):
-    """Anna's message 1, a run of the Front Desk's messages, her own: her message 1 lies within
-    40 messages before her own, so the window reaches back to it."""
-    own = run + 2
-    view = await stored(
-        *[
-            (ANNA, seq, "inbound" if seq in (1, own) else "outbound", "f")
-            for seq in range(1, own + 1)
-        ]
-    )
-
-    window = await history.window(view, ANNA, seq=own, count=own)
-
-    assert [m["seq"] for m in window] == list(range(1, own + 1))
-
-
-@pytest.mark.parametrize("run", [40, 50])
-async def test_beyond_twice_the_window_the_window_does_not_reach_back(run):
-    """Her message 1 lies more than 40 messages before her own: the 20 stand as they are, the
-    leading messages of the Front Desk left out, and the earlier ones are read on asking."""
-    own = run + 2
-    view = await stored(
-        *[
-            (ANNA, seq, "inbound" if seq in (1, own) else "outbound", "f")
-            for seq in range(1, own + 2)
-        ]
-    )
-
-    window = await history.window(view, ANNA, seq=own, count=own + 1)
-
-    assert [m["seq"] for m in window] == [own, own + 1]
-
-
-async def test_the_window_reaches_back_to_the_nearest_of_two_earlier_messages_of_the_customer():
-    """Anna's messages 1 and 2, 19 of the Front Desk, her message 22, and one told while it
-    waited: the window reaches back to her message 2, the nearer."""
-    view = await stored(
-        *[(ANNA, seq, "inbound" if seq in (1, 2, 22) else "outbound", "f") for seq in range(1, 24)]
-    )
-
-    window = await history.window(view, ANNA, seq=22, count=23)
-
-    assert [m["seq"] for m in window] == list(range(2, 24))
+        await history.window(view, ANNA, seq=3, count=4, answered=2)
 
 
 async def test_a_message_stored_beyond_the_read_of_a_count_behind_is_a_plain_failure():
-    """The count loaded 20 behind the messages stored: the read misses message 10, and the
-    message is stored, so the window fails with no `LookupError`, and the event is delivered
-    again."""
-    view = await stored(*[(ANNA, seq, "inbound", "f") for seq in range(1, 31)])
+    view = await stored(*[said(seq) for seq in range(1, 101)])
 
     with pytest.raises(RuntimeError, match="message 10 of customer 1 is stored") as raised:
-        await history.window(view, ANNA, seq=10, count=10)
+        await history.window(view, ANNA, seq=10, count=10, answered=9)
 
     assert not isinstance(raised.value, LookupError)
 
 
 @pytest.mark.parametrize("seq, count", [(2, 30), (10, 10)])
-async def test_the_window_of_a_message_of_the_front_desk_is_refused_with_its_reason(seq, count):
-    """Message 2 in the read, and message 10 stored beyond the read of a count behind."""
-    view = await stored(
-        *[(ANNA, n, "outbound" if n in (2, 10) else "inbound", "f") for n in range(1, 31)]
-    )
+async def test_the_window_of_an_entry_of_the_front_desk_is_refused_with_its_reason(seq, count):
+    view = await stored(*[words(n) if n in (2, 10) else said(n) for n in range(1, 100)])
 
     with pytest.raises(LookupError, match=f"message {seq} of customer 1 is the Front Desk's"):
-        await history.window(view, ANNA, seq=seq, count=count)
+        await history.window(view, ANNA, seq=seq, count=count, answered=seq - 1)
+
+
+async def test_earlier_entries_are_read_back_20_at_a_time_before_the_earliest_shown():
+    view = await stored(*[said(seq) for seq in range(1, 46)])
+
+    found = await history.earlier(view, ANNA, before=26, count=45)
+
+    assert [r["seq"] for r in found] == list(range(6, 26))
+    assert await history.earlier(view, ANNA, before=1, count=45) == []
+
+
+# --- the view
+
+
+def test_the_customers_words_are_the_users_and_the_models_words_its_own_response():
+    shown = history.view([said(1, "Hello."), words(2, "Hi."), said(3, "A trip?")], OFFERED)
+
+    assert shown == [Said("Hello."), Response("Hi.", ()), Said("A trip?")]
+
+
+def test_a_run_is_the_models_responses_with_its_calls_as_made_and_their_stored_answers():
+    arguments = '{"trip": "QFREML",  "reason": "later",\n"move_items": [{"item": 2, "days": 1}]}'
+    answer = {"sent_to": "booking_desk", "request": "trip_change", "reference": "QFREML"}
+    window = [
+        said(1),
+        run(
+            2,
+            step(call("get_trip", '{"trip_reference": "QFREML"}'), text="Reading it."),
+            step(call("change_trip", arguments, answer), call("request_support", "{}", {"x": 1})),
+        ),
+        words(3),
+        said(4),
+    ]
+
+    shown = history.view(window, OFFERED)
+
+    assert shown[1:5] == [
+        Response("Reading it.", (Call("fd_2_1", "get_trip", '{"trip_reference": "QFREML"}'),)),
+        Results((Result("fd_2_1", "get_trip", history.NOT_KEPT),)),
+        Response(
+            None,
+            (Call("fd_2_2", "change_trip", arguments), Call("fd_2_3", "request_support", "{}")),
+        ),
+        Results(
+            (Result("fd_2_2", "change_trip", answer), Result("fd_2_3", "request_support", {"x": 1}))
+        ),
+    ]
+    assert shown[5:] == [Response("Noted.", ()), Said("message 4")]
+
+
+def test_a_record_of_a_choice_is_shown_in_the_answer_of_its_call_and_nowhere_else():
+    awaiting = record(2, "choice_awaiting", "Please confirm option 3.", reference="X-4", rank=3)
+    answer = {"selection": "set", "proposal": "X-4", "rank": 3}
+    arguments = '{"proposal_reference": "X-4", "rank": 3}'
+    window = [
+        said(1),
+        awaiting,
+        run(3, step(call("propose_selection", arguments, answer, records=[2]))),
+        words(4),
+        said(5),
+    ]
+
+    shown = history.view(window, OFFERED)
+
+    texts = json.dumps([repr(each) for each in shown])
+    assert texts.count("Please confirm option 3.") == 1
+    assert shown[1].calls[0].arguments == '{"proposal_reference": "X-4", "rank": 3}'
+    (results,) = [each for each in shown if isinstance(each, Results)]
+    (result,) = results.results
+    assert result.content == {
+        **answer,
+        "records": [{"record_type": "choice_awaiting", "text": "Please confirm option 3."}],
+    }
+
+
+def test_a_replaced_call_is_shown_with_its_answer_and_a_field_naming_the_later_call():
+    first = {"sent_to": "booking_desk", "staged": "new"}
+    second = {"sent_to": "booking_desk", "staged": "joined"}
+    window = [
+        said(1),
+        run(
+            2,
+            step(call("change_trip", '{"trip": "A"}', first, replaced_by=2)),
+            step(call("change_trip", '{"trip": "A", "x": 1}', second)),
+        ),
+        said(3),
+    ]
+
+    shown = history.view(window, OFFERED)
+
+    results = [r for each in shown if isinstance(each, Results) for r in each.results]
+    assert results[0].content == {**first, "replaced_by": "fd_2_2"}
+    assert results[1].content == second
+
+
+def test_a_fact_is_its_desks_update_and_a_record_of_no_call_the_agency_systems():
+    ended = record(3, "choice_ended", "No longer awaiting your yes.", cause="later_entry")
+    failed = record(4, "turn_failed", "Sorry.")
+    window = [said(1), fact(2), ended, failed, said(6)]
+
+    shown = history.view(window, OFFERED)
+
+    assert shown[1:3] == [
+        Response(
+            None, (Call("fd_2_1", "booking_desk_update", '{"event": "booking.ProposalReady"}'),)
+        ),
+        Results((Result("fd_2_1", "booking_desk_update", "Proposal QFREML-2 is ready."),)),
+    ]
+    system = [each.calls[0].name for each in shown[3:] if isinstance(each, Response)]
+    assert system == [history.AGENCY_SYSTEM] * 2
+    contents = [r.content for each in shown if isinstance(each, Results) for r in each.results]
+    assert contents[1:] == [
+        {"record_type": "choice_ended", "text": "No longer awaiting your yes."},
+        {"record_type": "turn_failed", "text": "Sorry."},
+    ]
+    assert shown[-1] == Said("message 6")
+
+
+def test_the_history_is_the_log_in_order_the_unanswered_messages_last_with_the_facts_between():
+    """No entry is moved and none is marked: a fact stored between or after the unanswered
+    messages stands at its place."""
+    window = [said(1, "Is it ready?"), fact(2, "Proposal X-4 is ready."), said(3, "And option 3?")]
+    window.append(fact(4, "Proposal X-5 is ready."))
+
+    shown = history.view(window, OFFERED)
+
+    assert [type(each).__name__ for each in shown] == [
+        "Said", "Response", "Results", "Said", "Response", "Results"
+    ]  # fmt: skip
+    assert shown[0] == Said("Is it ready?") and shown[3] == Said("And option 3?")
+    assert shown[5].results[0].content == "Proposal X-5 is ready."
+    assert "agency_system_update" not in repr(shown)
+
+
+@pytest.mark.parametrize(
+    "made, why",
+    [
+        (call("booking_desk_update", '{"event": "X"}', {"a": 1}), "tool_not_offered"),
+        (call("get_trip", '{"trip_reference": "QFR', "not json"), "arguments_not_an_object"),
+        (call("get_trip", '["QFREML"]', {"a": 1}), "arguments_not_an_object"),
+    ],
+)
+def test_a_call_no_route_takes_again_is_shown_as_a_stub(made, why):
+    shown = history.view([said(1), run(2, step(made)), said(3)], OFFERED)
+
+    assert shown[1] == Response(
+        None, (Call("fd_2_1", history.NOT_REPLAYED, json.dumps({"name": made["name"]})),)
+    )
+    (result,) = shown[2].results
+    assert result.content == {"not_replayed": why, "answer": made["answer"] or history.NOT_KEPT}
+
+
+def test_ids_are_generated_from_the_entrys_seq_and_the_calls_position_and_are_unique():
+    window = [said(1), run(2, step(call("get_trip"), call("get_trip")), step(call("get_trip")))]
+    window += [fact(3), said(4), fact(5)]
+
+    shown = history.view(window, OFFERED)
+
+    ids = [c.id for each in shown if isinstance(each, Response) for c in each.calls]
+    assert ids == ["fd_2_1", "fd_2_2", "fd_2_3", "fd_3_1", "fd_5_1"]
+    answered = [r.id for each in shown if isinstance(each, Results) for r in each.results]
+    assert answered == ids
+
+
+def test_the_entry_of_each_kind_as_read_back():
+    sent = [{"desk": "booking_desk", "request": "new_trip", "reference": None, "event_type": "e",
+             "event_id": "i"}]  # fmt: skip
+    made = run(4, step(call("get_trip", '{"trip_reference": "QFREML"}', None)))
+
+    assert history.entry(said(1, "Hi.")) == {
+        "seq": 1, "kind": "customer", "from": "customer", "at": said(1)["created_at"],
+        "text": "Hi.",
+    }  # fmt: skip
+    assert history.entry(words(2, "Ok.", sent))["sent"] == [
+        {"desk": "booking_desk", "request": "new_trip", "reference": None}
+    ]
+    assert history.entry(fact(3))["from"] == "agency's system"
+    assert history.entry(made)["calls"] == [
+        {"name": "get_trip", "arguments": '{"trip_reference": "QFREML"}'}
+    ]
+    assert "text" not in history.entry(made)
+
+
+def test_the_view_and_the_window_import_no_framework():
+    source = pathlib.Path(history.__file__).read_text()
+    imported = {
+        node.module if isinstance(node, ast.ImportFrom) else alias.name
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        for alias in node.names
+    }
+    assert not any((name or "").startswith(("pydantic_ai", "litellm")) for name in imported)
+
+
+# --- one table of kinds, read by every reader
+
+ROW_OF = {
+    "customer": said(2, "Hello."),
+    "agent": words(2, "Hi."),
+    "record": record(2, "turn_failed", "Sorry."),
+    "run": run(2, step(call("get_trip", '{"trip_reference": "QFREML"}', None))),
+}
+
+# What the view shows for each placement of `read_as`, by the type of its first item.
+SHOWN_AS = {"user": Said, "words": Response, "record": Response, "calls": Response}
+
+
+@pytest.mark.parametrize("kind", list(messages.PLACEMENTS))
+def test_every_reader_places_an_entry_by_its_kinds_placement(kind):
+    """The window, the view and the entries read back follow `messages.PLACEMENTS` for every
+    kind of the class, `run` among them."""
+    placement = messages.PLACEMENTS[kind]
+    entry = ROW_OF[kind]
+
+    shown = history.view([said(1), entry, said(3)], OFFERED)[1:-1]
+    assert type(shown[0]) is SHOWN_AS[placement.read_as]
+    if placement.read_as == "words":
+        assert shown == [Response(entry["content"], ())]
+    if placement.read_as == "record":
+        assert [c.name for c in shown[0].calls] == [history.AGENCY_SYSTEM]
+    if placement.read_as == "calls":
+        assert [c.name for c in shown[0].calls] == ["get_trip"]
+    assert history.entry(entry)["from"] == placement.author
+    assert history.said(entry) == (placement.read_as == "user")
+
+
+def test_every_kind_of_the_class_has_a_placement_and_an_unknown_kind_raises():
+    kinds = set(typing.get_args(Message.model_fields["kind"].annotation))
+    assert kinds == messages.PLACEMENTS.keys() == ROW_OF.keys()
+    with pytest.raises(ValueError, match="no placement"):
+        history.view([said(1), row(2, "note", direction="outbound"), said(3)], OFFERED)
+
+
+def test_every_record_type_has_its_showing_and_an_unknown_type_raises():
+    assert set(history.RECORDS_SHOWN) == set(typing.get_args(RecordType))
+    assert set(history.RECORDS_SHOWN.values()) == {"desk_update", "system_or_its_call"}
+    with pytest.raises(KeyError):
+        history.view([said(1), record(2, "choice_doubted", "Hm."), said(3)], OFFERED)
+
+
+def test_a_record_of_an_unknown_type_named_by_a_call_raises_too():
+    """The type of every record is looked up, shown in a call or not."""
+    doubted = record(3, "choice_doubted", "Hm.")
+    made = run(2, step(call("propose_selection", answer={"selection": "set"}, records=[3])))
+
+    with pytest.raises(KeyError):
+        history.view([said(1), made, doubted, said(4)], OFFERED)
+
+
+def test_a_fact_named_by_a_call_raises():
+    """A fact is written from no call: one named by a call's records is a broken log."""
+    made = run(2, step(call("propose_selection", answer={"selection": "set"}, records=[3])))
+
+    with pytest.raises(ValueError, match="no call"):
+        history.view([said(1), made, fact(3), said(4)], OFFERED)
+
+
+def test_the_views_own_names_are_one_list_apart_from_every_tool():
+    assert set(history.VIEWS_OWN) == {
+        history.AGENCY_SYSTEM, history.NOT_REPLAYED, *history.UPDATES.values()
+    }  # fmt: skip
+    assert not set(history.VIEWS_OWN) & set(agent.tools.tools)
+
+
+@pytest.mark.parametrize("direction", ["inbound", "outbound"])
+def test_a_row_with_no_kind_raises_at_every_reader(direction):
+    """A row stored before `kind` is read by no reader, as an earlier volume is started anew:
+    the view, the reading of the customer's words and the entries read back each raise."""
+    older = row(2, None, direction=direction, content="Old words.")
+
+    with pytest.raises(ValueError, match="no placement"):
+        history.view([said(1), older, said(3)], OFFERED)
+    with pytest.raises(ValueError, match="no placement"):
+        history.said(older)
+    with pytest.raises(ValueError, match="no placement"):
+        history.entry(older)
+
+
+def test_a_fact_is_shown_by_its_records_desk_and_a_fact_with_no_desk_raises():
+    support = record(
+        2, "fact_received", "Refunded.", event_type="support.SupportTicketResolved",
+        event_id="e-2", desk="support_desk",
+    )  # fmt: skip
+    older = fact(3)
+    del older["desk"]
+
+    shown = history.view([said(1), support, said(4)], OFFERED)
+
+    assert [each.calls[0].name for each in shown if isinstance(each, Response)] == [
+        "support_desk_update"
+    ]
+    with pytest.raises(KeyError):
+        history.view([said(1), older, said(4)], OFFERED)
+
+
+def test_a_record_of_a_choice_named_by_no_call_is_the_agency_systems():
+    """A record of a choice stored by an earlier build, with no `run` entry naming it."""
+    awaiting = record(2, "choice_awaiting", "Please confirm.", reference="QFREML-2", rank=3)
+
+    shown = history.view([said(1), awaiting, said(3)], OFFERED)
+
+    assert shown[1].calls[0].name == history.AGENCY_SYSTEM
+    assert shown[2].results[0].content == {
+        "record_type": "choice_awaiting",
+        "text": "Please confirm.",
+    }

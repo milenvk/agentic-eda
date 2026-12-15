@@ -167,7 +167,8 @@ services:
   # The customer context's agent: it stores each message of a customer, answers it with a
   # model turn, and tells the customer the facts of the other contexts. The reader's settings
   # come from .env: the model (FRONT_DESK_MODEL or LLM_MODEL, and their fallbacks),
-  # LLM_TEMPERATURE and LLM_REASONING_EFFORT.
+  # LLM_TEMPERATURE, LLM_REASONING_EFFORT and LLM_TIMEOUT_SECONDS (the seconds one model call
+  # may take, 30 where unset).
   front-desk:
     <<: *llm
     restart: on-failure  # a process that ends with a failure is started again

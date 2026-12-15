@@ -230,13 +230,12 @@ CHANGED = "I have asked for the change of your trip."
 
 
 async def anna_of_every_kind(stored) -> None:
-    """Anna's words, the model's words with two requests sent, a record, a turn's calls (`run`),
-    and a row of a kind unknown to the channel."""
+    """Anna's words, the model's words with two requests sent, a record, and a turn's calls
+    (`run`), a kind hidden from the customer."""
     await stored.said(1, 1, WORDS)
     await stored.agent(1, 2, CHANGED, TRIP_CHANGE, IDEAS)
     await stored.record(1, 3, PARTS, **FACT)
     await stored.message(1, 4, "outbound", "[calls of the turn]", kind="run")
-    await stored.message(1, 5, "outbound", "A note.", kind="note")
 
 
 # Each entry as the page reads it: the fields of rule 2 alone.
@@ -269,7 +268,7 @@ def holds_no_event(sent: object) -> bool:
     return all(word not in shown for word in ("event", "record_type", "direction", "created_at"))
 
 
-async def test_the_route_holds_each_entry_by_its_fields_and_no_event_and_no_row_of_another_kind(
+async def test_the_route_holds_each_entry_by_its_fields_and_no_event_and_no_row_of_a_hidden_kind(
     client, stored
 ):
     await anna_of_every_kind(stored)
@@ -281,39 +280,35 @@ async def test_the_route_holds_each_entry_by_its_fields_and_no_event_and_no_row_
     assert holds_no_event(read.json())
 
 
-async def test_the_frame_is_the_routes_entry_and_a_row_of_another_kind_is_sent_in_no_frame(
+async def test_the_frame_is_the_routes_entry_and_a_row_of_a_hidden_kind_is_sent_in_no_frame(
     opened, stored, relay
 ):
     await anna_of_every_kind(stored)
 
-    frames = await frames_of(relay, 2, 3, 4, 5)
+    frames = await frames_of(relay, 2, 3, 4)
 
     assert frames == ENTRIES[1:]
     assert holds_no_event(frames)
 
 
-async def test_a_row_stored_before_kind_is_sent_as_the_customers_or_the_front_desks_words(
-    client, stored, relay
-):
-    """The page's safe reading: an inbound row of no kind is the customer's, and an outbound one
-    is shown in the front desk's element with no marker, never as a record."""
-    await stored.message(1, 1, "inbound", "Hello")
-    await stored.message(1, 2, "outbound", "Proposal QFREML-1 is ready, with 1 option.")
-    older = [
-        {"seq": 1, "kind": "customer", "text": "Hello"},
-        {
-            "seq": 2,
-            "kind": "agent",
-            "text": "Proposal QFREML-1 is ready, with 1 option.",
-            "sent": [],
-        },
-    ]
+def test_every_kind_of_the_front_desks_is_shown_or_hidden_by_the_channels_one_table():
+    """The channel's table, a second copy of the Front Desk's kinds kept by hand, since the
+    channel imports no class of the Front Desk's: three kinds shown, one hidden."""
+    assert served.SHOWN == {"customer", "agent", "record"} and served.HIDDEN == {"run"}
+    assert served.entry({"seq": 4, "kind": "run", "content": ""}) is None
 
-    read = await client.get("/customers/anna/messages")
-    frames = await frames_of(relay, 2)
 
-    assert read.json() == {"messages": older}
-    assert frames == older[1:]
+@pytest.mark.parametrize("kind", [None, "note", "Customer"])
+def test_a_row_of_no_kind_or_of_a_kind_in_neither_list_raises(kind):
+    """A row with no kind, as an earlier build stored it, is read by no reader: an earlier volume
+    is started anew. A kind named in neither list raises, so a kind added later is never hidden
+    in silence."""
+    row = {"seq": 1, "direction": "outbound", "content": "Hello"}
+    if kind is not None:
+        row["kind"] = kind
+
+    with pytest.raises(ValueError, match="kind"):
+        served.entry(row)
 
 
 async def test_a_line_forged_by_the_model_arrives_as_its_words_with_no_marker_and_no_part(

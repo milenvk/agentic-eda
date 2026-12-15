@@ -120,7 +120,10 @@ async def test_get_trip_with_another_customers_reference_returns_a_tool_message(
 
     (answer,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
 
-    assert answer == {"error": f"No trip of this customer has the reference {REFERENCE}."}
+    assert answer == {
+        "cause": "no_such_trip",
+        "error": f"No trip of this customer has the reference {REFERENCE}.",
+    }
     assert talking.broker.of_type("customer.ChatFrontDeskSent")
 
 
@@ -144,7 +147,10 @@ async def test_a_trips_view_not_answering_in_time_is_a_tool_observation_and_the_
 
     (answer,) = await a_turn(talking, call(tool, **arguments))
 
-    assert answer == {"error": "TripsView did not answer in time. Try again, or tell the customer."}
+    assert answer == {
+        "cause": "read_timed_out",
+        "error": "TripsView did not answer in time. Try again, or tell the customer.",
+    }
     (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
     assert sent.data["text"] == "Here is what I found."
 
@@ -167,7 +173,8 @@ async def test_a_trips_view_error_other_than_a_trip_not_found_is_a_tool_observat
     (answer,) = await a_turn(talking, call(tool, **arguments))
 
     assert answer == {
-        "error": "TripsView could not read the trip now. Try again, or tell the customer."
+        "cause": "read_failed",
+        "error": "TripsView could not read the trip now. Try again, or tell the customer.",
     }
     assert "has the reference" not in json.dumps(answer)
     (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
@@ -411,7 +418,13 @@ async def test_reject_proposal_stages_the_rejection_with_the_trip_the_proposal_a
         "proposal": 1,
         "reason": "Show me others.",
     }
-    assert answer["passed_on"].startswith(f"The rejection of proposal {REFERENCE}-1 is passed on")
+    assert (answer["sent_to"], answer["request"], answer["reference"]) == (
+        "booking_desk",
+        "proposal_rejection",
+        f"{REFERENCE}-1",
+    )
+    assert answer["content"] == {"proposal": f"{REFERENCE}-1"}
+    assert "Show me others." not in str(answer)
 
 
 ANNAS = trip_reference(4818)  # a trip of Anna's, holding one proposal
@@ -424,16 +437,19 @@ NO_PROPOSAL_REFERENCE = (
 
 
 @pytest.mark.parametrize(
-    "reference,error",
+    "reference,cause,error",
     [
-        (f"{REFERENCE}-1", f"No proposal of this customer has the reference {REFERENCE}-1."),
-        (f"{ANNAS}-2", f"No proposal of this customer has the reference {ANNAS}-2."),
-        (f"{ANNAS}-0", f"'{ANNAS}-0' {NO_PROPOSAL_REFERENCE}"),
-        ("option 2 of the first one", f"'option 2 of the first one' {NO_PROPOSAL_REFERENCE}"),
+        (f"{REFERENCE}-1", "no_such_proposal",
+         f"No proposal of this customer has the reference {REFERENCE}-1."),
+        (f"{ANNAS}-2", "no_such_proposal",
+         f"No proposal of this customer has the reference {ANNAS}-2."),
+        (f"{ANNAS}-0", "not_a_proposal_reference", f"'{ANNAS}-0' {NO_PROPOSAL_REFERENCE}"),
+        ("option 2 of the first one", "not_a_proposal_reference",
+         f"'option 2 of the first one' {NO_PROPOSAL_REFERENCE}"),
     ],
-)
+)  # fmt: skip
 async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_nothing(
-    talking, trips, reference, error
+    talking, trips, reference, cause, error
 ):
     """Proposal 1 of David's trip; proposal 2 of Anna's trip, which holds one; a number held by
     no proposal; and a string that is no reference."""
@@ -444,7 +460,7 @@ async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_noth
         talking, call("reject_proposal", proposal_reference=reference, reason="No.")
     )
 
-    assert answer == {"error": error}
+    assert answer == {"cause": cause, "error": error}
     assert staged(talking, "booking.ProposalRejectionRequested") == []
 
 
@@ -464,8 +480,9 @@ async def test_request_inspiration_without_an_origin_asks_for_the_city_and_stage
     )
 
     assert answer == {
+        "cause": "no_origin",
         "error": "The call holds no origin, so nothing was passed on: ask the customer which "
-        "city the trip starts from."
+        "city the trip starts from.",
     }
     assert staged(talking, "destination.InspirationRequested") == []
 
@@ -516,7 +533,8 @@ async def test_three_inspiration_calls_of_one_response_stage_three_requests_of_t
     assert [r.data["conversation_id"] for r in requests] == conversations
     assert [r.data["preferences"] for r in requests] == ["beaches", "mountains", "old towns"]
     assert {r.data["customer_id"] for r in requests} == {ANNA}
-    assert all(answer["passed_on"] for answer in answers)
+    assert [answer["staged"] for answer in answers] == ["new", "new", "new"]
+    assert [answer["content"]["origin"] for answer in answers] == ["New York"] * 3
 
 
 # --- request_support
@@ -548,7 +566,10 @@ async def test_request_support_on_a_trip_of_another_customer_stages_nothing(talk
         call("request_support", summary="A refund", details="Hm.", trip_reference=REFERENCE),
     )
 
-    assert answer == {"error": f"No trip of this customer has the reference {REFERENCE}."}
+    assert answer == {
+        "cause": "no_such_trip",
+        "error": f"No trip of this customer has the reference {REFERENCE}.",
+    }
     assert staged(talking, "support.SupportRequested") == []
 
 
@@ -713,3 +734,45 @@ async def test_the_client_raises_another_error_of_trips_view_as_unread_and_not_a
     with pytest.raises(shown.Unread, match="the store is not reachable") as raised:
         await client.get_trip(ANNA, TRIP_ID)
     assert not isinstance(raised.value, LookupError)
+
+
+# --- the descriptions of the selection tools and of the earlier messages, as built
+
+
+def described(name: str) -> str:
+    return " ".join(agent.tools.tools[name].tool_def.description.split())
+
+
+def test_the_selection_tools_describe_the_state_and_not_the_agencys_last_message():
+    """`confirm_selection` reads the choice awaiting, held by code, and no last message, and sends
+    it only where every message answered came after its record; `propose_selection` sets a choice
+    told by a record beside the model's words, never in their place, confirmed by a later
+    message written after that record."""
+    proposing, confirming = described("propose_selection"), described("confirm_selection")
+
+    assert "last message" not in confirming and "in place of" not in proposing
+    assert "choice awaiting" in confirming and "`outcome`" in confirming
+    assert "every message you answer came after its record" in confirming
+    assert "written after that record" in proposing and "beside your words" in proposing
+    assert "next message" not in proposing
+
+
+def test_change_trip_speaks_of_the_messages_the_turn_answers():
+    """A turn answers every message stored since the last reply together (design 06), so the
+    description of `change_trip`, its `wishes`, and its answer to a call stating no change speak
+    of those messages, never of one message."""
+    tool = agent.tools.tools["change_trip"].tool_def
+    wishes = " ".join(tool.parameters_json_schema["properties"]["wishes"]["description"].split())
+    told = " ".join(tool.description.split())
+
+    assert "every change of the trip asked in the messages you answer" in told
+    assert "the messages you answer" in wishes
+    assert "the messages you answer" in agent.NO_CHANGE
+    for text in (told, wishes, agent.NO_CHANGE):
+        assert "the customer's message" not in text and "this message" not in text
+
+
+def test_read_earlier_messages_describes_entries_with_their_kind():
+    reading = described("read_earlier_messages")
+
+    assert "kind" in reading and "author" in reading and "20 stored entries" in reading

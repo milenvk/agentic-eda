@@ -7,7 +7,8 @@ shape, which every component reaches through LiteLLM with `LLM_MODEL=openai/<nam
 `OPENAI_API_BASE`, and it answers from rules loaded by the test.
 
 A rule names the component asking (the model name it was given), texts the request must
-contain, anywhere or in its last message, and the answer: text, or the tool calls a model
+contain, anywhere, in its last message, or in the user's message opening a turn (with no
+message after it but the calls named by the rule), and the answer: text, or the tool calls a model
 would make. The first rule that fits and still has answers left is used. A request no rule
 fits is refused and recorded, so a test fails on the request it did not expect, and never
 passes on an answer nobody wrote. The record of a request holds its size in bytes and every
@@ -27,7 +28,10 @@ app = FastAPI(title="Scripted LLM (simulator)")
 
 class ToolCall(BaseModel):
     name: str
-    arguments: dict
+    arguments: dict | str = Field(
+        description="The arguments: an object, sent as JSON, or a text sent as it is, as a model "
+        "may write arguments that are no JSON object."
+    )
 
 
 class Answer(BaseModel):
@@ -46,6 +50,15 @@ class Rule(BaseModel):
         default=[],
         description="Texts that must all appear in the request's last message, the question of "
         "the moment, apart from the conversation's earlier messages.",
+    )
+    opening: list[str] = Field(
+        default=[],
+        description="Texts that must all appear in the request's last message of the user, with "
+        "no message after it but calls of the names in `after_opening` and their results: the "
+        "first request of a turn, whatever the asking component put after the user's message.",
+    )
+    after_opening: list[str] = Field(
+        default=[], description="The names of the calls allowed after the user's message."
     )
     answer: Answer
     times: int | None = Field(
@@ -105,7 +118,8 @@ async def chat_completions(request: Request) -> dict:
         messages=messages,
     )
     said = "\n".join(_text(message) for message in messages)
-    rule = next((rule for rule in rules if _fits(rule, model, said, record.last_message)), None)
+    last = record.last_message
+    rule = next((rule for rule in rules if _fits(rule, model, said, last, messages)), None)
     if rule is None:
         unanswered.append(record)
         raise HTTPException(500, f"no rule answers this request from {model}: {record.last_message[:200]!r}")  # fmt: skip
@@ -116,11 +130,28 @@ async def chat_completions(request: Request) -> dict:
     return _completion(model, rule.answer)
 
 
-def _fits(rule: Rule, model: str, said: str, last: str) -> bool:
+def _fits(rule: Rule, model: str, said: str, last: str, messages: list[dict]) -> bool:
     left = rule.times is None or rule.times > 0
     everywhere = all(text in said for text in rule.contains)
     at_the_end = all(text in last for text in rule.last_contains)
-    return left and rule.model == model and everywhere and at_the_end
+    opening = not rule.opening or _opens(rule, messages)
+    return left and rule.model == model and everywhere and at_the_end and opening
+
+
+def _opens(rule: Rule, messages: list[dict]) -> bool:
+    """Whether the request opens a turn on the user's message holding the rule's texts: after
+    that message, only calls of the names allowed, and their results."""
+    users = [n for n, message in enumerate(messages) if message.get("role") == "user"]
+    if not users or not all(text in _text(messages[users[-1]]) for text in rule.opening):
+        return False
+    for message in messages[users[-1] + 1 :]:
+        if message.get("role") == "assistant":
+            names = [call["function"]["name"] for call in message.get("tool_calls") or []]
+            if message.get("content") or not names:
+                return False
+            if any(name not in rule.after_opening for name in names):
+                return False
+    return True
 
 
 def _text(message: dict) -> str:
@@ -132,6 +163,10 @@ def _text(message: dict) -> str:
     return f"{content}\n{calls}" if calls else content
 
 
+def as_sent(arguments: dict | str) -> str:
+    return arguments if isinstance(arguments, str) else json.dumps(arguments)
+
+
 def _completion(model: str, answer: Answer) -> dict:
     message: dict = {"role": "assistant", "content": answer.content}
     if answer.tool_calls:
@@ -139,7 +174,7 @@ def _completion(model: str, answer: Answer) -> dict:
             {
                 "id": f"call_{uuid4().hex[:12]}",
                 "type": "function",
-                "function": {"name": call.name, "arguments": json.dumps(call.arguments)},
+                "function": {"name": call.name, "arguments": as_sent(call.arguments)},
             }
             for call in answer.tool_calls
         ]

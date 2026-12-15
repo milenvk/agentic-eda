@@ -2,11 +2,11 @@
 
 The gate's shell stops `front-desk` after David's trip is proposed, and starts it again once the
 messages are published, so every message of the backlog is stored before the first is handled.
-David's "take option 2" and his "yes" are two such messages: each gets one turn and one reply, the
-first turn's request does not hold the second, and the "yes", stored before the record of the
-choice awaiting, confirms nothing, and its turn ends the choice in a record. Anna's 25 messages
-each get a turn and a reply, and the first turn's request holds its own message, however many
-messages are stored after it.
+David's "take option 2" and his "yes" are two such messages: one turn, run by the first one's
+activation, answers both in one reply, and the second one's activation answers nothing. A choice
+set in a turn waits for the customer's next message, so the "yes" of the same turn confirms
+nothing, and the choice awaits. Anna's 25 messages are answered by one turn in one reply, its
+request holding all of them.
 
 The scripted rules are loaded while the Front Desk is stopped, since it answers the backlog as
 soon as it runs.
@@ -17,13 +17,14 @@ from pathlib import Path
 
 import pytest
 from conftest import ANNA_ID, DAVID_ID
-from records import exchange, messages_of, of_trip, one, receipts, words
+from records import events, exchange, messages_of, of_trip, one, receipts, words
 from scripted import (
     FRONT_DESK,
     REPLY,
     also,
     answered,
     on_message,
+    opening,
     planner,
     replies,
     says,
@@ -37,7 +38,7 @@ from travel_agency import event_types as types
 
 LEFT_FOR_THE_NEXT_PHASE = Path("/state/backlog.json")
 NOTES = 25  # Anna's messages of the backlog
-CONFIRMS_NOTHING = "confirms nothing"  # in confirm_selection's answer, for a message too early
+PROPOSED = '"proposed_in_this_turn"'  # confirm_selection's outcome, after a choice of the turn
 NOT_CONFIRMED = "Please read the option restated above, and answer it in a new message."
 
 
@@ -71,10 +72,23 @@ def test_the_messages_are_published_while_the_front_desk_is_stopped(anna, david)
     script(
         replies()
         + [
-            on_message(chosen(ref), "propose_selection", proposal_reference=f"{ref}-1", rank=2),
-            on_message(YES, "confirm_selection"),
-            says(FRONT_DESK, NOT_CONFIRMED, last_contains=[CONFIRMS_NOTHING], times=None),
-            says(FRONT_DESK, REPLY, last_contains=[f"of {NOTES}, to keep in mind"], times=None),
+            # One turn answers the choice and the yes: the option set, and the yes read too.
+            {
+                "model": FRONT_DESK,
+                "answer": {
+                    "tool_calls": [
+                        {
+                            "name": "propose_selection",
+                            "arguments": {"proposal_reference": f"{ref}-1", "rank": 2},
+                        },
+                        {"name": "confirm_selection", "arguments": {}},
+                    ]
+                },
+                **opening(YES),
+                "times": None,
+            },  # fmt: skip
+            says(FRONT_DESK, NOT_CONFIRMED, last_contains=[PROPOSED], times=None),
+            says(FRONT_DESK, REPLY, **opening(f"of {NOTES}, to keep in mind"), times=None),
         ]
     )
     posted = {"chosen": david.post(chosen(ref)), "yes": david.post(YES)}
@@ -89,62 +103,62 @@ def answered_once(posted: str, text: str) -> tuple[dict, dict]:
 
 
 @pytest.mark.backlog_answered
-def test_take_option_2_and_yes_published_before_the_start_get_a_turn_and_a_reply_each(david):
+def test_take_option_2_and_yes_published_before_the_start_get_one_turn_and_one_reply(david):
     trip = left()
     ref, posted = trip["ref"], trip["posted"]
-    received, _ = answered_once(posted["chosen"], chosen(ref))
+    received, reply = answered_once(posted["chosen"], chosen(ref))
     sent = types.CHAT_FRONT_DESK_SENT
     restatement = one(sent, "the restatement", causationid=received["id"], data={"kind": "record"})
-    received_yes, reply = answered_once(posted["yes"], YES)
+    received_yes = one(types.CHAT_CUSTOMER_RECEIVED, YES, causationid=posted["yes"])
     also([on_message("Thank you, I will read it first.", reply="You are welcome.")])
     exchange(david, "Thank you, I will read it first.")
 
-    # Both stored before the first was handled: the "yes" next to the choice, and the
-    # restatement after both.
+    # Both stored before the first was handled; one turn answered both, after them.
     seqs = [e["data"]["seq"] for e in (received, received_yes, restatement, reply)]
     assert seqs[1] == seqs[0] + 1 and seqs[2] > seqs[1] and seqs[3] > seqs[2]
+    assert events(sent, causationid=received_yes["id"]) == []  # the yes's activation: nothing
     stored = {m["seq"]: m for m, _ in messages_of(DAVID_ID)}
     assert f"option 2 of proposal {ref}-1" in stored[seqs[2]]["content"]
-    # One turn each, and the first turn's request does not hold the second message.
-    (first,) = turns_of(chosen(ref))
-    assert len(turns_of(YES)) == 1
-    assert not any(YES in str(m.get("content")) for m in first["messages"])
-    # The "yes" was stored before the record of the choice awaiting: it confirms nothing, and
-    # nothing is sent. Its turn's words end the choice, told in a record just before them.
+    # The turn's rows and events take the activating message's correlation id, and its words
+    # name the two messages answered.
+    assert stored[seqs[3]]["correlation_id"] == posted["chosen"]
+    assert stored[seqs[3]]["answers"] == seqs[:2]
+    assert {e["correlationid"] for e in events(sent, causationid=received["id"])} == {
+        posted["chosen"]
+    }
+    (first,) = turns_of(YES)
+    assert chosen(ref) in str(first["messages"]) and len(turns_of(chosen(ref))) == 0
+    # The choice set in the turn waits for the next message: the yes of the same turn confirms
+    # nothing, and nothing is sent; the choice awaits.
     assert of_trip(trip["trip_id"], types.OPTION_SELECTION_REQUESTED) == []
-    (why,) = [r for r in answered(FRONT_DESK) if CONFIRMS_NOTHING in r["last_message"]]
-    assert "was sent before the restatement" in why["last_message"]
+    (why,) = [r for r in answered(FRONT_DESK) if PROPOSED in r["last_message"]]
+    assert f'"awaiting":{{"proposal":"{ref}-1","rank":2}}' in why["last_message"]
     assert stored[seqs[3]]["content"] == NOT_CONFIRMED
-    ending = one(sent, "the choice ended", causationid=received_yes["id"], data={"kind": "record"})
-    assert ending["data"]["seq"] == seqs[3] - 1
-    row = stored[ending["data"]["seq"]]
-    assert (row["record_type"], row["cause"], row["awaiting_seq"]) == (
-        "choice_ended",
-        "later_entry",
-        seqs[2],
-    )
+    assert stored[seqs[2]]["record_type"] == "choice_awaiting"
     assert unanswered() == []
 
 
 @pytest.mark.backlog_answered
-def test_25_messages_stored_before_the_start_get_a_turn_and_a_reply_each(anna):
+def test_25_messages_stored_before_the_start_get_one_turn_and_one_reply(anna):
     posted = left()["posted"]["notes"]
-    answers = [answered_once(each, note(n)) for n, each in enumerate(posted, 1)]
+    received, reply = answered_once(posted[0], note(1))
     also([on_message("That is all of my notes.", reply="Thank you, all noted.")])
     exchange(anna, "That is all of my notes.")
 
-    seqs = [received["data"]["seq"] for received, _ in answers]
-    assert seqs == list(range(seqs[0], seqs[0] + NOTES))  # stored in order, before any reply
-    assert min(reply["data"]["seq"] for _, reply in answers) > seqs[-1]
-    for n, each in enumerate(posted, 1):
+    later = [one(types.CHAT_CUSTOMER_RECEIVED, note(n), causationid=each)
+             for n, each in enumerate(posted[1:], 2)]  # fmt: skip
+    sent = types.CHAT_FRONT_DESK_SENT
+    assert all(events(sent, causationid=each["id"]) == [] for each in later)
+    seqs = [received["data"]["seq"]] + [each["data"]["seq"] for each in later]
+    assert seqs == list(range(seqs[0], seqs[0] + NOTES))  # stored in order, before the reply
+    assert reply["data"]["seq"] > seqs[-1]
+    for each in posted:
         assert len(receipts(each)) == 1
-        assert len(turns_of(note(n))) == 1
-    # The first turn's request holds its own message, the last one of the request, and none of
-    # the 24 stored after it.
-    (first,) = turns_of(note(1))
-    held = [str(m.get("content")) for m in first["messages"]]
-    assert held[-1] == note(1)
-    assert not any(note(n) in text for n in range(2, NOTES + 1) for text in held)
+    # The one turn's request holds every message of the backlog, the last one last.
+    (first,) = turns_of(note(NOTES))
+    held = [str(m.get("content")) for m in first["messages"] if m.get("role") == "user"]
+    assert held[-NOTES:] == [note(n) for n in range(1, NOTES + 1)]
     stored = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
     assert [stored[seq]["content"] for seq in seqs] == [note(n) for n in range(1, NOTES + 1)]
+    assert stored[reply["data"]["seq"]]["answers"] == seqs
     assert unanswered() == []

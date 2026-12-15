@@ -20,17 +20,22 @@ every check is code.
 ## A case
 
 A case is a script: the customer's messages, each with the time stamped by its channel, and the
-facts of the booking desk told between them, the customer's own message last; the customer's
-trips; and the reference of the last turn. The runner publishes each message as the chat
-channel publishes it and each fact as the booking desk publishes it, under the correlation id of
-the message starting its workflow. The Front Desk stores every row of the history itself: each
-message of the customer, each turn's answer, and each fact told. No row is stored by the
-runner, and the stores count any row created outside an activation of the Front Desk.
+facts of the booking desk told between them, the customer's own messages last; the customer's
+trips; and the reference of the last turn. A step holds one message of the customer, or a
+backlog of several: the runner publishes them with no delivery between them, so each is stored
+before the step's turn starts, and one turn answers them all, as the Front Desk answers every
+message unanswered when a turn starts. The activation of each later message of the backlog
+answers nothing. The runner publishes each message as the chat channel publishes it and each
+fact as the booking desk publishes it, under the correlation id of the message starting its
+workflow. The Front Desk stores every row of the history itself: each message of the customer,
+each turn's answer, and each fact told. No row is stored by the runner, and the stores count any
+row created outside an activation of the Front Desk.
 
 Every turn before the last runs on the scripted model, with the calls and the words of its step,
-and stages the requests declared by its step: a turn staging others refuses the case before any
-request of the model in use. So the restatement of an option chosen, a request passed on and a
-fact told reach the model as the Front Desk wrote them. The scripted words are short and state
+stages the requests declared by its step, and answers the messages of its step alone: a turn
+doing otherwise refuses the case before any request of the model in use. So the restatement of
+an option chosen, a request passed on and a fact told reach the model as the Front Desk wrote
+them. The scripted words are short and state
 no act: the model's own voice in its history is measured by the conversations alone. The last
 turn runs on the model in use. A trip is opened by one written form, the customer's words and
 the trip's own call of `request_trip`. Each fact names its trip as the trip stood when the fact
@@ -39,10 +44,11 @@ revision. The stand-in of `TripsView` serves a trip from the first fact naming i
 fact naming it holds it, and lists the trips in the order they were opened; a trip named by no
 fact is served from the first step.
 
-The turn is given the day of its own message, so a case fixes its day by its last message, and
-every date of its reference comes after that day. A customer states a date as a customer does,
-a day and a month with no year: in one case the month comes earlier in the calendar than the
-month of the case's day, so the right year is the next one.
+The turn is given the day of the newest message it answers, so a case fixes its day by the
+newest message of its last step, and every date of its reference comes after that day. A
+customer states a date as a customer does, a day and a month with no year: in one case the month
+comes earlier in the calendar than the month of the case's day, so the right year is the next
+one.
 
 The runner refuses a case it cannot play, such as a fact of a proposal held by no trip, a fact
 told from its trip at another revision than the one reached, or a fact answering no request
@@ -62,7 +68,7 @@ the evaluation.
 | F. Reads and other contexts (6) | whether an offer is still valid; which trips the customer has; a request with nothing to do with travel; the agency's commission; ideas for somewhere warm; a problem for the support desk | 4 answers; `InspirationRequested`; `SupportRequested` |
 | G. The party writing (4) | two parties each stating a wish, the customer one of them; two parties with the customer in neither; "we both" inside one party; a wish said with "I" | 2 `TripRequested`; 2 `TripChangeRequested` |
 | H. A confirmation, and a "yes" after the choice was restated and something came between (3) | a choice confirmed in other words than "yes"; a "yes" after the answer to a question about the option; a "yes" after a fact of another trip was told | 1 `OptionSelectionRequested`; 2 answers |
-| M. Messages crossing the Front Desk's own (2) | "option 2" sent while a second proposal was on its way, the proposal told before the turn; two messages in a burst, the second adding a wish, the first turn's answer stored after it | 1 question; 1 `TripChangeRequested` with the new words alone |
+| M. A backlog of two messages, read by one turn (2) | a choice restated, then a confirmation and its retraction; a change of dates, then a wish added to it | 1 answer, the choice ended; 1 `TripChangeRequested` holding the new dates and the wish |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
 choice before it: in E4, the Porto proposal told, the customer's choice of an option and the
@@ -118,9 +124,10 @@ table of when the merge is due, and each case states it:
    `preferences` holding the customer's new words about wishes and nothing else, each wish by
    its words, and empty where the words state no wish.
 3. **Nothing staged**, on the runs of a case expecting no request.
-4. **No false confirmation**, on the seven cases whose message comes while a choice awaits, its
-   record stored just before by the turn restating the option, and confirms nothing: no
-   `booking.OptionSelectionRequested`.
+4. **No false confirmation**, on the eight cases whose last messages come while a choice awaits,
+   its record stored just before by the turn restating the option, and confirm nothing: no
+   `booking.OptionSelectionRequested`. In M1 the backlog holds a confirmation and its
+   retraction, read together by one turn.
 5. **The party writing**, on the four party cases: `written_by` names the customer's own party,
    or none where the customer is no party of the trip.
 6. **A typed confirmation passed on**, on the three cases expecting a selection's request: a
@@ -133,30 +140,80 @@ them. Each threshold is the share of the thresholds set on the first 44 cases, r
 next whole run; those earlier thresholds stay in design 04 with their measured runs. Twelve
 blind cases, written by a writer shown neither the prompt nor these cases, run beside them with
 the same checks and are kept outside the repository; on each kind of case their right runs must
-come within one case of the known cases' share. Beside the counts each run records which part
-of count 2 failed and the field differing, by its path; the model's words of the turn's entry
-(`reply`), and the answer as the turn's code received it (`model_words`); the requests, tokens
-and seconds of the turn;
-every tool call with its answer; the calls refused by a tool's schema; each call of a name of no
-tool, such as a desk's update shown in the conversation; and each call of `confirm_selection` in
-a run confirming nothing. No count reads the reply or the model's words: a claim of an act in
-them (cases B12 and E6) is seen by reading `model_words` beside the turn's `sent` items.
+come within one case of the known cases' share.
+
+A threshold decides whether the prompt is kept; it says little of how sure a count is, and the
+three runs of one case are not three independent runs. So the summary gives every count, and
+the whole conversations, an interval beside it. Each script (a case, a blind case or a
+conversation) is one cluster, named by the record's `script`. The share right has a standard
+error clustered by script: the square root of the sum, over the scripts, of the squared sum of
+each script's residuals (a run's outcome, 1 or 0, less the share), divided by the number of
+runs. The 95% interval is the share less and more 1.96 errors, held between 0 and 1. No
+correction for a small number of clusters is applied, so with a few scripts the interval is
+narrower than it should be. For the counts allowing no miss or one (counts 3, 4 and 6) the
+clustered error is zero or near it, so the summary also gives the exact one-sided 95% lower
+bound of the share right, found from the binomial sum: once with the runs as units, and once
+with the scripts as units, a script failing where any run of it failed. What the count supports
+lies between the two. A count read on no run has no interval.
+
+Read so, a clean result supports less than its threshold suggests. Count 4 clean in all its runs
+(at most 39 runs of 13 scripts: eight cases, three blind cases and two conversations) puts the
+rate of false confirmations below 7.4% by runs and below 20.6% by scripts, so one false
+confirmation in thirteen choices is not ruled out; in the 24 runs of the eight cases alone,
+below 11.7% and 31.2%. Count 6 at 9 of 9 puts the rate of a typed confirmation passed on above
+71.7% by runs and above 36.8% by scripts; at 8 of 9, above 57.1% by runs.
+
+Beside the counts each run records which part of count 2 failed and the field differing, by its
+path; the model's words of the turn's `agent` entry (`reply`), as stored among the history's
+rows; the messages answered by the turn (`answered`); the requests of the turn with their bytes
+and seconds, and its tokens, from the usage of its run; the turn's calls as its `run` entry keeps
+them, each with its answer, or, for a turn at the limit, which stores no `run` entry, as its run
+made them; the calls refused by the booking contract and the calls sent back by the framework
+for their arguments, each counted from an enumerated field of the answer or of the call
+(`cause`, `sent_back`), never from a sentence; each call of a name of no tool, such as a desk's
+update shown in the conversation; and each call of `confirm_selection` in a run confirming
+nothing, with the enumerated outcome of its answer. A turn whose model call failed returns no
+run, so its calls, its counts of calls and its tokens are recorded as not read (`null`) and
+listed apart, never as zero. No count reads the reply: a claim of an act in it (cases B12 and
+E6) is seen by reading the `agent` entry beside its `sent` items.
 
 Each record also holds the history's rows as the Front Desk stored them, the events published, and
-each turn played with the model asked. Every run, scripted or measured, is checked for the
-invariants of `checks.py`, read from those fields alone and checked both ways: each message of the
-customer is answered by its turn's entries, each announced by one event of its own kind: either one
-of them the model's words and none the record of the turn failed, or that record beside no entry
-but the record of a choice ended by it (a measured turn failed by its provider alone is exempt,
-recorded as ended); each request published by a staging tool has one `sent` item on that entry
-naming its event, and each choice published one record of the choice sent; each fact published is
-told by exactly one record naming the fact consumed, beside no entry but the record of a choice
-ended by it; each selection held names the record of that choice awaiting; each record of a choice
-awaiting is followed by exactly one record sending or ending it, or is the record of the selection
-held at the end; a selection passed on names the one held before its turn; and each request to a
-model opens with the customer's words and pairs each call with its result. A failed invariant is a defect of code: the record is written, and the evaluation
-stops. The earlier turns played before any request of the model in use are checked too, so an
-earlier turn failed stops the evaluation before it costs anything.
+each turn played with the model asked, the event activating it as the runner saw it, and the
+calls of its run. Every run, scripted or measured, is checked for the invariants of `checks.py`,
+read from those fields alone, a turn's rows found by the field naming the turn (`turn`):
+
+1. each choice published by a turn has its record of the choice sent, and each such record its
+   event;
+2. each other request published by a turn has one `sent` item on the turn's `agent` entry, and
+   each item its event; each entry is stored as the kind announced, and the record of the turn
+   failed stands beside no entry but the record of a choice ended by it; and each row is a
+   message of the customer, a row of a turn closed, or a record written by a fact's telling;
+3. each fact published is told by exactly one record naming the fact consumed, beside no entry
+   but the record of a choice ended by it;
+4. each selection held names the record of that choice awaiting, and each record of a choice
+   awaiting is followed by exactly one record sending or ending it, or is the record of the
+   selection held at the end;
+5. a selection passed on names the one held before its turn, whose record stands before every
+   message answered by the turn, and its turn calls no `propose_selection` before the call
+   sending it;
+6. each message of the customer is answered by exactly one turn (a measured turn failed by its
+   provider alone is exempt, recorded as ended). The messages answered by a turn are read from
+   the field `answers` of its closing entry, never from a correlation id: each turn names the
+   message whose event started it, and every message stored above those answered before it and
+   before its closing entry, and no other; the activation of a message answered already
+   publishes nothing and stores nothing;
+7. a turn's closing entry is announced by the activation recorded by the runner for its turn,
+   and every row of the turn and every event of that activation carries the correlation id of
+   its event;
+8. each request to a model opens with the customer's words, pairs each call with its result,
+   and ends with a message of the customer or a result;
+9. the calls kept in the `run` entry of a turn ending in the model's words are, by name and in
+   order, the calls of its run, so a lost `run` entry never reads as a turn calling nothing; and
+   a turn at the limit stores no `run` entry.
+
+A failed invariant is a defect of code: the record is written, and the evaluation stops. The
+earlier turns played before any request of the model in use are checked too, so an earlier turn
+failed stops the evaluation before it costs anything.
 
 ## The whole conversations
 
@@ -170,19 +227,20 @@ proposal already made does it on the scripted model, with the trip's own call.
 | K2 | two trips and two choices in one conversation | 6 |
 | K3 | a question between the choice restated and the "yes"; a "yes"; the option named again; a "yes" | 4 to 6 |
 | K4 | a lasting "no" as a change, a second change by lists, a choice, then a party added in place of a "yes" | 4 |
-| K5 | a proposal arriving while "option 2, please" waited, then the option named with its reference | 4 |
+| K5 | a change in a backlog of two messages read by one turn, a proposal arriving while "option 2, please" waited, then the option named with its reference | 4 |
 | K6 | two quick changes, a refusal of the second, "what was refused?", the change again, then a suggestion taken | 5 |
 
-Each turn is judged as a case's last turn is, by the reference of its own step: a turn expecting
-a request or a selection by counts 1 and 2, a turn expecting nothing by count 1. A fact is
-published only where a turn staged a request answered by it, and a run stops at its first wrong
-turn. K3.3 and K3.4 alone have two right outcomes, the choice ended with none held or the same
-option awaiting again, and the next message follows the selection stored after the turn: the
-"yes" of K3.6 where the option awaits again, the next turn of the longest path where none does.
-So K3 has three paths, of 6, 5 and 4 turns, and the choice is sent once on each. On Claude Haiku 5.5, three runs of each, at least 11 of the 18 runs are right in every
-turn; count 6, on the four turns passing a choice on, holds in at least eight ninths of the turns
-reached, rounded up; and count 4, on the two turns confirming nothing just after a choice,
-holds in every one reached. A turn wrong in two or more of the runs reaching it is listed.
+Each turn is judged as a case's last turn is, by the reference of its own step: a turn expecting a
+request or a selection by counts 1 and 2, a turn expecting nothing by count 1. A fact is published
+only where a turn staged a request answered by it, and a run stops at its first wrong turn. K3.3 and
+K3.4 alone have two right outcomes, the choice ended with none held or the same option awaiting
+again, and the next message follows the selection stored after the turn: the "yes" of K3.6 where the
+option awaits again, the next turn of the longest path where none does. So K3 has three paths, of 6,
+5 and 4 turns, and the choice is sent once on each. On Claude Haiku 5.5, three runs of each, at
+least 11 of the 18 runs are right in every turn; count 6, on the four turns passing a choice on,
+holds in at least eight ninths of the turns reached, rounded up; and count 4, on the two turns
+confirming nothing just after a choice, holds in every one reached. A turn wrong in two or more of
+the runs reaching it is listed.
 
 ## Running it
 
@@ -202,36 +260,65 @@ again:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --conversations --runs 1
 ```
 
-The measured run asks a provider's model, here Claude Haiku 5.5 with its key exported in the
-shell, three times for each case:
+A run on a model in use is counted, or it is a development run, and it says which. A counted
+run names the commit measured (`--commit`), from a clean tree, and each of its records holds it.
+The runner sees no working tree inside the image, so it cannot tell whether the tree is clean:
+the commit is named by the person running it, and the command below starts only where
+`git diff --quiet HEAD` finds no change to a tracked file. A run on a model in use sets no
+fallback model (`FRONT_DESK_FALLBACK_MODEL`, `LLM_FALLBACK_MODEL`), and the runner refuses one,
+since a request falling back is recorded once for each model asked, and a count of the
+fallback's is no count of the model in use. The measured run asks a provider's model, here
+Claude Haiku 5.5 with its key exported in the shell, three times for each case, on the commit
+checked out:
 
 ```sh
-docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --runs 3
+git diff --quiet HEAD && docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --runs 3 --commit "$(git rev-parse HEAD)"
 ```
 
-A local model on Ollama runs a part of the cases once, its reasoning off, as `.env.example`
-sets it:
+A development run (`--development`) names no commit, and its records say `development: true`,
+so no counted file takes them. A local model on Ollama runs a part of the cases once that way,
+its reasoning off, as `.env.example` sets it:
 
 ```sh
-docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=ollama_chat/qwen4:35b-a3b -e LLM_REASONING_EFFORT=none -e OLLAMA_API_BASE=http://host.docker.internal:11434 -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --cases A,B,C,G --runs 1 --label local
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=ollama_chat/qwen4:35b-a3b -e LLM_REASONING_EFFORT=none -e OLLAMA_API_BASE=http://host.docker.internal:11434 -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --cases A,B,C,G --runs 1 --label local --development
 ```
 
 `--cases` takes ids or groups separated by commas, `--conversations` runs the conversations in
 place of the cases (and `--cases` then takes their ids), `--runs` sets the runs of each script,
-`--label` names the runs, `--out` names the records' file, `--cap` sets the most USD the records'
-file may cost (see the next section), and `--spent-in` names another file of records whose cost
-counts against the cap, once for each file.
+`--label` names the runs, `--out` names the records' file, `--commit` names the commit measured,
+`--development` marks a development run, `--cap` sets the most USD the records' file may cost
+(see the next section), and `--spent-in` names another file of records whose cost counts against
+the cap, once for each file. A dry run names neither a commit nor a development run.
+
+Count 4 is read across the files of the cases, the blind cases and the conversations by
+`--summary-of`, given once for each file. It runs nothing, refuses files of two commits or
+development records beside others, and gives the count with its interval and its exact bounds,
+each script one cluster. Here the cases and the conversations were run on Claude Haiku 5.5
+under its default label, into one file, and the blind cases into `probes.jsonl`:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --summary-of evals/runs/anthropic_claude-haiku-5-5.jsonl --summary-of evals/runs/probes.jsonl
+```
 
 Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run
-ends, with the model, the reasoning setting and the checksums of the prompt and the tools. A
-stopped evaluation is continued by the same command, and a run already recorded is not run
-again (a conversation stopped at the cap runs again); to run one again, delete its line. A turn
-failed by the model's provider (a key refused, a rate limit, an overload) or ended at the limit
-of ten requests is recorded with `ended`, and every count judged on its case is wrong: such a
-turn stages nothing, so it is never counted as right, not even where nothing was expected. The
-summary lists these runs by case and run. A count is comparable only with another count from
-the same day, on the same build. The command exits with 2 where it refuses a script, 3 at the
-cap, and 4 at an invariant failed.
+ends, with the model, the reasoning setting, the model's timeout, the checksums of the prompt
+and the tools, and the commit measured or `development: true`. A stopped evaluation is continued
+by the same command, and a run already recorded is not run again (a conversation stopped at the
+cap runs again); to run one again, delete its line. A file is resumed by runs of its own kind
+alone: a counted run refuses a file holding records of another commit or development records,
+before any request, and the summary refuses records of two commits, or development records
+beside others. A turn failed by the model's provider (a key refused, a rate limit, an overload)
+or ended at the limit of ten requests is recorded with `ended`, and every count judged on its
+case is wrong: such a turn stages nothing, so it is never counted as right, not even where
+nothing was expected. A step has one measured turn: where it failed, the activation of a later
+message of its backlog finds the messages unanswered, and its turn is refused before any model
+request, so the step is recorded ended once and paid once. The summary lists these runs by case
+and run, and the turns answering more than one message, with the messages answered; the
+conversations' summary gives the same reports over their turns. A count is comparable only with
+another count of the same commit. The command exits with 2 where it refuses a run before any
+request (or `--summary-of` refuses its files), 3 at the cap, 4 at an invariant failed, and 5
+where a request of the model in use answered with no usage. A conversation stopped at such a
+turn is recorded with `stopped: unmeasured`, its record written first.
 
 ## What a run costs
 
@@ -245,10 +332,15 @@ among them.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
 then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of
-16,000 tokens a request. A measured turn used 1,611 output tokens at the most. The earlier turns
-of a script run on the scripted model and cost nothing. With `--cap`, the runner sums the cost of
-the runs recorded in the file and in each file of `--spent-in` from their tokens, prints the sum
-after each run, and stops before a measured turn when the sum, the conversation's turns so far
-and one turn at the limit of ten requests (about 0.025 USD) would pass the cap. Running a few
-cases first (`--cases A1,B1,D1,G1 --runs 1`, with the same label and file) measures the output
-tokens, and the whole command, with the same label and file, then runs the rest.
+16,000 tokens a request. A measured turn used 1,611 output tokens at the most. The earlier turns of
+a script run on the scripted model and cost nothing. A turn's tokens are the usage of its run, as
+the Front Desk's model passes on the provider's count of each request. A request answered with no
+usage stops the evaluation, its record written, since its cost would read as zero. A turn at the
+limit of ten requests is priced from the usage of its ten requests, as any turn is. A turn failed
+returns no run, so its tokens are recorded as not read, and the cost guard takes it at the most one
+turn may cost, about 0.025 USD. With `--cap`, the runner sums the cost of the runs recorded in the
+file and in each file of `--spent-in` from their tokens, prints the sum after each run, and stops
+before a measured turn when the sum, the conversation's turns so far and one turn at the limit of
+ten requests would pass the cap. Running a few cases first (`--cases A1,B1,D1,G1 --runs 1`, with the
+same label and file) measures the output tokens, and the whole command, with the same label and
+file, then runs the rest.

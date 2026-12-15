@@ -17,9 +17,9 @@ or nothing. Any call of `propose_selection` takes that selection out of the vari
 at the call's entry, whatever follows (`Pending.called`), so a `confirm_selection` after it in
 the same turn sends nothing: neither the selection loaded nor the one just set, its record not
 yet committed. A selection is sent only where its record was committed by an earlier activation
-and the turn's own message came after that record: stored after it, its `seq` above the
-record's, and sent after it was saved, its `created_at`, the time stamped by its channel, later
-than the record's.
+and every message answered by the turn came after that record: stored after it, the first
+one's `seq` above the record's, and sent after it was saved, the earliest `created_at`, the
+time stamped by its channel, later than the record's.
 
 Whether the customer's message confirms is the model's reading, and its one trigger of a
 selection sent. The state bounds that reading: a "yes" confirms only the choice restated to the
@@ -41,30 +41,42 @@ from .messages import Message
 
 @dataclass
 class Restated:
-    """An option named by `propose_selection` in this turn, at the time of the turn's own
-    message: the turn's end stores a record of the choice awaiting from it."""
+    """An option named by `propose_selection` in this turn, at the time of the newest message
+    answered by the turn, and the provider's id of the call naming it: the turn's end stores a
+    record of the choice awaiting from it, shown in that call's answer."""
 
     trip_id: int
     proposal: int
     rank: int
     option: TripItinerary
     at: datetime
+    call: str
 
 
 @dataclass
 class Held:
     """The selection loaded with the `Customer`, its record committed by an earlier activation.
-    `standing` says whether the turn's own message may confirm it: `sendable`; `before_record`,
-    the message stored before the record or sent before it was saved; or `no_record`, the row
-    named by `restatement_seq` no record of a choice awaiting, as a selection stored by an
-    earlier build of the Front Desk names one."""
+    `standing` says whether the messages answered by the turn may confirm it: `sendable`; or
+    `before_record`, the message stored before the record or sent before it was saved."""
 
     selection: PendingSelection
-    standing: Literal["sendable", "before_record", "no_record"]
+    standing: Literal["sendable", "before_record"]
 
 
 # Why `confirm_selection` sent nothing, for its answer.
-Unsent = Literal["sent_already", "proposed", "nothing_held", "before_record", "no_record"]
+Unsent = Literal["sent_already", "proposed", "nothing_held", "before_record"]
+
+
+@dataclass
+class Changed:
+    """One change of the selection in a turn: a selection `sent`, or `replaced` by the choice
+    `by`, and the provider's id of the call making the change, in whose answer its record is
+    shown."""
+
+    change: Literal["sent", "replaced"]
+    choice: PendingSelection | Restated
+    by: Restated | None
+    call: str
 
 
 @dataclass
@@ -74,23 +86,21 @@ class Pending:
     `held` is the selection the turn may still send or replace: the one loaded (`Held`), one
     set in this turn (`Restated`), or None. `sent` holds the selection sent in this turn, by
     its trip's id, and `changes` each selection sent or replaced, in the order of the calls,
-    with the choice replacing it (None for one sent)."""
+    with the choice replacing it and the call making the change."""
 
     held: Held | Restated | None
     sent: dict[int, PendingSelection] = field(default_factory=dict)
-    changes: list[tuple[str, PendingSelection | Restated, Restated | None]] = field(
-        default_factory=list
-    )
+    changes: list[Changed] = field(default_factory=list)
 
-    def confirm(self, customer_id: int) -> OptionSelectionRequested | Unsent:
-        """`confirm_selection`: the request for the selection held, where it is the one loaded
-        and sendable; otherwise why nothing is sent."""
+    def confirm(self, customer_id: int, call: str) -> OptionSelectionRequested | Unsent:
+        """`confirm_selection`, in the call `call`: the request for the selection held, where it
+        is the one loaded and sendable; otherwise why nothing is sent."""
         held = self.held
         if isinstance(held, Held) and held.standing == "sendable":
             chosen = held.selection
             self.held = None
             self.sent[chosen.trip_id] = chosen
-            self.changes.append(("sent", chosen, None))
+            self.changes.append(Changed("sent", chosen, None, call))
             return OptionSelectionRequested(
                 trip_id=chosen.trip_id,
                 customer_id=customer_id,
@@ -120,19 +130,24 @@ class Pending:
         return held
 
     def propose(self, restated: Restated, taken: Held | None) -> None:
-        """`propose_selection` accepted, with the option named: it replaces the selection
-        `taken` out of the variable at the call's entry, or else one set in this turn."""
+        """`propose_selection` accepted, with the option named in the call `restated.call`: it
+        replaces the selection `taken` out of the variable at the call's entry, or else one set
+        in this turn."""
         replaced = taken.selection if taken is not None else self.held
         if replaced is not None:
-            self.changes.append(("replaced", replaced, restated))
+            self.changes.append(Changed("replaced", replaced, restated, restated.call))
         self.held = restated
 
 
 async def loaded(view: StateView, customer: Customer, own: dict) -> Held | None:
-    """The selection loaded with the `Customer`, and whether the turn's own message `own`, as
-    stored, may confirm it: the row named by `restatement_seq` is a record of a choice
-    awaiting, the message is stored after it, and its `created_at` is later than the record's.
-    A message stored before the record was written before it, whatever the two clocks read."""
+    """The selection loaded with the `Customer`, and whether the messages answered by the turn,
+    `own` (the first one's `seq` and the earliest `created_at` among them), may confirm it: the row
+    named by `restatement_seq` is a record of a choice awaiting, every message answered is stored
+    after it, and the earliest `created_at` is later than the record's. A message stored before
+    the record was written before it, whatever the two clocks read.
+
+    A selection naming a row that is no record of a choice awaiting raises: every selection
+    stored names one, as a volume of an earlier build is started anew."""
     selection = customer.pending_selection
     if selection is None:
         return None
@@ -143,7 +158,10 @@ async def loaded(view: StateView, customer: Customer, own: dict) -> Held | None:
         or record.get("kind") != "record"
         or record.get("record_type") != "choice_awaiting"
     ):
-        return Held(selection, "no_record")
+        raise ValueError(
+            f"the pending selection of customer {customer.customer_id} names row "
+            f"{selection.restatement_seq}, which is no record of a choice awaiting"
+        )
     later = datetime.fromisoformat(own["created_at"]) > datetime.fromisoformat(record["created_at"])
     after = own["seq"] > selection.restatement_seq and later
     return Held(selection, "sendable" if after else "before_record")
@@ -176,7 +194,7 @@ def ended(customer: Customer) -> dict:
     fields of the record of its ending (`later_entry`)."""
     held = customer.pending_selection
     customer.pending_selection = None
-    return records.choice_ended(held, "later_entry", awaiting_seq=held.restatement_seq, by=None)
+    return records.choice_ended(held, awaiting_seq=held.restatement_seq, by=None)
 
 
 def close(
@@ -189,23 +207,26 @@ def close(
     of the calls, a choice replaced with the choice replacing it, then the record of the choice
     awaiting for a selection set in this turn and held at its end, recorded as the `Customer`'s
     pending selection with that record's `seq`. `ids` holds the id of the request sent for each
-    trip, and `stage` stages one entry.
+    trip, and `stage` stages one entry, given first the provider's id of the call it was
+    written from.
 
     A selection loaded and left untouched by the tools, or taken out of the variable by a
     proposal refused, stays on the `Customer` here: the turn's first entry ends it (`stage`)."""
-    for change, choice, by in pending.changes:
-        if change == "sent":
+    for each in pending.changes:
+        choice = each.choice
+        if each.change == "sent":
             customer.pending_selection = None
-            stage(**records.choice_sent(choice, ids[choice.trip_id], choice.restatement_seq))
+            sent = records.choice_sent(choice, ids[choice.trip_id], choice.restatement_seq)
+            stage(each.call, **sent)
         elif isinstance(choice, PendingSelection):
             customer.pending_selection = None
             seq = choice.restatement_seq
-            stage(**records.choice_ended(choice, "replaced", awaiting_seq=seq, by=by))
+            stage(each.call, **records.choice_ended(choice, awaiting_seq=seq, by=each.by))
         else:
-            stage(**records.choice_ended(choice, "replaced", awaiting_seq=None, by=by))
+            stage(each.call, **records.choice_ended(choice, awaiting_seq=None, by=each.by))
     if isinstance(pending.held, Restated):
         set_now = pending.held
-        awaiting = stage(**records.choice_awaiting(set_now))
+        awaiting = stage(set_now.call, **records.choice_awaiting(set_now))
         customer.pending_selection = PendingSelection(
             trip_id=set_now.trip_id,
             proposal=set_now.proposal,

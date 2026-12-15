@@ -42,7 +42,7 @@ from facts import (
     wish,
     everything,
 )
-from front_desk import agent, records, selection
+from front_desk import agent, notifications, records, selection
 from front_desk.customer import PendingSelection
 from front_desk.messages import Message, Part, SentRequest
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -55,14 +55,20 @@ from travel_agency.event_types import (
 from travel_agency.events import customer
 from travel_agency.events.booking import (
     BrokenLimit,
+    ClarificationRequested,
+    ItineraryApproved,
     Party,
+    ProposalReady,
     ProposalRejectionRequested,
+    TripActionRefused,
     TripChangeRequested,
+    TripCreated,
     TripItinerary,
     TripRequested,
+    TripRequestRejected,
     Wish,
 )
-from travel_agency.events.destination import InspirationRequested
+from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.planning import (
     Alternative,
     FlightSegment,
@@ -71,7 +77,7 @@ from travel_agency.events.planning import (
     StayFare,
     StayWanted,
 )
-from travel_agency.events.support import SupportRequested
+from travel_agency.events.support import SupportRequested, SupportTicketResolved
 from trips_read import proposal, trip_read
 
 SENT = "customer.ChatFrontDeskSent"
@@ -314,7 +320,7 @@ def awaiting(option_held: TripItinerary) -> dict:
     """The record of the choice awaiting `option_held`."""
     restated = selection.Restated(
         trip_id=TRIP_ID, proposal=1, rank=option_held.rank, option=option_held,
-        at=datetime(2027, 2, 1, 9, 30, tzinfo=UTC),
+        at=datetime(2027, 2, 1, 9, 30, tzinfo=UTC), call="call-1",
     )  # fmt: skip
     return records.choice_awaiting(restated)
 
@@ -376,7 +382,7 @@ def record_holding_sentinel(where, model, cls, name, path):
         record = records.fact_received(changed, "event-1")
         return record, record["parts"], records.DESKS[type(model)], value
     restated = selection.Restated(
-        TRIP_ID, 1, changed.rank, changed, datetime(2027, 2, 1, tzinfo=UTC)
+        TRIP_ID, 1, changed.rank, changed, datetime(2027, 2, 1, tzinfo=UTC), call="call-1"
     )
     record = records.choice_awaiting(restated)
     return record, record["parts"], "booking_desk", value
@@ -459,7 +465,8 @@ def test_hostile_text_in_every_str_field_adds_no_line_to_codes_own(where, model)
             assert part.text.splitlines() == [part.text]
     assert Message.model_validate(
         {"customer_id": 1, "seq": 1, "created_at": datetime(2027, 2, 1, tzinfo=UTC),
-         "channel": "chat", "direction": "outbound", "correlation_id": "w", **forged}
+         "channel": "chat", "direction": "outbound", "correlation_id": "w",
+         "turn": None if where == "fact" else 1, **forged}
     )  # fmt: skip
 
 
@@ -495,21 +502,45 @@ async def test_a_record_of_a_fact_names_the_event_consumed(desk, fact):
                          "kind": "record"}  # fmt: skip
 
 
-REFERENCES = [
-    (trip_created(), REFERENCE),
-    (trip_request_rejected(), None),
-    (proposal_ready(), FIRST),
-    (clarification_requested(), REFERENCE),
-    (itinerary_approved(), FIRST),
-    (trip_action_refused(), REFERENCE),
-    (suggestion_pack_ready(), None),
-    (support_ticket_resolved(), REFERENCE),
-]
+# Each fact told, by its class, read from the classes of `notifications.DESKS`: a fact added
+# there and missing here fails the test below.
+REFERENCES = {
+    TripCreated: (trip_created(), REFERENCE),
+    TripRequestRejected: (trip_request_rejected(), None),
+    ProposalReady: (proposal_ready(), FIRST),
+    ClarificationRequested: (clarification_requested(), REFERENCE),
+    ItineraryApproved: (itinerary_approved(), FIRST),
+    TripActionRefused: (trip_action_refused(), REFERENCE),
+    SuggestionPackReady: (suggestion_pack_ready(), None),
+    SupportTicketResolved: (support_ticket_resolved(), REFERENCE),
+}
 
 
-@pytest.mark.parametrize("fact, named", REFERENCES, ids=lambda each: type(each).__name__)
-def test_a_record_of_a_fact_names_its_trip_or_proposal(fact, named):
-    assert records.fact_received(fact, "event-1")["reference"] == named
+@pytest.mark.parametrize("told", list(notifications.DESKS), ids=lambda cls: cls.__name__)
+def test_a_record_of_a_fact_names_its_trip_or_proposal_and_its_desk(told):
+    fact, named = REFERENCES[told]
+    record = records.fact_received(fact, "event-1")
+    assert record["reference"] == named
+    assert record["desk"] == notifications.DESKS[told]
+
+
+def test_a_fact_of_a_class_named_nowhere_names_no_reference_and_raises():
+    with pytest.raises(TypeError, match="ProposalRejectionRequested"):
+        records.reference_of(
+            ProposalRejectionRequested(trip_id=TRIP_ID, customer_id=ANNA, proposal=2, reason="x")
+        )
+
+
+def test_a_record_of_a_choice_ended_takes_its_cause_from_the_choice_replacing_it():
+    """The cause and the text are both read from `by`: a later entry where none replaces it."""
+    held = PendingSelection(trip_id=TRIP_ID, proposal=2, rank=3, restatement_seq=5)
+    later = records.choice_ended(held, awaiting_seq=5, by=None)
+    at = datetime(2027, 2, 1, tzinfo=UTC)
+    by = selection.Restated(TRIP_ID, 2, 1, option(1, the_picks()), at, call="call-1")
+    replaced = records.choice_ended(held, awaiting_seq=5, by=by)
+
+    assert later["cause"] == "later_entry" and "replaced" not in later["content"]
+    assert replaced["cause"] == "replaced" and "replaced by a newer choice" in replaced["content"]
 
 
 REFUSED = [
@@ -551,11 +582,14 @@ WRITERS = {
         "chosen": PendingSelection, "event_id": str, "awaiting_seq": int, "return": dict
     },
     "choice_ended": {
-        "choice": PendingSelection | selection.Restated, "cause": records.Cause,
-        "awaiting_seq": int | None, "by": selection.Restated | None, "return": dict
+        "choice": PendingSelection | selection.Restated, "awaiting_seq": int | None,
+        "by": selection.Restated | None, "return": dict
     },
-    "turn_failed": {"return": dict},
-    "sent_item": {"request": EventContract, "event_id": str, "taken": bool, "return": SentRequest},
+    "turn_failed": {"answers": list[int], "return": dict},
+    "sent_item": {
+        "request": EventContract, "kind": customer.RequestSent, "event_id": str,
+        "return": SentRequest
+    },
 }  # fmt: skip
 
 
@@ -576,31 +610,29 @@ def test_a_record_is_written_from_the_object_and_never_from_words():
     assert writers == WRITERS
 
 
-# Each request a staging tool sends, as the class's fields the item reads, and whether it was a
-# suggestion taken.
+# Each request a staging tool sends, as the class's fields the item reads, and its kind, as the
+# staging tool states it.
 STAGED = [
-    (TripRequested, {}, False),
-    (TripChangeRequested, {"trip_id": TRIP_ID}, False),
-    (TripChangeRequested, {"trip_id": TRIP_ID}, True),
-    (ProposalRejectionRequested, {"trip_id": TRIP_ID, "proposal": 1}, False),
-    (InspirationRequested, {}, False),
-    (SupportRequested, {"trip_id": TRIP_ID}, False),
+    (TripRequested, {}, "new_trip"),
+    (TripChangeRequested, {"trip_id": TRIP_ID}, "trip_change"),
+    (TripChangeRequested, {"trip_id": TRIP_ID}, "suggestion_taken"),
+    (ProposalRejectionRequested, {"trip_id": TRIP_ID, "proposal": 1}, "proposal_rejection"),
+    (InspirationRequested, {}, "ideas"),
+    (SupportRequested, {"trip_id": TRIP_ID}, "help"),
 ]
 
 
-@pytest.mark.parametrize("cls, fields, taken", STAGED)
-def test_each_request_sent_names_the_desk_of_its_request_in_the_shared_contracts(
-    cls, fields, taken
-):
-    item = records.sent_item(cls.model_construct(**fields), "event-1", taken)
-    assert customer.SENT_TO[item.request] == item.desk
+@pytest.mark.parametrize("cls, fields, kind", STAGED)
+def test_each_request_sent_names_the_desk_of_its_kind_in_the_shared_contracts(cls, fields, kind):
+    item = records.sent_item(cls.model_construct(**fields), kind, "event-1")
+    assert (item.request, customer.SENT_TO[kind]) == (kind, item.desk)
 
 
 def test_the_desk_of_a_request_sent_is_read_from_the_shared_contracts(monkeypatch):
     """One carrier of the desk of each request: the item reads it from `SENT_TO`, so a desk
     changed there is the item's desk."""
     monkeypatch.setitem(customer.SENT_TO, "new_trip", "support_desk")
-    item = records.sent_item(TripRequested.model_construct(), "event-1")
+    item = records.sent_item(TripRequested.model_construct(), "new_trip", "event-1")
     assert item.desk == "support_desk"
 
 
@@ -609,7 +641,7 @@ def test_the_front_desk_sets_every_pair_of_the_shared_contracts_and_their_values
     pair of it, and its item's two values are the shared ones."""
     set_here = {
         (item.request, item.desk)
-        for item in (records.sent_item(c.model_construct(**f), "event-1", t) for c, f, t in STAGED)
+        for item in (records.sent_item(c.model_construct(**f), k, "event-1") for c, f, k in STAGED)
     }
     assert set_here == set(customer.SENT_TO.items())
     assert SentRequest.model_fields["desk"].annotation == customer.Desk
@@ -650,7 +682,8 @@ async def test_a_record_of_a_choice_sent_names_the_request_published_by_its_acti
     assert record["content"] == (
         f"Passed on to the booking desk: your choice of option 1 of proposal {FIRST}."
     )
-    (words,) = [m for m in talking.messages(ANNA) if m["seq"] > record["seq"]]
+    made, words = [m for m in talking.messages(ANNA) if m["seq"] > record["seq"]]
+    assert made["kind"] == "run"
     assert (words["kind"], words["sent"]) == ("agent", [])
 
 
@@ -662,7 +695,8 @@ async def test_a_restating_turn_stores_the_record_of_the_choice_then_the_models_
     chosen = call("propose_selection", proposal_reference=FIRST, rank=2)
     await turn_of(talking, "Option 2, please.", chosen, id="chat-1", words="A fine choice.")
 
-    message, record, words = talking.messages(ANNA)
+    message, record, made, words = talking.messages(ANNA)
+    assert made["kind"] == "run"
     assert (record["kind"], record["record_type"]) == ("record", "choice_awaiting")
     assert (record["reference"], record["rank"], record.get("event_id")) == (FIRST, 2, None)
     assert record["content"].startswith(
@@ -681,8 +715,25 @@ async def test_a_turn_at_the_limit_stores_a_record_of_the_turn_failed_alone(talk
     message, record = talking.messages(ANNA)
     assert (record["kind"], record["record_type"]) == ("record", "turn_failed")
     assert "event_id" not in record and "reference" not in record
+    assert record["answers"] == [message["seq"]]
     (sent,) = talking.answered(talking.broker.of_type("customer.ChatCustomerReceived")[0].id)
     assert sent.data["kind"] == "record"
+
+
+@pytest.mark.parametrize(
+    "answers, text",
+    [
+        ([2], "Sorry, your message could not be handled this time, and nothing was passed on. "
+              "Please say it again."),
+        ([2, 3], "Sorry, your messages could not be handled this time, and nothing was passed "
+                 "on. Please say them again."),
+    ],
+    ids=["one message", "several messages"],
+)  # fmt: skip
+def test_the_record_of_a_turn_failed_speaks_of_the_messages_it_answers(answers, text):
+    """Its text is chosen by the number of messages answered, a field, so a backlog answered by
+    a turn at the limit is asked again whole."""
+    assert records.turn_failed(answers)["content"] == text
 
 
 # --- one event for each customer-facing row
@@ -703,10 +754,16 @@ async def test_one_chat_front_desk_sent_for_each_customer_facing_row_and_none_fo
 
     rows = talking.messages(ANNA)
     announced = sorted((e.data["seq"], e.data["kind"]) for e in talking.broker.of_type(SENT))
-    outbound = [(row["seq"], row["kind"]) for row in rows if row["direction"] == "outbound"]
+    outbound = [
+        (row["seq"], row["kind"])
+        for row in rows
+        if row["direction"] == "outbound" and row["kind"] != "run"
+    ]
     assert announced == outbound
-    assert [row["kind"] for row in rows] == ["customer", "record", "agent", "record", "record"]
-    assert [row.get("record_type") for row in rows[3:]] == ["choice_ended", "fact_received"]
+    assert [row["kind"] for row in rows] == [
+        "customer", "record", "run", "agent", "record", "record"
+    ]  # fmt: skip
+    assert [row.get("record_type") for row in rows[4:]] == ["choice_ended", "fact_received"]
     for event in talking.broker.of_type(SENT):
         (row,) = [row for row in rows if row["seq"] == event.data["seq"]]
         assert event.data["text"] == row["content"]
@@ -744,35 +801,6 @@ async def test_words_claiming_a_request_with_no_call_are_one_agent_row_with_no_s
     assert "record_type" not in row or row["record_type"] is None
     (received,) = talking.broker.of_type("customer.ChatCustomerReceived")
     assert [event.type for event in talking.answered(received.id)] == [SENT]
-
-
-# --- the model's view of a row with no kind
-
-
-def test_an_outbound_row_with_no_kind_is_never_the_models_own_response():
-    """A row stored before `kind` is a record of unknown writer for the model: the result of a
-    call of the agency's system, and never a response of its own; an inbound one is the
-    customer's words."""
-    at = "2027-02-01T09:00:00Z"
-    older = {"seq": 2, "created_at": at, "direction": "outbound", "content": "Passed on."}
-    asked = {"seq": 1, "created_at": at, "direction": "inbound", "content": "A refund."}
-    own = {"seq": 3, "created_at": at, "direction": "inbound", "content": "Thanks.",
-           "kind": "customer"}  # fmt: skip
-
-    earlier, said = agent.conversation([asked, older, own], 3)
-
-    assert said == "Thanks."
-    assert earlier[0].parts[0].content == "A refund."
-    texts = [
-        part.content
-        for message in earlier[1:]
-        for part in message.parts
-        if type(part).__name__ == "TextPart"
-    ]
-    assert texts == []
-    results = [part for message in earlier for part in message.parts
-               if type(part).__name__ == "ToolReturnPart"]  # fmt: skip
-    assert [(r.tool_name, r.content) for r in results] == [(agent.AGENCY_SYSTEM, "Passed on.")]
 
 
 def test_the_event_type_of_a_record_is_its_class_s_own():

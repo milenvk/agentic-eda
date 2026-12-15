@@ -5,8 +5,9 @@ seeded by the preparation step's own function and the view of the messages set a
 lifespan sets it, and the model turn left out, for the tests of storing and telling.
 `talking` runs the same with the model turn, its model the scripted one and its `TripsView`
 the stand-in. One `Clock` stands for the Front Desk's clock and times every event published
-by a test. `provider` serves the scripted model on a port of this machine, and `trips` stands
-in for the client of `TripsView`.
+by a test. `provider` serves the scripted model on a port of this machine, `silent` stands in
+for a provider accepting each request and never answering it, and `trips` stands in for the
+client of `TripsView`.
 
 The suite runs twice: with no database, and with PostgreSQL. A test marked `postgres` needs
 the database named by `STATE_STORE_URL`. Without the variable it is skipped; with it, every
@@ -14,6 +15,8 @@ one of them must run, and a skipped one fails the run.
 """
 
 import os
+import socketserver
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -132,6 +135,14 @@ class Desk:
         """The stored `Customer` and its version."""
         return await self.journal.state_store.load(customer_id)
 
+    async def answered_up_to(self, customer_id: int, seq: int) -> None:
+        """The `Customer`'s answered mark set at `seq`, as the turns answering the messages up to
+        it set it: a log written straight into the table holds no turn to set it."""
+        customers = self.journal.state_store
+        customer, version = await customers.load(customer_id)
+        marked = {**customer, "answered_seq": seq}
+        await customers.commit(customer_id, marked, version, f"answered-{customer_id}-{seq}")
+
     async def store_message(self, customer_id: int, **written) -> int:
         """A message written straight into the table, as no activation of this chapter writes
         it (an outbound mail of Chapter 5, for one), under the next `seq` of the `Customer`'s
@@ -240,6 +251,7 @@ def scripted_model(monkeypatch, provider) -> scripted.Server:
         "LLM_FALLBACK_MODEL",
         "LLM_TEMPERATURE",
         "LLM_REASONING_EFFORT",
+        "LLM_TIMEOUT_SECONDS",
         "PROMPT_VERSION",
     ):
         monkeypatch.delenv(name, raising=False)
@@ -248,6 +260,45 @@ def scripted_model(monkeypatch, provider) -> scripted.Server:
     monkeypatch.setenv("OPENAI_API_KEY", "scripted")
     scripted.script()
     return provider
+
+
+class Silent(socketserver.ThreadingTCPServer):
+    """A provider stand-in on a port of this machine: it accepts each connection, reads what it
+    is sent, and never answers, as a provider stalling on a request does. `requests` counts the
+    connections taken, one for each attempt of a call."""
+
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self) -> None:
+        self.requests = 0
+        self.closed = threading.Event()
+
+        class Stalling(socketserver.BaseRequestHandler):
+            def handle(handler) -> None:
+                self.requests += 1
+                handler.request.settimeout(0.1)
+                while not self.closed.is_set():
+                    try:
+                        if not handler.request.recv(65536):
+                            return  # the client gave up and closed the connection
+                    except TimeoutError:
+                        continue
+
+        super().__init__(("127.0.0.1", 0), Stalling)
+        self.base = f"http://127.0.0.1:{self.server_address[1]}"
+
+
+@pytest.fixture
+def silent():
+    """A provider that never answers, served for one test."""
+    server = Silent()
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    yield server
+    server.closed.set()
+    server.shutdown()
+    server.server_close()
 
 
 @pytest.fixture

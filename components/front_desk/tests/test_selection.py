@@ -10,13 +10,14 @@ later activation follows its record. Each test counts the selections published:
   another subject or a turn at the limit between the record and "yes"; a second "yes"; a "yes"
   delivered again; a "yes" whose time is not later than the record's, or stored before it; a
   call of `propose_selection` refused for each reason, then a confirmation;
-- the table of transitions inside one turn, over every sequence of up to three calls from four
+- the table of transitions inside one turn, over every sequence of up to three calls from three
   starts, with no model of its own; the state across turns, over every sequence of up to five
   steps, the invariants read after every prefix;
 - the classes of two choices in one message, of a choice replaced by the same option, of each
   kind of later entry, and of each kind of entry by whether it faces the customer; the one
   place of construction of the request; a fact committing during a confirming turn, in memory and on
-  PostgreSQL; a refused commit; a selection stored by the build before the log's kinds;
+  PostgreSQL; a refused commit; a selection naming no record of a choice awaiting, as the build
+  before the log's kinds stored it, fails its turn;
 - a restating turn stores the record of the choice awaiting, then the model's words, holding a
   `sent` item for each request staged beside it, in the order of the calls;
 - beside them: a reference of another customer's proposal, or of no proposal, records nothing;
@@ -31,6 +32,7 @@ later activation follows its record. Each test counts the selections published:
 
 import ast
 import itertools
+import json
 import typing
 from collections import Counter
 from contextlib import asynccontextmanager
@@ -38,17 +40,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Literal
 from uuid import uuid4
 
 import pytest
 import scripted
-from pydantic import model_validator
 from agentic_eda import connect
 from agentic_eda.activator import Activation
+from agentic_eda.envelope import ContextAttributes
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_state_view import InMemoryStateView
-from agentic_eda.publishing import derived_id, publish_fact
+from agentic_eda.publishing import derived_id
 from conftest import ANNA, DAVID, SOURCE, Clock, Desk, committed_meanwhile, iso
 from facts import (
     TRIP_ID,
@@ -78,6 +79,7 @@ from front_desk import trips as shown_trips
 from front_desk import app as served
 from front_desk.customer import SEEDED, Customer, PendingSelection
 from front_desk.messages import Message, joined
+from pydantic_ai.usage import RunUsage
 from scripted import call
 from travel_agency.events.booking import (
     OptionSelectionRequested,
@@ -103,13 +105,19 @@ OPTION_1 = option(1, the_picks())
 OPTION_2 = option(2, varied_picks(), label="Most flexible", rationale="Free cancellation.")
 MODEL_WORDS = "Here is the option again: please confirm it."  # sent after code's restatement
 
-# `confirm_selection`'s answer with no selection awaiting, kept as a sentence until the tools
-# answer in fields.
-NOTHING_HELD = (
-    "No selection awaits the customer's confirmation, so nothing was passed on. Where the "
-    "customer chooses an option, call propose_selection with the proposal's reference and the "
-    "option's rank: the customer confirms it in the next message."
-)
+# `confirm_selection`'s answer with no selection awaiting.
+NOTHING_HELD = {"outcome": "nothing_held"}
+
+
+def option_of(proposal: str, rank: int) -> dict:
+    """An option as the selection tools' answers name it."""
+    return {"proposal": proposal, "rank": rank}
+
+
+def unchanged(called: dict, sent: dict) -> dict:
+    """`propose_selection`'s answer for a trip whose choice was sent in this turn."""
+    return {"selection": "unchanged", "called": called, "sent": sent}
+
 
 CLOSING = (
     "Answer yes in your next message to pass this choice on to the booking desk. This choice "
@@ -154,9 +162,10 @@ async def turn(
 ) -> list:
     """One message of Anna's: the scripted model calls the tools given in one response, then
     answers with `MODEL_WORDS`; with no call, it answers with them at once. A turn run again
-    after its commit is refused calls them again, in each of its `runs`. Returns the tools'
-    answers, in order, as the model read them."""
-    rules = [scripted.answers(*calls, last_contains=[said], times=runs)] if calls else []
+    after its commit is refused calls them again, in each of its `runs`, on the turn's opening
+    request: the message, and after it a fact stored meanwhile at its place in the log.
+    Returns the tools' answers, in order, as the model read them."""
+    rules = [scripted.answers(*calls, **scripted.opening(said), times=runs)] if calls else []
     scripted.script(*rules, scripted.says(MODEL_WORDS, times=None))
     await talking.say(ANNA, said, id, at=at)
     await talking.settled()
@@ -237,14 +246,16 @@ async def test_1_a_selection_proposed_and_confirmed_in_the_next_message_sends_on
     (restated,) = await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
 
     assert restated == {
-        "restated": f"Option 1 of proposal {FIRST} is restated to the customer by code, as this "
-        "turn's reply in place of yours. The customer confirms it in the next message, and the "
-        "choice is not passed on before then. End the turn with a short reply."
+        "selection": "set",
+        "proposal": FIRST,
+        "rank": 1,
+        "confirmed_by": "a_later_message",
     }
-    restatement, words = talking.messages(ANNA)[1:]
+    restatement, made, words = talking.messages(ANNA)[1:]
     assert (restatement["seq"], restatement["record_type"]) == (2, "choice_awaiting")
     assert restatement["content"] == RESTATED_1
-    assert (words["seq"], words["kind"], words["content"]) == (3, "agent", MODEL_WORDS)
+    assert (made["seq"], made["kind"]) == (3, "run")
+    assert (words["seq"], words["kind"], words["content"]) == (4, "agent", MODEL_WORDS)
     told = [(e.data["text"], e.data["kind"]) for e in talking.broker.of_type(SENT)]
     assert told == [(RESTATED_1, "record"), (MODEL_WORDS, "agent")]
     assert await pending(talking) == held(1, 2)
@@ -255,8 +266,14 @@ async def test_1_a_selection_proposed_and_confirmed_in_the_next_message_sends_on
     (selected,) = selections(talking)
     assert selected.data == {"trip_id": TRIP_ID, "customer_id": ANNA, "proposal": 1, "rank": 1}
     assert selected.id == derived_id(SOURCE, received("chat-2"), SELECTED, 0)
-    assert "passed_on" in answer
-    chosen = talking.messages(ANNA)[4]
+    assert answer == {
+        "outcome": "sent",
+        "sent_to": "booking_desk",
+        "proposal": FIRST,
+        "rank": 1,
+        "next": "selection_recorded_or_refused",
+    }
+    chosen = talking.messages(ANNA)[5]
     assert (chosen["record_type"], chosen["content"], chosen["awaiting_seq"]) == (
         "choice_sent",
         CHOSEN_1,
@@ -266,42 +283,49 @@ async def test_1_a_selection_proposed_and_confirmed_in_the_next_message_sends_on
     assert await pending(talking) is None
 
 
-async def test_the_next_window_shows_the_restatement_and_the_choice_as_results_of_their_calls(
+async def test_the_next_window_shows_each_record_of_a_choice_in_the_answer_of_its_call(
     talking, trips
 ):
-    """The record of the choice awaiting is the result of the call of `propose_selection`, and
-    the record of the choice sent the result of the call of `confirm_selection`, each built from
-    the record's fields: no response of the model's holds either text, so the history shows the
-    model calling `confirm_selection`, never writing a record."""
+    """The record of the choice awaiting is shown in the answer of the call of
+    `propose_selection`, and the record of the choice sent in the answer of the call of
+    `confirm_selection`, each call as the model made it: no response of the model's holds
+    either text, and neither record stands anywhere else, so the history shows the model
+    calling `confirm_selection`, never writing a record."""
     trips.add(ANNA, TRIP_ID, a_trip())
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
     await turn(talking, "Yes, please.", "chat-2", CONFIRM)
     await turn(talking, "Thanks.", "chat-3")
 
-    restatement, chosen = talking.messages(ANNA)[1], talking.messages(ANNA)[4]
+    rows = talking.messages(ANNA)
+    restatement, chosen = rows[1], rows[5]
     assert (restatement["record_type"], restatement["reference"], restatement["rank"]) == (
         "choice_awaiting",
         FIRST,
         1,
     )
     assert (chosen["record_type"], chosen["content"]) == ("choice_sent", CHOSEN_1)
-    assert talking.messages(ANNA)[5]["content"] == MODEL_WORDS
     messages = scripted.requests()[-1]["messages"][1:]  # after the instructions
     shown = [
-        (m["role"], m.get("content"), [c["function"]["name"] for c in m.get("tool_calls") or []])
+        (m["role"], m.get("content") if m["role"] != "tool" else None,
+         [c["function"]["name"] for c in m.get("tool_calls") or []])
         for m in messages
-    ]
+    ]  # fmt: skip
     assert shown == [
         ("user", f"Take option 1 of {FIRST}.", []),
         ("assistant", None, ["propose_selection"]),
-        ("tool", RESTATED_1, []),
+        ("tool", None, []),
         ("assistant", MODEL_WORDS, []),
         ("user", "Yes, please.", []),
         ("assistant", None, ["confirm_selection"]),
-        ("tool", CHOSEN_1, []),
+        ("tool", None, []),
         ("assistant", MODEL_WORDS, []),
         ("user", "Thanks.", []),
     ]
+    restated, sent = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+    assert restated["records"] == [{"record_type": "choice_awaiting", "text": RESTATED_1}]
+    assert restated["selection"] == "set"
+    assert sent["records"] == [{"record_type": "choice_sent", "text": CHOSEN_1}]
+    assert sent["outcome"] == "sent"
     assert messages[1]["tool_calls"][0]["function"]["arguments"] == (
         f'{{"proposal_reference":"{FIRST}","rank":1}}'
     )
@@ -318,8 +342,12 @@ async def test_both_tools_in_one_turn_propose_first_send_none(talking, trips):
     )
 
     assert selections(talking) == []
-    assert "restated" in restated
-    assert refused["error"].startswith("propose_selection was called in this turn")
+    assert restated["selection"] == "set"
+    assert refused == {
+        "outcome": "proposed_in_this_turn",
+        "left": None,
+        "awaiting": option_of(FIRST, 2),
+    }
     assert await pending(talking) == held(2, 2)
     assert last_restated(talking).startswith(
         f"Please confirm your choice: option 2 of proposal {FIRST}."
@@ -337,14 +365,18 @@ async def test_a_held_selection_then_one_turn_proposing_another_and_confirming_s
         talking, "Rather option 2, yes, book it.", "chat-2", propose(2), CONFIRM
     )
 
-    assert refused["error"].startswith("propose_selection was called in this turn")
+    assert refused == {
+        "outcome": "proposed_in_this_turn",
+        "left": option_of(FIRST, 1),
+        "awaiting": option_of(FIRST, 2),
+    }
     assert selections(talking) == []
     assert the_records(talking, after=3) == [
         ("choice_ended", "replaced", 2),
         ("choice_awaiting", None, None),
     ]
-    assert talking.messages(ANNA)[4]["content"] == ended_text(1, replaced=True)
-    assert await pending(talking) == held(2, 6)
+    assert talking.messages(ANNA)[5]["content"] == ended_text(1, replaced=True)
+    assert await pending(talking) == held(2, 7)
     assert last_restated(talking).startswith(
         f"Please confirm your choice: option 2 of proposal {FIRST}."
     )
@@ -363,13 +395,10 @@ async def test_a_held_selection_then_one_turn_confirming_and_proposing_another_s
 
     (selected,) = selections(talking)
     assert (selected.data["proposal"], selected.data["rank"]) == (1, 1)
-    assert "passed_on" in confirmed
-    assert again == {
-        "passed_on_already": f"Option 1 of proposal {FIRST} is passed on to the booking desk in "
-        "this turn already, so it is not restated."
-    }
-    chosen, words = talking.messages(ANNA)[-2:]
-    assert (chosen["seq"], chosen["record_type"], chosen["content"]) == (5, "choice_sent", CHOSEN_1)
+    assert confirmed["outcome"] == "sent"
+    assert again == unchanged(option_of(FIRST, 2), option_of(FIRST, 1))
+    chosen, _, words = talking.messages(ANNA)[-3:]
+    assert (chosen["seq"], chosen["record_type"], chosen["content"]) == (6, "choice_sent", CHOSEN_1)
     assert chosen["event_id"] == selected.id
     assert (words["kind"], words["sent"]) == ("agent", [])
     assert await pending(talking) is None
@@ -383,13 +412,13 @@ async def test_a_turn_confirming_then_proposing_an_option_of_another_trip_sets_i
         talking, "Yes, and option 1 of the other.", "chat-2", CONFIRM, propose(1, OTHER_FIRST)
     )
 
-    assert "passed_on" in confirmed and "restated" in restated
+    assert (confirmed["outcome"], restated["selection"]) == ("sent", "set")
     assert len(selections(talking)) == 1
     assert the_records(talking, after=4) == [
         ("choice_sent", None, 2),
         ("choice_awaiting", None, None),
     ]
-    assert await pending(talking) == {**held(1, 6), "trip_id": OTHER}
+    assert await pending(talking) == {**held(1, 7), "trip_id": OTHER}
 
 
 async def test_a_fact_told_between_the_restatement_and_yes_ends_the_choice(talking, trips):
@@ -400,7 +429,7 @@ async def test_a_fact_told_between_the_restatement_and_yes_ends_the_choice(talki
     await talking.tell(support_ticket_resolved(), id="fact-1", correlation="chat-1")
     await talking.settled()
 
-    ending, told = talking.messages(ANNA)[3:]
+    ending, told = talking.messages(ANNA)[4:]
     assert (ending["record_type"], ending["cause"], ending["awaiting_seq"]) == (
         "choice_ended",
         "later_entry",
@@ -408,13 +437,13 @@ async def test_a_fact_told_between_the_restatement_and_yes_ends_the_choice(talki
     )
     assert (ending["reference"], ending["content"]) == (FIRST, ended_text(1))
     assert told["record_type"] == "fact_received"
-    assert [e.data["seq"] for e in talking.answered("fact-1")] == [4, 5]
+    assert [e.data["seq"] for e in talking.answered("fact-1")] == [5, 6]
     assert await pending(talking) is None
 
     (answer,) = await turn(talking, "Yes, please.", "chat-2", CONFIRM)
 
     assert selections(talking) == []
-    assert answer["error"].startswith("No selection awaits the customer's confirmation")
+    assert answer == NOTHING_HELD
 
 
 async def test_a_turn_on_another_subject_ends_the_choice_and_a_yes_after_it_sends_none(
@@ -425,15 +454,15 @@ async def test_a_turn_on_another_subject_ends_the_choice_and_a_yes_after_it_send
     await turn(talking, "Is breakfast included?", "chat-2")
 
     assert the_records(talking, after=3) == [("choice_ended", "later_entry", 2)]
-    ending, words = talking.messages(ANNA)[4:]
-    assert (ending["seq"], words["seq"], words["kind"]) == (5, 6, "agent")
+    ending, words = talking.messages(ANNA)[5:]
+    assert (ending["seq"], words["seq"], words["kind"]) == (6, 7, "agent")
     assert await pending(talking) is None
 
     (answer,) = await turn(talking, "Yes, please.", "chat-3", CONFIRM)
 
     assert selections(talking) == []
-    assert "error" in answer
-    assert the_records(talking, after=6) == []
+    assert answer == NOTHING_HELD
+    assert the_records(talking, after=7) == []
 
 
 async def test_a_second_yes_sends_none(talking, trips):
@@ -444,7 +473,7 @@ async def test_a_second_yes_sends_none(talking, trips):
 
     (selected,) = selections(talking)
     assert selected.id == derived_id(SOURCE, received("chat-2"), SELECTED, 0)
-    assert "error" in answer
+    assert answer == NOTHING_HELD
     assert await pending(talking) is None
 
 
@@ -470,7 +499,7 @@ async def test_a_yes_delivered_again_sends_one_under_one_id(talking, trips):
     (selected,) = selections(talking)
     assert selected.id == derived_id(SOURCE, received("chat-2"), SELECTED, 0)
     assert len(scripted.requests()) == requests
-    assert len(talking.messages(ANNA)) == 6
+    assert len(talking.messages(ANNA)) == 8
 
 
 @pytest.mark.parametrize("before", [timedelta(seconds=1), timedelta(0)])
@@ -486,12 +515,9 @@ async def test_a_yes_whose_time_is_not_later_than_the_record_sends_none_and_ends
 
     (answer,) = await turn(talking, "Yes, please.", "chat-2", CONFIRM, at=restated_at - before)
 
-    assert talking.messages(ANNA)[3]["created_at"] == iso(restated_at - before)
+    assert talking.messages(ANNA)[4]["created_at"] == iso(restated_at - before)
     assert selections(talking) == []
-    assert answer["error"].startswith(
-        f"The customer's message was sent before the restatement of option 1 of proposal {FIRST} "
-        "was saved"
-    )
+    assert answer == {"outcome": "before_record", "held": option_of(FIRST, 1)}
     assert the_records(talking, after=4) == [("choice_ended", "later_entry", 2)]
     assert await pending(talking) is None
 
@@ -507,36 +533,80 @@ async def test_a_yes_a_second_after_the_record_sends_one(talking, trips):
     assert selected.data == {"trip_id": TRIP_ID, "customer_id": ANNA, "proposal": 1, "rank": 2}
 
 
-async def test_a_yes_stored_before_the_record_confirms_nothing_whatever_the_clocks(talking, trips):
-    """Design 06's case of "take option 1" and "yes" stored before the first is handled, with
-    the chat channel's clock 30 seconds ahead of the Front Desk's: the "yes" was sent after the
-    record was saved by the two clocks, and was stored before it, so it confirms nothing, and
-    its turn's words end the choice."""
+async def test_a_choice_and_a_yes_stored_before_either_is_handled_are_one_turn_sending_nothing(
+    talking, trips
+):
+    """Design 06's case of "take option 1" and "yes" stored before the first is handled: one
+    turn answers both, and a choice set in a turn waits for the customer's next message, so
+    the yes in the same turn confirms nothing; the choice awaits."""
     trips.add(ANNA, TRIP_ID, a_trip())
     scripted.script(
-        scripted.answers(propose(1), last_contains=["Take option 1"]),
-        scripted.answers(CONFIRM, last_contains=["Yes, please."]),
+        scripted.answers(propose(1), CONFIRM, contains=["Take option 1", "Yes, please."]),
         scripted.says(MODEL_WORDS, times=None),
     )
-    ahead = talking.clock.now() + timedelta(seconds=30)
-    await talking.say(ANNA, f"Take option 1 of {FIRST}.", "chat-1", at=ahead)
-    await talking.say(ANNA, "Yes, please.", "chat-2", at=ahead + timedelta(seconds=1))
+    await talking.say(ANNA, f"Take option 1 of {FIRST}.", "chat-1")
+    await talking.say(ANNA, "Yes, please.", "chat-2")
     await talking.settled()
 
-    messages = talking.messages(ANNA)
-    assert [(m["seq"], m["kind"], m.get("record_type")) for m in messages] == [
+    assert [(m["seq"], m["kind"], m.get("record_type")) for m in talking.messages(ANNA)] == [
         (1, "customer", None),
         (2, "customer", None),
         (3, "record", "choice_awaiting"),
-        (4, "agent", None),
-        (5, "record", "choice_ended"),
-        (6, "agent", None),
+        (4, "run", None),
+        (5, "agent", None),
     ]
-    assert messages[1]["created_at"] > messages[2]["created_at"]  # the "yes" is later by time
-    (refused,) = scripted.tool_answers(scripted.requests()[-1])
-    assert "before" in refused["error"]
+    restated, refused = scripted.tool_answers(scripted.requests()[-1])
+    assert restated["selection"] == "set"
+    assert refused["outcome"] == "proposed_in_this_turn"
     assert selections(talking) == []
-    assert await pending(talking) is None
+    assert await pending(talking) == held(1, 3)
+
+
+async def test_a_yes_then_another_option_in_one_burst_sends_nothing_for_the_first(talking, trips):
+    """Option 1 awaits; the customer writes "yes", then "wait, no, option 2", both stored before
+    the turn runs: one turn reads both, and nothing is sent for option 1."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
+    scripted.script(
+        scripted.answers(propose(2), contains=["Yes, please.", "Wait, no, option 2."]),
+        scripted.says(MODEL_WORDS, times=None),
+    )
+    await talking.say(ANNA, "Yes, please.", "chat-2")
+    await talking.say(ANNA, "Wait, no, option 2.", "chat-3")
+    await talking.settled()
+
+    (first,) = [r for r in scripted.requests() if r["messages"][-1]["role"] == "user"]
+    assert [m["content"] for m in first["messages"] if m["role"] == "user"][-2:] == [
+        "Yes, please.",
+        "Wait, no, option 2.",
+    ]
+    assert selections(talking) == []
+    assert await pending(talking) == held(2, 8)
+    assert the_records(talking, after=6) == [
+        ("choice_ended", "replaced", 2),
+        ("choice_awaiting", None, None),
+    ]
+
+
+async def test_a_held_choice_is_sent_only_where_every_message_answered_came_after_its_record(
+    talking, trips
+):
+    """Two messages answered by one turn, the first sent a second before the record of the
+    choice awaiting was saved, the second after it: the selection loaded is not sendable."""
+    trips.add(ANNA, TRIP_ID, a_trip())
+    await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
+    saved = datetime.fromisoformat(talking.messages(ANNA)[1]["created_at"])
+    scripted.script(
+        scripted.answers(CONFIRM, contains=["Yes, please.", "Go ahead."]),
+        scripted.says(MODEL_WORDS, times=None),
+    )
+    await talking.say(ANNA, "Yes, please.", "chat-2", at=saved - timedelta(seconds=1))
+    await talking.say(ANNA, "Go ahead.", "chat-3")
+    await talking.settled()
+
+    (refused,) = scripted.tool_answers(scripted.requests()[-1])
+    assert refused == {"outcome": "before_record", "held": option_of(FIRST, 1)}
+    assert selections(talking) == []
 
 
 async def test_after_a_turn_at_the_limit_the_choice_is_ended_and_named_again_it_confirms_once(
@@ -560,7 +630,7 @@ async def test_after_a_turn_at_the_limit_the_choice_is_ended_and_named_again_it_
     assert await pending(talking) is None
 
     (answer,) = await turn(talking, "Yes, again.", "chat-3", CONFIRM)
-    assert answer["error"].startswith("No selection awaits the customer's confirmation")
+    assert answer == NOTHING_HELD
     await turn(talking, f"Option 1 of {FIRST}, then.", "chat-4", propose(1))
     assert last_restated(talking) == RESTATED_1
     await turn(talking, "Yes, please.", "chat-5", CONFIRM)
@@ -570,18 +640,19 @@ async def test_after_a_turn_at_the_limit_the_choice_is_ended_and_named_again_it_
 
 
 async def test_no_answer_of_a_confirm_then_a_propose_of_that_option_is_an_error(talking, trips):
-    """The prompt reads an answer under "error" as nothing passed on: after `confirm_selection`,
-    `propose_selection` of the option confirmed answers under another key, and so does a second
-    `confirm_selection`."""
+    """After `confirm_selection`, `propose_selection` of the option confirmed answers that the
+    selection is unchanged, naming both options, and a second `confirm_selection` that it was
+    sent already: no answer is an error."""
     trips.add(ANNA, TRIP_ID, a_trip())
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
     answers = await turn(talking, "Yes, please.", "chat-2", CONFIRM, propose(1), CONFIRM)
 
-    assert [list(answer) for answer in answers] == [
-        ["passed_on"],
-        ["passed_on_already"],
-        ["passed_on_already"],
+    assert [answer.get("outcome", answer.get("selection")) for answer in answers] == [
+        "sent",
+        "unchanged",
+        "sent_already",
     ]
+    assert not any("error" in answer for answer in answers)
     assert len(selections(talking)) == 1
 
 
@@ -595,12 +666,9 @@ async def test_a_turn_confirming_then_proposing_the_option_confirmed_restates_no
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
     confirmed, again = await turn(talking, "Yes, please.", "chat-2", CONFIRM, propose(1))
 
-    assert "passed_on" in confirmed
-    assert again == {
-        "passed_on_already": f"Option 1 of proposal {FIRST} is passed on to the booking desk in "
-        "this turn already, so it is not restated."
-    }
-    chosen, words = talking.messages(ANNA)[-2:]
+    assert confirmed["outcome"] == "sent"
+    assert again == unchanged(option_of(FIRST, 1), option_of(FIRST, 1))
+    chosen, _, words = talking.messages(ANNA)[-3:]
     assert (chosen["record_type"], chosen["content"]) == ("choice_sent", CHOSEN_1)
     assert (words["content"], words["sent"]) == (MODEL_WORDS, [])
     assert [m.get("record_type") for m in talking.messages(ANNA)].count("choice_awaiting") == 1
@@ -608,7 +676,7 @@ async def test_a_turn_confirming_then_proposing_the_option_confirmed_restates_no
 
     (answer,) = await turn(talking, "Yes.", "chat-3", CONFIRM)
 
-    assert "error" in answer
+    assert answer == NOTHING_HELD
     (selected,) = selections(talking)
     assert selected.id == derived_id(SOURCE, received("chat-2"), SELECTED, 0)
 
@@ -624,11 +692,8 @@ async def test_a_turn_confirming_then_proposing_an_option_of_another_proposal_of
     second = propose(1, f"{REFERENCE}-2")
     confirmed, again = await turn(talking, "Yes, and that of -2.", "chat-2", CONFIRM, second)
 
-    assert "passed_on" in confirmed
-    assert again == {
-        "passed_on_already": f"Option 1 of proposal {FIRST} is passed on to the booking desk in "
-        "this turn already, so it is not restated."
-    }
+    assert confirmed["outcome"] == "sent"
+    assert again == unchanged(option_of(f"{REFERENCE}-2", 1), option_of(FIRST, 1))
     assert the_records(talking, after=4) == [("choice_sent", None, 2)]
     assert await pending(talking) is None
 
@@ -637,17 +702,27 @@ DAVIDS = 5121  # a trip of David's
 DAVIDS_FIRST = f"{trip_reference(DAVIDS)}-1"
 
 # Every way a call of `propose_selection` is refused, with a selection held: the calls before
-# it in the turn, the call refused, the key of its answer, and the failure of every read of
+# it in the turn, the call refused, the keys of its answer, and the failure of every read of
 # `TripsView` set for the turn, if any. A trip sent in this turn is the one way with the
 # selection held sent first: the call after it is refused with the selection out of `S` already.
 REFUSALS = {
-    "no such proposal": ((), propose(1, f"{REFERENCE}-3"), "error", None),
-    "no such option": ((), propose(9), "error", None),
-    "no proposal reference": ((), propose(1, "option one"), "error", None),
-    "another customer's proposal": ((), propose(1, DAVIDS_FIRST), "error", None),
-    "a read timed out": ((), propose(1), "error", TimeoutError()),
-    "a read failed": ((), propose(1), "error", shown_trips.Unread("the store is not reachable")),
-    "a trip sent in this turn": ((CONFIRM,), propose(2), "passed_on_already", None),
+    "no such proposal": ((), propose(1, f"{REFERENCE}-3"), ("cause", "error", "left"), None),
+    "no such option": ((), propose(9), ("cause", "error", "left"), None),
+    "no proposal reference": ((), propose(1, "option one"), ("cause", "error", "left"), None),
+    "another customer's proposal": (
+        (),
+        propose(1, DAVIDS_FIRST),
+        ("cause", "error", "left"),
+        None,
+    ),
+    "a read timed out": ((), propose(1), ("cause", "error", "left"), TimeoutError()),
+    "a read failed": (
+        (),
+        propose(1),
+        ("cause", "error", "left"),
+        shown_trips.Unread("the store is not reachable"),
+    ),
+    "a trip sent in this turn": ((CONFIRM,), propose(2), ("selection", "called", "sent"), None),
 }
 
 
@@ -667,8 +742,10 @@ async def test_a_turn_calling_propose_selection_confirms_nothing_though_the_call
         talking, "Yes, or another one.", "chat-2", *before, refused_call, CONFIRM
     )
 
-    assert list(refused) == [key]
-    assert "passed_on" not in confirmed
+    assert list(refused) == list(key)
+    if "left" in key:
+        assert refused["left"] == option_of(FIRST, 1)
+    assert confirmed["outcome"] != "sent"
     assert len(selections(talking)) == len(before)
     ending = [("choice_sent", None, 2)] if before else [("choice_ended", "later_entry", 2)]
     assert the_records(talking, after=4) == ending
@@ -678,7 +755,8 @@ async def test_a_turn_calling_propose_selection_confirms_nothing_though_the_call
 async def test_a_message_stored_before_the_record_or_sent_before_it_was_saved_confirms_nothing():
     """The state's comparison: the turn's own message stored before the record of the choice
     awaiting confirms nothing, whatever its time; stored after it, the times decide. A row
-    named by the selection that is no record of a choice awaiting confirms nothing."""
+    named by the selection that is no record of a choice awaiting raises: every selection
+    stored names one, as an earlier volume is started anew."""
     held_one = PendingSelection(trip_id=TRIP_ID, proposal=1, rank=1, restatement_seq=3)
     customer = Customer(**{**SEEDED[0].model_dump(), "pending_selection": held_one})
     record = {"seq": 3, "kind": "record", "record_type": "choice_awaiting"}
@@ -694,9 +772,11 @@ async def test_a_message_stored_before_the_record_or_sent_before_it_was_saved_co
     assert await standing(record, 4, saved) == "before_record"
     assert await standing(record, 4, "2027-02-01T09:29:59Z") == "before_record"
     old_row = {"seq": 3, "direction": "outbound", "content": RESTATED_1}
-    assert await standing(old_row, 4, "2027-02-01T09:31:00Z") == "no_record"
+    with pytest.raises(ValueError, match="no record of a choice awaiting"):
+        await standing(old_row, 4, "2027-02-01T09:31:00Z")
     awaiting_not = {**record, "record_type": "fact_received"}
-    assert await standing(awaiting_not, 4, "2027-02-01T09:31:00Z") == "no_record"
+    with pytest.raises(ValueError, match="no record of a choice awaiting"):
+        await standing(awaiting_not, 4, "2027-02-01T09:31:00Z")
 
 
 class Rows:
@@ -719,11 +799,8 @@ async def test_confirm_selection_called_twice_in_one_turn_sends_one(talking, tri
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1))
     confirmed, again = await turn(talking, "Yes, please.", "chat-2", CONFIRM, CONFIRM)
 
-    assert "passed_on" in confirmed
-    assert again == {
-        "passed_on_already": "The selection is passed on in this turn already: nothing more was."
-    }
-    assert "error" not in again
+    assert confirmed["outcome"] == "sent"
+    assert again == {"outcome": "sent_already", "sent": option_of(FIRST, 1)}
     assert len(selections(talking)) == 1
 
 
@@ -749,7 +826,7 @@ CALLS = {
 }
 NAMED = {"own": (TRIP_ID, 1, 1), "other": (TRIP_ID, 1, 2), "trip": (OTHER, 1, 1)}
 SEQUENCES = [calls for length in (1, 2, 3) for calls in itertools.product(ALPHABET, repeat=length)]
-STARTS = ("nothing", "sendable", "before_record", "no_record")
+STARTS = ("nothing", "sendable", "before_record")
 
 
 def by_the_table(start: str, calls: tuple) -> dict:
@@ -807,52 +884,12 @@ CHOSEN = f"Take option 1 of {FIRST}."
 async def started(talking, start: str) -> int:
     """Anna's conversation brought to the start, and the `seq` of the row restating the option
     loaded, if any: with nothing held; the option restated, the turn's message to come after
-    its record; or the selection held under a row of an earlier build. From the start
-    `before_record` the caller says the two messages, the turn's own stored before the
-    restating turn runs."""
-    if start == "sendable":
+    its record (`sendable`), or to be sent, by its channel's time, before the record was saved
+    (`before_record`, the caller timing it)."""
+    if start in ("sendable", "before_record"):
         await turn(talking, CHOSEN, "chat-1", propose(1))
         return 2
-    if start == "no_record":
-        return await earlier_build(talking, said=[CHOSEN])
-    return 3 if start == "before_record" else 0
-
-
-async def earlier_build(talking, said: list[str], restated_after: int | None = None) -> int:
-    """Anna's messages `said` and a restatement of option 1, as the build before the log's kinds
-    stored them: rows with no `kind`, the restatement one outbound row of code's text in
-    `code_parts`, and the `Customer`'s pending selection naming its `seq`. The restatement is
-    stored after the first `restated_after` messages (all by default). Returns its `seq`."""
-    restated_after = len(said) if restated_after is None else restated_after
-    restatement = None
-    for n, text in enumerate([*said, None]):
-        if n == restated_after:
-            arguments = {"proposal_reference": FIRST, "rank": 1}
-            restatement = await talking.store_message(
-                ANNA,
-                created_at=iso(talking.clock.now()),
-                channel="chat",
-                direction="outbound",
-                content=RESTATED_1,
-                correlation_id="chat-0",
-                code_parts=[
-                    {"tool": "propose_selection", "arguments": arguments, "text": RESTATED_1}
-                ],
-            )
-        if text is not None:
-            await talking.store_message(
-                ANNA,
-                created_at=iso(talking.clock.now()),
-                channel="chat",
-                direction="inbound",
-                content=text,
-                correlation_id=f"chat-0-{n}",
-            )
-    customers = talking.journal.state_store
-    customer, version = await customers.load(ANNA)
-    stored = {**customer, "pending_selection": held(1, restatement)}
-    await customers.commit(ANNA, stored, version, "earlier-build")
-    return restatement
+    return 0
 
 
 @pytest.mark.parametrize("calls", SEQUENCES, ids=["-".join(calls) for calls in SEQUENCES])
@@ -860,7 +897,7 @@ async def earlier_build(talking, said: list[str], restated_after: int | None = N
 async def test_every_sequence_of_calls_moves_the_state_by_the_table(
     talking, trips, monkeypatch, start, calls
 ):
-    """584 sequences from each of four starts: the requests staged, the turn's variable, the
+    """584 sequences from each of three starts: the requests staged, the turn's variable, the
     `Customer`'s selection after the commit and the records, against the table; and four
     properties, whatever the table says: no confirmation after a proposal sends, a selection
     sent was recorded before the turn's message, at most one is sent, and the selection after
@@ -872,21 +909,21 @@ async def test_every_sequence_of_calls_moves_the_state_by_the_table(
     variables = []
     conversing = agent.converse
 
-    async def kept(turn_deps, window, seq):
-        reply = await conversing(turn_deps, window, seq)
+    async def kept(turn_deps, shown):
+        reply = await conversing(turn_deps, shown)
         variables.append(turn_deps.selection.held)
         return reply
 
     monkeypatch.setattr(agent, "converse", kept)
-    restating = [scripted.answers(propose(1), last_contains=[CHOSEN])]
     scripted.script(
-        *(restating if start == "before_record" else []),
         scripted.answers(*[CALLS[c] for c in calls], last_contains=["Go on."]),
         scripted.says(MODEL_WORDS, times=None),
     )
-    if start == "before_record":
-        await talking.say(ANNA, CHOSEN, "chat-1")
-    await talking.say(ANNA, "Go on.", "chat-2")
+    at = None
+    if start == "before_record":  # sent a second before the record was saved, stored after it
+        saved = talking.messages(ANNA)[1]["created_at"]
+        at = datetime.fromisoformat(saved) - timedelta(seconds=1)
+    await talking.say(ANNA, "Go on.", "chat-2", at=at)
     await talking.settled()
     assert talking.broker.failed == [] and talking.broker.poisoned == []
     own = [m for m in talking.messages(ANNA) if m["content"] == "Go on."][0]["seq"]
@@ -923,7 +960,7 @@ async def test_every_sequence_of_calls_moves_the_state_by_the_table(
     # The four properties.
     for place, call_made in enumerate(calls):
         if call_made == "confirm" and any(c != "confirm" for c in calls[:place]):
-            assert "passed_on" not in answers[place]
+            assert answers[place].get("outcome") != "sent"
     for record in turns_records:
         if record["record_type"] == "choice_sent":
             assert record["awaiting_seq"] < own
@@ -943,6 +980,12 @@ FACTS = [
     suggestion_pack_ready,
     support_ticket_resolved,
 ]
+
+
+def test_the_facts_of_the_walks_are_every_fact_told():
+    """The walks' list of facts is compared with the classes told (`notifications.DESKS`): a fact
+    added there fails here until the walks tell it."""
+    assert {type(told()) for told in FACTS} == set(notifications.DESKS)
 
 
 RECORD_TYPES = ("fact_received", "choice_awaiting", "choice_sent", "choice_ended", "turn_failed")
@@ -990,13 +1033,16 @@ class Run:
     branch: Branch
 
     @classmethod
-    async def converse(cls, turn_deps, window, seq):
-        """The model of the steps: the calls planned, made on the turn's tools in order, then
-        the words, or None at the limit."""
-        for planned in cls.plan:
+    async def converse(cls, turn_deps, shown):
+        """The model of the steps: the calls planned, made on the turn's tools in order, each
+        under an id of its own, then the run: its words, or none at the limit. The run holds no
+        new messages, so no `run` entry is stored."""
+        for number, planned in enumerate(cls.plan):
             tool = getattr(agent, planned["name"])
-            await tool(SimpleNamespace(deps=turn_deps), **planned["arguments"])
-        return None if cls.at_the_limit else MODEL_WORDS
+            context = SimpleNamespace(deps=turn_deps, tool_call_id=f"call-{number}")
+            await tool(context, **planned["arguments"])
+        words = None if cls.at_the_limit else MODEL_WORDS
+        return agent.Ran(words, [], RunUsage(), at_limit=cls.at_the_limit)
 
     @classmethod
     async def activated(cls, request, handler) -> Activation:
@@ -1038,6 +1084,7 @@ async def stored(text: str, at: datetime | None = None) -> int:
     async def storing(activation):
         turns.stage(
             activation,
+            turn=None,
             channel="chat",
             direction="inbound",
             kind="customer",
@@ -1050,10 +1097,16 @@ async def stored(text: str, at: datetime | None = None) -> int:
     return seq
 
 
+RECEIVED_TYPE = "customer.ChatCustomerReceived"
+
+
 async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
     """The turn answering message `seq`, its model making the calls given."""
     Run.plan, Run.at_the_limit = list(calls), at_the_limit
-    request = ChatCustomerReceived(customer_id=ANNA, seq=seq)
+    attributes = ContextAttributes(  # as the activator hands the request, in the workflow
+        id=f"received-{seq}", type=RECEIVED_TYPE, source=SOURCE, correlationid=f"m-{seq}"
+    )
+    request = ChatCustomerReceived(customer_id=ANNA, seq=seq, attributes_=attributes)
     await Run.activated(request, lambda activation: turns.turn(activation, request))
     Run.branch.own_of[Run.branch.activations] = seq
     Run.branch.calls_of[Run.branch.activations] = [each["name"] for each in calls]
@@ -1150,7 +1203,7 @@ def breaches(branch: Branch) -> list[str]:
             found.append(f"the selection held names {restating['seq']}, no choice awaiting")
         setter = branch.activation_of[held.restatement_seq]
         for row in rows:
-            later = row["seq"] > held.restatement_seq and row["direction"] == "outbound"
+            later = row["seq"] > held.restatement_seq and messages.placed(row).faces_customer
             if later and branch.activation_of[row["seq"]] != setter:
                 found.append(f"the selection held outlives entry {row['seq']}")
     for awaiting in [r for r in records if r["record_type"] == "choice_awaiting"]:
@@ -1358,7 +1411,7 @@ async def test_each_kind_of_later_entry_ends_the_choice_in_its_own_commit(talkin
 
     (answer,) = await turn(talking, "Yes, please.", "chat-3", CONFIRM)
 
-    assert "error" in answer
+    assert answer == NOTHING_HELD
     assert selections(talking) == []
 
 
@@ -1370,30 +1423,40 @@ KINDS = {"customer": False, "agent": True, "record": True, "run": False}
 
 
 def test_every_kind_of_entry_is_placed_as_facing_the_customer_or_not():
-    """A kind added to the class fails here until it is placed: facing the customer, or not."""
+    """Every kind of the class has its placement, read by every reader: facing the customer, or
+    not; a kind with none raises."""
     held_kinds = set(typing.get_args(Message.model_fields["kind"].annotation))
-    assert held_kinds <= KINDS.keys()
+    assert held_kinds == KINDS.keys() <= messages.PLACEMENTS.keys()
+    assert {kind: messages.PLACEMENTS[kind].faces_customer for kind in held_kinds} == KINDS
     assert messages.CUSTOMER_FACING == {kind for kind, facing in KINDS.items() if facing}
+    with pytest.raises(ValueError, match="no placement"):
+        messages.placed({"kind": "note", "direction": "outbound"})
 
 
-class WithRun(Message):
-    """`Message` holding the kind `run` too: an outbound entry of no other kind's fields."""
-
-    kind: Literal["customer", "agent", "record", "run"]
-
-    @model_validator(mode="after")
-    def _the_fields_of_its_kind(self):
-        if self.kind == "run":
-            return self
-        return Message._the_fields_of_its_kind(self)
-
-
-# An entry of each kind, as its writer stages it.
+# An entry of each kind, as its writer stages it, a turn's naming the turn.
 ENTRY = {
-    "customer": {"kind": "customer", "direction": "inbound", "content": "Is breakfast included?"},
-    "agent": {"kind": "agent", "direction": "outbound", "content": MODEL_WORDS, "sent": []},
-    "record": {"direction": "outbound", **records.turn_failed()},
-    "run": {"kind": "run", "direction": "outbound", "content": "The run of the turn."},
+    "customer": {
+        "kind": "customer",
+        "direction": "inbound",
+        "content": "Is breakfast included?",
+        "turn": None,
+    },
+    "agent": {
+        "turn": 3,
+        "kind": "agent",
+        "direction": "outbound",
+        "content": MODEL_WORDS,
+        "sent": [],
+        "answers": [3],
+    },
+    "record": {"direction": "outbound", "turn": 3, **records.turn_failed([3])},
+    "run": {
+        "turn": 3,
+        "kind": "run",
+        "direction": "outbound",
+        "content": "",
+        "steps": [{"calls": [{"name": "get_trip", "arguments": "{}"}]}],
+    },
 }
 
 
@@ -1405,7 +1468,6 @@ def test_an_entry_ends_a_selection_held_over_and_is_announced_where_its_kind_fac
     activation: an entry of a customer-facing kind ends it, its record staged just before the
     entry, and is announced by an event of its own; a customer's entry and a run's entry end
     nothing and are announced by none."""
-    monkeypatch.setattr(turns, "Message", WithRun)
     loaded = PendingSelection(trip_id=TRIP_ID, proposal=1, rank=1, restatement_seq=2)
     customer = Customer(**{**SEEDED[0].model_dump(), "message_count": 3})
     customer.pending_selection = loaded
@@ -1422,10 +1484,52 @@ def test_an_entry_ends_a_selection_held_over_and_is_announced_where_its_kind_fac
     facing = KINDS[kind]
     staged = [(each.kind, each.record_type) for each in activation.staged]
     assert staged == ([("record", "choice_ended")] if facing else []) + [(kind, entry.record_type)]
+    assert {each.turn for each in activation.staged} == {ENTRY[kind]["turn"]}
     assert (activation.state.pending_selection is None) is facing
     announced = [event.seq for event in turns.announced_all(activation)]
     assert (entry.seq in announced) is facing
     assert announced == [each.seq for each in activation.staged if KINDS[each.kind]]
+
+
+def closed_by_call(pending: selection.Pending) -> list[tuple[str, str]]:
+    """The records staged by the turn's end, each with the call it was written from, as
+    `selection.close` hands them to the stager."""
+    staged = []
+    customer = Customer(**{**SEEDED[0].model_dump(), "message_count": 3})
+
+    def recorded(call: str, **record) -> SimpleNamespace:
+        staged.append((call, record["record_type"]))
+        return SimpleNamespace(seq=len(staged) + 3)
+
+    selection.close(pending, customer, {TRIP_ID: "event-1"}, recorded)
+    return staged
+
+
+def test_each_record_of_a_choice_is_staged_with_the_call_making_its_change():
+    """The link from a record to its call is carried by each change of the selection, never
+    rebuilt from the order of the records: a choice loaded replaced by a first call, that
+    choice replaced by a second, and the second held at the end."""
+    loaded = PendingSelection(trip_id=TRIP_ID, proposal=1, rank=1, restatement_seq=2)
+    pending = selection.Pending(selection.Held(loaded, "sendable"))
+    first = selection.Restated(TRIP_ID, 1, 2, OPTION_2, AT, call="call-a")
+    second = selection.Restated(TRIP_ID, 1, 1, OPTION_1, AT, call="call-b")
+    pending.propose(first, pending.called())
+    pending.propose(second, pending.called())
+
+    assert [change.call for change in pending.changes] == ["call-a", "call-b"]
+    assert closed_by_call(pending) == [
+        ("call-a", "choice_ended"),
+        ("call-b", "choice_ended"),
+        ("call-b", "choice_awaiting"),
+    ]
+
+
+def test_a_choice_sent_is_staged_with_the_call_confirming_it():
+    loaded = PendingSelection(trip_id=TRIP_ID, proposal=1, rank=1, restatement_seq=2)
+    pending = selection.Pending(selection.Held(loaded, "sendable"))
+    pending.confirm(ANNA, "call-yes")
+
+    assert closed_by_call(pending) == [("call-yes", "choice_sent")]
 
 
 def test_option_selection_requested_is_constructed_in_one_place_of_the_package():
@@ -1486,18 +1590,20 @@ async def test_a_fact_committing_during_the_confirming_turn_ends_the_choice_and_
     assert refused == [received("chat-2")]
     assert len(requested) == 4  # two for each run
     (first_run,) = scripted.tool_answers(requested[1])
-    assert "passed_on" in first_run  # the refused run sent: the race is the test's subject
+    assert first_run["outcome"] == "sent"  # the refused run sent: the race is the test's subject
     assert selections(talking) == []
     assert [(m["seq"], m["kind"], m.get("record_type")) for m in talking.messages(ANNA)] == [
         (1, "customer", None),
         (2, "record", "choice_awaiting"),
-        (3, "agent", None),
-        (4, "customer", None),
-        (5, "record", "choice_ended"),
-        (6, "record", "fact_received"),
-        (7, "agent", None),
+        (3, "run", None),
+        (4, "agent", None),
+        (5, "customer", None),
+        (6, "record", "choice_ended"),
+        (7, "record", "fact_received"),
+        (8, "run", None),
+        (9, "agent", None),
     ]
-    assert again["error"].startswith("No selection awaits the customer's confirmation")
+    assert again == NOTHING_HELD
     assert await pending(talking) is None
 
 
@@ -1521,61 +1627,32 @@ async def test_a_refused_commit_publishes_nothing_and_stores_no_record(talking, 
     (selected,) = selections(talking)
     assert selected.id == derived_id(SOURCE, received("chat-2"), SELECTED, 0)
     assert the_records(talking, after=4) == [("choice_sent", None, 2)]
-    assert [e.data["seq"] for e in talking.broker.of_type(SENT)] == [2, 3, 5, 6]
+    assert [e.data["seq"] for e in talking.broker.of_type(SENT)] == [2, 4, 6, 8]
 
 
-# --- a `Customer` and rows stored by the build before the log's kinds
+# --- a selection naming no record of a choice awaiting
 
 
-async def test_a_selection_of_an_earlier_build_is_never_sent_and_ends_at_the_next_entry(
-    talking, trips
-):
-    """Rows in the form of the build before the log's kinds: the selection names a row with
-    no `kind`, no record of a choice awaiting. A yes after it is not sendable: the turn's words
-    end the selection in a record, and the option named again confirms as ever."""
+async def test_a_selection_naming_no_record_of_a_choice_awaiting_fails_its_turn(talking, trips):
+    """A selection in the form of the build before the log's kinds, naming a row that is no
+    record of a choice awaiting, is read by no turn: the turn loading it fails loudly, with no
+    model call, nothing sent and no entry of its own. An earlier volume is started anew."""
     trips.add(ANNA, TRIP_ID, a_trip())
-    restatement = await earlier_build(talking, said=[CHOSEN])
-    (answer,) = await turn(talking, "Yes, please.", "chat-2", CONFIRM)
+    await turn(talking, "Hello.", "chat-1")
+    customers = talking.journal.state_store
+    customer, version = await customers.load(ANNA)
+    stored = {**customer, "pending_selection": held(1, 1)}  # row 1: the customer's words
+    await customers.commit(ANNA, stored, version, "earlier-build")
+    requests = len(scripted.requests())
 
-    assert answer == {"error": NOTHING_HELD}
-    assert selections(talking) == []
-    assert the_records(talking, after=restatement) == [("choice_ended", "later_entry", restatement)]
-    assert await pending(talking) is None
-
-    await turn(talking, CHOSEN, "chat-3", propose(1))
-    await turn(talking, "Yes, please.", "chat-4", CONFIRM)
-
-    (selected,) = selections(talking)
-    assert selected.id == derived_id(SOURCE, received("chat-4"), SELECTED, 0)
-
-
-async def test_a_selection_of_an_earlier_build_with_a_message_stored_before_it_is_never_sent(
-    talking, trips
-):
-    """The case left by the rule of the earlier build accepting the restating turn's own entry:
-    a yes stored before the restatement of an earlier build, answered after it, and a yes
-    after it, each with `confirm_selection` called. Neither sends."""
-    trips.add(ANNA, TRIP_ID, a_trip())
-    restatement = await earlier_build(talking, said=[CHOSEN, "Yes, please."], restated_after=2)
-    assert restatement == 3
-    scripted.script(
-        scripted.answers(CONFIRM, last_contains=["Yes, please."]),
-        scripted.says(MODEL_WORDS, times=None),
-    )
-    request = ChatCustomerReceived(customer_id=ANNA, seq=2)
-    await publish_fact(talking.broker, SOURCE, request, {"correlationid": "chat-0-1"}, id="r-2")
+    await talking.say(ANNA, "Yes, please.", "chat-2")
     await talking.settled()
-    assert talking.broker.failed == [] and talking.broker.poisoned == []
 
-    (answer,) = scripted.tool_answers(scripted.requests()[-1])
-    assert answer == {"error": NOTHING_HELD}
-    assert the_records(talking, after=3) == [("choice_ended", "later_entry", 3)]
-
-    (again,) = await turn(talking, "Yes, please.", "chat-3", CONFIRM)
-
-    assert "error" in again
-    assert selections(talking) == []
-    assert await pending(talking) is None
+    ((failed, error),) = talking.broker.failed
+    assert failed.id == received("chat-2")
+    assert "no record of a choice awaiting" in str(error)
+    assert len(scripted.requests()) == requests and selections(talking) == []
+    assert [m["kind"] for m in talking.messages(ANNA)][2:] == ["customer"]
 
 
 @pytest.mark.postgres
@@ -1622,18 +1699,20 @@ async def test_on_postgres_a_fact_committing_during_the_confirming_turn_ends_the
     assert refused == [received("chat-2")]
     assert len(requested) == 4  # two for each run
     (first_run,) = scripted.tool_answers(requested[1])
-    assert "passed_on" in first_run  # the refused run sent: the race is the test's subject
+    assert first_run["outcome"] == "sent"  # the refused run sent: the race is the test's subject
     assert broker.of_type(SELECTED) == []
     assert [(m["seq"], m["kind"], m.get("record_type")) for m in rows] == [
         (1, "customer", None),
         (2, "record", "choice_awaiting"),
-        (3, "agent", None),
-        (4, "customer", None),
-        (5, "record", "choice_ended"),
-        (6, "record", "fact_received"),
-        (7, "agent", None),
+        (3, "run", None),
+        (4, "agent", None),
+        (5, "customer", None),
+        (6, "record", "choice_ended"),
+        (7, "record", "fact_received"),
+        (8, "run", None),
+        (9, "agent", None),
     ]
-    assert again["error"].startswith("No selection awaits the customer's confirmation")
+    assert again == NOTHING_HELD
     assert customer["pending_selection"] is None
 
 
@@ -1686,7 +1765,9 @@ async def test_a_change_beside_a_restatement_tells_its_notes_in_the_tools_answer
     said = f"Drop the first stay, a quiet room, and take option 1 of {FIRST}."
     first, second, _ = await turn(talking, said, "chat-1", removed, worded, propose(1))
 
-    assert "items_left" in first and "budgets_left" in first and "approved" in second
+    assert [item["item"] for item in first["content"]["items_leaving"]] == [2]
+    assert first["content"]["budgets_dropped"] == ["item 2"]
+    assert second["content"]["reopens_approved_trip"] is True
     assert last_restated(talking) == RESTATED_1
     assert (last_reply(talking), last_sent(talking)) == (MODEL_WORDS, ["trip_change"])
     assert "Leaving the trip" not in str(talking.messages(ANNA))
@@ -1701,7 +1782,7 @@ async def test_a_suggestion_taken_on_an_approved_trip_is_marked_and_its_answer_t
     said = f"The later stay, and take option 1 of {FIRST}."
     answer, _ = await turn(talking, said, "chat-1", taken, propose(1))
 
-    assert "approved" in answer
+    assert answer["content"]["reopens_approved_trip"] is True
     assert last_restated(talking) == RESTATED_1
     assert last_sent(talking) == ["suggestion_taken"]
 
@@ -1717,7 +1798,7 @@ TWO_ROOMS = call(
 @pytest.mark.parametrize(
     "calls, marked, not_sent",
     [
-        ([TAKE, QUIET], "suggestion_taken", 'the words "A quiet room."'),
+        ([TAKE, QUIET], "suggestion_taken", [{"part": "wishes"}]),
         (
             [
                 TAKE,
@@ -1730,20 +1811,20 @@ TWO_ROOMS = call(
                 ),
             ],
             "suggestion_taken",
-            'the words "A quiet room." and the changes of this call',
+            [{"part": "changes"}, {"part": "wishes"}],
         ),
         # Changes asked beside the suggestion, with no words
         (
             [TAKE, TWO_ROOMS],
             "suggestion_taken",
-            "its changes",
+            [{"part": "changes"}],
         ),
-        ([QUIET, TAKE], "trip_change", "suggestion 1 of the list"),
+        ([QUIET, TAKE], "trip_change", [{"part": "suggestion", "suggestion": 1}]),
         # The part not sent is carried by a second change of the trip
         (
             [QUIET, TAKE, LATER],
             "trip_change",
-            "suggestion 1 of the list",
+            [{"part": "suggestion", "suggestion": 1}],
         ),
     ],
     ids=["words", "words and changes", "changes alone", "a suggestion", "a second change after"],
@@ -1759,8 +1840,8 @@ async def test_the_part_of_a_change_not_sent_is_told_in_its_tools_answer(
     said = f"Change my trip, and take option 1 of {FIRST}."
     answers = await turn(talking, said, "chat-1", *calls, propose(1))
 
-    (refused,) = [answer for answer in answers if "error" in answer]
-    assert f"not sent are {not_sent}" in refused["error"]
+    (refused,) = [answer for answer in answers if answer.get("staged") == "nothing"]
+    assert refused["not_sent"] == not_sent
     assert len(talking.broker.of_type("booking.TripChangeRequested")) == 1
     assert last_restated(talking) == RESTATED_1
     assert last_sent(talking) == [marked]
@@ -1802,7 +1883,7 @@ async def test_the_second_of_a_rejection_and_a_change_is_not_sent_and_the_first_
     said = f"Not these, flights after ten, and take option 1 of {FIRST}."
     _, refused, _ = await turn(talking, said, "chat-1", *calls, propose(1))
 
-    assert "error" in refused
+    assert refused["staged"] == "nothing"
     assert last_restated(talking) == RESTATED_1
     assert last_sent(talking) == [marked]
 
@@ -1851,7 +1932,7 @@ KINDS_MARKED = [
 def test_each_kind_of_request_staged_by_a_tool_is_marked_from_its_class_and_typed_fields(
     request_staged, fields
 ):
-    item = records.sent_item(request_staged, "event-1")
+    item = records.sent_item(request_staged, fields[1], "event-1")
     assert (item.desk, item.request, item.reference) == fields
     assert (item.event_type, item.event_id) == (
         f"{type(request_staged).__module__.rsplit('.', 1)[1]}.{type(request_staged).__name__}",
@@ -1872,7 +1953,7 @@ def test_every_kind_of_request_produced_by_the_front_desk_has_a_marker_or_a_reco
     assert requests == marked | {OptionSelectionRequested}
     chosen = OptionSelectionRequested(trip_id=TRIP_ID, customer_id=ANNA, proposal=1, rank=2)
     with pytest.raises(TypeError):
-        records.sent_item(chosen, "event-1")
+        records.sent_item(chosen, "trip_change", "event-1")
     assert records.choice_sent(chosen, "event-1", 2)["content"] == (
         f"Passed on to the booking desk: your choice of option 2 of proposal {FIRST}."
     )
@@ -1889,7 +1970,10 @@ async def test_a_reference_of_another_customers_proposal_returns_a_tool_message_
     named = f"{trip_reference(davids)}-1"
     (answer,) = await turn(talking, f"Take option 1 of {named}.", "chat-1", propose(1, named))
 
-    assert answer == {"error": f"No proposal of this customer has the reference {named}."}
+    assert answer == {
+        "cause": "no_such_proposal",
+        "error": f"No proposal of this customer has the reference {named}.",
+    }
     assert await pending(talking) is None
     assert last_reply(talking) == MODEL_WORDS
     assert selections(talking) == []
@@ -1957,6 +2041,12 @@ async def test_the_restatements_created_at_is_taken_again_on_a_rerun(talking, tr
             direction="outbound",
             content="Support answered your request.",
             correlation_id="flow-of-a-ticket",
+            kind="record",
+            record_type="fact_received",
+            event_type="support.SupportTicketResolved",
+            event_id="event-of-a-ticket",
+            desk="support_desk",
+            parts=[{"text": "Support answered your request."}],
         )
 
     refused = committed_meanwhile(
@@ -1965,8 +2055,8 @@ async def test_the_restatements_created_at_is_taken_again_on_a_rerun(talking, tr
     await turn(talking, f"Take option 1 of {FIRST}.", "chat-1", propose(1), runs=2)
 
     assert refused == [received("chat-1")]
-    told, restatement, words = talking.messages(ANNA)[1:]
-    assert (told["seq"], restatement["seq"], words["seq"]) == (2, 3, 4)
+    told, restatement, made, words = talking.messages(ANNA)[1:]
+    assert (told["seq"], restatement["seq"], made["seq"], words["seq"]) == (2, 3, 4, 5)
     assert restatement["content"] == RESTATED_1
     assert restatement["created_at"] > told["created_at"]
     assert await pending(talking) == held(1, 3)
@@ -2002,7 +2092,7 @@ async def test_a_confirmation_refused_with_nothing_held_stages_nothing_and_tells
     trips.add(ANNA, TRIP_ID, a_trip())
     scripted.script(
         scripted.answers(CONFIRM, last_contains=["Yes, book it."]),
-        scripted.says("Which option would you like?", last_contains=['"error"']),
+        scripted.says("Which option would you like?", last_contains=['"nothing_held"']),
     )
     await talking.say(ANNA, "Yes, book it.", "chat-1")
     await talking.settled()
@@ -2027,7 +2117,7 @@ AT = datetime(2027, 2, 1, 9, 30, tzinfo=UTC)
 
 def restated_text(chosen, at: datetime = AT) -> str:
     """The text of the record of the choice awaiting `chosen`, of the first proposal."""
-    restated = selection.Restated(TRIP_ID, 1, chosen.rank, chosen, at)
+    restated = selection.Restated(TRIP_ID, 1, chosen.rank, chosen, at, call="call-1")
     return records.choice_awaiting(restated)["content"]
 
 

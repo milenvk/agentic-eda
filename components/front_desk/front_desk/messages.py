@@ -5,24 +5,32 @@ Declared here, as `Customer` is in `customer.py`, and imported by no other compo
 in another component, such as the chat channel, reads plain values through a `StateView`.
 
 Each entry has one author, named by `kind` and set by its writer: the customer's words, the
-model's words of a turn (`agent`), or a record written by code (`record`). The library declares
+model's words of a turn (`agent`), a record written by code (`record`), or a turn's calls as
+the model made them (`run`), kept by code and hidden from the customer. The library declares
 one class for a table, so the kinds cannot be classes of their own: a validator gives each
 entry the fields of its kind alone, a constraint of the schema and no guard over behaviour. An
 `agent` entry holds the fields of each request sent by its turn (`sent`); a record holds its
 type, the event it tells, its reference, and its text in parts, each free text a part of its
-own naming the desk of the fact holding it (`quoted_from`). `content` stays the whole text.
+own naming the desk of the fact holding it (`quoted_from`). A turn's closing entry, its
+`agent` entry or its record of the turn failed, names the `seq` of each message of the
+customer answered by the turn (`answers`): a reader takes the messages answered from it, and
+never from a correlation id, which is the activating message's for every entry of the turn.
+Every entry written by a turn (its records, its `run`, its `agent` entry, and its record of the turn
+failed) names the turn (`turn`), the `seq` of its activating message; the customer's words and a
+record of a fact name none. A `run` holds the turn's steps: each response of the model's holding
+calls, with its text beside them and each call by its name, its arguments as the raw text given by
+the model, its answer (none for a read, whose answer is not kept), the records written from it, and
+the later call of the turn replacing its request. `content` stays the whole text, empty for a `run`.
 
-The fields were added to the class after entries without them were stored: such a row holds
-none of them and is never rewritten. An inbound one is the customer's words to every reader. In
-the model's view, an outbound one is a record of unknown writer, never the model's words; the
-chat channel shows it in the front desk's element with no marker, never as a record (design 06,
-the frame).
+Every row holds its `kind`: a volume written by a build before the field is started anew, and
+no reader takes a row with none (design 06, The `Message` State).
 """
 
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import (
     AwareDatetime,
+    JsonValue,
     BaseModel,
     Field,
     field_validator,
@@ -32,14 +40,46 @@ from pydantic import (
 
 from travel_agency.events.customer import Desk, RequestSent
 
+from .causes import SentBack
+
 RecordType = Literal[
     "fact_received", "choice_awaiting", "choice_sent", "choice_ended", "turn_failed"
 ]
 
+Kind = Literal["customer", "agent", "record", "run"]
+
+
+class Placement(NamedTuple):
+    """How every reader places an entry of one kind."""
+
+    faces_customer: bool  # announced by an event of its own, and ending a selection held over
+    read_as: Literal["user", "words", "record", "calls"]  # in the model's view
+    author: str  # in a list of entries read by the model
+
+
+# Each kind's placement, read by every reader asking how an entry is shown or whether it faces
+# the customer: `turns.stage`, `turns.announced_all`, the window, the view and the entries read
+# back (`history`). A kind missing here raises, and so does a row with no kind.
+PLACEMENTS: dict[str, Placement] = {
+    "customer": Placement(False, "user", "customer"),
+    "agent": Placement(True, "words", "front desk"),
+    "record": Placement(True, "record", "agency's system"),
+    "run": Placement(False, "calls", "front desk"),
+}
+
+
+def placed(row: dict) -> Placement:
+    """The placement of a stored row, by its `kind`. A kind missing from `PLACEMENTS` raises, and
+    so does a row with no kind."""
+    kind = row.get("kind")
+    if kind not in PLACEMENTS:
+        raise ValueError(f"no placement for an entry of kind {kind!r}")
+    return PLACEMENTS[kind]
+
+
 # The kinds of entry facing the customer: an entry of either is announced by an event of its
-# own and ends a pending selection held over (`turns.stage`). A kind added later faces the
-# customer only where it is named here.
-CUSTOMER_FACING = frozenset({"agent", "record"})
+# own and ends a pending selection held over (`turns.stage`).
+CUSTOMER_FACING = frozenset(kind for kind in Kind.__args__ if PLACEMENTS[kind].faces_customer)
 
 # Code's label for each source of a quoted part, in a record's whole text.
 LABELS = {
@@ -89,12 +129,61 @@ def joined(parts: list[Part]) -> str:
     )
 
 
+class Called(BaseModel):
+    """One call of the model's in a turn, as made, with what code kept of it."""
+
+    name: str
+    arguments: str = Field(description="The arguments as the raw text given by the model.")
+    answer: JsonValue = Field(
+        default=None, description="The tool's answer, as returned; none for a read."
+    )
+    records: list[int] = Field(
+        default_factory=list,
+        description="The `seq` of each record of a choice written at the turn's end from it.",
+    )
+    replaced_by: int | None = Field(
+        default=None,
+        description="The position in the turn, from 1, of the later call replacing its request.",
+    )
+    sent_back: SentBack | None = Field(
+        default=None,
+        description="For a call sent back by PydanticAI before its tool ran, why: its mark, read "
+        "from the framework's typed part. Such a call holds no answer.",
+    )
+
+    @model_validator(mode="after")
+    def _a_call_sent_back_holds_no_answer(self):
+        if self.sent_back is not None and self.answer is not None:
+            raise ValueError("a call sent back holds its mark and no answer")
+        return self
+
+
+class Step(BaseModel):
+    """One response of the model's holding calls, with its text beside them."""
+
+    text: str | None = None
+    calls: list[Called] = Field(min_length=1)
+
+
+# Whether a record of each type is written by a model turn, and so names it (`turn`): always,
+# never, or by its writer, for a choice ended after a later entry, which a turn or a fact's
+# telling may stage. A choice replaced is ended by a turn alone.
+BY_A_TURN: dict[str, Literal["always", "never", "by_its_writer"]] = {
+    "fact_received": "never",
+    "choice_awaiting": "always",
+    "choice_sent": "always",
+    "choice_ended": "by_its_writer",
+    "turn_failed": "always",
+}
+
 # The fields of a record, each held by the record types named.
 RECORD_FIELDS: dict[str, set[str]] = {
     "event_type": {"fact_received", "choice_sent"},
     "event_id": {"fact_received", "choice_sent"},
+    "desk": {"fact_received"},
     "rank": {"choice_awaiting"},
     "cause": {"choice_ended"},
+    "answers": {"turn_failed"},
 }
 
 
@@ -114,9 +203,10 @@ class Message(BaseModel):
     correlation_id: str = Field(
         description="The correlation id of the event causing the entry: for a customer's "
         "message, the id of the workflow started by it; for an entry of the Front Desk, the "
-        "correlation id of the fact or the message answered."
+        "correlation id of the fact told, or of a turn's activating message, normally the "
+        "oldest it answers, as the activator gives it to the turn's events."
     )
-    kind: Literal["customer", "agent", "record"] = Field(description="The entry's one author.")
+    kind: Kind = Field(description="The entry's one author.")
     sent: list[SentRequest] | None = Field(
         default=None,
         description="For an `agent` entry, each request sent by its turn's staging tools, in "
@@ -132,6 +222,9 @@ class Message(BaseModel):
     reference: str | None = Field(
         default=None, description="The trip or proposal reference a record speaks of."
     )
+    desk: Desk | None = Field(
+        default=None, description="For a fact received, the desk sending it, set from its class."
+    )
     rank: int | None = Field(default=None, description="For a choice awaiting, the option's rank.")
     awaiting_seq: int | None = Field(
         default=None,
@@ -141,6 +234,21 @@ class Message(BaseModel):
         default=None, description="For a choice ended, why it ended."
     )
     parts: list[Part] | None = Field(default=None, description="For a record, its text in order.")
+    steps: list[Step] | None = Field(
+        default=None, description="For a `run`, the turn's responses holding calls, in order."
+    )
+    answers: list[int] | None = Field(
+        default=None,
+        description="For a turn's closing entry, its `agent` entry or its record of the turn "
+        "failed: the `seq` of each message of the customer answered by the turn, in order.",
+    )
+    turn: int | None = Field(
+        default=None,
+        description="For an entry written by a model turn (its records, its `run` entry, its "
+        "`agent` entry, or its record of the turn failed): the `seq` of the message whose "
+        "`ChatCustomerReceived` activated the turn. None for the customer's words and for an "
+        "entry written by the telling of a fact.",
+    )
 
     @model_serializer(mode="wrap")
     def _the_fields_of_its_kind_alone(self, handler):
@@ -155,24 +263,62 @@ class Message(BaseModel):
             raise ValueError("a record holds at least one part")
         return parts
 
+    @field_validator("answers")
+    @classmethod
+    def _answers_name_a_message(cls, answers):
+        if answers is not None and not answers:
+            raise ValueError("a turn answers at least one message")
+        return answers
+
     @model_validator(mode="after")
     def _the_fields_of_its_kind(self):
         """Each entry holds the fields of its kind alone, so no row holds two authors."""
         record = [
             name
-            for name in ("record_type", "event_type", "event_id", "reference", "rank")
+            for name in ("record_type", "event_type", "event_id", "reference", "rank", "desk")
             + ("awaiting_seq", "cause", "parts")
             if getattr(self, name) is not None
         ]
+        steps = self.steps is not None
+        answers = self.answers is not None
         if self.kind == "customer":
-            if self.direction != "inbound" or record or self.sent is not None:
+            if self.direction != "inbound" or record or self.sent is not None or steps or answers:
                 raise ValueError("a customer's entry is inbound and holds no field of another kind")
         elif self.kind == "agent":
-            if self.direction != "outbound" or record or self.sent is None:
+            if self.direction != "outbound" or record or self.sent is None or steps:
                 raise ValueError("an agent entry is outbound and holds its sent items alone")
+            if not answers:
+                raise ValueError("an agent entry names the messages answered by its turn")
+        elif self.kind == "run":
+            if self.direction != "outbound" or record or self.sent is not None or not self.steps:
+                raise ValueError("a run is outbound and holds its steps alone")
+            if answers:
+                raise ValueError("a run names no message answered: its turn's closing entry does")
+            if self.content:
+                raise ValueError("a run's content is empty: the customer reads none of it")
         else:
+            if steps:
+                raise ValueError("a record holds no steps")
             self._a_record()
+        self._its_turn()
         return self
+
+    def _its_turn(self) -> None:
+        """A row written by a model turn names the turn, and a row written by no turn names
+        none: the customer's words, and a record of a fact. A choice ended after a later entry
+        names one where a turn wrote it, as its writer sets it."""
+        if self.kind == "customer":
+            written = "never"
+        elif self.kind in ("agent", "run"):
+            written = "always"
+        elif self.record_type == "choice_ended" and self.cause == "replaced":
+            written = "always"
+        else:
+            written = BY_A_TURN[self.record_type]
+        if written == "always" and self.turn is None:
+            raise ValueError(f"an entry of a turn names its turn: {self.kind} {self.record_type}")
+        if written == "never" and self.turn is not None:
+            raise ValueError(f"no turn writes this entry: {self.kind} {self.record_type}")
 
     def _a_record(self) -> None:
         if self.direction != "outbound" or self.sent is not None:

@@ -178,7 +178,7 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | Workflow
 | W1 step 1 for chat; W3's inspiration path; S3 complete (the support request)
 | `ChatChannel` (Customer Relations edge app, HTTP + WebSocket over `LiveRelay`), `FrontDesk`
-  (PydanticAI tool-using conversational agent over `FunctionModel` + LiteLLM, headless on
+  (PydanticAI tool-using conversational agent over a `Model` of its own + LiteLLM, headless on
   `EventBroker`, one activator, writer of `Customer` and of each message as a state of its own
   created with it (the `messages` table), in PostgreSQL over one shared `Journal`, each
   handled-event note under the label of its state's table, pre-seeded by the one-shot `front-desk-prepare` step with
@@ -206,8 +206,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   read-only `TripsView` `/mcp` lookups answered in one turn); a message stored by one
   activation with no model and handled by a second, on the Front Desk's own
   `customer.ChatCustomerReceived`, so the message is in the store before the model runs, and a
-  turn answers its own message only (an agent advancing by consuming its own event, the
-  lesson taught here); typed requests published when crossing into `booking`,
+  turn answers every message of the customer not yet answered, the activations of the others
+  answering nothing (an agent advancing by consuming its own event, the lesson taught here); typed requests published when crossing into `booking`,
   `destination`, or `support` (the tools' Python fills the customer, converts the references,
   reads the revision, and composes whole requirements from typed deltas, so the Booking agent
   reads no conversation); a trip named to the customer and to the model by its trip

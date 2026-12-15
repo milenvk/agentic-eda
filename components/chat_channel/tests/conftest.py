@@ -65,7 +65,7 @@ class Stored:
         self, customer_id: int, seq: int, direction: str, content: str, **fields
     ) -> None:
         """One stored message, with the fields of the Front Desk's `Message`: those of its kind,
-        given in `fields`, or none, as a row stored before `kind`."""
+        given in `fields`."""
         id = await self.messages.create(f"message-{len(self.messages.rows) + 1}")
         document = {
             "customer_id": customer_id,

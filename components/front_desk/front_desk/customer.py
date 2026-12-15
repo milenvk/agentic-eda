@@ -1,6 +1,6 @@
 """The `Customer`, the Front Desk's aggregate: identity, contact, standing preferences, the count
-of the customer's messages, and the pending selection. It holds no conversation: each message
-is a state of its own (`messages.py`).
+of the customer's messages, the last of them answered, and the pending selection. It holds no
+conversation: each message is a state of its own (`messages.py`).
 
 Anna and David are seeded by the preparation step (`prepare.py`) before any replica starts;
 nothing else creates a `Customer`.
@@ -36,6 +36,12 @@ class Customer(BaseModel):
         description="The number of messages stored for the customer: each new message takes "
         "the next number as its `seq`.",
     )
+    answered_seq: int = Field(
+        description="The `seq` of the customer's last message answered by a turn, set in the "
+        "turn's commit: a turn answers every message of the customer above it. 0 for a new "
+        "`Customer`, with no message answered. No default: a `Customer` of an earlier build, "
+        "holding no mark, fails at load, and its volume is started anew.",
+    )
     pending_selection: PendingSelection | None = None
 
 
@@ -47,6 +53,7 @@ SEEDED = (
         web_account_id="anna",
         email="anna.morales@example.com",
         phone="+14155550101",
+        answered_seq=0,
     ),
     Customer(
         customer_id=2,
@@ -54,5 +61,6 @@ SEEDED = (
         web_account_id="david",
         email="david.chen@example.com",
         phone="+14155550102",
+        answered_seq=0,
     ),
 )

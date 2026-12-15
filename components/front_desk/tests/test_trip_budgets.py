@@ -276,8 +276,7 @@ async def test_an_item_removed_leaves_every_budget_naming_it(talking, trips):
 
     (request,) = staged(talking, CHANGE)
     assert stated_of(request).budgets == [budget(items(3), at_most=limit(1500))]
-    (dropped,) = answer["budgets_left"]
-    assert dropped.startswith("the budget on item 2:")
+    assert answer["content"]["budgets_dropped"] == ["item 2"]
 
 
 async def test_a_removal_cuts_a_budget_stored_with_a_repeat_to_the_items_left(talking, trips):
@@ -291,7 +290,7 @@ async def test_a_removal_cuts_a_budget_stored_with_a_repeat_to_the_items_left(ta
 
     (request,) = staged(talking, CHANGE)
     assert stated_of(request).budgets == [budget(items(4), at_most=limit(2000))]
-    assert "budgets_left" not in answer
+    assert answer["content"]["budgets_dropped"] == []
 
 
 async def test_a_removal_keeps_the_rest_of_a_budgets_items_as_stored(talking, trips):
@@ -349,9 +348,7 @@ async def test_the_last_stay_removed_drops_the_budget_for_the_stays_and_says_so(
     assert budget_on(stated_after, kinds("stay")) is None
     assert budget_on(stated_after, everything()) == budget(everything(), at_most=limit(3000))
     assert all(covered_items(stated_after, each) for each in stated_after.budgets)
-    assert answer["budgets_left"] == [
-        "the budget on the stays: no item covered by it is on the trip any more"
-    ]
+    assert answer["content"]["budgets_dropped"] == ["the stays"]
 
 
 @pytest.mark.parametrize(
@@ -379,7 +376,7 @@ async def test_the_only_item_of_a_kind_swapped_in_one_call_keeps_the_budget_for_
     assert sorted(item.item for item in stated_after.items) == sorted({1, 2, 3} - {removed})
     assert budget_on(stated_after, kinds(kind)) == for_kind
     assert budget_on(stated_after, everything()) == budget(everything(), at_most=limit(3000))
-    assert "budgets_left" not in answer
+    assert answer["content"]["budgets_dropped"] == []
 
 
 @pytest.mark.parametrize(
@@ -388,9 +385,9 @@ async def test_the_only_item_of_a_kind_swapped_in_one_call_keeps_the_budget_for_
         (
             {"add_stays": [stay("Anna", "David", check_in=10, check_out=17)]},
             budget(kinds("stay"), at_most=held(700), at_least=limit(200)),
-            None,
+            [],
         ),
-        ({}, None, ["the budget on the stays: no item covered by it is on the trip any more"]),
+        ({}, None, ["the stays"]),
     ],
 )
 async def test_the_last_stay_removed_with_an_entry_for_the_stays_is_told_as_staged(
@@ -413,7 +410,7 @@ async def test_the_last_stay_removed_with_an_entry_for_the_stays_is_told_as_stag
     stated = stated_of(request)
     assert budget_on(stated, kinds("stay")) == expected
     assert all(covered_items(stated, each) for each in stated.budgets)
-    assert answer.get("budgets_left") == left
+    assert answer["content"]["budgets_dropped"] == left
 
 
 async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking, trips):
@@ -426,7 +423,7 @@ async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking
 
     (request,) = staged(talking, CHANGE)
     assert stated_of(request).budgets == [both_kinds]
-    assert "budgets_left" not in answer
+    assert answer["content"]["budgets_dropped"] == []
 
 
 @pytest.mark.parametrize(
@@ -463,7 +460,7 @@ async def test_a_removal_leaving_two_budgets_on_the_same_items_is_staged_as_comp
     assert len(stated.budgets) == 2
     first, second = (covered_items(stated, each) for each in stated.budgets)
     assert first == second
-    assert "budgets_left" not in answer
+    assert answer["content"]["budgets_dropped"] == []
 
 
 # --- a part above its whole, mended by a new end

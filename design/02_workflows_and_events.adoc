@@ -46,7 +46,8 @@ ch 5 (`06_customer_relations.adoc`).
    message as a state of its own in one short activation with no model, and publishes
    `customer.ChatCustomerReceived` (`customer_id`, `seq`), keyed by the customer and consumed
    by `FrontDesk` alone; the activation of that event reads the customer's stored messages and
-   runs the model turn, which answers that message alone. The turn gathers any missing details
+   runs the model turn, which answers every message of the customer not yet answered, that
+   message among them. The turn gathers any missing details
    across turns, and when the trip requirements are complete its tool sends
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
    the parties, the items with their dates and optional windows, the budgets, and the
@@ -606,9 +607,9 @@ declared per subscription in the activator, never inferred by the model; with th
 one-key-at-a-time rule, deferral is the default for every type not declared. One component
 declares `interrupting` in ch 7: the Planner, for `planning.PlanRequested`, whose key is the
 trip and the item. `FrontDesk`
-declares none: a customer's message is one turn, which answers that message alone
-(merging or superseding a customer's rapid messages is a production
-refinement, outside the book's application). On the Planner, the delivery loop never stops fetching, so
+declares none: a turn answers every message of the customer not yet answered, read from its own
+store, and a message arriving while it runs is stored when it ends and answered by the next turn
+(superseding a running turn is a production refinement, outside the book's application). On the Planner, the delivery loop never stops fetching, so
 a newer request for the item under activation waits in the lane's queue; the running activation
 takes it from there between reasoning steps, abandons the run, answers the older request with
 `planning.PlanRequestSuperseded` (keyed by the trip and the item; causation: the newer

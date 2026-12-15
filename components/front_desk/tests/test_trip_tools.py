@@ -223,7 +223,7 @@ async def test_request_trip_numbers_parties_and_items_from_1_the_flights_first(t
     assert request["conversation_id"] == derived_id(SOURCE, received(talking), "conversation", 0)
     assert request["preferences"] == ""
     assert request.get("written_by") is None
-    assert "passed on" in answer["passed_on"]
+    assert answer["staged"] == "new"
 
 
 async def test_a_contract_error_returns_to_the_model_with_nothing_staged(talking):
@@ -321,8 +321,9 @@ async def test_a_wrong_code_fails_when_the_request_is_composed_and_returns_the_c
     (answer,) = await a_turn(talking, [opened])
 
     assert answer == {
+        "cause": "contract_error",
         "error": "The request breaks the booking contract, so nothing was passed on: "
-        f"{place}: {CODE}."
+        f"{place}: {CODE}.",
     }
     assert staged(talking, REQUESTED) == []
 
@@ -384,7 +385,7 @@ async def test_one_message_opening_three_trips_stages_three_requests_and_convers
         derived_id(SOURCE, anchor, "conversation", n) for n in (0, 1, 2)
     ]
     assert [r["items"][0]["wanted"]["city"] for r in requests] == list(cities)
-    assert all(answer["passed_on"] for answer in answers)
+    assert all(answer["staged"] == "new" for answer in answers)
 
 
 async def test_a_redelivered_message_sends_its_trip_request_once(talking):
@@ -484,7 +485,7 @@ async def test_a_window_stated_at_opening_reaches_the_trip_request(talking):
     (request,) = staged(talking, REQUESTED)
     flown = stated_of(request).items[0].wanted
     assert [(j.days_before, j.days_after) for j in flown.journeys] == [(1, 1), (None, 2)]
-    assert "passed on" in answer["passed_on"]
+    assert answer["staged"] == "new"
 
 
 async def test_an_added_flights_items_window_reaches_the_change_request(talking, trips):
@@ -618,7 +619,7 @@ async def test_each_shape_delta_reaches_a_change_request_with_the_right_requirem
     assert (request["trip_id"], request["customer_id"]) == (TRIP_ID, ANNA)
     assert request["requirements_revision"] == 3
     assert request["reason"] == "As the customer asked."
-    assert "passed on" in answer["passed_on"]
+    assert answer["staged"] == "new"
 
 
 OTHER_DELTAS = [
@@ -901,7 +902,7 @@ async def test_an_item_added_takes_the_next_number_never_used_and_after_it_left_
 
     (first,) = staged(talking, CHANGE)
     assert [item["item"] for item in first["requirements"]["items"]] == [1, 2, 3, 5]
-    assert "approved" in answer and "choose" in answer["approved"]
+    assert answer["content"]["reopens_approved_trip"] is True
 
     # Booking puts it in force; then the customer removes item 5, and adds a stay again.
     held = stated_of(first)
@@ -927,8 +928,8 @@ async def test_an_item_removed_is_named_in_the_tools_result(talking, trips):
 
     (answer,) = await a_turn(talking, [change(remove_items=[2])])
 
-    (left,) = answer["items_left"]
-    assert left.startswith("item 2,") and "LIS" in left
+    (left,) = answer["content"]["items_leaving"]
+    assert (left["item"], left["kind"], left["city"]) == (2, "stay", "LIS")
 
 
 async def test_a_party_added_takes_the_next_party_number_never_used(talking, trips):
@@ -988,7 +989,7 @@ async def test_a_party_added_in_one_call_and_the_other_removed_in_a_second_works
         [change(remove_parties=["David"])],
     )
 
-    assert [sorted(answer) for answer in answers] == [["passed_on"], ["passed_on"]]
+    assert [answer["staged"] for answer in answers] == ["new", "joined"]
     (request,) = staged(talking, CHANGE)
     stated = stated_of(request)
     assert [p.name for p in stated.parties] == ["Anna", "Lea"]
@@ -1038,7 +1039,10 @@ async def test_a_change_of_a_trip_of_another_customer_stages_nothing(talking, tr
 
     (answer,) = await a_turn(talking, [change(set_rooms=[{"item": 2, "rooms": 2}])])
 
-    assert answer == {"error": f"No trip of this customer has the reference {REFERENCE}."}
+    assert answer == {
+        "cause": "no_such_trip",
+        "error": f"No trip of this customer has the reference {REFERENCE}.",
+    }
     assert staged(talking, CHANGE) == []
 
 
@@ -1155,7 +1159,7 @@ async def test_a_second_call_on_an_approved_trip_says_that_the_choice_is_made_ag
         [change(set_rooms=[{"item": 3, "rooms": 2}])],
     )
 
-    assert all("again" in answer["approved"] for answer in answers)
+    assert all(answer["content"]["reopens_approved_trip"] for answer in answers)
 
 
 async def test_a_second_call_replaces_the_first_request_in_its_place(talking, trips):
@@ -1378,10 +1382,9 @@ async def test_a_party_removed_leaves_its_items_and_their_budgets_and_sends_no_w
     )
     assert request["preferences"] == sent
     assert request["withdrawn_wishes"] == []
-    (left,) = answer["items_left"]
-    assert "item 2" in left and "LIS" in left
-    (dropped,) = answer["budgets_left"]
-    assert "item 2" in dropped
+    (left,) = answer["content"]["items_leaving"]
+    assert (left["item"], left["city"]) == (2, "LIS")
+    assert answer["content"]["budgets_dropped"] == ["item 2"]
     told = json.dumps(answer) + json.dumps(request)
     for held in DAVIDS_WORDS:
         assert held.id not in re.findall(r"\bw\d+\b", told)
@@ -1489,7 +1492,8 @@ async def test_take_suggestion_stages_the_suggestion_of_the_latest_proposal_whol
     assert request["reason"] == "Stay 3 a day later"
     assert request["preferences"] == "" and request["withdrawn_wishes"] == []
     assert request.get("written_by") is None
-    assert "Stay 3 a day later" in answer["passed_on"]
+    assert answer["content"] == {"suggestion": 2, "reopens_approved_trip": False}
+    assert "Stay 3 a day later" not in str(answer)
 
 
 async def test_a_suggestion_of_a_proposal_answering_an_earlier_revision_states_that_revision(
@@ -1601,7 +1605,7 @@ async def test_a_change_of_an_approved_trip_says_that_the_choice_is_made_again(
 
     (answer,) = await a_turn(talking, [taken])
 
-    assert "approved" in answer["approved"] and "again" in answer["approved"]
+    assert answer["content"]["reopens_approved_trip"] is True
 
 
 # --- every change request on the committed contract
@@ -1833,9 +1837,10 @@ async def test_a_change_after_a_suggestion_taken_stages_nothing_and_names_what_w
     assert stated_of(request) == WITHOUT.requirements
     assert request["withdrawn_wishes"] == ["w1"] and request["reason"] == "Without the wish"
     assert request["preferences"] == ""
-    refused = answers[1]["error"]
-    assert "Without the wish" in refused and "Late dinners." in refused
-    assert "nothing" in refused.lower()
+    refused = answers[1]
+    assert (refused["staged"], refused["request"]) == ("nothing", "suggestion_taken")
+    assert refused["not_sent"] == [{"part": "changes"}, {"part": "wishes"}]
+    assert "Without the wish" not in str(refused) and "Late dinners." not in str(refused)
 
 
 async def test_a_suggestion_taken_after_a_change_stages_nothing_and_names_what_was_not_sent(
@@ -1854,11 +1859,10 @@ async def test_a_suggestion_taken_after_a_change_stages_nothing_and_names_what_w
     (request,) = staged(talking, CHANGE)
     assert request["preferences"] == "Late dinners." and request["withdrawn_wishes"] == []
     assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
-    refused = answers[1]["error"]
-    assert "suggestion 1" in refused and "Late dinners." in refused
-    # The line of the change tells the part not sent: the model is not asked to tell it too.
-    assert "The line written by code for the change tells the customer" in refused
-    assert "Tell the customer" not in refused
+    refused = answers[1]
+    assert (refused["staged"], refused["request"]) == ("nothing", "trip_change")
+    assert refused["not_sent"] == [{"part": "suggestion", "suggestion": 1}]
+    assert "Late dinners." not in str(refused)
 
 
 async def test_two_suggestions_taken_for_one_trip_stage_the_first_alone(talking, trips):
@@ -1868,7 +1872,8 @@ async def test_two_suggestions_taken_for_one_trip_stage_the_first_alone(talking,
 
     (request,) = staged(talking, CHANGE)
     assert request["reason"] == "Without the wish"
-    assert "suggestion 2" in answers[1]["error"] and "Without the wish" in answers[1]["error"]
+    assert answers[1]["staged"] == "nothing"
+    assert answers[1]["not_sent"] == [{"part": "suggestion", "suggestion": 2}]
 
 
 async def test_a_suggestion_and_a_change_for_two_trips_stage_two_requests(talking, trips):
@@ -1891,7 +1896,6 @@ async def test_a_suggestion_and_a_change_for_two_trips_stage_two_requests(talkin
 # --- no rejection beside a change of one trip in one turn: either brings new options
 
 REJECTION = "booking.ProposalRejectionRequested"
-NEW_OPTIONS = "already brings new options"
 
 
 def rejected(reference: str = REFERENCE) -> dict:
@@ -1913,9 +1917,13 @@ async def test_a_rejection_after_a_change_of_its_trip_stages_the_change_alone(ta
     (request,) = staged(talking, CHANGE)
     assert request["preferences"] == "Flights after ten."
     assert staged(talking, REJECTION) == []
-    refused = answers[1]["error"]
-    assert "Flights after ten." in refused and f"{REFERENCE}-1" in refused
-    assert NEW_OPTIONS in refused
+    refused = answers[1]
+    assert (refused["staged"], refused["request"], refused["not_sent"]) == (
+        "nothing",
+        "trip_change",
+        [],
+    )
+    assert "Flights after ten." not in str(refused)
 
 
 async def test_a_rejection_after_a_suggestion_taken_for_its_trip_stages_the_suggestion_alone(
@@ -1928,16 +1936,20 @@ async def test_a_rejection_after_a_suggestion_taken_for_its_trip_stages_the_sugg
     (request,) = staged(talking, CHANGE)
     assert request["reason"] == "Without the wish"
     assert staged(talking, REJECTION) == []
-    refused = answers[1]["error"]
-    assert '"Without the wish"' in refused and NEW_OPTIONS in refused
+    refused = answers[1]
+    assert (refused["staged"], refused["request"], refused["not_sent"]) == (
+        "nothing",
+        "suggestion_taken",
+        [],
+    )
 
 
 @pytest.mark.parametrize(
     "second, not_sent",
     [
-        (change(wishes="Flights after ten."), 'the words "Flights after ten."'),
-        (change(set_rooms=[{"item": 2, "rooms": 2}]), "its changes"),
-        (taken(), "suggestion 1 of the list"),
+        (change(wishes="Flights after ten."), [{"part": "wishes"}]),
+        (change(set_rooms=[{"item": 2, "rooms": 2}]), [{"part": "changes"}]),
+        (taken(), [{"part": "suggestion", "suggestion": 1}]),
     ],
 )
 async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone(
@@ -1952,12 +1964,14 @@ async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone
     (rejection,) = staged(talking, REJECTION)
     assert (rejection["trip_id"], rejection["proposal"]) == (TRIP_ID, 1)
     assert staged(talking, CHANGE) == []
-    refused = answers[1]["error"]
-    assert f"rejection of proposal {REFERENCE}-1" in refused and NEW_OPTIONS in refused
-    assert not_sent in refused and "said again" in refused
-    # The line of the rejection tells the part not sent: the model is not asked to tell it too.
-    assert "The line written by code for the rejection tells the customer" in refused
-    assert "Tell the customer" not in refused
+    refused = answers[1]
+    assert (refused["staged"], refused["request"], refused["reference"]) == (
+        "nothing",
+        "proposal_rejection",
+        f"{REFERENCE}-1",
+    )
+    assert refused["not_sent"] == not_sent
+    assert "Too early." not in str(refused)
 
 
 @pytest.mark.parametrize("rejection_first", [True, False])
@@ -1970,7 +1984,7 @@ async def test_a_rejection_and_a_change_of_two_trips_stage_both(talking, trips, 
 
     assert [r["trip_id"] for r in staged(talking, REJECTION)] == [TRIP_ID]
     assert [r["trip_id"] for r in staged(talking, CHANGE)] == [OTHER]
-    assert all("passed_on" in answer for answer in answers)
+    assert all(answer["staged"] == "new" for answer in answers)
 
 
 # --- the largest calls

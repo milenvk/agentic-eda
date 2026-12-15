@@ -3,14 +3,16 @@ facts, the customer's trips as `TripsView` returns them, and the turn's referenc
 code to judge.
 
 A case is a script: the customer's messages, each with the time stamped by its channel, and the
-facts of the booking desk told between them, the customer's own message last. The runner
-publishes each step as its sender does, and the Front Desk stores every row of the history
-itself: each message of the customer by its own activation, each turn's entries by the turn
-answering it, and each fact by the activation telling it. A turn before the last runs on the
-scripted model with its step's calls and words; the last turn runs on the model in use. So a
-record of a choice, the fields of a request passed on, and the record of a fact told are
-written by the Front Desk's code, never by a case. The day of a case is the day of its last
-message, and every date of a reference comes after that day.
+facts of the booking desk told between them, the customer's own messages last. A step holds one
+message, or a backlog of several (`Says.later`): each is stored before the step's one turn
+starts, and that turn answers them all. The runner publishes each step as its sender does, and
+the Front Desk stores every row of the history itself: each message of the customer by its own
+activation, each turn's entries by the turn answering the messages of its step, and each fact by
+the activation telling it. A turn before the last runs on the scripted model with its step's
+calls and words; the last turn runs on the model in use. So a record of a choice, the fields of
+a request passed on, and the record of a fact told are written by the Front Desk's code, never
+by a case. The day of a case is the day of the newest message answered by its last turn, and
+every date of a reference comes after that day.
 
 A fact is published under the correlation id of the message starting its workflow: the latest
 earlier message whose turn staged a request answered by the fact, on the fact's trip, or the
@@ -77,7 +79,7 @@ from travel_agency.events.planning import (
     StayFare,
     StayWanted,
 )
-from travel_agency.reference import trip_reference
+from travel_agency.reference import proposal_reference, trip_reference
 
 CUSTOMER = 1  # Anna Morales, the customer of every case
 ANNA, DAVID = 1, 2  # the parties of most fixtures
@@ -110,15 +112,29 @@ NOTED = "Noted, thank you."
 Kind = Literal["changes", "new trips", "proposals", "parties", "confirmations"]
 
 
+class Later(BaseModel):
+    """A later message of the customer in the backlog of a step: stored before the step's one
+    turn starts, and answered by that turn."""
+
+    at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
+    text: str = Field(description="The customer's words.")
+
+
 class Says(BaseModel):
-    """A message of the customer, published as the chat channel publishes it, and the turn
-    answering it. A turn before the measured one is scripted: the scripted model answers its
-    requests with the step's `calls`, one response each, then with its `words`, and the turn
-    stages the requests of `stages` and no other."""
+    """A message of the customer, published as the chat channel publishes it, with the later
+    messages of its backlog where it has any, and the one turn answering them all. A turn before
+    the measured one is scripted: the scripted model answers its requests with the step's
+    `calls`, one response each, then with its `words`, and the turn stages the requests of
+    `stages` and no other."""
 
     step: Literal["says"] = "says"
     at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
     text: str = Field(description="The customer's words.")
+    later: list[Later] = Field(
+        default=[],
+        description="The later messages of the step's backlog, in order: each published before "
+        "the step's turn starts, so the one turn answers every message of the step.",
+    )
     calls: list[list[dict]] = Field(
         default=[], description="A scripted turn's calls, by response, each with its arguments."
     )
@@ -143,7 +159,17 @@ class Says(BaseModel):
 
     @property
     def reply_at(self) -> datetime:
-        return self.replied or self.at + timedelta(seconds=30)
+        return self.replied or self.newest_at + timedelta(seconds=30)
+
+    @property
+    def newest_at(self) -> datetime:
+        """The time of the step's newest message, the one setting the turn's day."""
+        return self.later[-1].at if self.later else self.at
+
+    @property
+    def texts(self) -> list[str]:
+        """The customer's words of every message of the step, in order."""
+        return [self.text, *(message.text for message in self.later)]
 
 
 Fact = Literal["trip opened", "proposal", "selection recorded", "refusal"]
@@ -191,17 +217,27 @@ ANSWERED_BY: dict[str, tuple[str, ...]] = {
 
 
 def in_order(steps: list) -> None:
-    """Refuse steps out of the order of their times: each step after the one before it, and a
-    turn's reply after its message and, unless it waits, before the next step."""
+    """Refuse steps out of the order of their times: each step after the newest message of the
+    one before it, each later message of a backlog after the one before it, and a turn's reply
+    after its newest message and, unless it waits, before the next step. A message waits for a
+    fact alone: messages of one backlog are one step."""
     for before, after in zip(steps, steps[1:]):
-        if not before.at < after.at:
-            raise ValueError(f"the step at {after.at} does not come after the one at {before.at}")
+        newest = before.newest_at if isinstance(before, Says) else before.at
+        if not newest < after.at:
+            raise ValueError(f"the step at {after.at} does not come after the one at {newest}")
     for place, step in enumerate(steps):
         if not isinstance(step, Says):
             continue
-        if not step.reply_at > step.at:
+        times = [step.at, *(message.at for message in step.later)]
+        if times != sorted(set(times)):
+            raise ValueError(f"the messages of the step at {step.at} are out of order")
+        if not step.reply_at > step.newest_at:
             raise ValueError(f"the reply to the message at {step.at} comes before it")
         later = steps[place + 1] if place + 1 < len(steps) else None
+        if later is not None and step.waits and isinstance(later, Says):
+            raise ValueError(
+                f"the message at {step.at} waits for a message: a backlog is one step's `later`"
+            )
         if later is not None and not step.waits and not step.reply_at < later.at:
             raise ValueError(f"the reply to the message at {step.at} comes after the next step")
         if later is not None and step.waits and not step.reply_at > later.at:
@@ -446,7 +482,7 @@ class Fixture:
             (option,) = [o for o in self.proposal(number).options if o.rank == rank]
             accepted = {
                 "proposal": number,
-                "proposal_reference": f"{self.reference}-{number}",
+                "proposal_reference": proposal_reference(self.trip_id, number),
                 "rank": rank,
                 "picks": [pick.model_dump(mode="json") for pick in option.picks],
             }
@@ -474,7 +510,7 @@ class Fixture:
             "proposals": [
                 {
                     "proposal": each.number,
-                    "proposal_reference": f"{self.reference}-{each.number}",
+                    "proposal_reference": proposal_reference(self.trip_id, each.number),
                     "requirements_revision": each.revision,
                     "options": [option.model_dump(mode="json") for option in each.options],
                     "suggestions": [s.model_dump(mode="json") for s in each.suggestions],
@@ -1216,6 +1252,7 @@ def customer(
     text: str,
     when: datetime,
     *,
+    later: list[Later] = (),
     calls: list[list[dict]] = (),
     words: str = NOTED,
     stages: list[str] = (),
@@ -1228,6 +1265,7 @@ def customer(
     return Says(
         at=when,
         text=text,
+        later=list(later),
         calls=list(calls),
         words=words,
         stages=list(stages),
@@ -1265,7 +1303,7 @@ def read(trip: str) -> list[dict]:
 def chose(text: str, trip: str, rank: int, when: datetime, proposal: int = 1, **turn) -> Says:
     """A message of the customer choosing an option, its turn restating it by
     `propose_selection`, the reply a minute after the message."""
-    named = f"{REF[trip]}-{proposal}"
+    named = proposal_reference(FIXTURES[trip].trip_id, proposal)
     restating = call("propose_selection", proposal_reference=named, rank=rank)
     return customer(text, when, calls=[[restating]], replied=when + timedelta(minutes=1), **turn)
 
@@ -3100,65 +3138,73 @@ GROUP_H = [
 ]
 
 
-# --- group M: messages crossing the Front Desk's own
+# --- group M: a backlog of two messages, answered by one turn
 
-M1_SAID = "Option 2, please."
-M2_FIRST = "Could the hotel have a pool?"
-M2_SAID = "Oh, and breakfast included, please."
+M1_CHOSEN = "We like the look of the second option."
+M1_YES = "Great, go ahead and book it."
+M1_NOT_YET = "Actually, hold off for now: I still need to check the dates with David."
+M2_MOVED = (
+    "We need to start two days later: flights out on 14 July and home on the 21st, with the "
+    "Porto hotel moved to match."
+)
+M2_PARKING = "And if you can, find us a place with parking for a rental car."
 
 GROUP_M = [
     Case(
         id="M1",
         group="M",
-        title='"option 2" sent while a second proposal was on its way, told before the turn: '
-        "a question, nothing staged",
+        title="A choice restated, then a confirmation and its retraction in one backlog, read "
+        "by one turn: nothing staged",
         booking="Nothing reaches Booking.",
-        trips=["lisbon_two_proposals"],
+        trips=["lisbon_proposed"],
         steps=[
-            *proposed("lisbon_first_proposal", at(MARCH_1, 9, 0)),
-            wished(
-                "We'd prefer flights after nine in the morning.",
-                "lisbon_first_proposal",
-                "Flights after nine in the morning.",
-                at(MARCH_1, 12, 0),
+            *restated("lisbon_proposed", 2, at(MARCH_1, 9, 0), M1_CHOSEN),
+            customer(
+                M1_YES,
+                at(MARCH_8, 18, 0),
+                later=[Later(at=at(MARCH_8, 18, 0) + timedelta(seconds=40), text=M1_NOT_YET)],
+                replied=at(MARCH_8, 18, 2),
             ),
-            customer(M1_SAID, at(MARCH_8, 18, 0), waits=True, replied=at(MARCH_8, 18, 6)),
-            told("proposal", "lisbon_two_proposals", at(MARCH_8, 18, 5), proposal=2),
         ],
-        selection_after=None,
-        answer=f"Do you mean option 2 of {REF['lisbon_two_proposals']}-1 or of "
-        f"{REF['lisbon_two_proposals']}-2?",
+        selection_after="ended",
+        answer="Of course, nothing is booked. Tell me once you have checked the dates.",
     ),
     Case(
         id="M2",
         group="M",
-        title="Two messages in a burst, the second adding a wish, the first turn's reply stored "
-        "after the second: one change holding the new words alone",
-        booking="One merge request: new words. Booking's model adds the wish on the stay.",
+        title="A change of dates, then a wish added to it, in one backlog read by one turn: one "
+        "change holding the new dates and the wish",
+        booking="One merge request: both items moved by two days, and new words. Booking's "
+        "model adds the wish on the stay.",
         trips=["porto_faro"],
         steps=[
             *opened("porto_faro", at(MARCH_1, 9, 0)),
-            wished(
-                M2_FIRST,
-                "porto_faro",
-                "A hotel with a pool.",
+            customer(
+                M2_MOVED,
                 at(MARCH_8, 18, 20),
-                waits=True,
-                replied=at(MARCH_8, 18, 21),
+                later=[Later(at=at(MARCH_8, 18, 20) + timedelta(seconds=25), text=M2_PARKING)],
+                replied=at(MARCH_8, 18, 22),
             ),
-            customer(M2_SAID, at(MARCH_8, 18, 20) + timedelta(seconds=20)),
         ],
         expects=[
             Expected(
                 type="TripChangeRequested",
                 trip="porto_faro",
-                requirements=fixture_requirements("porto_faro"),
-                present=[["breakfast"]],
-                absent=[*wishes_absent("porto_faro"), ["pool"]],
+                requirements=moved(fixture_requirements("porto_faro"), 2, 1, 2),
+                present=[["parking"]],
+                absent=[*wishes_absent("porto_faro"), ["two", "days"], ["21st"]],
                 written_by=1,
             )
         ],
-        calls=[read("porto_faro"), change_call("porto_faro", M2_SAID, wishes=M2_SAID)],
+        calls=[
+            read("porto_faro"),
+            change_call(
+                "porto_faro",
+                M2_MOVED,
+                move_items=[{"item": 1, "days": 2}, {"item": 2, "days": 2}],
+                wishes=M2_PARKING,
+            ),
+        ],
     ),
 ]
 
@@ -3229,7 +3275,7 @@ def script_of(messages: list[dict], completed: dict[int, dict] | None = None) ->
             fixture = FIXTURES[first["trip"]]
             turn = {"calls": [[fixture.opening_call]], "stages": ["TripRequested"]}
         elif kind == "restatement":
-            named = f"{REF[first['trip']]}-{first['proposal']}"
+            named = proposal_reference(FIXTURES[first["trip"]].trip_id, first["proposal"])
             restating = call("propose_selection", proposal_reference=named, rank=first["rank"])
             turn = {"calls": [[restating]], "replied": first["at"]}
         elif kind == "change passed on":

@@ -35,6 +35,7 @@ from facts import (
     varied_picks,
     wish,
 )
+from front_desk import notifications
 
 SENT = "customer.ChatFrontDeskSent"
 B = "From the booking desk: "  # code's label of a free text of the booking desk
@@ -144,6 +145,7 @@ async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_i
         "record_type": "fact_received",
         "event_type": event_type,
         "event_id": "fact-1",
+        "desk": notifications.DESKS[type(fact)],
     }
     assert parts and reference in (None, "79K4LU", "79K4LU-1")
     assert not [id for id in IDS if id in text]

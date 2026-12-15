@@ -3,8 +3,9 @@
 A test loads the rules of a scenario and reads back every request answered or refused. Each rule
 matches the request of one component by texts of its own:
 
-- the Front Desk's turns by the customer's message, the last message of the turn's first
-  request, and by the tool's answer, the last message of the request after a tool call. Every
+- the Front Desk's turns by the customer's last message opening the turn's first request,
+  followed there by nothing but a fact stored after it, at its place in the log, and by the tool's
+  answer, the last message of the request after a tool call. Every
   rule of the Front Desk answers any number of requests (`times` null), so that a turn run again
   is answered the same and leaves no request unanswered;
 - the Planner's four prompts, each answered for every plan: no filter and no order, so code's
@@ -86,11 +87,36 @@ def holding(model: str, *texts: str) -> list[dict]:
 # --- the Front Desk
 
 
+# The calls of the log, standing for a fact or a note of the agency's system: a fact stored after
+# the customer's last message stands after it in the turn's request.
+LOG_CALLS = [
+    "booking_desk_update",
+    "destination_desk_update",
+    "support_desk_update",
+    "agency_system_update",
+]
+
+
+def opens(request: dict, text: str) -> bool:
+    """Whether a request opens a turn answering the customer's messages, the last of them `text`:
+    the message is the request's last of the user's, followed by nothing but the log's own
+    calls. A turn's later requests end with its own calls' answers."""
+    messages = request["messages"]
+    users = [n for n, m in enumerate(messages) if m.get("role") == "user"]
+    if not users or messages[users[-1]].get("content") != text:
+        return False
+    return all(
+        m.get("role") == "tool"
+        or not m.get("content")
+        and all(c["function"]["name"] in LOG_CALLS for c in m.get("tool_calls") or [])
+        for m in messages[users[-1] + 1 :]
+    )
+
+
 def turns_of(text: str, among: str = "answered") -> list[dict]:
     """The first requests of the Front Desk's turns answering a customer's message, answered or
-    refused: each request ending with the message itself. A turn's later requests end with a
-    tool's answer."""
-    return [r for r in record()[among] if r["model"] == FRONT_DESK and r["last_message"] == text]
+    refused."""
+    return [r for r in record()[among] if r["model"] == FRONT_DESK and opens(r, text)]
 
 
 # The Front Desk's words after a tool's answer. Code's records are entries of their own, and
@@ -99,21 +125,27 @@ REPLY = "Thank you. The answer follows in a later message."
 
 
 def replies() -> list[dict]:
-    """The Front Desk's replies after the tools' answers: a request passed on, an option restated,
-    a trip read. Loaded first, so no rule of a customer's message answers a tool's answer
-    holding the same words."""
+    """The Front Desk's replies after the tools' answers, read by their fields: a request passed
+    on (`sent_to`), an option set as the choice awaiting (`confirmed_by`), a trip read. Loaded
+    first, so no rule of a customer's message answers a tool's answer holding the same words."""
     return [
-        says(FRONT_DESK, REPLY, last_contains=['"passed_on"'], times=None),
-        says(FRONT_DESK, REPLY, last_contains=['"restated"'], times=None),
+        says(FRONT_DESK, REPLY, last_contains=['"sent_to"'], times=None),
+        says(FRONT_DESK, REPLY, last_contains=['"confirmed_by"'], times=None),
         says(FRONT_DESK, REPLY, last_contains=['"requirements_revision"'], times=None),
     ]
+
+
+def opening(text: str) -> dict:
+    """The match of a turn's first request answering the customer's messages, the last of them
+    holding `text`."""
+    return {"opening": [text], "after_opening": LOG_CALLS}
 
 
 def on_message(text: str, tool: str | None = None, reply: str | None = None, **arguments) -> dict:
     """The Front Desk's rule for a customer's message: a call of the tool, or a reply alone."""
     if tool is None:
-        return says(FRONT_DESK, reply, last_contains=[text], times=None)
-    return calls(FRONT_DESK, tool, arguments, last_contains=[text], times=None)
+        return says(FRONT_DESK, reply, **opening(text), times=None)
+    return calls(FRONT_DESK, tool, arguments, **opening(text), times=None)
 
 
 # --- the Planner

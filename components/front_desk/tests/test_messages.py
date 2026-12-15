@@ -1,13 +1,15 @@
 """The state class of an entry of the conversation log: its channel and its direction are each
 one of their literals, and its time is aware; each row has one `kind`, and holds the fields of
-its kind alone: a customer's entry none, an `agent` entry its `sent` items, and a record its
-type, its event, its reference and its parts, its `content` the parts as joined by code."""
+its kind alone: a customer's entry none, an `agent` entry its `sent` items and the messages
+answered by its turn, and a record its type, its event, its reference and its parts, its
+`content` the parts as joined by code, a record of a turn failed the messages answered too.
+Every row written by a model turn names the turn (`turn`), and no other row does."""
 
 import typing
 from datetime import UTC, datetime
 
 import pytest
-from front_desk.messages import Message, Part, SentRequest, joined
+from front_desk.messages import BY_A_TURN, Message, Part, RecordType, SentRequest, joined
 from pydantic import ValidationError
 
 STORED = {
@@ -29,6 +31,7 @@ SENT = {
     "event_id": "6a1b4c2e-0000-5000-8000-000000000001",
 }
 AGENT = {**STORED, "direction": "outbound", "kind": "agent", "content": "Noted.", "sent": [SENT]}
+AGENT = {**AGENT, "answers": [2, 3], "turn": 2}
 
 PARTS = [
     {"text": "Proposal 79K4LU-1 is ready, with 1 option.\n\nOption 1: 1,234.00 USD."},
@@ -43,6 +46,7 @@ FACT = {
     "event_type": "booking.ProposalReady",
     "event_id": "event-1",
     "reference": "79K4LU-1",
+    "desk": "booking_desk",
     "parts": PARTS,
     "content": joined([Part.model_validate(part) for part in PARTS]),
 }
@@ -51,21 +55,49 @@ AWAITING = {
     "record_type": "choice_awaiting",
     "event_type": None,
     "event_id": None,
+    "desk": None,
     "rank": 2,
+    "turn": 2,
 }
 CHOICE_SENT = {
     **FACT,
     "record_type": "choice_sent",
     "event_type": "booking.OptionSelectionRequested",
     "awaiting_seq": 4,
+    "desk": None,
+    "turn": 2,
 }
 ENDED = {**FACT, "record_type": "choice_ended", "event_type": None, "event_id": None}
-ENDED = {**ENDED, "reference": "79K4LU-1", "awaiting_seq": 4, "cause": "replaced"}
+ENDED = {**ENDED, "desk": None}
+ENDED = {**ENDED, "reference": "79K4LU-1", "awaiting_seq": 4, "cause": "replaced", "turn": 2}
 FAILED = {**FACT, "record_type": "turn_failed", "event_type": None, "event_id": None}
+FAILED = {**FAILED, "desk": None}
+RUN = {
+    **STORED,
+    "direction": "outbound",
+    "kind": "run",
+    "content": "",
+    "turn": 2,
+    "steps": [
+        {
+            "text": "Let me look.",
+            "calls": [
+                {
+                    "name": "change_trip",
+                    "arguments": '{"trip": "79K4LU",  "reason": "x"}',
+                    "answer": {"sent_to": "booking_desk"},
+                    "records": [7],
+                    "replaced_by": 2,
+                }
+            ],
+        }
+    ],
+}
 FAILED = {**FAILED, "reference": None, "parts": [PARTS[0]], "content": PARTS[0]["text"]}
+FAILED = {**FAILED, "answers": [2, 3], "turn": 2}
 
 
-@pytest.mark.parametrize("row", [STORED, AGENT, FACT, AWAITING, CHOICE_SENT, ENDED, FAILED])
+@pytest.mark.parametrize("row", [STORED, AGENT, FACT, AWAITING, CHOICE_SENT, ENDED, FAILED, RUN])
 def test_each_kind_holds_its_own_fields(row):
     held = Message.model_validate(row).model_dump(exclude_none=True)
     assert held == {key: value for key, value in row.items() if value is not None}
@@ -116,7 +148,47 @@ MIXED = [
     ("a choice ended with an event", {**ENDED, "event_id": "event-1"}),
     ("a turn failed with an event", {**FAILED, "event_id": "event-1"}),
     ("a turn failed naming a trip", {**FAILED, "reference": "79K4LU"}),
+    ("a fact naming no desk", {**FACT, "desk": None}),
+    ("a choice awaiting naming a desk", {**AWAITING, "desk": "booking_desk"}),
+    ("a run coming in", {**RUN, "direction": "inbound"}),
+    ("a run with no steps", {**RUN, "steps": None}),
+    ("a run with empty steps", {**RUN, "steps": []}),
+    ("a run with a step of no call", {**RUN, "steps": [{"text": "Hm.", "calls": []}]}),
+    ("a run with words", {**RUN, "content": "I called change_trip."}),
+    ("a run with sent items", {**RUN, "sent": []}),
+    ("a run with a record's type", {**RUN, "record_type": "turn_failed"}),
+    ("the model's words with steps", {**AGENT, "steps": RUN["steps"]}),
+    ("a record with steps", {**FACT, "steps": RUN["steps"]}),
+    ("a customer's entry with steps", {**STORED, "steps": RUN["steps"]}),
+    ("the model's words naming no message answered", {**AGENT, "answers": None}),
+    ("the model's words answering no message", {**AGENT, "answers": []}),
+    ("a turn failed naming no message answered", {**FAILED, "answers": None}),
+    ("a turn failed answering no message", {**FAILED, "answers": []}),
+    ("a fact naming messages answered", {**FACT, "answers": [2]}),
+    ("a choice awaiting naming messages answered", {**AWAITING, "answers": [2]}),
+    ("a customer's entry naming messages answered", {**STORED, "answers": [1]}),
+    ("a run naming messages answered", {**RUN, "answers": [2]}),
+    ("the model's words naming no turn", {**AGENT, "turn": None}),
+    ("a run naming no turn", {**RUN, "turn": None}),
+    ("a turn failed naming no turn", {**FAILED, "turn": None}),
+    ("a choice awaiting naming no turn", {**AWAITING, "turn": None}),
+    ("a choice sent naming no turn", {**CHOICE_SENT, "turn": None}),
+    ("a choice replaced naming no turn", {**ENDED, "turn": None}),
+    ("a customer's entry naming a turn", {**STORED, "turn": 1}),
+    ("a fact naming a turn", {**FACT, "turn": 2}),
 ]
+
+
+@pytest.mark.parametrize("turn", [2, None])
+def test_a_choice_ended_by_a_later_entry_names_the_turn_writing_it_or_none(turn):
+    """A later entry ends a choice held over in a turn, or in the telling of a fact: the record
+    of its ending names the turn where a turn wrote it, and none where a fact's telling did."""
+    held = Message.model_validate({**ENDED, "cause": "later_entry", "turn": turn})
+    assert held.turn == turn
+
+
+def test_every_record_type_says_whether_a_turn_writes_it():
+    assert set(BY_A_TURN) == set(typing.get_args(RecordType))
 
 
 @pytest.mark.parametrize("named, row", MIXED, ids=[named for named, _ in MIXED])

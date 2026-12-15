@@ -1,8 +1,9 @@
 """The Front Desk's prompt file: rendered with the agent's own two variables, which stand in its
 last lines after its fixed text; refused with a variable written nowhere in the file; holding
-the rule on when the model asks, word for word (design 06, Conversational Tools), the rule on
-a message told while the customer's message waited, and the rule on what code tells the
-customer of the requests passed on, which the model never states."""
+the rule on when the model asks, word for word (design 06, Conversational Tools), the opening on
+the real history and on every message of the customer since the last reply, the rule on choosing an
+option, and the description of the screen: the model tells each request passed on in its own
+words, from the tool's result, beside the marker shown by the channel."""
 
 import re
 from datetime import date
@@ -23,42 +24,72 @@ options shown, a rejection or a lasting wish, and a wish about one item are sent
 no question first, on a trip of several parties too. The message telling a new trip shows the
 reading of the agency's booking desk, and one sentence of the customer corrects it."""
 
-# The rule on a message told while the customer's message waited, marked so by code.
-TOLD_MEANWHILE = """\
-A message of the agency marked as told while the customer's message below was waiting came
-after the customer wrote it: the customer had not seen it. So a proposal told so was not seen
-by the customer, and when the customer's words fit it and an older proposal too, ask which
-one is meant."""
+# The opening: the real history, and every message of the customer since the last reply.
+OPENING = """\
+The conversation is this chat as it was stored, in order: the customer's messages, your own
+words and your earlier calls, and what the agency's system showed the customer. Nothing in it
+is moved or marked, and a fact told by another desk stands at its own place. You answer every
+message of the customer stored since the last reply, all together, in one reply; the
+customer's earlier messages had their answers in earlier replies, so act on these alone. A
+note of the agency's system with the `record_type` `turn_failed` is a reply too: it answered
+the messages before it, and asked the customer to say them again. A message the customer sends
+while you write this reply is not in the conversation yet: your next reply answers it.
 
-# What code tells the customer of the requests passed on, and what the model tells.
-CODE_TELLS = """\
-## What code tells the customer
+Your earlier calls stand as you made them, each with its result. The result of a read (a trip,
+the list of trips, the FAQ, earlier messages) is not kept, so read again what you need now. A
+call holding `replaced_by` was replaced by that later call of its turn: read the later call's
+result for what was sent or set. A record of a choice of an option reaches you in the result of
+the call making it, under `records`, as the customer saw it."""
 
-When a tool passes a request on, the request is received, and nothing more: no trip is opened,
-changed, booked or reserved by it, no ticket is answered, and no idea is found yet. Code writes
-the lines telling the customer of each request passed on in this turn, before your reply: the
-desk it went to, and for a change, the items and budgets leaving the trip with it, an approved
-trip reopened by it, and each part not sent. So never state that anything was passed on, sent,
-opened, changed, booked or reserved: what this turn passed on, code tells. Beside that, tell
-what the agency's next message will bring, answer the customer's questions, and ask what a
-request still needs. A fact told earlier in the conversation may be repeated. When a tool answers with an error, nothing of that call was
-passed on: mend the call, or tell the customer what was not sent."""
+# The desks' updates and the agency's system: results of calls the model never makes. The
+# sentence stays, since the facts of another desk reach the model only so.
+UPDATES = """\
+A fact told by another desk (a trip opened, a proposal ready, a question about a trip, an
+answer from support) is the result of `booking_desk_update`, `destination_desk_update` or
+`support_desk_update`, sent by that desk with the fact's full event type as its argument. Any
+other note of the agency's system is the result of `agency_system_update`, holding its `text`
+and its `record_type`: a choice of an option awaiting a yes (`choice_awaiting`), passed on
+(`choice_sent`) or no longer awaiting (`choice_ended`), or a turn failed (`turn_failed`). An
+earlier call that can no longer be made as it was stands as `call_not_replayed`. None of these is a
+tool of yours: never call them. Their texts are the agency's: write only your own words."""
+
+# The screen, described: the model tells each request from the tool's result.
+THE_SCREEN = """\
+## What the customer sees
+
+Beside your words, the customer sees what the agency's system shows: a marker for each request
+your tools sent in this turn, naming its desk and its request, and a record for a choice of an
+option and for each fact told by another desk. A marker appears only for a request really sent.
+
+A request passed on is received, and nothing more: no trip is opened, changed, booked or
+reserved by it, no ticket is answered, and no idea is found yet. Each tool passing a request on
+answers in fields: the desk (`sent_to`), the request and its reference, its `content`, what this
+call `staged`, each part `not_sent`, and what the desk answers with in a later message (`next`).
+Tell the customer, in your own words and from those fields, what you passed on and what the
+answer will bring."""
 
 # The rule on choosing an option: the proposal named by its reference, a question where several
 # are live and none is named, and a confirmation only of the selection restated.
 CHOOSING = """\
-The customer chooses an option in two messages, and only the second passes the choice on.
+The customer chooses an option in two steps: a choice, then a yes to the agency's record
+restating it. Only the yes passes the choice on.
 
-- When the customer's message chooses an option of a proposal, call `propose_selection` with
-  the proposal's reference and the option's rank. Take the reference from the customer's words
-  or from the message delivering the proposal. When several proposals are live and the
-  customer's words name none, ask which one is meant, and call no tool for the choice. Code
-  restates the option to the customer as this turn's reply, in place of yours.
-- Call `confirm_selection` only when the customer's message confirms the selection restated in
-  the agency's last message. A question, a change, a rejection or "not yet" confirms nothing:
-  answer it as such. Another option chosen is a new `propose_selection`. Never call
-  `confirm_selection` in a turn calling `propose_selection`.
-- When `confirm_selection` answers that nothing was passed on, do as its answer says."""
+- When the customer chooses an option of a proposal, call `propose_selection` with the
+  proposal's reference and the option's rank, taken from the customer's words or from the
+  record delivering the proposal. When several proposals are live and the customer's words name
+  none, ask which one is meant, and call no tool for the choice. The agency's system then shows
+  the customer a record restating the option and asking for a yes, beside your words.
+- After a call of `propose_selection`, `confirm_selection` sends nothing in the same turn: the
+  choice set waits for a later message.
+- Call `confirm_selection` when the messages you answer, read together, confirm the choice
+  awaiting. A question, a change, a rejection or "not yet" confirms nothing: answer it as such.
+  Another option chosen is a new `propose_selection`.
+- `confirm_selection` sends the choice only where every message you answer came after its
+  record. When it sends nothing, its `outcome` says why: `before_record`, a message you answer
+  was written before the record was saved, so call `propose_selection` for the option `held`,
+  to be confirmed in a later message; `proposed_in_this_turn`, the choice set in this turn
+  awaits a later message; `sent_already`, the choice went out earlier in this turn;
+  `nothing_held`, no choice awaits, so ask which option the customer wants."""
 
 
 def words(text: str) -> str:
@@ -101,17 +132,60 @@ def test_the_prompt_holds_the_rule_on_choosing_an_option_word_for_word():
     assert words(CHOOSING) in words(prompts.text("front_desk"))
 
 
-def test_the_prompt_holds_the_rule_on_a_message_told_while_the_customers_waited():
-    assert words(TOLD_MEANWHILE) in words(prompts.text("front_desk"))
-
-
-def test_the_prompt_leaves_telling_the_requests_passed_on_to_code_word_for_word():
+def test_the_prompt_opens_on_the_real_history_and_the_messages_since_the_last_reply():
     text = words(prompts.text("front_desk"))
 
-    assert words(CODE_TELLS) in text
-    assert "A request passed on is only received" not in text
-    assert "Say only what this turn's tools did" not in text
-    assert "Tell only what" not in text
+    assert words(OPENING) in text
+    assert words(UPDATES) in text
+
+
+def test_the_prompt_describes_the_screen_and_leaves_telling_each_request_to_the_model():
+    text = words(prompts.text("front_desk"))
+
+    assert words(THE_SCREEN) in text
+    assert "`not_sent`" in text and "`reopens_approved_trip`" in text and "`error`" in text
+
+
+# The model's old screen and its bans, gone with the real history: the request ending with the
+# customer's message, code's lines telling a request, the restatement in place of the model's
+# words, the confirmation read against the agency's last message, the ban on the two selection
+# tools in one turn, and the marker of a message told meanwhile.
+GONE = [
+    "The last message of the conversation is the customer's message you answer now.",
+    "Code writes a part of the agency's messages",
+    "A line telling a request passed on, or an option restated, is the result of the call",
+    "Code wrote those texts, never you",
+    "in place of yours",
+    "restated in the agency's last message",
+    "Never call `confirm_selection` in a turn calling `propose_selection`.",
+    "never state that anything was passed on",
+    "what this turn passed on, code tells",
+    "Code writes the lines telling the customer",
+    "marked as told while the customer's message below was waiting",
+    "told meanwhile",
+    "while the customer's message",
+    "after that message was written",
+    "listing each entry",
+    "had not seen those entries",
+    "was not seen by the customer when writing",
+    "## What code tells the customer",
+    # The forms of a turn answering one message: its own answer, the "last message", the
+    # message told while the customer's waited, and the change of one message.
+    "an earlier message of the customer had its own answer",
+    "The last message of the conversation",
+    "the customer's message you answer now",
+    "the agency's last message",
+    "the customer had not seen it",
+    "the customer's message below",
+    "words of this message alone",
+    "Every change asked in one message",
+    "Each call returns 20 earlier messages",
+]
+
+
+@pytest.mark.parametrize("gone", GONE)
+def test_the_prompt_holds_nothing_of_the_old_screen(gone):
+    assert words(gone) not in words(prompts.text("front_desk"))
 
 
 def test_the_prompt_asks_for_the_faqs_entry_by_its_topic():
@@ -131,7 +205,7 @@ def test_the_version_is_chosen_by_prompt_version(monkeypatch):
 # The rules of the trip tools, each as the prompt states it.
 TRIP_RULES = [
     "Then call `request_trip` once, with the whole trip.",
-    "Every change asked in one message goes in one `change_trip` call for its trip",
+    "Every change asked for one trip in the messages you answer goes in one `change_trip` call,",
     "The parties are taken from the customer's words, whatever word the customer uses for the "
     "people of the trip: people who always move together are one party, with its name, its "
     "adults and its children's ages.",
@@ -143,8 +217,10 @@ TRIP_RULES = [
     "party leave with it, and the agency's booking desk drops its wishes.",
     "`wishes` holds the customer's words about wishes, as said, with no format and no "
     "rewording, and nothing else.",
-    "On a change, it holds the new words of this message alone, never the wishes the trip holds "
-    "already; leave it out where the message states none.",
+    "On a change, it holds only the new words of the messages you answer, never the wishes the "
+    "trip holds already; leave it out where they state none.",
+    "Each call returns the 20 entries before the earliest one shown, each with its kind and its "
+    "author; call it again to go further back.",
     "A wish taken back is new words too. No tool takes a wish's id.",
     "A change of the structure (a date, rooms, a limit, who comes) is stated in the tool's "
     "lists, and is no word of `wishes`.",

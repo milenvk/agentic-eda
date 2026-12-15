@@ -41,7 +41,7 @@ from travel_agency.events.booking import (
     TripRequestRejected,
     Wish,
 )
-from travel_agency.events.customer import SENT_TO
+from travel_agency.events.customer import SENT_TO, Desk, RequestSent
 from travel_agency.events.destination import (
     DestinationTheme,
     InspirationRequested,
@@ -118,10 +118,13 @@ SHOWN: dict[tuple[type, str], str] = {
 
 # A turn at the limit of ten model requests: nothing staged by the turn is sent, since a part of
 # a message's requests sent without the rest is harder for the customer to mend than nothing.
-AT_THE_LIMIT = (
-    "Sorry, your message could not be handled this time, and nothing was passed on. "
-    "Please say it again."
-)
+# The text speaks of one message, or of several, as the turn answered.
+AT_THE_LIMIT = {
+    "one": "Sorry, your message could not be handled this time, and nothing was passed on. "
+    "Please say it again.",
+    "several": "Sorry, your messages could not be handled this time, and nothing was passed "
+    "on. Please say them again.",
+}
 
 # The restatement's closing sentence speaks of this choice alone: a restating turn may pass on
 # other requests, each marked on the turn's entry after the restatement.
@@ -144,15 +147,18 @@ def written(record_type: str, parts: list[Part], **fields) -> dict:
 
 def reference_of(fact: EventContract) -> str | None:
     """The trip or proposal reference of a fact, written from its trip id and proposal number;
-    None for a fact of no trip."""
+    None for a fact of no trip, each named. A class named nowhere here raises, so a fact added
+    later names its trip or is named as of none."""
     match fact:
         case ProposalReady() | ItineraryApproved():
             return proposal_reference(fact.trip_id, fact.proposal)
         case TripCreated() | ClarificationRequested() | TripActionRefused():
             return trip_reference(fact.trip_id)
-        case SupportTicketResolved() if fact.trip_id is not None:
-            return trip_reference(fact.trip_id)
-    return None
+        case SupportTicketResolved():
+            return None if fact.trip_id is None else trip_reference(fact.trip_id)
+        case TripRequestRejected() | SuggestionPackReady():
+            return None  # a fact of no trip
+    raise TypeError(f"no reference is named for a {type(fact).__name__}")
 
 
 def fact_received(fact: EventContract, event_id: str) -> dict:
@@ -164,6 +170,7 @@ def fact_received(fact: EventContract, event_id: str) -> dict:
         event_type=binding_of(fact).type,
         event_id=event_id,
         reference=reference_of(fact),
+        desk=DESKS[type(fact)],
     )
 
 
@@ -226,7 +233,6 @@ ENDED = {
 
 def choice_ended(
     choice: "PendingSelection | selection.Restated",
-    cause: Cause,
     awaiting_seq: int | None,
     by: "selection.Restated | None",
 ) -> dict:
@@ -234,8 +240,10 @@ def choice_ended(
     entry. It speaks of this choice alone, since the same turn may pass another request on.
     `awaiting_seq` is the `seq` of the record of the choice awaiting, None for a choice
     replaced in the turn setting it; `by` is the choice replacing it, None after a later entry.
-    The text is chosen by whether `by` names the same option: for the same option, named again
-    in the turn, the record asks for no naming again."""
+    Its cause and its text are both read from `by`, so the field cannot tell one ending and the
+    text another: for the same option, named again in the turn, the record asks for no naming
+    again."""
+    cause: Cause = "later_entry" if by is None else "replaced"
     named = proposal_reference(choice.trip_id, choice.proposal)
     option = (choice.trip_id, choice.proposal, choice.rank)
     ending = "later_entry" if by is None else "another"
@@ -250,35 +258,40 @@ def choice_ended(
     return written("choice_ended", parts, reference=named, awaiting_seq=awaiting_seq, cause=cause)
 
 
-def turn_failed() -> dict:
-    """The record of a turn ended at the limit of model requests."""
-    return written("turn_failed", [Part(text=AT_THE_LIMIT)])
+def turn_failed(answers: list[int]) -> dict:
+    """The record of a turn ended at the limit of model requests, naming the `seq` of each
+    message of the customer answered by it, its text chosen by their number."""
+    text = AT_THE_LIMIT["one" if len(answers) == 1 else "several"]
+    return written("turn_failed", [Part(text=text)], answers=answers)
 
 
-def sent_item(request: EventContract, event_id: str, taken: bool = False) -> SentRequest:
-    """The fields of a request sent by a staging tool, from its class and its typed fields; a
-    change is a suggestion taken where `take_suggestion` staged it (`taken`). The desk is the
-    request's in the customer context's contracts (`SENT_TO`)."""
-    match request:
-        case TripRequested():
-            asked, named = "new_trip", None
-        case TripChangeRequested():
-            asked = "suggestion_taken" if taken else "trip_change"
-            named = trip_reference(request.trip_id)
-        case ProposalRejectionRequested():
-            asked = "proposal_rejection"
-            named = proposal_reference(request.trip_id, request.proposal)
-        case InspirationRequested():
-            asked, named = "ideas", None
-        case SupportRequested():
-            asked = "help"
-            named = None if request.trip_id is None else trip_reference(request.trip_id)
-        case _:
-            raise TypeError(f"no staging tool sends a {type(request).__name__}")
+def sent_item(request: EventContract, kind: RequestSent, event_id: str) -> SentRequest:
+    """The fields of a request sent by a staging tool: its kind, as the tool staged it, the desk
+    of that kind in the customer context's contracts (`SENT_TO`), and its reference, from the
+    request's typed fields."""
+    desk, asked, named = requested(request, kind)
     return SentRequest(
-        desk=SENT_TO[asked],
+        desk=desk,
         request=asked,
         reference=named,
         event_type=binding_of(request).type,
         event_id=event_id,
     )
+
+
+def requested(request: EventContract, kind: RequestSent) -> tuple[Desk, RequestSent, str | None]:
+    """The desk, the kind and the reference of a request staged by a staging tool, read by the
+    `sent` item and by the tool's answer alike. The reference is read from the request's typed
+    fields; a class sent by no staging tool raises."""
+    match request:
+        case TripRequested() | InspirationRequested():
+            named = None
+        case TripChangeRequested():
+            named = trip_reference(request.trip_id)
+        case ProposalRejectionRequested():
+            named = proposal_reference(request.trip_id, request.proposal)
+        case SupportRequested():
+            named = None if request.trip_id is None else trip_reference(request.trip_id)
+        case _:
+            raise TypeError(f"no staging tool sends a {type(request).__name__}")
+    return SENT_TO[kind], kind, named

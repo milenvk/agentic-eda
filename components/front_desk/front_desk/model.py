@@ -1,14 +1,19 @@
-"""The Front Desk's model: a PydanticAI `FunctionModel` whose function sends each request to
-`litellm.acompletion` in the OpenAI shape, the shape taken by LiteLLM for every provider.
+"""The Front Desk's model: a PydanticAI `Model` of its own (`FrontDeskModel`), sending each
+request to `litellm.acompletion` in the OpenAI shape, the shape taken by LiteLLM for every
+provider, and passing the provider's token usage, with LiteLLM's cost, into PydanticAI's usage,
+so a run's `usage` sums what the provider counted. PydanticAI's `FunctionModel` is documented
+for tests, and estimates a usage of its own.
 
 The model is configuration (`FRONT_DESK_MODEL`, else `LLM_MODEL`), and so is its fallback
 (`FRONT_DESK_FALLBACK_MODEL`, else `LLM_FALLBACK_MODEL`). The settings of the call are the
 Front Desk's own, set here: two retries and `drop_params`, since LiteLLM applies neither
-unless told; an output limit of its own; and a temperature and a reasoning effort only when
-set, since both are the model's more than the agent's. No request for one tool call at a time
-is sent: a second call of one response is ruled by each tool's own code. A route's address is
-its own environment variable (`OPENAI_API_BASE` and its kin) and never an argument here,
-because a fallback named by a string would inherit it.
+unless told; an output limit of its own; a timeout on every call (`LLM_TIMEOUT_SECONDS`, 30
+seconds where unset), since LiteLLM retries and falls back only on a call that fails, so a call
+that hangs past it fails, is retried and goes to the fallback; and a temperature and a reasoning
+effort only when set, since both are the model's more than the agent's. No request for one tool
+call at a time is sent: a second call of one response is ruled by each tool's own code. A
+route's address is its own environment variable (`OPENAI_API_BASE` and its kin) and never an
+argument here, because a fallback named by a string would inherit it.
 
 Every setting is read at the call, so a test sets the environment and needs no new model.
 """
@@ -16,10 +21,12 @@ Every setting is read at the call, so a test sets the environment and needs no n
 import copy
 import logging
 import os
+from decimal import Decimal
 from typing import Any
 
 import litellm
 from pydantic_ai.messages import (
+    InstructionPart,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -30,7 +37,9 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.models import Model, ModelRequestParameters, check_allow_model_requests
+from pydantic_ai.settings import ModelSettings
+from pydantic_ai.usage import RequestUsage
 
 log = logging.getLogger("FrontDesk")
 
@@ -38,6 +47,10 @@ log = logging.getLogger("FrontDesk")
 # allows: a model reasoning by default spends a part of it before a tool call or a reply, and
 # the limit costs nothing on an answer short of it.
 OUTPUT_TOKENS = 16_000
+
+# The seconds one model call may take, where LLM_TIMEOUT_SECONDS is unset: a Front Desk request
+# takes a few seconds on the model measured, and a slow local model may need more.
+TIMEOUT_SECONDS = 30.0
 
 # The arguments relied on by every call, checked against the route when the Front Desk starts;
 # `reasoning_effort` too, where LLM_REASONING_EFFORT is set.
@@ -56,6 +69,7 @@ def fallback_name() -> str | None:
 def settings() -> dict[str, Any]:
     """The settings of every model call, the Front Desk's own."""
     chosen: dict[str, Any] = {"num_retries": 2, "drop_params": True, "max_tokens": OUTPUT_TOKENS}
+    chosen["timeout"] = float(os.environ.get("LLM_TIMEOUT_SECONDS") or TIMEOUT_SECONDS)
     if fallback := fallback_name():
         chosen["fallbacks"] = [fallback]
     if temperature := os.environ.get("LLM_TEMPERATURE"):
@@ -68,28 +82,74 @@ def settings() -> dict[str, Any]:
     return chosen
 
 
-async def complete(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-    """One model request of a turn. A call that raises is tried again twice, then sent to the
-    fallback model where one is set; when every model has failed, LiteLLM raises a plain
-    `Exception`, which fails the turn."""
-    named = model_name()
-    response = await litellm.acompletion(
-        model=named,
-        messages=as_sent(messages, info),
-        tools=[as_tool(tool) for tool in info.function_tools] or None,
-        **settings(),
-    )
-    answer = response.choices[0].message
-    parts: list = [
-        ToolCallPart(
-            tool_name=call.function.name, args=call.function.arguments, tool_call_id=call.id
+class FrontDeskModel(Model):
+    """The Front Desk's model: each request of a run sent to `litellm.acompletion`, its answer
+    made PydanticAI's response with the provider's usage and the name of the model answering."""
+
+    # PydanticAI adds to a request a system message of its own words, explaining its notes on
+    # text resembling its frames, where a history holds one. That is model-facing text: it is
+    # left out, so the requests are unchanged by the move from `FunctionModel`.
+    _announces_lookalike_notes = False
+
+    @property
+    def model_name(self) -> str:
+        return model_name() or "front-desk"
+
+    @property
+    def system(self) -> str:
+        return "litellm"
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        """One model request of a turn. A call that raises, or passes its timeout, is tried
+        again twice, then sent to the fallback model where one is set; when every model has
+        failed, LiteLLM raises a plain `Exception`, which fails the turn."""
+        check_allow_model_requests()
+        model_settings, model_request_parameters = self.prepare_request(
+            model_settings, model_request_parameters
         )
-        for call in answer.tool_calls or []
-    ]
-    # A reply of spaces alone is no reply: with no part, PydanticAI asks the model again.
-    if answer.content and answer.content.strip():
-        parts.append(TextPart(content=answer.content))
-    return ModelResponse(parts=parts, model_name=named)
+        parts = self._get_instruction_parts(messages, model_request_parameters)
+        named = model_name()
+        response = await litellm.acompletion(
+            model=named,
+            messages=as_sent(messages, InstructionPart.join(parts) if parts else None),
+            tools=[as_tool(tool) for tool in model_request_parameters.declared_function_tools]
+            or None,
+            **settings(),
+        )
+        answer = response.choices[0].message
+        made: list = [
+            ToolCallPart(
+                tool_name=call.function.name, args=call.function.arguments, tool_call_id=call.id
+            )
+            for call in answer.tool_calls or []
+        ]
+        # A reply of spaces alone is no reply: with no part, PydanticAI asks the model again.
+        if answer.content and answer.content.strip():
+            made.append(TextPart(content=answer.content))
+        # The model answering: the fallback where it answered, as LiteLLM's answer names it.
+        answering = getattr(response, "model", None) or named
+        return ModelResponse(parts=made, model_name=answering, usage=usage_of(response))
+
+
+def usage_of(response) -> RequestUsage:
+    """The provider's token usage of one answer, with LiteLLM's cost where it reports one. An
+    answer with no usage is counted as a request not measured, never as one of no tokens."""
+    tokens = getattr(response, "usage", None)
+    if tokens is None:
+        return RequestUsage(unmeasured_requests=1)
+    cost = (getattr(response, "_hidden_params", None) or {}).get("response_cost")
+    cached = getattr(getattr(tokens, "prompt_tokens_details", None), "cached_tokens", None)
+    return RequestUsage(
+        input_tokens=tokens.prompt_tokens or 0,
+        output_tokens=tokens.completion_tokens or 0,
+        cache_read_tokens=cached or 0,
+        cost=None if cost is None else Decimal(str(cost)),
+    )
 
 
 def as_tool(tool) -> dict:
@@ -105,10 +165,10 @@ def as_tool(tool) -> dict:
     }
 
 
-def as_sent(messages: list[ModelMessage], info: AgentInfo) -> list[dict]:
+def as_sent(messages: list[ModelMessage], instructions: str | None) -> list[dict]:
     """The turn's messages in the OpenAI shape: the instructions first, then each request's
     parts and each response's text and tool calls, in order."""
-    sent = [{"role": "system", "content": info.instructions}] if info.instructions else []
+    sent = [{"role": "system", "content": instructions}] if instructions else []
     for message in messages:
         if isinstance(message, ModelRequest):
             sent.extend(_request_parts(message))
@@ -154,8 +214,8 @@ def _response(response: ModelResponse) -> dict:
     return sent
 
 
-def front_desk_model() -> FunctionModel:
-    return FunctionModel(complete, model_name="front-desk")
+def front_desk_model() -> FrontDeskModel:
+    return FrontDeskModel()
 
 
 def check_route() -> None:
