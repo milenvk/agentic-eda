@@ -1,9 +1,12 @@
 """The Front Desk's prompt file: rendered with the agent's own two variables, which stand in its
 last lines after its fixed text; refused with a variable written nowhere in the file; holding
-the rule on when the model asks, word for word (design 06, Conversational Tools), the opening on
-the real history and on every message of the customer since the last reply, the rule on choosing an
-option, and the description of the screen: the model tells each request passed on in its own
-words, from the tool's result, beside the marker shown by the channel."""
+the prompt's sentences carrying design 06's rules on when the model asks, word for word, and on
+collecting a request (Collecting a Request), each stated once; the opening on the real history
+and on every message of the customer since the last reply, with a request stating the whole
+trip from the whole conversation; the rule on choosing an option; and the description of the
+screen: the model tells each request passed on in its own words, from the tool's result, beside
+the marker shown by the channel, and tells back what a request opening or changing a trip
+holds."""
 
 import re
 from datetime import date
@@ -12,25 +15,44 @@ import pytest
 from front_desk import agent, prompts
 from front_desk.customer import SEEDED
 
-# The rule on when the model asks, as design 06 and the plan state it.
+# The prompt's sentences carrying design 06's rules on when the model asks (Collecting a
+# Request: The question, and what follows; Wishes).
 THE_RULE = """\
-The Front Desk's model asks the customer a question only where no request can be composed
-without the answer, such as a date, a place, who comes, or a currency given neither by the
-conversation nor by `get_trip`, or which of several live proposals the customer means. It never
-asks which party a wish belongs to, or where a wish applies: the customer's words about wishes
-are sent as said, and the agency's booking desk gives a wish naming no party to every party on
-its items, or to every party of the trip for a wish on the whole trip. So a "no" about the
-options shown, a rejection or a lasting wish, and a wish about one item are sent as said, with
-no question first, on a trip of several parties too. The message telling a new trip shows the
-reading of the agency's booking desk, and one sentence of the customer corrects it."""
+## When to ask
 
-# The opening: the real history, and every message of the customer since the last reply.
+- Ask once, for everything. Where any piece a request needs is unknown, your reply asks for
+  every unknown piece together, in the customer's terms, and calls no tool passing on a
+  request for that trip. You may still read the trip or the FAQ. No marker appears, since
+  nothing was sent.
+- Never ask for what a rule settles (a party's name, `written_by`, a date's year, a limit's
+  firmness, the rooms of a stay of one adult, the coverage of a new limit naming no object),
+  for an adult's age or a relation, or about a window or a wish on its own.
+- The question also invites, and requires none of it: the preferences that matter (the cabin,
+  the hotel's class, direct flights, the area), date flexibility, and the offer of an item not
+  asked for (Journeys and stays, above). Nothing invited holds a request back, and no question
+  is asked for an invitation's sake.
+- Ask at most one round: every piece unknown at your first reply is asked in that reply, and a
+  second question only for a piece the answer left unknown.
+
+Never ask which party a wish belongs to, or where a wish applies: the customer's words about
+wishes are sent as said, and the agency's booking desk gives a wish naming no party to every
+party on its items, or to every party of the trip for a wish on the whole trip. So a "no" about
+the options shown, a rejection or a lasting wish, and a wish about one item are sent as said,
+with no question first, on a trip of several parties too. The message telling a new trip shows
+the reading of the agency's booking desk, and one sentence of the customer corrects it."""
+
+# The opening: the real history, and every message of the customer since the last reply. The
+# messages since the last reply decide what the turn does, and a request states the whole trip
+# from the whole conversation: the hand-over, stated once (design 06, The question, and what
+# follows).
 OPENING = """\
 The conversation is this chat as it was stored, in order: the customer's messages, your own
 words and your earlier calls, and what the agency's system showed the customer. Nothing in it
 is moved or marked, and a fact told by another desk stands at its own place. You answer every
 message of the customer stored since the last reply, all together, in one reply; the
-customer's earlier messages had their answers in earlier replies, so act on these alone. A
+customer's earlier messages had their answers in earlier replies, so these messages alone
+decide what you do now. A request you send still states the whole trip, composed from the
+whole conversation, whatever came between a question of yours and its answer. A
 note of the agency's system with the `record_type` `turn_failed` is a reply too: it answered
 the messages before it, and asked the customer to say them again. A message the customer sends
 while you write this reply is not in the conversation yet: your next reply answers it.
@@ -67,6 +89,16 @@ answers in fields: the desk (`sent_to`), the request and its reference, its `con
 call `staged`, each part `not_sent`, and what the desk answers with in a later message (`next`).
 Tell the customer, in your own words and from those fields, what you passed on and what the
 answer will bring."""
+
+# The telling back of a request opening or changing a trip, from the tool's answer (design 06,
+# The telling back).
+TELLING_BACK = """\
+After a request opening or changing a trip, tell back what went to the agency's booking desk,
+from the `content` of the tool's answer: who comes and how they are grouped into parties, each
+item with its places, its dates and, for a stay, its rooms, and the budgets with what each
+covers, so that one sentence of the customer can correct it. A stay whose `rooms` is null was
+sent with no rooms stated: say so. Where a change of who stays touches a stay and the answer
+shows no rooms for it, read that stay's rooms with `get_trip` before telling them."""
 
 # The rule on choosing an option: the proposal named by its reference, a question where several
 # are live and none is named, and a confirmation only of the selection restated.
@@ -143,6 +175,7 @@ def test_the_prompt_describes_the_screen_and_leaves_telling_each_request_to_the_
     text = words(prompts.text("front_desk"))
 
     assert words(THE_SCREEN) in text
+    assert words(TELLING_BACK) in text
     assert "`not_sent`" in text and "`reopens_approved_trip`" in text and "`error`" in text
 
 
@@ -207,8 +240,8 @@ TRIP_RULES = [
     "Then call `request_trip` once, with the whole trip.",
     "Every change asked for one trip in the messages you answer goes in one `change_trip` call,",
     "The parties are taken from the customer's words, whatever word the customer uses for the "
-    "people of the trip: people who always move together are one party, with its name, its "
-    "adults and its children's ages.",
+    "people of the trip: each party has its name, a label taken from those words, its adults and "
+    "its children's ages, and the people are grouped as Parties, below, rules it.",
     "A date stated with no year is the first such date after today.",
     "A journey that may depart a day or more earlier or later states those days on the "
     "journey, in `days_before` and `days_after`.",
@@ -264,11 +297,138 @@ def test_the_prompt_holds_each_rule_of_the_trip_tools(rule):
     assert words(rule) in words(prompts.text("front_desk"))
 
 
-# The rules replaced by the tools' descriptions: the firmness of a limit read from the words
-# alone, and a "no" meant to last told from a rejection without the rule on calling both. Then
-# the rules replaced by the lines written by code: the notes of a change, and the suggestion
-# passed on, are no longer the model's to tell.
+# The prompt's sentences carrying design 06's rules for collecting a request (Collecting a
+# Request), each rule stated once and pointed to elsewhere: the principle, words before rules,
+# the pieces of a new trip, the people, the limits of a party, what establishes the grouping,
+# the rooms, the journeys and stays, a change, and the budgets.
+COLLECTING = [
+    "Talk with the customer until the conversation holds every piece a new trip needs (What a "
+    "request needs, below).",
+    "Collect a request as a careful travel agent does. Every value you write into a field of "
+    "`request_trip` or `change_trip` comes from the customer's words in the conversation, from "
+    "the trip in force as `get_trip` shows it, or from a rule of this prompt, and a rule fills a "
+    "piece only where the words and the trip in force leave it unknown. A piece with none of "
+    "these sources is unknown, and you never fill it with a guess: ask for an unknown piece the "
+    "request needs (When to ask, below), and leave out an unknown piece it can do without. "
+    "Whether the customer's words give a piece is your reading of them.",
+    "- who comes: the adults of each party, each child's age at the end of the trip, and for an "
+    "infant under 2, whether it is held on a lap or has a seat of its own; "
+    "- how the people are grouped into parties; "
+    "- each journey's origin, destination and date, and whether the people come back, and from "
+    "where; "
+    "- each stay's city, check-in and check-out, and its rooms; "
+    "- a budget, or the customer's word that there is none (Limits, below).",
+    # People.
+    "Someone is an adult unless the customer's words make them a child. A child needs an age: "
+    "where the words leave open whether someone is a child, or give a child no age, ask.",
+    "Where the words do not say whether an infant under 2 is held on a lap or has a seat of its "
+    "own, ask.",
+    # Parties: the invariant, the limits of a party, and what establishes the grouping.
+    "A party's people make every journey and every stay of the trip together, so people who "
+    "differ in any journey, stay or date are parties of their own.",
+    "The limits of a party: every party holds at least one adult, and a party in force keeps its "
+    "people. So people joining a trip in force form a party of their own, a child cannot join "
+    "alone, and no one leaves a party: a change asking for someone to join a party in force or "
+    "to leave one cannot be stated (A change, below). A grouping allowed in one way only, such "
+    "as one adult with or without children, is known, and not asked.",
+    "For people making the whole trip together, the grouping is the customer's to say. Words "
+    "about travelling or booking together or apart establish it: one party where the people "
+    "travel together or on one booking, and parties of their own where the customer asks for "
+    "them to be booked, paid or changed separately. A relation alone tells who comes, and "
+    "establishes neither the grouping nor the rooms. A wish said for one of them sets nothing "
+    "apart. Where neither the words nor the limits of a party establish the grouping, ask for it "
+    "in the customer's terms,",
+    "and never ask how many parties there are: the party is the agency's word, not the "
+    "customer's.",
+    "The grouping and the rooms are two answers, and neither gives the other: two adults may be "
+    "one party in one room, one party in two rooms, or two parties with a room each.",
+    # Rooms.
+    "Rooms belong to a stay and its people, not to a party.",
+    "Where more than one adult stays, the number of rooms is the customer's to say, known from "
+    "words about rooms or about who shares: a number of rooms, a kind of room, or who shares with "
+    "whom. Where the words give none, ask how many rooms they take and who shares.",
+    "Where one adult stays, with or without children, the rule is one room: `rooms` 1.",
+    "When the people of a stay change, its rooms are open again: a party joining a stay, or "
+    "leaving one where more than one adult remains, leaves the rooms for the new group unknown "
+    "unless the words give them. State a stay's new rooms with `set_rooms`.",
+    "A stay added to a trip is collected like a stay of a new trip.",
+    # Journeys and stays.
+    "Each journey needs where from, where to, and the day; each stay needs its city and its "
+    "nights. A stay's nights may come from the journeys where the words tie the stay to them: "
+    "the nights between the flight out and the flight back.",
+    "A place is known where the words name one city or airport. Where a name fits several, ask "
+    "which.",
+    "The journeys are those the customer states. Where the words leave open whether the people "
+    "come back, or from which city (the stays end somewhere other than where they arrived), ask "
+    "about the return. A stay's city never stands in for a journey's origin or destination.",
+    "Never add an item the customer did not ask for. The item a trip usually holds beside the "
+    "one asked for (a hotel beside flights alone, flights beside a stay alone) is offered once: "
+    "in the one question, or, where no question is asked, in the reply after the request. It "
+    "holds no request back. A yes is a change adding the item.",
+    "Date flexibility is invited only where the trip holds flights. Where the customer offers "
+    "it, it widens the journeys' windows, and a stay whose check-in or check-out falls on a "
+    "journey follows the flights, since `request_trip` takes no window on a stay. A stay "
+    "touching no journey takes a window only on a change, through `widen_dates`, where the "
+    "words give one.",
+    # A change.
+    "A change is read against the trip in force, as `get_trip` shows it, and needs only the "
+    "pieces it changes.",
+    "The trip, the proposal and the item a change means are known from a reference, a number, "
+    "or words fitting exactly one (References, below).",
+    "A change of who comes reopens the rooms of each stay it touches (Rooms, above).",
+    "A change no tool can state, such as one crossing the limits of a party (Parties, above), is "
+    "told to the customer as not possible here, and never approximated by another edit.",
+    "When the customer's words fit several trips, live proposals or items and name none, ask "
+    "which one is meant.",
+    # Budgets.
+    "A new limit naming no object is the whole trip's (the target `everything`).",
+    "A new trip whose words state no budget is asked for one (When to ask, below). \"No budget\" "
+    "is an answer, and the request then holds none. A change is asked for no budget.",
+    "A budget may cover the whole trip, the flights, the stays, or one or more items, several "
+    "together in one request, or none. A budget stated on any coverage is a budget stated: ask "
+    "for no other, and never narrow one to a single amount or a single coverage.",
+]
+
+
+@pytest.mark.parametrize("rule", COLLECTING)
+def test_the_prompt_holds_each_rule_for_collecting_a_request(rule):
+    assert words(rule) in words(prompts.text("front_desk"))
+
+
+# The rules replaced: first the old rule on asking, replaced by the rules on when the model
+# asks, and the old grouping, which made one party of people moving together by default (design
+# 06, Collecting a Request). Then the rules replaced by the tools' descriptions: the firmness of
+# a limit read from the words alone, and a "no" meant to last told from a rejection without the
+# rule on calling both. Then the rules replaced by the lines written by code: the notes of a
+# change, and the suggestion passed on, are no longer the model's to tell.
 REPLACED = [
+    "The Front Desk's model asks the customer a question only where no request can be composed "
+    "without the answer, such as a date, a place, who comes, or a currency given neither by the "
+    "conversation nor by `get_trip`, or which of several live proposals the customer means.",
+    "It never asks which party a wish belongs to, or where a wish applies:",
+    "people who always move together are one party, with its name, its adults and its "
+    "children's ages.",
+    "Talk with the customer until the conversation holds everything a new trip needs: who "
+    "comes, and each journey and each stay with its places and dates.",
+    # The first collecting rules, each now stated once: the hand-over of a question's answer,
+    # a relation or a wish read as a grouping, the list of what rules settle beside the rules
+    # themselves, the room for one adult and the offer of an item stated twice, and the
+    # examples fitting one relation or one number of people.
+    "Where your last reply asked for what a trip still needed, the messages you answer complete "
+    "that request",
+    "so act on these alone",
+    "such as a couple, a family, or a group sharing one booking",
+    "each with wishes of their own",
+    "A rule settles each of these, and you never ask for them:",
+    "the stay is one room: state `rooms` 1, and ask nothing.",
+    "make the one offer of the item the trip usually holds beside the one asked for.",
+    "Send the request on the answer, composed from the whole conversation",
+    "and you tell it back as the whole trip's.",
+    "Never ask for a name, an adult's age, or how the people are related.",
+    "Shall I book all of you together",
+    "Would you like one shared room, or separate ones?",
+    "one double and one single",
+    # The rules replaced by the tools' descriptions.
     "Mark an end firm only where the customer's words make it so.",
     'A "no" meant to last, about what the trip should be, is a change stating',
     'A "no" to the options of a proposal, asking for other options of the same trip:',

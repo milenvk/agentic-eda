@@ -1463,6 +1463,135 @@ async def test_the_second_call_of_a_turn_carries_the_first_calls_words_and_write
     assert request.get("written_by") == number
 
 
+# --- the content of a request: every stay states its rooms (design 06, What a staging tool
+# answers)
+
+
+def stay_content(number: int, check_in: int, check_out: int, rooms, *names: str) -> dict:
+    """A stay of a request's content: every field stated, the rooms null where none is, and the
+    window left out where none is."""
+    return {
+        "item": number,
+        "kind": "stay",
+        "city": "LIS",
+        "check_in": d(check_in).isoformat(),
+        "check_out": d(check_out).isoformat(),
+        "rooms": rooms,
+        "parties": list(names),
+    }
+
+
+async def test_a_new_trips_content_states_each_stays_rooms_the_number_or_null(talking):
+    opened = call(
+        "request_trip",
+        parties=[party("Anna"), party("David")],
+        flights=[flights("Anna", "David")],
+        stays=[stay("Anna", "David"), stay("Anna", check_in=14, check_out=17, rooms=2)],
+    )
+
+    (answer,) = await a_turn(talking, [opened])
+
+    flown, first, second = answer["content"]["items"]
+    assert first == stay_content(2, 10, 14, None, "Anna", "David")
+    assert second == stay_content(3, 14, 17, 2, "Anna")
+    assert "rooms" not in flown
+
+
+async def test_the_stays_added_by_a_change_state_their_rooms_the_number_or_null(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    (answer,) = await a_turn(
+        talking,
+        [
+            change(
+                add_stays=[
+                    stay("Anna", check_in=17, check_out=19),
+                    stay("David", check_in=17, check_out=18, rooms=1),
+                ]
+            )
+        ],
+    )
+
+    assert answer["content"]["items_added"] == [
+        stay_content(4, 17, 19, None, "Anna"),
+        stay_content(5, 17, 18, 1, "David"),
+    ]
+
+
+async def test_the_stays_leaving_with_a_change_state_their_rooms_the_number_or_null(talking, trips):
+    """Item 2 holds no rooms and item 3 holds two."""
+    held = with_items(requirements(), stay_item(3, 14, 17, both(), rooms=2))
+    trips.add(ANNA, TRIP_ID, trip_read(stated=held))
+
+    (answer,) = await a_turn(talking, [change(remove_items=[2, 3])])
+
+    assert answer["content"]["items_leaving"] == [
+        stay_content(2, 10, 14, None, "Anna", "David"),
+        stay_content(3, 14, 17, 2, "Anna", "David"),
+    ]
+
+
+async def test_the_content_joined_from_two_calls_of_a_turn_states_every_stays_rooms(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    _, answer = await a_turn(
+        talking,
+        [change(remove_items=[2], add_stays=[stay("Anna", check_in=17, check_out=19)])],
+        [change(add_stays=[stay("David", check_in=17, check_out=18, rooms=3)])],
+    )
+
+    assert answer["staged"] == "joined"
+    assert answer["content"]["items_leaving"] == [stay_content(2, 10, 14, None, "Anna", "David")]
+    assert answer["content"]["items_added"] == [
+        stay_content(4, 17, 19, None, "Anna"),
+        stay_content(5, 17, 18, 3, "David"),
+    ]
+
+
+# The fields of an item's content stated even where null: a stay's rooms. Every other field
+# that may be null is in the module's list of those left out where not stated.
+STATED_WHEN_NULL = {"rooms"}
+
+
+def may_be_null(model: type) -> set[str]:
+    return {
+        name
+        for name, field in model.model_fields.items()
+        if type(None) in typing.get_args(field.annotation)
+    }
+
+
+def test_every_field_of_a_stay_or_a_journey_that_may_be_null_is_stated_or_left_out_by_name():
+    """A field added to the contract fails here until it is classed: stated, null included, or
+    named in the list of those left out where not stated."""
+    from front_desk import requirements as composing
+
+    nullable = may_be_null(StayWanted) | may_be_null(OriginDestination)
+
+    assert nullable == STATED_WHEN_NULL | composing.LEFT_OUT_WHERE_NOT_STATED
+    assert not STATED_WHEN_NULL & composing.LEFT_OUT_WHERE_NOT_STATED
+
+
+def test_a_field_left_out_where_not_stated_is_shown_where_stated():
+    """A stay's window and a journey's window, stated, are in the content; the rooms are there
+    either way."""
+    from front_desk import requirements as composing
+
+    windowed_stay = stay_item(2, 10, 14, both(ANNA), earliest_check_in=d(9), latest_check_out=d(15))
+    flown = flights_item(1, both(ANNA), days_before=1)
+
+    shown = composing.item_content(windowed_stay, {ANNA: "Anna"})
+    journeys = composing.item_content(flown, {ANNA: "Anna"})["journeys"]
+
+    assert shown == {
+        **stay_content(2, 10, 14, None, "Anna"),
+        "earliest_check_in": d(9).isoformat(),
+        "latest_check_out": d(15).isoformat(),
+    }
+    assert [journey.get("days_before") for journey in journeys] == [1, 1]
+    assert all("days_after" not in journey for journey in journeys)
+
+
 # --- take_suggestion
 
 LATER = suggestion("Stay 3 a day later", "Item 3 a day later.", moved(1, 3))

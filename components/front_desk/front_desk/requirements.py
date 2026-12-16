@@ -46,7 +46,9 @@ for a new trip, its parties, each item by number and its budgets; for a change, 
 holds against the trip in force, computed here from the call's edits: the parties added and
 removed, the items added and leaving, the items moved, widened or given rooms, the budgets set
 and dropped, and whether an approved trip is reopened. A content holds typed values alone: a
-party's name as stated, numbers, codes, dates, and a coverage in the form of its key.
+party's name as stated, numbers, codes, dates, and a coverage in the form of its key. Every stay
+of a content states its rooms, the number or null, as `get_trip` shows them, so a number not
+stated reads apart from a number stated; of the fields not stated, only a window is left out.
 
 Nothing of the Booking agent is imported: the two components share the contract and no
 function.
@@ -115,7 +117,7 @@ class ItemsBudget(Limit):
 
 
 class PartyStated(BaseModel):
-    """People who always move together."""
+    """A party: one or more people making every journey and every stay of the trip together."""
 
     name: str = Field(description="The party's name, such as the first name of one of them.")
     adults: int = Field(description="People of 18 or older.")
@@ -173,7 +175,9 @@ class StayStated(BaseModel):
     city: str = Field(description="IATA city code, such as LIS.")
     check_in: date
     check_out: date
-    rooms: int | None = Field(default=None, description="How many rooms. Null where not said.")
+    rooms: int | None = Field(
+        default=None, description="The number of rooms for the stay; null states none."
+    )
     budget: Limit | None = Field(
         default=None, description="The price range of this item alone. Null for none."
     )
@@ -567,9 +571,37 @@ def party_content(party: Party) -> dict:
     }
 
 
+# The fields of an item's content left out where not stated: a journey's window and a stay's
+# window. A null window means the date itself, with no range, so leaving it out loses nothing.
+# Every other field is shown, null included, since its null says that none was stated: a stay's
+# rooms read as null where none is stated, and as the number where one is.
+LEFT_OUT_WHERE_NOT_STATED = frozenset(
+    {
+        "days_before",
+        "days_after",
+        "earliest_check_in",
+        "latest_check_in",
+        "earliest_check_out",
+        "latest_check_out",
+    }
+)
+
+
+def shown_fields(fields: dict) -> dict:
+    """The fields given, those of the list above dropped where null."""
+    return {
+        name: value
+        for name, value in fields.items()
+        if value is not None or name not in LEFT_OUT_WHERE_NOT_STATED
+    }
+
+
 def item_content(item: TripItem, names: dict[int, str]) -> dict:
-    """An item by its number, its kind, its places and dates, and its parties by name."""
-    wanted = item.wanted.model_dump(mode="json", exclude_none=True)
+    """An item by its number, its kind, its places and dates, a stay's rooms, the number or
+    null, and its parties by name."""
+    wanted = shown_fields(item.wanted.model_dump(mode="json"))
+    if item.wanted.kind == "flights":
+        wanted["journeys"] = [shown_fields(journey) for journey in wanted["journeys"]]
     return {"item": item.item, **wanted, "parties": [names[part.party] for part in item.parties]}
 
 

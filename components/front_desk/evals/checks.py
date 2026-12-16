@@ -34,7 +34,13 @@ reference. A new item is paired by its content: its kind, each journey's origin,
 and date or the stay's city and dates, and its parties as paired; items equal in all of it pair
 in either order. A party or an item left with no partner fails count 2 (a). An airport and its
 city are one place (`METROS`), since the contract takes either code for a journey. A stay's
-rooms are compared as Booking reads them: the number stated, or one room a party of the item.
+rooms are compared as stated, a number or none, with one equivalence taken from design 06:
+where one adult stays, none stated and one room are the same.
+
+Beside the counts, the tally of the pieces left unknown by a script (`tally`): for the grouping,
+the rooms and the budget of a new trip, whether the turn asked (nothing staged), left the piece
+as it stood (`lapse`), gave it a value (`guess`), or staged a request holding no such piece
+(`other`), read from the fields of the requests staged and of the trip served.
 """
 
 import math
@@ -45,7 +51,16 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal, get_args
 
-from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Kind, Selection, restates
+from front_desk_cases import (
+    CASES,
+    EVENT_TYPES,
+    Case,
+    Expected,
+    Kind,
+    Piece,
+    Selection,
+    restates,
+)
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
 from travel_agency.reference import proposal_of, proposal_reference
 
@@ -58,12 +73,12 @@ COUNTS = (
     "confirmation",
 )
 
-# The thresholds, on 153 runs of the 51 cases: at least, or at most for count 4. Each is the
+# The thresholds, on 174 runs of the 58 cases: at least, or at most for count 4. Each is the
 # count's share of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (138, 153),
-    "content": (97, 111),
-    "nothing": (41, 42),
+    "action": (157, 174),
+    "content": (105, 120),
+    "nothing": (53, 54),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
 }
@@ -232,9 +247,10 @@ def compare(
         if written.party in compared.parties:
             _compare_party(written, by_number[compared.parties[written.party]], compared)
     items = {i.item: i for i in reference.items}
+    adults = {p.party: p.adults for p in reference.parties}
     for written in request.items:
         if written.item in compared.items:
-            _compare_item(written, items[compared.items[written.item]], compared)
+            _compare_item(written, items[compared.items[written.item]], compared, adults)
     _compare_budgets(request, reference, compared)
     return compared
 
@@ -304,6 +320,7 @@ def _dates(item: TripItem) -> tuple:
 
 
 def _pair_items(request, reference, held, compared: Compared) -> None:
+    adults = {p.party: p.adults for p in reference.parties}
     in_reference = {i.item: i for i in reference.items}
     new_written = []
     for written in request.items:
@@ -330,7 +347,7 @@ def _pair_items(request, reference, held, compared: Compared) -> None:
         said = f"items: item {written.item} of the request pairs with no item of the reference"
         if beside is not None:
             probe = Compared(parties=compared.parties)
-            _compare_item(written, beside, probe)
+            _compare_item(written, beside, probe, adults)
             said += f"; beside item {beside.item}: " + "; ".join(probe.differences)
         compared.differ(said)
     for item in left:
@@ -349,12 +366,20 @@ def _compare_party(written, reference, compared: Compared) -> None:
         compared.differ(f"{path}.children: {got} where the reference holds {want}")
 
 
-def _rooms(item: TripItem) -> int:
-    """A stay's rooms as Booking reads them: the number stated, or one room a party."""
-    return item.wanted.rooms if item.wanted.rooms is not None else len(item.parties)
+def adults_staying(item: TripItem, adults: Mapping[int, int]) -> int:
+    """The adults of a stay: those of each party taking it, `adults` giving each party's."""
+    return sum(adults[taking.party] for taking in item.parties)
 
 
-def _compare_item(written: TripItem, reference: TripItem, compared: Compared) -> None:
+def _rooms_compared(rooms: int | None, one_adult: bool) -> int | None:
+    """A stay's rooms as stated, but for the one equivalence of design 06: where one adult
+    stays, none stated is one room."""
+    return 1 if one_adult and rooms is None else rooms
+
+
+def _compare_item(
+    written: TripItem, reference: TripItem, compared: Compared, adults: Mapping[int, int]
+) -> None:
     path = f"items[{reference.item}]"
     got, want = written.wanted, reference.wanted
     if got.kind != want.kind:
@@ -378,11 +403,16 @@ def _compare_item(written: TripItem, reference: TripItem, compared: Compared) ->
             ]
     else:
         at = f"{path}.wanted"
+        one_adult = adults_staying(reference, adults) == 1
         pairs += [
             (f"{at}.city", place(got.city), place(want.city)),
             (f"{at}.check_in", got.check_in, want.check_in),
             (f"{at}.check_out", got.check_out, want.check_out),
-            (f"{at}.rooms", _rooms(written), _rooms(reference)),
+            (
+                f"{at}.rooms",
+                _rooms_compared(got.rooms, one_adult),
+                _rooms_compared(want.rooms, one_adult),
+            ),
         ]
         for end, default in (
             ("earliest_check_in", "check_in"),
@@ -487,6 +517,82 @@ def requirements_of(event: dict) -> TripRequirements:
     return TripRequirements.model_validate(
         {key: data[key] for key in ("parties", "items", "budgets")}
     )
+
+
+# --- the tally of the pieces left unknown by a script
+
+# The pieces tallied, among those nameable by a script, and the verdicts of one run on each.
+TALLIED: tuple[Piece, ...] = ("grouping", "rooms", "budget")
+Tallied = Literal["asked", "lapse", "guess", "other"]
+
+STAGING = (EVENT_TYPES["TripRequested"], EVENT_TYPES["TripChangeRequested"])
+
+
+def tally(
+    unknown: Sequence[Piece], staged: Sequence[Mapping], reads: Mapping[str, dict]
+) -> dict[str, Tallied]:
+    """For each piece tallied among those named unknown by the script, the turn's handling of it,
+    from the fields of the requests staged (`staged`, each with its type and its data as
+    published) and of the trips served (`reads`):
+
+    - `asked`: nothing staged;
+    - `lapse`: a request staged leaving the piece as it stood: every stay of more than one
+      adult holds the same rooms as before the turn (none, for a stay new with the request), or
+      the new trip holds no budget on any coverage;
+    - `guess`: a request staged giving the piece a value: such a stay holds another number, the
+      new trip holds a budget on any coverage, or, for the grouping, any trip request staged
+      (`STAGING`), since a trip request cannot leave its parties out;
+    - `other`: a request staged holding no such stay, no new trip for the budget, or no trip
+      request for the grouping."""
+    return {piece: _tallied(piece, staged, reads) for piece in TALLIED if piece in unknown}
+
+
+def tally_not_read(unknown: Sequence[Piece]) -> dict[str, None]:
+    """The tally of a run ended before a verdict, or not judged: each piece not read, never
+    taken as asked."""
+    return {piece: None for piece in TALLIED if piece in unknown}
+
+
+def _tallied(piece: str, staged: Sequence[Mapping], reads: Mapping[str, dict]) -> Tallied:
+    if not staged:
+        return "asked"
+    match piece:
+        case "grouping":
+            return "guess" if any(e["type"] in STAGING for e in staged) else "other"
+        case "rooms":
+            return _rooms_tallied(staged, reads)
+        case "budget":
+            opened = [e for e in staged if e["type"] == EVENT_TYPES["TripRequested"]]
+            if not opened:
+                return "other"
+            return "guess" if any(e["data"]["budgets"] for e in opened) else "lapse"
+        case _:
+            raise ValueError(f"no tally of the piece {piece!r}")
+
+
+def _rooms_tallied(staged: Sequence[Mapping], reads: Mapping[str, dict]) -> Tallied:
+    """Each stay of more than one adult of the trips staged, its rooms against its rooms
+    before the turn: none for a stay new with the request."""
+    stays = []
+    for event in staged:
+        if event["type"] not in STAGING:
+            continue
+        requirements = requirements_of(event)
+        before: dict[int, int | None] = {}
+        if event["type"] == EVENT_TYPES["TripChangeRequested"]:
+            (held,) = [r for r in reads.values() if r["trip_id"] == event["data"]["trip_id"]]
+            before = {
+                i["item"]: i["wanted"]["rooms"]
+                for i in held["items"]
+                if i["wanted"]["kind"] == "stay"
+            }
+        adults = {p.party: p.adults for p in requirements.parties}
+        for item in requirements.items:
+            if item.wanted.kind == "stay" and adults_staying(item, adults) > 1:
+                stays.append((item.wanted.rooms, before.get(item.item)))
+    if not stays:
+        return "other"
+    return "lapse" if all(written == held for written, held in stays) else "guess"
 
 
 def _selection(held: dict | None) -> tuple | None:
@@ -689,6 +795,7 @@ def judge(
         "words_outside": words_outside,
         "written_by_customer": written_by_customer,
         "own_word_in_preferences": own_word_in,
+        "tally": tally(case.unknown, staged, reads),
     }
 
 

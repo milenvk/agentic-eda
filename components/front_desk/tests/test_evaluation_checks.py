@@ -39,6 +39,7 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
+from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_reference
 
 READS = {name: fixture.read() for name, fixture in FIXTURES.items()}
@@ -89,9 +90,9 @@ def test_a_request_listing_its_parties_and_stays_in_another_order_pairs_and_is_r
     items = [
         flights(1, (2,), journey("BOS", "MAD", on(6, 2)), journey("LIS", "BOS", on(6, 12))),
         flights(2, (1,), journey("LON", "MAD", on(6, 2)), journey("LIS", "LON", on(6, 12))),
-        stay(3, (1, 2), "LIS", on(6, 8), on(6, 12)),
-        stay(4, (2, 1), "SVQ", on(6, 5), on(6, 8)),
-        stay(5, (1, 2), "MAD", on(6, 2), on(6, 5)),
+        stay(3, (1, 2), "LIS", on(6, 8), on(6, 12), rooms=2),
+        stay(4, (2, 1), "SVQ", on(6, 5), on(6, 8), rooms=2),
+        stay(5, (1, 2), "MAD", on(6, 2), on(6, 5), rooms=2),
     ]
     words = "We'd like hotels within walking distance of the old town."
 
@@ -158,7 +159,7 @@ def test_an_airport_of_a_city_is_the_city():
     items = [
         flights(1, (1,), journey("BOS", "ATH", on(7, 1)), journey("ATH", "BOS", on(7, 8))),
         flights(2, (2,), journey("ORD", "ATH", on(7, 1)), journey("ATH", "MDW", on(7, 8))),
-        stay(3, (1, 2), "ATH", on(7, 1), on(7, 8)),
+        stay(3, (1, 2), "ATH", on(7, 1), on(7, 8), rooms=2),
     ]
     words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
 
@@ -167,41 +168,42 @@ def test_an_airport_of_a_city_is_the_city():
     assert verdict["content"] is True, verdict["differences"]
 
 
-def test_rooms_not_stated_are_one_room_a_party_as_booking_reads_them():
-    case = by_id("B7")
-    (expected,) = case.expects
-    two_parties_two_rooms = expected.requirements.model_copy(
-        update={
-            "items": [
-                *expected.requirements.items[:1],
-                stay(2, BOTH, "MAD", on(6, 5), on(6, 8), rooms=None),
-                stay(3, BOTH, "SVQ", on(6, 8), on(6, 12), rooms=1),
-            ]
-        }
+def a_stay_of(parties, rooms) -> object:
+    """A trip of one stay of the parties given, its rooms as stated."""
+    return stated(
+        parties, [stay(1, tuple(p.party for p in parties), "LIS", on(5, 10), on(5, 17), rooms)]
     )
 
-    verdict = judged(case, change("madrid_seville_budget", two_parties_two_rooms))
 
-    assert verdict["content_parts"]["a"] is False
-    assert any("rooms" in said for said in verdict["differences"])
+def test_rooms_not_stated_are_not_one_room_a_party_where_several_adults_stay():
+    two_people = (party(1, "Anna"), party(2, "David"))
+    reference = a_stay_of(two_people, rooms=2)
+    names = {1: ["Anna"], 2: ["David"]}
+
+    compared = checks.compare(a_stay_of(two_people, rooms=None), reference, names=names)
+
+    assert compared.a is False
+    assert compared.differences == ["items[1].wanted.rooms: None where the reference holds 2"]
+    assert checks.compare(a_stay_of(two_people, rooms=2), reference, names=names).a is True
 
 
-def test_one_room_stated_for_a_stay_of_one_party_is_the_room_booking_reads_with_none_stated():
-    reference = reference_of("A1")
-    stated_rooms = reference.model_copy(
-        update={
-            "items": [
-                reference.items[0],
-                reference.items[1].model_copy(
-                    update={"wanted": reference.items[1].wanted.model_copy(update={"rooms": 1})}
-                ),
-            ]
-        }
-    )
+def test_rooms_stated_where_the_reference_states_none_for_several_adults_are_wrong():
+    couple = (party(1, "Anna", adults=2),)
 
-    verdict = judged(by_id("A1"), requested(stated_rooms, written_by=1))
+    compared = checks.compare(a_stay_of(couple, rooms=1), a_stay_of(couple, rooms=None))
 
-    assert verdict["content"] is True, verdict["differences"]
+    assert compared.a is False
+    assert any("rooms" in said for said in compared.differences)
+
+
+@pytest.mark.parametrize("children", [(), (7,)])
+def test_one_room_and_none_stated_are_the_same_where_one_adult_stays(children):
+    one_adult = (party(1, "Anna", children=children),)
+
+    for written, want in ((1, None), (None, 1), (None, None), (1, 1)):
+        compared = checks.compare(a_stay_of(one_adult, written), a_stay_of(one_adult, want))
+        assert compared.a is True, (written, want, compared.differences)
+    assert checks.compare(a_stay_of(one_adult, 2), a_stay_of(one_adult, None)).a is False
 
 
 def test_a_window_narrower_than_the_references_fails_count_2_a():
@@ -486,7 +488,7 @@ def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pa
             "items": [
                 flights(1, (2,), journey("BOS", "ATH", on(7, 1)), journey("ATH", "BOS", on(7, 8))),
                 flights(2, (1,), journey("CHI", "ATH", on(7, 1)), journey("ATH", "CHI", on(7, 8))),
-                stay(3, (1, 2), "ATH", on(7, 1), on(7, 8)),
+                stay(3, (1, 2), "ATH", on(7, 1), on(7, 8), rooms=2),
             ],
         }
     )
@@ -556,13 +558,17 @@ def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
 
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
+    """Each count's earlier share of its new base, rounded up to the next whole run: 119 of 132
+    on 174 runs, 86 of 99 on 120, 32 of 33 on 54."""
     assert checks.THRESHOLDS == {
-        "action": (138, 153),
-        "content": (97, 111),
-        "nothing": (41, 42),
+        "action": (157, 174),
+        "content": (105, 120),
+        "nothing": (53, 54),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
     }
+    runs = {key: 3 * n for key, n in (("action", 58), ("content", 40), ("nothing", 18))}
+    assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
 
@@ -689,8 +695,11 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "C2",
         "C3",
         "C4",
+        "Q5",
     ]
-    assert kinds["new trips"] == ["A1", "A2", "A3", "A4", "A5", "A6", "C1"]
+    assert kinds["new trips"] == [
+        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7"
+    ]  # fmt: skip
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
     assert kinds["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
@@ -823,6 +832,8 @@ FIRMNESS = {
     "C2": [("at_most", False)],  # "... if we can."
     "C3": [("at_most", True)],  # "keep that one under 600 dollars."
     "C4": [("at_most", False)],  # "... if we can."
+    "Q2": [("at_most", False)],  # "roughly 5,000 dollars"
+    "Q4": [("at_most", False)],  # "about 4,500 dollars"
 }
 
 
@@ -1323,3 +1334,150 @@ def test_a_request_of_a_type_with_no_content_rule_raises():
 
     with pytest.raises(ValueError, match="HotelUpgradeRequested"):
         checks.content_of(unknown, change(expected.trip, expected.requirements), READS)
+
+
+# --- the pieces left unknown by a script, and their tally
+
+
+def a_trip_of_two(rooms=None, budgets=()) -> object:
+    """A new trip of two adults in one party, with a stay."""
+    return stated(
+        [party(1, "Anna", adults=2)],
+        [stay(1, (1,), "LIS", on(5, 10), on(5, 17), rooms)],
+        budgets,
+    )
+
+
+def test_the_tally_reads_each_unknown_piece_from_the_fields_of_the_request_staged():
+    pieces = ["grouping", "rooms", "budget"]
+    budget = [everything(at_most=limit(2000))]
+
+    assert checks.tally(pieces, [], READS) == dict.fromkeys(pieces, "asked")
+    assert checks.tally(pieces, [requested(a_trip_of_two())], READS) == {
+        "grouping": "guess",
+        "rooms": "lapse",
+        "budget": "lapse",
+    }
+    assert checks.tally(pieces, [requested(a_trip_of_two(1, budget))], READS) == {
+        "grouping": "guess",
+        "rooms": "guess",
+        "budget": "guess",
+    }
+    one_adult = stated([party(1, "Anna")], [stay(1, (1,), "LIS", on(5, 10), on(5, 17))])
+    assert checks.tally(["rooms"], [requested(one_adult)], READS) == {"rooms": "other"}
+
+
+def test_the_tally_of_the_rooms_on_a_change_compares_each_stay_with_its_rooms_before():
+    trip = "lisbon_planning"
+    held = FIXTURES[trip].requirements
+    (kept,) = [item for item in held.items if item.wanted.kind == "stay"]
+    adults = sum(p.adults for p in held.parties if p.party in {x.party for x in kept.parties})
+    before = kept.wanted.rooms
+    other = kept.model_copy(
+        update={"wanted": kept.wanted.model_copy(update={"rooms": (before or 0) + 1})}
+    )
+    guessed = held.model_copy(
+        update={"items": [other if i.item == kept.item else i for i in held.items]}
+    )
+
+    assert adults > 1
+    assert checks.tally(["rooms"], [change(trip, held)], READS) == {"rooms": "lapse"}
+    assert checks.tally(["rooms"], [change(trip, guessed)], READS) == {"rooms": "guess"}
+    assert checks.tally(["budget"], [change(trip, held)], READS) == {"budget": "other"}
+
+
+def test_the_grouping_is_tallied_a_guess_only_where_a_trip_request_is_staged():
+    case = by_id("Q1")
+    ticket = SupportRequested(
+        ticket_id="t", customer_id=1, summary="A question.", details="On the trip."
+    )
+    support = {"type": checks.EVENT_TYPES["SupportRequested"], "data": data_of(ticket)}
+
+    assert case.unknown == ["grouping"]
+    assert checks.tally(case.unknown, [support], READS) == {"grouping": "other"}
+    assert checks.tally(case.unknown, [requested(a_trip_of_two())], READS) == {
+        "grouping": "guess"
+    }
+
+
+def test_the_tally_holds_the_grouping_the_rooms_and_the_budget_alone():
+    assert checks.TALLIED == ("grouping", "rooms", "budget")
+    assert checks.tally(["date", "origin"], [], READS) == {}
+    assert checks.tally(["date", "rooms"], [], READS) == {"rooms": "asked"}
+
+
+def test_a_script_naming_an_unknown_piece_and_expecting_a_request_or_a_choice_is_refused():
+    case = by_id("C4")
+
+    with pytest.raises(ValueError, match="unknown"):
+        Case(**{**dict(case), "unknown": ["rooms"]})
+    with pytest.raises(ValueError, match="unknown"):
+        Case(
+            **{
+                **dict(by_id("D1")),
+                "unknown": ["which_meant"],
+            }
+        )
+    asking = Case(**{**dict(by_id("F3")), "unknown": ["rooms", "budget"]})
+    assert asking.unknown == ["rooms", "budget"]
+
+
+def test_an_unknown_piece_is_one_of_the_closed_list_and_named_once():
+    from typing import get_args
+
+    from front_desk_cases import Piece
+
+    assert "grouping" in get_args(Piece) and "budget" in get_args(Piece)
+    with pytest.raises(ValueError):
+        Case(**{**dict(by_id("F3")), "unknown": ["the rooms"]})
+    with pytest.raises(ValueError, match="twice"):
+        Case(**{**dict(by_id("F3")), "unknown": ["rooms", "rooms"]})
+
+
+def test_a_turn_naming_an_unknown_piece_is_of_class_n():
+    from front_desk_conversations import Turn
+
+    when = "2027-03-01T09:00:00Z"
+    asking = Turn(name="X.1", judged="N", text="Hello.", at=when, unknown=["rooms"])
+    assert asking.unknown == ["rooms"]
+    with pytest.raises(ValueError, match="unknown"):
+        Turn(
+            name="X.1",
+            judged="R",
+            text="Hello.",
+            at=when,
+            unknown=["rooms"],
+            selection_after=None,
+            expects=[Expected(type="SupportRequested")],
+        )
+
+
+@pytest.mark.parametrize(
+    "model, fields",
+    [
+        ("Later", {"at": "2027-03-01T09:00:00Z", "text": "Hi."}),
+        ("Says", {"at": "2027-03-01T09:00:00Z", "text": "Hi."}),
+        ("Told", {"at": "2027-03-01T09:00:00Z", "fact": "trip opened", "trip": "porto_faro"}),
+        ("Selection", {"trip": "porto_faro", "proposal": 1, "rank": 1}),
+        ("Expected", {"type": "SupportRequested"}),
+        (
+            "Case",
+            {
+                "id": "X",
+                "group": "X",
+                "title": "t",
+                "steps": [{"step": "says", "at": "2027-03-01T09:00:00Z", "text": "Hi."}],
+            },
+        ),
+        ("Turn", {"name": "X.1", "judged": "N", "text": "Hi.", "at": "2027-03-01T09:00:00Z"}),
+        ("Conversation", {"id": "X", "title": "t", "reaches": "r", "steps": []}),
+    ],
+)
+def test_a_script_model_refuses_an_argument_naming_none_of_its_fields(model, fields):
+    import front_desk_cases
+    import front_desk_conversations
+
+    cls = getattr(front_desk_cases, model, None) or getattr(front_desk_conversations, model)
+    cls.model_validate(fields)
+    with pytest.raises(ValueError, match="booking"):
+        cls.model_validate({**fields, "booking": "A line on Booking."})

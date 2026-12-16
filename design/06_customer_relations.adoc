@@ -1021,24 +1021,18 @@ anchoring the turn's derived ids).
 The Front Desk is the boundary of the domain's word for who takes part in a trip. A customer
 may call the people of a trip by a word of their own, and the Front Desk translates in
 structure only, in four parts. In party terms: every typed field of a request (`parties`, the
-parties of each item, `add_parties`, `remove_parties`) and `written_by`; people who always
-move together are one party, however the customer counts them. As said: the customer's own
+parties of each item, `add_parties`, `remove_parties`) and `written_by`; a party is one or
+more people who always move together, and how the people are grouped into parties is read
+from the customer's words or asked for, never defaulted (Collecting a Request, below). As
+said: the customer's own
 words about a wish, reworded into party terms neither by the model nor by the Booking agent.
 Free: the model's reply, which may use the customer's own word. "Party", where the concept is
 named: the Front Desk's own texts (the notifications, the restatement, the tools' results),
 the tool descriptions, the prompt, and the designs, none of which holds the customer's word.
 
-The Front Desk's model asks the customer a question only where no request can be composed
-without the answer, such as a date, a place, who comes, or a currency given neither by the
-conversation nor by `get_trip`, or which of several live proposals the customer means. It never
-asks which party a wish belongs to, or where a wish applies: the customer's words about wishes
-are sent as said, and Booking gives a wish naming no party to every party on its items, or to
-every party of the trip for a wish on the whole trip
-(`05_data_consistency_and_state_model.adoc`, Reading the wishes, and merging new words). So a
-"no" about the options shown, a rejection or a lasting wish (told apart by tool 9,
-`reject_proposal`), and a wish about one item are sent as said, with no question first, on a
-trip of several parties too. The message telling a new trip shows Booking's reading (Outbound
-Channel Routing Matrix, What a new trip tells), and one sentence of the customer corrects it.
+Collecting a Request, below, sets which pieces of a trip's request or change are asked for,
+given by a rule, or invited, and the questions and the telling back of a reply around a
+request.
 
 1. `lookup_agency_faq(topic) -> str` (ch 4): The agency's FAQ, in memory, one entry a topic.
    `topic` is an enum of the FAQ's entries (`fees`, `cancellation`, `baggage`, `booking`) and
@@ -1069,17 +1063,18 @@ Channel Routing Matrix, What a new trip tells), and one sentence of the customer
    because the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its
    calls.
 6. `request_trip(parties, flights, stays, budgets, wishes, written_by) -> dict` (ch 4): States
-   a whole new trip in one call, once the conversation holds everything needed. `parties`:
+   a whole new trip in one call, once the conversation holds every piece needed by the request
+   (Collecting a Request, below). `parties`:
    each a name, its adults, its children's ages, and its infants held on a lap
    (`infants_held`, a count, each infant a child of age 0 with no seat of its own).
    `flights`: each a flights item, with the
    names of its parties, its journeys (origin, destination, date, and the journey's window,
    `days_before` and `days_after`: how many days earlier and later it may depart, 0 for none),
    and optionally a `budget` of its own. `stays`: each with the names of its parties, the
-   city, the check-in and check-out dates, optionally the rooms, and optionally a `budget` of
-   its own. An entry's
-   `budget` is the price range of that item alone: a currency and a lowest total, a highest
-   total, or both, each end with its firmness. `budgets`: each for everything, for the
+   city, the check-in and check-out dates, `rooms` (the number of rooms for the stay, null
+   where none is stated), and optionally a `budget` of its own. An entry's `budget` is the
+   price range of that item alone: a currency and a lowest total, a highest total, or both,
+   each end with its firmness. `budgets`: each for everything, for the
    flights, or for the stays, with a currency and a lowest total, a highest total, or both, as
    the customer requires, each end marked `firm` only where the customer's words make that
    limit firm (a liking otherwise). `wishes`: the parties' own words about their wishes, as
@@ -1097,7 +1092,9 @@ Channel Routing Matrix, What a new trip tells), and one sentence of the customer
    against the contract, and stages `booking.TripRequested(conversation_id=derived_id(
    "FrontDesk", anchor_event_id, "conversation", ordinal), customer_id=customer_id, ...)`,
    its `preferences` the words of `wishes` as said (empty for none); or returns the
-   contract's error to the model. A `written_by` naming no party of the call stages nothing
+   contract's error to the model. Its answer shows the stays' rooms by What a staging tool
+   answers, below. A `written_by` naming no party of the call
+   stages nothing
    and returns what is wrong. One budget over several items of a new trip is not statable in
    this call, since no item has a number yet: each item takes its own `budget`, or the kind
    takes one in `budgets`, or the customer states it in a later message, with `change_trip`.
@@ -1166,7 +1163,8 @@ Channel Routing Matrix, What a new trip tells), and one sentence of the customer
    Trip's Operations). A change on an approved trip is accepted like any other and reopens the
    trip: the customer chooses again (Chapter 4 and `BookingAgent`, below). The tool's result
    says so in a field (`reopens_approved_trip`), and the model tells the customer, from it, that
-   the choice will be made again.
+   the choice will be made again. The result shows the stays' rooms by What a staging tool
+   answers, below.
 +
 *A party removed* is a change of the structure with no words. Python takes the party off every
 item, an item left with no party leaves the requirements with it, and the budgets follow the
@@ -1436,7 +1434,11 @@ added and removed, the items added and leaving, the items moved, widened, or giv
 budgets set and dropped, whether words about wishes were attached, and whether an approved
 trip is reopened; for a rejection, the proposal; for a suggestion taken, its number, and
 whether an approved trip is reopened; for ideas, the origin and the budget; and for help, the
-trip. A result holds values of the request's typed fields alone: never the call's `reason`,
+trip. Every stay of the content, of a new trip or among the items added and leaving, states
+`rooms`, the number or null, in the form shown by `get_trip`, so a number not stated reads
+apart from a number stated; the rooms of a stay kept by a change appear only among the items
+given rooms, where the call set them. A result holds values of the request's typed fields
+alone: never the call's `reason`,
 never the customer's words about wishes (only that they were attached), never a summary
 written by the model, and never a suggestion's label. Its `request` and `reference` equal
 those of the `sent` item written for the same request. A call naming something wrong (a
@@ -1493,6 +1495,243 @@ something passed on with nothing staged are sent as written, beside no marker, a
 them counts against the turn's model requests. What the records and the markers leave: the
 model's own words can still be false, and a false "passed on" in them stands with no marker
 beside it.
+
+=== Collecting a Request
+
+This section rules how the Front Desk's model collects the pieces of a request before it
+states a new trip with `request_trip` or a change with `change_trip`: which pieces are asked
+for, which are given by a rule, and which are invited. A request for ideas keeps the two required
+arguments of `request_inspiration` (tool 4), its origin and its budget, and stands outside the
+table below. The rules are a travel agent's general practice, carried by the prompt inside the
+ordinary loop of a turn: read, decide, ask or call, and tell.
+
+*The principle: say, hold, or rule; never guess.* Every value written into a typed field of a
+request has one of three sources: the customer's words in the conversation; the trip in force,
+as `get_trip` shows it, for a change; or a rule stated by the designs, each named in the table
+below. A rule fills a piece only where the words and the trip in force leave it unknown. A
+piece with none of the three is unknown. An unknown piece needed by the request is asked for,
+and an unknown optional piece is left out. Whether the customer's words give a piece is a
+reading of language, and so the model's alone. Three practices follow, for every piece, each
+ruled once below:
+
+* *Ask once, for everything* (The question, and what follows, below).
+* *Ask nothing settled by a rule, and require nothing optional* (The question, and what follows,
+  below).
+* *Tell back what was sent* (The telling back, below).
+
+*Each piece.* A piece is of one of three classes. *Asked*: needed, and asked for where
+unknown. *Ruled*: given by a stated rule, under the principle above, and never asked.
+*Invited*: optional, never required, and invited in a question asked for another piece. Two
+pieces are of none of them, and *said*: each is held only where the customer's words give it,
+and is otherwise absent from the request, never asked and never invited. They are a budget's
+amount and the window of a stay touching no journey.
+
+[%header,cols=3;1;5]
+|===
+| Piece | Class | How it is known
+
+| The adults of each party, as a count | asked | The customer's words.
+| Each child's age at the end of the trip | asked | The words. A child counted with no age is asked about.
+| An infant under 2, held on a lap or seated | asked | The words. Nothing is assumed.
+| Adult or child, where the words do not say | asked | People, below.
+| How the people are grouped into parties | asked | The words, or the limits of a party where they allow one grouping alone; else asked for in the customer's terms. Never defaulted. Grouping, below.
+| A party's name | ruled | Taken from the customer's words, as a label. Never asked.
+| The party writing (`written_by`) | ruled | The customer's own party, left out where the customer is no party (tool 6). Never asked.
+| Each journey's origin, destination and date | asked | The words. Dates and places, below.
+| A date's year | ruled | The first such date after `today` (What a turn is given beside the messages, above).
+| A journey's window | invited | Flexibility is the customer's to offer. Invited in the one question.
+| Whether there is a return, and from where | asked where the words leave it open | Dates and places, below.
+| Each stay's city, check-in and check-out | asked | The words, or the journeys where the words tie the stay to them: the nights between the flight out and the flight back.
+| A stay's window, where the stay touches a journey | ruled | The journeys' windows. Dates and places, below.
+| A stay's window, where the stay touches no journey | said | The words, on a change. Dates and places, below.
+| A stay's rooms, where more than one adult stays | asked | Words about rooms or about who shares. Rooms, below.
+| A stay's rooms, where one adult stays | ruled | One room, with or without children, stated as `rooms` 1. Rooms, below.
+| A budget, on a new trip | asked | The words, or asked for where they state none. Budgets, below.
+| A budget's amount | said | A budget exists only where the customer said an amount.
+| A budget's currency | asked, by its source rule | The words; else the one currency of the trip's budgets in force; else asked (What a turn is given beside the messages, above).
+| A budget's firmness | ruled | Firm only where the words make it so (tool 6). Never asked.
+| A budget's coverage | ruled | The words, by the tools' budgets (tools 6 and 7). A new limit naming no object: Budgets, below.
+| Wishes, who asks them, and where they apply | invited | Sent as said, with no question of their own. Wishes, below.
+| Which trip, proposal or item a change means | asked | A reference, a number, or words fitting exactly one. A change, below.
+|===
+
+*Grouping.* A party's people make every movement of the trip together: the invariant of the
+contract, which stays.
+
+* *The limits of a party.* Every party holds at least one adult (the contract's `adults`, 1 or
+  more), and a party in force keeps its people, since no edit of `change_trip` changes a
+  party's people. So a person joining a trip in force forms a party of their own, a child
+  cannot join alone, and no one leaves a party. Where the words ask for a person to join a party in
+  force or to leave one, the customer is told that the change cannot be stated here (A change,
+  below). A grouping allowed in one way only, such as one adult with or without children, is
+  known, and not asked.
+* People who differ in any journey, stay or date are parties of their own. The words settle
+  it, since where and when each of them goes is asked in any case.
+* For people making the whole trip together, the grouping is the customer's to say, and it is
+  never defaulted. It is established by words about travelling or booking together or apart:
+  one party where the words say that the people travel together or on one booking, and parties
+  of their own where the customer asks for them to be booked, paid or changed separately. A
+  relation alone tells who comes and establishes no grouping, as it establishes no rooms
+  (Rooms, below). A wish said for one person sets nothing apart, since wishes are sent as said
+  (Wishes, below). Where neither the words nor the limits of a party establish it, the grouping
+  is unknown and asked for. Which words say it is the model's reading, under this general rule.
+* The question is put in the customer's terms, about travelling or booking together or apart,
+  never "how many parties": the party is the domain's word, not the customer's (above).
+
+So a customer can state each valid structure in plain words: one room or two is the rooms'
+answer, and one party or two is "together as one" or "handled apart". Two adults may be one
+party with one room, one party with two rooms, or two parties with a room each, and the tools
+accept all three alike. Rooms stay a piece of their own: two adults and two children
+travelling on one booking are one party, and may need two rooms.
+
+*Rooms.*
+
+* Rooms belong to the stay and its people, not to a party. A party of two may take one room or
+  two, and two parties a room each or one between them.
+* Where more than one adult stays, the number of rooms is the customer's to say. It is known
+  from words about rooms or about who shares: a number of rooms, a kind of room, or who shares
+  with whom. A relation is no such word: naming the people by a relation tells who comes, and
+  the rooms are still confirmed, by asking how many rooms the people take and who shares.
+* Where one adult stays, with or without children, the rule is one room (the principle,
+  above), and nothing is asked. The request states `rooms` 1: a number given by a rule is
+  stated like a number said, so the telling back reads one room, never none stated.
+* When the people of a stay change, its rooms are open again. A party joining a stay, or
+  leaving one still holding more than one adult, leaves the number for the new group unknown
+  unless the words give it. A stay left with one adult is one room: a rule of the Front Desk's
+  reading, carried by the prompt, and the Front Desk's change states it with `set_rooms`. No
+  code sets it.
+* A stay added to a trip is collected like a stay of a new trip.
+
+A request stating no rooms on a stay is planned by the Booking agent with one room per party
+of the stay (`05_data_consistency_and_state_model.adoc`, The operations). That fallback is
+Booking's, for any writer of a request (a script, the portal), and no reading of the customer.
+A request of the Front Desk reaches it only by a lapse: a stay of several adults stating no
+rooms (What the rules leave, below).
+
+*People.*
+
+* A person is an adult unless the words make them a child. A child's age is needed, and a
+  person left open by the words (a son or a daughter, children named with no age) is asked
+  about.
+* An infant under 2 is asked about where the words do not say whether the infant is held or
+  has a seat of its own.
+* A name is a label. The Front Desk never asks for a name, an adult's age, or a relation.
+
+*Dates and places.*
+
+* Each journey needs where from, where to, and the day; each stay its city and its nights.
+* A place is known when the words name one city or airport. A name fitting several is asked
+  about.
+* The journeys are those stated by the customer. Where the words leave open whether the people
+  come back, or from which city (the stays end elsewhere than the arrival), the return is asked
+  about. A stay's city never stands in for a journey's place.
+* Date flexibility is invited only where the trip holds flights, and where the customer offers
+  it, it widens the journeys' windows. A stay with a check-in or check-out on a journey of the
+  trip's flights follows their windows (tool 7, `widen_dates`), since `request_trip` takes no
+  window on a stay. A stay touching no journey, such as the stay of a trip holding no flights,
+  takes a window only on a change, through `widen_dates`.
+* An item not asked for by the customer is never added unasked. The item usually held by a
+  trip beside the one asked for (a hotel for flights alone, flights for a stay alone) is
+  offered once: in the one question, or in the reply after the request where no question is
+  asked. It is optional and holds no request back. A yes is a change adding the item, and a
+  stay so added is collected like a new trip's stay.
+
+*Budgets.*
+
+* A new trip whose words state no budget is asked for one, in the one question (The question,
+  and what follows, below). "No budget" is an answer, and the request then holds none. A change of a trip
+  in force is asked for no budget.
+* A budget is any budget stated by the tools (tools 6 and 7), several together in one request
+  ("the trip up to 2,000, with the hotel at 700"), or none. The question asks for a budget in
+  that sense, and a request with a budget stated on any coverage has its budget stated. Nothing
+  narrows a budget to one amount or one coverage.
+* A stated amount needs its currency, by the rule of its source (What a turn is given beside
+  the messages, above).
+* A new limit naming no object is the whole trip's, and is told back. A limit changing a
+  budget in force keeps that budget's coverage.
+
+*A change.*
+
+* A change is read against the trip in force. The trip's contents are known, so a change needs
+  only the pieces changed by it.
+* The trip, the proposal and the item meant by a change are known from a reference, a number,
+  or words fitting exactly one. Words fitting several are asked about, and a proposal is known
+  by the rules of Which Proposal a Reply Names, below.
+* A change of who comes reopens the pieces depending on the people: the rooms of each stay
+  touched (Rooms, above).
+* A change stated by no tool (What the rules leave, below) is told to the customer as not
+  statable here, and never approximated by another edit.
+
+*Wishes.* The model never asks which party a wish belongs to, or where a wish applies: the
+customer's words about wishes are sent as said, and Booking gives a wish naming no party to
+every party on its items, or to every party of the trip for a wish on the whole trip
+(`05_data_consistency_and_state_model.adoc`, Reading the wishes, and merging new words). So a
+"no" about the options shown, a rejection or a lasting wish (told apart by tool 9,
+`reject_proposal`), and a wish about one item are sent as said, with no question first, on a
+trip of several parties too. A wish said is never questioned, and the invitation to add
+preferences is no question on a wish said. The message telling a new trip shows Booking's
+reading (Outbound Channel Routing Matrix, What a new trip tells), and one sentence of the
+customer corrects it.
+
+*The question, and what follows.*
+
+* *One question for every unknown piece.* Where any needed piece is unknown, one reply asks
+  for all of them together, in the customer's terms: who travels together, the rooms, a
+  child's age, the city of departure, a budget.
+* *Nothing settled by a rule is asked.* The question asks for no ruled piece (Each piece,
+  above), such as a name or a limit's firmness, and nothing of its own about wishes (Wishes,
+  above) or a window.
+* *The question also invites, and requires none of it:* preferences that matter (cabin class,
+  hotel stars, direct flights, the area), date flexibility of a day or two where the trip
+  holds flights, and the one offer of the item not asked for (Dates and places, above).
+  Nothing invited holds a request back once the needed pieces are known, and no question is
+  asked for an invitation's sake.
+* *Nothing is sent.* The turn calls no staging tool for that trip. It may read (`get_trip`,
+  the FAQ). No marker appears, since no request went out.
+* *At most one round.* Every piece unknown at the first reply is asked in that reply. A second
+  question is asked only for a piece left unknown by the answer, never for a piece open to
+  the first question.
+* *What a turn acts on, and what a request states.* The messages since the last reply decide
+  what the turn does now, and a request sent states the whole trip, composed from the whole
+  conversation. So the request is sent on the answer, whatever came between the question and
+  the answer, with the pieces of the earlier messages (places, dates, words about wishes) and
+  the answer's pieces.
+* *No stored state.* A question awaiting its answer is no record and no pending state. The
+  stored conversation holds the question and the answer, and nothing is stored between turns.
+  A question commits nothing, unlike a choice awaiting a yes.
+
+*The telling back.* The reply after a request states what went to the booking desk, from the
+fields of the tool's answer: who comes and how the people are grouped, each item with its
+places, its dates and its rooms (What a staging tool answers, above), and the budgets. One
+sentence of the customer corrects it. Where that answer shows no rooms for a stay touched by
+a change of who stays, the telling back of the stay's rooms rests on a read of `get_trip`.
+
+*How it is enforced.* Code validates the shape of a request, and the model reads the
+customer's words. `request_trip` and `change_trip` validate a trip's shape and nothing more.
+This section adds no refusal, no required field and no field of origin: the contract's
+required fields stand as they are (among them a journey's origin, destination and date, a
+stay's city and dates, and each party's adults), nothing requires `rooms`, a grouping or a
+budget, and no code reads the customer's words to decide whether a piece is known. A check of
+a field could tell that `rooms` holds a number, never whether the customer said it: it would
+turn a lapse, visible as an empty field, into a guessed number, read in every record as a
+number said. The lapse stays visible in the telling back, from the tool's answer (What a
+staging tool answers, above).
+
+*What the rules leave.*
+
+* A party in force neither loses nor gains a person in a conversation, and the customer is
+  told so (the limits of a party, Grouping, above).
+* A limit said for each person or each night is not the request's quantity: a budget holds a
+  total for all the parties of its items together.
+* Nothing refuses a request for more rooms than adults: the stay is planned with the rooms
+  asked for.
+* A stay of several adults stating no rooms is accepted: the contract requires no rooms, and
+  the Booking agent asks no question for them, since either rule would bind every writer of a
+  request.
+* A question is no typed fact. No event or record states what was asked, and nothing needs
+  one while the conversation is the state.
+* The Front Desk's evaluation judges a question by nothing being staged in the turn. Whether it asked for
+  every unknown piece at once is a reading of its words, and no check reads them.
 
 === Which Proposal a Reply Names
 

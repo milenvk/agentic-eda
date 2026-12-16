@@ -775,19 +775,19 @@ async def request_trip(
     wishes: str | None = None,
     written_by: str | None = None,
 ) -> dict:
-    """Open a new trip, stated whole in one call, once the conversation holds who comes, and
-    each journey and each stay with its places and dates. The tool numbers the parties and the
-    items; the booking desk's answer, the trip opened or the reason of a refusal, arrives in a
-    later message.
+    """Open a new trip, stated whole in one call: its parties, its items and its budgets. The tool
+    numbers the parties and the items; the booking desk's answer, the trip opened or the reason
+    of a refusal, arrives in a later message.
 
     Args:
-        parties: Every party of the trip. People who always move together are one party, with
-            its name, its adults, its children's ages and its infants held on a lap.
+        parties: Every party of the trip, with its name, its adults, its children's ages and
+            its infants held on a lap. A party's people make every journey and every stay of
+            the trip together.
         flights: Each flights item, with the names of its parties, its journeys in travel
             order, and optionally the price range of that item alone. Empty for none.
         stays: Each stay, with the names of its parties, the city, the check-in and check-out
-            dates, optionally the rooms, and optionally the price range of that item alone.
-            Empty for none.
+            dates, the number of rooms for the stay (null states none), and optionally the price
+            range of that item alone. Empty for none.
         budgets: Each budget for the whole trip, for the flights or for the stays. Empty for
             none. A limit over several items of a new trip is stated on each item's own entry,
             or for their kind, or in a later change, once the items have numbers.

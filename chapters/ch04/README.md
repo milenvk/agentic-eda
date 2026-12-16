@@ -222,7 +222,8 @@ Observe in the watch terminal. What every run shows:
    and `demo-1` prints a green ✔ with the seconds and the messages of the run.
 
 What differs from run to run: Anna's wording; whether the Front Desk asks a question before
-the request, such as the number of rooms; the wishes as the Booking agent read them, shown in
+the request, such as the budget, where Anna's first message leaves it out (a room for one adult
+is never asked about); the wishes as the Booking agent read them, shown in
 the message of the new trip, since a different model may give a wish another strength or
 another place; the options and their prices; and the option chosen. The message of the new
 trip shows the customer the reading of the wishes, and one sentence of the customer corrects
@@ -427,6 +428,15 @@ weighs cost and time against each other.
 - **An item replaced by another keeps none of the wishes stated for it alone:** the tools
   change no route or city of an item in place.
 - **An infant held on a lap has no seat of its own:** it is a count on its party.
+- **A party in force keeps its people.** Every party holds at least one adult, and no edit
+  changes a party's people: one person of a party cannot leave it, a person joining the trip
+  forms a party of their own, and a child cannot join alone. Where the customer asks for a
+  person to join a party in force or to leave one, the Front Desk tells the customer that the
+  change cannot be stated here.
+- **A limit said for each person or each night is not the request's quantity:** a budget holds
+  a total for all the parties of its items together.
+- **Nothing refuses a request for more rooms than adults:** the stay is planned with the rooms
+  asked for.
 - **A turn reads its messages by the day of writing of the newest one,** and the Booking agent
   judges a date by the day of its handling of the request: a message written just before
   midnight UTC and answered after it may have a date refused as past, and the customer is told

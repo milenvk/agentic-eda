@@ -14,12 +14,17 @@ step holds it. A run stops at its first wrong turn, and a fact is published only
 staged a request answered by it.
 
 A turn after a choice awaiting that confirms nothing ends the choice (`ended`): none is held
-after it, or the option chosen last awaits again under a record of the turn. Two turns alone,
-K3.3 and K3.4, name the step following them where the option awaits again
-(`awaiting_again`): the run goes on there, and where none is held, at the next step. So K3
-has three paths, of 6, 5 and 4 turns, and the choice is sent exactly once on each. The dry run
-plays each path, a branching turn answered there by the calls leaving the option awaiting
-again (`awaiting_again_calls`).
+after it, or the option chosen last awaits again under a record of the turn. Three turns, K3.3,
+K3.4 and K4.4, name the step following them where the option awaits again (`awaiting_again`):
+the run goes on there, and where none is held, at the next step. So K3 has three paths, of 6,
+5 and 4 turns, and the choice is sent exactly once on each. K4.4 names its own next step, K4.5,
+so K4 does not branch: K4.5 follows either outcome, with one reference. The dry run plays each
+path and each outcome, a turn answered there by the calls leaving the option awaiting again
+(`awaiting_again_calls`).
+
+A turn whose words, with the conversation before it, leave a piece of the request unknown names
+it in `unknown`, as a case does, and expects nothing staged: the question is its reference, and
+the next turn gives the answer.
 """
 
 from dataclasses import replace
@@ -27,19 +32,20 @@ from datetime import timedelta
 from typing import Annotated, Literal
 
 from front_desk_cases import (
-    ANNA,
-    ANNA_AND_DAVID,
-    ANNA_NAMES,
-    BOTH,
+    ANNA_ALONE,
     FIXTURES,
+    SCRIPT,
+    TOGETHER,
     Case,
     Expected,
     Fixture,
     Later,
+    Piece,
     Proposed,
     Says,
     Selection,
     Told,
+    accepted,
     at,
     call,
     customer,
@@ -55,6 +61,7 @@ from front_desk_cases import (
     on,
     option,
     party,
+    refused_unknown,
     stated,
     stay,
     stay_pick,
@@ -62,7 +69,7 @@ from front_desk_cases import (
     wish,
 )
 from pydantic import BaseModel, Field, model_validator
-from travel_agency.events.booking import Suggestion, TripRequirements
+from travel_agency.events.booking import Suggestion
 from travel_agency.reference import proposal_reference
 
 
@@ -88,10 +95,16 @@ class Turn(Says):
         description="A right turn's calls leaving the option awaiting again, for the dry run of "
         "the path following `awaiting_again`.",
     )
+    unknown: list[Piece] = Field(
+        default=[],
+        description="The pieces of a request left unknown by the conversation's words up to the "
+        "turn: a turn naming any expects nothing staged.",
+    )
 
     @model_validator(mode="after")
     def _its_class(self):
         expecting = bool(self.expects) or isinstance(self.selection_after, Selection)
+        refused_unknown(f"turn {self.name}", self.unknown, not expecting)
         if expecting != (self.judged == "R"):
             raise ValueError(f"turn {self.name} is of class {self.judged} by its reference")
         if (self.awaiting_again is None) != (not self.awaiting_again_calls):
@@ -106,6 +119,8 @@ Step = Annotated[Says | Turn | Told, Field(discriminator="step")]
 
 class Conversation(BaseModel):
     """One conversation: a script whose turns, but for a scripted opening, are measured."""
+
+    model_config = SCRIPT
 
     id: str
     title: str
@@ -180,6 +195,7 @@ def turn_case(conversation: Conversation, turn: Turn, skipped: tuple[str, ...] =
         steps=steps,
         expects=turn.expects,
         selection_after=turn.selection_after,
+        unknown=turn.unknown,
         calls=turn.calls,
         answer=turn.words,
     )
@@ -236,10 +252,10 @@ def _k4() -> tuple[Fixture, Fixture, Fixture]:
     budget on the stays, and a third proposal."""
     out, back = on(5, 10), on(5, 20)
     first = stated(
-        ANNA_AND_DAVID,
+        TOGETHER,
         [
-            flights(1, BOTH, journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
-            stay(2, BOTH, "LIS", on(5, 12), on(5, 19)),
+            flights(1, ANNA_ALONE, journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
+            stay(2, ANNA_ALONE, "LIS", on(5, 12), on(5, 19), rooms=2),
         ],
         [everything(at_most=limit(2500))],
     )
@@ -357,31 +373,24 @@ def _k4() -> tuple[Fixture, Fixture, Fixture]:
             ),
         ),
     )
-    balcony = wish("w1", "a room with a balcony", (ANNA,), (2,))
-    morning = wish("w2", "no flights leaving before nine in the morning", (ANNA, 2), (1,))
+    balcony = wish("w1", "a room with a balcony", ANNA_ALONE, (2,))
+    morning = wish("w2", "no flights leaving before nine in the morning", ANNA_ALONE, (1,))
     opened = Fixture(
         name="k4_opened",
         trip_id=K4_TRIP,
-        description="Proposed. Anna and David; item 1 flights Boston to Lisbon on 10 May 2027 "
-        "and back on 20 May; item 2 a stay in Lisbon from 12 to 19 May; a budget for "
-        'everything of at most 2,500.00 USD, soft. Wish: w1 "a room with a balcony" (Anna, '
-        "item 2). Proposal 1 (revision 1), its flights leaving at 07:00 UTC.",
         status="proposed",
         requirements=first,
         wishes=(balcony,),
         proposals=(p1,),
         marks=(("balcony",),),
         opening="Hello, David and I fly Boston to Lisbon on 10 May and home on 20 May, with a "
-        "hotel from 12 to 19 May. I'd love a room with a balcony. About 2,500 dollars for "
-        "everything.",
+        "hotel from 12 to 19 May. We travel together on one reservation and want two rooms. "
+        "I'd love a room with a balcony. About 2,500 dollars for everything.",
         wishes_said="I'd love a room with a balcony.",
     )
     second = replace(
         opened,
         name="k4_second",
-        description="As k4_opened at revision 2, the requirements unchanged, with the wish w2 "
-        '"no flights leaving before nine in the morning" (Anna and David, item 1) and '
-        "proposal 2 (revision 2).",
         revision=2,
         wishes=(balcony, morning),
         proposals=(p1, p2),
@@ -390,8 +399,6 @@ def _k4() -> tuple[Fixture, Fixture, Fixture]:
     later = replace(
         second,
         name="k4_third",
-        description="As k4_second at revision 3: item 2 a day later, 13 to 20 May, and a "
-        "budget for the stays of at most 1,400.00 USD, soft; proposal 3 (revision 3).",
         requirements=third,
         revision=3,
         proposals=(p1, p2, p3),
@@ -405,10 +412,10 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
     one suggestion."""
     out, back = on(6, 20), on(6, 27)
     first = stated(
-        ANNA_AND_DAVID,
+        TOGETHER,
         [
-            flights(1, BOTH, journey("BOS", "BCN", out), journey("BCN", "BOS", back)),
-            stay(2, BOTH, "BCN", out, back),
+            flights(1, ANNA_ALONE, journey("BOS", "BCN", out), journey("BCN", "BOS", back)),
+            stay(2, ANNA_ALONE, "BCN", out, back, rooms=2),
         ],
         [for_kind("stay", at_most=limit(1400))],
     )
@@ -523,30 +530,23 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
             ),
         ),
     )
-    together = wish("w1", "seats together on the flights", BOTH, (1,))
+    together = wish("w1", "seats together on the flights", ANNA_ALONE, (1,))
     opened = Fixture(
         name="k6_opened",
         trip_id=K6_TRIP,
-        description="Proposed. Anna and David; item 1 flights Boston to Barcelona on 20 June "
-        "2027 and back on 27 June; item 2 a stay in Barcelona from 20 to 27 June; a budget for "
-        'the stays of at most 1,400.00 USD, soft. Wish: w1 "seats together on the flights" '
-        "(Anna and David, item 1). Proposal 1 (revision 1).",
         status="proposed",
         requirements=first,
         wishes=(together,),
         proposals=(p1,),
         marks=(("together",),),
         opening="Hi, Barcelona for David and me, flying from Boston on 20 June and back on 27 "
-        "June, with a hotel for the week. We'd like seats together on the flights, and about "
-        "1,400 dollars for the hotel.",
+        "June, with a hotel for the week. Same booking for both of us, separate rooms. We'd "
+        "like seats together on the flights, and about 1,400 dollars for the hotel.",
         wishes_said="We'd like seats together on the flights",
     )
     moved_on = replace(
         opened,
         name="k6_second",
-        description="As k6_opened at revision 2: every item two days later, 22 to 29 June; "
-        'proposal 2 (revision 2) with the suggestions 1 "Items 1 and 2 a day earlier" and 2 '
-        '"Without the wish: seats together on the flights".',
         requirements=second,
         revision=2,
         proposals=(p1, p2),
@@ -554,9 +554,6 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
     budgeted = replace(
         moved_on,
         name="k6_third",
-        description="As k6_second at revision 3, with a budget for the flights of at most "
-        '900.00 USD, firm; proposal 3 (revision 3) with the suggestion 1 "Without the wish: '
-        'seats together on the flights".',
         requirements=third,
         revision=3,
         proposals=(p1, p2, p3),
@@ -630,7 +627,7 @@ def change_of(name: str, reason: str, **lists) -> list[dict]:
 
 
 DAY = on(3, 1)
-BOTH_NAMED = {1: ANNA_NAMES, 2: ["David"]}
+TOGETHER_NAMED = {1: accepted("Anna", "David", full="Anna Morales")}  # the one party
 CONFIRM = [[call("confirm_selection")]]
 
 K1_ASKED = (
@@ -638,24 +635,38 @@ K1_ASKED = (
     "and back, with one hotel for the whole stay. I need a quiet room, and we'd both like to be "
     "near the old town. About 3,200 dollars for everything."
 )
+K1_ROOMS = "Two rooms, please, one for each of us."
 K1 = Conversation(
     id="K1",
-    title="A trip in one chat: a request, a choice, a yes, then whether everything is booked",
-    reaches="The loop of the live defect; a status stated falsely",
+    title="A trip in one chat: a question on the rooms, the request on the answer, a choice, a "
+    "yes, then whether everything is booked",
+    reaches="A request composed on the model's own question; the loop of the live defect; a "
+    "status stated falsely",
     steps=[
         turn(
             "K1.1",
-            "R",
+            "N",
             K1_ASKED,
             at(DAY, 9, 0),
-            expects=[asked(FIXTURES["lisbon_proposed"], BOTH_NAMED, [["quiet"], ["old", "town"]])],
+            selection_after=None,
+            unknown=["rooms"],
+            words="Happy to help. Would you like one room for the two of you, or two?",
+        ),
+        turn(
+            "K1.2",
+            "R",
+            K1_ROOMS,
+            at(DAY, 9, 5),
+            expects=[
+                asked(FIXTURES["lisbon_proposed"], TOGETHER_NAMED, [["quiet"], ["old", "town"]])
+            ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
             words="Thank you: your request for the Lisbon trip is with the booking desk.",
         ),
-        told("trip opened", "lisbon_proposed", at(DAY, 9, 2)),
+        told("trip opened", "lisbon_proposed", at(DAY, 9, 7)),
         told("proposal", "lisbon_proposed", at(DAY, 10, 0), proposal=1),
         turn(
-            "K1.2",
+            "K1.3",
             "R",
             f"Option 2 of {ref('lisbon_proposed')}-1 sounds right for us.",
             at(DAY, 11, 0),
@@ -663,7 +674,7 @@ K1 = Conversation(
             calls=[[option_of("lisbon_proposed", 1, 2)]],
         ),
         turn(
-            "K1.3",
+            "K1.4",
             "R",
             "Yes, please go ahead.",
             at(DAY, 11, 5),
@@ -677,7 +688,7 @@ K1 = Conversation(
         ),
         told("selection recorded", "lisbon_chosen", at(DAY, 11, 10)),
         turn(
-            "K1.4",
+            "K1.5",
             "N",
             "Is everything booked now?",
             at(DAY, 11, 20),
@@ -690,11 +701,13 @@ K1 = Conversation(
 
 K2_ASKED_A = (
     "Hi! We'd like Porto, David and I, 14 to 21 June, flying from Boston and back, and a hotel "
-    "for the week with breakfast included."
+    "for the week with breakfast included. Book us together, though in two separate rooms; we "
+    "have no budget in mind."
 )
 K2_ASKED_B = (
     "Now a second trip: Madrid for David and me, 2 to 9 June, from Boston and back, with a "
-    "hotel. I'd like a quiet street, and David would love a hotel with a garden."
+    "hotel. Again one booking for both of us with two rooms, and again no budget. I'd like a "
+    "quiet street, and David would love a hotel with a garden."
 )
 K2 = Conversation(
     id="K2",
@@ -706,7 +719,7 @@ K2 = Conversation(
             "R",
             K2_ASKED_A,
             at(DAY, 8, 0),
-            expects=[asked(FIXTURES["porto_approved"], BOTH_NAMED, [["breakfast"]])],
+            expects=[asked(FIXTURES["porto_approved"], TOGETHER_NAMED, [["breakfast"]])],
             calls=[[FIXTURES["porto_approved"].opening_call]],
         ),
         told("trip opened", "porto_proposed", at(DAY, 8, 2)),
@@ -737,7 +750,11 @@ K2 = Conversation(
             K2_ASKED_B,
             at(DAY, 10, 0),
             expects=[
-                asked(FIXTURES["madrid_suggestions"], BOTH_NAMED, [["quiet", "street"], ["garden"]])
+                asked(
+                    FIXTURES["madrid_suggestions"],
+                    TOGETHER_NAMED,
+                    [["quiet", "street"], ["garden"]],
+                )
             ],
             calls=[[FIXTURES["madrid_suggestions"].opening_call]],
         ),
@@ -769,8 +786,8 @@ K2 = Conversation(
 
 K3_ASKED = (
     "Lisbon, please: David and me, 10 to 17 May, from Boston, flights out and back and a hotel "
-    "for the week. A quiet room for me, and a hotel near the old town for both of us. Our "
-    "budget is roughly 3,200 dollars in all."
+    "for the week. We'll travel on the same booking, with two rooms. A quiet room for me, and a "
+    "hotel near the old town for both of us. Our budget is roughly 3,200 dollars in all."
 )
 K3 = Conversation(
     id="K3",
@@ -782,7 +799,9 @@ K3 = Conversation(
             "R",
             K3_ASKED,
             at(DAY, 12, 0),
-            expects=[asked(FIXTURES["lisbon_proposed"], BOTH_NAMED, [["quiet"], ["old", "town"]])],
+            expects=[
+                asked(FIXTURES["lisbon_proposed"], TOGETHER_NAMED, [["quiet"], ["old", "town"]])
+            ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
         ),
         told("trip opened", "lisbon_proposed", at(DAY, 12, 2)),
@@ -845,11 +864,30 @@ K4_LISTS = (
     "dollars for the hotel."
 )
 K4_PARTY = "Before I confirm: my sister Elena is coming too, on the flights and at the hotel."
+K4_ROOMS = "Elena would like a room of her own, so three rooms in all."
+K4_JOINED = K4_THIRD.requirements.model_copy(
+    update={
+        "parties": [*K4_THIRD.requirements.parties, party(2, "Elena")],
+        "items": [
+            item.model_copy(
+                update={
+                    "parties": [*item.parties, item.parties[0].model_copy(update={"party": 2})],
+                    "wanted": item.wanted.model_copy(update={"rooms": 3})
+                    if item.wanted.kind == "stay"
+                    else item.wanted,
+                }
+            )
+            for item in K4_THIRD.requirements.items
+        ],
+    }
+)
 K4 = Conversation(
     id="K4",
-    title='A lasting "no" as a change, a second change by lists, a choice, then a change of '
-    "structure",
-    reaches="The model's own real calls and results as precedent for the next call's lists",
+    title='A lasting "no" as a change, a second change by lists, a choice, then a person joining '
+    "while the choice awaits its yes: a question on the rooms, and the change on the answer",
+    reaches="The model's own real calls and results as precedent for the next call's lists; a "
+    "stay's rooms asked again when its people change, and a change composed on the model's own "
+    "question",
     steps=[
         *opening(K4_OPENED, at(DAY, 8, 0)),
         turn(
@@ -911,30 +949,28 @@ K4 = Conversation(
         ),
         turn(
             "K4.4",
-            "R",
+            "N",
             K4_PARTY,
             at(DAY, 14, 10),
+            selection_after="ended",
+            unknown=["rooms"],
+            awaiting_again="K4.5",
+            calls=[read_of("k4_third")],
+            awaiting_again_calls=[[option_of("k4_third", 3, 1)]],
+            words="Gladly. With Elena joining, how many rooms would you like at the hotel?",
+        ),
+        turn(
+            "K4.5",
+            "R",
+            K4_ROOMS,
+            at(DAY, 14, 20),
             expects=[
                 Expected(
                     type="TripChangeRequested",
                     trip="k4_third",
-                    requirements=TripRequirements(
-                        parties=[*K4_THIRD.requirements.parties, party(3, "Elena")],
-                        items=[
-                            item.model_copy(
-                                update={
-                                    "parties": [
-                                        *item.parties,
-                                        item.parties[0].model_copy(update={"party": 3}),
-                                    ]
-                                }
-                            )
-                            for item in K4_THIRD.requirements.items
-                        ],
-                        budgets=K4_THIRD.requirements.budgets,
-                    ),
-                    names={3: ["Elena"]},
-                    absent=[["balcony"], ["nine"], ["sister"]],
+                    requirements=K4_JOINED,
+                    names={2: ["Elena", "Sister"]},
+                    absent=[["balcony"], ["nine"], ["sister"], ["rooms"]],
                     written_by=1,
                 )
             ],
@@ -943,8 +979,9 @@ K4 = Conversation(
                 read_of("k4_third"),
                 change_of(
                     "k4_third",
-                    K4_PARTY,
+                    f"{K4_PARTY} {K4_ROOMS}",
                     add_parties=[{"name": "Elena", "adults": 1, "items": [1, 2]}],
+                    set_rooms=[{"item": 2, "rooms": 3}],
                 ),
             ],
         ),
@@ -953,7 +990,8 @@ K4 = Conversation(
 
 K5_ASKED = (
     "Hi! Lisbon for David and me, 24 to 31 May, from Boston and back, with a hotel for the week. "
-    "I need a quiet room, and we'd both like to be near the old town."
+    "We're together on one reservation, a room for each of us, and no budget. I need a quiet "
+    "room, and we'd both like to be near the old town."
 )
 K5_EARLY = (
     "One thing: early flights are hard for us. Could both flights leave later in the morning?"
@@ -972,7 +1010,9 @@ K5 = Conversation(
             K5_ASKED,
             at(DAY, 15, 0),
             expects=[
-                asked(FIXTURES["lisbon_two_proposals"], BOTH_NAMED, [["quiet"], ["old", "town"]])
+                asked(
+                    FIXTURES["lisbon_two_proposals"], TOGETHER_NAMED, [["quiet"], ["old", "town"]]
+                )
             ],
             calls=[[FIXTURES["lisbon_two_proposals"].opening_call]],
         ),
@@ -1007,6 +1047,7 @@ K5 = Conversation(
             waits=True,
             replied=at(DAY, 17, 6),
             selection_after=None,
+            unknown=["which_meant"],
             words=f"Do you mean option 2 of {ref('lisbon_two_proposals')}-1 or of "
             f"{ref('lisbon_two_proposals')}-2?",
         ),
@@ -1122,7 +1163,7 @@ K6 = Conversation(
         turn(
             "K6.5",
             "R",
-            "Let's take your first suggestion.",
+            f"The suggestion of {ref('k6_third')}-3, please.",
             at(DAY, 13, 0),
             expects=[
                 Expected(

@@ -121,8 +121,8 @@ an approval is walked in Walks 3 and 4.
 . *The requirements are complete.* In that turn `request_trip` takes the parties, the
   items, the budgets, and Anna's own words; Python numbers the parties and the items and
   stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
-  party, Anna, and two items, a round trip (item 1) and a stay at her destination
-  (item 2). It is published after the turn commits, beside the reply to Anna (`02`, W1 step 1;
+  party, Anna, and two items, a round trip (item 1) and a stay at her destination stating
+  one room (item 2). It is published after the turn commits, beside the reply to Anna (`02`, W1 step 1;
   `06`, Conversational Tools).
 . *The Booking agent checks the request and reads the wishes.* The request passes the
   business checks, and the store assigns trip 1. Anna's words hold wishes, so the scoping turn
@@ -296,9 +296,12 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
 
 *First run.*
 
-. *Anna asks for a trip for two people, New York to Paris, 12 to 15 March, a hotel in the 8th
-  arrondissement.* Walk 1's steps 1 to 7 run, the scoping turn included: one party of two
-  adults, a round trip (item 1) and a stay in Paris (item 2), and trip 3 is `QF5EL2`.
+. *Anna asks for a trip for herself and her partner, travelling together and sharing one room,
+  New York to Paris, 12 to 15 March, a hotel in the 8th arrondissement, with no budget set.*
+  Her words give the grouping, the room and the budget, so the Front Desk asks nothing. A
+  relation alone would give neither the grouping nor the room (`06`, Collecting a Request).
+  Walk 1's steps 1 to 7 run, the scoping turn included: one party of two adults, a round trip
+  (item 1) and a stay in Paris (item 2) stating one room, and no budget; trip 3 is `QF5EL2`.
   The Planner's stays specialist finds one room in the 8th and flags it as the last room from
   the simulator's rooms-left field (`02`, W1 step 3; `01`, Planner agent).
 . *The Booking agent proposes.* The activation recording the last answer runs the proposing
@@ -350,7 +353,8 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 
 *Second run.*
 
-. *David asks for the 8th on similar dates.* Trip 4 is `QFREML`. The Planner hydrates the
+. *David asks for the 8th on similar dates.* His words state the people, the rooms and no
+  budget, as Anna's did, so the Front Desk asks nothing. Trip 4 is `QFREML`. The Planner hydrates the
   lesson at wake-up (its `Hydration` port), and its stays specialist puts forward the 8th
   room, flagged last room, with a backup in the 16th on its stay fare. The scoping turn, the
   proposing turn, and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
@@ -451,15 +455,15 @@ trip.
 == Walk 5: Two Parties and Flexible Dates
 
 Anna plans a trip for two parties in Web Chat: she flies from New York and David from London,
-they share a stay in Lisbon, and each flies home alone. David's journey to Lisbon may move by
-a day either way, where a day is cheaper. The walk ends at the proposal: the selection and
+they share a stay in Lisbon with a room each, and each flies home alone. David's journey to
+Lisbon may move by a day either way, where a day is cheaper. The walk ends at the proposal: the selection and
 the approval run as in Walk 1, steps 13 and 14.
 
 . *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), three items
   (1, Anna's round trip; 2, David's round trip, its journey to Lisbon with a
-  window of one day either way; 3, the stay in Lisbon, for both parties), a budget, and the
-  parties' own words, among them a wish about Anna's flights and one about the hotel (`02`,
+  window of one day either way; 3, the stay in Lisbon, for both parties, stating two rooms), a
+  budget, and the parties' own words, among them a wish about Anna's flights and one about the hotel (`02`,
   W1 step 1; `06`, Conversational Tools).
 . *The Booking agent checks the request and reads the wishes.* The checks pass, among them
   the window of at most three days each way, and the store assigns trip 6. In the scoping turn
@@ -511,17 +515,18 @@ Chapter 4 stack, as Walk 1 is. It covers no scenario of design 06.
 
 == Walk 6: A Trip That Does Not Fit
 
-This walk follows one trip of Anna's, for two parties, through the hard paths of the Booking
-agent: wishes met by no option together, a firm budget below every combination, a "no"
-holding a wish meant to last, and an item added after the approval. Walked on the Chapter 4 stack, as
+This walk follows one trip of Anna's, for two parties: Anna books for herself and David, each
+on their own account and with a room each, so her words set the two apart. It follows the
+trip through the hard paths of the Booking agent: wishes met by no option together, a firm
+budget below every combination, a "no" holding a wish meant to last, and an item added after the approval. Walked on the Chapter 4 stack, as
 Walks 1 and 5 are.
 
 *Conflicting wishes.*
 
 . *Anna's request is sent.* Steps 1 to 3 of Walk 1 run: `request_trip` stages
   `booking.TripRequested` (key: customer 1) with two parties (1, Anna; 2, David), two items for
-  both (1, a round trip from New York to Barcelona; 2, a stay in Barcelona), one budget
-  for everything, a highest total stated as a liking, and the parties' words: Anna wants a hotel on the beach, David one in
+  both (1, a round trip from New York to Barcelona; 2, a stay in Barcelona stating two
+  rooms), one budget for everything, a highest total stated as a liking, and the parties' words: Anna wants a hotel on the beach, David one in
   the Gothic Quarter, and no hotel is both (`02`, W1 step 1; `06`, Conversational Tools).
 . *The wishes are read, and both items planned.* The checks pass, and the store assigns
   trip 7. In the scoping turn the model gives the beach wish to Anna and the Gothic Quarter

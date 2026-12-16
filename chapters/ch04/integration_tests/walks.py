@@ -5,14 +5,15 @@ of the week on every run, and none is written out. Every amount resting on a pri
 with a margin, and `test_the_walks_amounts.py` reads its premise on the trips of 104 weekly days
 of a run through the simulators' public search routes.
 
-- Walk 1: Anna alone, from New York to Lisbon, a round trip and a stay.
-- Walk 5: Anna from New York and David from London, a shared stay in Lisbon, David's journey to
-  Lisbon a day either way. Whether a day of his window is cheaper than the day asked for is a
-  price of the day, so the walk's week is the first one, from the first day on, with the day
-  after the day asked for the cheapest of the three by a margin (`week_of_walk_5`).
-- Walk 6: Anna and David from New York to Barcelona, a round trip and a stay for both, wishes
-  met by no hotel together, a firm budget below every combination, and a day trip to Madrid added
-  after the approval.
+- Walk 1: Anna alone, from New York to Lisbon, a round trip and a stay of one room.
+- Walk 5: Anna from New York and David from London, a shared stay in Lisbon with a room each,
+  David's journey to Lisbon a day either way. Whether a day of his window is cheaper than the
+  day asked for is a price of the day, so the walk's week is the first one, from the first day
+  on, with the day after the day asked for the cheapest of the three by a margin
+  (`week_of_walk_5`).
+- Walk 6: Anna and David from New York to Barcelona, booked apart, a round trip and a stay for
+  both with a room each, wishes met by no hotel together, a firm budget below every
+  combination, and a day trip to Madrid added after the approval.
 """
 
 import string
@@ -106,6 +107,7 @@ class Walk1:
                     "city": "LIS",
                     "check_in": self.check_in.isoformat(),
                     "check_out": self.home.isoformat(),
+                    "rooms": 1,
                 }
             ],
             "budgets": [budget(self.BUDGET)],
@@ -151,9 +153,9 @@ class Walk5:
             f"Hello! Please plan a trip to Lisbon for David and me. I fly from New York on "
             f"{said(self.first)}, and David flies from London on {said(self.asked)}; his flight "
             f"may leave a day earlier or later where that day is cheaper. We share a hotel in "
-            f"Lisbon from {said(self.asked)} to {said(self.home)}, and each of us flies home on "
-            f"{said(self.home)}. {self.ANNAS_FLIGHTS}, and {self.HOTEL}. We can spend about "
-            f"{self.BUDGET} USD in all."
+            f"Lisbon from {said(self.asked)} to {said(self.home)}, in separate rooms, and each "
+            f"of us flies home on {said(self.home)}. {self.ANNAS_FLIGHTS}, and {self.HOTEL}. We "
+            f"can spend about {self.BUDGET} USD in all."
         )
 
     @property
@@ -182,6 +184,7 @@ class Walk5:
                     "city": "LIS",
                     "check_in": self.asked.isoformat(),
                     "check_out": self.home.isoformat(),
+                    "rooms": 2,
                 }
             ],
             "budgets": [budget(self.BUDGET)],
@@ -254,10 +257,11 @@ class Walk6:
     @property
     def request(self) -> str:
         return (
-            f"Hello! David and I would like a trip to Barcelona, flying together from New York "
-            f"on {said(self.first)} and back on {said(self.home)}, with a hotel in Barcelona "
-            f"from {said(self.check_in)} to {said(self.home)}. {self.BEACH}, and {self.GOTHIC}. "
-            f"We would like to spend no more than about {self.LIKING} USD in all."
+            f"Hello! David and I would like a trip to Barcelona, both flying from New York on "
+            f"{said(self.first)} and back on {said(self.home)}, with a hotel in Barcelona from "
+            f"{said(self.check_in)} to {said(self.home)}. Please keep our bookings separate, "
+            f"with a room for each of us. {self.BEACH}, and {self.GOTHIC}. We would like to "
+            f"spend no more than about {self.LIKING} USD in all."
         )
 
     @property
@@ -279,6 +283,7 @@ class Walk6:
                     "city": "BCN",
                     "check_in": self.check_in.isoformat(),
                     "check_out": self.home.isoformat(),
+                    "rooms": 2,
                 }
             ],
             "budgets": [budget(self.LIKING)],

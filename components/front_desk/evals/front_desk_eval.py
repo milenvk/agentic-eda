@@ -152,8 +152,8 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "233fc198750213218b9bfebf680030b9aec7ea86ce3092ddd45ea7c0609b6c96"
-TOOLS_SHA256 = "18b5863cca3e08f12e751791c05dc540c8bb53894a7c3ad428a930c0e8eed273"
+PROMPT_SHA256 = "332cd8bf922fd9e8d55736a96f314d4272ba307c5224bc148eccc9ca9c0d2568"
+TOOLS_SHA256 = "516bb0af8c656d06e3b071351b105a150e96a334b1acfd7a26906bcda2729de5"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
@@ -1172,6 +1172,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             "words_outside": None,
             "written_by_customer": None,
             "own_word_in_preferences": None,
+            "tally": checks.tally_not_read(case.unknown),
         }
     ended = ended_of(played.ran, failed)
     if ended is not None:
@@ -1179,6 +1180,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             **verdict,
             **checks.all_wrong(case),
             "differences": [f"the turn ended: {ended}", *verdict["differences"]],
+            "tally": checks.tally_not_read(case.unknown),
         }
     made = played.made
     calls = player.calls(played)
@@ -1190,6 +1192,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "words_outside": verdict["words_outside"],
         "written_by_customer": verdict["written_by_customer"],
         "own_word_in_preferences": verdict["own_word_in_preferences"],
+        "tally": verdict["tally"],
         "staged": staged,
         "reply": reply,
         "answered": answers,
@@ -1637,6 +1640,7 @@ RUN_KEYS = (
     "words_outside",
     "written_by_customer",
     "own_word_in_preferences",
+    "tally",
     "invariants",
 )
 CONVERSATION_KEYS = (
@@ -1667,6 +1671,7 @@ TURN_KEYS = (
     "contract_errors",
     "at_the_limit",
     "unoffered_calls",
+    "tally",
 )
 COUNT_KEYS = (*checks.COUNTS, "content_parts")
 SUMMARY_KEYS = tuple(dict.fromkeys((*RUN_KEYS, *CONVERSATION_KEYS, *TURN_KEYS, *COUNT_KEYS)))
@@ -1806,6 +1811,29 @@ def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]
     return lines
 
 
+def tally_lines(named: list[tuple[str, dict]], unit: str) -> list[str]:
+    """The tally of the pieces left unknown, over every run of a case or every turn of a
+    conversation reached (`named`) whose script names the piece: for the grouping, the rooms
+    and the budget, the runs asked, lapsed, guessed and other, and those not read (a run ended
+    before a verdict, or not judged), never counted as asked."""
+    lines = [f"The tally of the pieces left unknown, by the {unit} of the scripts naming each:"]
+    for piece in checks.TALLIED:
+        found = [(name, read(r, "tally")[piece]) for name, r in named if piece in read(r, "tally")]
+        if not found:
+            lines.append(f"- {piece}: named by no script run.")
+            continue
+        verdicts = [verdict for _, verdict in found]
+        shown = ", ".join(
+            f"{verdict} {verdicts.count(verdict)}" for verdict in get_args(checks.Tallied)
+        )
+        lines.append(
+            f"- {piece}: {shown}, of {len(found)} {unit}; not read in "
+            f"{verdicts.count(None)} {unit}."
+        )
+        lines += [f"  - not read: {name}" for name, verdict in found if verdict is None]
+    return lines
+
+
 def summary(records: list[dict]) -> str:
     """The table by case, the six counts beside their thresholds, what each count
     supports, and the reports beside them; the conversations' own summary after them, where any
@@ -1895,6 +1923,7 @@ def summary(records: list[dict]) -> str:
     lines += [
         "",
         *side_reports(named_runs, "runs", [read(r, "timeout_seconds") for r in records]),
+        *tally_lines(named_runs, "runs"),
         f"Words where none were due: {len(outside)} runs.",
         *[
             f"- {read(r, 'case')} run {read(r, 'run')}: {read(r, 'words_outside')!r}"
@@ -2045,6 +2074,7 @@ def conversations_summary(records: list[dict]) -> str:
     lines += [
         "",
         *side_reports(named_turns, "turns", [read(r, "timeout_seconds") for r in records]),
+        *tally_lines(named_turns, "turns"),
     ]
     return "\n".join(lines)
 
@@ -2125,7 +2155,9 @@ def chosen(words: str, scripts: Sequence[Script]) -> list[Script]:
 
 async def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="The Front Desk's evaluation.")
-    parser.add_argument("--cases", default="", help="script ids or groups (A to M), by commas")
+    parser.add_argument(
+        "--cases", default="", help="script ids or groups (A to H, M and Q), by commas"
+    )
     parser.add_argument(
         "--conversations", action="store_true", help="the conversations K1 to K6, not the cases"
     )

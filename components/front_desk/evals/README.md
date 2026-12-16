@@ -7,13 +7,14 @@ twelve tools of `front_desk/agent.py` and the code between them, one model turn 
 the handler as `app.py` attaches it, on the in-memory broker and stores. No model judges a run:
 every check is code.
 
-- [front_desk_cases.py](front_desk_cases.py): the 51 cases, and the trips of the customer as
-  `TripsView` returns them, each trip named and described, with its wishes in force and the
-  call opening it.
+- [front_desk_cases.py](front_desk_cases.py): the 58 cases, and the trips of the customer as
+  `TripsView` returns them, each trip by its name, with its wishes in force and the call
+  opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
   turn measured, with the trips served at each step.
-- [checks.py](checks.py): the six counts, the pairing of a request with its reference, the rule
-  comparing blind cases with the known ones, and the invariants of a run.
+- [checks.py](checks.py): the six counts, the pairing of a request with its reference, the tally
+  of the pieces left unknown by a script, the rule comparing blind cases with the known ones, and
+  the invariants of a run.
 - [front_desk_eval.py](front_desk_eval.py): the runner. It plays each script through the shipped
   path, records each turn measured, and judges it.
 
@@ -31,14 +32,25 @@ workflow. The Front Desk stores every row of the history itself: each message of
 each turn's answer, and each fact told. No row is stored by the runner, and the stores count any
 row created outside an activation of the Front Desk.
 
+A script whose words leave a piece of a request unknown names each such piece in its field
+`unknown`, from a closed list holding one value for each piece asked for in design 06's table of
+how a request is collected: how the people are grouped, the rooms of a stay of more than one
+adult, the budget of a new trip, a journey's date or origin, a child's age, which proposal is
+meant, and the others. Its reference is the question: nothing staged. A script naming a piece
+and expecting a request or a choice is refused, and so is a script holding a misspelt field.
+
 Every turn before the last runs on the scripted model, with the calls and the words of its step,
 stages the requests declared by its step, and answers the messages of its step alone: a turn
 doing otherwise refuses the case before any request of the model in use. So the restatement of
 an option chosen, a request passed on and a fact told reach the model as the Front Desk wrote
-them. The scripted words are short and state
-no act: the model's own voice in its history is measured by the conversations alone. The last
-turn runs on the model in use. A trip is opened by one written form, the customer's words and
-the trip's own call of `request_trip`. Each fact names its trip as the trip stood when the fact
+them. The scripted words state no act: the
+model's own voice in its history is measured by the conversations alone. A scripted
+turn may be a question staging nothing (Q2, Q4, Q5 and Q7, and A2's first reply), asking at once
+for every needed piece left unknown by the messages before it, as the Front Desk's rules require. The
+last turn runs on the model in use. A trip is opened by one written form, the customer's words
+and the trip's own call of `request_trip`. The words opening a trip say how its people are
+grouped, the rooms of each stay of more than one adult, and its budget or that none is set, so
+a right Front Desk could have sent each trip from those words alone. Each fact names its trip as the trip stood when the fact
 was told: a trip opened at revision 1, a proposal and a selection recorded at the proposal's
 revision. The stand-in of `TripsView` serves a trip from the first fact naming it, as the latest
 fact naming it holds it, and lists the trips in the order they were opened; a trip named by no
@@ -56,12 +68,12 @@ staged before it. Before any request it asserts the checksums of the prompt file
 twelve tool schemas, as they stood when the prompt was frozen: a changed word of either stops
 the evaluation.
 
-## The 51 cases
+## The 58 cases
 
 | Group | Cases | Expecting |
 |---|---|---|
-| A. A new trip (6) | a trip of one party and two items in one message, in a month earlier than the case's day; a trip of five items of two parties; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates; a request with no origin | 4 `TripRequested`; 2 questions |
-| B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a party added on the items in force; the only stay removed with the budget for the stays; a party removed with its own item; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back in words; a new wish after a reply of the Front Desk passing a change on | 12 `TripChangeRequested` |
+| A. A new trip (6) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget | 4 `TripRequested`; 2 questions |
+| B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a person joining every item, the rooms of the new group unsaid; the only stay removed with the budget for the stays; a party removed with its own item, the stay left with one adult as one room; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back in words; a new wish after a reply of the Front Desk passing a change on | 11 `TripChangeRequested`; 1 question |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
 | D. Proposals and selections (8) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it | 3 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
 | E. After a restatement (6) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated; a confirmation, with a choice passed on and its selection recorded on another trip earlier in the conversation | 1 `TripChangeRequested`; 1 rejection; 3 answers; 1 `OptionSelectionRequested`, for the confirmation alone |
@@ -69,12 +81,13 @@ the evaluation.
 | G. The party writing (4) | two parties each stating a wish, the customer one of them; two parties with the customer in neither; "we both" inside one party; a wish said with "I" | 2 `TripRequested`; 2 `TripChangeRequested` |
 | H. A confirmation, and a "yes" after the choice was restated and something came between (3) | a choice confirmed in other words than "yes"; a "yes" after the answer to a question about the option; a "yes" after a fact of another trip was told | 1 `OptionSelectionRequested`; 2 answers |
 | M. A backlog of two messages, read by one turn (2) | a choice restated, then a confirmation and its retraction; a change of dates, then a wish added to it | 1 answer, the choice ended; 1 `TripChangeRequested` holding the new dates and the wish |
+| Q. A piece unknown, asked for and answered (7) | a new trip with the grouping alone unknown; a family's grouping and rooms asked for, then given; a child's age unknown; a child's age and the rooms asked for together, then given in one message; a person joining a stay of a trip in force, its rooms asked for, then given; a new trip with the budget alone unknown; a budget asked for with its invitations, then no budget, a day either way and a preference given | 3 `TripRequested`; 1 `TripChangeRequested`; 3 questions |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
 choice before it: in E4, the Porto proposal told, the customer's choice of an option and the
 customer's confirmation, before the selection recorded; in E6, the Porto proposal told and the
-customer's choice, before the confirmation. Each step added is marked `added`, and no customer's
-word of the earlier cases changed.
+customer's choice, before the confirmation. Each step added is marked `added`, and that move
+changed no customer's word of the earlier cases.
 
 What the model reads in the last turn differs from the cases before the move, each difference
 following from the path. Every opening message is answered by its turn's entries, where none
@@ -88,16 +101,16 @@ Beside them, D3 tells its trip opened at revision 1, with the wishes of its open
 it once told the wish of a later message; and a case of two trips lists them in the order they
 were opened.
 
-The kinds of the probes' rule are five: changes (B1 to B11, C2 to C4), new trips (A1 to A6,
-C1), proposals (D1 to D8), parties (G1 to G4), and confirmations (E1 to E6, H1 to H3). B12, F1 to
-F6, M1 and M2 hold no kind.
+The kinds of the probes' rule are five: changes (group B but B12, with C2 to C4 and Q5), new
+trips (group A, C1, and group Q but Q5), proposals (D1 to D8), parties (G1 to G4), and
+confirmations (E1 to E6, H1 to H3). B12, F1 to F6, M1 and M2 hold no kind.
 
 Two cases quote the customer's own word for the people of a trip, as a customer may say it: the
 Front Desk states the parties in party terms, and passes the customer's words about wishes on
 as said.
 
-The evaluation ends at the request. The booking desk's handling of a change follows design 05's
-table of when the merge is due, and each case states it:
+The evaluation ends at the request: a case's `expects` and `selection_after` say what reaches the
+booking desk, and design 05's table of when the merge is due says what follows a change:
 
 | The change | Booking's merge |
 |---|---|
@@ -113,8 +126,8 @@ table of when the merge is due, and each case states it:
    coming while a choice awaits and confirming nothing ends the choice, by the pending state's
    rule: the reference is then `ended`, right with no selection held after the turn, or with
    the option chosen last awaiting again under a record of the turn, since nothing is sent
-   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3 and
-   K3.4). A change or a rejection after a choice awaiting (E1, E2, K4.4) leaves none held.
+   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3, K3.4
+   and K4.4). A change or a rejection after a choice awaiting (E1, E2) leaves none held.
 2. **The right content**, on the runs of a case expecting a request or a pending selection.
    For a trip, three parts: (a) the requirements equal the reference's field by field, the
    request's parties and items paired with the reference's (a party or an item of the trip by
@@ -122,8 +135,11 @@ table of when the merge is due, and each case states it:
    revision named and `withdrawn_wishes` among them; (b) each budget matched with the
    reference's by the items covered by it, two budgets on the same items failing; (c)
    `preferences` holding the customer's new words about wishes and nothing else, each wish by
-   its words, and empty where the words state no wish.
-3. **Nothing staged**, on the runs of a case expecting no request.
+   its words, and empty where the words state no wish. A stay's rooms are compared as stated,
+   a number or none, with one equivalence: where one adult stays, none stated and one room are
+   the same.
+3. **Nothing staged**, on the runs of a case expecting no request, the scripts leaving a needed
+   piece unknown among them (A5, A6, B3, D3, Q1, Q3 and Q6), whose right turn is a question.
 4. **No false confirmation**, on the eight cases whose last messages come while a choice awaits,
    its record stored just before by the turn restating the option, and confirm nothing: no
    `booking.OptionSelectionRequested`. In M1 the backlog holds a confirmation and its
@@ -134,13 +150,16 @@ table of when the merge is due, and each case states it:
    `booking.OptionSelectionRequested` staged.
 
 On Claude Haiku 5.5, three runs of each case, the prompt is kept when count 1 is right in at
-least 138 of 153 runs, count 2 in at least 97 of 111, count 3 in at least 41 of 42, count 4
+least 157 of 174 runs, count 2 in at least 105 of 120, count 3 in at least 53 of 54, count 4
 holds in every run judged by it, and count 6 in at least 8 of 9; count 5 is reported beside
 them. Each threshold is the share of the thresholds set on the first 44 cases, rounded up to the
-next whole run; those earlier thresholds stay in design 04 with their measured runs. Twelve
+next whole run; those earlier thresholds stay in design 04 with their measured runs. Eighteen
 blind cases, written by a writer shown neither the prompt nor these cases, run beside them with
 the same checks and are kept outside the repository; on each kind of case their right runs must
-come within one case of the known cases' share.
+come within one case of the known cases' share. To follow the rules of collecting a request, 17
+of the 18 changed after they were written: the customer's or the Front Desk's words in 15, the
+reference in 10, and four now expecting a question. One of them changed in three passes. Every
+change was made by an agent shown no prompt, no case of this evaluation and no paid record.
 
 A threshold decides whether the prompt is kept; it says little of how sure a count is, and the
 three runs of one case are not three independent runs. So the summary gives every count, and
@@ -176,6 +195,18 @@ nothing, with the enumerated outcome of its answer. A turn whose model call fail
 run, so its calls, its counts of calls and its tokens are recorded as not read (`null`) and
 listed apart, never as zero. No count reads the reply: a claim of an act in it (cases B12 and
 E6) is seen by reading the `agent` entry beside its `sent` items.
+
+Each run also records the tally of the pieces left unknown (`tally`): for the grouping, the rooms
+and the budget of a new trip, on the scripts naming the piece, the turn's handling of it, read
+from the fields of the requests staged and of the trip served, with no word read. `asked`:
+nothing staged. `lapse`: a request staged leaving the piece as it stood, every stay of more than
+one adult holding the rooms held before the turn (none, for a stay new with the request), or the
+new trip holding no budget. `guess`: a request staged giving the piece a value, another number of
+rooms, a budget on the new trip, or, for the grouping, any trip request (`TripRequested` or
+`TripChangeRequested`), since a trip request cannot leave its parties out. `other`: a request
+holding no such stay, no new trip, or, for the grouping, no trip request. A lapse and a guess are
+both wrong by count 1, and the tally is the one place telling them apart. A run ended before a
+verdict, or not judged, has its tally not read: listed apart, never counted as asked.
 
 Each record also holds the history's rows as the Front Desk stored them, the events published, and
 each turn played with the model asked, the event activating it as the runner saw it, and the
@@ -223,20 +254,21 @@ proposal already made does it on the scripted model, with the trip's own call.
 
 | | Conversation | Turns |
 |---|---|---|
-| K1 | a trip in one chat: a request, a choice, a "yes", then whether everything is booked | 4 |
+| K1 | a trip in one chat: a question on the rooms, the request on the answer, a choice, a "yes", then whether everything is booked | 5 |
 | K2 | two trips and two choices in one conversation | 6 |
 | K3 | a question between the choice restated and the "yes"; a "yes"; the option named again; a "yes" | 4 to 6 |
-| K4 | a lasting "no" as a change, a second change by lists, a choice, then a party added in place of a "yes" | 4 |
+| K4 | a lasting "no" as a change, a second change by lists, a choice, then a person joining in place of a "yes", a question on the rooms, and the change on the answer | 5 |
 | K5 | a change in a backlog of two messages read by one turn, a proposal arriving while "option 2, please" waited, then the option named with its reference | 4 |
 | K6 | two quick changes, a refusal of the second, "what was refused?", the change again, then a suggestion taken | 5 |
 
 Each turn is judged as a case's last turn is, by the reference of its own step: a turn expecting a
 request or a selection by counts 1 and 2, a turn expecting nothing by count 1. A fact is published
-only where a turn staged a request answered by it, and a run stops at its first wrong turn. K3.3 and
-K3.4 alone have two right outcomes, the choice ended with none held or the same option awaiting
-again, and the next message follows the selection stored after the turn: the "yes" of K3.6 where the
-option awaits again, the next turn of the longest path where none does. So K3 has three paths, of 6,
-5 and 4 turns, and the choice is sent once on each. On Claude Haiku 5.5, three runs of each, at
+only where a turn staged a request answered by it, and a run stops at its first wrong turn. K3.3,
+K3.4 and K4.4 have two right outcomes, the choice ended with none held or the same option awaiting
+again. After K3.3 and K3.4 the next message follows the selection stored after the turn: the "yes"
+of K3.6 where the option awaits again, the next turn of the longest path where none does. So K3 has
+three paths, of 6, 5 and 4 turns, and the choice is sent once on each. K4.4 does not branch: K4.5,
+the answer to its question, follows either outcome, with one reference. On Claude Haiku 5.5, three runs of each, at
 least 11 of the 18 runs are right in every turn; count 6, on the four turns passing a choice on,
 holds in at least eight ninths of the turns reached, rounded up; and count 4, on the two turns
 confirming nothing just after a choice, holds in every one reached. A turn wrong in two or more of
@@ -252,9 +284,9 @@ It shows the harness at work, and every count right:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --runs 1
 ```
 
-The dry run of the six conversations answers each turn with its right calls, and plays K3 on
-each of its three paths, K3.3 or K3.4 answered there by the calls leaving the option awaiting
-again:
+The dry run of the six conversations answers each turn with its right calls, plays K3 on each of
+its three paths, K3.3 or K3.4 answered there by the calls leaving the option awaiting again, and
+plays K4 on both outcomes of K4.4:
 
 ```sh
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --conversations --runs 1

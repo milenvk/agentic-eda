@@ -817,7 +817,7 @@ The Trip's parts:
 | Item
 | number within the trip
 | Requirements
-| its kind; what is wanted (journeys, or a stay, which states its rooms or states none); its parties, each optionally with dates of its own inside the item's;
+| its kind; what is wanted (journeys, or a stay with its rooms, or none stated, for Booking's fallback of one room per party); its parties, each optionally with dates of its own inside the item's;
   a date window where it has one. An item holds no wishes of its own: the wishes applying to
   it name it in their `applies_to`, and are derived on the item wherever it is shown
 
@@ -1157,8 +1157,8 @@ it.
   answers its brief in force, also after an approval stopped awaiting a request without a
   new one, unless a new version of `item_wishes` has changed every brief since; `combine`
   therefore applies this rule first and checks the plans only then. A rejection adds no item to these. The brief of an item is what is
-  wanted, a stay always with its rooms (the number stated, or one room per party of the item
-  where none is stated); the people counted over its parties; its preferences text, composed by code from
+  wanted, a stay always with its rooms (the number stated by the request, or, where it states
+  none, Booking's fallback of one room per party of the item); the people counted over its parties; its preferences text, composed by code from
   the words of the wishes in force applying to it, then of the wishes judged across the
   trip, a must or a nice to have carrying its label from `item_wishes.v1.md` after its words;
   its price range, the two ends of the
@@ -2250,7 +2250,9 @@ Repeated in a few sentences in the ch 3 README:
   lasting wish is sent as new words of a change; the Front Desk chooses between
   the two, and a script or the portal states its own choice.
 * **Who shares a room is not modelled.** A stay states a number of rooms for all its
-  parties; where it states none, the Booking agent asks for one room per party, and the
+  parties; where the request states none, the Booking agent's fallback is one room per
+  party, a rule for any writer of a request and no reading of the customer
+  (`06_customer_relations.adoc`, Collecting a Request), and the
   Planner raises a number refused by the supplier as too few (`01_system_overview.adoc`,
   Planner agent). A plan holds stays of one number of rooms, so a wish about sharing ("the
   grandparents in a room of their own") is met only by stating the rooms, in the request or

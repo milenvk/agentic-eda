@@ -396,6 +396,11 @@ def test_a_suggestion_leaving_a_wish_out_is_taken(anna):
 AISLE, VIEW = "An aisle seat for David", "A hotel with a view of the river"
 
 
+def rooms_of(requirements: dict) -> dict[int, int | None]:
+    """Each item's rooms by its number, None where it states none."""
+    return {item["item"]: item["wanted"].get("rooms") for item in requirements["items"]}
+
+
 def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans(anna):
     trip = TwoToLisbon(
         week=6,
@@ -424,6 +429,7 @@ def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans
                 trip=ref,
                 reason="David cannot come",
                 remove_parties=["David"],
+                set_rooms=[{"item": 3, "rooms": 1}],
             ),
             presenting(option(["1-01a", "3-01a"], "Anna alone")),
         ]
@@ -433,6 +439,9 @@ def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans
 
     (change,) = events(types.TRIP_CHANGE_REQUESTED, correlationid=left.posted)
     assert (change["data"]["preferences"], change["data"]["withdrawn_wishes"]) == ("", [])
+    # The stay held a room each, and left with Anna alone it holds one.
+    assert rooms_of(created["data"]["requirements"]) == {1: None, 2: None, 3: 2}
+    assert rooms_of(change["data"]["requirements"]) == {1: None, 3: 1}
     (changed,) = of_trip(trip_id, types.TRIP_CHANGED)
     assert changed["causationid"] == change["id"]
     # Code took David off the list: his own wish is dropped, the shared one is Anna's alone.

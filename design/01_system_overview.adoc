@@ -308,7 +308,7 @@ as text on the wire and never a binary floating-point number, and an ISO 4217 cu
 (one journey: two IATA city or airport codes, a date, and an optional window of up to three
 days each way), what an item wants (FlightsWanted: one or more journeys in travel order;
 StayWanted: a city, its check-in and check-out dates with an optional range of days at each
-end, and the rooms wanted, or none stated, for which booking asks one room per party), the
+end, and the rooms wanted, or none stated, for which Booking's fallback is one room per party), the
 item's alternatives (each naming what it offers by a `kind`: the flights of every journey, or a Stay, with fares of the same `kind`),
 and the people (the adults as a count, and a Child for every person under 18, with an
 age at the end of the trip and whether they have a seat of their own, since an infant under
@@ -501,7 +501,9 @@ wishes said up to it, the list of wishes read from those words, the time of the 
 and the options rejected while it was in force. Choosing an option of
 a past proposal puts that proposal's revision back in force. Parties and items are
 numbered within the trip as well (Identifiers, below). A party is one or more people who always move
-together, and its name is a label; a party's participation in an item may carry dates of its
+together, and its name is a label; how the people of a trip are grouped into parties is the
+customer's to say, read from the customer's words or asked for by the Front Desk
+(`06_customer_relations.adoc`, Collecting a Request); a party's participation in an item may carry dates of its
 own inside the item's dates. A budget is a requirement like any other, on everything, on one
 or more kinds, or on one or more items (its `covers` names which), never on a party: a
 highest total, a lowest total, or both, each a liking open to being broken by an option
@@ -615,7 +617,8 @@ book.
   requirements: the parties, the items (flights of one or more journeys, each
   journey from one place to another with its date and, where the customer is flexible, an
   optional window of up to three days before and after it; or a stay in a city, with its
-  nights and, where the customer states them, the rooms wanted), each item for some of the parties, the budgets (none means no
+  nights and the rooms wanted, or none stated, for which Booking's fallback is one room per
+  party), each item for some of the parties, the budgets (none means no
   limit); and beside them the parties' wishes in their own words. The fact that creates a trip.
 
 | trip
@@ -1414,7 +1417,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   need about 4,100, and three such journeys about 510), or an item of more than eight journeys
   (`MOST_JOURNEYS`), or a stay ending on or before the day it begins, is searched on no day
   and answered with a plan with no alternative and its reason. A plan request for a stay always
-  states its rooms (the customer's number, or one room per party, set by booking). Where the
+  states its rooms (the number stated by the request, or, where it states none, Booking's
+  fallback of one room per party of the item). The Planner's own fallback differs, one room
+  for a stay stating none, and is never reached from Booking; neither fallback is the
+  customer's meaning (`06_customer_relations.adoc`, Collecting a Request). Where the
   supplier answers that number too few for the parties (its field `too_few_rooms`, read by the
   Planner's client with no word of the answer), the stays specialist searches in
   code the next number up, never more rooms than adults, and the plan's note says so; a plan

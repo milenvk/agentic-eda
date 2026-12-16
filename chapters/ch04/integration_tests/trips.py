@@ -52,6 +52,7 @@ class Lisbon:
                 f"hotel in Lisbon from {said(self.check_in)} to {said(self.home)}.",
                 *([self.wishes] if self.wishes else []),
                 *(budget_said(b) for b in self.budgets),
+                *([] if self.budgets else [NO_BUDGET]),
             ]
         )
 
@@ -66,6 +67,7 @@ class Lisbon:
                     "city": "LIS",
                     "check_in": self.check_in.isoformat(),
                     "check_out": self.home.isoformat(),
+                    "rooms": 1,
                 }
             ],
             "budgets": list(self.budgets),
@@ -100,6 +102,9 @@ class Lisbon:
         )
 
 
+NO_BUDGET = "I have no spending limit in mind."
+
+
 def budget_said(stated: dict) -> str:
     """A budget as the customer says it."""
     target = {"everything": "in all", "flights": "for the flights", "stays": "for the hotel"}
@@ -114,8 +119,8 @@ def stays_budget(amount: int) -> dict:
 
 @dataclass(frozen=True)
 class TwoToLisbon:
-    """Anna from New York and David from London, sharing a hotel in Lisbon: Anna's flights are
-    item 1, David's item 2, and the stay item 3."""
+    """Anna from New York and David from London, sharing a hotel in Lisbon with a room apiece and
+    no budget: Anna's flights are item 1, David's item 2, and the stay item 3."""
 
     week: int
     wishes: str
@@ -137,8 +142,9 @@ class TwoToLisbon:
         return (
             f"Hello! Please plan a trip to Lisbon for David and me. I fly from New York on "
             f"{said(self.first)}, and David flies from London on {said(self.check_in)}. We "
-            f"share a hotel in Lisbon from {said(self.check_in)} to {said(self.home)}, and each "
-            f"of us flies home on {said(self.home)}. {self.wishes}"
+            f"share a hotel in Lisbon from {said(self.check_in)} to {said(self.home)}, a room "
+            f"apiece, and each of us flies home on {said(self.home)}. We have not set a budget. "
+            f"{self.wishes}"
         )
 
     @property
@@ -167,8 +173,10 @@ class TwoToLisbon:
                     "city": "LIS",
                     "check_in": self.check_in.isoformat(),
                     "check_out": self.home.isoformat(),
+                    "rooms": 2,
                 }
             ],
+            "budgets": [],
             "wishes": self.wishes,
             "written_by": "Anna",
         }
