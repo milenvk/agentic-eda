@@ -5,8 +5,9 @@ a timeout on every call; a copy of each tool schema handed to LiteLLM on every c
 provider's token usage passed into the run's usage, and a response with none counted as not
 measured; the start check, which names the model and its fallback and warns of an argument
 relied on and missing from the route; the requests of a failing stand-in, counted on the
-scripted model; and a provider that never answers, whose call ends at the timeout and its
-retries."""
+scripted model; a provider that never answers, whose call ends at the timeout and its
+retries; the id of each call, generated from its place in the history; no empty assistant
+message sent; and a part of a class not sent, which raises."""
 
 import asyncio
 import copy
@@ -18,6 +19,13 @@ import pytest
 import scripted
 from front_desk import model
 from pydantic_ai import Agent
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.models.function import FunctionModel
 
@@ -294,3 +302,88 @@ async def test_a_call_to_a_provider_that_never_answers_ends_at_its_timeout_and_i
 
     assert not isinstance(raised.value, TimeoutError)  # the call ended, not the test's wait
     assert silent.requests == 3
+
+
+# --- the ids of calls, the messages sent, and the parts read
+
+
+def calling(*calls: tuple[str, str, str | None]) -> SimpleNamespace:
+    """A completion as LiteLLM returns one, holding the calls given, each by its name, its
+    arguments and the provider's id, which may repeat or be missing."""
+    tool_calls = [
+        SimpleNamespace(id=id, function=SimpleNamespace(name=name, arguments=args))
+        for name, args, id in calls
+    ]
+    message = SimpleNamespace(content=None, tool_calls=tool_calls)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=None, _hidden_params={}, model=None
+    )
+
+
+@pytest.mark.parametrize("provider_id", ["call_1", None])
+async def test_each_call_takes_an_id_of_its_place_in_the_history_and_never_the_providers(
+    unset, provider_id
+):
+    """Three calls in two responses, all under one id of the provider's or none: each call of
+    the run takes an id generated from its place among the calls of the request's history, so
+    no two share one, and the request sent back names each by it."""
+    calls = recording(
+        unset,
+        calling(("look_up", '{"question": "a"}', provider_id)),
+        calling(
+            ("look_up", '{"question": "b"}', provider_id),
+            ("look_up", '{"question": "c"}', provider_id),
+        ),
+        answered("Found."),
+    )
+
+    ran = await a_turn().run("Hi")
+
+    made = [p for m in ran.new_messages() if m.kind == "response" for p in m.parts
+            if p.part_kind == "tool-call"]  # fmt: skip
+    assert [p.tool_call_id for p in made] == ["fd_call_1", "fd_call_2", "fd_call_3"]
+    returned = [p.tool_call_id for m in ran.new_messages() if m.kind == "request"
+                for p in m.parts if p.part_kind == "tool-return"]  # fmt: skip
+    assert returned == ["fd_call_1", "fd_call_2", "fd_call_3"]
+    last = calls[-1]["messages"]
+    assert [c["id"] for m in last for c in m.get("tool_calls") or []] == returned
+    assert [m["tool_call_id"] for m in last if m["role"] == "tool"] == returned
+
+
+def test_a_calls_id_counts_the_calls_of_the_history_before_it():
+    history = [
+        ModelRequest(parts=[UserPromptPart(content="Hi")]),
+        ModelResponse(parts=[ToolCallPart("look_up", "{}", tool_call_id="fd_2_1"),
+                             ToolCallPart("look_up", "{}", tool_call_id="fd_2_2")]),
+        ModelRequest(parts=[ToolReturnPart("look_up", "x", tool_call_id="fd_2_1"),
+                            ToolReturnPart("look_up", "x", tool_call_id="fd_2_2")]),
+    ]  # fmt: skip
+
+    assert [model.call_id(history, n) for n in range(2)] == ["fd_call_3", "fd_call_4"]
+
+
+async def test_after_a_reply_of_spaces_alone_no_empty_assistant_message_is_sent(unset):
+    """A response holding nothing is sent as no message: the framework's own models send none,
+    and a route may refuse an assistant message holding no text and no call."""
+    calls = recording(unset, answered("   "), answered("Hello."))
+
+    await a_turn().run("Hi")
+
+    assert len(calls) == 2
+    assert all(
+        m.get("content") is not None or m.get("tool_calls")
+        for m in calls[1]["messages"]
+        if m["role"] == "assistant"
+    )
+    assert [m["role"] for m in calls[1]["messages"]] == ["system", "user", "user"]
+
+
+@pytest.mark.parametrize("where", ["request", "response"])
+def test_a_part_of_a_class_not_sent_raises(where):
+    """The parts sent are named: a part of any other class raises, so a change of the
+    framework's parts is loud and never a part left out of the request."""
+    odd = SimpleNamespace(part_kind="odd")
+    message = ModelRequest(parts=[odd]) if where == "request" else ModelResponse(parts=[odd])
+
+    with pytest.raises(TypeError, match="SimpleNamespace"):
+        model.as_sent([ModelRequest(parts=[UserPromptPart(content="Hi")]), message], None)

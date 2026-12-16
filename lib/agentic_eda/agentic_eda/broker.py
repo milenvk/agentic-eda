@@ -1,6 +1,8 @@
 """The EventBroker port — the only thing a component knows about the world outside itself."""
 
+import uuid
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from typing import Protocol
 
 from .envelope import ContextAttributes
@@ -82,6 +84,26 @@ class EventBrokerConnection(EventBroker, Protocol):
     async def run(self) -> None:
         """Deliver subscribed events until cancelled."""
         ...
+
+
+def filled(
+    event_type: str,
+    source: str,
+    data: dict,
+    id: str | None = None,
+    attributes: dict[str, str] | None = None,
+) -> WireEvent:
+    """The event as published, from the arguments of ``publish``: one definition for every adapter.
+
+    What the caller leaves unset is filled in: a generated id, the time now in UTC, and
+    ``application/json`` as the content type. What the caller supplies is kept.
+    """
+    attributes = dict(attributes or {})
+    attributes.setdefault("time", datetime.now(timezone.utc).isoformat())
+    attributes.setdefault("datacontenttype", "application/json")
+    return WireEvent(
+        id=id or str(uuid.uuid4()), type=event_type, source=source, data=data, **attributes
+    )
 
 
 def handlers_for(subscriptions: dict[str, list[EventHandler]], event_type: str) -> list[EventHandler]:  # fmt: skip

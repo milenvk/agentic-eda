@@ -8,7 +8,7 @@ from typing import Annotated, Union, get_args
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from ..contracts import EventContract, Nothing, binding_of
+from ..contracts import NOT_DATA, EventContract, Nothing, binding_of
 
 
 @dataclass(frozen=True)
@@ -153,7 +153,7 @@ def _require_strict(cls: type[BaseModel]) -> None:
     # A strict schema makes every property required, so a field that may be left out is
     # written as a union with None, which a model can still answer.
     for name, field in cls.model_fields.items():
-        if name in ("attributes_", "event_type") or field.is_required():
+        if name in NOT_DATA or field.is_required():
             continue
         if NoneType not in get_args(field.annotation):
             raise TypeError(

@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from functools import partial
 
 from .broker import PARTITION_KEY, WireEvent
+from .envelope import IDENTITY_TOKEN, caused_by
 
 log = logging.getLogger("EventBroker")
 
@@ -54,10 +55,7 @@ def received(event: WireEvent, receiver: str, replica: str) -> WireEvent:
     received, less the ``identitytoken``: a credential stays out of a report, as it stays
     out of a model's context.
     """
-    attributes = {
-        "correlationid": str(getattr(event, "correlationid", event.id)),
-        "causationid": event.id,
-    }
+    attributes = caused_by(event)
     partitionkey = getattr(event, PARTITION_KEY, None)
     if partitionkey is not None:
         attributes[PARTITION_KEY] = partitionkey
@@ -68,7 +66,7 @@ def received(event: WireEvent, receiver: str, replica: str) -> WireEvent:
         time=datetime.now(timezone.utc),
         datacontenttype="application/json",
         data={
-            "event": event.model_dump(mode="json", exclude_none=True, exclude={"identitytoken"}),
+            "event": event.model_dump(mode="json", exclude_none=True, exclude={IDENTITY_TOKEN}),
             "receiver": receiver,
             "replica": replica,
         },

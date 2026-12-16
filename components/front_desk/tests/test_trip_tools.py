@@ -19,9 +19,12 @@
 The budgets stated by a call are tested in `test_trip_budgets.py`.
 """
 
+import itertools
 import json
 import re
-from datetime import timedelta
+import typing
+from datetime import UTC, date, datetime, timedelta
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
@@ -40,6 +43,7 @@ from facts import (
     wish,
 )
 from front_desk import agent
+from front_desk.customer import SEEDED
 from pydantic import ValidationError
 from scripted import call
 from travel_agency.events.booking import (
@@ -1984,6 +1988,77 @@ async def test_a_rejection_and_a_change_of_two_trips_stage_both(talking, trips, 
     assert [r["trip_id"] for r in staged(talking, REJECTION)] == [TRIP_ID]
     assert [r["trip_id"] for r in staged(talking, CHANGE)] == [OTHER]
     assert all(answer["staged"] == "new" for answer in answers)
+
+
+async def test_a_second_rejection_of_a_trip_stages_the_first_alone(talking, trips):
+    """A turn stages one request a trip: a rejection of another proposal of the same trip
+    stages nothing, and its answer names the rejection staged."""
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, []), proposal(2, [])]))
+    second = call("reject_proposal", proposal_reference=f"{REFERENCE}-2", reason="Too late.")
+
+    answers = await a_turn(talking, [rejected()], [second])
+
+    (rejection,) = staged(talking, REJECTION)
+    assert (rejection["proposal"], rejection["reason"]) == (1, "Too early.")
+    refused = answers[1]
+    assert (refused["staged"], refused["request"], refused["reference"], refused["not_sent"]) == (
+        "nothing", "proposal_rejection", f"{REFERENCE}-1", []
+    )  # fmt: skip
+
+
+# --- the rule of one request a trip, held where a request is staged
+
+PER_TRIP = ("trip_change", "suggestion_taken", "proposal_rejection")
+
+
+def a_turn_of_its_own() -> agent.Turn:
+    """A turn's dependencies, with nothing read: the rule reads the requests staged alone."""
+    return agent.Turn(
+        customer=SEEDED[0], trips=None, messages=None, anchor="event-1",
+        day=date(2027, 2, 1), sent=datetime(2027, 2, 1, tzinfo=UTC), earliest=1, count=1,
+    )  # fmt: skip
+
+
+def test_the_table_names_what_every_pair_of_requests_for_one_trip_does():
+    assert set(typing.get_args(agent.TripRequest)) == set(PER_TRIP)
+    assert set(agent.AFTER) == set(itertools.product(PER_TRIP, PER_TRIP))
+    joined = {pair for pair, does in agent.AFTER.items() if does == "joined"}
+    assert joined == {("trip_change", "trip_change")}
+    assert set(agent.AFTER.values()) == {"joined", "nothing"}
+
+
+@pytest.mark.parametrize(
+    "earlier, later",
+    [pair for pair in itertools.product(PER_TRIP, PER_TRIP) if pair != ("trip_change",) * 2],
+)
+def test_staging_a_request_for_a_trip_refused_by_the_table_raises(earlier, later):
+    """Whatever tool stages it: the rule is held where a request is staged."""
+    turn = a_turn_of_its_own()
+    turn.stage(SimpleNamespace(trip_id=7), earlier, call="c1", content={})
+    turn.stage(SimpleNamespace(trip_id=8), later, call="c2", content={})  # another trip
+
+    assert turn.claim(7, later) == "nothing"
+    with pytest.raises(ValueError, match="trip 7"):
+        turn.stage(SimpleNamespace(trip_id=7), later, call="c3", content={})
+    assert len(turn.staged) == 2
+
+
+def test_a_change_staged_after_a_change_of_its_trip_takes_its_place():
+    turn = a_turn_of_its_own()
+    support, first, second = (
+        SimpleNamespace(trip_id=None),
+        SimpleNamespace(trip_id=7),
+        SimpleNamespace(trip_id=7),
+    )
+    turn.stage(support, "help")
+    turn.stage(first, "trip_change", call="c1", content={"a": 1})
+    assert turn.claim(7, "trip_change") == "joined"
+
+    turn.stage(second, "trip_change", call="c2", content={"a": 2})
+
+    assert [each.request for each in turn.staged] == [support, second]
+    assert turn.replaced == {"c1": "c2"}
+    assert turn.for_trip[7].content == {"a": 2}
 
 
 # --- the largest calls

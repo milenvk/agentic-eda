@@ -1,5 +1,7 @@
 """Unit tests for the demo console renderer."""
 
+import pytest
+
 from agentic_eda import console
 from agentic_eda.broker import WireEvent
 from agentic_eda.console import format_event
@@ -54,6 +56,16 @@ def test_no_color_codes_when_output_is_not_a_terminal():
 def test_color_codes_when_the_terminal_supports_them(monkeypatch):
     monkeypatch.setattr(console, "_use_color", lambda: True)
     assert "\033[1;32m" in format_event("PUBLISHED", make_event())
+
+
+def test_a_received_event_is_cyan(monkeypatch):
+    monkeypatch.setattr(console, "_use_color", lambda: True)
+    assert "\033[1;36mRECEIVED" in format_event("RECEIVED", make_event())
+
+
+def test_an_action_other_than_published_or_received_is_refused():
+    with pytest.raises(KeyError):
+        format_event("DELIVERED", make_event())
 
 
 def test_force_color_overrides_the_missing_terminal(monkeypatch):

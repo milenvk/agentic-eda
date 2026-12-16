@@ -25,10 +25,11 @@ kind it does not hold, and a record by its type's (`RECORDS_SHOWN`), which does 
 
 - the customer's words are the user's;
 - a `run` entry is the model's responses, each with its text beside its calls, every call by
-  its name and with its arguments as given, followed by the answers stored with them; a read's
-  answer was not kept and is shown as a stub (`NOT_KEPT`); a record of a choice written from a
-  call is shown in that call's answer and nowhere else; a call whose request a later call of its
-  turn replaced holds one added field naming the later call;
+  its name and with its arguments as given, followed by the answers stored with them; a call of a
+  read, by the class stored with it, was not kept and its answer is shown as a stub
+  (`NOT_KEPT`); a record of a choice written from a call is shown in that call's answer and
+  nowhere else; a call whose request a later call of its turn replaced holds one added field
+  naming the later call; a call shown as a stub keeps both;
 - an `agent` entry is the model's own words;
 - a record of a fact is the result of its desk's update, the desk read from the record's
   `desk`, its argument the fact's event type; any other record not shown in a call (a choice
@@ -234,6 +235,8 @@ def entry(row: dict) -> dict:
             for made in step["calls"]
         ]
         return read
+    if placement.read_as not in ("user", "words", "record"):
+        raise ValueError(f"no reading back for an entry read as {placement.read_as!r}")
     read["text"] = row["content"]
     sent = [
         {key: item[key] for key in ("desk", "request", "reference")}
@@ -290,34 +293,45 @@ def replayed(row: dict, rows: dict[int, dict], offered: frozenset[str]) -> list[
         for made in step["calls"]:
             position += 1
             id = call_id(row["seq"], position)
-            answer = made.get("answer")
-            sent_back = made.get("sent_back")
-            if sent_back is not None:
-                answer = marked(sent_back, SENT_BACK[sent_back])
-            elif answer is None:
-                answer = NOT_KEPT
+            answer = answered(made, row["seq"], rows)
             why = unreplayable(made, offered)
             if why is not None:
                 calls.append(Call(id, NOT_REPLAYED, json.dumps({"name": made["name"]})))
                 results.append(Result(id, NOT_REPLAYED, {"not_replayed": why, "answer": answer}))
-                continue
-            added = {}
-            if made.get("records"):
-                added["records"] = [
-                    {"record_type": rows[seq]["record_type"], "text": rows[seq]["content"]}
-                    for seq in made["records"]
-                    if seq in rows
-                ]
-            if made.get("replaced_by") is not None:
-                added["replaced_by"] = call_id(row["seq"], made["replaced_by"])
-            if added:
-                answer = (
-                    {**answer, **added} if isinstance(answer, dict) else {"answer": answer, **added}
-                )
-            calls.append(Call(id, made["name"], made["arguments"]))
-            results.append(Result(id, made["name"], answer))
+            else:
+                calls.append(Call(id, made["name"], made["arguments"]))
+                results.append(Result(id, made["name"], answer))
         shown += [Response(step.get("text"), tuple(calls)), Results(tuple(results))]
     return shown
+
+
+def answered(made: dict, seq: int, rows: dict[int, dict]) -> object:
+    """The answer of a stored call as the model reads it, whatever the call is shown as: its
+    mark, where the framework sent it back; else by its tool's class, the stub of a read or the
+    answer kept; then the records written from it and the later call replacing it, each added as
+    a field."""
+    sent_back = made.get("sent_back")
+    tool_class = made["tool_class"]
+    if sent_back is not None:
+        answer = marked(sent_back, SENT_BACK[sent_back])
+    elif tool_class == "read":
+        answer = NOT_KEPT
+    elif tool_class == "kept":
+        answer = made["answer"]
+    else:
+        raise ValueError(f"a call of class {tool_class!r} and no mark: {made['name']}")
+    added = {}
+    if made.get("records"):
+        added["records"] = [
+            {"record_type": rows[each]["record_type"], "text": rows[each]["content"]}
+            for each in made["records"]
+            if each in rows
+        ]
+    if made.get("replaced_by") is not None:
+        added["replaced_by"] = call_id(seq, made["replaced_by"])
+    if not added:
+        return answer
+    return {**answer, **added} if isinstance(answer, dict) else {"answer": answer, **added}
 
 
 def unreplayable(made: dict, offered: frozenset[str]) -> str | None:

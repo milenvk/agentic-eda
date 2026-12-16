@@ -42,7 +42,7 @@ from .messages import Message
 @dataclass
 class Restated:
     """An option named by `propose_selection` in this turn, at the time of the newest message
-    answered by the turn, and the provider's id of the call naming it: the turn's end stores a
+    answered by the turn, and the id of the call naming it: the turn's end stores a
     record of the choice awaiting from it, shown in that call's answer."""
 
     trip_id: int
@@ -70,7 +70,7 @@ Unsent = Literal["sent_already", "proposed", "nothing_held", "before_record"]
 @dataclass
 class Changed:
     """One change of the selection in a turn: a selection `sent`, or `replaced` by the choice
-    `by`, and the provider's id of the call making the change, in whose answer its record is
+    `by`, and the id of the call making the change, in whose answer its record is
     shown."""
 
     change: Literal["sent", "replaced"]
@@ -207,7 +207,7 @@ def close(
     of the calls, a choice replaced with the choice replacing it, then the record of the choice
     awaiting for a selection set in this turn and held at its end, recorded as the `Customer`'s
     pending selection with that record's `seq`. `ids` holds the id of the request sent for each
-    trip, and `stage` stages one entry, given first the provider's id of the call it was
+    trip, and `stage` stages one entry, given first the id of the call it was
     written from.
 
     A selection loaded and left untouched by the tools, or taken out of the variable by a

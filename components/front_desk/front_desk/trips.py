@@ -139,10 +139,7 @@ COVERS = TypeAdapter(Covers)
 
 def keyed(covers: dict) -> dict:
     """A coverage in the form of its key: the kind, with its kinds or items sorted, each once."""
-    kind, parts = coverage.key(COVERS.validate_python(covers))
-    if kind == "everything":
-        return {"kind": kind}
-    return {"kind": kind, kind: list(parts)}
+    return coverage.content(coverage.key(COVERS.validate_python(covers)))
 
 
 def _budget(budget: dict) -> dict:

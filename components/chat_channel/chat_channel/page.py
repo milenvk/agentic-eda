@@ -6,12 +6,15 @@ by its `seq`, and both the first load of the stored entries and every frame of t
 through it. A message sent from the page shows at once, with no `seq` yet, after every entry
 shown so far, until the stored entries are loaded again.
 
-Each entry's element is chosen from its `kind` alone (`ELEMENTS`): the customer's words, the
-front desk's words, or a record. Each part of a record is an element of its own, and a quoted
-part stands in a `blockquote` marked by its `quoted_from`, under the page's label for its
-source (`SOURCES`). Under the front desk's words, each `sent` item gets one marker, worded from
-the page's table by the item's `desk` and `request`, with its `reference` (`MARKERS`). The
-script reads fields and tests no text, and sets every text as text, never as HTML.
+Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each kind shown by
+the channel): the customer's words, the front desk's words, or a record. An entry of any other
+kind is logged to the browser's console, by its kind, and not shown. Each part of a record is
+an element of its own, and a quoted part stands in a `blockquote` marked by its `quoted_from`,
+under the page's label for its source (`SOURCES`). Under the front desk's words, each `sent`
+item gets one marker, worded from the page's table by the item's `desk` and `request`, with its
+`reference` (`MARKERS`). The channel refuses a frame holding a desk, a request or a source of
+no row in these tables, so the page holds no default. The script reads fields and tests no
+text, and sets every text as text, never as HTML.
 
 The socket opens first, and the stored entries are loaded once it is open, so no entry falls
 between the two. When the socket closes, the page loads the entries: a 404 means the account
@@ -104,9 +107,7 @@ function element(tag, className, text) {
 }
 
 function marker(sent) {
-  const key = `${sent.desk} ${sent.request}`;
-  if (!Object.hasOwn(MARKERS, key)) return null;
-  const row = MARKERS[key];
+  const row = MARKERS[`${sent.desk} ${sent.request}`];
   return sent.reference ? `${row.words}${row.before_reference}${sent.reference}` : row.words;
 }
 
@@ -114,8 +115,7 @@ function partOf(part) {
   if (!part.quoted_from) return element("p", "own", part.text);
   const quoted = element("blockquote", "quoted", "");
   quoted.dataset.quotedFrom = part.quoted_from;
-  const source = Object.hasOwn(SOURCES, part.quoted_from) ? SOURCES[part.quoted_from] : "Quoted";
-  quoted.appendChild(element("cite", "source", source));
+  quoted.appendChild(element("cite", "source", SOURCES[part.quoted_from]));
   quoted.appendChild(element("p", "words", part.text));
   return quoted;
 }
@@ -125,10 +125,7 @@ const ELEMENTS = {
   agent: (entry) => {
     const item = element("li", "agent", "");
     item.appendChild(element("p", "words", entry.text));
-    for (const sent of entry.sent ?? []) {
-      const words = marker(sent);
-      if (words) item.appendChild(element("p", "marker", words));
-    }
+    for (const sent of entry.sent ?? []) item.appendChild(element("p", "marker", marker(sent)));
     return item;
   },
   record: (entry) => {
@@ -139,8 +136,11 @@ const ELEMENTS = {
 };
 
 function place(entry) {
+  if (!Object.hasOwn(ELEMENTS, entry.kind)) {
+    console.warn("an entry of kind", entry.kind, "has no element, and is not shown");
+    return;
+  }
   if (list.querySelector(`[data-seq="${entry.seq}"]`)) return;
-  if (!Object.hasOwn(ELEMENTS, entry.kind)) return;
   const item = ELEMENTS[entry.kind](entry);
   item.dataset.seq = entry.seq;
   const later = [...list.querySelectorAll("[data-seq]")].find((other) => Number(other.dataset.seq) > entry.seq);

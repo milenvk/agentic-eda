@@ -16,6 +16,7 @@ import pytest
 from aiokafka.errors import CommitFailedError, IllegalStateError, KafkaError
 from aiokafka.structs import TopicPartition
 
+from agentic_eda import broker as port
 from agentic_eda import kafka_broker
 from agentic_eda.broker import PoisonPill, PortFailure, WireEvent
 from agentic_eda.kafka_broker import KafkaEventBroker, decode, encode, topic_for
@@ -283,6 +284,30 @@ async def test_the_partitionkey_becomes_the_record_key(fake_kafka):
 
     assert FakeProducer.last.sent[0][2] == b"trip-1"
     assert FakeProducer.last.config["enable_idempotence"] is True
+
+
+async def test_the_kafka_broker_publishes_the_event_filled_by_the_port(fake_kafka, monkeypatch):
+    stated = port.filled("booking.SomethingHappened", "test", {"a": 1}, id="chosen-id")
+    monkeypatch.setattr(port, "filled", lambda *args, **kwargs: stated)
+    monkeypatch.setattr(kafka_broker, "filled", port.filled, raising=False)
+    async with KafkaEventBroker("kafka:9092", client_name="test") as broker:
+        published = await broker.publish("booking.SomethingHappened", "test", {"a": 1}, id="chosen-id")  # fmt: skip
+
+    assert published is stated
+    assert decode(sent_record(FakeProducer.last.sent[0])) == stated
+
+
+async def test_a_published_event_and_a_report_are_sent_in_one_encoding(fake_kafka):
+    """An event handed over unawaited, as a report is, goes out as the same record as one published."""
+    async with KafkaEventBroker("kafka:9092", client_name="test") as broker:
+        published = await broker.publish(
+            "booking.SomethingHappened", "test", {"a": 1}, attributes={"partitionkey": "trip-1"}
+        )
+        await broker._send_unawaited(published)
+
+    by_publish, unawaited = FakeProducer.last.sent
+    assert by_publish == unawaited
+    assert by_publish[0] == "booking" and by_publish[2] == b"trip-1"
 
 
 async def test_a_component_subscribes_to_the_topics_of_its_events_contexts(fake_kafka):

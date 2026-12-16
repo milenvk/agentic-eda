@@ -71,7 +71,10 @@ TO_BOOKING = [
 ]
 TICK = 30  # seconds between two "still waiting" lines
 
-# An entry's label, by its kind; a kind of no label is not shown.
+# The frame of a reply being prepared, holding no entry: each reader of the socket drops it.
+TYPING = {"typing": True}
+# An entry's label, by its kind: one for each kind sent by the chat channel, which sends no entry
+# of a hidden kind. An entry of any other kind raises.
 LABELS = {
     "customer": "The customer writes:",
     "agent": "The front desk writes:",
@@ -172,20 +175,20 @@ class WebChat:
                     await reading
 
 
-def shown(entry: dict) -> str | None:
+def shown(entry: dict) -> str:
     """An entry of the chat, as the page shows it, chosen by its fields alone: its label by
     `kind`; a record's parts, each quoted one after the label of its source; the front desk's
     words, then, under a label of their own, one marker for each request sent. Every line of
     the entry's text is indented, however its lines are broken, so column 0 holds the labels
-    and the markers alone. None for an entry of another kind."""
+    and the markers alone. An entry of a kind of no label, or of a source of no label, raises."""
     kind = entry.get("kind")
     if kind not in LABELS:
-        return None
+        raise ValueError(f"no label for an entry of kind {kind!r}")
     if kind == "record":
         texts = [
             part["text"]
             if part.get("quoted_from") is None
-            else f"{SOURCES.get(part['quoted_from'], 'Quoted')}: {part['text']}"
+            else f"{SOURCES[part['quoted_from']]}: {part['text']}"
             for part in entry["parts"]
         ]
     else:
@@ -197,10 +200,9 @@ def shown(entry: dict) -> str | None:
 
 
 def marker(item: dict) -> str:
-    """The marker of a request sent, from its desk, its request and its reference."""
-    words, joining = MARKERS.get(
-        (item["desk"], item["request"]), (f"Sent to {item['desk']}: {item['request']}", " ")
-    )
+    """The marker of a request sent, from its desk, its request and its reference. A pair not
+    set by the Front Desk raises."""
+    words, joining = MARKERS[(item["desk"], item["request"])]
     return f"{words}{joining}{item['reference']}" if item.get("reference") else words
 
 

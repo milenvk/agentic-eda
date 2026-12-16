@@ -620,8 +620,34 @@ def test_every_line_of_an_entrys_text_is_indented_however_its_lines_are_broken(s
     assert column_0(web_chat.shown(record)) == [web_chat.LABELS["record"]]
 
 
-def test_an_entry_of_another_kind_is_not_shown():
-    assert web_chat.shown({"seq": 6, "kind": "run", "text": "[calls]"}) is None
+@pytest.mark.parametrize("kind", ["run", "note", "Customer", None])
+def test_an_entry_of_a_kind_with_no_label_raises(kind):
+    """The channel sends an entry of a kind shown alone, so any other kind, a hidden one among
+    them, raises; the typing frame holds no kind, and each caller drops it by name (`TYPING`)."""
+    entry = {"seq": 6, "text": "[calls]"} | ({} if kind is None else {"kind": kind})
+
+    with pytest.raises(ValueError, match="kind"):
+        web_chat.shown(entry)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"desk": "booking_desk", "request": "refund"},
+        {"desk": "front_desk", "request": "help"},
+        {"desk": "support_desk", "request": "new_trip"},
+    ],
+)
+def test_the_marker_of_a_pair_not_set_by_the_front_desk_raises(item):
+    with pytest.raises(KeyError):
+        web_chat.marker(item)
+
+
+def test_a_part_quoted_from_a_source_of_no_label_raises():
+    entry = {"seq": 3, "kind": "record", "text": "", "parts": [{"text": "Hi", "quoted_from": "front_desk"}]}  # fmt: skip
+
+    with pytest.raises(KeyError):
+        web_chat.shown(entry)
 
 
 def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():

@@ -167,8 +167,8 @@ Beside the counts each run records which part of count 2 failed and the field di
 path; the model's words of the turn's `agent` entry (`reply`), as stored among the history's
 rows; the messages answered by the turn (`answered`); the requests of the turn with their bytes
 and seconds, and its tokens, from the usage of its run; the turn's calls as its `run` entry keeps
-them, each with its answer, or, for a turn at the limit, which stores no `run` entry, as its run
-made them; the calls refused by the booking contract and the calls sent back by the framework
+them, each with its answer, or, for a turn at the limit or refused by its route, which stores no
+`run` entry, as its run made them; the calls refused by the booking contract and the calls sent back by the framework
 for their arguments, each counted from an enumerated field of the answer or of the call
 (`cause`, `sent_back`), never from a sentence; each call of a name of no tool, such as a desk's
 update shown in the conversation; and each call of `confirm_selection` in a run confirming
@@ -209,7 +209,7 @@ read from those fields alone, a turn's rows found by the field naming the turn (
    and ends with a message of the customer or a result;
 9. the calls kept in the `run` entry of a turn ending in the model's words are, by name and in
    order, the calls of its run, so a lost `run` entry never reads as a turn calling nothing; and
-   a turn at the limit stores no `run` entry.
+   a turn at the limit or refused by its route stores no `run` entry.
 
 A failed invariant is a defect of code: the record is written, and the evaluation stops. The
 earlier turns played before any request of the model in use are checked too, so an earlier turn
@@ -307,9 +307,10 @@ by the same command, and a run already recorded is not run again (a conversation
 cap runs again); to run one again, delete its line. A file is resumed by runs of its own kind
 alone: a counted run refuses a file holding records of another commit or development records,
 before any request, and the summary refuses records of two commits, or development records
-beside others. A turn failed by the model's provider (a key refused, a rate limit, an overload)
-or ended at the limit of ten requests is recorded with `ended`, and every count judged on its
-case is wrong: such a turn stages nothing, so it is never counted as right, not even where
+beside others. A turn failed by the model's provider (a key refused, a rate limit, an overload),
+ended at the limit of ten requests, or ended by a request refused by its route as a request (a
+bad request, such as one too long) is recorded with `ended` (`failed`, `limit` or `refused`, as
+its run says), and every count judged on its case is wrong: such a turn stages nothing, so it is never counted as right, not even where
 nothing was expected. A step has one measured turn: where it failed, the activation of a later
 message of its backlog finds the messages unanswered, and its turn is refused before any model
 request, so the step is recorded ended once and paid once. The summary lists these runs by case
@@ -336,7 +337,8 @@ then reasons by default, its reasoning billed as output tokens, up to the Front 
 a script run on the scripted model and cost nothing. A turn's tokens are the usage of its run, as
 the Front Desk's model passes on the provider's count of each request. A request answered with no
 usage stops the evaluation, its record written, since its cost would read as zero. A turn at the
-limit of ten requests is priced from the usage of its ten requests, as any turn is. A turn failed
+limit of ten requests is priced from the usage of its ten requests, as any turn is, and a turn
+refused by its route from the usage of its requests answered. A turn failed
 returns no run, so its tokens are recorded as not read, and the cost guard takes it at the most one
 turn may cost, about 0.025 USD. With `--cap`, the runner sums the cost of the runs recorded in the
 file and in each file of `--spent-in` from their tokens, prints the sum after each run, and stops

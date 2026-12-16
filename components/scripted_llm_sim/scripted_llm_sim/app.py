@@ -140,17 +140,21 @@ def _fits(rule: Rule, model: str, said: str, last: str, messages: list[dict]) ->
 
 def _opens(rule: Rule, messages: list[dict]) -> bool:
     """Whether the request opens a turn on the user's message holding the rule's texts: after
-    that message, only calls of the names allowed, and their results."""
+    that message, only calls of the names allowed, and their results. A message of any other
+    role after it fits no opening."""
     users = [n for n, message in enumerate(messages) if message.get("role") == "user"]
     if not users or not all(text in _text(messages[users[-1]]) for text in rule.opening):
         return False
     for message in messages[users[-1] + 1 :]:
-        if message.get("role") == "assistant":
+        role = message.get("role")
+        if role == "assistant":
             names = [call["function"]["name"] for call in message.get("tool_calls") or []]
             if message.get("content") or not names:
                 return False
             if any(name not in rule.after_opening for name in names):
                 return False
+        elif role != "tool":
+            return False
     return True
 
 

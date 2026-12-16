@@ -61,9 +61,22 @@ class OperationTool(FunctionTool):
             tool_context.actions.skip_summarization = True
             log.info("the LLM's call of %s was accepted, with no event", self.name)
             return {"result": "done"}
-        if not isinstance(result, EventContract):
+        if _is_adks_refusal(result):
             return result  # ADK's own answer to a malformed call stays as it is
+        if not isinstance(result, EventContract):
+            raise TypeError(f"{self.name} returned {type(result).__name__}: an operation returns an event or None")  # fmt: skip
         activation().answer(result)
         tool_context.actions.skip_summarization = True  # the decision is made; no more LLM calls
         log.info("the LLM decided: %s", type(result).__name__)
         return {"result": "done"}
+
+
+def _is_adks_refusal(result: Any) -> bool:
+    """Whether ``result`` is ADK's answer to a call it refused without running the operation.
+
+    ADK's ``FunctionTool`` answers a call with arguments failing its own validation, or with a
+    mandatory argument missing, with a dict holding one key, ``error``, and the reason as text.
+    """
+    return (
+        isinstance(result, dict) and result.keys() == {"error"} and isinstance(result["error"], str)
+    )

@@ -8,10 +8,8 @@ rather than parked, so a test asserts either instead of looping.
 
 import asyncio
 import logging
-import uuid
-from datetime import datetime, timezone
 
-from .broker import EventHandler, PoisonPill, WireEvent, handlers_for
+from .broker import EventHandler, PoisonPill, WireEvent, filled, handlers_for
 
 log = logging.getLogger("EventBroker")
 
@@ -32,12 +30,7 @@ class InMemoryBroker:
         id: str | None = None,
         attributes: dict[str, str] | None = None,
     ) -> WireEvent:
-        attributes = dict(attributes or {})
-        attributes.setdefault("time", datetime.now(timezone.utc).isoformat())
-        attributes.setdefault("datacontenttype", "application/json")
-        event = WireEvent(
-            id=id or str(uuid.uuid4()), type=event_type, source=source, data=data, **attributes
-        )
+        event = filled(event_type, source, data, id, attributes)
         self.published.append(event)
         self._queue.put_nowait(event)
         return event

@@ -12,6 +12,7 @@ from typing import get_args
 
 import pytest
 from browser import Page, element
+from chat_channel import app as served
 from chat_channel import page
 from sockets import frames_of
 from travel_agency.events.customer import SENT_TO, Desk
@@ -88,17 +89,18 @@ async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, store
             own("Option 2 costs 40 EUR more."),
         ),
     ]
+    assert {shown["class"] for shown in chat.entries()} == served.SHOWN
+    assert chat.logged() == []
 
 
 async def test_each_request_sent_is_marked_by_its_rows_words_joined_to_its_reference(
     opened, stored, relay
 ):
     """One marker for each pair set by the Front Desk, with a reference and without one, in the
-    order of the `sent` items; a pair with no row in the table is given no marker."""
+    order of the `sent` items. A pair of no row is refused by the channel (`test_app.py`)."""
     pairs = [{"desk": desk, "request": request} for request, desk in SENT_TO.items()]
     referenced = [{**pair, "reference": REFERENCE} for pair in pairs]
-    unknown = {"desk": "booking_desk", "request": "refund", "reference": REFERENCE}
-    await stored.agent(1, 1, "Done.", *referenced, unknown, *pairs)
+    await stored.agent(1, 1, "Done.", *referenced, *pairs)
     chat = Page()
 
     (frame,) = await frames_of(relay, 1)
@@ -132,7 +134,10 @@ async def test_entries_stand_in_seq_order_whatever_their_arrival_and_a_seq_is_sh
     assert chat.entries() == [agent(seq, f"Message {seq}.") for seq in seqs]
 
 
-def test_a_part_quoted_from_a_source_with_no_label_stands_under_the_pages_default_label():
+@pytest.mark.parametrize("source", get_args(Desk))
+def test_a_part_quoted_from_each_desk_stands_under_the_label_of_its_desk(source):
+    """A source of no label is refused by the channel (`test_app.py`), so the page holds no
+    default label."""
     chat = Page()
 
     chat.receive(
@@ -140,21 +145,24 @@ def test_a_part_quoted_from_a_source_with_no_label_stands_under_the_pages_defaul
             "seq": 1,
             "kind": "record",
             "text": "Ask again later",
-            "parts": [{"text": "Ask again later", "quoted_from": "front_desk"}],
+            "parts": [{"text": "Ask again later", "quoted_from": source}],
         }
     )
 
-    assert chat.entries() == [record(1, quoted("front_desk", "Quoted", "Ask again later"))]
+    assert chat.entries() == [record(1, quoted(source, page.SOURCES[source], "Ask again later"))]
 
 
 @pytest.mark.parametrize("kind", ["run", "note", "Customer", "toString", "__proto__"])
-def test_a_frame_of_a_kind_with_no_element_is_not_shown_and_the_next_one_is(kind):
+def test_a_frame_of_a_kind_with_no_element_is_logged_and_not_shown_and_the_next_one_is(kind):
+    """The page's kinds are the channel's kinds shown; a frame of any other kind is logged to
+    the browser's console, by its kind, and skipped."""
     chat = Page()
 
     chat.receive({"seq": 1, "kind": kind, "text": "A note."})
     chat.receive({"seq": 2, "kind": "customer", "text": "Hello"})
 
     assert chat.entries() == [customer(2, "Hello")]
+    assert chat.logged() == [["warn", f"an entry of kind {kind} has no element, and is not shown"]]
 
 
 # Texts written as another element's words: a marker, a quoted part's label, a kind, and HTML.

@@ -28,3 +28,23 @@ class ContextAttributes(BaseModel, extra="allow", frozen=True):
     dataschema: str | None = None
     subject: str | None = None
     __pydantic_extra__: dict[str, str | int | bool] = Field(init=False)
+
+
+# The extension attribute holding a producer's signed identity: a credential, so it never
+# leaves the boundary. The activator, a receive report and the event dashboard leave it out
+# by this name.
+IDENTITY_TOKEN = "identitytoken"
+
+
+def correlation_of(cause: ContextAttributes) -> str:
+    """The workflow of an effect of ``cause``: the cause's ``correlationid``, or its ``id``.
+
+    The cause's id starts a workflow where the cause carries no correlation id. One it does
+    carry is kept as it is, as text, even empty.
+    """
+    return str(getattr(cause, "correlationid", cause.id))
+
+
+def caused_by(cause: ContextAttributes) -> dict[str, str]:
+    """The attributes of an effect of ``cause``: its ``correlationid`` and its ``causationid``."""
+    return {"correlationid": correlation_of(cause), "causationid": cause.id}

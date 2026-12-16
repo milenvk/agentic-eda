@@ -27,7 +27,15 @@ from ..event_types import (
     TRIP_REQUEST_REJECTED,
     TRIP_REQUESTED,
 )
-from .planning import Child, Fare, Money, Offered, PriceLimit, Wanted
+from .planning import (
+    Child,
+    Fare,
+    Money,
+    Offered,
+    PriceLimit,
+    Wanted,
+    require_an_adult_for_each_held_infant,
+)
 
 TRIP_ID = Field(description="Identifies the trip across all of its events. Assigned by the store.")
 CUSTOMER_ID = Field(description="The customer the trip belongs to.")
@@ -47,9 +55,7 @@ class Party(BaseModel):
 
     @model_validator(mode="after")
     def _every_held_infant_has_an_adult(self):
-        held = sum(1 for child in self.children if not child.own_seat)
-        if held > self.adults:
-            raise ValueError("an adult holds one infant at most")
+        require_an_adult_for_each_held_infant(self.adults, self.children)
         return self
 
 

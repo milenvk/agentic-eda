@@ -7,15 +7,18 @@ import logging
 import os
 import subprocess
 import sys
+import unicodedata
 from contextlib import asynccontextmanager
+from typing import get_args
 
 import pytest
 from agentic_eda.publishing import derived_id, publish_fact
 from chat_channel import app as served
 from chat_channel.memory_live_relay import InMemoryLiveRelay
+from pydantic import ValidationError
 from sockets import Socket, frames_of, settle
 from travel_agency.event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
-from travel_agency.events.customer import ChatFrontDeskSent
+from travel_agency.events.customer import SENT_TO, ChatFrontDeskSent, Desk
 
 WORDS = "Two nights in Lisbon in May, please."
 
@@ -311,6 +314,32 @@ def test_a_row_of_no_kind_or_of_a_kind_in_neither_list_raises(kind):
         served.entry(row)
 
 
+# Rows naming a value outside the customer context's contracts: a desk, a request, a pair of
+# them not set by the Front Desk, and a source of a quoted part.
+UNKNOWN_VALUES = {
+    "desk": {"kind": "agent", "sent": [{"desk": "front_desk", "request": "help"}]},
+    "request": {"kind": "agent", "sent": [{"desk": "booking_desk", "request": "refund"}]},
+    "pair": {"kind": "agent", "sent": [{"desk": "support_desk", "request": "new_trip"}]},
+    "source": {"kind": "record", "parts": [{"text": "Hi", "quoted_from": "front_desk"}]},
+}
+
+
+@pytest.mark.parametrize("fields", UNKNOWN_VALUES.values(), ids=UNKNOWN_VALUES)
+def test_a_row_naming_a_desk_a_request_a_pair_or_a_source_unknown_to_the_contracts_raises(fields):
+    """The page's tables hold a row for each value of the contracts, so a frame holding any
+    other value is never built."""
+    with pytest.raises(ValidationError):
+        served.entry({"seq": 1, "content": "Done.", **fields})
+
+
+def test_a_row_holding_each_pair_set_by_the_front_desk_and_each_source_is_an_entry():
+    sent = [{"desk": desk, "request": request} for request, desk in SENT_TO.items()]
+    parts = [{"text": "A quiet hotel", "quoted_from": desk} for desk in get_args(Desk)]
+
+    assert served.entry({"seq": 1, "kind": "agent", "content": "Done.", "sent": sent}).sent
+    assert served.entry({"seq": 2, "kind": "record", "content": "", "parts": parts}).parts
+
+
 async def test_a_line_forged_by_the_model_arrives_as_its_words_with_no_marker_and_no_part(
     opened, stored, relay
 ):
@@ -375,6 +404,101 @@ async def test_an_empty_client_msg_id_or_text_is_refused_with_422(client, broker
     assert response.status_code == 422
     assert broker.published == []
     assert relay.signals == []
+
+
+# --- the characters of a message: every general category but the controls and the surrogates
+
+# The thirty general categories of the Unicode standard, and the two refused in a message.
+CATEGORIES = {
+    *("Lu", "Ll", "Lt", "Lm", "Lo", "Mn", "Mc", "Me", "Nd", "Nl", "No"),
+    *("Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po", "Sm", "Sc", "Sk", "So"),
+    *("Zs", "Zl", "Zp", "Cc", "Cf", "Cs", "Co", "Cn"),
+}
+REFUSED = {"Cc", "Cs"}
+ALLOWED_CONTROLS = {"\t", "\n", "\r"}
+EVERY_CHARACTER = [chr(point) for point in range(0x110000)]
+# A family as one emoji: three emoji joined by a zero-width joiner (U+200D, of the category Cf).
+FAMILY = "\U0001f468‍\U0001f469‍\U0001f467"
+
+
+def allowed(character: str) -> bool:
+    return unicodedata.category(character) not in REFUSED or character in ALLOWED_CONTROLS
+
+
+def test_the_categories_allowed_are_every_one_but_the_controls_and_the_surrogates():
+    assert {unicodedata.category(character) for character in EVERY_CHARACTER} == CATEGORIES
+    assert served.ALLOWED_CATEGORIES == CATEGORIES - REFUSED
+    assert served.ALLOWED_CONTROLS == ALLOWED_CONTROLS
+
+
+@pytest.mark.parametrize("field", ["client_msg_id", "text"])
+def test_each_field_of_a_message_holds_every_character_allowed_and_no_other(field):
+    """Over the whole of Unicode: one message holds every character allowed, and each of the
+    others is refused on its own, among allowed words."""
+    every_allowed = "".join(filter(allowed, EVERY_CHARACTER))
+    message = {"client_msg_id": "cmsg-1", "text": WORDS, field: every_allowed}
+
+    assert getattr(served.Sent(**message), field) == every_allowed
+    refused = [character for character in EVERY_CHARACTER if not allowed(character)]
+    assert len(refused) == 65 - len(ALLOWED_CONTROLS) + 2048
+    for character in refused:
+        with pytest.raises(ValidationError):
+            served.Sent(**{**message, field: f"Lisbon {character} in May"})
+
+
+def test_the_rule_names_each_character_refused_a_surrogate_among_them():
+    """Pydantic refuses a lone surrogate in a string before the rule reads it; the rule refuses
+    it too, so the allowed set is the rule's alone."""
+    for character in filter(lambda each: not allowed(each), EVERY_CHARACTER):
+        with pytest.raises(ValueError, match=f"U\\+{ord(character):04X}"):
+            served.allowed_characters(f"Lisbon {character} in May")
+
+
+# Bodies posted as raw JSON, so a lone surrogate is written as a JSON escape, as a client sends it.
+REFUSED_BODIES = {
+    "U+0000": '{"client_msg_id": "cmsg-1", "text": "Two nights\\u0000 in Lisbon"}',
+    "a lone surrogate": '{"client_msg_id": "cmsg-1", "text": "Two nights \\ud83d in Lisbon"}',
+    "an escape": '{"client_msg_id": "cmsg-1", "text": "\\u001b[31mTwo nights in Lisbon"}',
+    "U+0085": '{"client_msg_id": "cmsg-1", "text": "Two nights\\u0085in Lisbon"}',
+    "U+0000 in the id": '{"client_msg_id": "cmsg\\u00001", "text": "Two nights in Lisbon"}',
+}
+
+
+@pytest.mark.parametrize("body", REFUSED_BODIES.values(), ids=REFUSED_BODIES)
+async def test_a_posted_message_holding_a_character_refused_is_refused_with_422(
+    client, broker, relay, body
+):
+    response = await client.post(
+        "/customers/anna/messages", content=body, headers={"content-type": "application/json"}
+    )
+
+    assert response.status_code == 422, response.text
+    assert broker.published == []
+    assert relay.signals == []
+
+
+@pytest.mark.parametrize("body", REFUSED_BODIES.values(), ids=REFUSED_BODIES)
+async def test_a_frame_holding_a_character_refused_is_refused_with_1007(opened, broker, relay, body):  # fmt: skip
+    async with Socket("anna") as socket:
+        assert (await socket.received())["type"] == "websocket.accept"
+        socket.send_text(body)
+        closed = await socket.received()
+
+    assert (closed["type"], closed["code"]) == ("websocket.close", 1007)
+    assert broker.published == []
+    assert relay.signals == []
+
+
+async def test_an_emoji_joined_by_a_zero_width_joiner_and_a_tab_and_line_breaks_are_published(
+    client, broker
+):
+    text = f"Two nights in Lisbon\tfor us {FAMILY}\r\nin May, please."
+
+    response = await post(client, "anna", "cmsg-1", text)
+
+    assert response.status_code == 202, response.text
+    [event] = broker.published
+    assert event.data["text"] == text
 
 
 async def test_a_lost_typing_signal_is_logged_and_the_message_is_still_published(

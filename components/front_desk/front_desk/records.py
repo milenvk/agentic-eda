@@ -4,7 +4,7 @@ Contracts, Records, and the Fields of a Request Sent).
 A record is written for three things alone, each from the real object and never from words: a
 fact of another desk told when no turn runs (`fact_received`), the pending choice (a choice
 awaiting, sent, or ended, each staged by the selection's state, `selection.py`), and a turn at
-the limit of model requests (`turn_failed`). Each writer returns the fields of the record's
+the limit of model requests or refused by the model's route as a request (`turn_failed`). Each writer returns the fields of the record's
 `Message`, its `content` the parts as joined by code. A request passed on by a staging tool has
 no record: the turn's `agent` entry holds one `SentRequest` for it, from the request's class and
 typed fields.
@@ -116,8 +116,9 @@ SHOWN: dict[tuple[type, str], str] = {
     (SupportTicketResolved, "resolution"): QUOTED,
 }
 
-# A turn at the limit of ten model requests: nothing staged by the turn is sent, since a part of
-# a message's requests sent without the rest is harder for the customer to mend than nothing.
+# A turn failed, at the limit of ten model requests or refused by the model's route as a request:
+# nothing staged by the turn is sent, since a part of a message's requests sent without the rest
+# is harder for the customer to mend than nothing.
 # The text speaks of one message, or of several, as the turn answered.
 AT_THE_LIMIT = {
     "one": "Sorry, your message could not be handled this time, and nothing was passed on. "
@@ -259,8 +260,9 @@ def choice_ended(
 
 
 def turn_failed(answers: list[int]) -> dict:
-    """The record of a turn ended at the limit of model requests, naming the `seq` of each
-    message of the customer answered by it, its text chosen by their number."""
+    """The record of a turn ended at the limit of model requests, or by a request refused by the
+    model's route as a request, naming the `seq` of each message of the customer answered by it,
+    its text chosen by their number."""
     text = AT_THE_LIMIT["one" if len(answers) == 1 else "several"]
     return written("turn_failed", [Part(text=text)], answers=answers)
 

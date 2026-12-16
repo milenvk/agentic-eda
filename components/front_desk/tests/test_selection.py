@@ -1455,7 +1455,7 @@ ENTRY = {
         "kind": "run",
         "direction": "outbound",
         "content": "",
-        "steps": [{"calls": [{"name": "get_trip", "arguments": "{}"}]}],
+        "steps": [{"calls": [{"name": "get_trip", "arguments": "{}", "tool_class": "read"}]}],
     },
 }
 

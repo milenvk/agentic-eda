@@ -11,15 +11,17 @@
   one `run` entry, hidden from the customer, then the model's words as an `agent` entry holding one
   `sent` item for each request staged by a staging tool, followed by the requests themselves. Each
   customer-facing entry is announced by its own `ChatFrontDeskSent`. At the limit of model requests,
-  the turn's one entry of its own is the record of the turn failed, and no `run` entry is stored. No
+  and where the route refuses a request of the turn as a request, the turn's one entry of its own is
+  the record of the turn failed, and no `run` entry is stored. No
   code reads the model's words, and code writes no line for a request: the model tells it, and the
   channel marks it from the `sent` item. An event naming a `seq` with no stored message, or an entry
   of the Front Desk, is a poison pill; one naming a message stored beyond the window's read fails
   plainly, and is delivered again.
 - A fact of another context is told on the channel of the customer's message starting its
   workflow, found by the routing lookup, as one record of the fact received and its
-  `*FrontDeskSent` event. A workflow started by no stored message (a trip opened by a script)
-  is told on no channel.
+  `*FrontDeskSent` event. A workflow started by no stored message (a trip opened by a script),
+  or on email or SMS, the two channels of Chapter 5 (`NOT_TOLD`), is told on no channel, and one
+  started on a channel named nowhere raises.
 
 An entry of a customer-facing kind (`messages.CUSTOMER_FACING`) ends a pending selection set by
 an earlier activation, in the one function staging entries (`stage`): the record of its ending
@@ -28,18 +30,17 @@ is staged just before the entry, so no writer of an entry can leave it out.
 Every entry is staged on the activation, and every event handed to its `answer`: the activator
 commits the `Customer`, whose version rises by one in every activation, with the entries
 created in the same transaction, and publishes after the commit. An event id held by an entry
-is computed here by the activator's own rule (`published_ids`), so it names the event
-published.
+is the id the activation gives the fact before its publishing (`Activation.ids_of`), the
+activator's own rule, so it names the event published.
 """
 
-from collections import Counter
 from datetime import UTC, date, datetime
 
 from agentic_eda import eda
 from agentic_eda.activator import Activation
 from agentic_eda.broker import PoisonPill
-from agentic_eda.contracts import EventContract, binding_of
-from agentic_eda.publishing import derived_id
+from agentic_eda.contracts import EventContract
+from agentic_eda import envelope
 from agentic_eda.state_view import StateView
 from travel_agency.events.customer import (
     ChatCustomerReceived,
@@ -47,7 +48,7 @@ from travel_agency.events.customer import (
     ChatFrontDeskSent,
 )
 
-from . import adapter, agent, history, records, selection
+from . import adapter, agent, history, notifications, records, selection
 from .customer import Customer
 from .messages import CUSTOMER_FACING, Message
 from .trips import Trips
@@ -63,19 +64,27 @@ class Opened:
 opened = Opened()
 
 
+# Chapter 5's two channels: in Chapter 4 a fact of a workflow started by a message on either is
+# told on no channel, and answered `Nothing`. Chat is told, and any other channel raises.
+NOT_TOLD = frozenset({"email", "sms"})
+
+
 def now() -> datetime:
     """The Front Desk's clock, by name, so a test can stand in for it."""
     return datetime.now(UTC)
 
 
 async def handle(request: EventContract) -> None:
-    activation = eda.activation()
+    """The activation of each class consumed, each named: the customer's message, the event of
+    its storing, and each fact told (`notifications.DESKS`). Any other class raises."""
     if isinstance(request, ChatCustomerSent):
-        store(activation, request)
+        store(eda.activation(), request)
     elif isinstance(request, ChatCustomerReceived):
-        await turn(activation, request)
+        await turn(eda.activation(), request)
+    elif type(request) in notifications.DESKS:
+        await tell(eda.activation(), request)
     else:
-        await tell(activation, request)
+        raise TypeError(f"no handling of {type(request).__name__}")
 
 
 async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
@@ -100,10 +109,11 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     calls are stored as made in its `run` entry (none for a turn with no call), each call naming the
     records written from it and the later call replacing its request, and the model's words as the
     `agent` entry, with one `sent` item for each request staged by a staging tool, in the order of
-    the calls. At the limit of model requests, the record of the turn failed is the turn's one entry
-    of its own, and nothing staged or set by the turn stands: a selection loaded ends there, as at
-    any entry (`stage`). A model call that raises fails the activation, and the event is delivered
-    again: the message is stored already. An event naming a `seq` with no stored message, or an
+    the calls. At the limit of model requests, and on a request refused by the route as a request
+    (`model.REFUSED_AS_A_REQUEST`), the record of the turn failed is the turn's one entry of its
+    own, and nothing staged or set by the turn stands: a selection loaded ends there, as at any
+    entry (`stage`). A model call raising any other error fails the activation, and the event is
+    delivered again: the message is stored already. An event naming a `seq` with no stored message, or an
     entry of the Front Desk, is a poison pill.
     """
     customer: Customer = activation.state
@@ -138,16 +148,16 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
     told = {"channel": "chat", "direction": "outbound", "correlation_id": correlation_of(request)}
     told["turn"] = request.seq  # the activating message names the turn on each of its rows
     told["created_at"] = now()  # one reading for the turn's entries, after its last request
-    if ran.at_limit:
+    if ran.failed:  # at the limit, or a request refused by the route as a request
         stage(activation, **told, **records.turn_failed(answers))
         activation.answer(*announced_all(activation))
         return
     staged = [each.request for each in turn_deps.staged]
-    ids = published_ids(activation, staged)
+    ids = activation.ids_of(staged)
     chosen = {
         each.request.trip_id: id for each, id in zip(turn_deps.staged, ids) if each.kind == "choice"
     }
-    written: dict[str, list[int]] = {}  # by the provider's id of a call, its records' `seq`
+    written: dict[str, list[int]] = {}  # by the id of a call, its records' `seq`
 
     def recorded(call: str, **record) -> Message:
         entry = stage(activation, **told, **record)
@@ -155,7 +165,7 @@ async def turn(activation: Activation, request: ChatCustomerReceived) -> None:
         return entry
 
     selection.close(turn_deps.selection, customer, chosen, recorded)
-    steps = adapter.steps(ran.new, agent.KEPT, written, turn_deps.replaced)
+    steps = adapter.steps(ran.new, agent.TOOL_CLASSES, written, turn_deps.replaced)
     if steps:
         stage(activation, **told, kind="run", content="", steps=steps)
     sent = [
@@ -173,24 +183,6 @@ def earliest_of(messages: list[dict]) -> dict:
     of them came after its record."""
     earliest = min(messages, key=lambda message: datetime.fromisoformat(message["created_at"]))
     return {"seq": messages[0]["seq"], "created_at": earliest["created_at"]}
-
-
-def published_ids(activation: Activation, facts: list[EventContract]) -> list[str]:
-    """The id of each fact as the activator publishes it, the facts answered in this order after
-    those answered already: the activator's own rule, the component's name, the activating event's
-    id, the fact's type, and its place among the facts of that type answered by the
-    activation."""
-    counts = Counter(binding_of(fact).type for fact in activation.answered)
-    ids = []
-    for fact in facts:
-        event_type = binding_of(fact).type
-        ids.append(
-            derived_id(
-                activation.activator.source, activation.event.id, event_type, counts[event_type]
-            )
-        )
-        counts[event_type] += 1
-    return ids
 
 
 def announced(entry: Message) -> ChatFrontDeskSent:
@@ -246,10 +238,12 @@ async def tell(activation: Activation, fact: EventContract) -> None:
         reason = f"no stored message started workflow {correlation_id}"
         activation.answer(eda.Nothing(reason=reason))
         return
-    # Chapter 5 tests the lookup's channel when it stages on the channel found.
-    if started["channel"] != "chat":
-        activation.answer(eda.Nothing(reason=f"no {started['channel']} channel in Chapter 4"))
+    channel = started["channel"]
+    if channel in NOT_TOLD:
+        activation.answer(eda.Nothing(reason=f"no {channel} channel in Chapter 4"))
         return
+    if channel != "chat":
+        raise ValueError(f"workflow {correlation_id} started on a channel named nowhere: {channel}")
     record = records.fact_received(fact, activation.event.id)
     stage(
         activation,
@@ -284,6 +278,6 @@ def stage(activation: Activation, *, turn: int | None, **written) -> Message:
 
 
 def correlation_of(event: EventContract) -> str:
-    """The event's workflow: its correlation id, or its own id where it starts one."""
-    attributes = event.attributes_
-    return str(getattr(attributes, "correlationid", None) or attributes.id)
+    """The event's workflow, by the library's one rule (`envelope.correlation_of`), the rule of
+    every event the activator publishes in answer to it."""
+    return envelope.correlation_of(event.attributes_)

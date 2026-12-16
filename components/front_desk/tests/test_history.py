@@ -84,11 +84,16 @@ def fact(seq: int, text: str = "Proposal QFREML-2 is ready.", event: str = "Prop
     )
 
 
-def call(name: str, arguments: str = "{}", answer=None, records=(), replaced_by=None) -> dict:
+def call(
+    name: str, arguments: str = "{}", answer=None, records=(), replaced_by=None, tool_class=None
+) -> dict:
+    """A call as a `run` entry stores it: its tool's class is `kept` where an answer is given,
+    and `read` otherwise, unless given."""
     return {
         "name": name,
         "arguments": arguments,
         "answer": answer,
+        "tool_class": tool_class or ("read" if answer is None else "kept"),
         "records": list(records),
         "replaced_by": replaced_by,
     }
@@ -429,6 +434,51 @@ def test_a_call_no_route_takes_again_is_shown_as_a_stub(made, why):
     assert result.content == {"not_replayed": why, "answer": made["answer"] or history.NOT_KEPT}
 
 
+def test_a_stub_shows_the_records_written_from_its_call_and_the_call_replacing_it():
+    """A call shown as a stub keeps every field added to the answer of any call: the record
+    written from it, shown there and nowhere else, and the later call replacing it."""
+    awaiting = record(2, "choice_awaiting", "Please confirm option 3.", reference="X-4", rank=3)
+    answer = {"selection": "set", "proposal": "X-4", "rank": 3}
+    window = [
+        said(1),
+        awaiting,
+        run(
+            3,
+            step(call("propose_selection", "", answer, records=[2], replaced_by=2)),
+            step(call("propose_selection", '{"proposal_reference": "X-4", "rank": 1}', answer)),
+        ),
+        said(4),
+    ]
+
+    shown = history.view(window, OFFERED)
+
+    (stub,) = shown[2].results
+    assert stub.name == history.NOT_REPLAYED
+    assert stub.content == {
+        "not_replayed": "arguments_not_an_object",
+        "answer": {
+            **answer,
+            "records": [{"record_type": "choice_awaiting", "text": "Please confirm option 3."}],
+            "replaced_by": "fd_3_2",
+        },
+    }
+    assert json.dumps([repr(each) for each in shown]).count("Please confirm option 3.") == 1
+
+
+def test_a_call_is_shown_by_its_stored_class_and_never_by_the_absence_of_its_answer():
+    """A read's answer is the stub inviting a new read; a kept call's is its answer. A call of
+    a row naming no class, as an earlier build stored it, raises: its volume is started anew."""
+    read = call("get_trip", '{"trip_reference": "QFREML"}')
+    kept = call("change_trip", '{"trip": "A"}', {"staged": "new"})
+    unclassed = {key: value for key, value in kept.items() if key != "tool_class"}
+
+    shown = history.view([said(1), run(2, step(read, kept)), said(3)], OFFERED)
+
+    assert [r.content for r in shown[2].results] == [history.NOT_KEPT, {"staged": "new"}]
+    with pytest.raises(KeyError, match="tool_class"):
+        history.view([said(1), run(2, step(unclassed)), said(3)], OFFERED)
+
+
 def test_ids_are_generated_from_the_entrys_seq_and_the_calls_position_and_are_unique():
     window = [said(1), run(2, step(call("get_trip"), call("get_trip")), step(call("get_trip")))]
     window += [fact(3), said(4), fact(5)]
@@ -458,6 +508,15 @@ def test_the_entry_of_each_kind_as_read_back():
         {"name": "get_trip", "arguments": '{"trip_reference": "QFREML"}'}
     ]
     assert "text" not in history.entry(made)
+
+
+def test_an_entry_read_as_neither_text_nor_calls_raises_when_read_back(monkeypatch):
+    """The entries read back name the placements read as text; any other raises."""
+    placed = {**messages.PLACEMENTS, "note": messages.Placement(True, "pictures", "nobody")}
+    monkeypatch.setattr(messages, "PLACEMENTS", placed)
+
+    with pytest.raises(ValueError, match="pictures"):
+        history.entry(row(2, "note", direction="outbound"))
 
 
 def test_the_view_and_the_window_import_no_framework():

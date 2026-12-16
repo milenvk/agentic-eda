@@ -26,12 +26,13 @@ calls, and `confirm_selection` reads what an earlier `propose_selection` of the 
 
 The trip tools compose a trip's requirements with the Front Desk's own code
 (`requirements.py`), and pass the customer's words about wishes onto the request as said. A
-turn stages at most one change request a trip: a second `change_trip` call for a trip starts
-from the request staged by the first and replaces it, and any other second call for that trip
-stages nothing and says what was not sent. Nor does a turn stage both a rejection and a change
-request for one trip, since either brings new options: the second of the two stages nothing,
-and its answer names the request staged. A `change_trip` call stating no change stages
-nothing, since a change accepted on an approved trip reopens it.
+turn stages one request a trip, a change, a suggestion taken or a rejection, since each brings
+new options: a second `change_trip` call for a trip starts from the request staged by the first
+and replaces it, and any other later call for that trip stages nothing, its answer naming the
+request staged and what was not sent. The rule is held where a request is staged (`Turn.stage`),
+by one table of what each pair of kinds does (`AFTER`), and each tool reads the same table
+(`Turn.claim`) to answer. A `change_trip` call stating no change stages nothing, since a change
+accepted on an approved trip reopens it.
 
 A selection takes two of the customer's messages, on the pending selection held by code
 (`selection.py`). The two tools read and write the turn's one variable of it alone, and never the
@@ -56,16 +57,18 @@ and what the desk answers with; never the call's reason, the customer's words ab
 summary written by the model, or a suggestion's label. The model tells the customer from them.
 """
 
+import logging
+import typing
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from typing import Literal
+from typing import Literal, assert_never
 
 from agentic_eda.contracts import EventContract
 from agentic_eda.publishing import derived_id
 from agentic_eda.state_view import StateView
 from pydantic import ValidationError
-from pydantic_ai import Agent, RunContext, capture_run_messages
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage, UsageLimits
@@ -85,6 +88,7 @@ from travel_agency.reference import proposal_of, trip_id_of
 from . import adapter, history, model, prompts, records, requirements, selection, trips
 from .causes import refusal
 from .customer import Customer, PendingSelection
+from .messages import ToolClass
 from .requirements import (
     BudgetStated,
     DatesWidened,
@@ -97,12 +101,13 @@ from .requirements import (
     StayStated,
 )
 
+log = logging.getLogger("FrontDesk")
+
 SOURCE = "FrontDesk"  # the component generating the turn's ids
 REQUESTS = 10  # the most model requests of one turn
 
 # The tools whose answers are kept in the turn's `run` entry: the six staging tools and the two
-# selection tools. A tool named nowhere, such as a read, has its answer kept nowhere, since a
-# read replayed in a later turn would show a past state as the present one.
+# selection tools.
 KEPT = frozenset(
     {
         "request_trip",
@@ -115,6 +120,34 @@ KEPT = frozenset(
         "confirm_selection",
     }
 )
+
+# The reads: their answers are kept nowhere, since a read replayed in a later turn would show a
+# past state as the present one. Every tool stands in one of the two lists, and a call of a tool
+# named in neither raises where the call is stored (`adapter.steps`).
+READS = frozenset({"get_trip", "list_customer_trips", "lookup_agency_faq", "read_earlier_messages"})
+
+# The class of each tool, stored with each of its calls.
+TOOL_CLASSES: dict[str, ToolClass] = {name: "kept" for name in KEPT} | {
+    name: "read" for name in READS
+}
+
+# The kinds of request a turn stages for one trip, one a trip a turn.
+TripRequest = Literal["trip_change", "suggestion_taken", "proposal_rejection"]
+
+# What a later call staging a request for a trip does, by the kinds of the request staged for
+# that trip earlier in the turn and of its own: a change after a change joins it (`joined`),
+# and every other pair stages nothing (`nothing`), since either request brings new options.
+AFTER: dict[tuple[TripRequest, TripRequest], Literal["joined", "nothing"]] = {
+    ("trip_change", "trip_change"): "joined",
+    ("trip_change", "suggestion_taken"): "nothing",
+    ("trip_change", "proposal_rejection"): "nothing",
+    ("suggestion_taken", "trip_change"): "nothing",
+    ("suggestion_taken", "suggestion_taken"): "nothing",
+    ("suggestion_taken", "proposal_rejection"): "nothing",
+    ("proposal_rejection", "trip_change"): "nothing",
+    ("proposal_rejection", "suggestion_taken"): "nothing",
+    ("proposal_rejection", "proposal_rejection"): "nothing",
+}
 
 
 @dataclass
@@ -133,16 +166,50 @@ class Turn:
     selection: selection.Pending = field(default_factory=lambda: selection.Pending(None))
     staged: list["Staged"] = field(default_factory=list)  # the requests, in order
     numbered: Counter = field(default_factory=Counter)  # the ids generated, by name
-    changes: dict[int, "Change"] = field(default_factory=dict)  # by trip id: its change staged
-    rejections: dict[int, "Rejection"] = field(default_factory=dict)  # by trip id: its rejection
-    # By the provider's id of a call, the later call of the turn replacing its request or choice.
+    # By trip id, the one request staged for the trip (`TripRequest`).
+    for_trip: dict[int, "ForTrip"] = field(default_factory=dict)
+    # By the id of a call, the later call of the turn replacing its request or choice.
     replaced: dict[str, str] = field(default_factory=dict)
     # The selection loaded and left at the first call of `propose_selection`, if any.
     left: PendingSelection | None = None
 
-    def stage(self, request: EventContract, kind: "RequestSent | Literal['choice']") -> None:
-        """A request staged by a tool, with its kind as the tool states it."""
-        self.staged.append(Staged(request, kind))
+    def claim(self, trip_id: int, kind: TripRequest) -> Literal["new", "joined", "nothing"]:
+        """What a request of `kind` for the trip does in this turn: `new` where the turn staged
+        none for the trip, and otherwise what `AFTER` says of the two."""
+        earlier = self.for_trip.get(trip_id)
+        return "new" if earlier is None else AFTER[(earlier.kind, kind)]
+
+    def stage(
+        self,
+        request: EventContract,
+        kind: "RequestSent | Literal['choice']",
+        *,
+        call: str | None = None,
+        content: dict | None = None,
+        then: requirements.Start | None = None,
+    ) -> None:
+        """A request staged by a tool, with its kind as the tool states it. A request for a trip
+        (`TripRequest`), with the call staging it and its content, is staged by the rule of one
+        request a trip, held here alone: as the trip's first, it is added; joined to a change,
+        it takes the change's place, and the change's call is replaced by its own; and where
+        `AFTER` says nothing is staged, it raises."""
+        if kind not in typing.get_args(TripRequest):
+            self.staged.append(Staged(request, kind))
+            return
+        if call is None or content is None:
+            raise TypeError(f"a {kind} is staged with the call staging it and its content")
+        claimed = self.claim(request.trip_id, kind)
+        if claimed == "nothing":
+            earlier = self.for_trip[request.trip_id].kind
+            raise ValueError(f"a {kind} for trip {request.trip_id} after its {earlier}")
+        if claimed == "joined":
+            earlier = self.for_trip[request.trip_id]
+            (place,) = [n for n, each in enumerate(self.staged) if each.request is earlier.request]
+            self.staged[place] = Staged(request, kind)
+            self.replaced[earlier.call] = call
+        else:
+            self.staged.append(Staged(request, kind))
+        self.for_trip[request.trip_id] = ForTrip(request, kind, call, content, then)
 
     def generated(self, name: str) -> str:
         """The next id of `name` in this turn, generated from the anchoring event: a turn run
@@ -163,23 +230,15 @@ class Staged:
 
 
 @dataclass
-class Change:
-    """The change request staged by the turn for one trip: by `change_trip`, with the start of a
-    second call of the turn, or by `take_suggestion`, with the suggestion's label."""
+class ForTrip:
+    """The one request staged by the turn for a trip: a change, by `change_trip` with the start
+    of a second call of the turn, or by `take_suggestion`; or a rejection of a proposal."""
 
-    request: TripChangeRequested
-    call: str  # the provider's id of the call staging it
+    request: TripChangeRequested | ProposalRejectionRequested
+    kind: TripRequest
+    call: str  # the id of the call staging it
     content: dict  # the request's typed content, against the trip in force
-    kind: RequestSent  # `trip_change`, or `suggestion_taken`
     then: requirements.Start | None = None  # the start of a second `change_trip` call
-
-
-@dataclass
-class Rejection:
-    """The rejection staged by the turn for a proposal of one trip."""
-
-    request: ProposalRejectionRequested
-    content: dict  # the request's typed content
 
 
 # The turn's tools, one toolset of the agent's.
@@ -208,42 +267,65 @@ def instructions(ctx: RunContext[Turn]) -> str:
 
 @dataclass
 class Ran:
-    """A turn's run: the model's words, None at the limit of model requests; the run's new
-    messages, for the adapter; the usage summed by PydanticAI over every request of the run;
-    and whether the run reached the limit."""
+    """A turn's run: the model's words, None for a run ended with none; the run's new messages,
+    for the adapter; the usage summed by PydanticAI over every request of the run; whether the
+    run reached the limit of model requests; and the class of the route's error, where the route
+    refused a request of the run as a request (`model.REFUSED_AS_A_REQUEST`). A run ends in
+    words, at the limit, or refused, and in one of the three alone."""
 
     words: str | None
     new: list
     usage: RunUsage
     at_limit: bool
+    refused: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.at_limit and self.refused is not None:
+            raise ValueError("a run ends at the limit or refused, never both")
+
+    @property
+    def failed(self) -> bool:
+        """Whether the run ended with no words: at the limit, or refused."""
+        return self.at_limit or self.refused is not None
 
 
 async def converse(turn: Turn, shown: list[history.Shown]) -> Ran:
     """The model's run on the turn's history (`history.view`), with no user prompt: the history
     ends in a request, the customer's last message or a fact stored after it. At the limit of
-    model requests the run raises, and its usage and its new messages are kept all the same:
-    PydanticAI adds each request's usage to the object handed to it, and the messages of a run
-    are captured as they are made."""
-    sent = adapter.messages(shown)
+    model requests, and on a request refused by the route as a request, the run raises, and its
+    usage and its new messages are kept all the same: PydanticAI adds each request's usage to the
+    object handed to it, and the run's new messages are the framework's own (`new_messages`),
+    from the index it keeps, whatever it joined of the history sent. Any other error raises."""
     usage = RunUsage()
-    with capture_run_messages() as captured:
+    async with front_desk.iter(
+        None,
+        message_history=adapter.messages(shown),
+        deps=turn,
+        usage_limits=UsageLimits(request_limit=REQUESTS),
+        usage=usage,
+    ) as run:
         try:
-            result = await front_desk.run(
-                None,
-                message_history=sent,
-                deps=turn,
-                usage_limits=UsageLimits(request_limit=REQUESTS),
-                usage=usage,
-            )
+            async for _ in run:
+                pass
         except UsageLimitExceeded:
-            return Ran(None, captured[len(sent) :], usage, at_limit=True)
-    return Ran(result.output, result.new_messages(), usage, at_limit=False)
+            return Ran(None, run.new_messages(), usage, at_limit=True)
+        except model.REFUSED_AS_A_REQUEST as refusal:
+            refused = type(refusal).__name__
+            log.warning("the route refused a request of the turn as a request: %s", refused)
+            return Ran(None, run.new_messages(), usage, at_limit=False, refused=refused)
+    return Ran(run.result.output, run.new_messages(), usage, at_limit=False)
 
 
 # --- the tools: what the Front Desk answers itself
 
-# The agency's FAQ, one entry a topic. The model chooses the topic: no code reads the model's words.
-FAQ = {
+# The topics of the agency's FAQ, and `none` for a question on none of them.
+Topic = Literal["fees", "cancellation", "baggage", "booking", "none"]
+
+NO_ENTRY = "The agency's FAQ holds no entry on that question."
+
+# The agency's FAQ, one entry a topic, `none` among them. The model chooses the topic: no code
+# reads the model's words.
+FAQ: dict[Topic, str] = {
     "fees": "Fees: the agency adds no fee of its own, so an option costs the total shown with it "
     "in its proposal. Asking for ideas, for options and for changes costs nothing.",
     "cancellation": "Cancellation: a proposal shows the cancellation terms of each stay. The "
@@ -254,14 +336,12 @@ FAQ = {
     "booking": "Booking: the agency proposes options for a trip, and the customer chooses one and "
     "confirms the choice in a second message. Each proposal shows until when its prices are "
     "held.",
+    "none": NO_ENTRY,
 }
-NO_ENTRY = "The agency's FAQ holds no entry on that question."
 
 
 @tools.tool_plain
-async def lookup_agency_faq(
-    topic: Literal["fees", "cancellation", "baggage", "booking", "none"],
-) -> str:
+async def lookup_agency_faq(topic: Topic) -> str:
     """Look up the entry of the agency's FAQ on one topic:
 
     - fees: the agency's own fees, commission and charges;
@@ -273,7 +353,7 @@ async def lookup_agency_faq(
     Args:
         topic: The topic of the customer's question, or none.
     """
-    return FAQ.get(topic, NO_ENTRY)
+    return FAQ[topic]
 
 
 NO_ANSWER = "TripsView did not answer in time. Try again, or tell the customer."
@@ -302,16 +382,36 @@ def no_reference(text: str) -> dict:
     )
 
 
+@dataclass
+class NotRead:
+    """A read of `TripsView` not made, and the tool's answer saying so."""
+
+    answer: dict
+
+
+async def read_of(call, not_found: dict | None = None) -> dict | NotRead:
+    """The read of `TripsView` awaited, or the answer of every tool where it was not made: not
+    answered in time, not read now, or, for a read of one trip, no trip found (`not_found`). The
+    one place of a read's refusals."""
+    try:
+        return await trips.read(call)
+    except LookupError:
+        if not_found is None:
+            raise
+        return NotRead(not_found)
+    except TimeoutError:
+        return NotRead(not_answered())
+    except trips.Unread:
+        return NotRead(not_read())
+
+
 @tools.tool
 async def list_customer_trips(ctx: RunContext[Turn]) -> dict:
     """List the customer's trips, each by its trip reference and status, with its parties'
     names and its items."""
-    try:
-        read = await trips.read(ctx.deps.trips.list_customer_trips(ctx.deps.customer.customer_id))
-    except TimeoutError:
-        return not_answered()
-    except trips.Unread:
-        return not_read()
+    read = await read_of(ctx.deps.trips.list_customer_trips(ctx.deps.customer.customer_id))
+    if isinstance(read, NotRead):
+        return read.answer
     return {"trips": [trips.listed_trip(trip) for trip in read["trips"]]}
 
 
@@ -332,14 +432,11 @@ async def get_trip(ctx: RunContext[Turn], trip_reference: str, include_plans: bo
     if trip_id is None:
         return no_reference(trip_reference)
     customer_id = ctx.deps.customer.customer_id
-    try:
-        read = await trips.read(ctx.deps.trips.get_trip(customer_id, trip_id, include_plans))
-    except LookupError:
-        return no_trip(trip_reference)
-    except TimeoutError:
-        return not_answered()
-    except trips.Unread:
-        return not_read()
+    read = await read_of(
+        ctx.deps.trips.get_trip(customer_id, trip_id, include_plans), no_trip(trip_reference)
+    )
+    if isinstance(read, NotRead):
+        return read.answer
     return trips.shown_trip(read)
 
 
@@ -399,13 +496,10 @@ def staged_for(turn: "Turn", trip_id: int) -> dict | None:
     """The answer naming the request staged in this turn for the trip, by a staging tool
     earlier, with nothing staged by this call: a turn stages one request a trip (a change, a
     suggestion taken, or a rejection). None where none is staged."""
-    rejected = turn.rejections.get(trip_id)
-    if rejected is not None:
-        return answered(rejected.request, rejected.content, "proposal_rejection", "nothing")
-    held = turn.changes.get(trip_id)
-    if held is not None:
-        return answered(held.request, held.content, held.kind, "nothing")
-    return None
+    held = turn.for_trip.get(trip_id)
+    if held is None:
+        return None
+    return answered(held.request, held.content, held.kind, "nothing")
 
 
 NO_ORIGIN = (
@@ -462,14 +556,11 @@ async def request_support(
         trip_id = trip_id_of(trip_reference)
         if trip_id is None:
             return no_reference(trip_reference)
-        try:
-            await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
-        except LookupError:
-            return no_trip(trip_reference)
-        except TimeoutError:
-            return not_answered()
-        except trips.Unread:
-            return not_read()
+        read = await read_of(
+            turn.trips.get_trip(turn.customer.customer_id, trip_id), no_trip(trip_reference)
+        )
+        if isinstance(read, NotRead):
+            return read.answer
     request = SupportRequested(
         ticket_id="sup-" + turn.generated("support.ticket"),
         customer_id=turn.customer.customer_id,
@@ -507,14 +598,9 @@ async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
     no_proposal = refusal(
         "no_such_proposal", f"No proposal of this customer has the reference {named}."
     )
-    try:
-        read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
-    except LookupError:
-        return no_proposal
-    except TimeoutError:
-        return not_answered()
-    except trips.Unread:
-        return not_read()
+    read = await read_of(turn.trips.get_trip(turn.customer.customer_id, trip_id), no_proposal)
+    if isinstance(read, NotRead):
+        return read.answer
     if number not in [proposal["proposal"] for proposal in read["proposals"]]:
         return no_proposal
     return Named(trip_id=trip_id, number=number, read=read)
@@ -537,18 +623,17 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
     if isinstance(found, dict):
         return found
     named = reference.proposal_reference(found.trip_id, found.number)
-    if found.trip_id in turn.changes:  # the change brings new options: nothing to say again
-        return staged_for(turn, found.trip_id)
+    if turn.claim(found.trip_id, "proposal_rejection") == "nothing":
+        return staged_for(turn, found.trip_id)  # the request staged brings new options
     request = ProposalRejectionRequested(
         trip_id=found.trip_id,
         customer_id=turn.customer.customer_id,
         proposal=found.number,
         reason=reason,
     )
-    turn.stage(request, "proposal_rejection")
-    rejection = Rejection(request=request, content={"proposal": named})
-    turn.rejections[found.trip_id] = rejection
-    return answered(request, rejection.content, "proposal_rejection")
+    content = {"proposal": named}
+    turn.stage(request, "proposal_rejection", call=ctx.tool_call_id, content=content)
+    return answered(request, content, "proposal_rejection")
 
 
 # --- the tools: an option chosen, in two of the customer's messages
@@ -621,16 +706,29 @@ async def confirm_selection(ctx: RunContext[Turn]) -> dict:
             "next": "selection_recorded_or_refused",
         }
     held = turn.selection.held
-    if outcome == "sent_already":
-        (sent,) = turn.selection.sent.values()
-        return {"outcome": "sent_already", "sent": option_of(sent)}
-    if outcome == "before_record":
-        return {"outcome": "before_record", "held": option_of(held.selection)}
-    if outcome == "proposed" or turn.left is not None:
-        awaiting = option_of(held) if isinstance(held, selection.Restated) else None
-        left = None if turn.left is None else option_of(turn.left)
-        return {"outcome": "proposed_in_this_turn", "left": left, "awaiting": awaiting}
-    return {"outcome": "nothing_held"}
+    match outcome:
+        case "sent_already":
+            (sent,) = turn.selection.sent.values()
+            return {"outcome": "sent_already", "sent": option_of(sent)}
+        case "before_record":
+            return {"outcome": "before_record", "held": option_of(held.selection)}
+        case "proposed":
+            return proposed_in_this_turn(turn)
+        case "nothing_held" if turn.left is not None:  # a choice left by this turn's call
+            return proposed_in_this_turn(turn)
+        case "nothing_held":
+            return {"outcome": "nothing_held"}
+        case _:
+            assert_never(outcome)
+
+
+def proposed_in_this_turn(turn: Turn) -> dict:
+    """The answer of a confirmation after a call of `propose_selection` in the same turn: the
+    choice it left, and the choice it set, awaiting a later message."""
+    held = turn.selection.held
+    awaiting = option_of(held) if isinstance(held, selection.Restated) else None
+    left = None if turn.left is None else option_of(turn.left)
+    return {"outcome": "proposed_in_this_turn", "left": left, "awaiting": awaiting}
 
 
 def option_of(chosen: "PendingSelection | selection.Restated") -> dict:
@@ -800,23 +898,19 @@ async def change_trip(
     )
     if not said and not any(vars(edits).values()):
         return refusal("no_change", NO_CHANGE)
-    held = turn.changes.get(trip_id)
-    if trip_id in turn.rejections or (held is not None and held.kind == "suggestion_taken"):
+    claimed = turn.claim(trip_id, "trip_change")
+    if claimed == "nothing":
         answer = staged_for(turn, trip_id)
         answer["not_sent"] = [{"part": "changes"}] * any(vars(edits).values())
         answer["not_sent"] += [{"part": "wishes"}] * bool(said)
         return answer
+    held = turn.for_trip[trip_id] if claimed == "joined" else None
     if held is not None:
         start = held.then
     else:
-        try:
-            read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
-        except LookupError:
-            return no_trip(trip)
-        except TimeoutError:
-            return not_answered()
-        except trips.Unread:
-            return not_read()
+        read = await read_of(turn.trips.get_trip(turn.customer.customer_id, trip_id), no_trip(trip))
+        if isinstance(read, NotRead):
+            return read.answer
         start = requirements.start(read)
     try:
         composed = requirements.changed(start, edits, written_by)
@@ -839,25 +933,12 @@ async def change_trip(
         return refusal(refused.cause, str(refused))
     except ValidationError as error:
         return contract_error(error)
-    content = {**composed.content, "wishes_attached": bool(request.preferences)}
-    if held is not None:
-        (place,) = [n for n, staged in enumerate(turn.staged) if staged.request is held.request]
-        turn.staged[place] = Staged(request, "trip_change")
-        turn.replaced[held.call] = ctx.tool_call_id
-        content = {
-            **requirements.joined(held.content, composed.content),
-            "wishes_attached": bool(request.preferences),
-        }
-    else:
-        turn.stage(request, "trip_change")
-    turn.changes[trip_id] = Change(
-        request=request,
-        call=ctx.tool_call_id,
-        content=content,
-        kind="trip_change",
-        then=composed.then,
+    stated = (
+        composed.content if held is None else requirements.joined(held.content, composed.content)
     )
-    return answered(request, content, "trip_change", "new" if held is None else "joined")
+    content = {**stated, "wishes_attached": bool(request.preferences)}
+    turn.stage(request, "trip_change", call=ctx.tool_call_id, content=content, then=composed.then)
+    return answered(request, content, "trip_change", claimed)
 
 
 @tools.tool(sequential=True)
@@ -875,18 +956,15 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     if trip_id is None:
         return no_reference(trip_reference)
     turn = ctx.deps
-    answer = staged_for(turn, trip_id)
-    if answer is not None:
+    if turn.claim(trip_id, "suggestion_taken") == "nothing":
+        answer = staged_for(turn, trip_id)
         answer["not_sent"] = [{"part": "suggestion", "suggestion": suggestion}]
         return answer
-    try:
-        read = await trips.read(turn.trips.get_trip(turn.customer.customer_id, trip_id))
-    except LookupError:
-        return no_trip(trip_reference)
-    except TimeoutError:
-        return not_answered()
-    except trips.Unread:
-        return not_read()
+    read = await read_of(
+        turn.trips.get_trip(turn.customer.customer_id, trip_id), no_trip(trip_reference)
+    )
+    if isinstance(read, NotRead):
+        return read.answer
     offering = read["clarification"] or (read["proposals"][-1] if read["proposals"] else None)
     listed = offering["suggestions"] if offering else []
     if not listed:
@@ -911,9 +989,6 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
         written_by=None,
         reason=chosen.label,
     )
-    turn.stage(request, "suggestion_taken")
     content = {"suggestion": suggestion, "reopens_approved_trip": read["status"] == "approved"}
-    turn.changes[trip_id] = Change(
-        request=request, call=ctx.tool_call_id, content=content, kind="suggestion_taken"
-    )
+    turn.stage(request, "suggestion_taken", call=ctx.tool_call_id, content=content)
     return answered(request, content, "suggestion_taken")

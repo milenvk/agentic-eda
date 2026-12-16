@@ -13,6 +13,8 @@ import sys
 from .broker import WireEvent
 
 _VALUE_WIDTH = 120
+# The colour of each action shown on a card: green and cyan. Any other action is refused.
+_COLORS = {"PUBLISHED": "32", "RECEIVED": "36"}
 _RULE = "─" * 72
 
 
@@ -47,7 +49,7 @@ def _clip(value: object) -> str:
 def format_event(action: str, event: WireEvent) -> str:
     """One event as a card. `action` is what just happened to it, e.g.
     'PUBLISHED' or 'RECEIVED'."""
-    color = "32" if action == "PUBLISHED" else "36"  # green / cyan
+    color = _COLORS[action]
     lines = [
         _RULE,
         f"{_paint(action, '1;' + color)}  {_paint(event.type, '1')}",

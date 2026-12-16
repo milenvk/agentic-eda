@@ -3,9 +3,10 @@ the kind, with its kinds or its items sorted and each taken once, and the words 
 from the key alone, for every coverage accepted by the contract."""
 
 from itertools import product
+from types import SimpleNamespace
 
 import pytest
-from front_desk import coverage
+from front_desk import coverage, requirements
 from pydantic import TypeAdapter
 from travel_agency.events.booking import Covers
 
@@ -87,3 +88,37 @@ def test_the_words_answer_for_every_coverage_the_contract_accepts_and_depend_on_
 def test_no_word_of_a_coverage_numbers_a_budget():
     for each in [covers("everything"), covers("kinds", "stay"), covers("items", 2, 3)]:
         assert "budget" not in coverage.words(each)
+
+
+# --- a coverage of a kind named nowhere: the contract refuses one, and every reader raises
+
+UNNAMED = SimpleNamespace(kind="region", region="Iberia")  # a kind the contract does not hold
+
+
+def test_every_reader_of_a_coverage_names_its_three_kinds_and_raises_on_any_other():
+    budget = SimpleNamespace(covers=UNNAMED)
+    readers = {
+        "key": lambda: coverage.key(UNNAMED),
+        "words": lambda: coverage.words(UNNAMED),
+        "written": lambda: requirements.written(UNNAMED),
+        "after_removal": lambda: requirements.after_removal([budget], []),
+        "kinds_left": lambda: requirements.kinds_left([budget], [], []),
+    }
+    for read in readers.values():
+        with pytest.raises(ValueError, match="region"):
+            read()
+    with pytest.raises(ValueError, match="region"):
+        coverage.content(("region", ("Iberia",)))
+
+
+@pytest.mark.parametrize(
+    "written, content",
+    [
+        ({"kind": "everything"}, {"kind": "everything"}),
+        ({"kind": "kinds", "kinds": ["stay", "flights", "stay"]},
+         {"kind": "kinds", "kinds": ["flights", "stay"]}),
+        ({"kind": "items", "items": [5, 4, 5]}, {"kind": "items", "items": [4, 5]}),
+    ],
+)  # fmt: skip
+def test_a_coverage_is_shown_in_the_form_of_its_key(written, content):
+    assert coverage.content(coverage.key(COVERS.validate_python(written))) == content

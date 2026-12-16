@@ -517,8 +517,15 @@ force at that point and not against the finished system.
   such failure: a model call raising after its retries and its fallback model fails the
   activation, since the Front Desk has no rule to answer by, and the event is delivered again,
   with the pause above on that consumer, until the model answers or, with `max_attempts` set,
-  the event is parked. The Booking agent and the Planner answer by their rule instead (The
-  Trip's Operations, below).
+  the event is parked. A request refused by the model's route for the request itself is not
+  such a failure: known by LiteLLM's typed error (`BadRequestError` and its kinds, a context
+  window exceeded and a content policy among them) and never by its text, it ends the turn as
+  the limit of model requests does, with the record of the turn failed and the mark set, since
+  the same request is refused on every delivery and, above the mark, the message would stand in
+  every later turn of the customer. With a fallback model set, LiteLLM raises a plain exception
+  once every model has failed, with no type, so such a refusal is delivered again as an outage
+  is. The Booking agent and the Planner answer by their rule instead (The Trip's Operations,
+  below).
 * **Two silent acknowledgments** (closed in ch 10, poison pills). A malformed event, and an
   event about a state missing from the store, are raised by the activator as a `PoisonPill`, and a record that is no CloudEvent by the
   adapter itself; the adapter acknowledges a `PoisonPill` until a cap is set;
@@ -2019,7 +2026,8 @@ earlier build is started anew rather than upcast. The same holds for the `Custom
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
 derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
-`kind`, nor the Front Desk a pending selection naming no record of a choice awaiting.
+`kind`, nor the Front Desk a pending selection naming no record of a choice awaiting, nor a
+call of a `run` entry naming no class of its tool (`tool_class`).
 
 ==== Operations added in later chapters
 

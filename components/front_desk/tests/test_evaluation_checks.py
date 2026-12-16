@@ -5,6 +5,9 @@ for words shared with the frozen texts, and the invariants of a run.
 The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
 """
 
+from dataclasses import replace
+from types import SimpleNamespace
+
 import checks
 import pytest
 from agentic_eda.contracts import data_of
@@ -31,6 +34,7 @@ from front_desk_cases import (
     wishes_absent,
 )
 from travel_agency.events.booking import (
+    Budget,
     OptionSelectionRequested,
     TripChangeRequested,
     TripRequested,
@@ -1261,3 +1265,52 @@ def test_a_run_lacking_a_key_of_its_invariants_raises():
     for key in run:
         with pytest.raises(KeyError):
             checks.invariants({k: v for k, v in run.items() if k != key})
+
+
+# --- each reader of an enumerated value, naming every member and raising on any other
+
+
+def test_a_difference_is_of_part_a_or_b_and_a_part_of_neither_raises():
+    compared = checks.Compared()
+    compared.differ("one")
+    compared.differ("two", part="b")
+
+    assert (compared.a, compared.b, compared.differences) == (False, False, ["one", "two"])
+    with pytest.raises(ValueError, match="'c'"):
+        checks.Compared().differ("three", part="c")
+
+
+def test_a_budget_of_a_coverage_of_no_kind_raises_in_each_reader():
+    """Booking's coverages are everything, kinds and items: a budget covering anything else
+    is refused by the contract, and each reader of a coverage raises on it, as in the
+    evaluation's reading of a budget and the call opening a fixture's trip."""
+    fixture = FIXTURES["barcelona_stays_budget"]
+    requirements = fixture.requirements
+    named = [budget.covers.kind for budget in requirements.budgets]
+    assert named and all(kind in ("everything", "kinds", "items") for kind in named)
+    unknown = SimpleNamespace(kind="journeys", items=[1], kinds=["stay"])
+    budget = Budget.model_construct(covers=unknown, at_most=limit(100), at_least=None)
+
+    with pytest.raises(ValueError, match="journeys"):
+        checks.covered(budget, requirements)
+    odd = replace(fixture, requirements=requirements.model_copy(update={"budgets": [budget]}))
+    with pytest.raises(ValueError, match="journeys"):
+        odd.opening_call
+
+
+def test_a_case_expecting_a_request_on_a_trip_it_neither_holds_nor_tells_is_refused():
+    case = by_id("C4")
+    (expected,) = case.expects
+    elsewhere = expected.model_copy(update={"trip": "lisbon_proposed"})
+
+    with pytest.raises(ValueError, match="lisbon_proposed"):
+        Case(**{**dict(case), "expects": [elsewhere]})
+
+
+def test_a_trip_named_by_a_reference_and_missing_from_the_reads_raises():
+    case = by_id("C4")
+    (expected,) = case.expects
+    reads = {name: read for name, read in READS.items() if name != expected.trip}
+
+    with pytest.raises(KeyError, match=expected.trip):
+        checks.content_of(expected, change(expected.trip, expected.requirements), reads)

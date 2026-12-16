@@ -27,6 +27,10 @@ class Page:
         """A frame arriving on the page's socket."""
         self._v8.eval(f"arrive({json.dumps(json.dumps(frame))})")
 
+    def logged(self) -> list[list[str]]:
+        """The lines written to the console by the page, each as its method and its text."""
+        return json.loads(self._v8.eval("JSON.stringify(logged)"))
+
     def entries(self) -> list[dict]:
         """The page's list, each element as its tag, class, own text, data attributes and
         children."""

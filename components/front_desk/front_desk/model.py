@@ -52,6 +52,13 @@ OUTPUT_TOKENS = 16_000
 # takes a few seconds on the model measured, and a slow local model may need more.
 TIMEOUT_SECONDS = 30.0
 
+# The errors of a request refused by the route for the request itself, by LiteLLM's typed class:
+# a bad request, a context window exceeded and a content policy among its kinds. The same request
+# is refused on every attempt, so a turn so refused ends as failed and is not delivered again.
+# With a fallback model set, LiteLLM raises a plain `Exception` once every model has failed, with
+# no class to read, and the turn raises as on an outage.
+REFUSED_AS_A_REQUEST = (litellm.BadRequestError,)
+
 # The arguments relied on by every call, checked against the route when the Front Desk starts;
 # `reasoning_effort` too, where LLM_REASONING_EFFORT is set.
 RELIED_ON = ("max_tokens", "tools")
@@ -107,7 +114,9 @@ class FrontDeskModel(Model):
     ) -> ModelResponse:
         """One model request of a turn. A call that raises, or passes its timeout, is tried
         again twice, then sent to the fallback model where one is set; when every model has
-        failed, LiteLLM raises a plain `Exception`, which fails the turn."""
+        failed, LiteLLM raises a plain `Exception`, which fails the turn. With no fallback set, a
+        request refused for the request itself raises LiteLLM's typed error
+        (`REFUSED_AS_A_REQUEST`), which ends the turn as failed."""
         check_allow_model_requests()
         model_settings, model_request_parameters = self.prepare_request(
             model_settings, model_request_parameters
@@ -122,11 +131,15 @@ class FrontDeskModel(Model):
             **settings(),
         )
         answer = response.choices[0].message
+        # Each call's id is the Front Desk's own, by its place in the history: a provider's id
+        # may repeat or be missing, and every join of a call reads its id.
         made: list = [
             ToolCallPart(
-                tool_name=call.function.name, args=call.function.arguments, tool_call_id=call.id
+                tool_name=call.function.name,
+                args=call.function.arguments,
+                tool_call_id=call_id(messages, n),
             )
-            for call in answer.tool_calls or []
+            for n, call in enumerate(answer.tool_calls or [])
         ]
         # A reply of spaces alone is no reply: with no part, PydanticAI asks the model again.
         if answer.content and answer.content.strip():
@@ -134,6 +147,19 @@ class FrontDeskModel(Model):
         # The model answering: the fallback where it answered, as LiteLLM's answer names it.
         answering = getattr(response, "model", None) or named
         return ModelResponse(parts=made, model_name=answering, usage=usage_of(response))
+
+
+def call_id(messages: list[ModelMessage], n: int) -> str:
+    """The id of call `n`, from 0, of the response to a request holding `messages`: its place,
+    from 1, among every call of the history and of the response, so no two calls of a run share
+    one, and the view's ids (`history.call_id`) are of another form."""
+    before = sum(
+        isinstance(part, ToolCallPart)
+        for message in messages
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+    )
+    return f"fd_call_{before + n + 1}"
 
 
 def usage_of(response) -> RequestUsage:
@@ -167,13 +193,19 @@ def as_tool(tool) -> dict:
 
 def as_sent(messages: list[ModelMessage], instructions: str | None) -> list[dict]:
     """The turn's messages in the OpenAI shape: the instructions first, then each request's
-    parts and each response's text and tool calls, in order."""
+    parts and each response's text and tool calls, in order. A response holding neither, a
+    reply of spaces alone, is sent as no message, as the framework's own models send it: a route
+    may refuse an assistant message with no text and no call."""
     sent = [{"role": "system", "content": instructions}] if instructions else []
     for message in messages:
         if isinstance(message, ModelRequest):
             sent.extend(_request_parts(message))
         elif isinstance(message, ModelResponse):
-            sent.append(_response(message))
+            said = _response(message)
+            if said["content"] is not None or "tool_calls" in said:
+                sent.append(said)
+        else:
+            raise TypeError(f"no message is sent for a {type(message).__name__}")
     return sent
 
 
@@ -192,10 +224,15 @@ def _request_parts(request: ModelRequest) -> list[dict]:
             sent.append({"role": "tool", "tool_call_id": part.tool_call_id, "content": content})
         elif isinstance(part, RetryPromptPart):
             sent.append({"role": "user", "content": part.model_response()})
+        else:
+            raise TypeError(f"no message is sent for a request part {type(part).__name__}")
     return sent
 
 
 def _response(response: ModelResponse) -> dict:
+    for part in response.parts:
+        if not isinstance(part, (ToolCallPart, TextPart)):
+            raise TypeError(f"no message is sent for a response part {type(part).__name__}")
     calls = [
         {
             "id": part.tool_call_id,

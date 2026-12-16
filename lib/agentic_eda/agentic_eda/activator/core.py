@@ -38,6 +38,8 @@ import json
 import logging
 import os
 import random
+from collections import Counter
+from collections.abc import Iterable
 from contextlib import AsyncExitStack, asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -48,7 +50,7 @@ from .. import connect
 from ..broker import PARTITION_KEY, EventBroker, PoisonPill, PortFailure, WireEvent
 from ..contracts import EventContract, Nothing, binding_of
 from ..delivery import delivering
-from ..envelope import ContextAttributes
+from ..envelope import IDENTITY_TOKEN, ContextAttributes, caused_by
 from ..journal import Journal
 from ..publishing import derived_id, publish_fact
 from ..state import StaleVersion, StateStore
@@ -126,6 +128,32 @@ class Activation:
                 f"states created with the agent's state"
             )
         self.staged.append(state)
+
+    def ids_of(self, facts: Iterable[EventContract]) -> list[str]:
+        """The id of each of these facts on publication, the facts answered next, in this order.
+
+        For code recording a fact's id in the state committed before the fact is published.
+        The facts already published or answered by the activation come before them, and the
+        activator publishes every fact under the id given here.
+        """
+        stated = [event.type for event in self.published]
+        stated += [binding_of(fact).type for fact in self.answered if not isinstance(fact, Nothing)]
+        return self._ids_after(stated, facts)
+
+    def _ids_after(self, stated: list[str], facts: Iterable[EventContract]) -> list[str]:
+        """The rule of every published id, written here alone.
+
+        A fact's id is derived from the component's name, the activating event's id, the
+        fact's type, and its place among the facts of that type stated by the activation:
+        those of ``stated``, a list of types, and the facts before it here.
+        """
+        counts = Counter(stated)
+        ids = []
+        for fact in facts:
+            event_type = binding_of(fact).type
+            ids.append(derived_id(self.activator.source, self.event.id, event_type, counts[event_type]))  # fmt: skip
+            counts[event_type] += 1
+        return ids
 
 
 # Set before the agent is invoked. asyncio carries it into every task a framework spawns
@@ -290,7 +318,7 @@ class Activator:
 
     def _validated(self, event: WireEvent) -> EventContract | None:
         cls = self._consumed[event.type]
-        attributes = ContextAttributes(**event.model_dump(exclude={"data", "identitytoken"}))
+        attributes = ContextAttributes(**event.model_dump(exclude={"data", IDENTITY_TOKEN}))
         try:
             return cls.model_validate({**event.data, "attributes_": attributes})
         except ValidationError as error:
@@ -406,24 +434,14 @@ class Activator:
         """Publish one outbound fact with its envelope: the one path out of a component.
 
         The id is derived from the inbound event, the fact's type, and its place among the
-        facts of that type this activation has stated, so a rerun states it under the same id.
+        facts of that type published by this activation, so a rerun states it under the same
+        id: the rule of ``Activation.ids_of``, through the same function.
         """
-        inbound = activation.event
-        event_type = binding_of(fact).type
-        ordinal = sum(1 for earlier in activation.published if earlier.type == event_type)
-        attributes = {
-            "correlationid": str(getattr(inbound, "correlationid", inbound.id)),
-            "causationid": inbound.id,
-        }
+        published_types = [earlier.type for earlier in activation.published]
+        (fact_id,) = activation._ids_after(published_types, [fact])
         published = await _port(
             "the event broker",
-            publish_fact(
-                self._broker,
-                self.source,
-                fact,
-                attributes,
-                id=derived_id(self.source, inbound.id, event_type, ordinal),
-            ),
+            publish_fact(self._broker, self.source, fact, caused_by(activation.event), id=fact_id),
         )
         activation.published.append(published)
         return published

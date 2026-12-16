@@ -9,7 +9,15 @@ import typing
 from datetime import UTC, datetime
 
 import pytest
-from front_desk.messages import BY_A_TURN, Message, Part, RecordType, SentRequest, joined
+from front_desk.messages import (
+    BY_A_TURN,
+    Called,
+    Message,
+    Part,
+    RecordType,
+    SentRequest,
+    joined,
+)
 from pydantic import ValidationError
 
 STORED = {
@@ -86,6 +94,7 @@ RUN = {
                     "name": "change_trip",
                     "arguments": '{"trip": "79K4LU",  "reason": "x"}',
                     "answer": {"sent_to": "booking_desk"},
+                    "tool_class": "kept",
                     "records": [7],
                     "replaced_by": 2,
                 }
@@ -247,3 +256,53 @@ def test_each_channel_of_the_literals_is_held_in_each_kind():
         for row in (STORED, AGENT, FACT):
             held = Message.model_validate({**row, "channel": channel})
             assert (held.channel, held.kind) == (channel, row["kind"])
+
+
+# --- a call's class, a field of its own
+
+
+CALLED = {"name": "change_trip", "arguments": "{}"}
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"tool_class": "kept", "answer": {"staged": "new"}},
+        {"tool_class": "read", "answer": None},
+        {"tool_class": "kept", "answer": None, "sent_back": "schema_refused"},
+        {"tool_class": "read", "answer": None, "sent_back": "schema_refused"},
+        {"tool_class": None, "answer": None, "sent_back": "unknown_tool"},
+    ],
+)
+def test_a_call_holds_its_tools_class_beside_what_the_class_allows(fields):
+    assert Called.model_validate({**CALLED, **fields}).tool_class == fields["tool_class"]
+
+
+@pytest.mark.parametrize(
+    "why, fields",
+    [
+        ("no class at all", {"answer": {"staged": "new"}}),
+        ("a read holding an answer", {"tool_class": "read", "answer": {"status": "planning"}}),
+        ("a kept call run and holding no answer", {"tool_class": "kept", "answer": None}),
+        ("no class for a call of a tool", {"tool_class": None, "answer": {"staged": "new"}}),
+        ("no class for a call refused by its schema",
+         {"tool_class": None, "sent_back": "schema_refused"}),
+        ("a class for a call of a name of no tool",
+         {"tool_class": "read", "sent_back": "unknown_tool"}),
+    ],
+)  # fmt: skip
+def test_a_call_whose_class_and_answer_disagree_is_refused(why, fields):
+    with pytest.raises(ValidationError):
+        Called.model_validate({**CALLED, **fields})
+
+
+def test_a_kind_named_by_no_branch_raises_in_both_checks_of_the_fields():
+    """The kinds are named one by one in the checks of a row's fields: a kind outside them,
+    refused by the schema first, would raise there too, never fall to the record's
+    branch."""
+    odd = Message.model_construct(**{**STORED, "kind": "letter"})
+
+    with pytest.raises(ValueError, match="letter"):
+        odd._the_fields_of_its_kind()
+    with pytest.raises(ValueError, match="letter"):
+        odd._its_turn()

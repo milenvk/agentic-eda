@@ -118,6 +118,29 @@ async def test_a_malformed_call_is_refused_the_same_way():
     assert "greater than or equal to 1" in tool_result(llm.requests[1])["error"]
 
 
+async def test_adks_own_answer_to_a_call_missing_an_argument_is_the_llms_observation():
+    llm = FakeLlm(script=[calls("propose"), says("I see.")], requests=[])
+    activation = await run(llm, Plan())
+    assert activation.answered == []
+    assert "rank" in tool_result(llm.requests[1])["error"]
+
+
+class Summary(BaseModel):
+    """A state with an operation returning neither an event nor None."""
+
+    trip_id: str = "trip-1"
+
+    def summarize(self) -> str:
+        """Summarize the trip."""
+        return "a summary"
+
+
+async def test_an_operation_returning_neither_an_event_nor_none_is_a_type_error():
+    llm = FakeLlm(script=[calls("summarize"), says("I see.")], requests=[])
+    with pytest.raises(TypeError, match="summarize returned str"):
+        await run(llm, Summary(), Summary.summarize)
+
+
 async def test_an_operation_returning_no_event_ends_the_turn_and_answers_nothing():
     llm = FakeLlm(script=[calls("scope", wish="a window seat"), says("Anything else?")], requests=[])
     offer = Offer(trip_id=1)

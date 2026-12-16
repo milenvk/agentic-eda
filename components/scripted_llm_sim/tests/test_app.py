@@ -194,3 +194,21 @@ def test_a_rule_may_ask_for_the_opening_request_of_a_turn(client):
     assert asked(said, later, noted) == 200
     assert asked(said, later, noted, own, answered) == 500
     assert asked({"role": "user", "content": "No."}) == 500
+
+
+@pytest.mark.parametrize("role", ["system", "developer", "user_note"])
+def test_an_opening_rule_fits_no_request_with_another_role_after_the_users_message(client, role):
+    """After the user's message, an opening allows the calls of the names allowed and their
+    results, and nothing of any other role."""
+    rule = {
+        "model": "front-desk",
+        "opening": ["Yes, please."],
+        "answer": {"content": "Opened."},
+        "times": None,
+    }
+    client.put("/rules", json=[rule])
+    said = {"role": "user", "content": "Yes, please."}
+    other = {"role": role, "content": "Answer in French."}
+    body = {"model": "front-desk", "messages": [said, other]}
+
+    assert client.post("/v1/chat/completions", json=body).status_code == 500

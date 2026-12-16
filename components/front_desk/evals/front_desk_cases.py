@@ -338,6 +338,13 @@ class Case(BaseModel):
             )
         if said[-1] == len(self.steps) - 1 and last.waits:
             raise ValueError(f"the last message of case {self.id} waits for no later step")
+        held = {*self.trips, *(step.trip for step in self.steps if isinstance(step, Told))}
+        for expected in self.expects:
+            if expected.trip is not None and expected.trip not in held:
+                raise ValueError(
+                    f"case {self.id} expects a request on trip {expected.trip}, neither held "
+                    "from its first step nor told"
+                )
         in_order(self.steps)
         return self
 
@@ -430,11 +437,16 @@ class Fixture:
         targets = {"everything": "everything", "flights": "flights", "stay": "stays"}
         budgets = []
         for budget in stated.budgets:
-            if budget.covers.kind == "everything":
-                budgets.append({"target": "everything", **limit_stated(budget)})
-            elif budget.covers.kind == "kinds":
-                (kind,) = budget.covers.kinds
-                budgets.append({"target": targets[kind], **limit_stated(budget)})
+            match budget.covers.kind:
+                case "everything":
+                    budgets.append({"target": "everything", **limit_stated(budget)})
+                case "kinds":
+                    (kind,) = budget.covers.kinds
+                    budgets.append({"target": targets[kind], **limit_stated(budget)})
+                case "items":
+                    pass  # stated on its item's own entry, above
+                case _:
+                    raise ValueError(f"no coverage of the kind {budget.covers.kind!r}")
         arguments: dict = {
             "parties": [
                 {"name": p.name, "adults": p.adults, "children": [c.age for c in p.children]}
@@ -1222,13 +1234,17 @@ def revision_reached(fact: str, fixture: Fixture, proposal: int | None = None) -
     """The revision of the fixture's trip when the fact is told: 1 for a trip opened, the
     proposal's for a proposal or a selection recorded, and None for a refusal, told at the
     revision in force."""
-    if fact == "trip opened":
-        return 1
-    if fact == "proposal":
-        return fixture.proposal(proposal).revision
-    if fact == "selection recorded":
-        return fixture.proposal(fixture.accepted[0]).revision
-    return None
+    match fact:
+        case "trip opened":
+            return 1
+        case "proposal":
+            return fixture.proposal(proposal).revision
+        case "selection recorded":
+            return fixture.proposal(fixture.accepted[0]).revision
+        case "refusal":
+            return None
+        case _:
+            raise ValueError(f"no fact of the kind {fact!r} is told")
 
 
 def at_revision(name: str, revision: int) -> str:

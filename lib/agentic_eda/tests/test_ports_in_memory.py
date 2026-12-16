@@ -1,10 +1,13 @@
 """The ports beside the state store, on their in-memory adapters: what each one promises."""
 
 import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agentic_eda.broker import handlers_for
+from agentic_eda import broker as port
+from agentic_eda.broker import filled, handlers_for
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_store import InMemoryStateStore
@@ -111,6 +114,42 @@ async def test_the_newest_states_come_last_in_creation_order():
 def test_the_state_store_is_four_methods_and_no_other():
     methods = {name for name, value in vars(StateStore).items() if callable(value) and not name.startswith("_")}  # fmt: skip
     assert methods == {"create", "load", "handled", "commit"}
+
+
+# --- the envelope of a published event
+
+
+def test_a_published_event_is_filled_with_a_generated_id_the_time_and_its_content_type():
+    before = datetime.now(timezone.utc)
+    event = filled("booking.SomethingHappened", "test", {"a": 1})
+
+    uuid.UUID(event.id)
+    assert before <= event.time <= datetime.now(timezone.utc)
+    assert event.time.utcoffset() == timedelta(0)
+    assert event.datacontenttype == "application/json"
+    assert (event.type, event.source, event.data) == ("booking.SomethingHappened", "test", {"a": 1})
+    assert filled("booking.SomethingHappened", "test", {}).id != event.id
+
+
+def test_what_the_publisher_supplies_is_kept_in_the_filled_event():
+    supplied = {"time": "2026-08-16T00:00:00+00:00", "datacontenttype": "text/plain", "correlationid": "journey-1"}  # fmt: skip
+    event = filled("booking.SomethingHappened", "test", {}, id="chosen-id", attributes=supplied)
+
+    assert event.id == "chosen-id"
+    assert event.time == datetime(2026, 8, 16, tzinfo=timezone.utc)
+    assert event.datacontenttype == "text/plain"
+    assert event.correlationid == "journey-1"
+    assert supplied == {"time": "2026-08-16T00:00:00+00:00", "datacontenttype": "text/plain", "correlationid": "journey-1"}  # fmt: skip
+
+
+async def test_the_in_memory_broker_publishes_the_event_filled_by_the_port(monkeypatch):
+    stated = filled("booking.SomethingHappened", "test", {"a": 1}, id="chosen-id")
+    monkeypatch.setattr(port, "filled", lambda *args, **kwargs: stated)
+    monkeypatch.setattr("agentic_eda.memory_broker.filled", port.filled, raising=False)
+    broker = InMemoryBroker()
+    published = await broker.publish("booking.SomethingHappened", "test", {"a": 1}, id="chosen-id")
+
+    assert published is stated and broker.published == [stated]
 
 
 # --- subscriptions

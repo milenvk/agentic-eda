@@ -8,9 +8,10 @@ is a poison pill, since it fails the same way on every delivery.
 
 import pytest
 from agentic_eda.broker import PoisonPill, WireEvent
-from agentic_eda.publishing import derived_id
+from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from front_desk import app as served
+from travel_agency.events.customer import ChatCustomerSent
 
 RECEIVED = "customer.ChatCustomerReceived"
 
@@ -130,3 +131,17 @@ async def test_a_message_whose_event_holds_no_time_with_an_offset_is_a_poison_pi
     assert desk.messages(ANNA) == []
     (customer, _) = await desk.customer(ANNA)
     assert customer["message_count"] == 0
+
+
+@pytest.mark.parametrize("correlation", ["chat-1", ""], ids=["named", "empty"])
+async def test_a_message_and_its_answer_hold_one_correlation_id(desk, correlation):
+    """The stored message and `ChatCustomerReceived` take the workflow by one rule of the
+    library's, an empty correlation id included."""
+    fact = ChatCustomerSent(customer_id=ANNA, client_msg_id="m-1", text="Lisbon in March?")
+    attributes = {"time": desk.clock.now().isoformat(), "correlationid": correlation}
+    await publish_fact(desk.broker, "ChatChannel", fact, attributes, id="chat-1")
+    await desk.settled()
+
+    (stored,) = desk.messages(ANNA)
+    (received,) = desk.broker.of_type(RECEIVED)
+    assert stored["correlation_id"] == received.correlationid == correlation

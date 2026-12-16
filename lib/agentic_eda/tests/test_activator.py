@@ -10,10 +10,12 @@ from contextlib import asynccontextmanager
 
 import pytest
 from examples import (
+    OPTION_NOTED,
     PLAN_PROPOSED,
     PLAN_REQUESTED,
     PROPOSAL,
     REQUEST,
+    OptionNoted,
     PlanProposed,
     PlanRequested,
 )
@@ -25,6 +27,7 @@ from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.activator import Activator, NoAnswer, RejectedAnswer
 from agentic_eda.activator.adapters import adapter_for
 from agentic_eda.activator.declarations import PureConsumer, produced_classes
+from agentic_eda.publishing import derived_id
 
 
 class StubBroker:
@@ -272,6 +275,48 @@ async def test_code_may_publish_mid_activation_and_that_counts_as_its_answer(bro
 
     (published,) = await activate(plan, broker)
     assert published.type == PLAN_PROPOSED
+
+
+async def test_an_activation_gives_the_ids_of_facts_before_they_are_published(broker):
+    """Each fact's place among the facts of its type stated by the activation, those
+    published at once included, and a Nothing counted nowhere, as the activator publishes."""
+    given = []
+
+    async def plan(request):
+        running = eda.activation()
+        await eda.publish(PlanProposed.model_validate(PROPOSAL))  # published at once
+        running.answer(eda.Nothing(reason="nothing to add yet"))
+        proposal = PlanProposed.model_validate(PROPOSAL)
+        first = [proposal, OptionNoted(trip_id=1, option="A"), proposal]
+        given.extend(running.ids_of(first))
+        running.answer(*first)
+        second = [OptionNoted(trip_id=1, option="B"), PlanProposed.model_validate(PROPOSAL)]
+        given.extend(running.ids_of(second))
+        running.answer(*second)
+
+    produces = eda.produces(PlanProposed, OptionNoted, eda.Nothing)
+    mid_activation, *answered = await activate(plan, broker, produces=produces)
+    assert given == [event.id for event in answered]
+    assert given == [
+        derived_id("PlannerAgent", "req-1", PLAN_PROPOSED, 1),
+        derived_id("PlannerAgent", "req-1", OPTION_NOTED, 0),
+        derived_id("PlannerAgent", "req-1", PLAN_PROPOSED, 2),
+        derived_id("PlannerAgent", "req-1", OPTION_NOTED, 1),
+        derived_id("PlannerAgent", "req-1", PLAN_PROPOSED, 3),
+    ]
+    assert mid_activation.id == derived_id("PlannerAgent", "req-1", PLAN_PROPOSED, 0)
+
+
+async def test_the_ids_of_facts_answer_nothing_and_change_nothing(broker):
+    async def plan(request):
+        running = eda.activation()
+        fact = PlanProposed.model_validate(PROPOSAL)
+        assert running.ids_of([fact]) == running.ids_of([fact])
+        assert running.answered == [] and running.published == []
+        running.answer(fact)
+
+    (published,) = await activate(plan, broker)
+    assert published.id == derived_id("PlannerAgent", "req-1", PLAN_PROPOSED, 0)
 
 
 async def test_publish_is_only_available_inside_an_activation():

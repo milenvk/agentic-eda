@@ -14,6 +14,8 @@ import threading
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from typing import get_args
 
 import checks
 import front_desk_eval
@@ -24,11 +26,13 @@ from front_desk import agent, model
 from front_desk_cases import (
     CASES,
     E6_PORTO_WORDS,
+    EVENT_TYPES,
     FIXTURES,
     MARCH_8,
     REF,
     Case,
     Expected,
+    Kind,
     Later,
     Says,
     Told,
@@ -1590,6 +1594,59 @@ async def test_a_turn_failed_by_a_key_refused_is_wrong_and_the_key_is_not_record
     assert "not-a-key-of-any-account" not in json.dumps(record, default=str)
 
 
+def refusing_a_request(monkeypatch, name: str, after: int = 0) -> None:
+    """LiteLLM's call stood in for: the requests to the model `name` answered by the scripted
+    model for the first `after`, then the next refused by the route as a request (a typed bad
+    request), and every other request answered as before."""
+    original = litellm.acompletion
+    sent: list[dict] = []
+
+    async def acompletion(**arguments):
+        if arguments["model"] == name:
+            sent.append(arguments)
+            if len(sent) == after + 1:
+                raise litellm.BadRequestError(
+                    message="the request is too long", model=name, llm_provider="openai"
+                )
+        return await original(**arguments)
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+
+
+async def test_a_turn_refused_by_its_route_as_a_request_is_recorded_ended_as_refused(
+    scripted_model, monkeypatch
+):
+    """The route refuses the measured turn's second request: the run ends refused, not at the
+    limit, every count judged on its case wrong, and its call read from its run, since the
+    turn stores no `run` entry."""
+    case = by_id("F2")
+    scripted.script(scripted.answers(call("list_customer_trips")))
+    refusing_a_request(monkeypatch, f"openai/{scripted.MODEL}", after=1)
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    assert record["ended"] == "refused" and record["at_the_limit"] is False
+    assert record["failed"] == [] and record["reply"] == "" and record["requests"] == 2
+    assert [each["name"] for each in record["calls"]] == ["list_customer_trips"]
+    judged = {key: value for key, value in counts(record).items() if key in checks.COUNTS}
+    assert judged == checks.all_wrong(case)
+    assert not checks.right_run(record) and record["invariants"] == []
+    shown = front_desk_eval.summary([record])
+    assert "Turns at the limit of ten requests: 0." in shown
+    assert "- F2 run 1: refused" in shown
+
+
+async def test_a_scripted_turn_refused_by_its_route_refuses_the_script(scripted_model, monkeypatch):
+    """A2's earlier turn, which stages nothing, refused by the route: the script is refused,
+    and the turn is not taken for one ended with its words."""
+    refusing_a_request(monkeypatch, f"openai/{front_desk_eval.EARLIER}")
+
+    with pytest.raises(front_desk_eval.Refused, match="refused by its route"):
+        await front_desk_eval.run_case(by_id("A2"), run=1, label="proof")
+
+    assert measured() == []
+
+
 async def test_a_run_ended_is_written_kept_on_resuming_and_listed_by_the_summary(
     scripted_model, monkeypatch, tmp_path
 ):
@@ -1649,15 +1706,21 @@ def test_a_runs_cost_is_its_tokens_at_the_prices_of_claude_haiku_5_5():
             "unmeasured": unmeasured,
         }
 
-    assert front_desk_eval.cost(turn(1_000_000, 0)) == pytest.approx(0.10)
-    assert front_desk_eval.cost(turn(0, 1_000_000)) == pytest.approx(0.50)
+    def case_run(*tokens) -> dict:
+        return {"case": "F3", **turn(*tokens)}
+
+    def conversation(*turns) -> dict:
+        return {"conversation": "K1", "turns": list(turns)}
+
+    assert front_desk_eval.cost(case_run(1_000_000, 0)) == pytest.approx(0.10)
+    assert front_desk_eval.cost(case_run(0, 1_000_000)) == pytest.approx(0.50)
     assert front_desk_eval.TURN_AT_THE_LIMIT == 0.025
-    assert front_desk_eval.cost(turn(None, None)) == front_desk_eval.TURN_AT_THE_LIMIT
-    assert front_desk_eval.cost({"turns": [turn(1_000_000, 0), turn(None, None)]}) == (
+    assert front_desk_eval.cost(case_run(None, None)) == front_desk_eval.TURN_AT_THE_LIMIT
+    assert front_desk_eval.cost(conversation(turn(1_000_000, 0), turn(None, None))) == (
         pytest.approx(0.125)
     )
-    assert front_desk_eval.cost(turn(None, None, unmeasured=1)) is None
-    assert front_desk_eval.cost({"turns": [turn(1_000_000, 0), turn(None, None, 1)]}) is None
+    assert front_desk_eval.cost(case_run(None, None, 1)) is None
+    assert front_desk_eval.cost(conversation(turn(1_000_000, 0), turn(None, None, 1))) is None
 
 
 async def test_a_capped_conversation_whose_turn_reports_no_usage_is_written_then_stopped(
@@ -2339,7 +2402,7 @@ async def test_a_record_lacking_a_key_of_the_summary_raises(scripted_model, key)
             found["turns"] = [lacking(turn) for turn in found["turns"]]
         return found
 
-    # A record lacking "conversation" is read as a case's run, and raises on a key of those.
+    # A record lacking "conversation" holds neither kind's key, and raises naming both.
     with pytest.raises(KeyError, match=key if key != "conversation" else "'case'"):
         front_desk_eval.summary([lacking(record), lacking(conversation)])
 
@@ -2456,3 +2519,133 @@ async def test_the_right_answer_check_plays_a_confirmations_reference_by_its_fie
     assert await front_desk_eval.right_answer(by_id("H1")) is True
     assert await front_desk_eval.right_answer(by_id("E3")) is True
     assert await front_desk_eval.right_answer(held) is False
+
+
+# --- each reader of an enumerated value, naming every member and raising on any other
+
+
+def test_the_requests_staged_by_a_turn_refuse_an_event_of_a_type_it_never_publishes():
+    """A turn publishes its requests and the announcements of its entries alone: an event of
+    another type caused by it raises, never dropped from the requests staged."""
+    case = by_id("F2")
+    player = front_desk_eval.Player(case, 1)
+    played = front_desk_eval.Played(place=0, step=case.last, seq=1, received="r", measured=True)
+
+    def caused(type: str) -> SimpleNamespace:
+        return SimpleNamespace(type=type, data={}, causationid="r")
+
+    player.broker.published += [caused("booking.TripRequested"), caused(checks.SENT)]
+    assert player.staged(played) == [{"type": "booking.TripRequested", "data": {}}]
+
+    player.broker.published.append(caused("booking.TripRequirementsChanged"))
+    with pytest.raises(ValueError, match="booking.TripRequirementsChanged"):
+        player.staged(played)
+
+
+def test_the_request_types_and_the_probes_kinds_are_read_from_the_cases_own_lists():
+    assert set(front_desk_eval.TYPES) == set(EVENT_TYPES.values())
+    assert {front_desk_eval.TYPES[type]: type for type in front_desk_eval.TYPES} == {
+        name: type for name, type in EVENT_TYPES.items()
+    }
+    assert checks.KINDS == get_args(Kind)
+
+
+def test_the_revision_reached_by_a_fact_of_no_kind_raises():
+    fixture = FIXTURES["lisbon_proposed"]
+
+    assert front_desk_eval.revision_reached("refusal", fixture) is None
+    with pytest.raises(ValueError, match="a fact of no kind"):
+        front_desk_eval.revision_reached("a fact of no kind", fixture)
+
+
+def test_a_confirmations_answer_is_read_by_its_enumerated_value_and_any_other_raises():
+    def outcome(answer, sent_back=None) -> str:
+        return front_desk_eval.outcome_of({"answer": answer, "sent_back": sent_back})
+
+    assert outcome({"outcome": "nothing_held"}) == "nothing_held"
+    assert outcome({"refusal": "No such trip.", "cause": "no_such_trip"}) == "no_such_trip"
+    assert outcome(None, "schema_refused") == "schema_refused"
+    assert outcome(None) == "no answer read"
+    for answer in ("sent", ["sent"], {"held": 1}, {"cause": "a cause of no tool"}):
+        with pytest.raises(ValueError, match="confirm_selection"):
+            outcome(answer)
+
+
+async def test_the_reports_give_the_calls_of_no_tool_not_read_on_a_line_of_their_own(
+    scripted_model,
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    unread = {**record, "unoffered_calls": None, "refused_calls": None, "contract_errors": None}
+
+    lines = front_desk_eval.side_reports([("F3 run 1", unread)], "runs", [30.0])
+
+    assert "Calls of a name no tool has, such as a desk's update: 0." in lines
+    assert "Calls of a name no tool has, not read in 1 runs." in lines
+
+
+async def test_a_run_missing_count_2_with_no_part_judged_is_listed_as_such(scripted_model):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    missed = {**record, "counts": {**record["counts"], "content": False, "content_parts": None}}
+    parted = {**missed, "run": 2, "counts": {**missed["counts"], "content_parts": {"a": True}}}
+
+    shown = front_desk_eval.summary([missed, parted])
+
+    assert "- F3 run 1 (no part judged): " in shown
+    assert "- F3 run 2 (-): " in shown
+
+
+async def test_a_record_is_read_by_its_kind_and_a_record_of_no_kind_or_both_raises(
+    scripted_model,
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    conversation = a_conversation_record(record)
+    conversation["branched"] = ["K1.2"]
+
+    assert front_desk_eval.key_of(record) == ("F3", 1, "proof", ())
+    assert front_desk_eval.key_of(conversation) == ("K1", 1, "proof", ("K1.2",))
+    neither = {k: v for k, v in record.items() if k != "case"}
+    with pytest.raises(KeyError, match="neither"):
+        front_desk_eval.key_of(neither)
+    with pytest.raises(KeyError, match="neither"):
+        front_desk_eval.cost(neither)
+    with pytest.raises(ValueError, match="both"):
+        front_desk_eval.key_of({**record, "conversation": "K1"})
+    with pytest.raises(KeyError, match="branched"):
+        front_desk_eval.key_of({k: v for k, v in conversation.items() if k != "branched"})
+    with pytest.raises(KeyError, match="ended"):
+        front_desk_eval.said({k: v for k, v in record.items() if k != "ended"})
+    with pytest.raises(KeyError, match="stopped"):
+        front_desk_eval.said({k: v for k, v in conversation.items() if k != "stopped"})
+
+
+async def test_a_file_resumed_holding_a_record_of_no_kind_raises_before_any_run(
+    scripted_model, tmp_path
+):
+    """A record naming neither a case nor a conversation is never read as a case's run: the
+    evaluation resuming its file raises before any run."""
+    scripted.script(says("Hello."))
+    out = tmp_path / "runs.jsonl"
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    neither = {k: v for k, v in record.items() if k != "case"}
+    out.write_text(json.dumps(neither, default=str) + "\n")
+
+    with pytest.raises(KeyError, match="neither"):
+        await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof", scripted=True)
+
+
+def test_each_reader_of_a_script_names_both_types_and_raises_on_any_other():
+    case, conversation = by_id("D3"), conversation_by_id("K1")
+    other = SimpleNamespace(id="X1", steps=[], group="A", trips=["lisbon_proposed"])
+
+    assert front_desk_eval.trips_held(case) == case.trips
+    assert front_desk_eval.trips_held(conversation) == []
+    assert front_desk_eval.group_of(case) == case.group
+    assert front_desk_eval.group_of(conversation) is None
+    for reader in (front_desk_eval.trips_held, front_desk_eval.group_of):
+        with pytest.raises(TypeError, match="SimpleNamespace"):
+            reader(other)
+    with pytest.raises(TypeError, match="SimpleNamespace"):
+        front_desk_eval.chosen("A", [case, other])

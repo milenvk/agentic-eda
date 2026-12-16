@@ -19,8 +19,9 @@ Every entry written by a turn (its records, its `run`, its `agent` entry, and it
 failed) names the turn (`turn`), the `seq` of its activating message; the customer's words and a
 record of a fact name none. A `run` holds the turn's steps: each response of the model's holding
 calls, with its text beside them and each call by its name, its arguments as the raw text given by
-the model, its answer (none for a read, whose answer is not kept), the records written from it, and
-the later call of the turn replacing its request. `content` stays the whole text, empty for a `run`.
+the model, its tool's class (`kept` or `read`, from the agent's two lists), its answer (none for a
+read, whose answer is not kept), the records written from it, and the later call of the turn
+replacing its request. `content` stays the whole text, empty for a `run`.
 
 Every row holds its `kind`: a volume written by a build before the field is started anew, and
 no reader takes a row with none (design 06, The `Message` State).
@@ -129,11 +130,21 @@ def joined(parts: list[Part]) -> str:
     )
 
 
+# The class of a tool, by the agent's two lists: its answers kept, or a read, never kept.
+ToolClass = Literal["kept", "read"]
+
+
 class Called(BaseModel):
     """One call of the model's in a turn, as made, with what code kept of it."""
 
     name: str
     arguments: str = Field(description="The arguments as the raw text given by the model.")
+    tool_class: ToolClass | None = Field(
+        description="The class of the call's tool, set from the agent's two lists as the call is "
+        "stored: `kept`, its answer stored, or `read`, its answer never stored. None for a call "
+        "sent back for a name of no tool, alone. No default: a call of an earlier build, naming "
+        "no class, is refused."
+    )
     answer: JsonValue = Field(
         default=None, description="The tool's answer, as returned; none for a read."
     )
@@ -152,9 +163,17 @@ class Called(BaseModel):
     )
 
     @model_validator(mode="after")
-    def _a_call_sent_back_holds_no_answer(self):
+    def _a_call_holds_what_its_class_and_its_mark_allow(self):
         if self.sent_back is not None and self.answer is not None:
             raise ValueError("a call sent back holds its mark and no answer")
+        if (self.tool_class is None) != (self.sent_back == "unknown_tool"):
+            raise ValueError(
+                "a call holds its tool's class, unless sent back for a name of no tool"
+            )
+        if self.tool_class == "read" and self.answer is not None:
+            raise ValueError("a read's answer is never kept")
+        if self.tool_class == "kept" and self.sent_back is None and self.answer is None:
+            raise ValueError("a kept call run by its tool holds its answer")
         return self
 
 
@@ -296,10 +315,12 @@ class Message(BaseModel):
                 raise ValueError("a run names no message answered: its turn's closing entry does")
             if self.content:
                 raise ValueError("a run's content is empty: the customer reads none of it")
-        else:
+        elif self.kind == "record":
             if steps:
                 raise ValueError("a record holds no steps")
             self._a_record()
+        else:
+            raise ValueError(f"no fields are named for an entry of kind {self.kind!r}")
         self._its_turn()
         return self
 
@@ -311,6 +332,8 @@ class Message(BaseModel):
             written = "never"
         elif self.kind in ("agent", "run"):
             written = "always"
+        elif self.kind != "record":
+            raise ValueError(f"no turn is named for an entry of kind {self.kind!r}")
         elif self.record_type == "choice_ended" and self.cause == "replaced":
             written = "always"
         else:

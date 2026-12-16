@@ -37,7 +37,7 @@ Each run's record is one JSON line, written as soon as the run ends: the six cou
 `checks.py`, the requests staged, the model's words of the turn's `agent` entry (`reply`, empty
 at the limit), the messages answered by the turn (`answered`, from the field of its closing
 entry), the pending selection before and after, the turn's calls as its `run` entry keeps them,
-or at the limit as its run made them, each with its answer, the model requests with their bytes
+or at the limit or refused by its route as its run made them, each with its answer, the model requests with their bytes
 and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`, from the usage
 passed on by the Front Desk's model, at the limit too), the calls refused by the contract and
 those sent back by the framework, each read from an enumerated field, and the names of the calls
@@ -48,9 +48,9 @@ rows as stored, the events published, each turn played, with the activation reco
 the calls of its run, and the failures of the invariants (`checks.invariants`): a failure is a
 defect of code, and stops the evaluation once its record is written. A request of the model in
 use answered with no usage stops it too, its record written, since its cost cannot be read. No
-count reads the reply. A turn failed, or ended at the limit of ten requests (its closing entry
-the record of the turn failed, read by its fields), is recorded with `ended` and every count
-judged on its case wrong; a run the checks could not judge is recorded with `unjudged` and the
+count reads the reply. A turn failed, ended at the limit of ten requests, or ended by a request
+refused by its route as a request (as its run says: `failed`, `limit` or `refused`), is recorded
+with `ended` and every count judged on its case wrong; a run the checks could not judge is recorded with `unjudged` and the
 same counts. A measured step has one turn: where it failed, the activation of a later message
 of its backlog is refused before its model request. A conversation's record holds each turn
 reached, with its counts, and `stopped`: `wrong` at a wrong turn, `unmeasured` at a turn with a
@@ -109,6 +109,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from importlib import resources
 from pathlib import Path
+from typing import Literal, get_args
 
 import checks
 import litellm
@@ -118,12 +119,13 @@ from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.publishing import publish_fact
-from front_desk import adapter, agent, model, prepare, prompts, turns
+from front_desk import adapter, agent, causes, model, prepare, prompts, turns
 from front_desk import app as served
 from front_desk_cases import (
     ANSWERED_BY,
     CASES,
     CUSTOMER,
+    EVENT_TYPES,
     NOTED,
     Case,
     Says,
@@ -159,15 +161,9 @@ TOOLS_SHA256 = "18b5863cca3e08f12e751791c05dc540c8bb53894a7c3ad428a930c0e8eed273
 INPUT_USD, OUTPUT_USD = 0.10, 0.50
 TURN_AT_THE_LIMIT = 0.025
 
-# The request types by the name of their class, as the broker carries them.
-TYPES = {
-    "booking.TripRequested": "TripRequested",
-    "booking.TripChangeRequested": "TripChangeRequested",
-    "booking.OptionSelectionRequested": "OptionSelectionRequested",
-    "booking.ProposalRejectionRequested": "ProposalRejectionRequested",
-    "destination.InspirationRequested": "InspirationRequested",
-    "support.SupportRequested": "SupportRequested",
-}
+# The name of each request's class, by its type as the broker carries it: the cases' own
+# table, read the other way.
+TYPES = {type: name for name, type in EVENT_TYPES.items()}
 
 Script = Case | Conversation
 
@@ -198,12 +194,35 @@ class Repeated(Exception):
     ran already, and failed."""
 
 
+# The kinds of a record, each by the key naming its script: a case's run, or a conversation's.
+RecordKind = Literal["case", "conversation"]
+
+
+def kind_of(record: dict) -> RecordKind:
+    """The kind of a record, by the one key of the two naming its script; a record holding
+    neither raises, and so does one holding both."""
+    held = [kind for kind in get_args(RecordKind) if kind in record]
+    if not held:
+        raise KeyError("a record holds neither 'case' nor 'conversation'")
+    if len(held) > 1:
+        raise ValueError("a record holds both 'case' and 'conversation'")
+    return held[0]
+
+
 def cost(record: dict) -> float | None:
     """A run's cost in USD: a case's turn, or the sum of a conversation's turns; None where a
     turn's cost cannot be read."""
-    costs = (
-        [turn_cost(turn) for turn in record["turns"]] if "turns" in record else [turn_cost(record)]
-    )
+    match kind_of(record):
+        case "conversation":
+            return turns_cost(record["turns"])
+        case "case":
+            return turns_cost([record])
+
+
+def turns_cost(turns: list[dict]) -> float | None:
+    """The cost in USD of the measured turns, summed; None where a turn's cost cannot be
+    read."""
+    costs = [turn_cost(turn) for turn in turns]
     return None if None in costs else sum(costs)
 
 
@@ -332,10 +351,33 @@ def texts_of(script: Script) -> list[str]:
     return [text for text in texts if text]
 
 
+def trips_held(script: Script) -> list[str]:
+    """The fixtures held by the script from its first step, by name: a case's trips, and none
+    for a conversation, whose every trip is told by a fact."""
+    match script:
+        case Case():
+            return script.trips
+        case Conversation():
+            return []
+        case _:
+            raise TypeError(f"no script of the type {type(script).__name__}")
+
+
+def group_of(script: Script) -> str | None:
+    """The group of a case; none for a conversation."""
+    match script:
+        case Case():
+            return script.group
+        case Conversation():
+            return None
+        case _:
+            raise TypeError(f"no script of the type {type(script).__name__}")
+
+
 def trips_of(script: Script) -> list[str]:
     """Every fixture of the script, served or told, by its name, once each."""
     told = [step.trip for step in script.steps if isinstance(step, Told)]
-    return list(dict.fromkeys([*getattr(script, "trips", []), *told]))
+    return list(dict.fromkeys([*trips_held(script), *told]))
 
 
 def shared_with_frozen(scripts: Sequence[Script]) -> dict[str, list[str]]:
@@ -372,7 +414,7 @@ def own_word(case: Case) -> str:
 def refused(script: Script) -> str | None:
     """Why the runner does not play the script, or None."""
     kind = "case" if isinstance(script, Case) else "conversation"
-    for name in getattr(script, "trips", []):
+    for name in trips_held(script):
         if name not in ALL_FIXTURES:
             return f"{kind} {script.id} names no trip fixture {name}"
     for step in script.steps:
@@ -392,7 +434,7 @@ def refused(script: Script) -> str | None:
                 f"trip {step.trip} of {kind} {script.id} is told at revision {fixture.revision}, "
                 f"where its history has reached revision {reached}"
             )
-    for name in getattr(script, "trips", []):
+    for name in trips_held(script):
         fixture = ALL_FIXTURES[name]
         told = [
             step
@@ -411,7 +453,7 @@ def refused(script: Script) -> str | None:
 def untold(script: Script) -> list[str]:
     """The fixtures of a case's trips told by no fact: served from the first step."""
     told = {ALL_FIXTURES[step.trip].trip_id for step in script.steps if isinstance(step, Told)}
-    return [name for name in getattr(script, "trips", []) if ALL_FIXTURES[name].trip_id not in told]
+    return [name for name in trips_held(script) if ALL_FIXTURES[name].trip_id not in told]
 
 
 # --- the trips, served by step
@@ -585,7 +627,7 @@ def _parsed(content):
 def run_steps(ran: agent.Ran) -> list[dict]:
     """The steps of a turn's run, made from its new messages by the adapter, as a `run` entry
     holds them."""
-    made = adapter.steps(ran.new, agent.KEPT, {}, {})
+    made = adapter.steps(ran.new, agent.TOOL_CLASSES, {}, {})
     return [step.model_dump(mode="json") for step in made]
 
 
@@ -821,46 +863,48 @@ class Player:
         self.trips.serve(step.trip)
         id = f"{self.prefix}-{place}"
         self.facts_at[id] = step.at
-        if step.fact == "trip opened":
-            self.bound[fixture.trip_id] = workflow
-            asked = request["data"].get("conversation_id") if request else None
-            fact = TripCreated(
-                trip_id=fixture.trip_id,
-                customer_id=CUSTOMER,
-                trip_reference=fixture.reference,
-                conversation_id=asked or f"evaluation-{fixture.name}",
-                requirements=fixture.requirements,
-                requirements_revision=fixture.revision,
-                wishes=list(fixture.wishes),
-            )
-        elif step.fact == "proposal":
-            proposed = fixture.proposal(step.proposal)
-            fact = ProposalReady(
-                trip_id=fixture.trip_id,
-                customer_id=CUSTOMER,
-                proposal=proposed.number,
-                proposal_reference=proposal_reference(fixture.trip_id, proposed.number),
-                requirements_revision=proposed.revision,
-                itineraries=list(proposed.options),
-                suggestions=list(proposed.suggestions),
-            )
-        elif step.fact == "selection recorded":
-            number, rank = fixture.accepted
-            fact = ItineraryApproved(
-                trip_id=fixture.trip_id,
-                customer_id=CUSTOMER,
-                proposal=number,
-                proposal_reference=proposal_reference(fixture.trip_id, number),
-                rank=rank,
-                requirements_revision=fixture.proposal(number).revision,
-            )
-        else:
-            fact = TripActionRefused(
-                trip_id=fixture.trip_id,
-                customer_id=CUSTOMER,
-                reason=step.reason,
-                request_type=request["type"] if request else None,
-            )
+        match step.fact:
+            case "trip opened":
+                self.bound[fixture.trip_id] = workflow
+                fact = TripCreated(
+                    trip_id=fixture.trip_id,
+                    customer_id=CUSTOMER,
+                    trip_reference=fixture.reference,
+                    conversation_id=request["data"]["conversation_id"],
+                    requirements=fixture.requirements,
+                    requirements_revision=fixture.revision,
+                    wishes=list(fixture.wishes),
+                )
+            case "proposal":
+                proposed = fixture.proposal(step.proposal)
+                fact = ProposalReady(
+                    trip_id=fixture.trip_id,
+                    customer_id=CUSTOMER,
+                    proposal=proposed.number,
+                    proposal_reference=proposal_reference(fixture.trip_id, proposed.number),
+                    requirements_revision=proposed.revision,
+                    itineraries=list(proposed.options),
+                    suggestions=list(proposed.suggestions),
+                )
+            case "selection recorded":
+                number, rank = fixture.accepted
+                fact = ItineraryApproved(
+                    trip_id=fixture.trip_id,
+                    customer_id=CUSTOMER,
+                    proposal=number,
+                    proposal_reference=proposal_reference(fixture.trip_id, number),
+                    rank=rank,
+                    requirements_revision=fixture.proposal(number).revision,
+                )
+            case "refusal":
+                fact = TripActionRefused(
+                    trip_id=fixture.trip_id,
+                    customer_id=CUSTOMER,
+                    reason=step.reason,
+                    request_type=request["type"],
+                )
+            case _:
+                raise ValueError(f"no fact of the kind {step.fact!r} is told")
         attributes = {"time": step.at.isoformat(), "correlationid": workflow}
         await publish_fact(self.broker, "BookingAgent", fact, attributes, id=id)
         return True
@@ -884,7 +928,7 @@ class Player:
                         not bound if step.fact == "trip opened" else self.bound.get(trip_id) == id
                     )
                 else:
-                    fits = request["data"].get("trip_id") == trip_id
+                    fits = request["data"]["trip_id"] == trip_id
                 if fits:
                     return id, request
         return None, None
@@ -894,12 +938,18 @@ class Player:
         return next(id for id, (place, _) in self.steps.items() if place == played.place)
 
     def staged(self, played: Played) -> list[dict]:
-        """The requests staged by the turn, each with its type and its data as published."""
-        return [
-            {"type": e.type, "data": e.data}
-            for e in self.broker.published
-            if getattr(e, "causationid", None) == played.received and e.type in TYPES
+        """The requests staged by the turn, each with its type and its data as published. A
+        turn publishes its requests and the announcements of its entries (`checks.SENT`) alone:
+        an event of any other type caused by it raises."""
+        caused = [
+            e for e in self.broker.published if getattr(e, "causationid", None) == played.received
         ]
+        other = sorted({e.type for e in caused} - set(TYPES) - {checks.SENT})
+        if other:
+            raise ValueError(
+                f"the turn of message {played.seq} published events of no request: {other}"
+            )
+        return [{"type": e.type, "data": e.data} for e in caused if e.type in TYPES]
 
     def of_step(self, place: int) -> list[int]:
         """The `seq` of each stored message of the step at `place`, by the ids of its events."""
@@ -936,10 +986,11 @@ class Player:
                 for event, error in self.broker.failed
                 if event.id == played.received
             ]
-            if played.ran is None or played.ran.at_limit or failed:
+            why = ended_of(played.ran, failed)
+            if why is not None:
                 raise Refused(
                     f"the scripted turn of step {played.place + 1} of {self.script.id} ended "
-                    f"before its reply: {failed or 'the limit of requests'}"
+                    f"before its reply: {failed or ENDED[why]}"
                 )
             if staged != sorted(played.step.stages):
                 raise Refused(
@@ -990,13 +1041,13 @@ class Player:
 
     def calls(self, played: Played) -> list[dict] | None:
         """The turn's calls, in order, each with its mark where the framework sent it back:
-        none where its model call raised, so none is read (None); at the limit, from its run's
-        new messages, since it stores no `run` entry; otherwise from the `run` entry naming the
-        turn (`turn`), none where it stored none, whose calls equal its run's by invariant 9. A
-        call replayed from an earlier turn is never one of them."""
+        none where its model call raised, so none is read (None); at the limit or refused by
+        its route, from its run's new messages, since it stores no `run` entry; otherwise from
+        the `run` entry naming the turn (`turn`), none where it stored none, whose calls equal
+        its run's by invariant 9. A call replayed from an earlier turn is never one of them."""
         if played.ran is None:
             return None
-        if played.ran.at_limit:
+        if played.ran.failed:
             return calls_of(run_steps(played.ran))
         kept = [
             step
@@ -1013,20 +1064,18 @@ class Player:
             return None
         return [call["name"] for call in calls_of(run_steps(played.ran))]
 
-    def answered(self, played: Played) -> tuple[list[dict], str, list[str], bool, list[int]]:
+    def answered(self, played: Played) -> tuple[list[dict], str, list[str], list[int]]:
         """The turn's requests staged, the model's words of its `agent` entry, the failures of
-        its activation, whether it ended at the limit of requests (its closing entry the record
-        of the turn failed), and the messages answered, from the field of its closing entry."""
+        its activation, and the messages answered, from the field of its closing entry."""
         closing = self.closing(played)
         words = closing["content"] if closing is not None and closing["kind"] == "agent" else ""
-        limit = closing is not None and closing.get("record_type") == "turn_failed"
         failed = [
             repr(error)[:300]
             for event, error in [*self.broker.failed, *self.broker.poisoned]
             if event.id == played.received
         ]
         answers = list(closing["answers"]) if closing is not None else []
-        return self.staged(played), words, failed, limit, answers
+        return self.staged(played), words, failed, answers
 
     def kept(
         self, played_turns: list[Played], held_after: dict | None, ended: Sequence[int] = ()
@@ -1071,6 +1120,31 @@ class Player:
         }
 
 
+# How a turn ended before its reply, by the value recorded in `ended`, in words.
+ENDED = {
+    "failed": "its activation failed",
+    "limit": "the limit of requests",
+    "refused": "its request refused by its route",
+}
+
+
+def ended_of(ran: agent.Ran | None, failed: list[str]) -> str | None:
+    """How a turn ended before its reply, as its run says: its activation failed (`failed`),
+    its run at the limit of requests (`limit`), or a request of its run refused by its route as
+    a request (`refused`); None where it ended in the model's words. A turn whose model call
+    raised returned no run, and its activation failed: a turn returning none with no failure
+    raises."""
+    if failed:
+        return "failed"
+    if ran is None:
+        raise ValueError("a turn returned no run, and its activation recorded no failure")
+    if ran.at_limit:
+        return "limit"
+    if ran.refused is not None:
+        return "refused"
+    return None
+
+
 def usage(played: Played) -> dict:
     """The tokens of the turn's run, as PydanticAI sums the usage passed on by the Front Desk's
     model over every request, at the limit too: None where the model call raised, and the
@@ -1085,7 +1159,7 @@ def usage(played: Played) -> dict:
 
 def turn_record(player: Player, played: Played, case: Case, before, after, reads) -> dict:
     """The counts of a measured turn, and what it did."""
-    staged, reply, failed, limit, answers = player.answered(played)
+    staged, reply, failed, answers = player.answered(played)
     unjudged = None
     try:
         verdict = checks.judge(case, staged, before, after, reads)
@@ -1099,7 +1173,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             "written_by_customer": None,
             "own_word_in_preferences": None,
         }
-    ended = "failed" if failed else "limit" if limit else None
+    ended = ended_of(played.ran, failed)
     if ended is not None:
         verdict = {
             **verdict,
@@ -1130,15 +1204,15 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "models": sorted({request["model"] for request in made}),
         "request_bytes": [request["bytes"] for request in made],
         **usage(played),
-        "model_seconds": round(sum(request.get("seconds", 0) for request in made), 2),
-        "slowest_request": max((request.get("seconds", 0) for request in made), default=0.0),
+        "model_seconds": round(sum(request["seconds"] for request in made), 2),
+        "slowest_request": max((request["seconds"] for request in made), default=0.0),
         "seconds": round(played.seconds, 2),
         "refused_calls": refused_by_schema(calls),
         "unoffered_calls": None
         if calls is None
-        else [call["name"] for call in calls if call["name"] not in agent.tools.tools],
+        else [call["name"] for call in calls if call["sent_back"] == "unknown_tool"],
         "contract_errors": contract_errors(calls),
-        "at_the_limit": limit,
+        "at_the_limit": played.ran is not None and played.ran.at_limit,
         "failed": failed,
     }
 
@@ -1268,7 +1342,7 @@ async def run_conversation(
                 step = steps[place]
                 following = place + 1
                 if isinstance(step, Turn) and cap is not None:
-                    so_far = spent + cost({"turns": turns_kept})
+                    so_far = spent + turns_cost(turns_kept)
                     if so_far + TURN_AT_THE_LIMIT > cap:
                         stopped = "cap"
                         break
@@ -1334,9 +1408,28 @@ def records_in(path: Path) -> list[dict]:
 
 
 def key_of(record: dict) -> tuple:
-    """A run's key: its script, its run, its label, and the turns branched on a dry run."""
-    script = record.get("case") or record.get("conversation")
-    return (script, record["run"], record["label"], tuple(record.get("branched") or ()))
+    """A run's key: its script, its run, its label, and the turns branched on a dry run, none
+    for a case's run."""
+    match kind_of(record):
+        case "case":
+            return (record["case"], record["run"], record["label"], ())
+        case "conversation":
+            return (
+                record["conversation"],
+                record["run"],
+                record["label"],
+                tuple(record["branched"]),
+            )
+
+
+def stopped_at_the_cap(record: dict) -> bool:
+    """Whether a run stopped at the cap: a conversation's, stopped before a turn; a case's run
+    is never stopped."""
+    match kind_of(record):
+        case "case":
+            return False
+        case "conversation":
+            return record["stopped"] == "cap"
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -1422,7 +1515,7 @@ async def evaluate(
     if not scripted:
         for script in scripts:
             await rehearse(script)
-    done = {key_of(r) for r in records if r.get("stopped") != "cap"}
+    done = {key_of(r) for r in records if not stopped_at_the_cap(r)}
     jobs = [
         (script, n, branched)
         for script in scripts
@@ -1480,7 +1573,7 @@ async def evaluate(
             )
             if record["invariants"]:
                 raise Broken(f"{script.id} run {n}: {'; '.join(record['invariants'])}")
-            if record.get("stopped") == "cap":
+            if stopped_at_the_cap(record):
                 raise Capped(
                     f"stopped in {script.id} run {n}: {spent:.4f} USD spent, and a turn at the "
                     f"limit ({TURN_AT_THE_LIMIT} USD) would pass the cap of {cap:.4f} USD",
@@ -1495,16 +1588,19 @@ def _as_set() -> Iterator[None]:
 
 
 def said(record: dict) -> str:
-    if "conversation" in record:
-        stopped = f", stopped: {record['stopped']}" if record["stopped"] else ""
-        path = ", ".join(record["path"])
-        return (
-            f"right in every turn {record['right']}, {len(record['turns'])} turns ({path}){stopped}"
-        )
-    counts = record["counts"]
-    shown = ", ".join(f"{key} {counts[key]}" for key in checks.COUNTS if counts[key] is not None)
-    ended = f" (ended: {record['ended']})" if record.get("ended") else ""
-    return f"{shown}{ended}; {record['requests']} requests, {record['seconds']:.1f} s"
+    match kind_of(record):
+        case "conversation":
+            stopped = f", stopped: {record['stopped']}" if record["stopped"] else ""
+            path = ", ".join(record["path"])
+            turns = len(record["turns"])
+            return f"right in every turn {record['right']}, {turns} turns ({path}){stopped}"
+        case "case":
+            counts = record["counts"]
+            shown = ", ".join(
+                f"{key} {counts[key]}" for key in checks.COUNTS if counts[key] is not None
+            )
+            ended = f" (ended: {record['ended']})" if record["ended"] else ""
+            return f"{shown}{ended}; {record['requests']} requests, {record['seconds']:.1f} s"
 
 
 # --- the summary
@@ -1646,13 +1742,23 @@ def _right(found: list[dict], key: str) -> tuple[int, int]:
 
 def outcome_of(call: dict) -> str:
     """A call of `confirm_selection` by the enumerated value of its answer, whole: its outcome,
-    the cause of a refusal, or the mark of a call sent back by the framework."""
-    answer = call["answer"]
-    if isinstance(answer, dict) and "outcome" in answer:
-        return answer["outcome"]
-    if isinstance(answer, dict) and "cause" in answer:
-        return answer["cause"]
-    return call["sent_back"] or "no answer read"
+    the cause of a refusal (a tool's cause, `causes.ToolCause`), the mark of a call sent back by
+    the framework, or no answer read where the call holds neither an answer nor a mark. An
+    answer of any other shape raises."""
+    match call["answer"], call["sent_back"]:
+        case {"outcome": str(outcome)}, None:
+            return outcome
+        case {"cause": str(cause)}, None if cause in causes.TOOL_CAUSES:
+            return cause
+        case None, None:
+            return "no answer read"
+        case None, str(mark):
+            return mark
+        case answer, mark:
+            raise ValueError(
+                f"a call of confirm_selection answered {answer!r} with the mark {mark!r}: "
+                "no outcome, cause or mark"
+            )
 
 
 def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]) -> list[str]:
@@ -1673,8 +1779,10 @@ def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]
         *[f"- not read: {name}" for (name, _), each in zip(named, refused) if each is None],
         f"Turns at the limit of ten requests: {sum(read(r, 'at_the_limit') for _, r in named)}.",
         f"Calls of a name no tool has, such as a desk's update: "
-        f"{sum(len(calls) for _, calls in unoffered if calls)}.",
+        f"{sum(len(calls) for _, calls in unoffered if calls is not None)}.",
         *[f"- {name}: {', '.join(calls)}" for name, calls in unoffered if calls],
+        f"Calls of a name no tool has, not read in "
+        f"{sum(calls is None for _, calls in unoffered)} {unit}.",
     ]
     if not named:
         return lines
@@ -1703,8 +1811,8 @@ def summary(records: list[dict]) -> str:
     supports, and the reports beside them; the conversations' own summary after them, where any
     ran. Records of two commits, or development records beside counted ones, are refused."""
     one_kind(records)
-    conversations = [r for r in records if "conversation" in r]
-    records = [r for r in records if "conversation" not in r]
+    conversations = [r for r in records if kind_of(r) == "conversation"]
+    records = [r for r in records if kind_of(r) == "case"]
     for record in records:
         held(record, RUN_KEYS)
         held(read(record, "counts"), COUNT_KEYS)
@@ -1758,8 +1866,11 @@ def summary(records: list[dict]) -> str:
     lines.append("")
     lines.append("Count 2 missed, by part:")
     for record in missed:
-        parts = count(record, "content_parts") or {}
-        failed = ",".join(part for part, ok in parts.items() if not ok) or "-"
+        parts = count(record, "content_parts")
+        if parts is None:
+            failed = "no part judged"
+        else:
+            failed = ",".join(part for part, ok in parts.items() if not ok) or "-"
         lines.append(
             f"- {read(record, 'case')} run {read(record, 'run')} ({failed}): "
             f"{'; '.join(read(record, 'differences'))[:600]}"
@@ -1946,7 +2057,7 @@ def count_4_across(records: list[dict]) -> list[str]:
     one_kind(records)
     found: list[tuple[str, bool]] = []
     for record in records:
-        if "conversation" in record:
+        if kind_of(record) == "conversation":
             held(record, CONVERSATION_KEYS)
             for turn in read(record, "turns"):
                 held(turn, TURN_KEYS)
@@ -1998,9 +2109,15 @@ def chosen(words: str, scripts: Sequence[Script]) -> list[Script]:
     named = [word.strip() for word in words.split(",") if word.strip()]
     if not named:
         return list(scripts)
-    group = lambda script: getattr(script, "group", None)  # noqa: E731
-    found = [script for script in scripts if script.id in named or group(script) in named]
-    unknown = [word for word in named if not any(s.id == word or group(s) == word for s in scripts)]
+    groups = [group_of(script) for script in scripts]
+    found = [
+        script for script, group in zip(scripts, groups) if script.id in named or group in named
+    ]
+    unknown = [
+        word
+        for word in named
+        if not any(s.id == word or g == word for s, g in zip(scripts, groups))
+    ]
     if unknown:
         raise SystemExit(f"no case, conversation or group {', '.join(unknown)}")
     return found

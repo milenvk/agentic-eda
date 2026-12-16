@@ -43,8 +43,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import Literal, get_args
 
-from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Selection, restates
+from front_desk_cases import CASES, EVENT_TYPES, Case, Expected, Kind, Selection, restates
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
 from travel_agency.reference import proposal_of, proposal_reference
 
@@ -92,7 +93,7 @@ _CITY_OF = {airport: city for city, airports in METROS.items() for airport in ai
 
 # --- the kinds of the probes' rule
 
-KINDS = ("changes", "new trips", "proposals", "parties", "confirmations")
+KINDS: tuple[str, ...] = get_args(Kind)
 
 
 def known_by_kind() -> dict[str, list[Case]]:
@@ -205,12 +206,15 @@ class Compared:
     parties: dict[int, int] = field(default_factory=dict)
     items: dict[int, int] = field(default_factory=dict)
 
-    def differ(self, said: str, part: str = "a") -> None:
+    def differ(self, said: str, part: Literal["a", "b"] = "a") -> None:
+        match part:
+            case "a":
+                self.a = False
+            case "b":
+                self.b = False
+            case _:
+                raise ValueError(f"no part {part!r} of count 2 is read from the requirements")
         self.differences.append(said)
-        if part == "a":
-            self.a = False
-        else:
-            self.b = False
 
 
 def compare(
@@ -413,11 +417,15 @@ def covered(budget: Budget, requirements: TripRequirements) -> list[int]:
     """The items covered by a budget, however its `covers` is written, as Booking reads it
     (`components/booking_agent/booking_agent/requirements.py`, `covered`)."""
     covers = budget.covers
-    if covers.kind == "everything":
-        return [item.item for item in requirements.items]
-    if covers.kind == "kinds":
-        return [item.item for item in requirements.items if item.wanted.kind in covers.kinds]
-    return [item.item for item in requirements.items if item.item in covers.items]
+    match covers.kind:
+        case "everything":
+            return [item.item for item in requirements.items]
+        case "kinds":
+            return [item.item for item in requirements.items if item.wanted.kind in covers.kinds]
+        case "items":
+            return [item.item for item in requirements.items if item.item in covers.items]
+        case _:
+            raise ValueError(f"no coverage of the kind {covers.kind!r}")
 
 
 def _compare_budgets(request, reference, compared: Compared) -> None:
@@ -542,7 +550,7 @@ class Content:
 
 def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Content:
     data = event["data"]
-    trip = reads.get(expected.trip) if expected.trip else None
+    trip = reads[expected.trip] if expected.trip is not None else None
     if expected.type in ("TripRequested", "TripChangeRequested"):
         held_parties = {p["party"] for p in trip["parties"]} if trip else set()
         held_items = {i["item"] for i in trip["items"]} if trip else set()
@@ -684,9 +692,9 @@ def judge(
 
 def all_wrong(case: Case) -> dict:
     """Every count judged on the case False, and the others None: the counts of a run ended
-    before a verdict (a turn failed, or ended at the limit of ten requests) and of a run the
-    checks could not judge. A turn ended so stages nothing and asks nothing, so no count of it
-    is right, even one expecting nothing."""
+    before a verdict (a turn failed, ended at the limit of ten requests, or refused by its
+    route) and of a run the checks could not judge. A turn ended so stages nothing and asks
+    nothing, so no count of it is right, even one expecting nothing."""
     judged = {
         "action": True,
         "content": not case.expects_none,
@@ -835,16 +843,11 @@ def exact_bounds(outcomes: Sequence[tuple[str, bool]]) -> tuple[float, float] | 
 
 RECEIVED = "customer.ChatCustomerReceived"
 SENT = "customer.ChatFrontDeskSent"
-SELECTED = "booking.OptionSelectionRequested"
+SELECTED = EVENT_TYPES["OptionSelectionRequested"]
 
-# The requests staged by the staging tools, each marked by a `sent` item of the turn's entry.
-MARKED = (
-    "booking.TripRequested",
-    "booking.TripChangeRequested",
-    "booking.ProposalRejectionRequested",
-    "support.SupportRequested",
-    "destination.InspirationRequested",
-)
+# The requests staged by the staging tools, each marked by a `sent` item of the turn's entry:
+# every request but a selection's, marked by its record of the choice sent.
+MARKED = tuple(type for type in EVENT_TYPES.values() if type != SELECTED)
 
 # The facts of other desks told on the customer's channel.
 TOLD = (
@@ -911,7 +914,7 @@ def invariants(run: Mapping) -> list[str]:
        result, and ends with a message of the customer or a result.
     9. The calls kept in the `run` row of a turn closed by the model's words are, by name and in
        order, the calls of the turn's run; a turn with no call keeps no `run` row, and a turn
-       at the limit stores none.
+       at the limit or refused by its route stores none.
     """
     rows = {row["seq"]: row for row in run["rows"]}
     events = run["events"]

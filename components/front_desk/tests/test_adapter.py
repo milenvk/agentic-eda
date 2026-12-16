@@ -35,7 +35,8 @@ from pydantic_ai.messages import (
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 PACKAGE = pathlib.Path(adapter.__file__).parent
-KEPT = frozenset({"change_trip"})  # the tools whose answers are kept, in the samples here
+# The class of each tool of the samples here: a kept answer, or a read.
+CLASSES = {"change_trip": "kept", "get_trip": "read"}
 
 
 def test_the_views_shape_becomes_pydantic_ais_messages_with_the_arguments_as_stored():
@@ -121,7 +122,9 @@ def new_messages() -> list:
 
 
 def test_a_runs_new_messages_become_steps_with_each_call_as_made():
-    steps = adapter.steps(new_messages(), kept=KEPT, records={"p2": [7, 8]}, replaced={"p2": "p3"})
+    steps = adapter.steps(
+        new_messages(), classes=CLASSES, records={"p2": [7, 8]}, replaced={"p2": "p3"}
+    )
 
     assert [step.text for step in steps] == ["Let me look.", None]
     calls = [call for step in steps for call in step.calls]
@@ -143,7 +146,7 @@ def test_a_runs_new_messages_become_steps_with_each_call_as_made():
 def test_no_text_of_the_frameworks_is_stored_for_a_call_sent_back():
     """The mark is read from the framework's typed part: its text, the validation's details or
     the unknown name's sentence, is kept nowhere in the steps."""
-    steps = adapter.steps(new_messages(), KEPT, {}, {})
+    steps = adapter.steps(new_messages(), CLASSES, {}, {})
 
     stored = json.dumps([step.model_dump(mode="json") for step in steps])
     assert "Wrong." not in stored and "Unknown tool name." not in stored
@@ -159,7 +162,7 @@ def test_a_call_sent_back_for_a_cause_of_no_mark_raises(cause):
     ]
 
     with pytest.raises(ValueError):
-        adapter.steps(new, frozenset(), {}, {})
+        adapter.steps(new, CLASSES, {}, {})
 
 
 def test_a_deprecated_retry_part_answering_a_call_raises():
@@ -171,17 +174,15 @@ def test_a_deprecated_retry_part_answering_a_call_raises():
     ]
 
     with pytest.raises(TypeError):
-        adapter.steps(new, frozenset(), {}, {})
+        adapter.steps(new, CLASSES, {}, {})
 
 
 def test_the_final_words_are_no_step_and_a_run_with_no_call_has_none():
-    assert (
-        adapter.steps([ModelResponse(parts=[TextPart(content="Hi.")])], frozenset(), {}, {}) == []
-    )
+    assert adapter.steps([ModelResponse(parts=[TextPart(content="Hi.")])], CLASSES, {}, {}) == []
 
 
 def test_a_read_kept_nowhere_holds_none_of_its_values():
-    steps = adapter.steps(new_messages(), KEPT, {}, {})
+    steps = adapter.steps(new_messages(), CLASSES, {}, {})
 
     stored = json.dumps([step.model_dump(mode="json") for step in steps])
     assert "secret" not in stored and "proposed" not in stored
@@ -191,22 +192,68 @@ STAGING = {"request_trip", "change_trip", "take_suggestion", "reject_proposal"}
 STAGING |= {"request_inspiration", "request_support"}
 
 
-def test_the_answers_kept_are_those_of_the_six_staging_tools_and_the_two_selection_tools():
+def test_every_tool_offered_is_named_kept_or_read_in_one_list_alone():
     assert agent.KEPT == STAGING | {"propose_selection", "confirm_selection"}
-    assert agent.KEPT <= set(agent.tools.tools)
+    assert agent.READS == {
+        "get_trip", "list_customer_trips", "lookup_agency_faq", "read_earlier_messages"
+    }  # fmt: skip
+    assert agent.KEPT | agent.READS == set(agent.tools.tools)
+    assert not agent.KEPT & agent.READS
+    assert agent.TOOL_CLASSES == {name: "kept" for name in agent.KEPT} | {
+        name: "read" for name in agent.READS
+    }
 
 
-@pytest.mark.parametrize("name", sorted(agent.tools.tools) + ["a_tool_named_nowhere"])
-def test_a_calls_answer_is_kept_where_its_tool_is_named_kept_and_nowhere_else(name):
-    """Over every tool of the toolset, and a tool added later and named nowhere: its answer is
-    kept where `KEPT` names it, and is not otherwise, so a new tool is a read until named."""
+@pytest.mark.parametrize("name", sorted(agent.tools.tools))
+def test_a_call_stores_its_tools_class_and_its_answer_where_the_class_is_kept_alone(name):
+    """Over every tool of the toolset: the call stores its tool's class, from the two lists,
+    and its answer where the class is `kept`, and none otherwise."""
     new = [
         ModelResponse(parts=[ToolCallPart(name, "{}", tool_call_id="p1")]),
         ModelRequest(parts=[ToolReturnPart(name, {"value": "kept?"}, tool_call_id="p1")]),
     ]
 
-    ((made,),) = [step.calls for step in adapter.steps(new, agent.KEPT, {}, {})]
-    assert made.answer == ({"value": "kept?"} if name in agent.KEPT else None)
+    ((made,),) = [step.calls for step in adapter.steps(new, agent.TOOL_CLASSES, {}, {})]
+    kept = name in agent.KEPT
+    assert made.tool_class == ("kept" if kept else "read")
+    assert made.answer == ({"value": "kept?"} if kept else None)
+
+
+def test_a_call_of_a_tool_named_in_neither_list_raises():
+    """A tool added later and named in neither list is no read by default: its call raises."""
+    new = [
+        ModelResponse(parts=[ToolCallPart("a_tool_named_nowhere", "{}", tool_call_id="p1")]),
+        ModelRequest(parts=[ToolReturnPart("a_tool_named_nowhere", "x", tool_call_id="p1")]),
+    ]
+
+    with pytest.raises(ValueError, match="a_tool_named_nowhere"):
+        adapter.steps(new, agent.TOOL_CLASSES, {}, {})
+
+
+def test_a_call_sent_back_for_a_name_of_no_tool_holds_no_class():
+    calls = [call for step in adapter.steps(new_messages(), CLASSES, {}, {}) for call in step.calls]
+
+    assert [c.tool_class for c in calls] == ["read", "kept", "kept", None]
+
+
+@pytest.mark.parametrize("outcome", ["failed", "denied", "interrupted", "skipped"])
+def test_a_tools_return_of_an_outcome_neither_success_nor_retried_raises(outcome):
+    """The framework's outcomes read are named: `success`, the answer, and `retried`, a mark;
+    any other outcome raises, and its text is never stored as an answer."""
+    new = [
+        ModelResponse(parts=[ToolCallPart("change_trip", "{}", tool_call_id="p1")]),
+        ModelRequest(
+            parts=[ToolReturnPart("change_trip", "Denied.", tool_call_id="p1", outcome=outcome)]
+        ),
+    ]
+
+    with pytest.raises(ValueError, match=outcome):
+        adapter.steps(new, CLASSES, {}, {})
+
+
+def test_a_view_holding_an_entry_of_no_class_of_the_view_raises():
+    with pytest.raises(TypeError, match="str"):
+        adapter.messages([Said("Is it ready?"), "an entry of no class of the view"])
 
 
 @pytest.mark.parametrize(

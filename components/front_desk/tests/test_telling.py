@@ -35,7 +35,8 @@ from facts import (
     varied_picks,
     wish,
 )
-from front_desk import notifications
+from front_desk import notifications, turns
+from travel_agency.events.customer import ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
 B = "From the booking desk: "  # code's label of a free text of the booking desk
@@ -637,3 +638,54 @@ async def test_a_message_is_created_at_the_time_its_activation_stages_it(desk):
     inbound, outbound = desk.messages(ANNA)
     assert inbound["created_at"] == iso(said)
     assert outbound["created_at"] == iso(told_at)
+
+
+# --- the channels of a workflow, and the classes handled, each named
+
+
+@pytest.mark.parametrize("channel", ["email", "sms"])
+async def test_a_fact_of_a_workflow_started_on_email_or_sms_is_told_on_no_channel(desk, channel):
+    """Chapter 5's two channels are named: in Chapter 4 a fact of their workflow is told on
+    none, and the activation answers nothing."""
+    await desk.store_message(
+        ANNA,
+        created_at=iso(desk.clock.now()),
+        channel=channel,
+        direction="inbound",
+        content="A trip to Lisbon, please.",
+        correlation_id="mail-1",
+        kind="customer",
+    )
+    await desk.tell(trip_created(), "fact-1", correlation="mail-1")
+    await desk.settled()
+
+    assert desk.answered("fact-1") == []
+    assert desk.broker.failed == []
+    assert len(desk.messages(ANNA)) == 1
+
+
+async def test_a_fact_of_a_workflow_started_on_a_channel_named_nowhere_fails(desk):
+    await desk.store_message(
+        ANNA,
+        created_at=iso(desk.clock.now()),
+        channel="fax",
+        direction="inbound",
+        content="A trip to Lisbon, please.",
+        correlation_id="fax-1",
+        kind="customer",
+    )
+    await desk.tell(trip_created(), "fact-1", correlation="fax-1")
+    await desk.settled()
+
+    ((failed, _),) = desk.broker.failed
+    assert failed.id == "fact-1"
+    assert desk.answered("fact-1") == []
+
+
+async def test_an_event_of_a_class_handled_by_no_branch_raises():
+    """The handler names each class it handles: the customer's message, its stored answer, and
+    each fact of `notifications.DESKS`; any other class raises, never told as a fact."""
+    produced = ChatFrontDeskSent(customer_id=ANNA, seq=1, text="Hi.", kind="agent")
+
+    with pytest.raises(TypeError, match="ChatFrontDeskSent"):
+        await turns.handle(produced)

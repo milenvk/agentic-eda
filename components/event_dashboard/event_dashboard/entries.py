@@ -19,13 +19,12 @@ from datetime import datetime, timezone
 
 from agentic_eda import reports
 from agentic_eda.broker import EventHandler, WireEvent
+from agentic_eda.envelope import IDENTITY_TOKEN
 
 log = logging.getLogger("EventDashboard")
 
 # The bound on the history when DASHBOARD_HISTORY is unset.
 DEFAULT_HISTORY = 5000
-
-_CREDENTIAL = "identitytoken"
 
 
 class MalformedReport(ValueError):
@@ -60,7 +59,7 @@ def published(event: WireEvent, clock: Clock = utc_now) -> dict:
     return {
         "at": instant(event.time, clock),
         "kind": "published",
-        "event": event.model_dump(mode="json", exclude_none=True, exclude={_CREDENTIAL}),
+        "event": event.model_dump(mode="json", exclude_none=True, exclude={IDENTITY_TOKEN}),
     }
 
 
@@ -89,7 +88,7 @@ def received(report: WireEvent, clock: Clock = utc_now) -> dict:
     return {
         "at": instant(report.time, clock),
         "kind": "received",
-        "event": {name: value for name, value in event.items() if name != _CREDENTIAL},
+        "event": {name: value for name, value in event.items() if name != IDENTITY_TOKEN},
         "causationid": causationid,
         "receiver": receiver,
         "replica": replica,

@@ -575,9 +575,10 @@ def item_content(item: TripItem, names: dict[int, str]) -> dict:
 
 def budget_content(budget: Budget) -> dict:
     """A budget as stated, its coverage in the form of its key."""
-    kind, parts = coverage.key(budget.covers)
-    covers = {"kind": kind} if kind == "everything" else {"kind": kind, kind: list(parts)}
-    return {**budget.model_dump(mode="json"), "covers": covers}
+    return {
+        **budget.model_dump(mode="json"),
+        "covers": coverage.content(coverage.key(budget.covers)),
+    }
 
 
 def opened_content(stated: TripRequirements) -> dict:
@@ -701,7 +702,9 @@ def written(covers: Covers) -> Covers:
         return Everything(kind="everything")
     if kind == "kinds":
         return Kinds(kind="kinds", kinds=list(parts))
-    return Items(kind="items", items=list(parts))
+    if kind == "items":
+        return Items(kind="items", items=list(parts))
+    raise coverage.unnamed(kind)
 
 
 def after_removal(budgets: list[Budget], gone: list[TripItem]) -> tuple[list[Budget], list[Budget]]:
@@ -712,9 +715,11 @@ def after_removal(budgets: list[Budget], gone: list[TripItem]) -> tuple[list[Bud
     staying, dropped = [], []
     for budget in budgets:
         covers = budget.covers
-        if covers.kind != "items":
+        if covers.kind in ("everything", "kinds"):
             staying.append(budget)
             continue
+        if covers.kind != "items":
+            raise coverage.unnamed(covers.kind)
         left = [n for n in covers.items if n not in removed]
         if not left:
             dropped.append(budget)
@@ -740,11 +745,12 @@ def kinds_left(
     staying, dropped = [], []
     for budget in budgets:
         covers = covers_of(budget)
-        emptied = (
-            covers.kind == "kinds"
-            and not kinds.intersection(covers.kinds)
-            and taken.intersection(covers.kinds)
-        )
+        if covers.kind in ("everything", "items"):
+            staying.append(budget)
+            continue
+        if covers.kind != "kinds":
+            raise coverage.unnamed(covers.kind)
+        emptied = not kinds.intersection(covers.kinds) and taken.intersection(covers.kinds)
         (dropped if emptied else staying).append(budget)
     return staying, dropped
 

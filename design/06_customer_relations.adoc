@@ -135,9 +135,13 @@ message of a known customer is one conversation turn.
     read-only `CustomerDirectory` (`StateView(table="customers")` in `STATE_STORE_SCHEMA=customer`;
     returns `404` if unknown) and returns the customer's latest stored entries,
     `StateView(table="messages").find(customer_id=customer_id, last=last)`, ordered by `seq`,
-    each in the frame's shape (The frame, below); a row of the kind `run`, or of a kind unknown
-    to the channel, is left out.
-  - `POST /customers/{web_account_id}/messages`: Accepts `{client_msg_id: str, text: str}`. Signals
+    each in the frame's shape (The frame, below); a row of the kind `run` is left out, and a row
+    of a kind unknown to the channel raises.
+  - `POST /customers/{web_account_id}/messages`: Accepts `{client_msg_id: str, text: str}`, both
+    filled, each holding characters of every Unicode general category but the controls (`Cc`)
+    and the surrogates (`Cs`), and of the controls the tab, the line feed and the carriage
+    return; a message holding any other is refused with `422`, so no character refused by a
+    store (U+0000, a lone surrogate) reaches an event. Signals
     a typing indicator on `LiveRelay` (`channel = f"chat:{customer_id}"`; the page shows the
     customer's own message on send), then publishes `customer.ChatCustomerSent` with principal-scoped
     `id = derived_id("ChatChannel", f"{customer_id}:{client_msg_id}", "customer.ChatCustomerSent", 0)`,
@@ -148,7 +152,8 @@ message of a known customer is one conversation turn.
     id generated from the id of the event carrying it, so a second customer's message under
     the same id is refused at every commit.
   - `WS /ws/chat?web_account_id=...`: Subscribes to `LiveRelay` channel `f"chat:{customer_id}"` and
-    accepts inbound JSON frames with the same `{client_msg_id, text}` contract as `POST`.
+    accepts inbound JSON frames with the same `{client_msg_id, text}` contract as `POST`; a
+    frame refused by it closes the socket with `1007`.
 * **Broker subscriptions:** `customer.ChatFrontDeskSent` -> publishes the signal `{seq}` onto
   `LiveRelay` channel `f"chat:{customer_id}"`. A relay payload never carries the text: every
   `ChatChannel` replica holding a socket of that customer reads the stored message through
@@ -166,10 +171,14 @@ message of a known customer is one conversation turn.
   (`run`): a row of the kind `run` is sent on no route and in no frame, and a row of no kind,
   or of a kind in neither list, raises, so a kind added later is never hidden in silence. The
   channel imports no class of the Front Desk's, so its table is a second copy of the Front
-  Desk's table of kinds, kept by hand.
+  Desk's table of kinds, kept by hand. The frame's values are validated where it is built:
+  `desk` is a `Desk`, `request` a `RequestSent`, their pair one of `SENT_TO`, and
+  `quoted_from` a `Desk` or None, and a row holding any other value raises, so the page's
+  tables hold a row for each value of a frame and the page holds no default.
 * **The page:** One function places an entry among the others by its `seq`, and the element of
   each entry is chosen from its `kind` alone, one element for each of the three kinds: the
-  customer's words, the front desk's words, and a record. Each part of a record is an element
+  customer's words, the front desk's words, and a record. A frame of any other kind is logged
+  to the browser's console, by its kind, and not shown. Each part of a record is an element
   of its own, and a quoted part stands in an element marked by its `quoted_from`, under the
   page's label for its source ("From the booking desk"). Under the front desk's words, the page
   writes one marker for each `sent` item, worded from the page's table by the item's `desk` and
@@ -191,8 +200,8 @@ message of a known customer is one conversation turn.
 +
 The values of `desk` and `request`, and the desk of each request (`SENT_TO`), are declared in
 the customer context's contracts (`travel_agency/events/customer.py`), read by the Front Desk
-for its `sent` items and by the channel's tests for the page's table, so the table holds one row
-for each pair set by the Front Desk.
+for its `sent` items, by the channel for its frame, and by the channel's tests for the page's
+table, so the table holds one row for each pair set by the Front Desk.
 * **What it reads of the Front Desk's states:** `Customer` and `Message` are declared in the
   Front Desk's package (`front_desk/customer.py` and `front_desk/messages.py`), and the stored
   states are the Front Desk's. `ChatChannel` reads both through `StateView` as plain values
@@ -390,7 +399,13 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   work on the Front Desk's consumer until the event succeeds or, with `max_attempts` set, is
   parked (`05_data_consistency_and_state_model.adoc` states the cost); the in-memory broker
   does not deliver a raised activation again. The customer's message is already stored by then
-  (Two activations per message, below), so a failed turn loses no message.
+  (Two activations per message, below), so a failed turn loses no message. A request the
+  route refuses for the request itself (LiteLLM's `BadRequestError` and its kinds, raised
+  with no fallback configured) is no such failure: the turn ends as a turn at the limit does,
+  with the record of the turn failed, and stores no `run` entry. The message refused stays in
+  the window of the customer's next turns, among the eight messages before their own, and a
+  route refusing it for its size refuses those turns too, each ending the same way, until the
+  message leaves the window.
 * **One activator:** `components/front_desk/app.py` carries one `eda.attach` line. It declares
   `eda.state(Customer, key="customer_id", read_only=False)` over
   `StateStore(table="customers", client_name="FrontDesk")` (`STATE_STORE_SCHEMA=customer`), and
@@ -437,8 +452,14 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
 * **What a model turn answers and reads:** A turn answers every message of the customer not
   yet answered, in one reply: each message above the `Customer`'s answered mark
   (`answered_seq`), up to the newest stored when the turn runs. Its commit sets the mark to
-  that newest message, with the turn's entries, at the limit of model requests too, where the
-  record of the turn failed answers its messages. The activation of a message at or below the
+  that newest message, with the turn's entries, at the limit of model requests too, and where
+  the model's route refuses a request of the turn as a request, where the record of the turn
+  failed answers its messages. Such a refusal is known by LiteLLM's typed error
+  (`BadRequestError` and its kinds, a context window exceeded and a content policy among them),
+  never by its text, and the same request would be refused on every delivery; an outage, a
+  rate limit, a timeout, or any other error raises, and the event is delivered again. With a
+  fallback model set, LiteLLM raises a plain exception once every model has failed, so a
+  refusal is delivered again too (`05_data_consistency_and_state_model.adoc`). The activation of a message at or below the
   mark answers `Nothing`: no model call, no row, and no event, since an earlier turn answered
   it. So the oldest unanswered message's activation normally runs the turn, and the
   activations of the messages answered with it answer nothing; where the oldest message's
@@ -475,16 +496,23 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
     each with its text beside its calls, every call by its name and with its arguments as
     given, followed by the answers stored with them; and an `agent` entry as the model's own
     words. No call is rebuilt from a request's fields. The answers kept are those of the six
-    staging tools and the two selection tools, named in one list of the agent's (`KEPT`); the
-    answer of any other tool, a read (`get_trip`, `list_customer_trips`, `lookup_agency_faq`,
-    and `read_earlier_messages`) or a tool added later and named nowhere, is not kept, and
-    the view shows a stub in its place, so no trip's data is copied into the customer's schema
-    and no stale read answers a later turn. A record of a choice written from a call of
+    staging tools and the two selection tools, named in one list of the agent's (`KEPT`), and
+    the reads (`get_trip`, `list_customer_trips`, `lookup_agency_faq`, and
+    `read_earlier_messages`) are named in a second list (`READS`). Every tool offered stands in
+    exactly one of the two, and a call of a tool named in neither raises, so a tool added later
+    is classed when it is added. Each call stored names its tool's class (`tool_class`, `kept`
+    or `read`), set from the two lists as the call is stored, and the view reads the class from
+    that field alone: a kept call holds its answer, and a read's answer is not kept, the view
+    showing a stub in its place, so no trip's data is copied into the customer's schema and no
+    stale read answers a later turn. A call sent back for a name of no tool holds no class. A record of a choice written from a call of
     `propose_selection` or `confirm_selection` is shown in that call's answer, beside the
     answer stored, from the next turn on, and nowhere else, so the model reads the text shown
     to the customer. Each change of the pending selection, and the choice held at the turn's
-    end, carries the provider's id of the call making it, so the link from a record to its
-    call is a field and never an order. A call whose request was replaced by a later call of its turn (a second
+    end, carries the id of the call making it, so the link from a record to its call is a field
+    and never an order. The id is generated by the Front Desk's model as each call arrives, from
+    the call's place among the calls of the run's history, and never taken from the provider, so
+    a provider repeating an id, or giving none, joins no answer, record or replacement to
+    another call. A call whose request was replaced by a later call of its turn (a second
     `change_trip` for the same trip, or a second `propose_selection`) is shown with its stored
     answer and one added field naming the later call, so the model does not read a replaced
     request as sent.
@@ -508,7 +536,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
     its desk's update. No entry is moved and none is marked.
   - *A call no route takes again.* A call of a name no longer offered, and a call whose stored
     arguments are no JSON object, are each shown as a stub: a call of `call_not_replayed`
-    naming the call made, its result the answer stored. A route may refuse a past call of a
+    naming the call made, its result the answer shown for any call, the records written from
+    it and the later call replacing it included. A route may refuse a past call of a
     tool not offered, and `ollama_chat/` parses a past call's arguments as JSON.
   - *Ids.* Each call's id is generated from the entry's `seq` and the call's position, so a
     turn run again on an unchanged log sends the same request, byte for byte.
@@ -1277,7 +1306,12 @@ the rejection (`change_trip` or `take_suggestion`) answers in the same fields, w
 rejection staged and the part not sent, and the model tells the customer, from that answer,
 which part to say again once the Booking agent has answered. A rejection after the change
 answers with the change staged and no part not sent: the change brings new options already,
-so the rejection is needed no more, and nothing is left to say again.
+so the rejection is needed no more, and nothing is left to say again; so does a second
+rejection of the trip. The rule is held in one place, where a tool stages a request on the
+turn, by one table of what a later call for a trip does after the first, by the kinds of the
+two requests: a change after a change joins it, and every other pair of a change, a suggestion
+taken and a rejection stages nothing. A selection sent and a support request are under other
+rules and outside the table.
 
 A change, a rejection, and a suggestion taken alter no commitment, so their tools send the
 request directly. `OptionSelectionRequested` is the only booking request under the rule of two messages.
@@ -1285,7 +1319,8 @@ request directly. `OptionSelectionRequested` is the only booking request under t
 *Records.* A record, an entry of kind `record`, is written by code for three things alone,
 each from the real object and never from words: the pending choice (the choice awaiting, the
 choice sent, and the choice no longer awaiting), a fact of another desk told when no turn
-runs, and a turn at the limit of model requests. A record exists exactly where its type says,
+runs, and a turn at the limit of model requests or refused by the model's route as a request. A
+record exists exactly where its type says,
 and the Front Desk's tests check this over every writer of records:
 
 [cols="1,3,2", options="header"]
@@ -1315,7 +1350,8 @@ and the Front Desk's tests check this over every writer of records:
   the cause as a field
 
 | `turn_failed`
-| a turn ended at the limit of model requests
+| a turn ended at the limit of model requests, or by a request refused by the model's route
+  as a request
 | no event
 |===
 
@@ -1678,7 +1714,9 @@ of that event, and it keeps three of the event's attributes: its content, its `t
 correlation id. A message of the Front Desk holds the correlation id of the fact that caused
 it, for tracing; the lookup reads inbound messages only. With no such message (a
 trip opened by a script, or a request sent by `WebPortal`), the Front Desk answers nothing: the
-seeded customers exist, so the `Customer` loads, and the activation ends with `eda.Nothing`. A
+seeded customers exist, so the `Customer` loads, and the activation ends with `eda.Nothing`.
+In Chapter 4 a fact of a workflow started on email or SMS, Chapter 5's two channels, ends with
+`eda.Nothing` too, each channel named; a channel named nowhere raises. A
 fact naming a customer that does not exist is parked by the activator. The facts of items 3 and
 4 below have channels of their own and are told without the lookup. Notification names in the
 matrix are the facts as their owning contexts publish them.

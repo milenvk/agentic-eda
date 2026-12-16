@@ -122,6 +122,17 @@ class Child(BaseModel):
         return self
 
 
+def require_an_adult_for_each_held_infant(adults: int, children: list[Child]) -> None:
+    """The rule on held infants: an adult holds one infant at most.
+
+    Raises ``ValueError`` where more children are held, with no seat of their own, than there
+    are adults.
+    """
+    held = sum(1 for child in children if not child.own_seat)
+    if held > adults:
+        raise ValueError("an adult holds one infant at most")
+
+
 Wanted = Annotated[FlightsWanted | StayWanted, Field(discriminator="kind")]
 
 
@@ -190,9 +201,7 @@ class PlanRequested(EventContract):
 
     @model_validator(mode="after")
     def _every_held_infant_has_an_adult(self):
-        held = sum(1 for child in self.children if not child.own_seat)
-        if held > self.adults:
-            raise ValueError("an adult holds one infant at most")
+        require_an_adult_for_each_held_infant(self.adults, self.children)
         return self
 
 

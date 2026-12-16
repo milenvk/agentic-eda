@@ -197,6 +197,14 @@ def test_a_journey_may_start_earlier_or_later_and_never_a_negative_number_of_day
         PlanRequested.model_validate(flying(days_before=-1))
 
 
+def test_the_rule_on_held_infants_allows_one_infant_without_a_seat_for_each_adult():
+    held, seated = planning.Child(age=1, own_seat=False), planning.Child(age=1, own_seat=True)
+    planning.require_an_adult_for_each_held_infant(2, [held, held, seated])
+    planning.require_an_adult_for_each_held_infant(1, [held, seated, seated])
+    with pytest.raises(ValueError, match="an adult holds one infant at most"):
+        planning.require_an_adult_for_each_held_infant(1, [held, held])
+
+
 def test_an_infant_has_a_seat_or_is_held_and_an_older_child_always_has_a_seat():
     def party(adults: int, *children: tuple[int, bool]) -> dict:
         ages = [{"age": age, "own_seat": own_seat} for age, own_seat in children]

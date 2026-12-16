@@ -16,11 +16,13 @@ The repository holds three packages. The line between the first two is the line 
 what any agentic event-driven application needs and what only a travel agency needs.
 
 * **`agentic_eda`, the library** (`lib/agentic_eda/`, distributed as `agentic-eda`). Built
-  through ch 3: the `EventBroker` port (`broker.py`, with `WireEvent`, `PARTITION_KEY`, and
+  through ch 3: the `EventBroker` port (`broker.py`, with `WireEvent`, `PARTITION_KEY`,
+  `filled`, the one definition of a published event's defaults for every adapter, and
   the two exceptions an adapter treats specially, `PortFailure` and `PoisonPill`), its Kafka
   adapter and its in-memory adapter for tests, the per-key lanes, `connect`, `envelope` (the
   `ContextAttributes` imported by both the port and the contracts, so neither imports the
-  other), the `@event` machinery (`contracts.py`: `EventContract`, `Nothing`, `data_of`,
+  other, with the rule of an effect's `correlationid` and `causationid`, `correlation_of` and
+  `caused_by`, and `IDENTITY_TOKEN`, the name of the credential kept inside the boundary), the `@event` machinery (`contracts.py`: `EventContract`, `Nothing`, `data_of`,
   `key_of`, `meanings_of`), `publishing` (`publish_fact`, `derived_id`), the `StateStore`
   port (`state.py`, with `StaleVersion` and `Refused`, the exception a state's operation
   refuses with) and its PostgreSQL and in-memory adapters, the `Journal` and `StateView`
@@ -898,7 +900,13 @@ model an adapter concern. The activator owns five things.
    carries none, so a workflow starts at the first event without a label), `causationid`
    the inbound event's id, `promptversion` and `modelversion` from
    configuration (ch 10). Returning from the activation acknowledges. Every outbound event
-   passes through this one path, so the outbound boundary is one function. The activator
+   passes through this one path, so the outbound boundary is one function. The ids are known
+   before the publish: `eda.activation().ids_of(facts)` gives the id of each fact answered
+   next, in that order, after the facts already published or answered, through the function
+   deriving the activator's own, so a state committed before the publish can name the events
+   published after it. The `correlationid` and `causationid` come from `caused_by` in
+   `envelope.py`, shared with the receive report, and a `correlationid` carried empty stays
+   empty. The activator
    sets the activation in a context variable before it invokes the agent, which asyncio
    carries into every task a framework spawns and into a worker thread, and that is how
    anything publishing from inside the activation, a publish tool or code, finds the inbound

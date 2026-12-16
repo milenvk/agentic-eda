@@ -17,7 +17,10 @@ Conversational Tools 1 to 5, 9 and 12):
   what is wrong.
 """
 
+import ast
 import json
+import pathlib
+import typing
 
 import pytest
 import scripted
@@ -341,8 +344,28 @@ async def test_the_faq_says_so_for_the_topic_of_none_of_its_entries(talking):
 
 
 def test_the_faq_holds_one_entry_a_topic_and_each_entry_differs():
-    assert list(agent.FAQ) == list(TOPICS)
-    assert len(set(agent.FAQ.values())) == len(TOPICS)
+    """Every topic of the tool's parameter has its entry, `none` the entry of no topic, and the
+    entry is read by its topic, with no default."""
+    assert list(agent.FAQ) == list(typing.get_args(agent.Topic)) == [*TOPICS, "none"]
+    assert agent.FAQ["none"] == NO_ENTRY
+    assert len(set(agent.FAQ.values())) == len(TOPICS) + 1
+
+
+def test_every_read_of_a_trip_goes_through_one_function_of_its_refusals():
+    """The refusals of a read of `TripsView` (not answered in time, not read, not found) are
+    written once: `trips.read` is called by one function of the agent's alone."""
+    tree = ast.parse(pathlib.Path(agent.__file__).read_text())
+    callers = {
+        function.name
+        for function in ast.walk(tree)
+        if isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef))
+        for node in ast.walk(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "read"
+        and getattr(node.func.value, "id", None) == "trips"
+    }
+    assert callers == {"read_of"}
 
 
 def test_the_faq_takes_its_topic_from_an_enum_of_its_entries_and_none_and_no_words():

@@ -6,9 +6,7 @@ consumer groups, and offset commits. No component imports aiokafka.
 
 import asyncio
 import logging
-import uuid
 from collections.abc import Awaitable, Callable, Iterable
-from datetime import datetime, timezone
 from functools import partial
 
 from aiokafka import AIOKafkaConsumer, AIOKafkaProducer
@@ -19,7 +17,7 @@ from cloudevents.core.bindings import kafka
 from cloudevents.core.v1.event import CloudEvent
 
 from . import reports
-from .broker import EventHandler, PoisonPill, PortFailure, WireEvent, handlers_for
+from .broker import EventHandler, PoisonPill, PortFailure, WireEvent, filled, handlers_for
 from .console import format_event
 from .lanes import Attempts, Lanes, Watermark
 
@@ -52,6 +50,21 @@ def encode(event: WireEvent) -> kafka.KafkaMessage:
     # writes the RFC 3339 string itself.
     attributes = event.model_dump(exclude={"data"}, exclude_none=True)
     return kafka.to_structured_event(CloudEvent(attributes, event.data))
+
+
+def _record_of(event: WireEvent) -> dict:
+    """The producer's arguments for one event: its topic, value, key and headers.
+
+    The codec takes the record key from the partition key: events sharing one land on one
+    partition, and the broker keeps a partition in order.
+    """
+    message = encode(event)
+    return {
+        "topic": topic_for(event.type),
+        "value": message.value,
+        "key": message.key.encode() if isinstance(message.key, str) else message.key,
+        "headers": list(message.headers.items()),
+    }
 
 
 def decode(record: ConsumerRecord) -> WireEvent:
@@ -185,25 +198,8 @@ class KafkaEventBroker:
         id: str | None = None,
         attributes: dict[str, str] | None = None,
     ) -> WireEvent:
-        attributes = dict(attributes or {})
-        attributes.setdefault("time", datetime.now(timezone.utc).isoformat())
-        attributes.setdefault("datacontenttype", "application/json")
-        event = WireEvent(
-            id=id or str(uuid.uuid4()),
-            type=event_type,
-            source=source,
-            data=data,
-            **attributes,
-        )
-        # The codec takes the record key from the partition key: events sharing one
-        # land on one partition, and the broker keeps a partition in order.
-        message = encode(event)
-        await self._producer.send_and_wait(
-            topic_for(event.type),
-            message.value,
-            key=message.key.encode() if isinstance(message.key, str) else message.key,
-            headers=list(message.headers.items()),
-        )
+        event = filled(event_type, source, data, id, attributes)
+        await self._producer.send_and_wait(**_record_of(event))
         log.info("\n%s", format_event("PUBLISHED", event))
         return event
 
@@ -340,13 +336,7 @@ class KafkaEventBroker:
 
     async def _send_unawaited(self, event: WireEvent) -> asyncio.Future:
         """Queue one event on the producer, with no card, and return its pending delivery."""
-        message = encode(event)
-        return await self._producer.send(
-            topic_for(event.type),
-            message.value,
-            key=message.key.encode() if isinstance(message.key, str) else message.key,
-            headers=list(message.headers.items()),
-        )
+        return await self._producer.send(**_record_of(event))
 
     async def _park(self, record: ConsumerRecord, error: Exception, attempts: int) -> None:
         """Dead-letter a record that will not be handled, or acknowledge it where there is no cap.

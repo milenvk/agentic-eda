@@ -1,6 +1,7 @@
 // A stand-in for the browser around the chat page's script, run in V8 by the tests (`browser.py`):
 // elements with a class, a text, children and a `dataset`, the page's own elements by their ids,
-// the script's three forms of selector, and a WebSocket and `fetch` recorded, never connected.
+// the script's three forms of selector, a WebSocket and `fetch` recorded, never connected, and a
+// console recorded.
 // A selector of any other form throws, so a change of the script fails here, loudly, instead of
 // matching nothing.
 
@@ -148,6 +149,12 @@ function fetch(url) {
   fetched.push(url);
   return new Promise(() => {});
 }
+
+// Every line written to the console by the page, as its method's name and its text.
+const logged = [];
+globalThis.console = Object.fromEntries(
+  ["log", "info", "warn", "error"].map((method) => [method, (...words) => logged.push([method, words.join(" ")])]),
+);
 
 // A frame arriving on the page's latest socket, as a browser hands it to `onmessage`.
 function arrive(data) {

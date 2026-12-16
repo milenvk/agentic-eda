@@ -73,8 +73,8 @@ async def name_annas_trip(
         return False
     seqs = {e.data["seq"] for e in heard.of_run(types.CHAT_FRONT_DESK_SENT)}
     for entry in await chat.messages():
-        if entry["seq"] in seqs and (text := shown(entry)) is not None:
-            print(f"\n{text}", flush=True)
+        if entry["seq"] in seqs:
+            print(f"\n{shown(entry)}", flush=True)
     sent = await heard.until(lambda: heard.of_run(*TO_BOOKING) or None, grace)
     if sent:
         named = ", ".join(event.type for event in sent)

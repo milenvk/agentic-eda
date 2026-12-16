@@ -43,7 +43,7 @@ from string import Template
 
 import days
 import litellm
-from web_chat import ANNA, TICK, Heard, WebChat, generated_id, hang_up, said, shown
+from web_chat import ANNA, TICK, TYPING, Heard, WebChat, generated_id, hang_up, said, shown
 
 from agentic_eda import console
 from agentic_eda.connect import event_broker
@@ -325,8 +325,8 @@ class Conversation:
             arrived = [getting.result()]
             while not frames.empty():
                 arrived.append(frames.get_nowait())
-            # No typing signal, and no entry of a kind not shown.
-            told = [text for text in map(shown, arrived) if text is not None]
+            # The typing frame holds no entry.
+            told = [shown(frame) for frame in arrived if frame != TYPING]
             if not told:
                 continue
             for text in told:

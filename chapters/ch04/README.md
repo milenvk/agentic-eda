@@ -353,6 +353,12 @@ no token record. Chapter 11 weighs cost and time against each other.
 - **A model call that fails holds the Front Desk's new work.** After its retries and its
   fallback model, the activation fails and the event is delivered again, and the customers'
   messages behind it wait until it succeeds. The message is stored first, so none is lost.
+  A request refused by the model's route for the request itself, such as a message too long
+  for the model's context, is not delivered again where no fallback model is set: the turn
+  ends with the agency's note asking the customer to say the message again, and the Front Desk
+  logs `the route refused a request of the turn as a request: BadRequestError` (or one of its
+  kinds). The message stays in the history of the customer's next turns, eight messages of the
+  customer long, and each of those turns may be refused the same way until it leaves.
 - **Ideas for a trip, and support,** are requested by the Front Desk and answered by nothing
   yet: the components answering them are not built in this chapter.
 - **One budget over several chosen items, one of them new,** is stated in a later message: a

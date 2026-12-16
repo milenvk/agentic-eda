@@ -4,15 +4,19 @@ Four routes: the page; a customer's stored entries; a customer's message, posted
 socket, which carries a customer's messages in and the Front Desk's entries out. A customer's
 message becomes the event `customer.ChatCustomerSent`, keyed by the customer, under an id
 generated from the customer and the page's `client_msg_id`, so a message posted twice is one
-event. An entry of the Front Desk reaches the socket in two steps: the replica receiving its
-`customer.ChatFrontDeskSent` signals the entry's `seq` on the relay, and every replica holding
-a socket of that customer reads the stored row and sends the entry's frame.
+event. A message holding a character outside the allowed ones (`ALLOWED_CATEGORIES`,
+`ALLOWED_CONTROLS`) is refused, with 422 on the route and 1007 on the socket, so no character
+refused by a store reaches an event. An entry of the Front Desk reaches the socket in two
+steps: the replica receiving its `customer.ChatFrontDeskSent` signals the entry's `seq` on the
+relay, and every replica holding a socket of that customer reads the stored row and sends the
+entry's frame.
 
 The frame is one shape on the socket and on the stored-messages route, built by `entry` from
 the row's fields: `{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items,
 and no event type and no event id, since the chat shows no events. A row of a hidden kind, a
 turn's calls, is sent on no route, and a row of no kind or of a kind in neither table raises
-(`SHOWN`, `HIDDEN`). The channel reads the Front Desk's tables `customers` and `messages`
+(`SHOWN`, `HIDDEN`), as does a row naming a desk, a request or a source outside the customer
+context's contracts. The channel reads the Front Desk's tables `customers` and `messages`
 through `StateView`, as plain values, and only the fields named for it: of a customer,
 `customer_id` and `web_account_id`; of a message, `seq`, `kind`, `content`, a record's `parts`,
 and of each `sent` item its `desk`, `request` and `reference`. It imports no class of the Front Desk, calls no model, and reads no
@@ -20,23 +24,33 @@ trip.
 """
 
 import asyncio
+import json
 import logging
 import os
+import unicodedata
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Literal
+from typing import Annotated, Literal, get_args
 
 from agentic_eda import connect, console
 from agentic_eda.broker import EventBroker, PoisonPill, WireEvent
 from agentic_eda.delivery import delivering
 from agentic_eda.publishing import derived_id, publish_fact
 from agentic_eda.state_view import StateView
-from fastapi import FastAPI, HTTPException, Query, WebSocket, status
-from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field, ValidationError
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, status
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, Response
+from pydantic import AfterValidator, BaseModel, Field, ValidationError, model_validator
 from starlette.websockets import WebSocketState
 from travel_agency.event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
-from travel_agency.events.customer import ChatCustomerSent, ChatFrontDeskSent
+from travel_agency.events.customer import (
+    SENT_TO,
+    ChatCustomerSent,
+    ChatFrontDeskSent,
+    Desk,
+    RequestSent,
+)
 
 from . import page
 from .live_relay import LiveRelay
@@ -79,11 +93,44 @@ def channel(customer_id: int) -> str:
     return f"chat:{customer_id}"
 
 
-class Sent(BaseModel):
-    """A customer's message from the page, posted or sent as a frame on the socket."""
+# The characters of a customer's message: those of every Unicode general category but the
+# controls (Cc) and the surrogates (Cs), and of the controls the tab, the line feed and the
+# carriage return. A store refuses U+0000 and a lone surrogate, and no other control belongs in
+# words typed by a customer. An unassigned code point (Cn) is allowed, so an emoji newer than
+# Python's Unicode tables is held.
+ALLOWED_CATEGORIES = frozenset(
+    {
+        *("Lu", "Ll", "Lt", "Lm", "Lo"),  # letters
+        *("Mn", "Mc", "Me"),  # marks
+        *("Nd", "Nl", "No"),  # numbers
+        *("Pc", "Pd", "Ps", "Pe", "Pi", "Pf", "Po"),  # punctuation
+        *("Sm", "Sc", "Sk", "So"),  # symbols
+        *("Zs", "Zl", "Zp"),  # separators
+        *("Cf", "Co", "Cn"),  # format characters, private use, and unassigned code points
+    }
+)
+ALLOWED_CONTROLS = frozenset("\t\n\r")
 
-    client_msg_id: str = Field(min_length=1)
-    text: str = Field(min_length=1)
+
+def allowed_characters(value: str) -> str:
+    """The value, if each of its characters is allowed in a message; else a refusal naming the
+    first character refused."""
+    for character in value:
+        category = unicodedata.category(character)
+        if category not in ALLOWED_CATEGORIES and character not in ALLOWED_CONTROLS:
+            raise ValueError(f"U+{ord(character):04X}, of the category {category}, is not allowed")
+    return value
+
+
+Typed = Annotated[str, Field(min_length=1), AfterValidator(allowed_characters)]
+
+
+class Sent(BaseModel):
+    """A customer's message from the page, posted or sent as a frame on the socket: both fields
+    filled, and each holding allowed characters alone."""
+
+    client_msg_id: Typed
+    text: Typed
 
 
 class Posted(BaseModel):
@@ -93,19 +140,36 @@ class Posted(BaseModel):
 
 
 class Part(BaseModel):
-    """One part of a record's text: code's own, or a free text of a desk, named by `quoted_from`."""
+    """One part of a record's text: code's own, or a free text of a desk, named by `quoted_from`,
+    one of the desks of the contracts, each with its label on the page."""
 
     text: str
-    quoted_from: str | None = None
+    quoted_from: Desk | None = None
 
 
 class SentItem(BaseModel):
     """A request sent by the turn of an `agent` entry, by its fields alone: the page writes its
-    marker from them. The request's event is not shown."""
+    marker from them. The request's event is not shown. The pair of `desk` and `request` is one
+    set by the Front Desk (`SENT_TO`), each with its row in the page's table of markers."""
 
-    desk: str
-    request: str
+    desk: Desk
+    request: RequestSent
     reference: str | None = None
+
+    @model_validator(mode="after")
+    def set_by_the_front_desk(self) -> "SentItem":
+        if SENT_TO[self.request] != self.desk:
+            raise ValueError(f"the request {self.request} is sent to the {SENT_TO[self.request]}")
+        return self
+
+
+# The kinds of the Front Desk's entries, as the channel shows them: each shown kind has its own
+# element on the page, and a turn's calls are hidden from the customer. The channel imports no
+# class of the Front Desk's, so this is a second copy of its table of kinds (`PLACEMENTS`, in
+# `front_desk/messages.py`), kept by hand: a kind in neither list raises.
+Shown = Literal["customer", "agent", "record"]
+SHOWN = frozenset(get_args(Shown))
+HIDDEN = frozenset({"run"})
 
 
 class Entry(BaseModel):
@@ -113,7 +177,7 @@ class Entry(BaseModel):
     of the stored-messages route."""
 
     seq: int
-    kind: Literal["customer", "agent", "record"]
+    kind: Shown
     text: str
     parts: list[Part] | None = None
     sent: list[SentItem] | None = None
@@ -123,18 +187,11 @@ class Messages(BaseModel):
     messages: list[Entry]
 
 
-# The kinds of the Front Desk's entries, as the channel shows them: each shown kind has its own
-# element on the page, and a turn's calls are hidden from the customer. The channel imports no
-# class of the Front Desk's, so this is a second copy of its table of kinds (`PLACEMENTS`, in
-# `front_desk/messages.py`), kept by hand: a kind in neither list raises.
-SHOWN = frozenset({"customer", "agent", "record"})
-HIDDEN = frozenset({"run"})
-
-
 def entry(row: dict) -> Entry | None:
     """The entry of a stored row, from its fields; None for a row of a hidden kind. A row of no
     kind, or of a kind in neither table, raises: an earlier volume is started anew, and a kind
-    added later is never hidden in silence."""
+    added later is never hidden in silence. A desk, a request or a source outside the contracts
+    raises too (`SentItem`, `Part`), so the page's tables hold a row for each value of a frame."""
     kind = row.get("kind")
     if kind in HIDDEN:
         return None
@@ -260,6 +317,14 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="ChatChannel", lifespan=lifespan)
+
+
+@app.exception_handler(RequestValidationError)
+async def refused(request: Request, invalid: RequestValidationError) -> Response:
+    """A request refused: 422, with its errors written in ASCII alone, since an error echoes the
+    input, and a lone surrogate in it has no UTF-8 form."""
+    errors = json.dumps({"detail": jsonable_encoder(invalid.errors())}, ensure_ascii=True)
+    return Response(errors, status_code=422, media_type="application/json")
 
 
 async def customer_of(web_account_id: str) -> int:

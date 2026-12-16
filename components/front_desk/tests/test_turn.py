@@ -42,6 +42,7 @@ import json
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 
+import litellm
 import pytest
 import scripted
 from agentic_eda.publishing import derived_id, publish_fact
@@ -1043,15 +1044,9 @@ async def test_at_the_limit_the_runs_usage_sums_the_providers_tokens_and_a_reque
 async def test_a_turn_ending_in_words_holds_its_runs_new_messages_and_its_usage(
     talking, monkeypatch
 ):
+    """The run's new messages are its own: the response holding the call, the call's answer,
+    and the response of words, and nothing of the history sent."""
     ran = kept_runs(monkeypatch)
-    results = []
-    run_of = agent.front_desk.run
-
-    async def keeping(*args, **kwargs):
-        results.append(await run_of(*args, **kwargs))
-        return results[-1]
-
-    monkeypatch.setattr(agent.front_desk, "run", keeping)
     scripted.script(
         scripted.answers(call("lookup_agency_faq", topic="fees"), last_contains=["Fees?"]),
         scripted.says("None.", times=None),
@@ -1059,9 +1054,94 @@ async def test_a_turn_ending_in_words_holds_its_runs_new_messages_and_its_usage(
     await talking.say(ANNA, "Fees?", "chat-1")
     await talking.settled()
 
-    ((run,), (result,)) = (ran, results)
-    assert (run.at_limit, run.words, run.usage.requests) == (False, "None.", 2)
-    assert run.new == result.new_messages()
+    (run,) = ran
+    assert (run.at_limit, run.refused, run.words, run.usage.requests) == (False, None, "None.", 2)
+    assert [type(message) for message in run.new] == [ModelResponse, ModelRequest, ModelResponse]
+    (made,) = parts_of(run.new, ModelResponse, ToolCallPart)
+    (answer,) = parts_of(run.new, ModelRequest, ToolReturnPart)
+    assert (made.tool_name, answer.tool_call_id) == ("lookup_agency_faq", made.tool_call_id)
+
+
+@pytest.mark.parametrize("history", ["a backlog", "words then a fact"])
+async def test_a_turn_at_the_limit_holds_every_call_of_its_run_after_a_history_joined(
+    talking, monkeypatch, history
+):
+    """PydanticAI joins neighbouring requests of a history, two messages of the customer, or a
+    fact's result and the next message: the run's new messages are its own all the same, each
+    of its ten calls among them."""
+    ran = kept_runs(monkeypatch)
+    limit = scripted.answers(call("lookup_agency_faq", topic="fees"), times=None)
+    if history == "a backlog":
+        scripted.script(limit)
+        await talking.say(ANNA, "First.", "chat-1")
+        await talking.say(ANNA, "Second.", "chat-2")
+    else:
+        scripted.script(scripted.says("Hello.", last_contains=["Hi."]))
+        await talking.say(ANNA, "Hi.", "chat-0")
+        await talking.settled()
+        await talking.tell(fact_of_a_trip_opened(), "fact-1", correlation="chat-0")
+        await talking.settled()
+        scripted.script(limit)
+        await talking.say(ANNA, "Go on.", "chat-1")
+    await talking.settled()
+
+    run = ran[-1]
+    assert run.at_limit
+    made = parts_of(run.new, ModelResponse, ToolCallPart)
+    assert [part.tool_name for part in made] == ["lookup_agency_faq"] * agent.REQUESTS
+    answers = parts_of(run.new, ModelRequest, ToolReturnPart)
+    assert [part.tool_call_id for part in answers] == [part.tool_call_id for part in made]
+
+
+@pytest.mark.parametrize("provider_id", ["call_1", None])
+async def test_two_calls_under_one_providers_id_each_keep_their_answer_records_and_replacement(
+    talking, trips, monkeypatch, provider_id
+):
+    """Two calls of `propose_selection` in two responses, under one id of the provider's or
+    none: each call of the `run` entry holds its own answer, the second alone the record of the
+    choice awaiting, and the first alone the field naming the second as its replacement."""
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, [option(1, the_picks()),
+                                                                option(2, the_picks())])]))  # fmt: skip
+    chosen = [
+        completion_calling("propose_selection", {"proposal_reference": f"{REFERENCE}-1",
+                                                 "rank": rank}, provider_id)
+        for rank in (1, 2)
+    ]  # fmt: skip
+    answered = iter([*chosen, said("Option 2, then?")])
+
+    async def acompletion(**arguments):
+        return next(answered)
+
+    monkeypatch.setattr(model.litellm, "acompletion", acompletion)
+    await talking.say(ANNA, "Option 1, no, option 2.", "chat-1")
+    await talking.settled()
+
+    rows = talking.messages(ANNA)
+    (made,) = [m for m in rows if m["kind"] == "run"]
+    first, second = [each for step in made["steps"] for each in step["calls"]]
+    (awaiting,) = [m for m in rows if m.get("record_type") == "choice_awaiting"]
+    assert (first["answer"]["rank"], second["answer"]["rank"]) == (1, 2)
+    written = [m["seq"] for m in rows if m["kind"] == "record"]  # the choices ended, awaiting
+    assert awaiting["seq"] in written
+    assert (first["records"], second["records"]) == ([], written)
+    assert (first["replaced_by"], second["replaced_by"]) == (2, None)
+
+
+def completion_calling(name: str, arguments: dict, id: str | None) -> SimpleNamespace:
+    """A completion as LiteLLM returns one, holding one call under the provider's id given."""
+    made = SimpleNamespace(name=name, arguments=json.dumps(arguments))
+    message = SimpleNamespace(content=None, tool_calls=[SimpleNamespace(id=id, function=made)])
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=None, _hidden_params={}, model=None
+    )
+
+
+def said(text: str) -> SimpleNamespace:
+    """A completion as LiteLLM returns one, holding words alone."""
+    message = SimpleNamespace(content=text, tool_calls=None)
+    return SimpleNamespace(
+        choices=[SimpleNamespace(message=message)], usage=None, _hidden_params={}, model=None
+    )
 
 
 # --- a turn run again after its commit is refused (No lost update)
@@ -1221,6 +1301,97 @@ async def test_after_a_turn_reading_a_trip_its_run_entry_holds_none_of_the_trips
 
 
 # --- a model call that raises
+
+# The route's typed refusals of a request as a request: a bad request, and two of its kinds.
+REFUSALS = [
+    litellm.BadRequestError(message="refused", model="m", llm_provider="openai"),
+    litellm.ContextWindowExceededError(message="too long", model="m", llm_provider="openai"),
+    litellm.ContentPolicyViolationError(message="policy", model="m", llm_provider="openai"),
+]
+
+# The failures of a route that is down, busy or slow: the request itself may be sound.
+OUTAGES = [
+    litellm.InternalServerError(message="down", model="m", llm_provider="openai"),
+    litellm.APIConnectionError(message="unreachable", model="m", llm_provider="openai"),
+    litellm.RateLimitError(message="busy", model="m", llm_provider="openai"),
+    litellm.Timeout(message="slow", model="m", llm_provider="openai"),
+]
+
+
+def refusing(monkeypatch, refusal: Exception, *before) -> None:
+    """LiteLLM's call stood in for: the completions `before` given in turn, then `refusal`
+    raised once, then words for every later request."""
+    left = list(before)
+    raised = []
+
+    async def acompletion(**arguments):
+        if left:
+            return left.pop(0)
+        if not raised:
+            raised.append(refusal)
+            raise refusal
+        return said("Answered.")
+
+    monkeypatch.setattr(model.litellm, "acompletion", acompletion)
+
+
+@pytest.mark.parametrize("refusal", REFUSALS, ids=lambda error: type(error).__name__)
+async def test_a_request_refused_as_a_request_ends_the_turn_as_failed_and_sets_the_mark(
+    talking, monkeypatch, refusal
+):
+    """The route refuses the request for the request itself, so every delivery would be
+    refused too: the turn ends as at the limit, with the record of the turn failed answering
+    the message and the mark set, and the customer's next message is answered by a turn of its
+    own."""
+    refusing(monkeypatch, refusal)
+    await talking.say(ANNA, "A message too long.", "chat-1")
+    await talking.settled()
+
+    assert talking.broker.failed == []
+    (sent,) = talking.broker.of_type(SENT)
+    assert (sent.data["text"], sent.data["kind"]) == (ONE_FAILED, "record")
+    rows = talking.messages(ANNA)
+    assert [(m["kind"], m.get("record_type")) for m in rows] == [
+        ("customer", None), ("record", "turn_failed")
+    ]  # fmt: skip
+    assert (rows[1]["answers"], rows[1]["turn"]) == ([1], 1)
+    (customer, _) = await talking.customer(ANNA)
+    assert customer["answered_seq"] == 1
+
+    await talking.say(ANNA, "Hello?", "chat-2")
+    await talking.settled()
+
+    reply = talking.messages(ANNA)[-1]
+    assert (reply["kind"], reply["content"], reply["answers"]) == ("agent", "Answered.", [3])
+
+
+async def test_a_request_refused_after_a_call_stages_nothing_and_stores_no_run(
+    talking, monkeypatch
+):
+    support = completion_calling("request_support", {"summary": "A", "details": "B"}, "c1")
+    refusing(monkeypatch, REFUSALS[0], support)
+    await talking.say(ANNA, "Help, then more.", "chat-1")
+    await talking.settled()
+
+    assert talking.broker.failed == []
+    assert talking.broker.of_type("support.SupportRequested") == []
+    assert [m["kind"] for m in talking.messages(ANNA)] == ["customer", "record"]
+
+
+@pytest.mark.parametrize("outage", OUTAGES, ids=lambda error: type(error).__name__)
+async def test_a_failure_of_the_route_fails_the_activation_and_leaves_the_mark(
+    talking, monkeypatch, outage
+):
+    refusing(monkeypatch, outage)
+    await talking.say(ANNA, "Hello?", "chat-1")
+    await talking.settled()
+
+    (received,) = talking.broker.of_type(RECEIVED)
+    ((failed, _),) = talking.broker.failed
+    assert failed.id == received.id
+    assert [m["content"] for m in talking.messages(ANNA)] == ["Hello?"]
+    (customer, _) = await talking.customer(ANNA)
+    assert customer["answered_seq"] == 0
 
 
 async def test_a_model_call_that_raises_fails_the_activation_with_the_message_still_stored(
