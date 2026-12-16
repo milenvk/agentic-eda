@@ -27,6 +27,12 @@ writing any code), and each chapter's runnable demo is in `chapters/chNN/`.
   beside the application.
   Follow them, and when a change contradicts them, update the design doc in the same
   change or stop and ask.
+- **A prompt changes as a whole.** A change to a prompt starts from a reading of the whole
+  prompt, never from the failing case alone. Where a new rule overlaps or contradicts an
+  existing one, or sits beside it as an addition, restructure the section or the whole prompt
+  instead of adding a sentence: a prompt stays simple, to the point and cohesive, with one
+  place for each rule. The chapter test gate and the component's evaluation show that the
+  change breaks nothing.
 - **Never commit.** Commits are the author's review checkpoint.
 - **Verify with the chapter test gate.** `chapters/chNN/test.sh` runs every suite inside
   its component's own image, with no host Python, no `.env`, and no network.
