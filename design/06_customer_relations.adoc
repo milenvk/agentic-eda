@@ -1544,7 +1544,7 @@ amount and the window of a stay touching no journey.
 | Each stay's city, check-in and check-out | asked | The words, or the journeys where the words tie the stay to them: the nights between the flight out and the flight back.
 | A stay's window, where the stay touches a journey | ruled | The journeys' windows. Dates and places, below.
 | A stay's window, where the stay touches no journey | said | The words, on a change. Dates and places, below.
-| A stay's rooms, where more than one adult stays | asked | Words about rooms or about who shares. Rooms, below.
+| A stay's rooms, where more than one adult stays | asked | Words saying how many rooms, or who shares. Rooms, below.
 | A stay's rooms, where one adult stays | ruled | One room, with or without children, stated as `rooms` 1. Rooms, below.
 | A budget, on a new trip | asked | The words, or asked for where they state none. Budgets, below.
 | A budget's amount | said | A budget exists only where the customer said an amount.
@@ -1570,10 +1570,10 @@ contract, which stays.
 * For people making the whole trip together, the grouping is the customer's to say, and it is
   never defaulted. It is established by words about travelling or booking together or apart:
   one party where the words say that the people travel together or on one booking, and parties
-  of their own where the customer asks for them to be booked, paid or changed separately. A
-  relation alone tells who comes and establishes no grouping, as it establishes no rooms
-  (Rooms, below). A wish said for one person sets nothing apart, since wishes are sent as said
-  (Wishes, below). Where neither the words nor the limits of a party establish it, the grouping
+  of their own where the customer asks for them to be booked, paid or changed separately.
+  Words counting the people, like a relation alone, tell who comes and establish no grouping,
+  as they establish no rooms (Rooms, below). A wish said for one person sets nothing apart,
+  since wishes are sent as said (Wishes, below). Where neither the words nor the limits of a party establish it, the grouping
   is unknown and asked for. Which words say it is the model's reading, under this general rule.
 * The question is put in the customer's terms, about travelling or booking together or apart,
   never "how many parties": the party is the domain's word, not the customer's (above).
@@ -1589,9 +1589,11 @@ travelling on one booking are one party, and may need two rooms.
 * Rooms belong to the stay and its people, not to a party. A party of two may take one room or
   two, and two parties a room each or one between them.
 * Where more than one adult stays, the number of rooms is the customer's to say. It is known
-  from words about rooms or about who shares: a number of rooms, a kind of room, or who shares
-  with whom. A relation is no such word: naming the people by a relation tells who comes, and
-  the rooms are still confirmed, by asking how many rooms the people take and who shares.
+  only from words saying how many rooms the people take or who shares with whom. Words naming
+  or counting the people, by a relation or by a number, tell who comes. A wish about a room's
+  quality or kind (quiet, a view, a balcony, a double) is a wish, sent as said (Wishes,
+  below). Neither states a number of rooms: where nothing else does, the rooms are asked, by
+  asking how many rooms the people take and who shares.
 * Where one adult stays, with or without children, the rule is one room (the principle,
   above), and nothing is asked. The request states `rooms` 1: a number given by a rule is
   stated like a number said, so the telling back reads one room, never none stated.
@@ -1671,7 +1673,13 @@ every party on its items, or to every party of the trip for a wish on the whole 
 trip of several parties too. A wish said is never questioned, and the invitation to add
 preferences is no question on a wish said. The message telling a new trip shows Booking's
 reading (Outbound Channel Routing Matrix, What a new trip tells), and one sentence of the
-customer corrects it.
+customer corrects it. A wish already held by the trip in force is not sent again. The model
+reads the trip's wishes in force (`get_trip`), and where a wish said is one of them, in its
+meaning, its parties, where it applies and its strength, nothing is sent for it and the
+customer is told that it stands; the other words of the message are sent as said. Whether a
+wish said is one held is the model's reading, and no code compares words: a wish sent again
+all the same is read by the Booking agent's merge as no change
+(`05_data_consistency_and_state_model.adoc`, The operations, `merge`).
 
 *The question, and what follows.*
 
@@ -1743,14 +1751,17 @@ reference (Outbound Channel Routing Matrix), and `propose_selection` and `reject
 it as a required argument. Python never guesses one:
 
 1. *The reference in the customer's words or in the conversation.* The model takes it from the
-   customer's message, or from the message delivering the proposal. On email, a reference found
+   customer's message, or, where the customer's words fit one proposal alone, from the message
+   delivering that proposal. On email, a reference found
    in the mail's `subject` serves as well: a reply keeps its subject, and the subject of every
    proposal mail holds the reference.
 2. *Looked up, never inferred.* Python looks the reference up among the proposals of the
    customer's trips in `TripsView`. A reference of no proposal of this customer returns a tool
    message and stages nothing.
-3. *Otherwise a question.* With several live proposals and no reference in the customer's words,
-   the prompt instructs the model to ask which one is meant. That is an instruction and not a
+3. *Otherwise a question.* Where several proposals are live and the customer's words name
+   none, by its reference or by words fitting it alone, the prompt instructs the model to ask
+   which one is meant. The model never takes the newest proposal by itself: a proposal being
+   the last one delivered is no word of the customer's. That is an instruction and not a
    guarantee, and the confirmation closes the case for a selection: the record of the choice
    awaiting, written by code, names the proposal reference and the option, and only a later
    message of the customer's, written after that record, can confirm it.
@@ -1761,7 +1772,8 @@ A selection read from a conversation takes two of the customer's messages, and t
 held by a state changed by code alone. Whether the customer's message is a confirmation is
 the model's reading, and that reading, through a call of `confirm_selection`, is the one
 trigger of a selection sent, on every channel. The state bounds the reading to the choice
-restated to the customer just before.
+restated to the customer just before. Which proposal a selection names is ruled once, in
+Which Proposal a Reply Names, above.
 
 * **The state:** the `Customer`'s pending selection (`Customer` Aggregate and Seeding, above),
   with three transitions, each made by code and each told in a record of the log (`FrontDesk`
@@ -1790,7 +1802,10 @@ restated to the customer just before.
     turn, is told as "replaced by the same choice, made again", and the customer is not asked
     to name it again. The text is chosen from the two choices' fields, the same option or
     another, and the record keeps the one cause `replaced`. The words of the turn setting a
-    choice never end it.
+    choice never end it. No reply invites a yes to a choice told as ended by its record, since
+    a yes confirms only a choice awaiting: to choose it again, the customer names it again,
+    and the turn naming it restates it under a new record of a choice awaiting, as a choice
+    replaced by the same option already is.
 * **The turn's one variable:** a turn holds its selection in one variable, `S`, read and
   written by the two tools alone; neither tool reads the `Customer`'s pending selection. At
   the turn's start `S` holds the selection loaded with the `Customer`, `H`, its record
@@ -1997,6 +2012,12 @@ matrix are the facts as their owning contexts publish them.
   flights", "the stays", or "the flights and the stays"; "item 5", "items 4 and 5"), and
   never from the budgets in force: an option of an earlier proposal stays choosable, so its
   limits are told as that proposal stated them, whatever the budgets in force hold by then.
+  An option's total is the whole trip's price as proposed: every item of the option together.
+  A reply telling of a proposal, code's or the model's, compares that total with the trip's
+  budget as a whole and never adds an item's price to it again; a budget covering some items
+  alone is told by the limits passed, as above. An option's notes (what its picks break, the
+  wishes given up, the limits passed, and what it trades) belong to that option alone, and a
+  reply never tells them of another option.
   The restatement of a selection tells its picks and its limits passed the same way
   (Confirming a Selection, above). An item is named by its number in these texts, so the
   Booking agent's own texts naming an item by number (a suggestion's label and summary, a
@@ -2007,6 +2028,13 @@ matrix are the facts as their owning contexts publish them.
   The customer approves an option (`propose_selection`, then `confirm_selection`), which
   plans nothing, or takes a suggestion (`take_suggestion`), which is a change of
   requirements (Conversational Tools, above).
+* **What a trip's status tells:** A trip's status is told as `TripsView` gives it
+  (`05_data_consistency_and_state_model.adoc`, The Trip's status) and as the facts told
+  state it. An approved trip is chosen, not booked: the message delivering `ItineraryApproved`
+  tells the choice recorded and that nothing is reserved yet. No reply, code's or the
+  model's, says that a booking is confirmed, or that the booking desk will confirm a booking,
+  before a fact of reservation says so. Reservation is Chapter 7's (`HotelReserved` and
+  `CarReserved`), and a trip confirmed is Chapter 8's (`TripConfirmed`).
 
 * **When originating channel is `"chat"`, `"email"`, or `"sms"`:**
   1. *Originating channel only:* a turn's entries (its records and the model's words),

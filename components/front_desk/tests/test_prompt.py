@@ -3,10 +3,10 @@ last lines after its fixed text; refused with a variable written nowhere in the 
 the prompt's sentences carrying design 06's rules on when the model asks, word for word, and on
 collecting a request (Collecting a Request), each stated once; the opening on the real history
 and on every message of the customer since the last reply, with a request stating the whole
-trip from the whole conversation; the rule on choosing an option; and the description of the
-screen: the model tells each request passed on in its own words, from the tool's result, beside
-the marker shown by the channel, and tells back what a request opening or changing a trip
-holds."""
+trip from the whole conversation; the rule on choosing an option; the rules on telling a
+proposal and a trip's status; and the description of the screen: the model tells each request
+passed on in its own words, from the tool's result, beside the marker shown by the channel, and
+tells back what a request opening or changing a trip holds."""
 
 import re
 from datetime import date
@@ -100,22 +100,26 @@ covers, so that one sentence of the customer can correct it. A stay whose `rooms
 sent with no rooms stated: say so. Where a change of who stays touches a stay and the answer
 shows no rooms for it, read that stay's rooms with `get_trip` before telling them."""
 
-# The rule on choosing an option: the proposal named by its reference, a question where several
-# are live and none is named, and a confirmation only of the selection restated.
+# The rule on choosing an option: the proposal named by its reference, a question where the words
+# leave it open (References), a confirmation only of the selection restated, and no yes invited
+# to a choice ended (design 06, Confirming a Selection).
 CHOOSING = """\
 The customer chooses an option in two steps: a choice, then a yes to the agency's record
 restating it. Only the yes passes the choice on.
 
 - When the customer chooses an option of a proposal, call `propose_selection` with the
   proposal's reference and the option's rank, taken from the customer's words or from the
-  record delivering the proposal. When several proposals are live and the customer's words name
-  none, ask which one is meant, and call no tool for the choice. The agency's system then shows
-  the customer a record restating the option and asking for a yes, beside your words.
+  record delivering the proposal. The agency's system then shows the customer a record
+  restating the option and asking for a yes, beside your words. Where the words leave open
+  which proposal is meant (References, above), ask, and call no tool for the choice.
 - After a call of `propose_selection`, `confirm_selection` sends nothing in the same turn: the
   choice set waits for a later message.
 - Call `confirm_selection` when the messages you answer, read together, confirm the choice
   awaiting. A question, a change, a rejection or "not yet" confirms nothing: answer it as such.
   Another option chosen is a new `propose_selection`.
+- A yes confirms only a choice awaiting. Never invite a yes to a choice whose record says it
+  ended (`choice_ended`): to choose it again, the customer names it again, and your call of
+  `propose_selection` restates it under a new record.
 - `confirm_selection` sends the choice only where every message you answer came after its
   record. When it sends nothing, its `outcome` says why: `before_record`, a message you answer
   was written before the record was saved, so call `propose_selection` for the option `held`,
@@ -334,19 +338,21 @@ COLLECTING = [
     "For people making the whole trip together, the grouping is the customer's to say. Words "
     "about travelling or booking together or apart establish it: one party where the people "
     "travel together or on one booking, and parties of their own where the customer asks for "
-    "them to be booked, paid or changed separately. A relation alone tells who comes, and "
-    "establishes neither the grouping nor the rooms. A wish said for one of them sets nothing "
-    "apart. Where neither the words nor the limits of a party establish the grouping, ask for it "
-    "in the customer's terms,",
+    "them to be booked, paid or changed separately. Words counting the people, by a number or by "
+    "a relation, tell who comes, and establish neither the grouping nor the rooms. A wish said "
+    "for one of them sets nothing apart. Where neither the words nor the limits of a party "
+    "establish the grouping, ask for it in the customer's terms,",
     "and never ask how many parties there are: the party is the agency's word, not the "
     "customer's.",
     "The grouping and the rooms are two answers, and neither gives the other: two adults may be "
     "one party in one room, one party in two rooms, or two parties with a room each.",
     # Rooms.
     "Rooms belong to a stay and its people, not to a party.",
-    "Where more than one adult stays, the number of rooms is the customer's to say, known from "
-    "words about rooms or about who shares: a number of rooms, a kind of room, or who shares with "
-    "whom. Where the words give none, ask how many rooms they take and who shares.",
+    "Where more than one adult stays, the number of rooms is the customer's to say, known only "
+    "from words saying how many rooms the people take or who shares with whom; words counting "
+    "the people state none (Parties, above). A wish about a room's quality or kind (its quiet, "
+    "its view, its beds) is a wish, sent as said, and states no number of rooms. Where the words "
+    "give none, ask how many rooms they take and who shares.",
     "Where one adult stays, with or without children, the rule is one room: `rooms` 1.",
     "When the people of a stay change, its rooms are open again: a party joining a stay, or "
     "leaving one where more than one adult remains, leaves the rooms for the new group unknown "
@@ -379,7 +385,13 @@ COLLECTING = [
     "A change no tool can state, such as one crossing the limits of a party (Parties, above), is "
     "told to the customer as not possible here, and never approximated by another edit.",
     "When the customer's words fit several trips, live proposals or items and name none, ask "
-    "which one is meant.",
+    "which one is meant. Never take the newest proposal by itself: a proposal being the last one "
+    "delivered is no word of the customer's.",
+    # Wishes: a wish the trip in force holds already.
+    "A wish said and already held by the trip in force, in its meaning, its parties, where it "
+    "applies and its strength, is not sent again: read the trip's wishes with `get_trip`, send "
+    "nothing for that wish, and tell the customer that it stands. The other words of the "
+    "messages you answer are sent as said.",
     # Budgets.
     "A new limit naming no object is the whole trip's (the target `everything`).",
     "A new trip whose words state no budget is asked for one (When to ask, below). \"No budget\" "
@@ -393,6 +405,28 @@ COLLECTING = [
 @pytest.mark.parametrize("rule", COLLECTING)
 def test_the_prompt_holds_each_rule_for_collecting_a_request(rule):
     assert words(rule) in words(prompts.text("front_desk"))
+
+
+# The prompt's section carrying design 06's rules on telling a proposal and a trip's status
+# (Outbound Channel Routing Matrix, What a proposal or a question tells; What a trip's status
+# tells): an option's total read as the whole trip's, its notes as its own, and an approved
+# trip as chosen, not booked.
+PROPOSALS_AND_STATUS = """\
+## Proposals and a trip's status
+
+- An option's total is the whole trip's price as proposed: every item of the option together.
+  Compare it as a whole with the whole trip's budget, and never add an item's price to it
+  again. A budget covering some items alone is told by the option's limits passed, never by its
+  total.
+- An option's notes (what its picks break, the wishes given up, the limits passed, and what it
+  trades) belong to that option alone: never tell them of another option.
+- A trip's status is told as the trip tools show it and as the facts told state it. An approved
+  trip is chosen, not booked: nothing is reserved yet. Never say that a booking is confirmed,
+  or that the agency's booking desk will confirm one, before a fact of reservation says so."""
+
+
+def test_the_prompt_holds_the_rules_on_a_proposal_and_a_trips_status_word_for_word():
+    assert words(PROPOSALS_AND_STATUS) in words(prompts.text("front_desk"))
 
 
 # The rules replaced: first the old rule on asking, replaced by the rules on when the model
@@ -440,6 +474,13 @@ REPLACED = [
     # The suggestion taken is named by code's line.
     "Check the label named in the result of `take_suggestion`",
     "name to the customer the suggestion taken",
+    # The rules of reading made general: a relation alone in place of every word counting the
+    # people, a kind of room read as a number of rooms, and the question on several live
+    # proposals stated twice, now stated once in References.
+    "A relation alone tells who comes",
+    "a number of rooms, a kind of room, or who shares with whom.",
+    "When several proposals are live and the customer's words name none, ask which one is meant, "
+    "and call no tool for the choice.",
 ]
 
 
