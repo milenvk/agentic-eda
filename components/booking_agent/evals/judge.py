@@ -33,9 +33,10 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from typing import get_args
 
 from booking_agent.combinations import Limits, _Trip  # the agent's own build, read here
-from booking_agent.requirements import Coverage, budget_on, covered, coverage
+from booking_agent.requirements import Coverage, Limit, budget_on, covered, coverage
 from travel_agency.events.booking import TripRequirements
 from travel_agency.events.planning import Alternative, Fare
 
@@ -81,7 +82,11 @@ class SoftLimit:
 
     name: str
     coverage: Coverage
-    end: str  # "at_most" or "at_least"
+    end: Limit
+
+    def __post_init__(self):
+        if self.end not in get_args(Limit):
+            raise ValueError(f"a budget has no end {self.end!r}")
 
 
 Check = ItemTest | Wish | SoftLimit

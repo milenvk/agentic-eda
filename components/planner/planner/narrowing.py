@@ -21,7 +21,7 @@ from typing import Any
 
 from .concerns import Measures, cut, measured
 from .facts import Facts, OrderFacts, Row
-from .fields import ordinal
+from .fields import ordinal, unknown_kind
 from .wishes import OrderKey, Predicate, Wishes
 
 MONEY_BAND = 1.02  # money compared in bands of 2 percent
@@ -97,22 +97,25 @@ def band(key: OrderKey, value: Any, best: Any) -> int:
     if value is None or best is None:
         return 0
     value, best = ordinal(value), ordinal(best)
-    if key.field.kind == "money":
-        high, low = (value, best) if key.direction == "lower" else (best, value)
-        if low <= 0:
-            return 0 if high == low else 1
-        return max(0, int(math.floor(math.log(high / low) / math.log(MONEY_BAND) + 1e-9)))
     distance = value - best if key.direction == "lower" else best - value
     match key.field.kind:
+        case "money":
+            high, low = (value, best) if key.direction == "lower" else (best, value)
+            if low <= 0:
+                return 0 if high == low else 1
+            return max(0, int(math.floor(math.log(high / low) / math.log(MONEY_BAND) + 1e-9)))
         case "minutes":
             return distance // MINUTES_BAND
         case "time":
             return distance // TIME_BAND
-    return distance
+        case "integer" | "day":
+            return distance
+        case _:  # a field of codes takes no order key
+            raise unknown_kind(key.field)
 
 
-def band_words(key: OrderKey) -> str:
-    """How near two values of a key must be to count as a tie, in words."""
+def band_width(key: OrderKey) -> str | None:
+    """The width of a key's bands in words; None where two values tie only when equal."""
     match key.field.kind:
         case "money":
             return f"{round(100 * (MONEY_BAND - 1))} percent"
@@ -120,7 +123,16 @@ def band_words(key: OrderKey) -> str:
             return f"{MINUTES_BAND} minutes"
         case "time":
             return f"{TIME_BAND} minutes"
-    return "exactly"
+        case "integer" | "day":
+            return None
+        case _:  # a field of codes takes no order key
+            raise unknown_kind(key.field)
+
+
+def band_words(key: OrderKey) -> str:
+    """How near two values of a key must be to count as a tie, in words."""
+    width = band_width(key)
+    return "exactly" if width is None else width
 
 
 def hard_filter(items, predicates: list[Predicate], keep: Callable, empty: Callable[[Any], bool]):

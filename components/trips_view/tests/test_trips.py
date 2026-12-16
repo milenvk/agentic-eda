@@ -34,6 +34,7 @@ from documents import (
 )
 from travel_agency.events.planning import StayBackup
 from travel_agency.reference import trip_reference
+from trips_view import app as served
 from trips_view import trips
 
 LATER = NOW + timedelta(days=1)
@@ -411,6 +412,17 @@ async def test_a_trip_at_status_new_is_left_out_whatever_customer_it_names(store
         return blank(trip_id) | {"customer_id": ANNA}
 
     trip_id = await stored.trip(named)
+    assert await listed(client) == []
+    assert (await client.get(f"/customers/{ANNA}/trips/{trip_id}")).status_code == 404
+
+
+async def test_the_list_and_the_read_by_id_show_a_trip_through_one_rule(
+    stored, client, monkeypatch
+):
+    trip_id = await stored.trip(lambda n: trip(n, "planning", [revision(1, FIRST)]))
+    assert [each["trip_id"] for each in await listed(client)] == [trip_id]
+    # The rule hiding a trip from its customer, changed in its one place, holds for both reads.
+    monkeypatch.setattr(served, "shown", lambda customer_id, document: None)
     assert await listed(client) == []
     assert (await client.get(f"/customers/{ANNA}/trips/{trip_id}")).status_code == 404
 

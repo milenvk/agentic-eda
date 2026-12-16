@@ -74,6 +74,7 @@ from planner.facts import Row
 from planner.funnel import flights_funnel, stays_funnel
 from planner.graph import build_graph
 from planner.ranking import RANKED_AT_MOST, Ranking, read_ranking
+from planner.specialists import FLIGHTS, STAYS
 from planner.stays import Stays
 from planner.suppliers import FlightOffer, HotelOffer
 from planner.wishes import Translation
@@ -96,6 +97,13 @@ from travel_agency.events.planning import OriginDestination, PlanRequested
 MOST_RIGHT_SHARE = 0.02  # a case is rejected with right answers above this share of its candidates
 MOST_RIGHT_AT_LEAST = 8  # ... and above this number, so that a small item keeps a few
 RUNS = Path(__file__).with_name("runs")  # where the records are written by default
+# Each prompt of the Planner, by its name: its step, and the kind of the lines sent with it
+PROMPTS = {
+    FLIGHTS.translate: ("translate", "flights"),
+    FLIGHTS.rank: ("rank", "flights"),
+    STAYS.translate: ("translate", "stays"),
+    STAYS.rank: ("rank", "stays"),
+}
 STEPS = ("hard filter", "price check", "cut", "ranking unusable", "ranking order")
 # the least time from a journey's landing to the next journey's departure
 STOPOVER = timedelta(hours=3)
@@ -441,14 +449,17 @@ def read_line(kind: str, line: str) -> list[tuple[str, Signature]]:
     `kind` is flights or stays."""
     parts = line.split(" | ")
     days = DAY.findall(parts[1])
-    if kind == "flights":
-        row = tuple(
-            f"{day} {' '.join(_parts(FLOWN, flown))}"
-            for day, flown in zip(days, parts[2 : 2 + len(days)], strict=True)
-        )
-        choices = parts[2 + len(days)]
-    else:
-        row, choices = (*days, parts[2].split(" ")[0]), parts[4]
+    match kind:
+        case "flights":
+            row = tuple(
+                f"{day} {' '.join(_parts(FLOWN, flown))}"
+                for day, flown in zip(days, parts[2 : 2 + len(days)], strict=True)
+            )
+            choices = parts[2 + len(days)]
+        case "stays":
+            row, choices = (*days, parts[2].split(" ")[0]), parts[4]
+        case _:
+            raise ValueError(f"no lines of the kind {kind!r}")
     found = []
     for text in choices.split("; "):
         code, label, total, tickets = _parts(CHOICE, text)
@@ -474,12 +485,17 @@ class PerfectModel:
         self.case, self.fixed = case, fixed
 
     async def __call__(self, name: str, answer: type, **variables):
-        if name.startswith("translate"):
-            return self.case.perfect(self.fixed.codes)
-        kind = "flights" if name.startswith("rank_flights") else "stays"
-        shown = [
-            choice for line in variables["lines"].splitlines() for choice in read_line(kind, line)
-        ]
+        step, kind = PROMPTS[name]
+        match step:
+            case "translate":
+                return self.case.perfect(self.fixed.codes)
+            case "rank":
+                return self._ranked(answer, kind, variables["lines"])
+            case _:
+                raise ValueError(f"no step {step!r}")
+
+    def _ranked(self, answer: type, kind: str, lines: str):
+        shown = [choice for line in lines.splitlines() for choice in read_line(kind, line)]
         for wanted in self.fixed.signatures:
             for code, choice in shown:
                 # A stay's rate plan open for a second kind of room is named with the room after it.
@@ -552,7 +568,7 @@ def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> str:
         return "price check"
     if not holds(choice for row in funnel.narrowed.rows for choice in row.choices()):
         return "cut"
-    ranking = next((c for c in calls if c["prompt"].startswith("rank")), None)
+    ranking = next((c for c in calls if PROMPTS[c["prompt"]][0] == "rank"), None)
     if ranking is not None:
         shown = {row.code: Row(row.code, row.fares) for row in state["shortlist"].rows}
         answer = None if ranking["answer"] is None else Ranking.model_validate(ranking["answer"])
@@ -589,7 +605,7 @@ async def run_case(
     place = place_of(plan, fixed.right)
     translation: Translation | None = state.get("translation")
     shortlist = state.get("shortlist")
-    ranked = [c for c in calls if c["prompt"].startswith("rank") and c["answer"]]
+    ranked = [c for c in calls if PROMPTS[c["prompt"]][0] == "rank" and c["answer"]]
     said = [
         entry.get("gives_up", "") for c in ranked for entry in c["answer"]["order"][:RANKED_AT_MOST]
     ]

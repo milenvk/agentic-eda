@@ -21,7 +21,7 @@ from pydantic import BaseModel, create_model
 from pydantic import Field as Described
 
 from .facts import Row, variant_codes
-from .narrowing import band_words
+from .narrowing import band_width
 from .wishes import OrderKey, Predicate
 
 RANKED_AT_MOST = 30  # the entries read from the ranking, as measured
@@ -42,7 +42,7 @@ def listing(keys: list[OrderKey]) -> str:
         return BY_DAY
     by = ", then ".join(
         f"by {key.expression()}"
-        + ("" if band_words(key) == "exactly" else f" (in bands of {band_words(key)})")
+        + ("" if band_width(key) is None else f" (in bands of {band_width(key)})")
         for key in keys
     )
     fields = " or ".join(dict.fromkeys(key.field.name for key in keys))

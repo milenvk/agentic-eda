@@ -30,11 +30,12 @@ when the model's turn ends without one. The turn reads the clock once, in `combi
 check of the turn judges a lapsed offer at that reading.
 """
 
+import functools
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import astuple, dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Literal, get_args
 
 from agentic_eda.contracts import binding_of
 from agentic_eda.state import Refused
@@ -67,7 +68,6 @@ from travel_agency.events.planning import (
     Alternative,
     Child,
     Fare,
-    Offer,
     PlanProposed,
     PlanRequested,
     PriceRange,
@@ -97,6 +97,7 @@ from .pricing import (
     choice_of,
     fare_code,
     fare_key,
+    fare_offers,
     offer_ids,
     price,
 )
@@ -125,9 +126,32 @@ SOLE = (
 )
 
 Status = Literal["new", "planning", "proposed", "awaiting clarification", "approved"]
-Cause = Literal[
-    "nothing found", "dates do not meet", "firm budget not met", "nothing further found"
-]
+# Why nothing is proposed: the contract's causes, declared there alone.
+Cause = ClarificationRequested.model_fields["cause"].annotation
+CAUSES = frozenset(get_args(Cause))
+
+
+def by_cause(rule: Mapping[str, bool]) -> dict[str, bool]:
+    """A rule given for every cause, each named once: a cause left out or unknown raises, so a
+    cause added to the contract is given its rule where the rule is written."""
+    left_out, unknown = CAUSES - set(rule), set(rule) - CAUSES
+    if left_out or unknown:
+        raise ValueError(
+            f"a rule by cause leaves out {sorted(left_out)} and names {sorted(unknown)}"
+        )
+    return dict(rule)
+
+
+# Whether code's question offers the first suggestion listed: for every cause but nothing
+# further found, where every combination of code was rejected.
+FIRST_SUGGESTION_OFFERED = by_cause(
+    {
+        "nothing found": True,
+        "dates do not meet": True,
+        "firm budget not met": True,
+        "nothing further found": False,
+    }
+)
 
 
 def now() -> datetime:
@@ -339,6 +363,35 @@ class MergeTurn:
     words: str
     items: tuple[int, ...]
     writer: int | None = None
+
+
+CustomersRequest = TripChangeRequested | OptionSelectionRequested | ProposalRejectionRequested
+
+
+def customers_request(*, listed: bool) -> Callable:
+    """The one entry of the customer's requests about a trip: a change, a selection, a
+    rejection. Another customer is refused first, so that the refusal tells nothing of the
+    trip, and in the operation's own form: alone, or in a list where the operation answers with
+    a list (`listed`). An answer holding no refusal clears the mark of a re-plan for lapsed
+    offers, since the request is accepted."""
+
+    def entry(operation: Callable) -> Callable:
+        @functools.wraps(operation)
+        def guarded(self: "Trip", request: CustomersRequest):
+            if request.customer_id != self.customer_id:
+                refusal = self._refused(
+                    request, f"customer {request.customer_id} has no trip {self.reference}"
+                )
+                return [refusal] if listed else refusal
+            answer = operation(self, request)
+            answers = answer if listed else [answer]
+            if not any(isinstance(each, TripActionRefused) for each in answers):
+                self.replanned_for_lapse = False
+            return answer
+
+        return guarded
+
+    return entry
 
 
 class Trip(BaseModel):
@@ -697,6 +750,7 @@ class Trip(BaseModel):
             note=answer.note,
         )
 
+    @customers_request(listed=False)
     def change(self, request: TripChangeRequested) -> TripActionRefused | None:
         """Put the customer's whole revised requirements in force, with the wishes in force as
         code leaves them, or refuse with the reason.
@@ -716,9 +770,6 @@ class Trip(BaseModel):
         fact is composed once it has ended (`changed`). An accepted change clears the mark of a
         re-plan for lapsed offers.
         """
-        if request.customer_id != self.customer_id:
-            reason = f"customer {request.customer_id} has no trip {self.reference}"
-            return self._refused(request, reason)
         if request.requirements_revision != self.requirements_revision:
             reason = (
                 f"the change was composed from revision {request.requirements_revision}, and "
@@ -744,7 +795,6 @@ class Trip(BaseModel):
         if reasons:
             return self._refused(request, "; ".join(reasons))
         wishes = _kept(before.wishes, before.requirements, requirements, request.withdrawn_wishes)
-        self.replanned_for_lapse = False
         numbers = set(_item_numbers(requirements))
         for record in self.items:
             if record.item not in numbers:
@@ -944,10 +994,11 @@ class Trip(BaseModel):
         cause, items = turn.cause, turn.items
         if cause is None:
             cause, items = "nothing further found", self.open_items()
-        first = turn.catalogue.suggestions[:1] if cause != "nothing further found" else ()
+        first = turn.catalogue.suggestions[:1] if FIRST_SUGGESTION_OFFERED[cause] else ()
         named = [listed.suggestion for listed in first]
         return self._asked(turn, cause, items, self._question(turn, cause, items, named), named)
 
+    @customers_request(listed=True)
     def approve(
         self, request: OptionSelectionRequested
     ) -> list[ItineraryApproved | TripActionRefused | PlanRequested]:
@@ -979,7 +1030,6 @@ class Trip(BaseModel):
                 return [self._refused(request, reason)]
             refusal = self._refused(request, f"{reason}, now planned again")
             return [refusal, *self.request_planning(reason=EXPIRED, items=expired)]
-        self.replanned_for_lapse = False
         self.requirements_revision = proposal.requirements_revision
         for record in self.items:
             record.awaited = None
@@ -999,6 +1049,7 @@ class Trip(BaseModel):
             )
         ]
 
+    @customers_request(listed=False)
     def reject(self, request: ProposalRejectionRequested) -> ProposalRejected | TripActionRefused:
         """Reject every option of the current proposal, or refuse with the reason.
 
@@ -1025,7 +1076,6 @@ class Trip(BaseModel):
             return self._refused(request, reason)
         if self.awaiting:
             return self._refused(request, f"trip {self.reference} is being planned")
-        self.replanned_for_lapse = False
         at = _stated_at(request)
         for option, codes in zip(proposal.options, proposal.codes, strict=True):
             picks = sorted(option.picks, key=lambda pick: pick.item)
@@ -1357,10 +1407,13 @@ class Trip(BaseModel):
                 "No trip found keeps within every firm limit.",
                 f"The nearest passes {'; '.join(passed)}.",
             ]
-        elif self.revision.rejected:
-            said = ["No other option was found for these requirements."]
+        elif cause == "nothing further found":
+            if self.revision.rejected:
+                said = ["No other option was found for these requirements."]
+            else:
+                said = ["No option was found among the alternatives examined."]
         else:
-            said = ["No option was found among the alternatives examined."]
+            raise ValueError(f"code's question names no cause {cause!r}")
         if turn.answers is None or not turn.answers.in_full:
             said.insert(0, "The trip was too large to examine in full, so only part of it was.")
         if named:
@@ -1373,12 +1426,8 @@ class Trip(BaseModel):
     def _guarded(
         self, request: OptionSelectionRequested | ProposalRejectionRequested
     ) -> TripActionRefused | None:
-        """The guards of a selection and of a rejection: another customer (first, so that the
-        refusal tells nothing of the trip), then an approved trip."""
-        if request.customer_id != self.customer_id:
-            return self._refused(
-                request, f"customer {request.customer_id} has no trip {self.reference}"
-            )
+        """The guard of a selection and of a rejection, after the refusal of another customer at
+        their entry (`customers_request`): an approved trip."""
         if self.status_due() == "approved":
             return self._refused(request, f"trip {self.reference} is approved")
         return None
@@ -1402,7 +1451,7 @@ class Trip(BaseModel):
             pick.item
             for pick in option.picks
             if pick.item not in not_open
-            and any(offer.valid_until <= at for offer in _fare_offers(pick.fare))
+            and any(offer.valid_until <= at for offer in fare_offers(pick.fare))
         ]
 
     def _reference(self, proposal: int) -> str:
@@ -1561,16 +1610,7 @@ def lapsed(plan: Plan, at: datetime) -> bool:
 
 
 def _fare_lapsed(fare: Fare, at: datetime) -> bool:
-    return any(offer.valid_until <= at + LAPSE_MARGIN for offer in _fare_offers(fare))
-
-
-def _fare_offers(fare: Fare) -> Iterator[Offer]:
-    """A fare's offers: one for each ticket of flights, or the stay's. A stay's backup is
-    another stay, reserved only when this one cannot be."""
-    if fare.kind == "flights":
-        yield from (ticket.offer for ticket in fare.tickets if ticket.offer is not None)
-    elif fare.offer is not None:
-        yield fare.offer
+    return any(offer.valid_until <= at + LAPSE_MARGIN for offer in fare_offers(fare))
 
 
 def _parties(requirements: TripRequirements, item: TripItem | None) -> list[Party]:

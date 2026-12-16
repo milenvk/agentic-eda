@@ -24,7 +24,7 @@ from itertools import pairwise
 from typing import Any
 
 from .facts import Facts, Row
-from .fields import ordinal
+from .fields import ordinal, unknown_kind
 from .wishes import OrderKey, Predicate, Wishes
 
 MISSED = "how far each soft requirement is missed"  # the name of each soft predicate's concern
@@ -73,15 +73,20 @@ def miss(predicate: Predicate, values: list) -> float:
     counted as a percentage of the predicate's value, and a code is missed or not: 1, on
     however many journeys."""
     failing = [ordinal(value) for value in values if not predicate.holds(value)]
-    kind = predicate.field.kind
-    if not failing or kind == "code":
-        return 1 if failing else 0
-    steps = [_steps(predicate, value) for value in failing]
-    units = sum(units for units, _ in steps)
-    if kind != "money":
-        return units
-    against = steps[-1][1]
-    return round(100 * units / abs(against), 6) if against else 100.0
+    match predicate.field.kind:
+        case "code":
+            return 1 if failing else 0
+        case "integer" | "minutes" | "time" | "day":
+            return sum(_steps(predicate, value)[0] for value in failing)
+        case "money":
+            if not failing:
+                return 0
+            steps = [_steps(predicate, value) for value in failing]
+            units = sum(units for units, _ in steps)
+            against = steps[-1][1]
+            return round(100 * units / abs(against), 6) if against else 100.0
+        case _:
+            raise unknown_kind(predicate.field)
 
 
 def _steps(predicate: Predicate, actual: Any) -> tuple[int, Any]:

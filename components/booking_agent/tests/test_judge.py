@@ -223,3 +223,8 @@ def test_a_build_past_its_limits_is_not_judged():
     ]
     with pytest.raises(NotJudged):
         judge(requirements, plans, many, limits=Limits(partials=10, seconds=60))
+
+
+def test_a_soft_limit_at_an_end_no_budget_has_is_refused():
+    with pytest.raises(ValueError, match="below"):
+        SoftLimit("under 600", ("everything", ()), "below")

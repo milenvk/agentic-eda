@@ -13,6 +13,7 @@ from booking_agent.pricing import (
     choice_of,
     fare_code,
     fare_key,
+    fare_offers,
     offer_ids,
     price,
 )
@@ -69,6 +70,13 @@ def test_a_fares_code_is_its_item_its_alternatives_place_from_01_and_a_letter():
 def test_a_fare_is_known_by_its_supplier_offer_ids():
     assert offer_ids(PLANS[1][0].fares[1]) == ("f1b",)
     assert offer_ids(PLANS[2][2].fares[0]) == ("h3a",)
+
+
+def test_a_fares_offers_are_one_for_each_ticket_of_flights_or_the_stays():
+    flights_fare, stay_fare = PLANS[1][0].fares[1], PLANS[2][2].fares[0]
+    assert fare_offers(flights_fare) == tuple(ticket.offer for ticket in flights_fare.tickets)
+    assert fare_offers(stay_fare) == (stay_fare.offer,)
+    assert [offer.offer_id for offer in fare_offers(flights_fare)] == ["f1b"]
 
 
 def test_a_good_combination_has_its_total_and_each_budgets_sum_and_distances_to_the_cent():

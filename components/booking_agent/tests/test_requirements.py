@@ -1,8 +1,10 @@
 """`revised` and the list of suggestions, with every expected result written by hand."""
 
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
+from booking_agent import requirements as requirements_module
 from booking_agent.requirements import (
     FewerRooms,
     MovedLimit,
@@ -280,6 +282,19 @@ def test_one_room_fewer_states_the_rooms():
 )
 def test_the_items_covered_by_a_budget_however_it_is_written(covers, expected):
     assert covered(budget(covers, at_most=limit(1)), LISBON) == expected
+
+
+# A coverage of a kind no budget is written with: refused by the contract, so only built here.
+UNKNOWN_COVERS = SimpleNamespace(kind="segments", kinds=["flights"], items=[1])
+
+
+def test_a_coverage_of_a_kind_with_no_rule_raises():
+    with pytest.raises(ValueError, match="segments"):
+        covered(SimpleNamespace(covers=UNKNOWN_COVERS), LISBON)
+    with pytest.raises(ValueError, match="segments"):
+        coverage(UNKNOWN_COVERS)
+    with pytest.raises(ValueError, match="segments"):
+        requirements_module._named(("segments", (1,)))
 
 
 @pytest.mark.parametrize(

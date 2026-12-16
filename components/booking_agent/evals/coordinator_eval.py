@@ -105,9 +105,8 @@ from pathlib import Path
 from typing import Self
 
 import uvicorn
-from agentic_eda import connect, eda
+from agentic_eda import connect
 from agentic_eda.activator import Activator
-from agentic_eda.activator.adapters.adk import AdkAdapter
 from agentic_eda.envelope import ContextAttributes
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
@@ -115,10 +114,11 @@ from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.publishing import publish_fact
 from booking_agent import agent as agent_module
 from booking_agent import trip as trip_module
-from booking_agent.agent import MERGING_CALLS, PROPOSING_CALLS, build_agent, check_route
+from booking_agent.agent import build_agent, check_route
 from booking_agent.pricing import fare_code, offer_ids
 from booking_agent.requirements import budget_name
-from booking_agent.trip import ChangedWish, Plan, ReadWish, Trip
+from booking_agent.trip import ChangedWish, ReadWish, Trip
+from booking_agent.wiring import declarations
 from coordinator_cases import (
     ARMS,
     CASES,
@@ -137,17 +137,11 @@ from judge import Judged, NotJudged, SoftLimit, judge, met
 from scripted_llm_sim import app as simulator
 from travel_agency.events.booking import (
     ClarificationRequested,
-    ItineraryApproved,
     OptionSelectionRequested,
     ProposalReady,
-    ProposalRejected,
     ProposalRejectionRequested,
-    TripActionRefused,
-    TripChanged,
     TripChangeRequested,
-    TripCreated,
     TripRequested,
-    TripRequestRejected,
 )
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
@@ -572,32 +566,7 @@ def _activator(system: _System, model=None, cap: int | None = None) -> Activator
     agent = build_agent(model, plans=InMemoryStateView(system.journal.created_store))
     if cap is not None:
         agent.cap = cap
-    return Activator(
-        agent,
-        consumes=eda.consumes(
-            TripRequested,
-            TripChangeRequested,
-            OptionSelectionRequested,
-            ProposalRejectionRequested,
-            PlanProposed,
-        ),
-        produces=eda.produces(
-            TripCreated,
-            TripRequestRejected,
-            TripChanged,
-            TripActionRefused,
-            PlanRequested,
-            ProposalReady,
-            ClarificationRequested,
-            ProposalRejected,
-            ItineraryApproved,
-            eda.Nothing,
-        ),
-        state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
-        created=eda.created(Plan, table="plans"),
-        source=SOURCE,
-        adapter=AdkAdapter(max_llm_calls=MERGING_CALLS + PROPOSING_CALLS),
-    )
+    return Activator(agent, **declarations(), source=SOURCE)
 
 
 @dataclass

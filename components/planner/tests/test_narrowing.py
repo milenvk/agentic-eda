@@ -8,10 +8,10 @@ from datetime import date
 
 import pytest
 
-from planner.fields import Field, Schema
+from planner.fields import KINDS, Field, Schema
 from planner.facts import Concern, Row
-from planner.narrowing import Order, band, narrow
-from planner.wishes import KeyText, PredicateText, SoftText, Translation, read
+from planner.narrowing import Order, band, band_width, narrow
+from planner.wishes import KeyText, OrderKey, PredicateText, SoftText, Translation, read
 
 # fmt: off
 PRICE = Field("item", "total", "money", "the price", lambda t: t["price"])
@@ -224,6 +224,38 @@ def test_a_key_is_compared_in_bands_counted_from_the_best_value(
         keys=[KeyText(field=field.name, direction=direction, journey=None, reading="")]
     ).keys
     assert band(written, value, best) == expected
+
+
+def key_on(kind: str) -> OrderKey:
+    """An order key on a field of one kind; a kind missing from the table is written past the
+    check made when a field is built."""
+    field = Field("item", "x", "integer", "a field", lambda t: t)
+    object.__setattr__(field, "kind", kind)
+    return OrderKey(field, "lower", None, "")
+
+
+def test_each_kind_an_order_key_may_take_has_its_band_and_a_width_of_none_ties_only_equal_values():
+    orderable = [kind for kind, entry in KINDS.items() if entry.orderable]
+
+    assert {kind: band_width(key_on(kind)) for kind in orderable} == {
+        "integer": None,
+        "minutes": "10 minutes",
+        "money": "2 percent",
+        "time": "15 minutes",
+        "day": None,
+    }
+    assert {kind: band(key_on(kind), 3, 1) for kind in ("integer", "day")} == {
+        "integer": 2,
+        "day": 2,
+    }
+
+
+@pytest.mark.parametrize("kind", ["code", "colour"])
+def test_a_key_on_a_kind_with_no_band_raises(kind):
+    with pytest.raises(ValueError, match=kind):
+        band(key_on(kind), 3, 1)
+    with pytest.raises(ValueError, match=kind):
+        band_width(key_on(kind))
 
 
 def test_an_absent_value_counts_as_the_best():

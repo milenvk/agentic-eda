@@ -135,6 +135,20 @@ async def test_rooms_refused_as_too_few_are_searched_one_more_at_a_time_and_said
     assert "rooms: 2" in model.variables("translate_stays")["item"]
 
 
+def test_a_stay_stating_no_rooms_asks_for_one():
+    assert stays_module.asked_rooms(request(stay(rooms=None), item=2).wanted) == 1
+    assert stays_module.asked_rooms(request(stay(rooms=3), item=2).wanted) == 3
+
+
+async def test_a_stay_stating_no_rooms_is_searched_with_one_and_its_note_says_no_rooms_raised(
+    model, airline, hotels
+):
+    plan = await planned_stay(graph(model, airline, hotels), stay(rooms=None))
+
+    assert {q.rooms for q in hotels.asked} == {1}
+    assert "is planned with" not in plan.note  # one room asked, one searched: none raised
+
+
 async def test_rooms_settled_on_the_dates_asked_for_are_asked_on_every_other_pair(
     model, airline, hotels
 ):

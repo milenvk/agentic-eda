@@ -207,8 +207,13 @@ def on_sale(airline: Airline, a: City, b: City, on: date) -> bool:
     The days are cut into periods; in some of them a full-service airline puts the route on
     sale for a run of days, the same in both directions.
     """
-    if airline.kind != "full-service":
-        return False
+    match airline.kind:
+        case "low-cost":
+            return False
+        case "full-service":
+            pass
+        case kind:
+            raise ValueError(f"an airline of an unknown kind: {kind}")
     period, day = divmod(on.toordinal(), SALE_PERIOD_DAYS)
     roll = world.dice("sale", airline.code, *sorted((a.code, b.code)), period)
     if roll.random() >= SALE_CHANCE:
@@ -372,10 +377,14 @@ def _price(flight: Flight, brand: str, party: Party, sale: float = 1.0) -> float
 def _return(chosen: tuple[Flight, ...], brand: str, party: Party, long_haul: bool) -> float:
     """A return's one price: from the published one-way prices, never from a sale's."""
     published = sum(_price(flight, brand, party) for flight in chosen)
-    if chosen[0].airline.kind == "low-cost":
-        return round(published, 2)
-    weekday, saturday = RETURN_FACTORS["long-haul" if long_haul else "continental"]
-    return round(published * (saturday if _saturday_night(chosen) else weekday), 2)
+    match chosen[0].airline.kind:
+        case "low-cost":
+            return round(published, 2)
+        case "full-service":
+            weekday, saturday = RETURN_FACTORS["long-haul" if long_haul else "continental"]
+            return round(published * (saturday if _saturday_night(chosen) else weekday), 2)
+        case kind:
+            raise ValueError(f"an airline of an unknown kind: {kind}")
 
 
 def _saturday_night(chosen: tuple[Flight, ...]) -> bool:

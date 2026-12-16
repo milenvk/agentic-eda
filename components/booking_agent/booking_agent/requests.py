@@ -48,6 +48,7 @@ from .requirements import (
     moved_limits,
     rooms,
 )
+from .timeline import travel_minutes
 
 if TYPE_CHECKING:
     from .trip import Trip
@@ -58,15 +59,10 @@ def item_preferences(applying: Sequence[Wish], across: Sequence[Wish]) -> str:
     order, then the wishes judged across the whole trip, each with the label of its strength
     where it is a must or a nice to have."""
     heading, none_applies, trip_wide, must, nice = text("item_wishes").strip().split("\n\n")
-    labelled = {"must": must, "nice to have": nice}
+    labelled = {"must": must, "important": "{wish}", "nice to have": nice}
 
     def numbered(wishes: Sequence[Wish]) -> str:
-        lines = [
-            labelled[wish.strength].format(wish=wish.words)
-            if wish.strength in labelled
-            else wish.words
-            for wish in wishes
-        ]
+        lines = [labelled[wish.strength].format(wish=wish.words) for wish in wishes]
         return "\n".join(f"  {number}. {line}" for number, line in enumerate(lines, 1))
 
     parts = [heading.format(applying=numbered(applying)) if applying else none_applies]
@@ -216,8 +212,11 @@ def _budget_sum(sums: BudgetSum) -> str:
 def _cause(trip: Trip) -> str:
     """Why no combination can be shown, from what code found: the items with nothing found and
     planning's reasons; the items whose dates do not meet; or the nearest combination with every
-    firm limit passed by it. Empty where a combination can be shown."""
+    firm limit passed by it. Empty where a combination can be shown. A proposing turn has no
+    other cause."""
     turn, requirements = trip.proposing, trip.requirements
+    if turn.cause is None:
+        return ""
     if turn.cause == "nothing found":
         found = [
             f"nothing was found for item {item}: {turn.plans[item].unavailable_reason}"
@@ -238,7 +237,7 @@ def _cause(trip: Trip) -> str:
             f"no combination whose dates line up keeps within every firm limit; the nearest, "
             f"{codes}, passes {'; '.join(passed)}"
         )
-    return ""
+    raise ValueError(f"a proposing turn has no cause {turn.cause!r}")
 
 
 def _rejected_lines(trip: Trip) -> list[str]:
@@ -373,7 +372,7 @@ def _fare_terms(fare: Fare) -> str:
 def _offered(offered: Flights | Stay) -> str:
     if isinstance(offered, Flights):
         journeys = [_journey_flown(journey) for journey in offered.journeys]
-        return f"{'; '.join(journeys)}; travel time {_duration(_minutes(offered))}"
+        return f"{'; '.join(journeys)}; travel time {_duration(travel_minutes(offered))}"
     amenities = ", ".join(offered.amenities) or "none stated"
     rooms_said = f"{offered.rooms} room{'s' if offered.rooms > 1 else ''}"
     return (
@@ -393,13 +392,6 @@ def _journey_flown(journey: JourneyFlights) -> str:
     via = ", ".join(s.destination for s in journey.segments[:-1])
     said = "nonstop" if stops == 0 else f"{stops} stop{'s' if stops > 1 else ''} at {via}"
     return f"journey {journey.journey} on {first.departs.date()}: {flights}, {said}"
-
-
-def _minutes(offered: Flights) -> int:
-    return sum(
-        int((j.segments[-1].arrives - j.segments[0].departs).total_seconds() // 60)
-        for j in offered.journeys
-    )
 
 
 def _time(at: datetime, day: date) -> str:

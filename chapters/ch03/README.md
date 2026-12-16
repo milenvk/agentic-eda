@@ -27,9 +27,11 @@ Where to read the code, in the chapter's order:
   [postgres_state_store.py](../../lib/agentic_eda/agentic_eda/postgres_state_store.py) and
   [memory_state_store.py](../../lib/agentic_eda/agentic_eda/memory_state_store.py), its two
   adapters.
-- [app.py](../../components/booking_agent/booking_agent/app.py): the declarations, `consumes`,
-  `produces`, `state`, and `created` (the plans, stored beside the Trip), and the activator
-  attached inside ADK's own app.
+- [wiring.py](../../components/booking_agent/booking_agent/wiring.py): the declarations,
+  `consumes`, `produces`, `state`, and `created` (the plans, stored beside the Trip), written
+  once for the app, the tests, and the evaluation;
+  [app.py](../../components/booking_agent/booking_agent/app.py): the activator attached with
+  them inside ADK's own app.
 - [agent.py](../../components/booking_agent/booking_agent/agent.py): the custom agent's dispatch
   on the event's class, and the three `LlmAgent`s holding the model's part, `scope`, `merge`,
   and `propose`, each with operations of the Trip as its tools.

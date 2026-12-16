@@ -287,7 +287,7 @@ export function start(win) {
         // By key, so the link force resolves them to the current nodes, never to dropped ones.
         source: arrow.source,
         target: arrow.target,
-        linkType: arrow.kind === "consume" ? "consumed" : "produced",
+        linkType: graph.linkTypeOf(arrow),
         step: arrow.step,
         arrow,
       });
@@ -322,7 +322,7 @@ export function start(win) {
       .append("line")
       .attr(
         "class",
-        (d) => `visible-link ${d.linkType === "consumed" ? "link-consumed" : "link-produced"}`,
+        (d) => `visible-link link-${d.linkType}`,
       )
       .attr("stroke", "#999")
       .attr("stroke-width", 2)
@@ -713,7 +713,7 @@ export function start(win) {
   function card(item) {
     const { entry, ordinal } = item;
     const event = entry.event || {};
-    const received = entry.kind === "received";
+    const received = graph.kindOf(entry) === graph.RECEIVED;
     const block = element("div", `event-container ${received ? "received" : "published"}`);
 
     const kind = element("div", "card-kind", received ? "received" : "published");

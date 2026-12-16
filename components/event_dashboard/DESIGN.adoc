@@ -187,6 +187,11 @@ A **received entry**, from a `log.EventReceived`:
 
 A received entry's `causationid` equals the `event.id` of its published entry.
 
+The page names both kinds and refuses an entry of any other kind: its tab throws on such an
+entry and never holds it (`graph.js`, `kindOf`), and every reader of an entry's kind reads it
+through that one check. An arrow's line is likewise named for each of its two kinds, publish
+and consume, and an arrow of any other kind is refused (`linkTypeOf`).
+
 **Time.** Every entry has a time, `at`, set by the server when the entry is built, in ISO 8601
 UTC to the microsecond (`2026-12-14T09:30:05.123000Z`): the event's `time` for a published
 entry, the report's `time` for a received entry, and the server's clock on reading the entry
@@ -573,7 +578,9 @@ history is bounded.
      the slider anchored on its entry (an entry inserted before it and after it, an entry
      dropped before it, a drop and an insertion in one change, the anchored entry itself
      dropped, every entry before it dropped, and an entry newly passing a `receiver` chip),
-     and a time with no offset read as UTC in another time zone.
+     and a time with no offset read as UTC in another time zone. For the kinds: an entry of
+     a kind other than published or received refused by the tab and by every reader of the
+     kind, and an arrow's line named for each arrow kind, any other kind refused.
      For the filter: chips combined, a received entry
      judged by its carried event and by its receiver, the `.*` form of `type`, an event
      with no `correlationid` taking its own `id`, the correlations listed newest first by the

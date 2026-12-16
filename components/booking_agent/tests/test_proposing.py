@@ -4,8 +4,11 @@ table of how a turn ends is driven by calls of the Trip's operations, and each e
 one event of the turn, with the cause filled by code. Every expected value is written by hand.
 Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027."""
 
+import ast
+import inspect
 import re
 import signal
+import typing
 from datetime import timedelta
 
 import generated
@@ -412,6 +415,45 @@ def test_with_every_combination_of_code_rejected_code_asks_with_nothing_further_
     assert asked.question == (
         "No other option was found for these requirements. What would you like to change?"
     )
+
+
+def test_the_trips_causes_are_the_contracts_and_declared_there_alone():
+    """Read from the syntax tree of the Trip's module: no `Literal` there names a cause."""
+    tree = ast.parse(inspect.getsource(trip_module))
+    declared = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Subscript)
+        and ast.unparse(node.value) == "Literal"
+        and "nothing found" in ast.literal_eval(node.slice)
+    ]
+    assert declared == []
+    contract = ClarificationRequested.model_fields["cause"].annotation
+    assert typing.get_args(trip_module.Cause) == typing.get_args(contract)
+
+
+def test_code_offers_its_first_suggestion_for_every_cause_but_nothing_further_found():
+    assert trip_module.FIRST_SUGGESTION_OFFERED == {
+        "nothing found": True,
+        "dates do not meet": True,
+        "firm budget not met": True,
+        "nothing further found": False,
+    }
+
+
+def test_a_rule_by_cause_naming_too_few_causes_or_one_unknown_is_refused():
+    with pytest.raises(ValueError, match="nothing further found"):
+        trip_module.by_cause(
+            {"nothing found": True, "dates do not meet": True, "firm budget not met": True}
+        )
+    with pytest.raises(ValueError, match="a new cause"):
+        trip_module.by_cause({**trip_module.FIRST_SUGGESTION_OFFERED, "a new cause": True})
+
+
+def test_codes_question_for_a_cause_it_does_not_name_raises():
+    trip, _ = proposing()
+    with pytest.raises(ValueError, match="a new cause"):
+        trip._question(trip.proposing, "a new cause", [1], [])
 
 
 def test_a_rejected_combination_of_codes_four_is_not_shown():

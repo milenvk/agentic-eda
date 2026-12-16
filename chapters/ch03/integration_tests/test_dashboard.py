@@ -38,7 +38,7 @@ QUIET_SECONDS = 5  # with nothing new for this long, the topics have been read t
 SUBSCRIBED = {
     # components/planner/planner/app.py: eda.consumes(PlanRequested)
     "PlannerAgent": {event_types.PLAN_REQUESTED},
-    # components/booking_agent/booking_agent/app.py: eda.consumes(TripRequested, ...)
+    # components/booking_agent/booking_agent/wiring.py: eda.consumes(TripRequested, ...)
     "BookingAgent": {
         event_types.TRIP_REQUESTED,
         event_types.TRIP_CHANGE_REQUESTED,

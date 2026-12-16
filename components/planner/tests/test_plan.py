@@ -5,6 +5,7 @@ scripted model (`conftest.py`).
 """
 
 import re
+from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -39,6 +40,7 @@ from conftest import (
     variants_on,
 )
 
+from planner import graph as graph_module
 from planner import plan as planner_plan
 from planner.notes import NOT_RANKED, NOT_TRANSLATED, RATIONALE
 from planner.ranking import GIVES_UP_AT_MOST, Ranked
@@ -440,6 +442,35 @@ async def test_no_ranking_is_codes_order_and_the_note_says_the_wishes_were_not_w
     )
     assert "named no row" not in plan.note  # no answer at all: nothing to say of its entries
     assert not any(a.rationale.startswith("Ranked") for a in plan.alternatives)
+
+
+class FaultOfCode(Exception):
+    """A fault in code's own work, never the model's."""
+
+
+def faulty(*_args, **_kwargs):
+    raise FaultOfCode("a fault in code's own work")
+
+
+async def test_a_fault_in_codes_work_for_the_translation_raises_and_is_never_noted_as_the_models(
+    model, airline, hotels, monkeypatch
+):
+    flights_faulty = replace(graph_module.FLIGHTS, translation_variables=faulty)
+    monkeypatch.setattr(graph_module, "FLIGHTS", flights_faulty)
+
+    with pytest.raises(FaultOfCode):
+        await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    assert model.prompts() == []
+
+
+async def test_a_fault_in_codes_work_for_the_ranking_raises_and_is_never_noted_as_the_models(
+    model, airline, hotels, monkeypatch
+):
+    monkeypatch.setattr(graph_module, "variant_codes", faulty)
+
+    with pytest.raises(FaultOfCode):
+        await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    assert model.prompts() == ["translate_flights"]
 
 
 @pytest.mark.parametrize(

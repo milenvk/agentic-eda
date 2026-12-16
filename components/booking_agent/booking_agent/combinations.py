@@ -43,7 +43,17 @@ from travel_agency.events.booking import TripItem, TripRequirements
 from travel_agency.events.planning import Alternative, PriceLimit
 
 from .requirements import covered
-from .timeline import Days, Link, days_of, links, links_of, on_dates_asked, problems, stay_problem
+from .timeline import (
+    Days,
+    Link,
+    days_of,
+    links,
+    links_of,
+    on_dates_asked,
+    problems,
+    stay_problem,
+    travel_minutes,
+)
 
 log = logging.getLogger(__name__)
 
@@ -559,10 +569,7 @@ def _options(
 def _minutes(alternative: Alternative) -> int:
     if alternative.offered.kind != "flights":
         return 0
-    return sum(
-        int((journey.segments[-1].arrives - journey.segments[0].departs).total_seconds() // 60)
-        for journey in alternative.offered.journeys
-    )
+    return travel_minutes(alternative.offered)
 
 
 def _placed(partial: _Partial, at: _Step) -> tuple:

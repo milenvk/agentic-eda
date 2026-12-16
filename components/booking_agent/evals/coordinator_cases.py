@@ -75,6 +75,7 @@ from decimal import Decimal
 
 from booking_agent.pricing import offer_ids
 from booking_agent.requirements import coverage
+from booking_agent.timeline import travel_minutes
 from booking_agent.trip import ItemAnswer, ReadWish
 from judge import Check, FareTest, ItemTest, SoftLimit, Wish
 from pydantic import Field, model_validator
@@ -338,13 +339,6 @@ def stars(*allowed: int):
     return lambda offered, fare: offered.stars in allowed
 
 
-def _minutes(offered) -> int:
-    return sum(
-        int((j.segments[-1].arrives - j.segments[0].departs).total_seconds() // 60)
-        for j in _journeys(offered)
-    )
-
-
 def cheapest_of(alternatives: Sequence[Alternative], among: Callable | None = None):
     """The fare at the lowest total of the item's plan, of the fares passing `among` where
     given."""
@@ -360,8 +354,8 @@ def cheapest_of(alternatives: Sequence[Alternative], among: Callable | None = No
 
 def fastest_of(alternatives: Sequence[Alternative]):
     """The flights of the least travel time of the item's plan."""
-    least = min((_minutes(alternative.offered) for alternative in alternatives), default=None)
-    return lambda offered, fare: least is not None and _minutes(offered) == least
+    least = min((travel_minutes(alternative.offered) for alternative in alternatives), default=None)
+    return lambda offered, fare: least is not None and travel_minutes(offered) == least
 
 
 def same_fare(earlier) -> Callable:

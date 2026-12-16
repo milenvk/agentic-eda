@@ -5,13 +5,15 @@ predicate and each order key against the schema. One not fitting is dropped and 
 never repaired.
 """
 
+from collections import Counter
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
-from planner.fields import Field, Schema, parse
+from planner.fields import EQUALITY, KINDS, OPS, Field, Schema, parse, show
 from planner.narrowing import band_words
-from planner.wishes import KeyText, PredicateText, SoftText, Translation, read
+from planner.wishes import KeyText, Predicate, PredicateText, SoftText, Translation, Wishes, read
 
 DISMISSABLE = ("day", "nights", "hour", "stops", "travel_time")
 
@@ -348,3 +350,101 @@ def test_the_schema_is_shown_with_each_fields_type_operators_and_values_by_journ
         "the price of every ticket together. Values: 450.00 to 1,900.00."
     ) in text
     assert "- shortest_layover_minutes (level journey; a number of minutes;" in text
+
+
+# The kinds of field: a table, each kind named, any other refused
+
+
+def of_unknown_kind(field: Field) -> Field:
+    """A copy of the field of a kind missing from the table, written past the check made when a
+    field is built: the state of a field after a kind is added to some readers and not others."""
+    copy = Field(field.level, field.name, field.kind, field.about, field.get, field.labels)
+    object.__setattr__(copy, "kind", "colour")
+    return copy
+
+
+def test_a_field_of_a_kind_missing_from_the_table_is_refused_when_built():
+    with pytest.raises(ValueError, match="colour"):
+        Field("item", "shade", "colour", "the shade of the room", lambda c: c)
+
+
+def test_each_kind_has_the_operators_of_the_table_and_a_code_has_equality_alone():
+    built = {kind: Field("item", "x", kind, "a field", lambda c: c) for kind in KINDS}
+
+    assert {kind: field.ops() for kind, field in built.items()} == {
+        "integer": OPS,
+        "minutes": OPS,
+        "money": OPS,
+        "time": OPS,
+        "day": OPS,
+        "code": EQUALITY,
+    }
+
+
+# A value of each kind, as text and in code's terms
+EACH_KIND = {
+    "integer": ("3", 3),
+    "minutes": ("90", 90),
+    "money": ("12.50", 1250),
+    "time": ("10:30", 630),
+    "day": ("2027-05-09", date(2027, 5, 9)),
+    "code": ("KZ", "KZ"),
+}
+
+
+@pytest.mark.parametrize("kind", list(KINDS))
+def test_each_kind_of_the_table_reads_a_value_from_text_and_shows_it_back(kind):
+    field = Field("item", "x", kind, "a field", lambda c: c)
+    text, value = EACH_KIND[kind]
+
+    assert parse(field, text, {"KZ"}) == value
+    assert show(field, value) == text
+    assert "Values: " in Schema([field], journeys=0, values={("x", None): {value}}).text("USD")
+
+
+def test_a_value_of_a_field_of_a_kind_missing_from_the_table_raises_and_is_never_none():
+    with pytest.raises(ValueError, match="colour"):
+        parse(of_unknown_kind(STOPS), "1")
+
+
+def test_a_field_of_a_kind_missing_from_the_table_is_shown_nowhere_and_raises():
+    unknown = of_unknown_kind(STOPS)
+
+    with pytest.raises(ValueError, match="colour"):
+        show(unknown, 1)
+    with pytest.raises(ValueError, match="colour"):
+        Schema([unknown], journeys=1, values={("stops", 0): {1}}).text("USD")
+
+
+def test_an_order_key_is_refused_on_a_field_its_kind_does_not_order(monkeypatch):
+    """Whether a field takes an order key is its kind's, as the table says."""
+    monkeypatch.setitem(KINDS, "integer", replace(KINDS["integer"], orderable=False))
+    written = KeyText(field="stops", direction="lower", journey=None, reading="")
+
+    wishes = read(translation(order=[written]), schema(), DISMISSABLE)
+
+    assert (wishes.keys, wishes.invalid) == ([], 1)
+
+
+# Operators and the reasons of a drop: each named, any other refused
+
+
+def test_a_predicate_of_an_operator_not_in_the_list_raises_when_tested():
+    tested = Predicate(STOPS, None, "~=", 1, "")
+
+    with pytest.raises(ValueError, match="~="):
+        tested.holds(0)
+
+
+@pytest.mark.parametrize("op, holds", [("in", [True, False]), ("not_in", [False, True])])
+def test_a_list_of_values_holds_by_its_operator(op, holds):
+    tested = Predicate(STOPS, None, op, frozenset({0}), "")
+
+    assert [tested.holds(0), tested.holds(1)] == holds
+
+
+def test_a_drop_for_a_reason_not_listed_raises_when_the_invalid_are_counted():
+    wishes = Wishes(dropped=Counter({"order unheard_of": 1}))
+
+    with pytest.raises(ValueError, match="order unheard_of"):
+        _ = wishes.invalid

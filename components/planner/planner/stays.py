@@ -104,6 +104,11 @@ def pairs(wanted: StayWanted) -> list[tuple[date, date]]:
     return [asked] + [(i, o) for i in starts for o in ends if o > i and (i, o) != asked]
 
 
+def asked_rooms(wanted: StayWanted) -> int:
+    """The rooms asked for: a stay stating none asks for one."""
+    return wanted.rooms or 1
+
+
 async def search(hotels: Hotels, request: PlanRequested) -> Found:
     """Every offer of every pair of dates, at most AT_ONCE requests in flight at once.
 
@@ -116,7 +121,7 @@ async def search(hotels: Hotels, request: PlanRequested) -> Found:
     wanted = request.wanted
     party = (request.adults, request.children)
     every = pairs(wanted)
-    rooms = wanted.rooms or 1
+    rooms = asked_rooms(wanted)
     at_once = asyncio.Semaphore(AT_ONCE)
     requests = 0
 

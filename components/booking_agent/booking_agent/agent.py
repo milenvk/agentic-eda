@@ -27,8 +27,9 @@ wish; and the proposing turn ends in code's own proposal or question, saying tha
 were not weighed.
 
 Nothing here knows about the broker or the store: the events consumed and produced are
-declared where the agent is hosted, in `app.py`, the Trip under activation comes from the
-activator, and the plans are read through the view handed to the agent.
+declared in `wiring.py` and attached where the agent is hosted, in `app.py`, the Trip under
+activation comes from the activator, and the plans are read through the view handed to the
+agent.
 """
 
 import asyncio
@@ -134,6 +135,8 @@ class BookingAgent(BaseAgent):
             if isinstance(rejected, ProposalRejected):
                 async for event in self._combined(ctx, trip, await self._plans(trip)):
                     yield event
+        else:
+            raise TypeError(f"the dispatch answers no {type(request).__name__}")
 
     async def _scoped(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
         """The scoping turn, where one is due; with no accepted call, code's rule."""
@@ -258,6 +261,12 @@ def model_name() -> str | None:
     return os.environ.get("BOOKING_MODEL") or os.environ.get("LLM_MODEL")
 
 
+def fallback_name() -> str | None:
+    """The Booking agent's fallback model: `BOOKING_FALLBACK_MODEL`, or the general
+    `LLM_FALLBACK_MODEL`; None where neither is set."""
+    return os.environ.get("BOOKING_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+
+
 def model_settings() -> dict[str, Any]:
     """The settings of every model call, the Booking agent's own.
 
@@ -273,7 +282,7 @@ def model_settings() -> dict[str, Any]:
         "drop_params": True,
         "max_tokens": OUTPUT_TOKENS,
     }
-    fallback = os.environ.get("BOOKING_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+    fallback = fallback_name()
     if fallback:
         settings["fallbacks"] = [fallback]
     if temperature := os.environ.get("LLM_TEMPERATURE"):
@@ -295,7 +304,7 @@ def check_route() -> None:
     named = model_name()
     if not named:
         raise RuntimeError("BOOKING_MODEL or LLM_MODEL must name the Booking agent's model")
-    fallback = os.environ.get("BOOKING_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+    fallback = fallback_name()
     log.info("the model is %s; the fallback model is %s", named, fallback or "none")
     provider = named.split("/", 1)[0] if "/" in named else None
     try:

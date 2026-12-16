@@ -72,22 +72,33 @@ def new_words(fact: TripCreated | TripChanged) -> TripChangeRequested:
 
 def without(requirements: TripRequirements, party: int) -> TripRequirements:
     """The requirements with a party gone: the party's name taken off every item, an item left
-    with no party dropped, and a budget on items keeping the items left, or dropped with none."""
+    with no party dropped, a budget on items keeping the items left, or dropped with none, and a
+    budget on kinds dropped where the items dropped took the last item of its kinds, as the
+    Front Desk drops it. A budget on everything is kept."""
     items = []
     for item in requirements.items:
         staying = [p for p in item.parties if p.party != party]
         if staying:
             items.append(item.model_copy(update={"parties": staying}, deep=True))
     kept = {item.item for item in items}
+    kinds_left = {item.wanted.kind for item in items}
+    kinds_taken = {item.wanted.kind for item in requirements.items if item.item not in kept}
     budgets = []
     for budget in requirements.budgets:
-        if budget.covers.kind == "items":
-            left = [n for n in budget.covers.items if n in kept]
-            if not left:
-                continue
-            covers = budget.covers.model_copy(update={"items": left})
-            budget = budget.model_copy(update={"covers": covers}, deep=True)
-        budgets.append(budget)
+        covers = budget.covers
+        if covers.kind == "everything":
+            budgets.append(budget)
+        elif covers.kind == "kinds":
+            covered = set(covers.kinds)
+            if kinds_left & covered or not kinds_taken & covered:
+                budgets.append(budget)
+        elif covers.kind == "items":
+            left = [n for n in covers.items if n in kept]
+            if left:
+                covers = covers.model_copy(update={"items": left})
+                budgets.append(budget.model_copy(update={"covers": covers}, deep=True))
+        else:
+            raise ValueError(f"a budget covering what no coverage names: {covers.kind}")
     return TripRequirements(
         parties=[p for p in requirements.parties if p.party != party], items=items, budgets=budgets
     )

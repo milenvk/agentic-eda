@@ -131,6 +131,15 @@ def days_of(offered: Flights | Stay) -> Days:
     return tuple(journey.segments[0].departs.date() for journey in offered.journeys)
 
 
+def travel_minutes(offered: Flights) -> int:
+    """The travel time of flights, in whole minutes: each journey's first departure to its last
+    arrival, added up. The time shown to the model, and the measure of the fastest."""
+    return sum(
+        int((j.segments[-1].arrives - j.segments[0].departs).total_seconds() // 60)
+        for j in offered.journeys
+    )
+
+
 def on_dates_asked(item: TripItem, days: Days) -> bool:
     """Whether a choice for the item is on the very days asked for."""
     if item.wanted.kind == "flights":

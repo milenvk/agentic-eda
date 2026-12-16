@@ -33,13 +33,27 @@ TRAVEL_DAY = (
     "times of day run from 04:00 to 03:59 the next morning: "
     "a landing at 01:30 is late at night, never early in the morning"
 )
-TYPE_WORDS = {
-    "integer": "a whole number",
-    "minutes": "a number of minutes",
-    "money": "an amount in {currency}",
-    "time": "a time of day HH:MM, UTC",
-    "day": "a day YYYY-MM-DD",
-    "code": "a code",
+
+
+@dataclass(frozen=True)
+class Kind:
+    """A type of field: its words in the schema, its operators, and whether an order key may
+    take a field of it."""
+
+    words: str
+    ops: tuple[str, ...]
+    orderable: bool
+
+
+# Every type of field, by its name. Each reader of a field's type names each type read by it
+# and raises on any other, so a type added here is added to every reader or fails loudly.
+KINDS = {
+    "integer": Kind("a whole number", OPS, orderable=True),
+    "minutes": Kind("a number of minutes", OPS, orderable=True),
+    "money": Kind("an amount in {currency}", OPS, orderable=True),
+    "time": Kind("a time of day HH:MM, UTC", OPS, orderable=True),
+    "day": Kind("a day YYYY-MM-DD", OPS, orderable=True),
+    "code": Kind("a code", EQUALITY, orderable=False),
 }
 
 
@@ -49,13 +63,27 @@ class Field:
 
     level: str  # "journey" or "item"
     name: str
-    kind: str  # a key of TYPE_WORDS
+    kind: str  # a key of KINDS
     about: str  # what the field is, in words
     get: Callable[[Any], Any]  # its value on a leg (a journey field) or a candidate (an item field)
     labels: dict[str, str] | None = None  # a field of codes: each code's facts, listed beside it
 
+    def __post_init__(self) -> None:
+        self.of_kind()
+
+    def of_kind(self) -> Kind:
+        """The entry of the field's type in KINDS; a type missing from it raises."""
+        if self.kind not in KINDS:
+            raise unknown_kind(self)
+        return KINDS[self.kind]
+
     def ops(self) -> tuple[str, ...]:
-        return EQUALITY if self.kind == "code" else OPS
+        return self.of_kind().ops
+
+
+def unknown_kind(field: Field) -> ValueError:
+    """The error of a reader given a field of a type named nowhere in it."""
+    return ValueError(f"no rule here for the field {field.name} of the type {field.kind!r}")
 
 
 class Schema:
@@ -87,7 +115,7 @@ class Schema:
     def text(self, currency: str) -> str:
         lines = []
         for field in self.fields.values():
-            kind = TYPE_WORDS[field.kind].format(currency=currency)
+            kind = field.of_kind().words.format(currency=currency)
             ops = " ".join(field.ops())
             values = self._values_text(field)
             lines.append(
@@ -130,6 +158,8 @@ def parse(field: Field, text: str, codes: set | None = None) -> Any:
                 return None
         case "code":
             return text if text in codes else None
+        case _:
+            raise unknown_kind(field)
 
 
 def show(field: Field, value: Any) -> str:
@@ -141,7 +171,10 @@ def show(field: Field, value: Any) -> str:
             return money(value)
         case "day":
             return value.isoformat()
-    return str(value)
+        case "integer" | "minutes" | "code":
+            return str(value)
+        case _:
+            raise unknown_kind(field)
 
 
 def travel_day(minutes: int) -> int:
@@ -223,6 +256,9 @@ def _shown(field: Field, values: set) -> str:
             return f"{show(field, found[0])} to {show(field, found[-1])}"
         case "integer":
             return ", ".join(map(str, found)) if len(found) <= 6 else f"{found[0]} to {found[-1]}"
-    if field.labels:  # a label for every code, both from the same offers
-        return "; ".join(f"{code} ({field.labels[code]})" for code in found)
-    return ", ".join(found)
+        case "code" if field.labels:  # a label for every code, both from the same offers
+            return "; ".join(f"{code} ({field.labels[code]})" for code in found)
+        case "code":
+            return ", ".join(found)
+        case _:
+            raise unknown_kind(field)

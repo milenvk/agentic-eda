@@ -12,7 +12,7 @@ import pytest
 from planner import prompts
 from planner.ranking import Ranking
 from planner.wishes import Translation
-from planner.prompts import ask, check_route
+from planner.prompts import ask, check_route, fallback
 
 VARIABLES = {
     "vocabulary": "day",
@@ -124,6 +124,18 @@ async def test_the_planners_own_model_and_fallback_come_before_the_general_ones(
     assert first["model"] == "ollama_chat/qwen4:35b-a3b"
     assert first["fallbacks"] == ["openai/gpt-5-mini"]
     assert second["fallbacks"] == ["ollama_chat/qwen3.5:9b"]
+
+
+def test_the_fallback_model_is_the_planners_own_then_the_general_one_then_none(monkeypatch):
+    for name in ("PLANNER_FALLBACK_MODEL", "LLM_FALLBACK_MODEL"):
+        monkeypatch.delenv(name, raising=False)
+    found = [fallback()]
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "general/model")
+    found.append(fallback())
+    monkeypatch.setenv("PLANNER_FALLBACK_MODEL", "own/model")
+    found.append(fallback())
+
+    assert found == [None, "general/model", "own/model"]
 
 
 class FailingProvider(BaseHTTPRequestHandler):

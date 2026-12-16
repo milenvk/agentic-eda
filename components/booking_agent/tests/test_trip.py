@@ -706,6 +706,25 @@ def test_a_refusal_is_built_in_the_one_constructor_alone():
     assert len(built_refusals(constructor)) == 1
 
 
+def test_the_customers_requests_are_guarded_and_clear_the_mark_in_one_entry():
+    """Read from the syntax tree of the Trip's module: the refusal of another customer and the
+    clearing of the mark of a re-plan for lapsed offers are each written once, in the one entry
+    of a change, a selection and a rejection, and not in each of the three."""
+    tree = ast.parse(inspect.getsource(trip_module))
+    guards = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Compare)
+        and ast.unparse(node) == "request.customer_id != self.customer_id"
+    ]
+    cleared = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign) and ast.unparse(node) == "self.replanned_for_lapse = False"
+    ]
+    assert (len(guards), len(cleared)) == (1, 1)
+
+
 def test_each_request_about_a_trip_is_refused_under_its_own_type():
     trip, _ = opened(PAIR)
     refusals = [

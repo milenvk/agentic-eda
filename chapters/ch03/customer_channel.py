@@ -228,11 +228,13 @@ def coverage_words(covers, stays: dict[int, str]) -> str:
     if covers.kind == "kinds":
         names = {"flights": "the flights", "stay": "the stays"}
         return " and ".join(names[kind] for kind in sorted(set(covers.kinds)))
-    named = [
-        f"the stay in {city(stays[n])}" if n in stays else f"item {n}"
-        for n in sorted(set(covers.items))
-    ]
-    return named[0] if len(named) == 1 else ", ".join(named[:-1]) + f" and {named[-1]}"
+    if covers.kind == "items":
+        named = [
+            f"the stay in {city(stays[n])}" if n in stays else f"item {n}"
+            for n in sorted(set(covers.items))
+        ]
+        return named[0] if len(named) == 1 else ", ".join(named[:-1]) + f" and {named[-1]}"
+    raise ValueError(f"a budget covering what no coverage names: {covers.kind}")
 
 
 def firmness(limit: PriceLimit) -> str:

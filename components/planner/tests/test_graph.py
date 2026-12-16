@@ -39,6 +39,7 @@ from agentic_eda import connect, console, eda
 from agentic_eda.activator import Activator
 from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
+from planner import graph as graph_module
 from planner import plan as planner_plan
 from planner import prompts
 from planner.graph import build_graph
@@ -113,6 +114,30 @@ async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search
     assert plan.alternatives == []
     assert "does not search a window of more than 3 days" in plan.unavailable_reason
     assert hotels.asked == []
+
+
+@pytest.mark.parametrize("kind", ["flights", "stay"])
+async def test_an_item_its_search_finds_unavailable_goes_from_the_search_to_its_plan_past_the_validator(
+    model, airline, hotels, monkeypatch, kind
+):
+    validated = []
+    for name in ("_validate_flights", "_validate_stays"):
+        validator = getattr(graph_module, name)
+
+        def recorded(state, validator=validator, name=name):
+            validated.append(name)
+            return validator(state)
+
+        monkeypatch.setattr(graph_module, name, recorded)
+    airline.refused = "LIS"
+    wanted = (
+        ROUND_TRIP if kind == "flights" else stay(check_in="2026-10-04", check_out="2026-10-04")
+    )
+
+    plan = await planned(graph(model, airline, hotels), request(wanted))
+
+    assert plan.alternatives == [] and plan.unavailable_reason
+    assert validated == []
 
 
 async def test_a_window_of_three_days_either_way_is_searched(model, airline, hotels):

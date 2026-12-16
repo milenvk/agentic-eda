@@ -8,8 +8,9 @@ import logging
 import sys
 
 import pytest
+from agentic_eda.activator import Activator
 from booking_agent import agent as agent_module
-from booking_agent import prepare
+from booking_agent import prepare, wiring
 from booking_agent.agent import (
     MERGING_CALLS,
     OUTPUT_TOKENS,
@@ -81,6 +82,28 @@ def test_the_agents_own_model_and_fallback_come_before_the_general_ones(monkeypa
         "anthropic/booking",
         ["ollama_chat/booking"],
     )
+
+
+def test_the_fallback_model_is_the_agents_own_then_the_general_one_then_none(monkeypatch):
+    found = [agent_module.fallback_name()]
+    monkeypatch.setenv("LLM_FALLBACK_MODEL", "general/model")
+    found.append(agent_module.fallback_name())
+    monkeypatch.setenv("BOOKING_FALLBACK_MODEL", "own/model")
+    found.append(agent_module.fallback_name())
+
+    assert found == [None, "general/model", "own/model"]
+
+
+def test_the_calls_and_the_start_read_the_fallback_model_from_one_place(monkeypatch, caplog):
+    monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
+    monkeypatch.setenv("BOOKING_FALLBACK_MODEL", "openai/from-the-environment")
+    monkeypatch.setattr(agent_module, "fallback_name", lambda: "openai/from-the-one-place")
+    monkeypatch.setattr(agent_module.litellm, "get_supported_openai_params", lambda **_: None)
+    with caplog.at_level(logging.INFO, logger="BookingAgent"):
+        check_route()
+
+    assert model_settings()["fallbacks"] == ["openai/from-the-one-place"]
+    assert "the fallback model is openai/from-the-one-place" in caplog.text
 
 
 def test_tenacity_is_installed_so_that_litellm_retries_at_all():
@@ -160,3 +183,21 @@ def test_the_preparation_step_creates_the_table_of_the_plans_written_by_the_app(
     app = importlib.import_module("booking_agent.app")
 
     assert app.PLANS == prepare.PLANS
+
+
+def test_the_app_attaches_the_agent_with_the_one_set_of_declarations(monkeypatch):
+    """The events consumed and produced, the state, the plans created beside it and the limit
+    of model calls are declared once, in `wiring`, and the app, the tests and the evaluation all
+    attach the agent with them."""
+    monkeypatch.setenv("LLM_MODEL", "openai/booking-agent")
+    monkeypatch.setenv("COMPONENT_NAME", "BookingAgent")
+    sys.modules.pop("booking_agent.app", None)
+    app = importlib.import_module("booking_agent.app")
+    declared = Activator(app.agent, **wiring.declarations(), source="BookingAgent")
+
+    attached = app.activator
+    assert attached._consumes == declared._consumes
+    assert attached._produced == declared._produced
+    assert (attached._state, attached._created) == (declared._state, declared._created)
+    assert attached._adapter.max_llm_calls == declared._adapter.max_llm_calls
+    assert app.PLANS == wiring.PLANS == declared._created.table

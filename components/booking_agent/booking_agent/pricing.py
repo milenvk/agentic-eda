@@ -28,7 +28,7 @@ from decimal import Decimal
 from typing import Literal
 
 from travel_agency.events.booking import BrokenLimit, Budget, Covers, TripRequirements
-from travel_agency.events.planning import Alternative, Fare, Money, PriceLimit
+from travel_agency.events.planning import Alternative, Fare, Money, Offer, PriceLimit
 
 from .combinations import Choice, Place
 from .requirements import budget_name, covered, money_words
@@ -114,12 +114,18 @@ def choice_of(code: str) -> Choice | None:
     return Choice(int(item), int(alternative) - 1, LETTERS.index(letter))
 
 
-def offer_ids(fare: Fare) -> tuple[str, ...]:
-    """The supplier offer ids of a fare, which name it across plans: one for each ticket of
-    flights, or the stay's."""
+def fare_offers(fare: Fare) -> tuple[Offer, ...]:
+    """A fare's supplier offers: one for each ticket of flights, or the stay's; none for a fare
+    planned without a quote. A stay's backup is another stay, reserved only when this one
+    cannot be."""
     if fare.kind == "flights":
-        return tuple(t.offer.offer_id for t in fare.tickets if t.offer is not None)
-    return () if fare.offer is None else (fare.offer.offer_id,)
+        return tuple(ticket.offer for ticket in fare.tickets if ticket.offer is not None)
+    return () if fare.offer is None else (fare.offer,)
+
+
+def offer_ids(fare: Fare) -> tuple[str, ...]:
+    """The supplier offer ids of a fare, which name it across plans."""
+    return tuple(offer.offer_id for offer in fare_offers(fare))
 
 
 def fare_key(ids: Sequence[str], code: str) -> FareKey:

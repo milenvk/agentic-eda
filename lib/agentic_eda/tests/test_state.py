@@ -9,11 +9,11 @@ from contextlib import asynccontextmanager
 
 import pytest
 from examples import OFFER_MADE, OPTION_NOTED, Offer, OfferMade, OptionNoted
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator, NoAnswer, core
-from agentic_eda.broker import PoisonPill, PortFailure
+from agentic_eda.broker import PortFailure
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_store import InMemoryStateStore

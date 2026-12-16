@@ -1,12 +1,15 @@
 """Lining up the dates, by hand: every expected result below (days, links, validity) is written
 by hand and never computed by the functions under test. March 2027 throughout."""
 
+import ast
 import random
 from datetime import timedelta
+from pathlib import Path
 
 import brute_force
 import generated
 import pytest
+from booking_agent import timeline as timeline_module
 from booking_agent.requirements import Shift, WiderJourney, WiderStayEnd, revised
 from booking_agent.timeline import (
     Ambiguous,
@@ -19,8 +22,9 @@ from booking_agent.timeline import (
     links_of,
     nights,
     planned_days,
+    travel_minutes,
 )
-from conftest import ANNA, BEA, CARL, DAVID, J, P, d, fl, flights, st, stay, trip
+from conftest import ANNA, BEA, CARL, DAVID, J, P, d, fl, flights, flown, st, stay, trip
 from travel_agency.events.planning import StayWanted
 
 
@@ -556,3 +560,26 @@ def test_a_stay_can_line_up_exactly_when_some_choice_of_every_choice_does(window
                 assert can_line_up(item, stay_links, choices) == expected, (seed, item.item)
                 tried[expected] += 1
     assert min(tried.values()) > 500, tried
+
+
+def test_the_travel_time_of_flights_is_each_journeys_first_departure_to_its_last_arrival():
+    offered = flown([d(10), d(14)], [300], minutes=[400, 515]).offered
+    assert travel_minutes(offered) == 915
+
+
+def test_the_travel_time_of_flights_is_computed_in_one_place():
+    """Read from the syntax trees of the package and of its evaluation: a journey's minutes are
+    computed in `travel_minutes` alone, which serves the time shown to the model, the fastest
+    combination, and the evaluation's fastest."""
+    package = Path(timeline_module.__file__).parent
+    found = []
+    for path in sorted([*package.glob("*.py"), *(package.parent / "evals").glob("*.py")]):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.FunctionDef):
+                computed = any(
+                    isinstance(inner, ast.Attribute) and inner.attr == "total_seconds"
+                    for inner in ast.walk(node)
+                )
+                if computed:
+                    found.append(f"{path.name}:{node.name}")
+    assert found == ["timeline.py:travel_minutes"]

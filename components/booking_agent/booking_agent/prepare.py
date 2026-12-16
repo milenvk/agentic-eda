@@ -17,7 +17,7 @@ import os
 
 from agentic_eda import connect, console
 
-PLANS = "plans"  # the table of the plans, named as `app.py` names it
+PLANS = "plans"  # the table of the plans, named as `wiring.py` names it
 
 log = logging.getLogger(__name__)
 

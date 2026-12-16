@@ -853,6 +853,27 @@ def test_an_order_key_on_a_number_of_every_journey_sums_the_journeys_numbers():
     assert specialist.key_value(minutes, candidate) == (11 + 5) * 60
 
 
+def test_every_journey_field_an_order_key_may_take_is_read_over_every_journey_by_a_rule_of_its_own():
+    orderable = {
+        f.name for f in flights_module.journey_fields() if fields_module.KINDS[f.kind].orderable
+    }
+
+    assert set(flights_module.OVER_EVERY_JOURNEY) == orderable
+
+
+def test_an_order_key_over_every_journey_on_a_field_with_no_rule_raises():
+    asked = request(ROUND_TRIP)
+    out = itinerary("WW", "1C", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 11, stops=1)
+    home = itinerary("WW", "1C", "LIS", "NYC", datetime(2026, 10, 4, 8, tzinfo=UTC), 5, stops=1)
+    legs = candidates.legs_of(flight_offer("r", "WW", "BASIC", 700, out, home), (0, 1))
+    candidate = candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 70_000)
+    seats = fields_module.Field("journey", "seats_left", "integer", "the seats left", lambda leg: 9)
+    key = flights_module.OrderKey(seats, "higher", None, "")
+
+    with pytest.raises(ValueError, match="seats_left"):
+        flights_module.Flights(asked).key_value(key, candidate)
+
+
 # The bound on candidates, in code's order
 
 

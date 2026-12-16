@@ -14,12 +14,12 @@ from collections.abc import Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 import scripted
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator
-from agentic_eda.activator.adapters.adk import AdkAdapter
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_view import InMemoryStateView
@@ -27,7 +27,8 @@ from agentic_eda.publishing import publish_fact
 from booking_agent import trip as trip_module
 from booking_agent.agent import MERGING_CALLS, PROPOSING_CALLS, build_agent
 from booking_agent.prompts import text
-from booking_agent.trip import Plan, Trip
+from booking_agent.trip import Trip
+from booking_agent.wiring import declarations
 from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from google.adk.agents.invocation_context import LlmCallsLimitExceededError
@@ -35,19 +36,13 @@ from pydantic import TypeAdapter
 from scripted import answers, ask, call, merge, present, restated, says, scope, wish
 from travel_agency.events.booking import (
     ClarificationRequested,
-    ItineraryApproved,
     OptionSelectionRequested,
     ProposalReady,
-    ProposalRejected,
     ProposalRejectionRequested,
-    TripActionRefused,
     TripChanged,
     TripChangeRequested,
-    TripCreated,
-    TripRequested,
-    TripRequestRejected,
 )
-from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
+from travel_agency.events.planning import Alternative, PlanRequested
 from trips import NOW, STATED, answered, nothing_found, quoted, requested
 
 SOURCE = "BookingAgent"
@@ -135,32 +130,18 @@ def system(monkeypatch, provider) -> System:
 def booking(system: System) -> Activator:
     """The Booking agent attached as `app.py` attaches it, on the in-memory ports."""
     agent = build_agent(plans=InMemoryStateView(system.journal.created_store))
-    return Activator(
-        agent,
-        consumes=eda.consumes(
-            TripRequested,
-            TripChangeRequested,
-            OptionSelectionRequested,
-            ProposalRejectionRequested,
-            PlanProposed,
-        ),
-        produces=eda.produces(
-            TripCreated,
-            TripRequestRejected,
-            TripChanged,
-            TripActionRefused,
-            PlanRequested,
-            ProposalReady,
-            ClarificationRequested,
-            ProposalRejected,
-            ItineraryApproved,
-            eda.Nothing,
-        ),
-        state=eda.state(Trip, key="trip_id", created_by=[TripRequested]),
-        created=eda.created(Plan, table="plans"),
-        source=SOURCE,
-        adapter=AdkAdapter(max_llm_calls=MERGING_CALLS + PROPOSING_CALLS),
-    )
+    return Activator(agent, **declarations(), source=SOURCE)
+
+
+async def test_an_activation_of_a_class_the_dispatch_does_not_name_raises(monkeypatch, system):
+    """`eda.consumes` refuses any other class at the edge; the dispatch names each class
+    answered, and raises on any other in place of answering with nothing."""
+    agent = build_agent(plans=InMemoryStateView(system.journal.created_store))
+    activation = SimpleNamespace(request=SimpleNamespace(), state=Trip(trip_id=1))
+    monkeypatch.setattr(eda, "activation", lambda: activation)
+    with pytest.raises(TypeError, match="SimpleNamespace"):
+        async for _ in agent._run_async_impl(None):
+            pass
 
 
 async def send(system: System, fact, id: str) -> None:

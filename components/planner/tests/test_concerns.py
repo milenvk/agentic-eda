@@ -13,7 +13,7 @@ import pytest
 
 from planner.concerns import Measures, _at_most, cut, measured, miss, unbeaten
 from planner.facts import Concern, Row
-from planner.fields import Field
+from planner.fields import KINDS, Field
 from planner.wishes import OrderKey, Predicate, Soft, Wishes
 
 # The miss of a soft predicate
@@ -163,6 +163,30 @@ def test_money_to_avoid_counts_the_miss_as_a_percentage_of_the_failing_value_its
         miss(predicate("money", "not_in", frozenset({29_999, 30_000, 30_001, 30_002})), [30_000])
         == 0.006667
     )
+
+
+def test_each_kind_of_the_table_has_a_miss():
+    values = {"integer": 3, "minutes": 3, "money": 300, "time": 3, "day": date(2027, 5, 3)}
+    wanted = {"integer": 1, "minutes": 1, "money": 100, "time": 1, "day": date(2027, 5, 1)}
+
+    missed = {
+        kind: miss(predicate(kind, "<=", wanted[kind]), [values[kind]])
+        for kind in KINDS
+        if kind != "code"
+    }
+
+    assert missed == {"integer": 2, "minutes": 2, "money": 200.0, "time": 2, "day": 2}
+    assert miss(predicate("code", "==", "KZ"), ["RL"]) == 1
+
+
+def test_the_miss_of_a_field_of_a_kind_missing_from_the_table_raises():
+    unknown = predicate("integer", "<=", 1)
+    object.__setattr__(unknown.field, "kind", "colour")  # past the check made when it is built
+
+    with pytest.raises(ValueError, match="colour"):
+        miss(unknown, [3])
+    with pytest.raises(ValueError, match="colour"):
+        miss(unknown, [1])  # passing, and still of no kind known
 
 
 # Every open choice measured on every concern

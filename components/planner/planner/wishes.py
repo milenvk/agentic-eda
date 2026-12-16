@@ -81,6 +81,34 @@ class Translation(BaseModel):
     )
 
 
+# The reasons of a drop, as `dropped` counts them: each one written by the reading below.
+# A predicate or a key not fitting the schema, or a word outside the vocabulary, is invalid.
+INVALID = frozenset(
+    {
+        *(
+            f"{where} {why}"
+            for where in ("hard", "soft")
+            for why in (
+                "wrong_level",
+                "unknown_field",
+                "bad_journey",
+                "unknown_op",
+                "op_not_for_field",
+                "bad_value",
+            )
+        ),
+        "order unknown_field",
+        "order field_of_codes",
+        "order bad_direction",
+        "order bad_journey",
+        "does_not_matter outside_the_vocabulary",
+    }
+)
+# A soft requirement of unknown importance (kept, as normal), and an empty soft requirement
+# (nothing written to fit or not)
+NOT_INVALID = frozenset({"soft unknown_importance", "soft empty"})
+
+
 @dataclass(frozen=True, eq=False)
 class Predicate:
     field: Field
@@ -108,7 +136,10 @@ class Predicate:
                 return actual >= self.value
             case "in":
                 return actual in self.value
-        return actual not in self.value
+            case "not_in":
+                return actual not in self.value
+            case _:
+                raise ValueError(f"no operator {self.op!r}: the operators are {OPS}")
 
     def expression(self) -> str:
         """Such as 'journey 1 departure_time >= 10:00', 'every journey stops == 0'."""
@@ -166,11 +197,12 @@ class Wishes:
     @property
     def invalid(self) -> int:
         """The predicates and order keys dropped for not fitting the schema, and the words of
-        what does not matter dropped for being outside the vocabulary: every count of
-        `dropped` but two, a soft requirement of unknown importance (kept, as normal) and an
-        empty soft requirement (nothing written to fit or not)."""
-        not_invalid = ("soft unknown_importance", "soft empty")
-        return sum(n for why, n in self.dropped.items() if why not in not_invalid)
+        what does not matter dropped for being outside the vocabulary: the counts of `dropped`
+        for a reason of INVALID. A reason of NOT_INVALID is not counted, and any other raises."""
+        unknown = set(self.dropped) - INVALID - NOT_INVALID
+        if unknown:
+            raise ValueError(f"reasons of a drop listed nowhere: {sorted(unknown)}")
+        return sum(n for why, n in self.dropped.items() if why in INVALID)
 
     def soft_predicates(self) -> list[Predicate]:
         return [soft.predicate for soft in self.soft if soft.predicate is not None]
@@ -305,7 +337,7 @@ def _key(written: KeyText, schema: Schema, dropped: Counter) -> OrderKey | None:
         dropped["order unknown_field"] += 1
         return None
     found = named[0]
-    if found.kind == "code":
+    if not found.of_kind().orderable:  # a field of codes
         dropped["order field_of_codes"] += 1
         return None
     direction = written.direction.strip().lower()

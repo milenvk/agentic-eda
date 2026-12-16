@@ -46,6 +46,7 @@ from travel_agency import event_types
 from travel_agency.events.booking import (
     Budget,
     Items,
+    Kinds,
     ProposalReady,
     TripChanged,
     TripChangeRequested,
@@ -661,6 +662,13 @@ def test_a_budget_is_named_by_what_it_covers_with_a_stay_named_by_its_city():
     assert coverage_words(Budget(covers=kinds).covers, stays) == "the flights and the stays"
 
 
+def test_a_coverage_of_a_kind_neither_named_nor_known_is_refused():
+    # Built past its validation: a budget covers everything, kinds, or items alone.
+    unknown = Items.model_construct(kind="routes", items=[1])
+    with pytest.raises(ValueError, match="routes"):
+        coverage_words(unknown, {})
+
+
 # --- the wishes as booking read them
 
 
@@ -769,6 +777,28 @@ def test_a_budget_on_items_keeps_the_items_left_and_one_on_none_of_them_is_dropp
     shared = trip.model_copy(update={"budgets": [on_two_and_five]})
     (kept,) = without(shared, DAVID).budgets
     assert kept.covers.items == [LISBON]
+
+
+def test_a_budget_on_kinds_is_kept_while_an_item_of_its_kinds_is_left_and_dropped_after():
+    trip = the_trip(conversation_id="c")
+    at_most = trip.budgets[0].at_most
+    on_flights = Budget(covers=Kinds(kind="kinds", kinds=["flights"]), at_most=at_most)
+    on_stays = Budget(covers=Kinds(kind="kinds", kinds=["stay"]), at_most=at_most)
+    # Anna's flights stay: the budget on flights is kept.
+    whole = trip.model_copy(update={"budgets": [on_flights, on_stays]})
+    assert without(whole, DAVID).budgets == [on_flights, on_stays]
+    # David's own flights and a shared stay: his leaving takes the last flights.
+    davids = [item for item in trip.items if item.item in (2, 4)]
+    his = trip.model_copy(update={"items": davids, "budgets": [on_flights, on_stays]})
+    assert without(his, DAVID).budgets == [on_stays]
+
+
+def test_a_budget_on_a_coverage_neither_named_nor_known_is_refused_when_a_party_leaves():
+    trip = the_trip(conversation_id="c")
+    unknown = Items.model_construct(kind="routes", items=[1])
+    odd = trip.budgets[0].model_copy(update={"covers": unknown})
+    with pytest.raises(ValueError, match="routes"):
+        without(trip.model_copy(update={"budgets": [odd]}), DAVID)
 
 
 def wishes(*read: dict) -> list[Wish]:

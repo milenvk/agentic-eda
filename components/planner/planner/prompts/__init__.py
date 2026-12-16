@@ -42,6 +42,12 @@ def model() -> str | None:
     return os.environ.get("PLANNER_MODEL") or os.environ.get("LLM_MODEL")
 
 
+def fallback() -> str | None:
+    """The Planner's fallback model: `PLANNER_FALLBACK_MODEL`, or the general
+    `LLM_FALLBACK_MODEL`; None where neither is set."""
+    return os.environ.get("PLANNER_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
+
+
 async def ask(name: str, answer: type[Answer], **variables: object) -> Answer:
     """One judgement from the model: a prompt in, a typed answer out.
 
@@ -51,9 +57,8 @@ async def ask(name: str, answer: type[Answer], **variables: object) -> Answer:
     here, because a fallback named by a string would inherit it.
     """
     settings: dict = {"num_retries": 2, "drop_params": True, "max_tokens": OUTPUT_TOKENS[name]}
-    fallback = os.environ.get("PLANNER_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
-    if fallback:
-        settings["fallbacks"] = [fallback]
+    if second := fallback():
+        settings["fallbacks"] = [second]
     if temperature := os.environ.get("LLM_TEMPERATURE"):
         settings["temperature"] = float(temperature)  # sent only when set: some models refuse one
     if effort := os.environ.get("LLM_REASONING_EFFORT"):
@@ -81,8 +86,7 @@ def check_route() -> None:
     named = model()
     if not named:
         raise RuntimeError("PLANNER_MODEL or LLM_MODEL must name the Planner's model")
-    fallback = os.environ.get("PLANNER_FALLBACK_MODEL") or os.environ.get("LLM_FALLBACK_MODEL")
-    log.info("the model is %s; the fallback model is %s", named, fallback or "none")
+    log.info("the model is %s; the fallback model is %s", named, fallback() or "none")
     provider = named.split("/", 1)[0] if "/" in named else None
     try:
         supported = litellm.get_supported_openai_params(model=named, custom_llm_provider=provider)

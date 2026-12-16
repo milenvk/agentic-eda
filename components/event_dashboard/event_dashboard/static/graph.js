@@ -13,6 +13,22 @@
 
 export const DEFAULT_BOUND = 5000;
 
+/** The kind of an entry of a published event. */
+export const PUBLISHED = "published";
+/** The kind of an entry of a received event. */
+export const RECEIVED = "received";
+const ENTRY_KINDS = new Set([PUBLISHED, RECEIVED]);
+
+/**
+ * An entry's kind, one of the two the server writes. Any other kind is refused with an error,
+ * so a reader of the kind names both and never takes an unknown kind for one of them.
+ */
+export function kindOf(entry) {
+  const kind = entry ? entry.kind : undefined;
+  if (!ENTRY_KINDS.has(kind)) throw new Error(`an entry of an unknown kind: ${String(kind)}`);
+  return kind;
+}
+
 // The most characters of a component's drawn label where the page cannot measure its text.
 export const COMPONENT_LABEL_CHARS = 17;
 
@@ -70,6 +86,7 @@ export class Held {
   }
 
   add(entry) {
+    kindOf(entry); // an entry of an unknown kind is refused before it is held
     // The first place whose entry comes after this one, by binary search.
     let low = 0;
     let high = this.entries.length;
@@ -221,7 +238,7 @@ export function attributesOf(event) {
  */
 export function valueOf(entry, name) {
   if (name === "receiver") {
-    return entry.kind === "received" ? String(entry.receiver) : undefined;
+    return kindOf(entry) === RECEIVED ? String(entry.receiver) : undefined;
   }
   const event = eventOf(entry);
   if (name === "correlationid") return correlationOf(event);
@@ -262,12 +279,12 @@ export function passing(entries, chips) {
   if (receiver === undefined) return entries.filter(eventPasses);
 
   const receptionPasses = (entry) =>
-    entry.kind === "received" && eventPasses(entry) && matchesChip(entry, receiver);
+    kindOf(entry) === RECEIVED && eventPasses(entry) && matchesChip(entry, receiver);
   const received = new Set(
     entries.filter(receptionPasses).map((entry) => String(entry.causationid)),
   );
   return entries.filter((entry) =>
-    entry.kind === "received"
+    kindOf(entry) === RECEIVED
       ? receptionPasses(entry)
       : eventPasses(entry) && received.has(String(eventOf(entry).id)),
   );
@@ -353,6 +370,20 @@ export function correlations(entries) {
 // The graph
 // ---------------------------------------------------------------------------------------
 
+// The line drawn for each kind of arrow: a consume arrow's line is consumed, a publish
+// arrow's produced.
+const LINK_TYPES = new Map([
+  ["consume", "consumed"],
+  ["publish", "produced"],
+]);
+
+/** The line drawn for an arrow, by its kind. An arrow of any other kind is refused. */
+export function linkTypeOf(arrow) {
+  const kind = arrow ? arrow.kind : undefined;
+  if (!LINK_TYPES.has(kind)) throw new Error(`an arrow of an unknown kind: ${String(kind)}`);
+  return LINK_TYPES.get(kind);
+}
+
 /** The key of a component's rectangle, apart from every bubble's. */
 export const componentKey = (name) => `component ${name}`;
 /** The key of an event's bubble, apart from every component's. */
@@ -403,7 +434,8 @@ export function buildView(entries, chips = []) {
   for (const item of items) {
     const { entry } = item;
     const event = eventOf(entry);
-    if (entry.kind === "published") {
+    const kind = kindOf(entry);
+    if (kind === PUBLISHED) {
       const id = String(event.id);
       const source = event.source !== undefined ? String(event.source) : "unknown source";
       let bubble = bubbles.get(id);
@@ -438,7 +470,8 @@ export function buildView(entries, chips = []) {
       // Receptions waiting for this publication are drawn now, at its step.
       for (const pending of waiting.get(id) || []) receive(bubble, pending, item.step);
       waiting.delete(id);
-    } else if (entry.kind === "received") {
+    } else {
+      // A received entry: `kindOf` has refused every other kind.
       const id = String(entry.causationid);
       const bubble = bubbles.get(id);
       if (bubble === undefined) {
@@ -484,7 +517,7 @@ function repetitions(items) {
   for (const item of items) {
     const { entry } = item;
     const key =
-      entry.kind === "received"
+      kindOf(entry) === RECEIVED
         ? JSON.stringify(["received", String(entry.causationid), String(entry.receiver)])
         : JSON.stringify(["published", String(eventOf(entry).id)]);
     const count = (counts.get(key) || 0) + 1;

@@ -36,20 +36,28 @@ class Views:
 views = Views()
 
 
+def shown(customer_id: int, document: dict) -> trips.StoredTrip | None:
+    """The stored trip, where it is shown to the customer: a trip of its own, and not the
+    blank Trip of a refused request; None otherwise. Both reads go through this one rule."""
+    trip = trips.stored(document)
+    if trip.blank or trip.customer_id != customer_id:
+        return None
+    return trip
+
+
 async def customer_trips(customer_id: int) -> TripList:
     """The customer's trips, in their order of creation, the blank Trip left out."""
-    found = [trips.stored(document) for document in await views.trips.find(customer_id=customer_id)]
-    return TripList(trips=[trips.listed(trip) for trip in found if not trip.blank])
+    documents = await views.trips.find(customer_id=customer_id)
+    found = [shown(customer_id, document) for document in documents]
+    return TripList(trips=[trips.listed(trip) for trip in found if trip is not None])
 
 
 async def customer_trip(customer_id: int, trip_id: int, include_plans: bool) -> TripRead | None:
     """The customer's trip, with its plans where asked; None where the customer has no such
     trip."""
     document = await views.trips.get(trip_id)
-    if document is None:
-        return None
-    trip = trips.stored(document)
-    if trip.blank or trip.customer_id != customer_id:
+    trip = None if document is None else shown(customer_id, document)
+    if trip is None:
         return None
     plans = await views.plans.find(trip_id=trip_id) if include_plans else None
     return trips.trip_read(trip, plans, trips.now())

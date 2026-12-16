@@ -412,6 +412,17 @@ def test_on_a_few_sale_days_a_full_service_airlines_one_ways_cost_less_than_its_
         assert sum(parts) < offer["price"]["total"]
 
 
+def test_both_readers_of_an_airlines_kind_refuse_a_kind_neither_names():
+    # Built past its validation: the world's airlines are full-service or low-cost alone.
+    charter = world.Airline.model_construct(**(world.AIRLINES["UN"].model_dump() | {"kind": "charter"}))  # fmt: skip
+    lon, lis = world.CITIES["LON"], world.CITIES["LIS"]
+    with pytest.raises(ValueError, match="charter"):
+        flights.on_sale(charter, lon, lis, date(2026, 10, 1))
+    flight = flights.Flight(charter, [], 100.0, 1.0)
+    with pytest.raises(ValueError, match="charter"):
+        flights._return((flight, flight), "BASIC", flights.Party(1, 0, 0), long_haul=False)
+
+
 def test_an_open_jaw_trip_is_priced_like_a_return(client):
     legs = (("NYC", "MAD", "2026-10-01"), ("LIS", "NYC", "2026-10-05"))
     assert search_journeys(client, *legs)

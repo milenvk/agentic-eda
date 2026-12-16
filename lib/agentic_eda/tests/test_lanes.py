@@ -2,7 +2,6 @@
 
 import asyncio
 
-import pytest
 
 from agentic_eda.lanes import Attempts, Lanes, Watermark
 

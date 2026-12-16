@@ -39,6 +39,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
+from typing import Any
 
 from travel_agency.events.planning import (
     FareTicket,
@@ -210,6 +211,34 @@ def journey_fields() -> list[Field]:
     # fmt: on
 
 
+def _first(values: list) -> Any:
+    return values[0]
+
+
+def _summed(values: list) -> Any:
+    found = [value for value in values if value is not None]
+    return sum(found) if found else None
+
+
+def _shortest(values: list) -> Any:
+    found = [value for value in values if value is not None]
+    return min(found) if found else None
+
+
+# An order key's value over every journey, by the journey field's name, from the journeys'
+# values in travel order: the first journey's day or time, the shortest change of all, or the
+# sum of the journeys' numbers. A field of codes takes no order key.
+OVER_EVERY_JOURNEY: dict[str, Callable[[list], Any]] = {
+    "day": _first,
+    "departure_time": _first,
+    "arrival_time": _first,
+    "arrival_days_later": _summed,
+    "stops": _summed,
+    "travel_minutes": _summed,
+    "shortest_layover_minutes": _shortest,
+}
+
+
 def item_fields(journeys: int) -> list[Field]:
     # fmt: off
     fields = [
@@ -304,19 +333,17 @@ class Flights:
         return lambda leg: (k is not None and leg.journey != k) or holds(get(leg))
 
     def key_value(self, key: OrderKey, candidate: Candidate):
-        """A key's value: on one journey, or over every journey the first journey's day or
-        time, the shortest change of all, or the sum of the journeys' numbers."""
+        """A key's value: on one journey, or over every journey by the field's rule in
+        OVER_EVERY_JOURNEY."""
         get = key.field.get
         if key.field.level == "item":
             return get(candidate)
         if key.journey is not None:
             return get(candidate.legs[key.journey])
-        if key.field.kind in ("time", "day"):
-            return get(candidate.legs[0])
-        found = [v for v in (get(leg) for leg in candidate.legs) if v is not None]
-        if not found:
-            return None
-        return min(found) if key.field.name == "shortest_layover_minutes" else sum(found)
+        over = OVER_EVERY_JOURNEY.get(key.field.name)
+        if over is None:
+            raise ValueError(f"no rule over every journey for the field {key.field.name}")
+        return over([get(leg) for leg in candidate.legs])
 
     def value(self, candidate: Candidate, dismissed: list[str], keys: list[OrderKey]) -> int:
         costs = _costs(dismissed)

@@ -545,6 +545,50 @@ test("a tab holds at most its bound of entries, its oldest dropped first", () =>
   assert.deepEqual(held.entries, []);
 });
 
+// ---------------------------------------------------------------- the kinds
+
+// An entry of a kind the server never writes: neither published nor received.
+const unknownKind = (step) => ({ ...published(step, "u"), kind: "deleted" });
+
+test("an entry's kind is published or received, and any other kind is refused", () => {
+  assert.equal(graph.kindOf(published(1, "a")), "published");
+  assert.equal(graph.kindOf(received(2, "a", "Planner")), "received");
+  assert.throws(() => graph.kindOf(unknownKind(3)), /unknown kind/);
+  const { kind, ...kindless } = published(4, "b");
+  assert.throws(() => graph.kindOf(kindless), /unknown kind/);
+});
+
+test("a tab refuses an entry of an unknown kind and keeps the entries it held", () => {
+  const held = new graph.Held();
+  held.add(published(1, "a"));
+  assert.throws(() => held.add(unknownKind(2)), /unknown kind/);
+  assert.deepEqual(
+    held.entries.map((entry) => entry.step),
+    [1],
+  );
+});
+
+test("every reader of an entry's kind refuses an unknown kind", () => {
+  const entries = [published(1, "a"), unknownKind(2)];
+  assert.throws(() => graph.buildView(entries), /unknown kind/);
+  assert.throws(() => graph.valueOf(unknownKind(3), "receiver"), /unknown kind/);
+  assert.throws(
+    () => graph.passing(entries, [{ name: "receiver", value: "Planner" }]),
+    /unknown kind/,
+  );
+});
+
+test("an arrow's line is named for its kind, and an arrow of an unknown kind is refused", () => {
+  assert.equal(graph.linkTypeOf({ kind: "consume" }), "consumed");
+  assert.equal(graph.linkTypeOf({ kind: "publish" }), "produced");
+  assert.throws(() => graph.linkTypeOf({ kind: "forward" }), /unknown kind/);
+  const view = graph.buildView([published(1, "a"), received(2, "a", "Planner")]);
+  assert.deepEqual(
+    view.arrows.map((arrow) => graph.linkTypeOf(arrow)),
+    ["produced", "consumed"],
+  );
+});
+
 // ---------------------------------------------------------------- the filter
 
 test("chips combine: an entry passes when it matches every chip", () => {

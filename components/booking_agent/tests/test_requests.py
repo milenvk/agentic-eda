@@ -2,6 +2,7 @@
 installed package with values formatted by code. Today is 1 February 2027 on the Trip's clock;
 the trips travel in March 2027."""
 
+import dataclasses
 import logging
 import re
 from datetime import timedelta
@@ -155,6 +156,14 @@ def test_a_sentence_about_something_absent_is_left_out():
     assert "rejected by the parties" not in said
     assert "approved earlier" not in said.split("The parties:")[1]
     assert "Why no combination can be shown" not in said
+
+
+@pytest.mark.parametrize("cause", ["nothing further found", "a new cause"])
+def test_a_proposing_turn_of_a_cause_the_request_does_not_name_raises(cause):
+    trip = proposing_turn(TWO, found_for(TWO))
+    trip._proposing = dataclasses.replace(trip.proposing, cause=cause)
+    with pytest.raises(ValueError, match=cause):
+        propose_request(trip)
 
 
 def test_the_request_shows_every_budget_with_its_firmness_and_codes_combinations_priced():
@@ -634,6 +643,18 @@ def test_a_must_and_a_nice_to_have_carry_their_labels_after_their_words():
     assert item_preferences([on("a view", "nice to have", 1)], []) == (
         "The parties' wishes that apply to this item:\n  1. a view (nice to have)"
     )
+
+
+def test_a_wish_of_a_strength_with_no_label_raises():
+    unknown = Wish.model_construct(
+        id="w1",
+        words="a view",
+        asked_by=[ANNA],
+        applies_to=WholeTrip(kind="trip"),
+        strength="essential",
+    )
+    with pytest.raises(KeyError, match="essential"):
+        item_preferences([], [unknown])
 
 
 # --- the proposing request: the words said, and the wishes in force

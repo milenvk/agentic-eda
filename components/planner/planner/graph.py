@@ -136,14 +136,16 @@ def build_graph(
         .add_node("stays_rank", stays_rank)
         .add_edge(START, "route")
         .add_conditional_edges("route", _first_step, first_steps)
-        .add_edge("flights_search", "flights_validator")
+        .add_conditional_edges(
+            "flights_search", _after_search, ["flights_validator", "flights_rank"]
+        )
         .add_conditional_edges(
             "flights_validator", _after_validation, ["flights_planner", "flights_rank"]
         )
         .add_edge("flights_planner", "flights_candidates")
         .add_edge("flights_candidates", "flights_rank")
         .add_edge("flights_rank", END)
-        .add_edge("stays_search", "stays_validator")
+        .add_conditional_edges("stays_search", _after_search, ["stays_validator", "stays_rank"])
         .add_conditional_edges(
             "stays_validator", _after_validation, ["stays_planner", "stays_rank"]
         )
@@ -162,16 +164,20 @@ def _kind(state: PlannerState) -> str:
     return "flights" if state.request.wanted.kind == "flights" else "stays"
 
 
-def _first_step(state: PlannerState) -> str:
-    """The specialist's search, or, for an item not searched, straight to the plan with no
-    alternative and its reason."""
-    return f"{_kind(state)}_rank" if state.unavailable else f"{_kind(state)}_search"
+def _then(step: str) -> Callable[[PlannerState], str]:
+    """The router to the specialist's next step, or, for an item with a reason for being
+    unavailable, straight to the plan with no alternative and its reason: the one rule of an
+    unavailable item, applied after the route, the search, and the validator."""
+
+    def routed(state: PlannerState) -> str:
+        return f"{_kind(state)}_rank" if state.unavailable else f"{_kind(state)}_{step}"
+
+    return routed
 
 
-def _after_validation(state: PlannerState) -> str:
-    """The translation, or, with nothing to plan, straight to the plan with no alternative and
-    its reason."""
-    return f"{_kind(state)}_rank" if state.unavailable else f"{_kind(state)}_planner"
+_first_step = _then("search")  # an item not searched has its reason from the guards
+_after_search = _then("validator")
+_after_validation = _then("planner")
 
 
 # 1, the search, and 2, the validator
@@ -201,8 +207,6 @@ async def _search_flights(airline: Airline, state: PlannerState) -> dict:
 
 
 def _validate_flights(state: PlannerState) -> dict:
-    if state.unavailable:
-        return {}
     offers = [GroupOffers(group=g.group, offers=candidates.valid(g.offers)) for g in state.offers]
     for k, journey in enumerate(state.request.wanted.journeys):
         if not any(k in g.group and g.offers for g in offers):
@@ -225,9 +229,9 @@ async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
         found = await stays.search(hotels, request)
     except LookupError as refused:  # the hotels' refusal, or rooms too few by their field
         return {"unavailable": f"The hotels refused to search {wanted.city}: {refused}"}
-    asked_rooms = wanted.rooms or 1
-    if found.rooms != asked_rooms:
-        said.append(notes.rooms_raised(found.rooms, asked_rooms))
+    asked = stays.asked_rooms(wanted)
+    if found.rooms != asked:
+        said.append(notes.rooms_raised(found.rooms, asked))
     if not found.offers:
         starts, ends = stays.ranges(wanted)
         first, last = min([*starts, wanted.check_in]), max([*ends, wanted.check_out])
@@ -237,8 +241,6 @@ async def _search_stays(hotels: Hotels, state: PlannerState) -> dict:
 
 
 def _validate_stays(state: PlannerState) -> dict:
-    if state.unavailable:
-        return {}
     now = datetime.now(UTC)
     offers = [offer for offer in state.stays if offer.valid_until > now]
     if not offers:
@@ -252,13 +254,14 @@ def _validate_stays(state: PlannerState) -> dict:
 async def _translate(ask: Ask, state: PlannerState, specialist: Specialist) -> dict:
     """The wishes as four lists for code, or none where the model gives no usable answer."""
     request = state.request
+    variables = specialist.translation_variables(state)  # code's own work: a fault raises
     try:
         translation = await ask(
             specialist.translate,
             Translation,
             context=state.context or "nothing",
             wishes=request.preferences,
-            **specialist.translation_variables(state),
+            **variables,
         )
     except Exception:
         # Every model of the chain failed (LiteLLM raises a plain Exception), or its answer
@@ -442,10 +445,11 @@ async def _rank(ask: Ask, state: PlannerState, specialist: Specialist) -> PlanPr
     rows = {row.code: Row(row.code, dict(row.fares)) for row in shortlist.rows}
     ranking = None
     if len(rows) > 1:
+        # code's own work: a fault raises
+        codes = [
+            variant for row in rows.values() for variant in variant_codes(row.key, row).values()
+        ]
         try:
-            codes = [
-                variant for row in rows.values() for variant in variant_codes(row.key, row).values()
-            ]
             ranking = await ask(specialist.rank, ranking_for(codes), **shortlist.request)
         except Exception:
             # Every model of the chain failed (LiteLLM raises a plain Exception), or its answer

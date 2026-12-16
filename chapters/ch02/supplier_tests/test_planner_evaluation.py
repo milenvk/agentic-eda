@@ -16,6 +16,7 @@ every right answer first.
 """
 
 import json
+from types import SimpleNamespace
 
 import planner_eval
 import pytest
@@ -24,7 +25,7 @@ from conftest import stay as stay_wanted
 from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
 
 from agentic_eda.hydration import NoHydration
-from planner import candidates, flights, suppliers_clients
+from planner import candidates, flights, prompts, suppliers_clients
 from planner.concerns import miss
 from planner.funnel import by_group
 from planner.graph import build_graph
@@ -152,6 +153,25 @@ async def test_each_rate_plan_of_a_stays_line_is_read_as_a_signature(hotels):
         (f"{code}a", planner_eval.Signature(row, "NONREF", 21_000, None)),
         (f"{code}b", planner_eval.Signature(row, "FLEXIBLE", 27_000, None)),
     ]
+
+
+def test_each_prompt_of_the_planner_is_known_to_the_evaluation_by_its_step_and_kind():
+    assert planner_eval.PROMPTS == {
+        "translate_flights": ("translate", "flights"),
+        "rank_flights": ("rank", "flights"),
+        "translate_stays": ("translate", "stays"),
+        "rank_stays": ("rank", "stays"),
+    }
+    assert set(planner_eval.PROMPTS) == set(prompts.OUTPUT_TOKENS)
+
+
+async def test_a_prompt_or_a_kind_of_line_not_listed_raises_and_is_never_read_as_a_stays():
+    perfect = planner_eval.PerfectModel(None, SimpleNamespace(signatures=[]))
+
+    with pytest.raises(KeyError, match="rank_cars"):
+        await perfect("rank_cars", Ranking, lines="")
+    with pytest.raises(ValueError, match="cars"):
+        planner_eval.read_line("cars", "R01 | 2026-10-01 | a car")
 
 
 # The gem cases: right answers just outside a liking or away from the cheapest

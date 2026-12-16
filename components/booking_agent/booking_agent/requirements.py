@@ -109,11 +109,15 @@ Change = Shift | WiderJourney | WiderStayEnd | FewerRooms | MovedLimits | Withou
 def covered(budget: Budget, requirements: TripRequirements) -> list[int]:
     """The items covered by a budget, however its `covers` is written."""
     covers = budget.covers
-    if covers.kind == "everything":
-        return [item.item for item in requirements.items]
-    if covers.kind == "kinds":
-        return [item.item for item in requirements.items if item.wanted.kind in covers.kinds]
-    return [item.item for item in requirements.items if item.item in covers.items]
+    match covers.kind:
+        case "everything":
+            return [item.item for item in requirements.items]
+        case "kinds":
+            return [item.item for item in requirements.items if item.wanted.kind in covers.kinds]
+        case "items":
+            return [item.item for item in requirements.items if item.item in covers.items]
+        case _:
+            raise ValueError(f"a budget covers no {covers.kind!r}")
 
 
 def rooms(item: TripItem) -> int:
@@ -339,11 +343,15 @@ def coverage(covers: Covers) -> Coverage:
     """A budget's key: its kind, with its kinds or items sorted and each taken once. The key
     reads no item of the trip, so a budget on the stays and a budget on the items of the stays
     have two keys; the rule of one budget on any set of items refuses a trip holding both."""
-    if covers.kind == "everything":
-        return ("everything", ())
-    if covers.kind == "kinds":
-        return ("kinds", tuple(sorted(set(covers.kinds))))
-    return ("items", tuple(sorted(set(covers.items))))
+    match covers.kind:
+        case "everything":
+            return ("everything", ())
+        case "kinds":
+            return ("kinds", tuple(sorted(set(covers.kinds))))
+        case "items":
+            return ("items", tuple(sorted(set(covers.items))))
+        case _:
+            raise ValueError(f"a budget covers no {covers.kind!r}")
 
 
 def budget_name(covers: Covers) -> str:
@@ -356,12 +364,16 @@ def budget_name(covers: Covers) -> str:
 
 def _named(key: Coverage) -> str:
     kind, parts = key
-    if kind == "everything":
-        return "the whole trip"
-    if kind == "kinds":
-        names = {"flights": "the flights", "stay": "the stays"}
-        return " and ".join(names[part] for part in parts)
-    return items_words(list(parts))
+    match kind:
+        case "everything":
+            return "the whole trip"
+        case "kinds":
+            names = {"flights": "the flights", "stay": "the stays"}
+            return " and ".join(names[part] for part in parts)
+        case "items":
+            return items_words(list(parts))
+        case _:
+            raise ValueError(f"a budget covers no {kind!r}")
 
 
 def budget_on(requirements: TripRequirements, key: Coverage) -> Budget:
