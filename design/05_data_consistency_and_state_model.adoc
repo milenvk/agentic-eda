@@ -826,7 +826,9 @@ The Trip's parts:
 | Requirements
 | a highest total (`at_most`), a lowest total (`at_least`), or both, each an amount with its
   firmness (`firm`, always stated: true for a limit binding every option, false for a liking
-  open to being broken by an option, as a limit is where a hedge of the customer's softens it), the two in one currency,
+  open to being broken by an option, as a highest total is where a hedge of the customer's
+  softens it, and a lowest total is unless the customer's words say that the cost must reach
+  it), the two in one currency,
   the lowest not above the highest (equal ends ask for an exact price); its coverage, the one
   field `covers`, holding one of three small classes told apart by `kind`: everything, kinds
   (with one or more kinds), or items (with one or more items); never a party. The items

@@ -1028,7 +1028,7 @@ may call the people of a trip by a word of their own, and the Front Desk transla
 structure only, in four parts. In party terms: every typed field of a request (`parties`, the
 parties of each item, `add_parties`, `remove_parties`) and `written_by`; a party is one or
 more people who always move together, and how the people are grouped into parties is read
-from the customer's words or asked for, never defaulted (Collecting a Request, below). As
+from the customer's words, settled by the limits of a party, or asked for, never defaulted (Collecting a Request, below). As
 said: the customer's own
 words about a wish, reworded into party terms neither by the model nor by the Booking agent.
 Free: the model's reply, which may use the customer's own word. "Party", where the concept is
@@ -1081,8 +1081,9 @@ request.
    price range of that item alone: a currency and a lowest total, a highest total, or both,
    each end with its firmness. `budgets`: each for everything, for the
    flights, or for the stays, with a currency and a lowest total, a highest total, or both, as
-   the customer requires, each end marked `firm` unless the customer's words soften it with a
-   hedge (a liking then: Budgets, Collecting a Request, below). `wishes`: the parties' own words about their wishes, as
+   the customer requires: a highest total marked `firm` unless the customer's words soften it
+   with a hedge, and a lowest total a liking unless the words say that the cost must reach it
+   (Budgets, Collecting a Request, below). `wishes`: the parties' own words about their wishes, as
    said, with no format, and nothing else: a change of the structure said in words (a date,
    rooms, a limit, who comes) is stated in the tool's lists. `written_by`: the name of the
    customer's own party, left out where the customer is no party of the trip. The parties,
@@ -1577,43 +1578,44 @@ amount and the window of a stay touching no journey.
 | A budget, on a new trip | asked | The words, or asked for where they state none. Budgets, below.
 | A budget's amount | said | A budget exists only where the customer said an amount.
 | A budget's currency | asked, by its source rule | The words; else the one currency of the trip's budgets in force; else asked (What a turn is given beside the messages, above).
-| A budget's firmness | ruled | Firm where said plainly, a bare amount included; a liking only where a hedge softens it. A limit given a new amount alone keeps its firmness. Budgets, below. Never asked.
+| A budget's firmness | ruled | A highest total: firm where said plainly, a bare amount included; a liking only where a hedge softens it. A lowest total: a liking, firm only where the words say that the cost must reach it. A limit given a new amount alone keeps its firmness. Budgets, below. Never asked.
 | A budget's coverage | ruled | The words, by the tools' budgets (tools 6 and 7). A new limit naming no object: Budgets, below.
 | Wishes, who asks them, and where they apply | invited | Sent as said, with no question of their own. Wishes, below.
 | Which trip, proposal or item a change means | asked | A reference, a number, or words fitting exactly one. A change, below.
 |===
 
 *Grouping.* A party's people make every movement of the trip together: the invariant of the
-contract, which stays.
+contract, which stays. Its principle: people going, staying and paying as one make one party,
+and the customer's words establish it, together or apart. The grouping is never defaulted.
 
 * *The limits of a party.* Every party holds at least one adult (the contract's `adults`, 1 or
   more), and a party in force keeps its people, since no edit of `change_trip` changes a
-  party's people. So a person joining a trip in force forms a party of their own, a child
-  cannot join alone, and no one leaves a party. Where the words ask for a person to join a party in
-  force or to leave one, the customer is told that the change cannot be stated here (A change,
-  below). A grouping allowed in one way only, such as one adult with or without children, is
-  known, and not asked.
-* People who differ in any journey, stay or date are parties of their own. The words settle
-  it, since where and when each of them goes is asked in any case.
-* For people making the whole trip together, the grouping is the customer's to say, and it is
-  never defaulted. Its principle: people going, staying and paying as one make one party, and
-  the customer's words establish it, together or apart.
-  - *One party:* words saying that the people travel together or on one booking; or one plan
-    stated by the customer for them all as one, in the first person plural, with the same
-    journeys, the same stays and one budget for them all. "No budget" said for them all is a
-    budget of none, and their one budget.
-  - *Parties of their own:* words asking for the people to be booked, paid or changed
-    separately; and, by the invariant above, people who differ in a journey or a stay. A plural
-    plan giving its people different journeys or stays withholds only the reading of one party
-    for them all: those of them making the whole trip together are grouped by this rule.
-  - *Nothing else establishes one party:* not words counting the people, by a number or by a
-    relation alone, which tell who comes and establish no rooms either (Rooms, below); not a
-    plural plan stating no budget, silent on one, nor one giving each person a budget of their
-    own; and not a wish said for one person, which sets nothing apart, since wishes are sent
-    as said (Wishes, below).
-  - *Otherwise asked:* where neither the words nor the limits of a party establish it, the
-    grouping is unknown and asked for. Which words say it is the model's reading, under this
-    general rule.
+  party's people. So a child cannot join alone, no one leaves a party, and people joining a
+  trip whose parties are in force are parties apart from those in force: one person joining is
+  a party of their own, known and never asked, and several joining together are grouped among
+  themselves by the rules below. Where the words ask for a person to join a party in force, or to leave one, the
+  customer is told that the change cannot be stated here (A change, below). A grouping
+  allowed in one way only, such as one adult with or without children, is known, and not
+  asked.
+* *Apart:* people who differ in any journey, stay or date, by the invariant above, the words
+  settling it, since where and when each of them goes is asked in any case; and people asked
+  by the words to be booked, paid or changed separately. Such people are never one party
+  together.
+* *As one:* people making the whole trip together are one party where the words say that they
+  go, stay and pay as one: words saying that they travel together or on one booking, or one
+  plan stated by the customer in the first person plural, giving them the same journeys and
+  the same stays under its one budget. The plan says it of those of its people going,
+  staying and paying as one, even where others in the plan differ, and the others are
+  parties of their own as the limits of a party make them. "No budget" said for the plan is a
+  budget of none, and its one budget.
+* *Nothing else establishes one party:* not words counting the people, by a number or by a
+  relation alone, which tell who comes and establish no rooms either (Rooms, below); not a
+  plural plan stating no budget, silent on one, nor one giving each person a budget of their
+  own; and not a wish said for one person, which sets nothing apart, since wishes are sent as
+  said (Wishes, below).
+* *Otherwise asked:* where neither the words nor the limits of a party establish it, the
+  grouping of the people making the whole trip together is unknown and asked for. Which words
+  say it is the model's reading, under this general rule.
 * The question is put in the customer's terms, about travelling or booking together or apart,
   never "how many parties": the party is the domain's word, not the customer's (above).
 
@@ -1688,11 +1690,13 @@ rooms (What the rules leave, below).
   narrows a budget to one amount or one coverage.
 * A stated amount needs its currency, by the rule of its source (What a turn is given beside
   the messages, above).
-* Each end of a limit is firm where the words say it plainly, as a bound not to pass, and a
-  bare amount ("our budget is 3,000 dollars") is said plainly. Only a hedge ("ideally", "if
-  possible", "preferably", "roughly", "if we can") makes an end soft, a liking. A limit in force
-  given a new amount alone, with no word on how strict it is, keeps its firmness. Firmness is
-  ruled, never asked.
+* A highest total is firm where the words say it plainly, as a bound not to pass, and a bare
+  amount ("our budget is 3,000 dollars") is said plainly. Only a hedge ("ideally", "if
+  possible", "preferably", "roughly", "if we can") makes it soft, a liking. A lowest total is
+  a liking for nearly every customer, since no one refuses a good option for costing less: it
+  is firm only where the words say that what it covers must cost at least that amount. A limit
+  in force given a new amount alone, with no word on how strict it is, keeps its firmness.
+  Firmness is ruled, never asked.
 * A new limit naming no object is the whole trip's, and is told back. A limit changing a
   budget in force keeps that budget's coverage.
 
@@ -1706,7 +1710,8 @@ rooms (What the rules leave, below).
   or words fitting exactly one. Words fitting several are asked about, and a proposal is known
   by the rules of Which Proposal a Reply Names, below.
 * A change of who comes reopens the pieces depending on the people: the rooms of each stay
-  touched (Rooms, above).
+  touched (Rooms, above). The parties in force are not reopened: people joining are parties
+  apart from them, added with `add_parties` (the limits of a party, Grouping, above).
 * A change stated by no tool (What the rules leave, below) is told to the customer as not
   statable here, and never approximated by another edit.
 

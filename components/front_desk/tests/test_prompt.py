@@ -131,15 +131,19 @@ RULES: dict[str, list[tuple[str, str]]] = {
     # Design 06, Collecting a Request, Grouping.
     "### Parties": [
         ("a party's name", "each party's name is a label taken from those words"),
-        ("the invariant", "differ in any journey, stay or date are parties of their own"),
+        ("the grouping, the customer's", "the grouping is the customer's to say"),
         ("at least one adult", "every party holds at least one adult"),
         ("a party in force keeps its people", "a party in force keeps its people"),
+        ("people joining", "are parties apart from those in force"),
+        ("one joining", "someone joining alone is a party of their own, known and never asked"),
+        ("several joining", "are grouped among themselves by the rules below"),
         ("one grouping allowed", "A grouping allowed in one way only"),
-        ("the grouping, the customer's", "the grouping is the customer's to say"),
-        ("one plan as one", "in the first person plural"),
-        ("no budget, one budget", "is their one budget"),
+        ("the invariant", "differ in any journey, stay or date are parties of their own"),
         ("parties apart", "booked, paid or changed separately"),
-        ("a different plan", "sets those apart, and no more"),
+        ("one plan as one", "in the first person plural"),
+        ("a plan's people as one", "even where others in the plan differ"),
+        ("the plan's others", "the others are parties of their own as the limits of a party"),
+        ("no budget, one budget", "is the plan's one budget"),
         ("nothing else", "Nothing else establishes one party"),
         ("no count", "not words counting the people"),
         ("no silence on a budget", "not a plan silent on a budget"),
@@ -176,7 +180,15 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "### Budgets": [
         ("a budget", "A budget is a price range on what it covers"),
         ("no object, the whole trip", "A new budget naming no object is the whole trip's"),
-        ("firmness", "Each end is firm, a bare amount included, unless a hedge softens it"),
+        (
+            "a highest total's firmness",
+            "A highest total is firm, a bare amount included, unless a hedge softens it",
+        ),
+        ("a lowest total, a liking", "A lowest total is a liking"),
+        (
+            "a lowest total firm",
+            "firm only where the words say that what it covers must cost at least that amount",
+        ),
         ("a new amount alone", "keeps its firmness"),
         ("a budget's own coverage", "is stated for that budget's own coverage"),
         (
@@ -211,6 +223,8 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("an item altered in place", "never remove an item and add it again"),
         ("an item's number", "Name an item by its number only where `get_trip` shows that item"),
         ("an item added", "states its dates, its rooms and its budget on its own entry"),
+        ("people joining, added", "added in `add_parties`"),
+        ("the parties in force kept", "the parties in force are not asked about again"),
         ("a party leaving", "name the party alone in `remove_parties`"),
         ("a change no tool states", "never approximated by another edit"),
     ],
@@ -319,6 +333,12 @@ REPLACED = [
     # A bare amount is firm, and only a hedge makes an end soft (design 06, Budgets): firmness
     # was read from the words alone.
     "Mark an end firm only where the customer's words make it so",
+    # A lowest total is a liking, firm only where the words say that the cost must reach it
+    # (design 06, Budgets): both ends were firm unless a hedge softened them.
+    "Each end is firm, a bare amount included",
+    # Several people joining a trip in force are grouped among themselves by the grouping rule
+    # (design 06, Grouping): the people joining were one party by default.
+    "people joining a trip in force form a party of their own",
     # Both selection tools may be called in one turn, code holding their order (design 06,
     # Confirming a Selection): the model was barred from calling them together.
     "Never call `confirm_selection` in a turn calling `propose_selection`",

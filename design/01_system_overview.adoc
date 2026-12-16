@@ -502,13 +502,15 @@ and the options rejected while it was in force. Choosing an option of
 a past proposal puts that proposal's revision back in force. Parties and items are
 numbered within the trip as well (Identifiers, below). A party is one or more people who always move
 together, and its name is a label; how the people of a trip are grouped into parties is the
-customer's to say, read from the customer's words or asked for by the Front Desk
+customer's to say, read from the customer's words, settled by the limits of a party, or asked
+for by the Front Desk
 (`06_customer_relations.adoc`, Collecting a Request); a party's participation in an item may carry dates of its
 own inside the item's dates. A budget is a requirement like any other, on everything, on one
 or more kinds, or on one or more items (its `covers` names which), never on a party: a
-highest total, a lowest total, or both, each firm where the customer says it plainly, and a
-liking open to being broken by an option where a hedge of the customer's softens it
-(`06_customer_relations.adoc`, Collecting a Request, Budgets). Booking composes and checks the budgets on every option, and
+highest total, a lowest total, or both, each end firm or a liking open to being broken by an
+option: a highest total firm where the customer says it plainly, and a liking where a hedge of
+the customer's softens it; a lowest total a liking, and firm only where the customer's words
+say that the cost must reach it (`06_customer_relations.adoc`, Collecting a Request, Budgets). Booking composes and checks the budgets on every option, and
 planning sees only the price range of its own item: the ends of the one budget covering that
 item and no other, however that budget is written. A request states the parties' wishes as
 free text, with no format asked, and the Booking agent's model reads the text once into a list
@@ -687,8 +689,10 @@ book.
 | booking
 | A requirement on the price of everything, of one or more kinds, or of one or more items,
   never of a party: a highest total, a lowest total, or both (equal ends ask for an exact
-  price), each end firm where the customer says it plainly, and a liking open to being broken
-  by an option where a hedge of the customer's softens it. A firm
+  price), each end firm or a liking open to being broken by an option: a highest total firm
+  where the customer says it plainly, and a liking where a hedge of the customer's softens it;
+  a lowest total a liking, and firm only where the customer's words say that the cost must
+  reach it. A firm
   limit decides which combinations are valid; a soft limit passed is stated on the option by
   code. Booking checks every budget on every option; the one budget covering exactly one item,
   however written, is that item's price range and part of its brief.

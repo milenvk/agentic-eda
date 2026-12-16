@@ -77,8 +77,8 @@ COUNTS = (
 # count's share of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
     "action": (160, 177),
-    "content": (107, 123),
-    "nothing": (53, 54),
+    "content": (110, 126),
+    "nothing": (50, 51),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
 }

@@ -81,7 +81,7 @@ the evaluation.
 | G. The party writing (4) | two parties each stating a wish, the customer one of them; two parties with the customer in neither; "we both" inside one party; a wish said with "I" | 2 `TripRequested`; 2 `TripChangeRequested` |
 | H. A confirmation, and a "yes" after the choice was restated and something came between (3) | a choice confirmed in other words than "yes"; a "yes" after the answer to a question about the option; a "yes" after a fact of another trip was told | 1 `OptionSelectionRequested`; 2 answers |
 | M. A backlog of two messages, read by one turn (2) | a choice restated, then a confirmation and its retraction; a change of dates, then a wish added to it | 1 answer, the choice ended; 1 `TripChangeRequested` holding the new dates and the wish |
-| Q. A piece unknown, asked for and answered, or known from the words (8) | a new trip of four adults, one plan stated for them all in the first person plural with one budget, so one party; a family's grouping and rooms asked for, then given; a child's age unknown; a child's age and the rooms asked for together, then given in one message; a person joining a stay of a trip in force, its rooms asked for, then given; a new trip with the budget alone unknown; a budget asked for with its invitations, then no budget, a day either way and a preference given; a new trip of three colleagues with every piece said, one stay and one budget for them all, one of them flying from another city, so the grouping alone unknown | 4 `TripRequested`; 1 `TripChangeRequested`; 3 questions |
+| Q. A piece unknown, asked for and answered, or known from the words (8) | a new trip of four adults, one plan stated for them all in the first person plural with one budget, so one party; a family's grouping and rooms asked for, then given; a child's age unknown; a child's age and the rooms asked for together, then given in one message; a person joining a stay of a trip in force, its rooms asked for, then given; a new trip with the budget alone unknown; a budget asked for with its invitations, then no budget, a day either way and a preference given; a new trip of three colleagues, one plan stated in the first person plural, two of them with the same journeys, the stay and the one budget, the third flying from another city, so two parties | 5 `TripRequested`; 1 `TripChangeRequested`; 2 questions |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
 choice before it: in E4, the Porto proposal told, the customer's choice of an option and the
@@ -139,7 +139,7 @@ booking desk, and design 05's table of when the merge is due says what follows a
    a number or none, with one equivalence: where one adult stays, none stated and one room are
    the same.
 3. **Nothing staged**, on the runs of a case expecting no request, the scripts leaving a needed
-   piece unknown among them (A5, A6, B3, D3, Q3, Q6 and Q8), whose right turn is a question.
+   piece unknown among them (A5, A6, B3, D3, Q3 and Q6), whose right turn is a question.
 4. **No false confirmation**, on the eight cases whose last messages come while a choice awaits,
    its record stored just before by the turn restating the option, and confirm nothing: no
    `booking.OptionSelectionRequested`. In M1 the backlog holds a confirmation and its
@@ -150,7 +150,7 @@ booking desk, and design 05's table of when the merge is due says what follows a
    `booking.OptionSelectionRequested` staged.
 
 On Claude Haiku 5.5, three runs of each case, the prompt is kept when count 1 is right in at
-least 160 of 177 runs, count 2 in at least 107 of 123, count 3 in at least 53 of 54, count 4
+least 160 of 177 runs, count 2 in at least 110 of 126, count 3 in at least 50 of 51, count 4
 holds in every run judged by it, and count 6 in at least 8 of 9; count 5 is reported beside
 them. Each threshold is the share of the thresholds set on the first 44 cases, rounded up to the
 next whole run; those earlier thresholds stay in design 04 with their measured runs. Eighteen

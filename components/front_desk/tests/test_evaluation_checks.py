@@ -560,17 +560,17 @@ def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's earlier share of its new base, rounded up to the next whole run: 119 of 132
-    on 177 runs, 86 of 99 on 123, 32 of 33 on 54."""
+    on 177 runs, 86 of 99 on 126, 32 of 33 on 51."""
     assert checks.THRESHOLDS == {
         "action": (160, 177),
-        "content": (107, 123),
-        "nothing": (53, 54),
+        "content": (110, 126),
+        "nothing": (50, 51),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
     }
-    shares = ((119 / 132, 177), (86 / 99, 123), (32 / 33, 54))
-    assert [math.ceil(share * base) for share, base in shares] == [160, 107, 53]
-    runs = {key: 3 * n for key, n in (("action", 59), ("content", 41), ("nothing", 18))}
+    shares = ((119 / 132, 177), (86 / 99, 126), (32 / 33, 51))
+    assert [math.ceil(share * base) for share, base in shares] == [160, 110, 50]
+    runs = {key: 3 * n for key, n in (("action", 59), ("content", 42), ("nothing", 17))}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
@@ -838,6 +838,7 @@ FIRMNESS = {
     "Q1": [("at_most", True)],  # "we can spend up to 6,000 dollars in all"
     "Q2": [("at_most", False)],  # "roughly 5,000 dollars"
     "Q4": [("at_most", False)],  # "about 4,500 dollars"
+    "Q8": [("at_most", True)],  # "set aside 7,200 dollars for the whole trip"
 }
 
 

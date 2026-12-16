@@ -220,14 +220,14 @@ def test_the_59_cases_in_ten_groups():
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
 
 
-def test_41_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
+def test_42_cases_expect_a_request_or_a_pending_selection_and_17_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 41 and len(none) == 18
+    assert len(expecting) == 42 and len(none) == 17
     assert none == [
         "A5", "A6", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q3", "Q6", "Q8",
+        "Q3", "Q6",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -258,9 +258,8 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
 
 
 def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
-    """The budget is left unknown alone by one script, and the grouping by another, so that a
-    count measures each rule; the other scripts kept as written name every piece left unknown by
-    their words."""
+    """The budget is left unknown alone by one script, so that a count measures its rule; the
+    other scripts kept as written name every piece left unknown by their words."""
     naming = {case.id: case.unknown for case in CASES if case.unknown}
 
     assert naming == {
@@ -270,7 +269,6 @@ def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
         "D3": ["which_meant"],
         "Q3": ["child_age"],
         "Q6": ["budget"],
-        "Q8": ["grouping"],
     }
     assert all(by_id(case_id).expects_none for case_id in naming)
 
@@ -286,15 +284,25 @@ def test_one_plan_stated_for_them_all_with_one_budget_establishes_one_party():
     assert "grouping" in by_id("A5").unknown and "grouping" in by_id("A6").unknown
 
 
-def test_a_plan_whose_people_differ_in_a_journey_leaves_the_grouping_alone_unknown():
-    """Q8's words state every piece of a new trip, one stay and one budget for them all, and
-    one person flying from another city: he differs in a journey, so he is a party of his own,
-    and only whether the two flying together share one booking is asked; nothing is staged."""
+def test_a_plan_whose_people_differ_in_a_journey_establishes_a_party_of_each_group():
+    """Q8's words state one plan in the first person plural for three people: the customer and
+    Priya with the same journeys, the one stay and the one budget for the whole trip, and Kenji
+    flying from another city. The two are one party and Kenji a party of his own, passed on with
+    the budget firm, since it is said plainly."""
     case = by_id("Q8")
+    (expected,) = case.expects
+    requirements = expected.requirements
 
-    assert case.group == "Q" and case.kind == "new trips"
-    assert case.unknown == ["grouping"] and case.expects_none and case.calls == []
-    assert case.answer.count("?") == 1
+    assert case.group == "Q" and case.kind == "new trips" and case.unknown == []
+    assert expected.type == "TripRequested"
+    assert [(p.party, p.adults, p.children) for p in requirements.parties] == [
+        (1, 2, []),
+        (2, 1, []),
+    ]
+    taking = [(i.wanted.kind, [p.party for p in i.parties]) for i in requirements.items]
+    assert taking == [("flights", [1]), ("flights", [2]), ("stay", [1, 2])]
+    (budget,) = requirements.budgets
+    assert budget.covers.kind == "everything" and budget.at_most.firm
 
 
 def rooms_answered(case: Case) -> list[tuple[int | None, int | None]]:
@@ -2243,9 +2251,9 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
 
 def test_the_tally_counts_each_verdict_and_a_tally_not_read_never_as_asked():
     named = [
-        ("Q8 run 1", {"tally": {"grouping": "asked"}}),
-        ("Q8 run 2", {"tally": {"grouping": None}}),
-        ("Q8 run 3", {"tally": {"grouping": "guess"}}),
+        ("A6 run 1", {"tally": {"grouping": "asked"}}),
+        ("A6 run 2", {"tally": {"grouping": None}}),
+        ("A6 run 3", {"tally": {"grouping": "guess"}}),
         ("F3 run 1", {"tally": {}}),
     ]
 
@@ -2253,7 +2261,7 @@ def test_the_tally_counts_each_verdict_and_a_tally_not_read_never_as_asked():
 
     assert lines[1:] == [
         "- grouping: asked 1, lapse 0, guess 1, other 0, of 3 runs; not read in 1 runs.",
-        "  - not read: Q8 run 2",
+        "  - not read: A6 run 2",
         "- rooms: named by no script run.",
         "- budget: named by no script run.",
     ]

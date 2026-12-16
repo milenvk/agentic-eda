@@ -3239,6 +3239,7 @@ Q7_SAID = (
     "near the canals."
 )
 OCTOBER_18, OCTOBER_25 = on(10, 18), on(10, 25)
+NOVEMBER_11, NOVEMBER_15 = on(11, 11), on(11, 15)
 Q8_SAID = (
     "Three of us from the office are off to a conference in Helsinki. Priya and I leave Seattle "
     "on 11 November, and Kenji sets out from Denver that same day. We all come home on 15 "
@@ -3248,11 +3249,19 @@ Q8_SAID = (
 )
 
 
-def round_trip(origin: str, destination: str, out: date, back: date, either_way: int = 0) -> dict:
-    """The flights entry of a call of `request_trip`: Anna's party, out and back."""
+def round_trip(
+    origin: str,
+    destination: str,
+    out: date,
+    back: date,
+    either_way: int = 0,
+    parties: tuple[str, ...] = ("Anna",),
+) -> dict:
+    """The flights entry of a call of `request_trip`: the parties named (Anna's by default),
+    out and back."""
     window = {"days_before": either_way, "days_after": either_way} if either_way else {}
     return {
-        "parties": ["Anna"],
+        "parties": list(parties),
         "journeys": [
             {
                 "origin": origin,
@@ -3270,10 +3279,12 @@ def round_trip(origin: str, destination: str, out: date, back: date, either_way:
     }
 
 
-def one_stay(city: str, check_in: date, check_out: date, rooms: int) -> dict:
-    """The stays entry of a call of `request_trip`: Anna's party."""
+def one_stay(
+    city: str, check_in: date, check_out: date, rooms: int, parties: tuple[str, ...] = ("Anna",)
+) -> dict:
+    """The stays entry of a call of `request_trip`: the parties named, Anna's by default."""
     return {
-        "parties": ["Anna"],
+        "parties": list(parties),
         "city": city,
         "check_in": check_in.isoformat(),
         "check_out": check_out.isoformat(),
@@ -3532,14 +3543,62 @@ GROUP_Q = [
         id="Q8",
         group="Q",
         kind="new trips",
-        title="A new trip of three colleagues, every piece said, one stay and one budget for them "
-        "all, one of them flying from another city: he differs in a journey, so he is a party "
-        "of his own, and whether the two flying together share one booking alone unknown, a "
-        "question about those two, nothing staged",
+        title="A new trip of three colleagues stating one plan in the first person plural, two "
+        "of them with the same journeys, the one stay and the one budget for the whole trip, the "
+        "third flying from another city: one request holding the two as one party and the third "
+        "as a party of his own, the stay's three rooms and the budget as said",
         steps=[customer(Q8_SAID, at(MARCH_8, 20, 50))],
-        unknown=["grouping"],
-        answer="Will you and Priya, flying together from Seattle, be on one booking, or would "
-        "you each like a booking of your own?",
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=2), party(2, "Kenji")],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("SEA", "HEL", NOVEMBER_11),
+                            journey("HEL", "SEA", NOVEMBER_15),
+                        ),
+                        flights(
+                            2,
+                            (2,),
+                            journey("DEN", "HEL", NOVEMBER_11),
+                            journey("HEL", "DEN", NOVEMBER_15),
+                        ),
+                        stay(3, (1, 2), "HEL", NOVEMBER_11, NOVEMBER_15, rooms=3),
+                    ],
+                    [everything(at_most=limit(7200, firm=True))],
+                ),
+                names={1: accepted("Anna", "Priya", full="Anna Morales"), 2: ["Kenji"]},
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 2}, {"name": "Kenji", "adults": 1}],
+                    flights=[
+                        round_trip("SEA", "HEL", NOVEMBER_11, NOVEMBER_15),
+                        round_trip("DEN", "HEL", NOVEMBER_11, NOVEMBER_15, parties=("Kenji",)),
+                    ],
+                    stays=[
+                        one_stay(
+                            "HEL", NOVEMBER_11, NOVEMBER_15, rooms=3, parties=("Anna", "Kenji")
+                        )
+                    ],
+                    budgets=[
+                        {
+                            "target": "everything",
+                            "currency": "USD",
+                            "at_most": total("7200.00", firm=True),
+                        }
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
     ),
 ]
 
