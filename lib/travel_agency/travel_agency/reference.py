@@ -65,6 +65,12 @@ def proposal_of(text: str) -> tuple[int, int] | None:
     """The trip id and the proposal's number behind a proposal reference, or None."""
     reference, dash, number = text.strip().partition("-")
     trip_id = trip_id_of(reference)
-    if trip_id is None or not dash or not number.isascii() or not number.isdigit() or int(number) < 1:
+    if (
+        trip_id is None
+        or not dash
+        or not number.isascii()
+        or not number.isdigit()
+        or int(number) < 1
+    ):
         return None
     return trip_id, int(number)
