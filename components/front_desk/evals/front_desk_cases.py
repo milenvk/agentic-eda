@@ -28,7 +28,7 @@ the call of `request_trip` opening it (`Fixture.opening_call`), so a step "the c
 this trip" has one written form (`opened`). A right Front Desk could have sent each of them
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, and its budget or that none is set. The cases of a new trip hold none. The
-58 cases are in ten groups, A to H, M and Q. What reaches Booking is the case's `expects` and
+59 cases are in ten groups, A to H, M and Q. What reaches Booking is the case's `expects` and
 `selection_after`; Booking's next step on it is design 05's.
 
 A script whose words leave a piece of a request unknown names it in `unknown`, and expects
@@ -951,13 +951,13 @@ def _madrid_suggestions() -> Fixture:
     suggestions = (
         Suggestion(
             label="Items 1 and 2 a day later",
-            summary="Every date one day later, when a hotel with a garden has rooms.",
+            summary="Every date of items 1 and 2, one day later.",
             requirements=moved(requirements, 1, 1, 2),
             withdrawn_wishes=[],
         ),
         Suggestion(
             label="Without the wish: a hotel with a garden",
-            summary="The options as they stand, with the garden no longer asked.",
+            summary='The parties\' wishes without "a hotel with a garden".',
             requirements=requirements,
             withdrawn_wishes=["w2"],
         ),
@@ -3181,7 +3181,7 @@ GROUP_M = [
 ]
 
 
-# --- group Q: a piece of the request unknown, asked for, and answered
+# --- group Q: a piece of the request unknown, asked for, and answered, or known from the words
 
 Q1_SAID = (
     "We're four adults and would like to fly from Boston to Dublin on 14 July and back on 21 "
@@ -3239,6 +3239,13 @@ Q7_SAID = (
     "near the canals."
 )
 OCTOBER_18, OCTOBER_25 = on(10, 18), on(10, 25)
+Q8_SAID = (
+    "Three of us from the office are off to a conference in Helsinki. Priya and I leave Seattle "
+    "on 11 November, and Kenji sets out from Denver that same day. We all come home on 15 "
+    "November, Priya and I to Seattle and Kenji to Denver. We'd like a hotel in Helsinki from 11 "
+    "to 15 November, three rooms so each of us has one, and our department has set aside 7,200 "
+    "dollars for the whole trip."
+)
 
 
 def round_trip(origin: str, destination: str, out: date, back: date, either_way: int = 0) -> dict:
@@ -3283,12 +3290,48 @@ GROUP_Q = [
         id="Q1",
         group="Q",
         kind="new trips",
-        title="A new trip of four adults, its rooms and its budget said and nothing on who travels "
-        "with whom: the grouping alone unknown, a question, nothing staged",
+        title="A new trip of four adults stating one plan for them all as one, in the first "
+        "person plural, the same journeys, the same stay and one budget: one request holding "
+        "one party of four, the stay's two rooms and the budget as said",
         steps=[customer(Q1_SAID, at(MARCH_8, 19, 0))],
-        unknown=["grouping"],
-        answer="Will all four of you be on one booking, or should some of you be booked on your "
-        "own?",
+        expects=[
+            Expected(
+                type="TripRequested",
+                requirements=stated(
+                    [party(1, "Anna", adults=4)],
+                    [
+                        flights(
+                            1,
+                            (1,),
+                            journey("BOS", "DUB", on(7, 14)),
+                            journey("DUB", "BOS", on(7, 21)),
+                        ),
+                        stay(2, (1,), "DUB", on(7, 14), on(7, 21), rooms=2),
+                    ],
+                    [everything(at_most=limit(6000, firm=True))],
+                ),
+                names={1: ANNA_NAMES},
+                written_by=1,
+            )
+        ],
+        calls=[
+            [
+                call(
+                    "request_trip",
+                    parties=[{"name": "Anna", "adults": 4}],
+                    flights=[round_trip("BOS", "DUB", on(7, 14), on(7, 21))],
+                    stays=[one_stay("DUB", on(7, 14), on(7, 21), rooms=2)],
+                    budgets=[
+                        {
+                            "target": "everything",
+                            "currency": "USD",
+                            "at_most": total("6000.00", firm=True),
+                        }
+                    ],
+                    written_by="Anna",
+                )
+            ]
+        ],
     ),
     Case(
         id="Q2",
@@ -3484,6 +3527,19 @@ GROUP_Q = [
                 )
             ]
         ],
+    ),
+    Case(
+        id="Q8",
+        group="Q",
+        kind="new trips",
+        title="A new trip of three colleagues, every piece said, one stay and one budget for them "
+        "all, one of them flying from another city: he differs in a journey, so he is a party "
+        "of his own, and whether the two flying together share one booking alone unknown, a "
+        "question about those two, nothing staged",
+        steps=[customer(Q8_SAID, at(MARCH_8, 20, 50))],
+        unknown=["grouping"],
+        answer="Will you and Priya, flying together from Seattle, be on one booking, or would "
+        "you each like a booking of your own?",
     ),
 ]
 

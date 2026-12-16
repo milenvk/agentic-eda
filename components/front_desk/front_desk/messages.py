@@ -11,7 +11,10 @@ one class for a table, so the kinds cannot be classes of their own: a validator 
 entry the fields of its kind alone, a constraint of the schema and no guard over behaviour. An
 `agent` entry holds the fields of each request sent by its turn (`sent`); a record holds its
 type, the event it tells, its reference, and its text in parts, each free text a part of its
-own naming the desk of the fact holding it (`quoted_from`). A turn's closing entry, its
+own naming the desk of the fact holding it (`quoted_from`). A record speaking of a trip holds
+the trip's id (`trip_id`), and of a proposal the proposal's number (`proposal`), beside the
+reference written from them: a reader takes the trip and the proposal from the two fields,
+never from the reference's text. A turn's closing entry, its
 `agent` entry or its record of the turn failed, names the `seq` of each message of the
 customer answered by the turn (`answers`): a reader takes the messages answered from it, and
 never from a correlation id, which is the activating message's for every entry of the turn.
@@ -40,6 +43,7 @@ from pydantic import (
 )
 
 from travel_agency.events.customer import Desk, RequestSent
+from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import SentBack
 
@@ -241,6 +245,13 @@ class Message(BaseModel):
     reference: str | None = Field(
         default=None, description="The trip or proposal reference a record speaks of."
     )
+    trip_id: int | None = Field(
+        default=None, description="For a record speaking of a trip, the trip's id."
+    )
+    proposal: int | None = Field(
+        default=None,
+        description="For a record speaking of a proposal, its number within the trip.",
+    )
     desk: Desk | None = Field(
         default=None, description="For a fact received, the desk sending it, set from its class."
     )
@@ -295,7 +306,7 @@ class Message(BaseModel):
         record = [
             name
             for name in ("record_type", "event_type", "event_id", "reference", "rank", "desk")
-            + ("awaiting_seq", "cause", "parts")
+            + ("trip_id", "proposal", "awaiting_seq", "cause", "parts")
             if getattr(self, name) is not None
         ]
         steps = self.steps is not None
@@ -362,3 +373,21 @@ class Message(BaseModel):
             raise ValueError("awaiting_seq belongs to a record of a choice sent or ended alone")
         if self.record_type == "turn_failed" and self.reference is not None:
             raise ValueError("a record of a turn failed names no trip")
+        self._its_subject()
+
+    def _its_subject(self) -> None:
+        """A record speaking of a trip holds the trip's id, and of a proposal the proposal's
+        number, and its reference is the one written from them: the fields and the reference
+        cannot name two trips."""
+        if (self.trip_id is None) != (self.reference is None):
+            raise ValueError("a record holds a reference exactly where it holds a trip's id")
+        if self.trip_id is None:
+            if self.proposal is not None:
+                raise ValueError("a record naming a proposal names its trip")
+            return
+        if self.proposal is None:
+            written = trip_reference(self.trip_id)
+        else:
+            written = proposal_reference(self.trip_id, self.proposal)
+        if self.reference != written:
+            raise ValueError(f"the reference {self.reference} is not {written}, of its fields")

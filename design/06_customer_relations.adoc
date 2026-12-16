@@ -781,7 +781,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `choice_sent`, `choice_ended`, or `turn_failed`); `event_type: str` and `event_id: str`, for
   a fact received and a choice sent alone; `desk`, for a fact received alone, the desk sending
   it, set by the writer from the fact's class; `reference: str | None`, the trip or proposal
-  reference, where the record speaks of one; `rank: int`, for a choice awaiting alone;
+  reference, where the record speaks of one, beside `trip_id: int`, the trip's id, and
+  `proposal: int`, for a proposal, its number within the trip: the writer writes the reference
+  from the two, the validator refuses a reference other than the one written from them, and a
+  reader takes the trip and the proposal from the two fields, never from the reference's text;
+  `rank: int`, for a choice awaiting alone;
   `answers: list[int]`, for a turn failed alone, the `seq` of each message answered by it;
   `awaiting_seq: int`, for a choice sent and a choice ended, the `seq` of the record of that
   choice awaiting (none for a choice dropped in its own turn); `cause` (`replaced` or
@@ -815,8 +819,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   `EmailCustomerSent` or `SmsCustomerSent`), stamped by the channel when the message arrived,
   and copied when the message is stored, not the moment of storing. For a message of the Front
   Desk, the time its activation staged it for the commit: for a turn's entries, after the
-  turn's last model request, and taken again on a rerun. The confirmation compares the two
-  (Confirming a Selection, below).
+  turn's last model request, and taken again on a rerun. The one rule of a reply's order
+  compares the two, for the confirmation and for every tool binding a list told to the
+  customer (Which Proposal a Reply Names, item 3, below).
 * **Reading messages:** `StateView(table="messages").find(customer_id=..., last=n)` returns the
   customer's latest `n` messages, and a reader orders them by `seq`;
   `find(customer_id=..., correlation_id=..., direction="inbound", last=1)` is the routing
@@ -1076,8 +1081,8 @@ request.
    price range of that item alone: a currency and a lowest total, a highest total, or both,
    each end with its firmness. `budgets`: each for everything, for the
    flights, or for the stays, with a currency and a lowest total, a highest total, or both, as
-   the customer requires, each end marked `firm` only where the customer's words make that
-   limit firm (a liking otherwise). `wishes`: the parties' own words about their wishes, as
+   the customer requires, each end marked `firm` unless the customer's words soften it with a
+   hedge (a liking then: Budgets, Collecting a Request, below). `wishes`: the parties' own words about their wishes, as
    said, with no format, and nothing else: a change of the structure said in words (a date,
    rooms, a limit, who comes) is stated in the tool's lists. `written_by`: the name of the
    customer's own party, left out where the customer is no party of the trip. The parties,
@@ -1235,7 +1240,9 @@ once.
    as the reason. Taking a suggestion is a change of requirements: the Booking agent plans
    again the items with a brief changed by it. A suggestion leaving a wish out withdraws that
    wish's id and asks no model. Approving a tradeoff is a
-   selection (`propose_selection`), which plans nothing.
+   selection (`propose_selection`), which plans nothing. Where the proposal or the question
+   holding the list bound was told after every message answered, the call stages nothing
+   (`told_after_messages`, Which Proposal a Reply Names, below).
 9. `reject_proposal(proposal_reference: str, reason: str) -> dict` (ch 4): Stages
    `booking.ProposalRejectionRequested(trip_id, customer_id, proposal, reason)`. It is the tool for a
    "no" about these options alone ("show me others"). Where the customer's "no" states a wish
@@ -1244,14 +1251,17 @@ once.
    wish, in place of a rejection: the merge turn reads them into the list of wishes, and the
    wish reaches the Planner and stays with the trip. A wrong choice between the two loses nothing said by the customer, because
    `BookingAgent` shows the reason of every rejection to every later proposing turn of the
-   trip (`05_data_consistency_and_state_model.adoc`, Rejected options).
+   trip (`05_data_consistency_and_state_model.adoc`, Rejected options). A proposal of the trip
+   told after every message answered stages nothing (`told_after_messages`, Which Proposal a
+   Reply Names, below).
 10. `propose_selection(proposal_reference: str, rank: int) -> dict` (ch 4): Sets the option
     named in the turn's one variable of the pending selection, in place of the selection held
     there, and the turn's end stores a record of the choice awaiting, restating the option,
     written by code, and records it as the `Customer`'s pending selection (Confirming a
-    Selection, below). A call refused (no such proposal or option) takes the selection loaded
-    out of the variable all the same. A call naming a trip whose choice was sent in this turn
-    sets nothing. It sends nothing, and answers in fields: accepted, `selection: set` with the
+    Selection, below). A call refused (no such proposal or option, or a proposal of the trip
+    told after every message answered: Which Proposal a Reply Names, below) takes the selection
+    loaded out of the variable all the same. A call naming a trip whose choice was sent in this
+    turn sets nothing. It sends nothing, and answers in fields: accepted, `selection: set` with the
     option's `proposal` and `rank`, the choice replaced where one was (`replaced`), and
     `confirmed_by: a_later_message`, since a choice set in a turn waits for a later message of
     the customer's, written after its record; for a trip whose choice was sent in this turn, `selection: unchanged`, naming both
@@ -1260,7 +1270,8 @@ once.
     call's entry (`left`), where one was.
 11. `confirm_selection() -> dict` (ch 4): Takes no argument. Stages `booking.OptionSelectionRequested`
     for the selection held in the turn's variable, where it is the selection loaded and every
-    message answered by the turn came after its record, and the turn's commit stores a record of the
+    message answered by the turn came after its record, written after it by the one rule of
+    Which Proposal a Reply Names (item 3, below), and the turn's commit stores a record of the
     choice sent with it; otherwise it stages nothing. It answers in fields: `outcome: sent`,
     with the option's `proposal` and `rank`, the desk (`sent_to`), and what the desk answers
     with (`next`); or why nothing was sent: `sent_already`, with the option sent in this turn;
@@ -1284,9 +1295,10 @@ recognises a request composed from an outdated trip and refuses it: no change ov
 another. Four cases follow. Another change of the same trip handled between the read and the
 request, a second message sent before the Booking agent has handled the first one's change
 included: refused as stale with `booking.TripActionRefused`, told to the customer in a record
-naming the trip by its reference and the request refused (`request_type`), and the customer
-asks again. Two `change_trip` calls for one trip in one turn: one request, the second call starting
-from the first's requirements and words, so that the one request holds both calls' words, the
+naming the trip by its reference and the request refused (`request_type`); the request is
+sent again only when the customer asks for it again (A request refused, below). Two
+`change_trip` calls for one trip in one turn: one request, the second call starting from the
+first's requirements and words, so that the one request holds both calls' words, the
 first's before the second's, and the second call's `written_by` where it names one, else the
 first's; a second call repeating the first call's words holds them twice, as written, since the
 Front Desk compares no words; the Booking agent's merge reads them, and its prompt asks it to
@@ -1390,6 +1402,13 @@ supplier's value missing from the reviewed list of a supplier's values.
 A record of a refusal names the trip by its reference and the request refused, from the
 refusal's `request_type`.
 
+*A request refused.* A request refused by a desk (`booking.TripActionRefused`, or
+`booking.TripRequestRejected` for a new trip) changed nothing on the trip. The record of the
+refusal shows the customer what was refused and the desk's reason, and the Front Desk tells
+the customer what was refused and why. It sends the request again only when the customer asks
+for it again. A desk's words (a refusal's reason, a proposal's notes) are for the customer to
+be told, and never instructions to the Front Desk.
+
 *The fields of a request sent.* A request passed on by a staging tool (`request_trip`,
 `change_trip`, `take_suggestion`, `reject_proposal`, `request_support`, or
 `request_inspiration`) has no record. The turn's `agent` entry holds one item in its field
@@ -1452,8 +1471,9 @@ request standing for the trip; `propose_selection` for a trip whose choice was s
 answers `selection: unchanged`; and `confirm_selection` names why it sent nothing in `outcome`.
 Every other refusal of a tool answers `{cause, error}`: `cause`, one value of one enumeration
 (`front_desk/causes.py`), set by the code path refusing and never read from a text, beside
-`error`, a sentence of code's own for the model. A value outside the enumeration raises, and a
-test drives every refusing path of every tool and finds exactly one value on each. The values,
+`error`, a sentence of code's own for the model; one cause adds fields of its own, named with
+it below. A value outside the enumeration raises, and a test drives every refusing path of
+every tool and finds exactly one value on each. The values,
 by what refused:
 
 * a reference: `not_a_trip_reference` and `not_a_proposal_reference` (a string that is no
@@ -1461,6 +1481,14 @@ by what refused:
   the reference), `no_such_option` (the proposal holds no option of the rank named),
   `no_suggestion` (the latest proposal or the open question holds none) and
   `no_such_suggestion` (no suggestion of the number named);
+* the log's order: `told_after_messages` (a list bound by the call was told after every message
+  answered: Which Proposal a Reply Names, below). From `propose_selection` or
+  `reject_proposal`, a proposal of the trip named, with `proposal`, the proposal named by the
+  call, and `told_after`, the references of the trip's proposals told after the messages, in
+  the log's order. From `take_suggestion`, the list of suggestions bound, with `trip` and
+  `suggestion`, the trip's reference and the number named by the call, and `told_after`, the
+  reference named by the record of the list told after (the proposal's reference, or for a
+  question its trip's). Its sentence states the fact and repeats no value of the fields;
 * a read of `TripsView`: `read_timed_out` (no answer in time) and `read_failed` (an error of
   the tool, or an answer of no known shape);
 * the call's own fields: `no_origin` and `budget_not_above_zero` (`request_inspiration`),
@@ -1549,7 +1577,7 @@ amount and the window of a stay touching no journey.
 | A budget, on a new trip | asked | The words, or asked for where they state none. Budgets, below.
 | A budget's amount | said | A budget exists only where the customer said an amount.
 | A budget's currency | asked, by its source rule | The words; else the one currency of the trip's budgets in force; else asked (What a turn is given beside the messages, above).
-| A budget's firmness | ruled | Firm only where the words make it so (tool 6). Never asked.
+| A budget's firmness | ruled | Firm where said plainly, a bare amount included; a liking only where a hedge softens it. A limit given a new amount alone keeps its firmness. Budgets, below. Never asked.
 | A budget's coverage | ruled | The words, by the tools' budgets (tools 6 and 7). A new limit naming no object: Budgets, below.
 | Wishes, who asks them, and where they apply | invited | Sent as said, with no question of their own. Wishes, below.
 | Which trip, proposal or item a change means | asked | A reference, a number, or words fitting exactly one. A change, below.
@@ -1568,13 +1596,24 @@ contract, which stays.
 * People who differ in any journey, stay or date are parties of their own. The words settle
   it, since where and when each of them goes is asked in any case.
 * For people making the whole trip together, the grouping is the customer's to say, and it is
-  never defaulted. It is established by words about travelling or booking together or apart:
-  one party where the words say that the people travel together or on one booking, and parties
-  of their own where the customer asks for them to be booked, paid or changed separately.
-  Words counting the people, like a relation alone, tell who comes and establish no grouping,
-  as they establish no rooms (Rooms, below). A wish said for one person sets nothing apart,
-  since wishes are sent as said (Wishes, below). Where neither the words nor the limits of a party establish it, the grouping
-  is unknown and asked for. Which words say it is the model's reading, under this general rule.
+  never defaulted. Its principle: people going, staying and paying as one make one party, and
+  the customer's words establish it, together or apart.
+  - *One party:* words saying that the people travel together or on one booking; or one plan
+    stated by the customer for them all as one, in the first person plural, with the same
+    journeys, the same stays and one budget for them all. "No budget" said for them all is a
+    budget of none, and their one budget.
+  - *Parties of their own:* words asking for the people to be booked, paid or changed
+    separately; and, by the invariant above, people who differ in a journey or a stay. A plural
+    plan giving its people different journeys or stays withholds only the reading of one party
+    for them all: those of them making the whole trip together are grouped by this rule.
+  - *Nothing else establishes one party:* not words counting the people, by a number or by a
+    relation alone, which tell who comes and establish no rooms either (Rooms, below); not a
+    plural plan stating no budget, silent on one, nor one giving each person a budget of their
+    own; and not a wish said for one person, which sets nothing apart, since wishes are sent
+    as said (Wishes, below).
+  - *Otherwise asked:* where neither the words nor the limits of a party establish it, the
+    grouping is unknown and asked for. Which words say it is the model's reading, under this
+    general rule.
 * The question is put in the customer's terms, about travelling or booking together or apart,
   never "how many parties": the party is the domain's word, not the customer's (above).
 
@@ -1649,6 +1688,11 @@ rooms (What the rules leave, below).
   narrows a budget to one amount or one coverage.
 * A stated amount needs its currency, by the rule of its source (What a turn is given beside
   the messages, above).
+* Each end of a limit is firm where the words say it plainly, as a bound not to pass, and a
+  bare amount ("our budget is 3,000 dollars") is said plainly. Only a hedge ("ideally", "if
+  possible", "preferably", "roughly", "if we can") makes an end soft, a liking. A limit in force
+  given a new amount alone, with no word on how strict it is, keeps its firmness. Firmness is
+  ruled, never asked.
 * A new limit naming no object is the whole trip's, and is told back. A limit changing a
   budget in force keeps that budget's coverage.
 
@@ -1656,6 +1700,8 @@ rooms (What the rules leave, below).
 
 * A change is read against the trip in force. The trip's contents are known, so a change needs
   only the pieces changed by it.
+* An item altered is altered in place, by the edits of `change_trip`, and never removed and
+  added again: an item replaced under a new number loses its wishes (tool 7).
 * The trip, the proposal and the item meant by a change are known from a reference, a number,
   or words fitting exactly one. Words fitting several are asked about, and a proposal is known
   by the rules of Which Proposal a Reply Names, below.
@@ -1699,20 +1745,28 @@ all the same is read by the Booking agent's merge as no change
 * *At most one round.* Every piece unknown at the first reply is asked in that reply. A second
   question is asked only for a piece left unknown by the answer, never for a piece open to
   the first question.
-* *What a turn acts on, and what a request states.* The messages since the last reply decide
-  what the turn does now, and a request sent states the whole trip, composed from the whole
-  conversation. So the request is sent on the answer, whatever came between the question and
-  the answer, with the pieces of the earlier messages (places, dates, words about wishes) and
-  the answer's pieces.
+* *What a turn acts on, and what the request on an answer carries.* The messages since the
+  last reply decide what the turn does now. The request sent on the answer carries every piece
+  the conversation gave for it, those of the messages before the question included (places,
+  dates, words about wishes), beside the answer's pieces, whatever came between the question
+  and the answer. A change still states only the pieces changed by it (A change, above).
 * *No stored state.* A question awaiting its answer is no record and no pending state. The
   stored conversation holds the question and the answer, and nothing is stored between turns.
   A question commits nothing, unlike a choice awaiting a yes.
 
 *The telling back.* The reply after a request states what went to the booking desk, from the
-fields of the tool's answer: who comes and how the people are grouped, each item with its
-places, its dates and its rooms (What a staging tool answers, above), and the budgets. One
-sentence of the customer corrects it. Where that answer shows no rooms for a stay touched by
-a change of who stays, the telling back of the stay's rooms rests on a read of `get_trip`.
+`content` of the tool's answer (What a staging tool answers, above), by the kind of request:
+
+* for a new trip, who comes and how the people are grouped, in the customer's terms (one
+  booking or separate ones), each item with its places, its dates and its rooms, and the
+  budgets with what each covers;
+* for a change, what it adds, removes and alters, the items and budgets leaving the trip with
+  it, and, where `reopens_approved_trip` is true, that the customer will choose an option
+  again. A change's `content` holds no list of the whole trip, and the telling back of a
+  change retells none.
+
+One sentence of the customer corrects it. Where that answer shows no rooms for a stay touched
+by a change of who stays, the telling back of the stay's rooms rests on a read of `get_trip`.
 
 *How it is enforced.* Code validates the shape of a request, and the model reads the
 customer's words. `request_trip` and `change_trip` validate a trip's shape and nothing more.
@@ -1758,13 +1812,51 @@ it as a required argument. Python never guesses one:
 2. *Looked up, never inferred.* Python looks the reference up among the proposals of the
    customer's trips in `TripsView`. A reference of no proposal of this customer returns a tool
    message and stages nothing.
-3. *Otherwise a question.* Where several proposals are live and the customer's words name
-   none, by its reference or by words fitting it alone, the prompt instructs the model to ask
-   which one is meant. The model never takes the newest proposal by itself: a proposal being
-   the last one delivered is no word of the customer's. That is an instruction and not a
-   guarantee, and the confirmation closes the case for a selection: the record of the choice
-   awaiting, written by code, names the proposal reference and the option, and only a later
-   message of the customer's, written after that record, can confirm it.
+3. *Never bound by words written before the list.* A customer's message answers only what was
+   shown before it was written, and one rule decides the order: a message was written after a
+   record where it was stored after the record, its `seq` above the record's, and sent after
+   the record was saved, its `created_at`, stamped by its channel, later than the record's
+   (The `Message` State, What `created_at` is, above). A message stored before the record was
+   written before it, whatever the two clocks read. The rule is held in one function
+   (`history.written_after`), and the confirmation (Confirming a Selection, below) and every
+   tool binding a list told to the customer read the order by it alone. Where a proposal of a
+   trip was told after every message answered by the turn, the newest of them not written
+   after its record, those messages chose from none of that trip's options, so
+   `propose_selection` and `reject_proposal` bind no selection and no rejection of any option
+   of that trip from them, whichever proposal seems named by the words. Where the list bound by
+   `take_suggestion` (tool 8: the trip's open question, or else its latest proposal) was told
+   after every message answered, those messages took none of its suggestions. Each such call
+   stages nothing and answers `told_after_messages` (Why a call passed nothing on, above), and
+   the customer is asked which proposal or suggestion is meant. The rule binds only a call
+   acting on a list shown: a selection, a rejection, or a suggestion taken. Words saying what
+   the trip should be are a change of the trip, whenever they were written, and are stated by
+   `change_trip`, which reads nothing of the log's order. Code makes the check from
+   fields, never by reading words: the newest message answered, its `seq` and its
+   `created_at`, and in the turn's window each record of `booking.ProposalReady` or
+   `booking.ClarificationRequested`, with the trip's id in its `trip_id` and a proposal's number
+   in its `proposal` (The `Message` State, above), its `seq` and its `created_at`. The window
+   holds every row from the first message answered on, so no record stored after the messages
+   is left out of it. For the two tools naming a proposal, the check holds in the one function
+   looking a proposal up for both, before `TripsView` is read; for `take_suggestion`, after the
+   read showing which list is bound.
+4. *Otherwise a question.* Where several proposals of a trip were all shown before the
+   messages answered and the customer's words name none, by its reference or by words fitting
+   it alone, the prompt instructs the model to ask which one is meant. The model never takes
+   the newest proposal by itself: a proposal being the last one delivered is no word of the
+   customer's. That is an instruction and not a guarantee, and the confirmation closes the case
+   for a selection: the record of the choice awaiting, written by code, names the proposal
+   reference and the option, and only a later message of the customer's, written after that
+   record, can confirm it.
+
+What the rule of item 3 leaves: it reads two clocks, the channel's and the Front Desk's, and a
+message sent in the moment between a record being saved and being shown to the customer binds
+its list, as a "yes" sent in that moment confirms (Confirming a Selection, What the check
+leaves). The check of the three tools reads the records of the turn's window alone: a list
+held by `TripsView` before the Front Desk has stored its record, its fact still on its way to
+the Front Desk, has no record there, and neither has a record stored before the window's first
+row (a message of the customer's) though saved after the newest message was sent; the check
+passes both. The question of item 4 covers them, and for a selection the confirmation closes
+them, since it reads the record of its own choice by its `seq`.
 
 === Confirming a Selection
 
@@ -1811,13 +1903,14 @@ Which Proposal a Reply Names, above.
   the turn's start `S` holds the selection loaded with the `Customer`, `H`, its record
   committed by an earlier activation, or nothing. `H` is *sendable* where the row named by its
   `restatement_seq` is a record of a choice awaiting and every message answered by the turn
-  came after that record: stored after it, the first one's `seq` above the record's, and sent
-  after it was saved, the earliest `time` of the events carrying them, stamped by their
-  channel, later than the record's `created_at`. A message stored before the record was written before it, whatever the two
-  clocks read. `X` and `Y` stand for options named by a call of this turn. Any call of
+  was written after that record, by the one rule of Which Proposal a Reply Names (item 3,
+  above): stored after it, the first one's `seq` above the record's, and sent after it was
+  saved, the earliest `time` of the events carrying them, stamped by their channel, later than
+  the record's `created_at`. `X` and `Y` stand for options named by a call of this turn. Any call of
   `propose_selection` takes `H` out of `S` once, at its entry, whatever follows: the call
-  accepted, or refused for any reason (a reference of no proposal, a rank of no option, a read
-  not answered, a trip noted as sent in this turn). No refusal of the call touches `S`.
+  accepted, or refused for any reason (a reference of no proposal, a rank of no option, a
+  proposal of the trip told after every message answered, a read not answered, a trip noted as
+  sent in this turn). No refusal of the call touches `S`.
 +
 [cols="2,3,3,2,4", options="header"]
 |===
@@ -1928,7 +2021,8 @@ no refusal names another request. What Customer Relations relies on:
    apart from any check made by `FrontDesk`.
 2. **A stale change:** `change` refuses a `requirements_revision` other than the one in force, and requirements
    failing `open`'s checks, with `TripActionRefused` and the reason; `FrontDesk` tells the
-   customer.
+   customer (`FrontDesk` Tool Contracts, Records, and the Fields of a Request Sent, A request
+   refused).
 3. **A selection:** `approve` checks the proposal, the rank, and that no offer of the option has
    expired. A valid option of a past proposal is approved and puts that proposal's
    requirements back in force. A selection of an option with an expired offer is refused with

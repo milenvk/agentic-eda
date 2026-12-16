@@ -152,8 +152,8 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
 # the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
 # anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "c291fa41af421c720cc0e541bb6ec867a0f673f3d65c13f8fc718f16b368a37f"
-TOOLS_SHA256 = "516bb0af8c656d06e3b071351b105a150e96a334b1acfd7a26906bcda2729de5"
+PROMPT_SHA256 = "e242c4eaf657541296a040c8bd9c2ef6d58a67e5b56974b05f32c29f1a92e067"
+TOOLS_SHA256 = "03a01a5b19df328394d85968fd6d45bf57c874e492a301036f17f2742e432d60"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free

@@ -18,7 +18,8 @@ room, a rate plan and its terms): it stands in code's own text on one line, each
 breaks replaced by a space, and a test holds the reviewed list of them. A quoted value is a
 text of a model or a customer, shown only in a part of its own naming its desk. A field not
 shown stands in no record: a reference is written from the fact's trip id and proposal number,
-never from the fact's text of it. A test reads every `str` field of the classes against the
+never from the fact's text of it, and a record holds the two beside it (`subject`), for a
+reader to take them from the fields. A test reads every `str` field of the classes against the
 table.
 """
 
@@ -146,19 +147,30 @@ def written(record_type: str, parts: list[Part], **fields) -> dict:
     }
 
 
-def reference_of(fact: EventContract) -> str | None:
-    """The trip or proposal reference of a fact, written from its trip id and proposal number;
-    None for a fact of no trip, each named. A class named nowhere here raises, so a fact added
-    later names its trip or is named as of none."""
+def subject(trip_id: int | None, proposal: int | None = None) -> dict:
+    """The fields of a record naming its trip or its proposal: the trip's id, the proposal's
+    number, and the reference written from them; none for a record of no trip."""
+    if trip_id is None:
+        return {}
+    if proposal is None:
+        return {"trip_id": trip_id, "reference": trip_reference(trip_id)}
+    named = proposal_reference(trip_id, proposal)
+    return {"trip_id": trip_id, "proposal": proposal, "reference": named}
+
+
+def subject_of(fact: EventContract) -> dict:
+    """The fields naming the trip or the proposal of a fact, from its trip id and proposal
+    number; none for a fact of no trip, each named. A class named nowhere here raises, so a fact
+    added later names its trip or is named as of none."""
     match fact:
         case ProposalReady() | ItineraryApproved():
-            return proposal_reference(fact.trip_id, fact.proposal)
+            return subject(fact.trip_id, fact.proposal)
         case TripCreated() | ClarificationRequested() | TripActionRefused():
-            return trip_reference(fact.trip_id)
-        case SupportTicketResolved():
-            return None if fact.trip_id is None else trip_reference(fact.trip_id)
+            return subject(fact.trip_id)
+        case SupportTicketResolved():  # of a trip, or of none
+            return subject(fact.trip_id)
         case TripRequestRejected() | SuggestionPackReady():
-            return None  # a fact of no trip
+            return {}  # a fact of no trip
     raise TypeError(f"no reference is named for a {type(fact).__name__}")
 
 
@@ -170,8 +182,8 @@ def fact_received(fact: EventContract, event_id: str) -> dict:
         notifications.told(fact),
         event_type=binding_of(fact).type,
         event_id=event_id,
-        reference=reference_of(fact),
         desk=DESKS[type(fact)],
+        **subject_of(fact),
     )
 
 
@@ -192,7 +204,8 @@ def choice_awaiting(restated: "selection.Restated") -> dict:
             "you what follows.",
         )
     writing.line("", CONFIRMING)
-    return written("choice_awaiting", writing.parts, reference=named, rank=restated.rank)
+    of = subject(restated.trip_id, restated.proposal)
+    return written("choice_awaiting", writing.parts, rank=restated.rank, **of)
 
 
 def choice_sent(chosen: PendingSelection, event_id: str, awaiting_seq: int) -> dict:
@@ -210,8 +223,8 @@ def choice_sent(chosen: PendingSelection, event_id: str, awaiting_seq: int) -> d
         parts,
         event_type=binding_of(OptionSelectionRequested).type,
         event_id=event_id,
-        reference=named,
         awaiting_seq=awaiting_seq,
+        **subject(chosen.trip_id, chosen.proposal),
     )
 
 
@@ -256,7 +269,8 @@ def choice_ended(
             f"{named}{ENDED[ending]}"
         )
     ]
-    return written("choice_ended", parts, reference=named, awaiting_seq=awaiting_seq, cause=cause)
+    of = subject(choice.trip_id, choice.proposal)
+    return written("choice_ended", parts, awaiting_seq=awaiting_seq, cause=cause, **of)
 
 
 def turn_failed(answers: list[int]) -> dict:

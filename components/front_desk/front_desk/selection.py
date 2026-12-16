@@ -17,9 +17,10 @@ or nothing. Any call of `propose_selection` takes that selection out of the vari
 at the call's entry, whatever follows (`Pending.called`), so a `confirm_selection` after it in
 the same turn sends nothing: neither the selection loaded nor the one just set, its record not
 yet committed. A selection is sent only where its record was committed by an earlier activation
-and every message answered by the turn came after that record: stored after it, the first
-one's `seq` above the record's, and sent after it was saved, the earliest `created_at`, the
-time stamped by its channel, later than the record's.
+and every message answered by the turn was written after that record, by the one rule of
+`history.written_after`: stored after it, the first one's `seq` above the record's, and sent
+after it was saved, the earliest `created_at`, the time stamped by its channel, later than the
+record's.
 
 Whether the customer's message confirms is the model's reading, and its one trigger of a
 selection sent. The state bounds that reading: a "yes" confirms only the choice restated to the
@@ -34,7 +35,7 @@ from typing import Literal
 from agentic_eda.state_view import StateView
 from travel_agency.events.booking import OptionSelectionRequested, TripItinerary
 
-from . import notifications, records
+from . import history, notifications, records
 from .customer import Customer, PendingSelection
 from .messages import Message
 
@@ -142,9 +143,9 @@ class Pending:
 async def loaded(view: StateView, customer: Customer, own: dict) -> Held | None:
     """The selection loaded with the `Customer`, and whether the messages answered by the turn,
     `own` (the first one's `seq` and the earliest `created_at` among them), may confirm it: the row
-    named by `restatement_seq` is a record of a choice awaiting, every message answered is stored
-    after it, and the earliest `created_at` is later than the record's. A message stored before
-    the record was written before it, whatever the two clocks read.
+    named by `restatement_seq` is a record of a choice awaiting, and every message answered was
+    written after it (`history.written_after`), each stored after it and sent after it was
+    saved.
 
     A selection naming a row that is no record of a choice awaiting raises: every selection
     stored names one, as a volume of an earlier build is started anew."""
@@ -162,8 +163,7 @@ async def loaded(view: StateView, customer: Customer, own: dict) -> Held | None:
             f"the pending selection of customer {customer.customer_id} names row "
             f"{selection.restatement_seq}, which is no record of a choice awaiting"
         )
-    later = datetime.fromisoformat(own["created_at"]) > datetime.fromisoformat(record["created_at"])
-    after = own["seq"] > selection.restatement_seq and later
+    after = history.written_after(history.Logged.of(own), history.Logged.of(record))
     return Held(selection, "sendable" if after else "before_record")
 
 

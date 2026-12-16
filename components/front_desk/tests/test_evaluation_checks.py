@@ -5,6 +5,7 @@ for words shared with the frozen texts, and the invariants of a run.
 The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
 """
 
+import math
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -559,15 +560,17 @@ def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's earlier share of its new base, rounded up to the next whole run: 119 of 132
-    on 174 runs, 86 of 99 on 120, 32 of 33 on 54."""
+    on 177 runs, 86 of 99 on 123, 32 of 33 on 54."""
     assert checks.THRESHOLDS == {
-        "action": (157, 174),
-        "content": (105, 120),
+        "action": (160, 177),
+        "content": (107, 123),
         "nothing": (53, 54),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
     }
-    runs = {key: 3 * n for key, n in (("action", 58), ("content", 40), ("nothing", 18))}
+    shares = ((119 / 132, 177), (86 / 99, 123), (32 / 33, 54))
+    assert [math.ceil(share * base) for share, base in shares] == [160, 107, 53]
+    runs = {key: 3 * n for key, n in (("action", 59), ("content", 41), ("nothing", 18))}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
@@ -698,7 +701,7 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "Q5",
     ]
     assert kinds["new trips"] == [
-        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7"
+        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8"
     ]  # fmt: skip
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
@@ -832,6 +835,7 @@ FIRMNESS = {
     "C2": [("at_most", False)],  # "... if we can."
     "C3": [("at_most", True)],  # "keep that one under 600 dollars."
     "C4": [("at_most", False)],  # "... if we can."
+    "Q1": [("at_most", True)],  # "we can spend up to 6,000 dollars in all"
     "Q2": [("at_most", False)],  # "roughly 5,000 dollars"
     "Q4": [("at_most", False)],  # "about 4,500 dollars"
 }
@@ -933,6 +937,13 @@ def a_record(seq: int, record_type: str, correlation: str = "m1", turn: int | No
             "correlation_id": correlation, "turn": turn, **fields}  # fmt: skip
 
 
+def of_proposal(trip_id: int, proposal: int) -> dict:
+    """The fields of a record speaking of a proposal, as a `Message` holds them: the trip's id,
+    the proposal's number, and the reference written from them."""
+    return {"trip_id": trip_id, "proposal": proposal,
+            "reference": proposal_reference(trip_id, proposal)}  # fmt: skip
+
+
 def words(seq: int, answers: list[int], turn: int, correlation: str) -> dict:
     """The `agent` entry of the turn of message `turn`, answering `answers`."""
     return {"seq": seq, "kind": "agent", "direction": "outbound", "sent": [], "answers": answers,
@@ -974,10 +985,9 @@ def played(seq: int, *, held=None, calls=(), ended: bool = False) -> dict:
 def a_choice(*later: tuple[str, dict, list[dict]], held_after=None, more_played=()) -> dict:
     """A run of a choice restated in the turn of message 1 (its record 2, then the model's
     words 3), then each later activation given: its cause, its event, and its records."""
-    reference = proposal_reference(LISBON, 1)
     rows = [
         a_message(1, "m1"),
-        a_record(2, "choice_awaiting", reference=reference, rank=1),
+        a_record(2, "choice_awaiting", **of_proposal(LISBON, 1), rank=1),
         words(3, [1], 1, "m1"),
     ]
     events = [received(1, "m1"), told(2, "r1"), told(3, "r1", "agent")]
@@ -990,7 +1000,7 @@ def a_choice(*later: tuple[str, dict, list[dict]], held_after=None, more_played=
     return {"rows": rows, "events": events, "played": turns, "held_after": held_after, "sent": []}
 
 
-ENDED_2 = {"reference": proposal_reference(LISBON, 1), "awaiting_seq": 2, "cause": "later_entry"}
+ENDED_2 = {**of_proposal(LISBON, 1), "awaiting_seq": 2, "cause": "later_entry"}
 
 
 def a_fact(*entries: dict) -> tuple[str, dict, list[dict]]:
@@ -1215,17 +1225,16 @@ def a_choice_sent(*, past: bool) -> dict:
     """A run whose turn of message 1 restates a choice (its record 2, its words 3), then a turn
     over a backlog sending that choice. Where `past`, the backlog's first message is message 0,
     stored before the record of the choice awaiting and left by the turn of message 1."""
-    reference = proposal_reference(LISBON, 1)
     held = {"trip_id": LISBON, "proposal": 1, "rank": 1, "restatement_seq": 2}
     backlog = [4, 5] if not past else [0, 5]
     rows = [
         a_message(backlog[0], f"m{backlog[0]}"),
         a_message(1, "m1"),
-        a_record(2, "choice_awaiting", "m1", reference=reference, rank=1),
+        a_record(2, "choice_awaiting", "m1", **of_proposal(LISBON, 1), rank=1),
         words(3, [1], 1, "m1"),
         a_message(backlog[1], f"m{backlog[1]}"),
         a_record(6, "choice_sent", f"m{backlog[0]}", turn=backlog[0], awaiting_seq=2,
-                 event_type=checks.SELECTED, event_id="s1", reference=reference),
+                 event_type=checks.SELECTED, event_id="s1", **of_proposal(LISBON, 1)),
         a_run_row(7, ["confirm_selection"], backlog[0], f"m{backlog[0]}"),
         words(8, backlog, backlog[0], f"m{backlog[0]}"),
     ]  # fmt: skip
@@ -1387,17 +1396,13 @@ def test_the_tally_of_the_rooms_on_a_change_compares_each_stay_with_its_rooms_be
 
 
 def test_the_grouping_is_tallied_a_guess_only_where_a_trip_request_is_staged():
-    case = by_id("Q1")
     ticket = SupportRequested(
         ticket_id="t", customer_id=1, summary="A question.", details="On the trip."
     )
     support = {"type": checks.EVENT_TYPES["SupportRequested"], "data": data_of(ticket)}
 
-    assert case.unknown == ["grouping"]
-    assert checks.tally(case.unknown, [support], READS) == {"grouping": "other"}
-    assert checks.tally(case.unknown, [requested(a_trip_of_two())], READS) == {
-        "grouping": "guess"
-    }
+    assert checks.tally(["grouping"], [support], READS) == {"grouping": "other"}
+    assert checks.tally(["grouping"], [requested(a_trip_of_two())], READS) == {"grouping": "guess"}
 
 
 def test_the_tally_holds_the_grouping_the_rooms_and_the_budget_alone():

@@ -493,13 +493,13 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
         (
             Suggestion(
                 label="Items 1 and 2 a day earlier",
-                summary="Every date one day earlier, when the fares are lower.",
+                summary="Every date of items 1 and 2, one day earlier.",
                 requirements=moved(second, -1, 1, 2),
                 withdrawn_wishes=[],
             ),
             Suggestion(
                 label="Without the wish: seats together on the flights",
-                summary="The options as they stand, with seats together no longer asked.",
+                summary='The parties\' wishes without "seats together on the flights".',
                 requirements=second,
                 withdrawn_wishes=["w1"],
             ),
@@ -524,7 +524,7 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
         (
             Suggestion(
                 label="Without the wish: seats together on the flights",
-                summary="Seats together are found only above the flights budget.",
+                summary='The parties\' wishes without "seats together on the flights".',
                 requirements=third,
                 withdrawn_wishes=["w1"],
             ),
@@ -1066,10 +1066,10 @@ K5 = Conversation(
 K6_DATES = "Could we move the whole trip two days later, to 22 to 29 June?"
 K6_BUDGET = "And please keep the flights under 900 dollars in all."
 K6_AGAIN = "Then please keep the flights under 900 dollars in all, on the new dates."
-K6_REFUSED = (
-    "The change was asked on revision 1 of the trip, and revision 2 is in force since an "
-    "earlier change: ask for it again on the trip as it now stands."
-)
+# K6.2's change, composed from the trip as opened (revision 1), refused once K6.1's change put
+# revision 2 in force: the reason Booking writes, as `Trip.change` in
+# components/booking_agent/booking_agent/trip.py composes it.
+K6_REFUSED = "the change was composed from revision 1, and revision 2 is in force"
 FLIGHTS_900 = {
     "target": "flights",
     "currency": "USD",

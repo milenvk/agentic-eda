@@ -2,7 +2,9 @@
 one of their literals, and its time is aware; each row has one `kind`, and holds the fields of
 its kind alone: a customer's entry none, an `agent` entry its `sent` items and the messages
 answered by its turn, and a record its type, its event, its reference and its parts, its
-`content` the parts as joined by code, a record of a turn failed the messages answered too.
+`content` the parts as joined by code, a record of a turn failed the messages answered too. A
+record speaking of a trip holds its id, and of a proposal its number, beside the reference
+written from them.
 Every row written by a model turn names the turn (`turn`), and no other row does."""
 
 import typing
@@ -19,6 +21,9 @@ from front_desk.messages import (
     joined,
 )
 from pydantic import ValidationError
+from travel_agency.reference import trip_id_of
+
+TRIP = trip_id_of("79K4LU")
 
 STORED = {
     "customer_id": 1,
@@ -54,6 +59,8 @@ FACT = {
     "event_type": "booking.ProposalReady",
     "event_id": "event-1",
     "reference": "79K4LU-1",
+    "trip_id": TRIP,
+    "proposal": 1,
     "desk": "booking_desk",
     "parts": PARTS,
     "content": joined([Part.model_validate(part) for part in PARTS]),
@@ -102,11 +109,16 @@ RUN = {
         }
     ],
 }
-FAILED = {**FAILED, "reference": None, "parts": [PARTS[0]], "content": PARTS[0]["text"]}
+FAILED = {**FAILED, "reference": None, "trip_id": None, "proposal": None}
+FAILED = {**FAILED, "parts": [PARTS[0]], "content": PARTS[0]["text"]}
+# A fact of a trip and of no proposal: its reference the trip's.
+OF_A_TRIP = {**FACT, "event_type": "booking.TripCreated", "reference": "79K4LU", "proposal": None}
 FAILED = {**FAILED, "answers": [2, 3], "turn": 2}
 
 
-@pytest.mark.parametrize("row", [STORED, AGENT, FACT, AWAITING, CHOICE_SENT, ENDED, FAILED, RUN])
+@pytest.mark.parametrize(
+    "row", [STORED, AGENT, FACT, OF_A_TRIP, AWAITING, CHOICE_SENT, ENDED, FAILED, RUN]
+)
 def test_each_kind_holds_its_own_fields(row):
     held = Message.model_validate(row).model_dump(exclude_none=True)
     assert held == {key: value for key, value in row.items() if value is not None}
@@ -156,7 +168,17 @@ MIXED = [
     ("a choice sent with a cause", {**CHOICE_SENT, "cause": "replaced"}),
     ("a choice ended with an event", {**ENDED, "event_id": "event-1"}),
     ("a turn failed with an event", {**FAILED, "event_id": "event-1"}),
-    ("a turn failed naming a trip", {**FAILED, "reference": "79K4LU"}),
+    ("a turn failed naming a trip", {**FAILED, "reference": "79K4LU", "trip_id": TRIP}),
+    ("a reference with no trip", {**FACT, "trip_id": None, "proposal": None}),
+    ("a trip with no reference", {**OF_A_TRIP, "reference": None}),
+    ("a proposal with no trip", {**FACT, "trip_id": None, "reference": None}),
+    ("a reference of another trip", {**FACT, "trip_id": TRIP + 1}),
+    ("a reference of another proposal", {**FACT, "proposal": 2}),
+    ("a trip's reference beside a proposal", {**FACT, "reference": "79K4LU"}),
+    ("a proposal's reference with no proposal", {**OF_A_TRIP, "reference": "79K4LU-1"}),
+    ("a customer's entry naming a trip", {**STORED, "trip_id": TRIP}),
+    ("the model's words naming a proposal", {**AGENT, "trip_id": TRIP, "proposal": 1}),
+    ("a run naming a trip", {**RUN, "trip_id": TRIP}),
     ("a fact naming no desk", {**FACT, "desk": None}),
     ("a choice awaiting naming a desk", {**AWAITING, "desk": "booking_desk"}),
     ("a run coming in", {**RUN, "direction": "inbound"}),

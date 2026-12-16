@@ -82,7 +82,8 @@ def conversation(record: dict) -> list[tuple[str, str]]:
 
 def fact(text: str, event: str = "ProposalReady") -> dict:
     """The fields of a record telling a fact of the booking desk, as `records.fact_received`
-    sets them, its text one part of code's."""
+    sets them, its text one part of code's: a proposal is proposal 2 of Anna's trip, and any
+    other fact is of her trip."""
     return {
         "kind": "record",
         "record_type": "fact_received",
@@ -90,6 +91,7 @@ def fact(text: str, event: str = "ProposalReady") -> dict:
         "event_id": f"event-{text}",
         "desk": "booking_desk",
         "parts": [{"text": text}],
+        **records.subject(TRIP_ID, 2 if event == "ProposalReady" else None),
     }
 
 

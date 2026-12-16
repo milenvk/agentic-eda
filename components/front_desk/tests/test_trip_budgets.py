@@ -26,6 +26,7 @@ import pytest
 from conftest import ANNA, DAVID
 from facts import TRIP_ID, everything, items, kinds, requirements
 from front_desk import coverage, requirements as composing
+from pydantic import ValidationError
 from scripted import call
 from test_trip_tools import (
     CHANGE,
@@ -92,16 +93,21 @@ def four_and_five() -> TripRequirements:
 # --- request_trip
 
 
-# The firmness of an end, as the field's description tells it.
-FIRM = (
-    "True where the customer states this end plainly, as a bound not to pass; false where a "
-    "hedge softens it. A limit in force given a new amount alone keeps its firmness, as get_trip "
-    "shows it."
-)
+# The firmness of an end, as the field's description tells it: what the field means alone, the
+# rule of firmness being the prompt's (design 06, Budgets).
+FIRM = "Whether this end binds: true for a bound not to pass, false for a liking."
 
 
-def test_the_description_of_firm_gives_a_plain_bound_firm_and_a_hedged_one_soft():
+def test_the_description_of_firm_says_only_what_the_field_means():
     assert composing.Total.model_fields["firm"].description == FIRM
+
+
+def test_an_end_states_its_firmness_and_none_is_filled_by_default():
+    """A default would fill a fact decided by the customer's words: an end without `firm` is
+    refused where the model writes it."""
+    assert composing.Total.model_fields["firm"].is_required()
+    with pytest.raises(ValidationError, match="firm"):
+        composing.Total.model_validate({"amount": "900.00"})
 
 
 async def test_request_trip_writes_a_budget_on_one_stay_under_the_number_python_gave_it(talking):

@@ -35,7 +35,7 @@ from facts import (
     varied_picks,
     wish,
 )
-from front_desk import notifications, turns
+from front_desk import notifications, records, turns
 from travel_agency.events.customer import ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
@@ -133,7 +133,9 @@ async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_i
     assert sent.correlationid == "chat-1"
     inbound, outbound = desk.messages(ANNA)
     parts = outbound.pop("parts")
-    reference = outbound.pop("reference", None)
+    named = {
+        key: outbound.pop(key) for key in ("trip_id", "proposal", "reference") if key in outbound
+    }
     assert outbound == {
         "customer_id": ANNA,
         "seq": 2,
@@ -148,7 +150,8 @@ async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_i
         "event_id": "fact-1",
         "desk": notifications.DESKS[type(fact)],
     }
-    assert parts and reference in (None, "79K4LU", "79K4LU-1")
+    assert parts and named.get("reference") in (None, "79K4LU", "79K4LU-1")
+    assert named == records.subject_of(fact)  # the trip and the proposal, as fields
     assert not [id for id in IDS if id in text]
     assert desk.broker.failed == [] and desk.broker.poisoned == []
 

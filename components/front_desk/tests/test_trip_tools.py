@@ -42,7 +42,7 @@ from facts import (
     suggestion,
     wish,
 )
-from front_desk import agent
+from front_desk import agent, history
 from front_desk.customer import SEEDED
 from pydantic import ValidationError
 from scripted import call
@@ -306,7 +306,11 @@ CODE = "String should match pattern '^[A-Z]{3}$'"
             {
                 "stays": [stay("Anna")],
                 "budgets": [
-                    {"target": "everything", "currency": "dollars", "at_most": {"amount": "900"}}
+                    {
+                        "target": "everything",
+                        "currency": "dollars",
+                        "at_most": {"amount": "900", "firm": False},
+                    }
                 ],
             },
             "budgets.0.at_most.amount.currency",
@@ -1769,8 +1773,16 @@ EACH_LIST_ALONE = [
     {"move_items": [{"item": 3, "days": 1}]},
     {"widen_dates": [{"item": 1, "days": 1}]},
     {"set_rooms": [{"item": 2, "rooms": 2}]},
-    {"set_budgets": [{"target": "stays", "currency": "USD", "at_most": {"amount": "900"}}]},
-    {"set_item_budgets": [{"items": [2], "currency": "USD", "at_least": {"amount": "100"}}]},
+    {
+        "set_budgets": [
+            {"target": "stays", "currency": "USD", "at_most": {"amount": "900", "firm": True}}
+        ]
+    },
+    {
+        "set_item_budgets": [
+            {"items": [2], "currency": "USD", "at_least": {"amount": "100", "firm": False}}
+        ]
+    },
     {"wishes": "A word or two."},
     {"wishes": "A word or two.", "written_by": "David"},
 ]
@@ -2144,7 +2156,8 @@ def a_turn_of_its_own() -> agent.Turn:
     """A turn's dependencies, with nothing read: the rule reads the requests staged alone."""
     return agent.Turn(
         customer=SEEDED[0], trips=None, messages=None, anchor="event-1",
-        day=date(2027, 2, 1), sent=datetime(2027, 2, 1, tzinfo=UTC), earliest=1, count=1,
+        day=date(2027, 2, 1), newest=history.Logged(1, datetime(2027, 2, 1, tzinfo=UTC)), told=[],
+        earliest=1, count=1,
     )  # fmt: skip
 
 

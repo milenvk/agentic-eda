@@ -2,7 +2,8 @@
 causes, an allowlist.
 
 - every refusing path of every tool answers with exactly one cause of the enumeration, beside
-  its sentence, and every cause of a tool is answered by a path;
+  its sentence, and every cause of a tool is answered by a path; a list told after the
+  messages answered adds what the call named and what was told after, as fields;
 - the cause is set by the code path refusing, never read from a text: every cause written in
   the package is a value written there, and a sentence reworded leaves its cause;
 - no answer of the package holds an `error` outside a refusal;
@@ -248,10 +249,37 @@ async def test_a_suggestion_of_no_such_number_answers_its_own_cause(talking, tri
     assert answer["cause"] == "no_such_suggestion"
 
 
+@pytest.mark.parametrize(
+    "made,named",
+    [
+        (call("propose_selection", proposal_reference=PROPOSAL, rank=1), {"proposal"}),
+        (call("reject_proposal", proposal_reference=PROPOSAL, reason="No."), {"proposal"}),
+        (call("take_suggestion", trip_reference=REFERENCE, suggestion=1), {"trip", "suggestion"}),
+    ],
+    ids=["propose", "reject", "suggestion"],
+)
+async def test_a_list_told_after_the_message_answers_its_own_cause_and_fields(
+    talking, trips, monkeypatch, made, named
+):
+    """The one path needing a record stored after the message: proposal 2 of the trip, its
+    latest, told while the turn runs. Beside the cause and its sentence, what the call named and
+    what was told after the message, as fields."""
+    from test_which_proposal import a_trip, proposal_told, told_meanwhile
+
+    trips.add(ANNA, TRIP_ID, a_trip())
+
+    answer = await told_meanwhile(talking, monkeypatch, made, proposal_told(TRIP_ID, 2))
+
+    assert answer["cause"] == "told_after_messages"
+    assert isinstance(answer["error"], str) and answer["error"]
+    assert set(answer) == {"cause", "error", "told_after"} | named
+
+
 def test_every_cause_of_a_tool_is_answered_by_a_refusing_path():
     """The table reaches every value of the enumeration but the framework's, so no value stands
     unused and no path is left out of the table unnoticed."""
-    reached = {cause for _, _, cause in PATHS.values()} | {"no_such_suggestion"}
+    reached = {cause for _, _, cause in PATHS.values()}
+    reached |= {"no_such_suggestion", "told_after_messages"}
 
     assert reached == causes.TOOL_CAUSES
 

@@ -156,7 +156,8 @@ async def sent_for(view: list, monkeypatch) -> list[dict]:
     monkeypatch.setattr(model.litellm, "acompletion", acompletion)
     turn = agent.Turn(
         customer=SEEDED[0], trips=None, messages=None, anchor="event-1",
-        day=date(2027, 2, 1), sent=datetime(2027, 2, 1, tzinfo=UTC), earliest=1, count=1,
+        day=date(2027, 2, 1), newest=history.Logged(1, datetime(2027, 2, 1, tzinfo=UTC)), told=[],
+        earliest=1, count=1,
     )  # fmt: skip
     await agent.front_desk.run(None, message_history=adapter.messages(view), deps=turn)
     (sent,) = handed

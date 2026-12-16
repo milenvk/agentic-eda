@@ -40,10 +40,19 @@ A selection takes two of the customer's messages, on the pending selection held 
 the variable at its entry, whatever follows; accepted, it sets the option chosen there, and the
 turn's code stores a record of the choice awaiting, restating it. `confirm_selection` stages
 `booking.OptionSelectionRequested` for the selection loaded, where every message answered by the
-turn came after its record, and takes it out of the variable, noting its trip as sent: a later
+turn was written after its record, and takes it out of the variable, noting its trip as sent: a later
 `propose_selection` for that trip in the turn sets nothing, so the customer is not asked to confirm
 a choice passed on already. Both answer in fields: what was set, sent or left, naming each option by
 its proposal reference and rank, or why nothing was sent.
+
+A message answers only what was shown before it was written, by the one rule of
+`history.written_after`: stored after the record showing it and sent after that record was
+saved. A list told after every message answered by the turn, the newest of them not written
+after its record, binds nothing of the messages: `propose_selection` and `reject_proposal` bind
+no option of a trip with a proposal so told, whichever proposal is named by the call, in the one
+lookup of a proposal for both (`named_proposal`); and `take_suggestion` binds no suggestion of a
+list so told, the trip's latest proposal or its open question. Each refuses with
+`told_after_messages`, from the records' fields and the newest message's place and time.
 
 A turn makes at most ten model requests. A tool's retries are allowed up to the same number,
 so the limit of requests ends a turn gone wrong, and the turn's code answers it.
@@ -60,8 +69,9 @@ summary written by the model, or a suggestion's label. The model tells the custo
 import logging
 import typing
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date
 from typing import Literal, assert_never
 
 from agentic_eda.contracts import EventContract
@@ -159,7 +169,8 @@ class Turn:
     messages: StateView  # the view of the table `messages`
     anchor: str  # the id of the event anchoring the turn's generated ids
     day: date  # the day of the newest message answered by the turn, in UTC
-    sent: datetime  # the `created_at` of the newest message answered, stamped by its channel
+    newest: history.Logged  # the newest message answered: its `seq`, and its channel's time
+    told: list[history.Told]  # each proposal and question told in the turn's window, in order
     earliest: int  # the `seq` of the earliest message shown to the turn
     count: int  # the customer's count of messages, as loaded
     # The turn's one variable of the pending selection, read and written by the two tools.
@@ -582,10 +593,47 @@ class Named:
     read: dict  # the trip, as `TripsView` returns it
 
 
+TOLD_AFTER = "Every message answered was written before the proposals in told_after were told."
+SUGGESTIONS_TOLD_AFTER = (
+    "Every message answered was written before the list of suggestions in told_after was told."
+)
+
+
+def told_after(turn: Turn, trip_id: int, binds: Callable[[history.Told], bool]) -> list[str]:
+    """The references of the lists of the trip told after every message answered by the turn,
+    among those bound by the call (`binds`): the newest message answered was not written after the
+    record of each (`history.written_after`), so the messages bind nothing of it. In the log's
+    order; empty where each was told before one of them."""
+    return [
+        told.reference
+        for told in turn.told
+        if told.trip_id == trip_id
+        and binds(told)
+        and not history.written_after(turn.newest, told.logged)
+    ]
+
+
+def proposal_told_after(turn: Turn, trip_id: int, number: int) -> dict | None:
+    """The tool's error where a proposal of the trip was told after every message answered by
+    the turn: those messages chose from none of the trip's options, whichever proposal is named
+    by the call. The answer names the proposal called and each proposal of the trip told after
+    the messages, by reference. None where every proposal of the trip was told before one of
+    them."""
+    later = told_after(turn, trip_id, lambda told: told.proposal is not None)
+    if not later:
+        return None
+    return {
+        **refusal("told_after_messages", TOLD_AFTER),
+        "proposal": reference.proposal_reference(trip_id, number),
+        "told_after": later,
+    }
+
+
 async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
     """The proposal named, looked up among the proposals of the customer's trips in
-    `TripsView`; or the tool's error, for a string that is no proposal reference, a reference of
-    no proposal of this customer, or a read not answered."""
+    `TripsView`; or the tool's error, for a string that is no proposal reference, a trip with a
+    proposal told after every message answered (`proposal_told_after`), a reference of no
+    proposal of this customer, or a read not answered."""
     named = proposal_reference.strip()
     found = proposal_of(named)
     if found is None:
@@ -595,6 +643,9 @@ async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
             "reference, a dash and the proposal's number, such as ABC234-2.",
         )
     trip_id, number = found
+    later = proposal_told_after(turn, trip_id, number)
+    if later is not None:
+        return later
     no_proposal = refusal(
         "no_such_proposal", f"No proposal of this customer has the reference {named}."
     )
@@ -650,8 +701,8 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
     Args:
         proposal_reference: The proposal's reference: its trip's reference, a dash, and the
             proposal's number.
-        rank: The option's number in its proposal, from 1, as the record delivering the
-            proposal shows it.
+        rank: The option's number in its proposal, from 1, as the booking desk's update
+            delivering the proposal shows it.
     """
     turn = ctx.deps
     taken = turn.selection.called()  # whatever follows: accepted, or refused for any reason
@@ -673,7 +724,7 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
         return {**refusal("no_such_option", str(missing)), **left}
     named = reference.proposal_reference(found.trip_id, found.number)
     restated = selection.Restated(
-        found.trip_id, found.number, rank, option, turn.sent, call=ctx.tool_call_id
+        found.trip_id, found.number, rank, option, turn.newest.at, call=ctx.tool_call_id
     )
     before = turn.selection.held
     turn.selection.propose(restated, taken)
@@ -941,6 +992,27 @@ async def change_trip(
     return answered(request, content, "trip_change", claimed)
 
 
+def suggestions_told_after(turn: Turn, trip_id: int, read: dict, suggestion: int) -> dict | None:
+    """The error of `take_suggestion` where the list bound by the call was told after every
+    message answered by the turn: the trip's open question, which is its latest question, or
+    else its latest proposal. Those messages took none of its suggestions. The answer names the
+    trip and the suggestion called and the list told after the messages, by its record's
+    reference. None where it was told before one of them, or the trip holds no list."""
+    if read["clarification"] is None and not read["proposals"]:
+        return None
+    # The number of the proposal bound, or None for the question, whose record numbers none.
+    bound = None if read["clarification"] is not None else read["proposals"][-1]["proposal"]
+    later = told_after(turn, trip_id, lambda told: told.proposal == bound)
+    if not later:
+        return None
+    return {
+        **refusal("told_after_messages", SUGGESTIONS_TOLD_AFTER),
+        "trip": reference.trip_reference(trip_id),
+        "suggestion": suggestion,
+        "told_after": later,
+    }
+
+
 @tools.tool(sequential=True)
 async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion: int) -> dict:
     """Take one suggestion of the trip's latest proposal, or of its open question, as the
@@ -965,6 +1037,9 @@ async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion
     )
     if isinstance(read, NotRead):
         return read.answer
+    later = suggestions_told_after(turn, trip_id, read, suggestion)
+    if later is not None:
+        return later
     offering = read["clarification"] or (read["proposals"][-1] if read["proposals"] else None)
     listed = offering["suggestions"] if offering else []
     if not listed:

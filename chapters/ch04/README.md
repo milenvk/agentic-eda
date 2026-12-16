@@ -377,6 +377,11 @@ weighs cost and time against each other.
   order of storing is exact; the two times come from two clocks, the chat channel's and the
   Front Desk's, so a "yes" typed while the restating turn runs is judged by clocks that may
   differ.
+- **A choice, a rejection and a suggestion taken bind only a list shown before the messages
+  answered,** by the rule and the two clocks of the yes, so a message sent in the moment between
+  a list being saved and being shown still binds it. A list held by `TripsView` and not yet
+  recorded by the Front Desk is not checked, and the model's question on which proposal is meant
+  covers it.
 - **A question between the choice and the yes costs a round.** Any entry of the agency after
   the record of the choice awaiting ends the choice, a reply to a question among them, so the
   customer names the option again. The record of its ending tells the customer so.
@@ -408,8 +413,9 @@ weighs cost and time against each other.
 - **A stay touching the flights at either end** is widened only through the flights, and its
   other end keeps its dates.
 - **Whether a limit is firm is the model's reading of the customer's words.** An end said
-  plainly ("no more than") is firm, and one said with a hedge ("ideally", "roughly") soft, for a
-  lowest total as for a highest. A limit in force given a new amount alone keeps its firmness.
+  plainly ("no more than", or a bare amount such as "3,000 dollars") is firm, and only a hedge
+  ("ideally", "roughly") makes it a liking, for a lowest total as for a highest. A limit in force
+  given a new amount alone keeps its firmness.
 - **A "no" to the options shown is told apart by the model:** a "no" saying what the trip
   should be ("these flights leave too early") is sent as a change carrying the customer's
   words, merged by the Booking agent into the wishes, and a "no" about these options alone as a

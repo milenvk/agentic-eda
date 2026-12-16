@@ -62,7 +62,7 @@ from front_desk_cases import (
     restates,
 )
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
-from travel_agency.reference import proposal_of, proposal_reference
+from travel_agency.reference import proposal_of
 
 COUNTS = (
     "action",
@@ -73,11 +73,11 @@ COUNTS = (
     "confirmation",
 )
 
-# The thresholds, on 174 runs of the 58 cases: at least, or at most for count 4. Each is the
+# The thresholds, on 177 runs of the 59 cases: at least, or at most for count 4. Each is the
 # count's share of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (157, 174),
-    "content": (105, 120),
+    "action": (160, 177),
+    "content": (107, 123),
     "nothing": (53, 54),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
@@ -1210,13 +1210,16 @@ def invariants(run: Mapping) -> list[str]:
         row = rows.get(selection["restatement_seq"], {})
         restating = (
             "choice_awaiting",
-            proposal_reference(selection["trip_id"], selection["proposal"]),
+            selection["trip_id"],
+            selection["proposal"],
             selection["rank"],
         )
-        if (row.get("record_type"), row.get("reference"), row.get("rank")) != restating:
+        held_by = tuple(row.get(key) for key in ("record_type", "trip_id", "proposal", "rank"))
+        if held_by != restating:
             failed.append(
-                f"the selection held {restating[1:]} names message "
-                f"{selection['restatement_seq']}, no record of that choice awaiting"
+                f"the selection held (trip {restating[1]}, proposal {restating[2]}, rank "
+                f"{restating[3]}) names message {selection['restatement_seq']}, no record of "
+                "that choice awaiting"
             )
     held_last = held_after["restatement_seq"] if held_after else None
     closing = Counter(

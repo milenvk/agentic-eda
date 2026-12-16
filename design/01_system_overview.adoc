@@ -506,8 +506,9 @@ customer's to say, read from the customer's words or asked for by the Front Desk
 (`06_customer_relations.adoc`, Collecting a Request); a party's participation in an item may carry dates of its
 own inside the item's dates. A budget is a requirement like any other, on everything, on one
 or more kinds, or on one or more items (its `covers` names which), never on a party: a
-highest total, a lowest total, or both, each a liking open to being broken by an option
-unless the customer says it is firm. Booking composes and checks the budgets on every option, and
+highest total, a lowest total, or both, each firm where the customer says it plainly, and a
+liking open to being broken by an option where a hedge of the customer's softens it
+(`06_customer_relations.adoc`, Collecting a Request, Budgets). Booking composes and checks the budgets on every option, and
 planning sees only the price range of its own item: the ends of the one budget covering that
 item and no other, however that budget is written. A request states the parties' wishes as
 free text, with no format asked, and the Booking agent's model reads the text once into a list
@@ -686,7 +687,8 @@ book.
 | booking
 | A requirement on the price of everything, of one or more kinds, or of one or more items,
   never of a party: a highest total, a lowest total, or both (equal ends ask for an exact
-  price), each end a liking open to being broken by an option, unless the customer says it is firm. A firm
+  price), each end firm where the customer says it plainly, and a liking open to being broken
+  by an option where a hedge of the customer's softens it. A firm
   limit decides which combinations are valid; a soft limit passed is stated on the option by
   code. Booking checks every budget on every option; the one budget covering exactly one item,
   however written, is that item's price range and part of its brief.

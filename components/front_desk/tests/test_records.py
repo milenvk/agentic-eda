@@ -504,29 +504,54 @@ async def test_a_record_of_a_fact_names_the_event_consumed(desk, fact):
 
 # Each fact told, by its class, read from the classes of `notifications.DESKS`: a fact added
 # there and missing here fails the test below.
+OF_THE_TRIP = {"trip_id": TRIP_ID, "reference": REFERENCE}
+OF_THE_FIRST = {"trip_id": TRIP_ID, "proposal": 1, "reference": FIRST}
 REFERENCES = {
-    TripCreated: (trip_created(), REFERENCE),
-    TripRequestRejected: (trip_request_rejected(), None),
-    ProposalReady: (proposal_ready(), FIRST),
-    ClarificationRequested: (clarification_requested(), REFERENCE),
-    ItineraryApproved: (itinerary_approved(), FIRST),
-    TripActionRefused: (trip_action_refused(), REFERENCE),
-    SuggestionPackReady: (suggestion_pack_ready(), None),
-    SupportTicketResolved: (support_ticket_resolved(), REFERENCE),
+    TripCreated: (trip_created(), OF_THE_TRIP),
+    TripRequestRejected: (trip_request_rejected(), {}),
+    ProposalReady: (proposal_ready(), OF_THE_FIRST),
+    ClarificationRequested: (clarification_requested(), OF_THE_TRIP),
+    ItineraryApproved: (itinerary_approved(), OF_THE_FIRST),
+    TripActionRefused: (trip_action_refused(), OF_THE_TRIP),
+    SuggestionPackReady: (suggestion_pack_ready(), {}),
+    SupportTicketResolved: (support_ticket_resolved(), OF_THE_TRIP),
 }
+
+# The fields naming a record's trip and proposal.
+SUBJECT = ("trip_id", "proposal", "reference")
+
+
+def subject(record: dict) -> dict:
+    return {key: record[key] for key in SUBJECT if record.get(key) is not None}
 
 
 @pytest.mark.parametrize("told", list(notifications.DESKS), ids=lambda cls: cls.__name__)
-def test_a_record_of_a_fact_names_its_trip_or_proposal_and_its_desk(told):
+def test_a_record_of_a_fact_names_its_trip_or_proposal_by_its_fields_and_its_desk(told):
+    """The trip's id and the proposal's number, from the fact's own fields, and the reference
+    written from them; none for a fact of no trip."""
     fact, named = REFERENCES[told]
     record = records.fact_received(fact, "event-1")
-    assert record["reference"] == named
+    assert subject(record) == named
     assert record["desk"] == notifications.DESKS[told]
+    Message(customer_id=ANNA, seq=2, created_at=datetime(2027, 2, 1, tzinfo=UTC), channel="chat",
+            direction="outbound", correlation_id="flow-1", **record)  # fmt: skip
+
+
+def test_a_record_of_a_choice_names_its_proposal_by_its_fields():
+    held = PendingSelection(trip_id=TRIP_ID, proposal=1, rank=3, restatement_seq=5)
+    at = datetime(2027, 2, 1, tzinfo=UTC)
+    restated = selection.Restated(TRIP_ID, 1, 1, option(1, the_picks()), at, call="call-1")
+
+    assert subject(records.choice_awaiting(restated)) == OF_THE_FIRST
+    assert subject(records.choice_sent(held, "event-1", 5)) == OF_THE_FIRST
+    assert subject(records.choice_ended(held, awaiting_seq=5, by=None)) == OF_THE_FIRST
+    assert subject(records.choice_ended(restated, awaiting_seq=None, by=None)) == OF_THE_FIRST
+    assert subject(records.turn_failed([2])) == {}
 
 
 def test_a_fact_of_a_class_named_nowhere_names_no_reference_and_raises():
     with pytest.raises(TypeError, match="ProposalRejectionRequested"):
-        records.reference_of(
+        records.subject_of(
             ProposalRejectionRequested(trip_id=TRIP_ID, customer_id=ANNA, proposal=2, reason="x")
         )
 
@@ -586,6 +611,8 @@ WRITERS = {
         "by": selection.Restated | None, "return": dict
     },
     "turn_failed": {"answers": list[int], "return": dict},
+    "subject": {"trip_id": int | None, "proposal": int | None, "return": dict},
+    "subject_of": {"fact": EventContract, "return": dict},
     "sent_item": {
         "request": EventContract, "kind": customer.RequestSent, "event_id": str,
         "return": SentRequest

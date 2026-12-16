@@ -84,10 +84,7 @@ class Total(BaseModel):
         description='A decimal number of at most two places, written as text, such as "1200.00".'
     )
     firm: bool = Field(
-        default=False,
-        description="True where the customer states this end plainly, as a bound not to pass; "
-        "false where a hedge softens it. A limit in force given a new amount alone keeps its "
-        "firmness, as get_trip shows it.",
+        description="Whether this end binds: true for a bound not to pass, false for a liking."
     )
 
 

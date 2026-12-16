@@ -24,6 +24,8 @@ ToolCause = Literal[
     "no_such_option",  # the proposal holds no option of the rank named
     "no_suggestion",  # the trip's latest proposal or open question holds no suggestion
     "no_such_suggestion",  # no suggestion of the number named
+    # the log's order
+    "told_after_messages",  # a list bound by the call was told after every message answered
     # a read of `TripsView`
     "read_timed_out",  # `TripsView` did not answer in time
     "read_failed",  # `TripsView` could not read the trip

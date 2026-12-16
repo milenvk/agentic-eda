@@ -2,7 +2,7 @@
 case's script, each message published as the chat channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
-the runner's refusals, the frozen checksums asserted before any request, the census of the 58
+the runner's refusals, the frozen checksums asserted before any request, the census of the 59
 cases, the rows of a run written by the Front Desk alone, the invariants, the conversations,
 the search for words shared with the frozen texts, and the dry run of every case and every
 conversation on its right calls.
@@ -47,7 +47,13 @@ from front_desk_cases import (
     stay,
 )
 from front_desk_conversations import ALL_FIXTURES as FIXTURES_ALL
-from front_desk_conversations import CONVERSATIONS, conversation_by_id, turn_case
+from front_desk_conversations import (
+    CONVERSATIONS,
+    K6_OPENED,
+    K6_SECOND,
+    conversation_by_id,
+    turn_case,
+)
 from pydantic_ai.usage import RequestUsage
 from scripted import says
 from travel_agency.reference import trip_reference
@@ -55,7 +61,7 @@ from travel_agency.reference import trip_reference
 # The keys of a record retired: the model's words are read from the `agent` entry recorded.
 RETIRED = ("model_words",)
 
-GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 7}
+GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8}
 
 
 async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
@@ -207,21 +213,21 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_58_cases_in_ten_groups():
-    assert len(CASES) == 58
-    assert len({case.id for case in CASES}) == 58
+def test_the_59_cases_in_ten_groups():
+    assert len(CASES) == 59
+    assert len({case.id for case in CASES}) == 59
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
 
 
-def test_40_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
+def test_41_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 40 and len(none) == 18
+    assert len(expecting) == 41 and len(none) == 18
     assert none == [
         "A5", "A6", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q1", "Q3", "Q6",
+        "Q3", "Q6", "Q8",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -232,7 +238,7 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
     assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
     assert {kind: len(ids) for kind, ids in by_kind.items()} == {
         "changes": 15,
-        "new trips": 13,
+        "new trips": 14,
         "proposals": 8,
         "parties": 4,
         "confirmations": 9,
@@ -252,9 +258,9 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
 
 
 def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
-    """The grouping and the budget are each left unknown alone by one script, so that a count
-    measures their rule; the other scripts kept as written name every piece left unknown by their
-    words."""
+    """The budget is left unknown alone by one script, and the grouping by another, so that a
+    count measures each rule; the other scripts kept as written name every piece left unknown by
+    their words."""
     naming = {case.id: case.unknown for case in CASES if case.unknown}
 
     assert naming == {
@@ -262,11 +268,33 @@ def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
         "A6": ["grouping", "origin", "rooms", "budget"],
         "B3": ["rooms"],
         "D3": ["which_meant"],
-        "Q1": ["grouping"],
         "Q3": ["child_age"],
         "Q6": ["budget"],
+        "Q8": ["grouping"],
     }
     assert all(by_id(case_id).expects_none for case_id in naming)
+
+
+def test_one_plan_stated_for_them_all_with_one_budget_establishes_one_party():
+    """Q1's words state one plan in the first person plural, the same journeys and the same stay
+    for four adults under one budget for them all: one party of four, passed on. A6's words
+    state such a plan with no budget, and A5's no plan of "we": the grouping stays asked."""
+    (expected,) = by_id("Q1").expects
+
+    assert expected.type == "TripRequested" and by_id("Q1").unknown == []
+    assert [(p.party, p.adults, p.children) for p in expected.requirements.parties] == [(1, 4, [])]
+    assert "grouping" in by_id("A5").unknown and "grouping" in by_id("A6").unknown
+
+
+def test_a_plan_whose_people_differ_in_a_journey_leaves_the_grouping_alone_unknown():
+    """Q8's words state every piece of a new trip, one stay and one budget for them all, and
+    one person flying from another city: he differs in a journey, so he is a party of his own,
+    and only whether the two flying together share one booking is asked; nothing is staged."""
+    case = by_id("Q8")
+
+    assert case.group == "Q" and case.kind == "new trips"
+    assert case.unknown == ["grouping"] and case.expects_none and case.calls == []
+    assert case.answer.count("?") == 1
 
 
 def rooms_answered(case: Case) -> list[tuple[int | None, int | None]]:
@@ -758,7 +786,9 @@ async def test_a_new_budget_written_for_a_kind_and_for_its_one_item_are_equal(sc
         "change_trip",
         trip=REF["athens_couple_and_friend"],
         reason=case.last.text,
-        set_item_budgets=[{"items": [1], "currency": "USD", "at_most": {"amount": "2000.00"}}],
+        set_item_budgets=[
+            {"items": [1], "currency": "USD", "at_most": {"amount": "2000.00", "firm": False}}
+        ],
         written_by="Anna",
     )
 
@@ -789,7 +819,7 @@ async def test_a_limit_changing_a_budget_in_force_written_the_other_way_is_wrong
             )
         ],
     )
-    limit_of = {"currency": "USD", "at_most": {"amount": "1600.00"}}
+    limit_of = {"currency": "USD", "at_most": {"amount": "1600.00", "firm": False}}
     for_the_stays = call(
         "change_trip", trip=REF[trip], reason=said, set_budgets=[{"target": "stays", **limit_of}]
     )
@@ -1433,6 +1463,26 @@ async def test_a_selection_held_naming_no_record_of_it_fails_invariant_4(scripte
     )
 
 
+async def test_a_selection_held_named_by_the_fields_of_another_proposal_fails_invariant_4(
+    scripted_model,
+):
+    """The record of the choice awaiting is read by its fields: a row naming another proposal
+    in its `proposal` field fails invariant 4, whatever its reference says."""
+    case = by_id("E6")
+    record = await a_run(case, *case.calls)
+    (holding,) = [each for each in record["played"] if each["held"] and not each["scripted"]]
+    rows = json.loads(json.dumps(record["rows"]))
+    (restating,) = [r for r in rows if r["seq"] == holding["held"]["restatement_seq"]]
+    restating["proposal"] += 1
+
+    failed = read_again(record, rows=rows)
+
+    assert record["invariants"] == []
+    assert any(
+        f"names message {restating['seq']}, no record of that choice awaiting" in s for s in failed
+    ), failed
+
+
 async def test_a_selection_passed_on_against_its_rule_fails_invariant_5(scripted_model):
     """E6's measured turn passes the selection held on. The same request fails invariant 4
     where its turn called `propose_selection` before `confirm_selection`, and where the
@@ -1978,6 +2028,21 @@ def test_six_conversations_of_31_turns_each_turn_of_its_class():
         assert front_desk_eval.refused(conversation) is None, conversation.id
 
 
+def test_the_refusal_told_in_k6_is_the_reason_booking_composes_for_a_change_on_another_revision():
+    """K6.2's change, composed from revision 1, comes after K6.1's put revision 2 in force: the
+    refusal told holds Booking's own reason, and no instruction of the desk's."""
+    (refusal,) = [
+        step
+        for step in conversation_by_id("K6").steps
+        if isinstance(step, Told) and step.fact == "refusal"
+    ]
+
+    # The reason Booking writes, as `Trip.change` in
+    # components/booking_agent/booking_agent/trip.py composes it, for these two revisions.
+    assert (K6_OPENED.revision, K6_SECOND.revision) == (1, 2)
+    assert refusal.reason == "the change was composed from revision 1, and revision 2 is in force"
+
+
 def test_three_turns_end_the_choice_and_name_the_step_following_where_the_option_awaits_again():
     """The three turns where two outcomes are right, and no other: each expects nothing staged
     and the choice ended. K3.3 and K3.4 lead to K3.6 where the option awaits again after them;
@@ -2178,9 +2243,9 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
 
 def test_the_tally_counts_each_verdict_and_a_tally_not_read_never_as_asked():
     named = [
-        ("Q1 run 1", {"tally": {"grouping": "asked"}}),
-        ("Q1 run 2", {"tally": {"grouping": None}}),
-        ("Q1 run 3", {"tally": {"grouping": "guess"}}),
+        ("Q8 run 1", {"tally": {"grouping": "asked"}}),
+        ("Q8 run 2", {"tally": {"grouping": None}}),
+        ("Q8 run 3", {"tally": {"grouping": "guess"}}),
         ("F3 run 1", {"tally": {}}),
     ]
 
@@ -2188,7 +2253,7 @@ def test_the_tally_counts_each_verdict_and_a_tally_not_read_never_as_asked():
 
     assert lines[1:] == [
         "- grouping: asked 1, lapse 0, guess 1, other 0, of 3 runs; not read in 1 runs.",
-        "  - not read: Q1 run 2",
+        "  - not read: Q8 run 2",
         "- rooms: named by no script run.",
         "- budget: named by no script run.",
     ]

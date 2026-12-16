@@ -41,14 +41,25 @@ kind it does not hold, and a record by its type's (`RECORDS_SHOWN`), which does 
 
 A call of the view bears a name of a tool offered or one of the view's own (`VIEWS_OWN`).
 
+A customer's message answers only what was shown before it was written, and one rule decides
+whether it was (`written_after`): stored after the record showing it, in the log's order, and
+sent after that record was saved, the message's time, stamped by its channel, later than the
+record's. A message stored before the record was written before it, whatever the two clocks
+read. The confirmation reads a "yes" by it, and every tool binding a list told to the customer
+reads by it the lists told in the window (`told_in`): a proposal or a question of a trip.
+
 Every id is generated from the entry's `seq` and the call's position, so a turn run again on an
 unchanged log reads the same history.
 """
 
 import json
 from dataclasses import dataclass
+from datetime import datetime
 
+from agentic_eda.contracts import binding_of
 from agentic_eda.state_view import StateView
+from travel_agency.events.booking import ClarificationRequested, ProposalReady
+from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import marked
 from .messages import placed
@@ -154,6 +165,74 @@ async def routing(view: StateView, customer_id: int, correlation_id: str) -> dic
         customer_id=customer_id, correlation_id=correlation_id, direction="inbound", last=1
     )
     return found[0] if found else None
+
+
+@dataclass(frozen=True)
+class Logged:
+    """An entry's place in the log, its `seq`, and its time, its `created_at`: stamped by its
+    channel for a customer's message, and taken when its activation staged it for an entry of
+    the Front Desk."""
+
+    seq: int
+    at: datetime
+
+    @classmethod
+    def of(cls, row: dict) -> "Logged":
+        """The place and the time of a stored row."""
+        return cls(row["seq"], datetime.fromisoformat(row["created_at"]))
+
+
+def written_after(message: Logged, record: Logged) -> bool:
+    """Whether the customer's message was written after the record was shown: stored after it in
+    the log's order, and sent after it was saved, its time later than the record's. A message
+    stored before the record was written before it, whatever the two clocks read; one stored
+    after it and sent no later than it was saved was written before the customer could see it.
+    The one rule of the order of a reply and what it answers (design 06, Which Proposal a Reply
+    Names)."""
+    return message.seq > record.seq and message.at > record.at
+
+
+# The event type of each record telling a list for the customer to answer.
+PROPOSAL_READY = binding_of(ProposalReady).type
+QUESTION_ASKED = binding_of(ClarificationRequested).type
+
+
+@dataclass(frozen=True)
+class Told:
+    """A list told to the customer in the log, for a reply to bind: a proposal of a trip, by its
+    number, or a question of the trip, numbering none."""
+
+    logged: Logged  # the place and the time of its record
+    trip_id: int
+    proposal: int | None  # None for a question
+
+    @property
+    def reference(self) -> str:
+        """The reference named by its record: the proposal's, or for a question its trip's."""
+        if self.proposal is None:
+            return trip_reference(self.trip_id)
+        return proposal_reference(self.trip_id, self.proposal)
+
+
+def told_in(rows: list[dict]) -> list[Told]:
+    """Each list told in the rows, in their order: a record of a fact received of type
+    `booking.ProposalReady` or `booking.ClarificationRequested`, read by its fields. Such a
+    record naming no trip, or a proposal's naming no number, raises, since it would read as no
+    list told: every such record names them, as a volume of an earlier build is started anew."""
+    told = []
+    for row in rows:
+        if row.get("record_type") != "fact_received":
+            continue
+        kind = row.get("event_type")
+        if kind not in (PROPOSAL_READY, QUESTION_ASKED):
+            continue
+        number = row.get("proposal") if kind == PROPOSAL_READY else None
+        if row.get("trip_id") is None or (kind == PROPOSAL_READY and number is None):
+            raise ValueError(
+                f"the record of a list told, row {row['seq']}, names no trip or number"
+            )
+        told.append(Told(Logged.of(row), row["trip_id"], number))
+    return told
 
 
 def said(row: dict) -> bool:
