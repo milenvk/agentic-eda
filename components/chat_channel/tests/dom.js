@@ -1,7 +1,8 @@
 // A stand-in for the browser around the chat page's script, run in V8 by the tests (`browser.py`):
 // elements with a class, a text, children and a `dataset`, the page's own elements by their ids,
-// the script's three forms of selector, a WebSocket and `fetch` recorded, never connected, and a
-// console recorded.
+// the script's three forms of selector, a WebSocket recorded and opened or closed by the test, a
+// `fetch` recorded and answered by the test, timers recorded and run by the test, the form
+// submitted by the test, and a console recorded. Nothing connects.
 // A selector of any other form throws, so a change of the script fails here, loudly, instead of
 // matching nothing.
 
@@ -120,34 +121,84 @@ class URLSearchParams {
   }
 }
 
-// Every socket opened by the page, in order; none connects.
+// Every socket opened by the page, in order; none connects. The test opens and closes the latest
+// one (`opened`, `closed`), as the server would; the page's own `close` only starts the closing.
 const sockets = [];
 
 class WebSocket {
+  static CONNECTING = 0;
   static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
 
   constructor(url) {
     this.url = url;
-    this.readyState = 0;
+    this.readyState = WebSocket.CONNECTING;
     this.sent = [];
     sockets.push(this);
   }
 
+  // As in a browser: a send before the socket opens throws, and one after it closes is dropped.
   send(data) {
-    this.sent.push(data);
+    if (this.readyState === WebSocket.CONNECTING) throw new Error("InvalidStateError: still connecting");
+    if (this.readyState === WebSocket.OPEN) this.sent.push(data);
   }
 
   close() {
-    this.readyState = 3;
+    this.readyState = WebSocket.CLOSING;
   }
 }
 
-// Every URL fetched by the page; no answer ever comes.
+function opened() {
+  const socket = sockets.at(-1);
+  socket.readyState = WebSocket.OPEN;
+  socket.onopen({});
+}
+
+function closed() {
+  const socket = sockets.at(-1);
+  socket.readyState = WebSocket.CLOSED;
+  socket.onclose({});
+}
+
+// Every URL fetched by the page, in order, and the fetches not yet answered: the test answers the
+// oldest with a status and a body (`answered`), or with no answer at all (`unreachable`), as a
+// browser's `fetch` rejects on a network failure.
 const fetched = [];
+const waiting = [];
 
 function fetch(url) {
   fetched.push(url);
-  return new Promise(() => {});
+  return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+}
+
+function answered(status, body) {
+  const ok = status >= 200 && status < 300;
+  waiting.shift().resolve({ status, ok, json: async () => body });
+}
+
+function unreachable() {
+  waiting.shift().reject(new TypeError("Failed to fetch"));
+}
+
+// Every timer set by the page and not yet run, with its delay in milliseconds; `waited` runs, in
+// order, those due within the time given, as if that time had passed.
+let timers = [];
+
+function setTimeout(run, delay) {
+  timers.push({ run, delay });
+}
+
+function waited(milliseconds) {
+  const due = timers.filter((timer) => timer.delay <= milliseconds);
+  timers = timers.filter((timer) => timer.delay > milliseconds);
+  for (const timer of due) timer.run();
+}
+
+// A message typed in the page's box and sent with the form.
+function typed(text) {
+  document.getElementById("text").value = text;
+  document.getElementById("compose").onsubmit({ preventDefault() {} });
 }
 
 // Every line written to the console by the page, as its method's name and its text.
@@ -175,4 +226,16 @@ function shown(element) {
 // The entries of the page's list, as plain data in JSON.
 function entriesShown() {
   return JSON.stringify(shown(document.getElementById("messages")).children);
+}
+
+// What the page's connection shows the test, as plain data in JSON: each socket's address, state
+// and frames sent, the URLs fetched, the timers waiting, the status line, and the typed box.
+function connection() {
+  return JSON.stringify({
+    sockets: sockets.map((socket) => ({ url: socket.url, state: socket.readyState, sent: socket.sent })),
+    fetched,
+    timers: timers.map((timer) => timer.delay),
+    status: document.getElementById("status").textContent,
+    box: document.getElementById("text").value,
+  });
 }

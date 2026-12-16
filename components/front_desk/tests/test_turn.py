@@ -107,8 +107,29 @@ def instructions(record: dict) -> str:
     return system
 
 
-def tool_answers(record: dict) -> list:
-    return scripted.tool_answers(record)  # the turn's own calls' answers
+def tool_answers(record: dict, opening: dict) -> list:
+    return scripted.tool_answers(record, opening)  # the turn's own calls' answers
+
+
+def a_call(id: str, name: str) -> dict:
+    """An assistant message of one call, in the shape of a request sent."""
+    return {"role": "assistant", "content": None, "tool_calls": [{"id": id, "type": "function", "function": {"name": name, "arguments": "{}"}}]}  # fmt: skip
+
+
+def test_the_turns_own_answers_are_read_by_their_place_after_the_opening_whatever_their_ids():
+    """The answers of a run's calls are those past the messages of the run's first request, the
+    history alone; a fact of the history after the customer's message is not among them, and no
+    id's form decides it. An opening not beginning the request raises."""
+    said = {"role": "user", "content": "Hello"}
+    later_fact = [a_call("fd_call_1", "booking_desk_update"), {"role": "tool", "tool_call_id": "fd_call_1", "content": '{"fact": 1}'}]  # fmt: skip
+    opening = {"messages": [{"role": "system", "content": "x"}, said, *later_fact]}
+    run = [a_call("provider_7", "get_trip"), {"role": "tool", "tool_call_id": "provider_7", "content": '{"own": 1}'}]  # fmt: skip
+    record = {"messages": [*opening["messages"], *run]}
+
+    assert scripted.tool_answers(record, opening) == [{"own": 1}]
+    assert scripted.tool_answers(opening, opening) == []
+    with pytest.raises(ValueError, match="opening"):
+        scripted.tool_answers(record, {"messages": [said]})
 
 
 async def test_a_stored_message_is_answered_by_one_turn_and_its_reply_stored_with_the_next_seq(
@@ -712,8 +733,8 @@ async def test_with_45_messages_a_request_holds_9_and_earlier_ones_are_read_back
     assert [content for _, content in conversation(first)] == [
         f"Message number {n}." for n in range(37, 46)
     ]
-    (earlier,) = tool_answers(second)
-    (earliest,) = tool_answers(third)[1:]
+    (earlier,) = tool_answers(second, first)
+    (earliest,) = tool_answers(third, first)[1:]
     assert [m["seq"] for m in earlier] == list(range(17, 37))
     assert [m["seq"] for m in earliest] == list(range(1, 17))
     assert earliest[0] == {

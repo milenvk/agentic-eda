@@ -13,7 +13,10 @@ under a label chosen by `kind`, a record's quoted part after the label of its so
 marker for each request sent, from the page's words. A terminal has no element, so `shown`
 gives the script's own text a place of its own: every line of an entry's text is indented, and
 column 0 holds the script's labels and markers alone. The markers stand there, under a label of
-their own, so words of the model copying a marker stand indented as words.
+their own, so words of the model copying a marker stand indented as words. Of an entry's text,
+`shown` prints a printable character as itself and the line feed as a new indented line, and
+any other character in its escaped form, so no character of the text moves the cursor, brings
+a line back to column 0 or reorders a line, and none is hidden.
 
 The scripts read the events of their workflows through the port, as Chapter 3's scripts do,
 from the start of the broker's history for a new reader, and keep only those holding the id of
@@ -179,8 +182,9 @@ def shown(entry: dict) -> str:
     """An entry of the chat, as the page shows it, chosen by its fields alone: its label by
     `kind`; a record's parts, each quoted one after the label of its source; the front desk's
     words, then, under a label of their own, one marker for each request sent. Every line of
-    the entry's text is indented, however its lines are broken, so column 0 holds the labels
-    and the markers alone. An entry of a kind of no label, or of a source of no label, raises."""
+    the entry's text is indented, and every character of it is printed as `printed` prints it,
+    so column 0 holds the labels and the markers alone, and nothing of the text moves the
+    cursor. An entry of a kind of no label, or of a source of no label, raises."""
     kind = entry.get("kind")
     if kind not in LABELS:
         raise ValueError(f"no label for an entry of kind {kind!r}")
@@ -193,10 +197,26 @@ def shown(entry: dict) -> str:
         ]
     else:
         texts = [entry["text"]]
-    lines = [LABELS[kind], *(f"  {line}" for text in texts for line in text.splitlines())]
+    lines = [LABELS[kind], *(f"  {printed(line)}" for text in texts for line in lines_of(text))]
     if kind == "agent" and (sent := entry.get("sent")):
         lines += [SENT, *(f"[{marker(item)}]" for item in sent)]
     return "\n".join(lines)
+
+
+def lines_of(text: str) -> list[str]:
+    """The lines of a text, broken at each line feed alone; a final line feed ends the last line
+    and starts none."""
+    lines = text.split("\n")
+    return lines[:-1] if lines[-1] == "" else lines
+
+
+def printed(line: str) -> str:
+    """A line of an entry's text as the terminal prints it: each printable character, as
+    Python names one, as itself, and any other in its escaped form (`\\x1b`, `\\u202e`),
+    visible and moving nothing. The allowed set is named by its members, never by the classes
+    refused, so a character of a class named nowhere, such as a format character, is escaped
+    too."""
+    return "".join(character if character.isprintable() else ascii(character)[1:-1] for character in line)  # fmt: skip
 
 
 def marker(item: dict) -> str:

@@ -2,7 +2,9 @@
 
 The script is the one served: the text between the page's `<script>` tags, with its tables of
 markers and sources filled in. It runs whole, so it opens a socket on the stand-in, and a frame
-reaches it through that socket's `onmessage`, as in a browser.
+reaches it through that socket's `onmessage`, as in a browser. The test stands in for the
+server and the clock: it opens and closes the socket, answers each fetch, lets time pass, and
+types in the page's box.
 """
 
 import json
@@ -30,6 +32,35 @@ class Page:
     def logged(self) -> list[list[str]]:
         """The lines written to the console by the page, each as its method and its text."""
         return json.loads(self._v8.eval("JSON.stringify(logged)"))
+
+    def opened(self) -> None:
+        """The page's latest socket opens."""
+        self._v8.eval("opened()")
+
+    def closed(self) -> None:
+        """The page's latest socket closes, by the server or by the page's own `close`."""
+        self._v8.eval("closed()")
+
+    def answered(self, status: int, body: dict | None = None) -> None:
+        """The oldest fetch not yet answered gets an answer of this status and body."""
+        self._v8.eval(f"answered({status}, {json.dumps(body)})")
+
+    def unreachable(self) -> None:
+        """The oldest fetch not yet answered gets no answer: the server cannot be reached."""
+        self._v8.eval("unreachable()")
+
+    def waited(self, milliseconds: int) -> None:
+        """The time passes: every timer due within it runs."""
+        self._v8.eval(f"waited({milliseconds})")
+
+    def typed(self, text: str) -> None:
+        """A message typed in the page's box and sent with the form."""
+        self._v8.eval(f"typed({json.dumps(text)})")
+
+    def connection(self) -> dict:
+        """Each socket's address, state and frames sent; the URLs fetched; the delays of the
+        timers waiting; the status line; and the text in the box."""
+        return json.loads(self._v8.eval("connection()"))
 
     def entries(self) -> list[dict]:
         """The page's list, each element as its tag, class, own text, data attributes and

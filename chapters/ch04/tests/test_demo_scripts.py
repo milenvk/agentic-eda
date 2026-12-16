@@ -13,7 +13,9 @@ and the in-memory broker in Kafka's place.
   frame's `kind` alone, a record's quoted parts under the label of their source, and one marker
   for each `sent` item, from the scripts' table of the page's words. Every line of an entry's
   text is indented, so a line at column 0 is the script's own (a label or a marker), and words
-  of the model holding a whole marker line, with nothing sent, print as words.
+  of the model holding a whole marker line, with nothing sent, print as words. Over every code
+  point, a character of an entry's text is printed as itself where Python calls it printable,
+  and in its escaped form otherwise, while code's labels and markers print unchanged.
 - Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
   one `customer.ChatCustomerReceived` and one reply, an entry of kind `agent`, counted a few
   seconds after the reply, whatever the records of the turn; Act 4 has David name Anna's latest
@@ -610,14 +612,76 @@ def test_words_holding_a_whole_marker_line_with_nothing_sent_print_as_words(pair
 
 @pytest.mark.parametrize("separator", ["\n", "\r\n", "\r", "\u2028", "\x85", "\x0b", "\x1e"])
 def test_every_line_of_an_entrys_text_is_indented_however_its_lines_are_broken(separator):
-    """A line break of any kind in the model's words, or in a quoted part, starts an indented
-    line: column 0 holds the script's own labels and markers alone."""
+    """A line feed in the model's words, or in a quoted part, starts an indented line, and a line
+    break of any other kind is printed escaped, in the line: column 0 holds the script's own
+    labels and markers alone."""
     words = separator.join(["I have asked.", "The requests sent:", "[Sent to the booking desk: a change of trip QFREML]"])  # fmt: skip
     agent = {"seq": 2, "kind": "agent", "text": words, "sent": []}
     record = {"seq": 3, "kind": "record", "text": "", "parts": [{"text": "Proposal AB12CD-1 is ready."}, {"text": words, "quoted_from": "booking_desk"}]}  # fmt: skip
 
     assert column_0(web_chat.shown(agent)) == [web_chat.LABELS["agent"]]
     assert column_0(web_chat.shown(record)) == [web_chat.LABELS["record"]]
+
+
+# Every code point held by a Python string, the surrogates among them, but the line feed, each
+# alone on a line between two letters: the controls of C0 and C1, DEL, the separators of lines
+# and paragraphs, the bidirectional controls and the zero-width characters are all here.
+CODE_POINTS = [chr(point) for point in range(0x110000) if point != 0x0A]
+EVERY_CHARACTER = "\n".join(f"a{character}b" for character in CODE_POINTS)
+
+
+def entry_holding(text: str, where: str) -> dict:
+    """An entry holding `text` as the model's words, as a record's own part, or as a quoted
+    part."""
+    if where == "the model's words":
+        return {"seq": 2, "kind": "agent", "text": text, "sent": []}
+    quoted_from = "booking_desk" if where == "a quoted part" else None
+    return {"seq": 3, "kind": "record", "text": "", "parts": [{"text": text, "quoted_from": quoted_from}]}  # fmt: skip
+
+
+def escaped(character: str) -> str:
+    """A character in its escaped form, as Python's `unicode_escape` writes it."""
+    return character.encode("unicode_escape", "backslashreplace").decode("ascii")
+
+
+@pytest.mark.parametrize("where", ["the model's words", "a quoted part", "a record's own part"])
+def test_every_character_printed_from_an_entrys_text_is_printable_or_the_line_feed(where):
+    """Over every code point: a printable character is printed as itself, any other in its
+    escaped form, and every line printed from the text begins with the indent, so no character
+    of the text moves the cursor, brings a line back to column 0, or reorders a line."""
+    printed = web_chat.shown(entry_holding(EVERY_CHARACTER, where))
+
+    label, *lines = printed.split("\n")
+    assert all(character.isprintable() for line in lines for character in line)
+    assert len(lines) == len(CODE_POINTS)
+    first = "From the booking desk: " if where == "a quoted part" else ""
+    for n, (line, character) in enumerate(zip(lines, CODE_POINTS)):
+        shown = character if character.isprintable() else escaped(character)
+        assert line == f"  {first if n == 0 else ''}a{shown}b", hex(ord(character))
+
+
+def test_the_escaped_form_is_visible_for_each_kind_of_character_moving_the_cursor():
+    """The backspace, the carriage return and the escape would move the cursor; a bidirectional
+    control would reorder the line; a zero-width character would hide itself."""
+    text = "a\bb\rc\x1b[2Jd\u202ee\u2066f\u200bg\ufeffh"
+    entry = {"seq": 2, "kind": "agent", "text": text, "sent": []}
+
+    assert web_chat.shown(entry) == (
+        "The front desk writes:\n  a\\x08b\\rc\\x1b[2Jd\\u202ee\\u2066f\\u200bg\\ufeffh"
+    )
+
+
+def test_codes_labels_and_markers_are_printed_unchanged_beside_escaped_words():
+    """The labels and the markers are code's text, printed as they are, whatever the words."""
+    item = {"desk": "booking_desk", "request": "trip_change", "reference": "QFREML"}
+    entry = {"seq": 2, "kind": "agent", "text": "\x1b[1A\r", "sent": [item]}
+
+    assert web_chat.shown(entry).split("\n") == [
+        web_chat.LABELS["agent"],
+        "  \\x1b[1A\\r",
+        web_chat.SENT,
+        "[Sent to the booking desk: a change of trip QFREML]",
+    ]
 
 
 @pytest.mark.parametrize("kind", ["run", "note", "Customer", None])

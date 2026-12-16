@@ -319,10 +319,16 @@ SMS does, and the chapter's README explains those lines.
 * **Code's text in a text rendering:** wherever an entry is rendered as plain text, code's text
   (a label, a marker) stands only in a place out of reach of the model's text. Chapter 4's demo
   terminal (`web_chat.py`) indents every line of an entry's text under the label of its kind,
-  however the line is broken, so column 0 holds code's labels and markers alone, and it writes
-  the markers of an `agent` entry at column 0 under a label of their own: words of the model
-  copying a marker stand indented, as words. SMS is the one rendering with no such place, since
-  a handset shows the text alone.
+  so column 0 holds code's labels and markers alone, and it writes the markers of an `agent`
+  entry at column 0 under a label of their own: words of the model copying a marker stand
+  indented, as words. Every character it prints from an entry's text (the model's words, and a
+  record's parts, a quoted part among them) is a printable character or the line break, the
+  line feed: the allowed set is named by its members, the characters accepted by Python's
+  `str.isprintable` and the line feed, in the one function printing an entry (`shown`), never
+  by the classes refused. Any other character is printed in its escaped form (`\u202e`), so no
+  character of an entry's text moves the cursor, brings a line back to column 0 or reorders a
+  line, and none is hidden from the reader. Code's labels and markers are printed unchanged. SMS
+  is the one rendering with no such place, since a handset shows the text alone.
 
 === The Semantic Router (not in Customer Relations)
 

@@ -170,7 +170,9 @@ async def turn(
     await talking.say(ANNA, said, id, at=at)
     await talking.settled()
     assert talking.broker.failed == [] and talking.broker.poisoned == []
-    return scripted.tool_answers(scripted.requests()[-1]) if calls else []
+    # Each run makes two requests: its opening, answered with the calls, then the words.
+    requested = scripted.requests()
+    return scripted.tool_answers(requested[-1], requested[-2]) if calls else []
 
 
 def selections(talking) -> list:
@@ -555,7 +557,8 @@ async def test_a_choice_and_a_yes_stored_before_either_is_handled_are_one_turn_s
         (4, "run", None),
         (5, "agent", None),
     ]
-    restated, refused = scripted.tool_answers(scripted.requests()[-1])
+    requested = scripted.requests()
+    restated, refused = scripted.tool_answers(requested[-1], requested[0])
     assert restated["selection"] == "set"
     assert refused["outcome"] == "proposed_in_this_turn"
     assert selections(talking) == []
@@ -604,7 +607,8 @@ async def test_a_held_choice_is_sent_only_where_every_message_answered_came_afte
     await talking.say(ANNA, "Go ahead.", "chat-3")
     await talking.settled()
 
-    (refused,) = scripted.tool_answers(scripted.requests()[-1])
+    requested = scripted.requests()
+    (refused,) = scripted.tool_answers(requested[-1], requested[0])
     assert refused == {"outcome": "before_record", "held": option_of(FIRST, 1)}
     assert selections(talking) == []
 
@@ -927,7 +931,8 @@ async def test_every_sequence_of_calls_moves_the_state_by_the_table(
     await talking.settled()
     assert talking.broker.failed == [] and talking.broker.poisoned == []
     own = [m for m in talking.messages(ANNA) if m["content"] == "Go on."][0]["seq"]
-    answers = scripted.tool_answers(scripted.requests()[-1])
+    requested = scripted.requests()
+    answers = scripted.tool_answers(requested[-1], requested[0])
     expected = by_the_table(start, calls)
 
     staged = [(e.data["trip_id"], e.data["proposal"], e.data["rank"]) for e in selections(talking)]
@@ -1589,7 +1594,7 @@ async def test_a_fact_committing_during_the_confirming_turn_ends_the_choice_and_
 
     assert refused == [received("chat-2")]
     assert len(requested) == 4  # two for each run
-    (first_run,) = scripted.tool_answers(requested[1])
+    (first_run,) = scripted.tool_answers(requested[1], requested[0])
     assert first_run["outcome"] == "sent"  # the refused run sent: the race is the test's subject
     assert selections(talking) == []
     assert [(m["seq"], m["kind"], m.get("record_type")) for m in talking.messages(ANNA)] == [
@@ -1698,7 +1703,7 @@ async def test_on_postgres_a_fact_committing_during_the_confirming_turn_ends_the
 
     assert refused == [received("chat-2")]
     assert len(requested) == 4  # two for each run
-    (first_run,) = scripted.tool_answers(requested[1])
+    (first_run,) = scripted.tool_answers(requested[1], requested[0])
     assert first_run["outcome"] == "sent"  # the refused run sent: the race is the test's subject
     assert broker.of_type(SELECTED) == []
     assert [(m["seq"], m["kind"], m.get("record_type")) for m in rows] == [

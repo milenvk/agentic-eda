@@ -3,8 +3,10 @@ from the app's socket reach it through the socket's `onmessage`: the page places
 `seq`, chooses its element from its `kind` alone, gives each part of a record an element of its
 own in the record's order, and writes one marker for each `sent` item, under the model's words,
 from its own table. No text of an entry decides an element, and an allowlist over the script's
-text holds every field it reads. The socket's life (opening, the loads, the retries, a message
-typed) is asserted on the script's text."""
+text holds every field it reads. The socket's life runs on the stand-in too, with the test as the
+server and the clock: the socket opens before anything is fetched, the stored entries load once
+it is open, a close loads them again and connects again two seconds later unless the account
+is unknown, and a message typed while the socket is not open stays in the box."""
 
 import json
 import re
@@ -274,34 +276,155 @@ def test_every_text_is_set_as_text_and_the_page_holds_no_html_set_from_a_string(
         assert html not in page.PAGE, html
 
 
-def test_the_first_load_and_the_sockets_handler_both_call_it():
-    assert "place(entry)" in body_of("async function load(")
-    assert "place(frame)" in body_of("socket.onmessage")
+SOCKET = "ws://chat-channel/ws/chat?web_account_id=anna"
+STORED = "/customers/anna/messages?last=50"
+CONNECTING, OPEN, CLOSING, CLOSED = 0, 1, 2, 3
+NOT_SENT = "Not connected: the message is not sent, and it stays in the box."
+AGAIN = "Not connected. Connecting again..."
 
 
-def test_the_socket_opens_first_and_the_messages_load_once_it_is_open():
-    start = body_of("function start(")
-    assert "new WebSocket(" in start
-    assert "load(" in body_of("socket.onopen")
-    assert "load(" not in start.replace(body_of("socket.onopen"), "").replace(body_of("socket.onclose"), "")  # fmt: skip
+def stored(*entries: dict) -> dict:
+    """The stored-messages route's answer."""
+    return {"messages": list(entries)}
 
 
-def test_only_a_404_is_final_and_any_other_failure_tries_again_after_two_seconds():
-    assert "response.status === 404" in body_of("async function load(")
-    assert "setTimeout(start, 2000)" in body_of("function again(")
-    closed = body_of("socket.onclose")
-    assert "known ? again() : unknown()" in closed
-    assert closed.count("again") == 2  # a known account, and a load failing in any other way
+def test_the_page_opens_its_socket_first_and_fetches_nothing_before_it_opens():
+    chat = Page()
+
+    assert chat.connection() == {
+        "sockets": [{"url": SOCKET, "state": CONNECTING, "sent": []}],
+        "fetched": [],
+        "timers": [],
+        "status": "",
+        "box": "",
+    }
 
 
-def test_a_message_typed_while_the_socket_is_not_open_stays_in_the_input_with_a_status_line():
-    submit = body_of('getElementById("compose").onsubmit')
-    refused = submit.index("socket.readyState !== WebSocket.OPEN")
-    assert refused < submit.index("appendChild") < submit.index('input.value = ""')
-    not_open = body_of("socket.readyState !== WebSocket.OPEN")
-    assert "notice.textContent" in not_open
-    assert "return" in not_open
-    assert 'element("li", "customer", input.value)' in submit
+def test_once_the_socket_opens_the_stored_entries_are_loaded_and_placed_by_seq():
+    """The load places each stored entry, a frame arrived before it among them, and takes away
+    a message shown from the page with no `seq` yet: the stored one stands in its place."""
+    chat = Page()
+    chat.opened()
+    chat.typed("Two nights in Lisbon, please.")
+    chat.receive({"seq": 3, "kind": "agent", "text": "Asked."})
+
+    assert chat.connection()["fetched"] == [STORED]
+    assert [entry.get("data") for entry in chat.entries()] == [{}, {"seq": "3"}]
+
+    chat.answered(
+        200,
+        stored(
+            {"seq": 2, "kind": "customer", "text": "Two nights in Lisbon, please."},
+            {"seq": 3, "kind": "agent", "text": "Asked."},
+            {"seq": 1, "kind": "customer", "text": "Hello"},
+        ),
+    )
+
+    assert chat.entries() == [
+        customer(1, "Hello"),
+        customer(2, "Two nights in Lisbon, please."),
+        agent(3, "Asked."),
+    ]
+    (socket,) = chat.connection()["sockets"]
+    assert socket["state"] == OPEN and len(socket["sent"]) == 1
+
+
+def test_a_message_sent_on_the_open_socket_shows_at_once_and_leaves_the_box():
+    chat = Page()
+    chat.opened()
+
+    chat.typed("Two nights in Lisbon, please.")
+
+    (sent,) = chat.connection()["sockets"][0]["sent"]
+    assert json.loads(sent)["text"] == "Two nights in Lisbon, please."
+    assert set(json.loads(sent)) == {"client_msg_id", "text"}
+    assert chat.entries() == [element("li", "customer", "Two nights in Lisbon, please.")]
+    assert chat.connection()["box"] == ""
+
+
+@pytest.mark.parametrize("state", ["connecting", "closed"])
+def test_a_message_typed_while_the_socket_is_not_open_stays_in_the_box_under_a_status_line(state):
+    chat = Page()
+    if state == "closed":
+        chat.opened()
+        chat.closed()
+
+    chat.typed("Two nights in Lisbon, please.")
+
+    shown = chat.connection()
+    assert [socket["sent"] for socket in shown["sockets"]] == [[]]
+    assert shown["box"] == "Two nights in Lisbon, please."
+    assert shown["status"] == NOT_SENT
+    assert chat.entries() == []
+
+
+def test_when_the_socket_closes_and_the_account_is_unknown_the_page_says_so_and_stops():
+    """A 404 is final: no timer is set, and no socket is opened again, however long the wait."""
+    chat = Page()
+    chat.opened()
+    chat.closed()
+
+    assert chat.connection()["fetched"] == [STORED, STORED]
+    chat.answered(200, stored())  # the load of the open socket
+    chat.answered(404, {"detail": "no customer holds the web account anna"})
+    chat.waited(60_000)
+
+    shown = chat.connection()
+    assert shown["status"] == "No customer holds the web account anna."
+    assert shown["timers"] == []
+    assert len(shown["sockets"]) == 1
+
+
+@pytest.mark.parametrize("answer", [200, 500, None], ids=["known", "failing", "unreachable"])
+def test_when_the_socket_closes_on_any_other_answer_the_page_connects_again_after_two_seconds(
+    answer,
+):
+    """The load after a close tells a known account (200), a failing route and no answer apart
+    from an unknown account alone: each tries again, two seconds later, and the new socket loads
+    the stored entries once it is open."""
+    chat = Page()
+    chat.opened()
+    chat.answered(200, stored())
+    chat.closed()
+    if answer is None:
+        chat.unreachable()
+    else:
+        chat.answered(answer, stored({"seq": 1, "kind": "customer", "text": "Hello"}))
+
+    assert chat.connection()["status"] == AGAIN
+    assert chat.connection()["timers"] == [2000]
+    chat.waited(1999)
+    assert len(chat.connection()["sockets"]) == 1
+
+    chat.waited(2000)
+    chat.opened()
+
+    shown = chat.connection()
+    assert [socket["state"] for socket in shown["sockets"]] == [CLOSED, OPEN]
+    assert shown["sockets"][1]["url"] == SOCKET
+    assert shown["fetched"] == [STORED, STORED, STORED]
+    assert shown["status"] == ""
+
+
+@pytest.mark.parametrize("answer", [500, None], ids=["failing", "unreachable"])
+def test_a_load_failing_once_the_socket_opens_closes_the_socket_and_the_page_connects_again(
+    answer,
+):
+    chat = Page()
+    chat.opened()
+    if answer is None:
+        chat.unreachable()
+    else:
+        chat.answered(answer, {"detail": "failing"})
+
+    assert chat.connection()["sockets"][0]["state"] == CLOSING
+    chat.closed()
+    chat.answered(500, {"detail": "failing"})
+    chat.waited(2000)
+
+    shown = chat.connection()
+    assert shown["status"] == AGAIN
+    assert [socket["state"] for socket in shown["sockets"]] == [CLOSED, CONNECTING]
 
 
 async def test_the_root_serves_the_page(client):

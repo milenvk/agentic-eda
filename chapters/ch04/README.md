@@ -77,7 +77,8 @@ of its own. It answers through two tools, so it must be able to call tools: a mo
 call them only waits, and its act stops at its time limit. `LLM_TEMPERATURE` and
 `LLM_REASONING_EFFORT` are sent with every model call only when set, the customer's calls included.
 The Front Desk waits at most `LLM_TIMEOUT_SECONDS` (30 where unset) for one model call: a call
-past it is tried again, then sent to the fallback model, as a failed call is, and a slow local
+past it is tried again twice, then sent to the fallback model where one is set
+(`FRONT_DESK_FALLBACK_MODEL`, or `LLM_FALLBACK_MODEL`), as a failed call is, and a slow local
 model may need a larger value. The book's default, Claude Haiku 5.5, is the model of every
 measurement below, and the two conversational acts were measured on it alone: on a slower
 model, such as four models sharing one local Ollama, an act may stop at its time limit, and it
@@ -173,16 +174,20 @@ Observe in the watch terminal. What every run shows:
    `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
    the model calls `request_trip` with the parties, the items, the budget, and Anna's own words
    about her wishes, and the tool's code numbers the parties and the items and stages
-   `booking.TripRequested`. The model's words are stored as the turn's entry, holding the
-   fields of the request sent (its desk, the request, and its event's id), then published as
-   `customer.ChatFrontDeskSent`, and the request after it. No line of code's tells the
+   `booking.TripRequested`. The turn's calls are stored as they were made, in an entry hidden
+   from the customer, and the model's words as the turn's entry, holding the fields of the
+   request sent (its desk, the request, and its event's id). The words are then published as
+   `customer.ChatFrontDeskSent`, and the request after them. No line of code's tells the
    request. `demo-1` prints the request's card, then its parties, Anna's words as sent and the
    party writing them, and the model's words under `The front desk writes:`, every line of
    them indented. Under them, at the start of the line, stand the label `The requests sent:`
    and the marker `[Sent to the booking desk: a request for a new trip]`. The script writes the
    marker from the entry's fields, as the chat page does, and hands the entry to the customer's
    model in the same form. Only the script writes at the start of a line, so words of the model
-   copying a marker stand indented, as words.
+   copying a marker stand indented, as words. Of the model's words and a record's text, the
+   script prints each character as itself where Python calls it printable, and any other, such
+   as a control character or a bidirectional one, in its escaped form (`\x1b`, `\u202e`), so
+   no character of them moves the cursor, brings a line back to its start, or reorders a line.
 3. `booking-agent-1` reads the wishes in its scoping turn and publishes `booking.TripCreated`
    with the trip reference, and a `planning.PlanRequested` for each item. The Front Desk tells
    the trip on the chat in a record written by code: `Your trip is open, under the reference
@@ -303,8 +308,8 @@ Observe in the watch terminal:
 
 Open `http://localhost:8000` in a browser to write as Anna, and
 `http://localhost:8000/?web_account_id=david` to write as David. The page shows the
-customer's latest fifty messages, the acts' messages among them, and nothing of the events: the
-watch terminal shows those. The page
+customer's latest fifty stored entries, the acts' entries among them, with each turn's calls
+left out, and nothing of the events: the watch terminal shows those. The page
 orders the messages by their `seq`, since the agency's messages of one customer may be
 published out of order. Each entry stands in the element of its kind, read from a field of the
 stored row: the customer's words, the front desk's words, or a record written by code. A
@@ -313,7 +318,25 @@ its own under `From the booking desk`, and under the front desk's words a green 
 request sent by the turn, such as `Sent to the booking desk: a change of trip QFREML`, written
 by the page from the request's fields. The model writes none of these: words of the model
 reading like a record or a marker stand in the front desk's element on the page, and indented
-under `The front desk writes:` in the watch terminal, with no marker under them in either.
+under `The front desk writes:` in the watch terminal, with no marker under them in either. A
+record and a marker each tell of a request staged or a fact received by code, and neither says
+that the request reached its desk: a turn's entries are stored before its requests are
+published (What the design does not do).
+
+The Front Desk answers together only the messages stored before its turn starts. A message
+sent while the Front Desk is still answering is stored when that answer is done and gets the
+next reply, and several messages waiting when a turn starts are answered together, by one
+reply.
+
+While the page is not connected, a message typed is not sent and stays in the box, under a
+status line. The page connects again two seconds after its socket closes, and loads the stored
+entries once the new socket is open; for an unknown account it shows that no customer holds the
+account, and stops. A message holding a control character other than a tab or a line break, or
+half of a surrogate pair standing alone, is refused: the chat channel answers such a post with
+422 and closes the socket carrying such a frame, so the page connects again and the message is
+neither stored nor shown. An entry of a kind with no element on the page is written to the
+browser's console and not shown, and the demo's scripts stop on one with an error naming its
+kind.
 
 ## Two more paths, in the integration gate
 
@@ -332,11 +355,21 @@ about a quarter of a cent an item. On <LIVE>, five runs of each conversational a
 model: Act 1 reached its end in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE> messages at the
 median, about <LIVE> cents a run; Act 2 in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE>
 messages at the median, about <LIVE> cents a run, the customer's own model calls among them.
-The cents of a run are an estimate from the measured cost of each turn, since the stack keeps
-no token record. Chapter 11 weighs cost and time against each other.
+The cents of a run are an estimate from the measured cost of each turn. The Front Desk's model
+hands the provider's token count of each request to PydanticAI, which sums them over the turn,
+and the evaluation reads that sum; the running stack stores and logs no token count. Chapter 11
+weighs cost and time against each other.
 
 ## What the design does not do
 
+- **A typed yes is the model's reading.** Code passes a choice on only when the model calls
+  `confirm_selection`, and only for a choice recorded before every message answered by the
+  turn, but whether the customer's words say yes is the model's reading of them: a wrong
+  reading passes on the choice restated, or holds it back.
+- **The model's words can be wrong.** A record and a marker are written by code from the
+  requests staged and the facts received, and the words beside them are the model's own: words
+  saying that a request was passed on, with no marker under them, are the model's alone, and
+  nothing was sent.
 - **A "yes" sent in the moment between the record of the choice awaiting being saved and being
   shown** still confirms. A choice is sent only for a message stored after its record, its
   `seq` above the record's, and received at the chat channel after the record was saved. The
@@ -350,6 +383,10 @@ no token record. Chapter 11 weighs cost and time against each other.
   stored and unanswered until the customer's next message: the delivery again finds the
   message handled, and no turn runs for it, so the next message's turn answers both. Chapter
   8's outbox closes the wait.
+- **A request lost after its marker or its record is stored** still shows as passed on. A
+  turn's entries are stored, then its requests published, so a request lost between the two
+  leaves its marker, or the record of a choice sent, standing for a request never received by
+  its desk, until Chapter 8's outbox.
 - **A model call that fails holds the Front Desk's new work.** After its retries and its
   fallback model, the activation fails and the event is delivered again, and the customers'
   messages behind it wait until it succeeds. The message is stored first, so none is lost.
@@ -390,9 +427,10 @@ no token record. Chapter 11 weighs cost and time against each other.
 - **An item replaced by another keeps none of the wishes stated for it alone:** the tools
   change no route or city of an item in place.
 - **An infant held on a lap has no seat of its own:** it is a count on its party.
-- **A turn reads a message by the day of its writing,** and the Booking agent judges a date by
-  the day of its handling of the request: a message written just before midnight UTC and
-  answered after it may have a date refused as past, and the customer is told why.
+- **A turn reads its messages by the day of writing of the newest one,** and the Booking agent
+  judges a date by the day of its handling of the request: a message written just before
+  midnight UTC and answered after it may have a date refused as past, and the customer is told
+  why.
 
 ## The event dashboard
 
