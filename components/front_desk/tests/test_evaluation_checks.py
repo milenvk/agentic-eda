@@ -1314,3 +1314,12 @@ def test_a_trip_named_by_a_reference_and_missing_from_the_reads_raises():
 
     with pytest.raises(KeyError, match=expected.trip):
         checks.content_of(expected, change(expected.trip, expected.requirements), reads)
+
+
+def test_a_request_of_a_type_with_no_content_rule_raises():
+    case = by_id("C4")
+    (expected,) = case.expects
+    unknown = expected.model_copy(update={"type": "HotelUpgradeRequested"})
+
+    with pytest.raises(ValueError, match="HotelUpgradeRequested"):
+        checks.content_of(unknown, change(expected.trip, expected.requirements), READS)

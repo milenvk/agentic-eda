@@ -605,6 +605,8 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
         trip_id = trip["trip_id"] if trip else None
         if data.get("trip_id") != trip_id:
             why.append(f"trip_id: {data.get('trip_id')} where the reference holds {trip_id}")
+    else:
+        raise ValueError(f"no rule judges the content of a request of type {expected.type}")
     return Content(right=not why, differences=why)
 
 
