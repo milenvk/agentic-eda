@@ -18,13 +18,13 @@ every right answer first.
 import json
 from types import SimpleNamespace
 
+import plan_requests
 import planner_eval
 import pytest
 from conftest import HOTELS, ROUND_TRIP, FakeAirline, FakeHotels, request, translated
 from conftest import stay as stay_wanted
 from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
 
-from agentic_eda.hydration import NoHydration
 from planner import candidates, flights, prompts, suppliers_clients
 from planner.concerns import miss
 from planner.funnel import by_group
@@ -92,7 +92,7 @@ class RoomsByRatePlan(FakeHotels):
         ]
 
 
-async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
+async def lines_sent(wanted: dict, hotels=None) -> list[str]:
     """The lines sent to the ranking by the Planner's graph, on the Planner's own fakes."""
     sent = {}
 
@@ -104,12 +104,9 @@ async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
         ask=model,
         airline=FakeAirline(),
         hotels=hotels or FakeHotels(),
-        hydration=NoHydration(),
         rank_rows=60,
     )
-    await graph.ainvoke(
-        {"request": request(wanted, item=item)}, config={"configurable": {"thread_id": "t"}}
-    )
+    await graph.ainvoke({"request": request(wanted)}, config={"configurable": {"thread_id": "t"}})
     (name,) = [name for name in sent if name.startswith("rank")]
     return sent[name]["lines"].splitlines()
 
@@ -136,7 +133,7 @@ async def test_each_fare_of_a_line_of_flights_is_read_as_a_signature():
     "hotels", [FakeHotels, RoomsByRatePlan], ids=["the same rooms", "rooms by rate plan"]
 )
 async def test_each_rate_plan_of_a_stays_line_is_read_as_a_signature(hotels):
-    lines = await lines_sent(stay_wanted(), 2, hotels())
+    lines = await lines_sent(stay_wanted(), hotels())
 
     read = [planner_eval.read_line("stays", line) for line in lines]
 
@@ -206,13 +203,35 @@ def test_a_cases_price_range_is_placed_on_the_request_of_its_item():
     assert planner_eval.request_of(CASES[0]).price is None  # a case with none places none
 
 
-def test_a_cases_wishes_are_composed_as_the_booking_agent_composes_them():
-    """The heading and the numbering of `item_wishes.v1.md`, as Booking's
-    `requests.item_preferences` renders one wish applying to the item, with no paragraph of
-    trip-wide wishes."""
-    assert planner_eval.request_of(CASES[0]).preferences == (
+def test_a_cases_wish_is_one_wish_judged_on_the_item_and_its_id_is_the_requests_event_id():
+    """One wish of ordinary strength judged on the item, as fields. The Planner's own renderer
+    (`prompts.item_wishes`) writes it under the heading of `item_wishes.v1.md`, with no
+    paragraph of wishes judged across the whole."""
+    from travel_agency.events.planning import Wish
+
+    request = planner_eval.request_of(CASES[0])
+    assert request.wishes == [Wish(words=CASES[0].wishes, strength="important", judged="item")]
+    assert prompts.item_wishes(request.wishes) == (
         f"The parties' wishes that apply to this item:\n  1. {CASES[0].wishes}"
     )
+    assert request.attributes_.id == CASES[0].id  # the Planner's logs name it so
+
+
+def test_every_name_left_out_of_what_a_request_asks_is_a_field_of_the_request():
+    """A name of no field would be skipped in silence by the dump excluding it."""
+    from travel_agency.events.planning import PlanRequested
+
+    assert plan_requests.NOT_ASKED <= set(PlanRequested.model_fields)
+
+
+def test_a_requests_line_of_the_earlier_shape_is_refused_naming_the_file(tmp_path):
+    """A line holding the request's data alone, and no event, was written before the request
+    lost its ids: no request of it is planned, nor resumed."""
+    earlier = tmp_path / "plan_requests.jsonl"
+    earlier.write_text(json.dumps({"case": "a", "revision": 1, "request": {}}) + "\n")
+
+    with pytest.raises(SystemExit, match=f"{earlier}.*predates"):
+        plan_requests.requests_in(earlier)
 
 
 def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():
@@ -296,7 +315,6 @@ async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_
             ask=perfect,
             airline=suppliers_clients.airline(),
             hotels=suppliers_clients.hotels(),
-            hydration=NoHydration(),
             rank_rows=60,
         )
         state = await graph.ainvoke(
@@ -394,7 +412,7 @@ def _stay_plan(*alternatives: list[str]):
         return {"kind": "stay", "room": "double", "rate_plan": "FLEXIBLE", "cancellation": "none", "offer": offer, "backup": None, "total": {"amount": "300.00", "currency": "USD"}, "bases": [], "breaks": []}  # fmt: skip
 
     shaped = [{"label": "x", "rationale": "y", "offered": stay, "breaks": [], "fares": [fare(i) for i in ids]} for ids in alternatives]  # fmt: skip
-    return PlanProposed.model_validate({"trip_id": 1, "item": 1, "request_id": "1-1", "alternatives": shaped})  # fmt: skip
+    return PlanProposed.model_validate({"alternatives": shaped})
 
 
 def test_a_right_answers_place_is_its_alternative_and_its_fare_first_only_as_the_first_fare_of_the_first():  # fmt: skip

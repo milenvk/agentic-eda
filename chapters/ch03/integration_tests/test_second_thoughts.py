@@ -30,6 +30,7 @@ from conftest import (
 from customer_channel import ANNA, DAVID, LISBON, selection, the_trip
 from second_thoughts import david_leaves, new_words
 
+from agentic_eda.contracts import render_key
 from travel_agency import event_types
 from travel_agency.events.booking import ProposalReady, TripChanged, TripCreated
 
@@ -61,10 +62,16 @@ async def to_annas_words(open_channel):
     return channel, trip_id, change, TripChanged.model_validate(changed.data), again
 
 
-def items_planned(trip_id: int, change) -> list[int]:
-    """The items of the plan requests caused by a change, in the audit record."""
+def items_planned(trip_id: int, change) -> list[str]:
+    """The lanes of the plan requests caused by a change, in the audit record, sorted: each
+    the key of its trip and its item, whole."""
     requested = of_trip(trip_id, event_types.PLAN_REQUESTED)
-    return sorted(e["data"]["item"] for e in requested if e["causationid"] == change.id)
+    return sorted(e["partitionkey"] for e in requested if e["causationid"] == change.id)
+
+
+def lanes(trip_id: int, *items: int) -> list[str]:
+    """The lanes of a trip's items, as the library renders them, sorted."""
+    return sorted(render_key((trip_id, item)) for item in items)
 
 
 async def test_new_words_plan_annas_two_flights_alone_again(open_channel):
@@ -81,7 +88,7 @@ async def test_new_words_plan_annas_two_flights_alone_again(open_channel):
     # trip holds no other plan request than the five of the request and these two.
     await recorded(again)
     await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
-    assert items_planned(trip_id, change) == [1, 3]
+    assert items_planned(trip_id, change) == lanes(trip_id, 1, 3)
     assert len(of_trip(trip_id, event_types.PLAN_REQUESTED)) == 5 + 2
     assert (holding(SCOPING), holding(MERGING)) == (1, 1)
     assert booking_requests() == ["scope", "propose", "merge", "propose"]
@@ -114,7 +121,7 @@ async def test_a_party_leaving_asks_no_model(open_channel):
     # trip holds no other plan request than the seven before the change and these three.
     await recorded(third)
     await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
-    assert items_planned(trip_id, leaving) == [3, 4, LISBON]
+    assert items_planned(trip_id, leaving) == lanes(trip_id, 3, 4, LISBON)
     assert len(of_trip(trip_id, event_types.PLAN_REQUESTED)) == 5 + 2 + 3
     # The one request after the change is the proposing turn on the new plans.
     assert booking_requests() == [*turns, "propose"]

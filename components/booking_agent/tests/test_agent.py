@@ -22,6 +22,8 @@ import pytest
 import scripted
 from agentic_eda import connect, eda
 from agentic_eda.activator import Activator
+from agentic_eda.broker import WireEvent
+from agentic_eda.contracts import render_key
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_view import InMemoryStateView
@@ -48,7 +50,7 @@ from travel_agency.events.booking import (
 )
 from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
-from trips import NOW, STATED, quoted, requested
+from trips import NOW, STATED, judged_across, judged_on_item, quoted, requested
 
 SOURCE = "BookingAgent"
 TURN_EVENTS = ("booking.ProposalReady", "booking.ClarificationRequested")
@@ -165,12 +167,23 @@ async def send(system: System, fact, id: str) -> None:
     await system.broker.settled()
 
 
-def requested_plans(system: System, cause: str) -> list[PlanRequested]:
+def requested_plans(system: System, cause: str) -> list[WireEvent]:
+    """The plan requests published in answer to one event, as on the wire, in order."""
     return [
-        PlanRequested.model_validate(e.data)
+        e
         for e in system.broker.published
         if e.type == "planning.PlanRequested" and getattr(e, "causationid", None) == cause
     ]
+
+
+def asked(event: WireEvent) -> PlanRequested:
+    """What a plan request asks: its data, read as built."""
+    return PlanRequested.model_validate(event.data)
+
+
+def lanes(*items: int) -> list[str]:
+    """The keys of trip 1's plan requests for the items given, as the library renders them."""
+    return [render_key((1, item)) for item in items]
 
 
 async def answer_every(system: System, found=FOUND) -> str:
@@ -437,7 +450,7 @@ async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_
     assert system.published("change-1") == ["booking.TripChanged", "booking.ProposalReady"]
     (proposal,) = system.of_turn("change-1")
     assert "were not weighed" in proposal.itineraries[0].rationale
-    assert plans[1].preferences.endswith("  1. a quiet hotel")  # the whole text, trip-wide
+    assert asked(plans[1]).wishes == [judged_across(WORDS)]  # the whole text, trip-wide
     assert system.broker.failed == []
 
 
@@ -526,7 +539,8 @@ async def test_a_change_of_one_items_budget_plans_that_item_alone(system):
         await send(system, changed(on_the_stay), "change-1")
 
     (again,) = requested_plans(system, "change-1")
-    assert again.item == 2 and again.price.at_most.amount.amount == 900
+    assert again.partitionkey == render_key((1, 2))
+    assert asked(again).price.at_most.amount.amount == 900
     assert system.published("change-1") == ["booking.TripChanged", "planning.PlanRequested"]
 
 
@@ -625,15 +639,17 @@ async def test_an_answer_naming_no_request_is_answered_with_nothing_and_its_own_
     async with running(system):
         await send(system, requested(PAIR), "request-1")
         before = await system.journal.state_store.load(1)
-        request = PlanRequested.model_validate(system.broker.of_type(PLAN_REQUESTED)[0].data)
-        answer = PlanProposed(
-            trip_id=request.trip_id,
-            item=request.item,
-            request_id=request.request_id,
-            alternatives=FOUND[1],
-        )
+        request = system.broker.of_type(PLAN_REQUESTED)[0]
+        answer = PlanProposed(alternatives=FOUND[1])
         with caplog.at_level("INFO", logger="Activator"):
-            await publish_fact(system.broker, PLANNER, answer, id="answer-of-nothing", subject="1")
+            await publish_fact(
+                system.broker,
+                PLANNER,
+                answer,
+                id="answer-of-nothing",
+                subject="1",
+                order_by=(request.partitionkey,),  # the request's key, copied whole
+            )
             await system.broker.settled()
 
     assert system.published("answer-of-nothing") == []
@@ -641,6 +657,27 @@ async def test_an_answer_naming_no_request_is_answered_with_nothing_and_its_own_
     assert (await stored(system)).items == read_trip(before).items
     assert system.journal.created_store.rows == {}
     assert "answer-of-nothing names no request: it holds no causationid" in caplog.text
+    assert system.broker.failed == [] and system.broker.poisoned == []
+
+
+async def test_a_stored_plan_whose_brief_holds_a_field_of_a_later_build_is_read_in_a_later_activation(  # fmt: skip
+    system,
+):
+    """A row of the plans is read tolerantly, as the Trip is: a key unknown to this build in its
+    brief is ignored when a later activation of the trip reads the plans committed."""
+    scripted.script(answers(present(CHEAPEST, FASTEST)))
+    async with running(system):
+        last = await planned(system)
+        (proposal,) = system.of_turn(last)
+        for row in system.journal.created_store.rows.values():
+            row["state"]["brief"]["seating"] = "together"
+        scripted.script(answers(present(UNSEEN)))
+        rejection = ProposalRejectionRequested(
+            trip_id=1, customer_id=1, proposal=proposal.proposal, reason="too slow and too dear"
+        )
+        await send(system, rejection, "rejection-1")
+
+    assert len(system.of_turn("rejection-1")) == 1
     assert system.broker.failed == [] and system.broker.poisoned == []
 
 
@@ -789,7 +826,7 @@ async def test_a_scoping_model_answering_with_an_error_records_the_whole_text_as
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
 
     plans = requested_plans(system, "request-1")
-    assert [p.preferences.endswith("  1. a quiet hotel") for p in plans] == [True, True]
+    assert [asked(p).wishes for p in plans] == [[judged_across(WORDS)]] * 2
     assert system.broker.failed == []
 
 
@@ -939,7 +976,8 @@ async def test_a_change_stating_new_words_makes_one_merge_request_when_its_first
         ("w2", AISLE, [ANNA], [1], "important"),
     ]
     (again,) = requested_plans(system, "change-1")  # the wish added plans its item alone again
-    assert again.item == 1 and again.preferences.endswith(f"  1. {AISLE}")
+    assert again.partitionkey == render_key((1, 1))
+    assert asked(again).wishes == [judged_on_item(AISLE)]
     assert scripted.unanswered() == [] and system.broker.failed == []
 
 
@@ -1017,7 +1055,7 @@ async def test_a_third_refused_merge_ends_the_turn_in_codes_fallback(system):
         ("w1", "a quiet hotel", [ANNA, DAVID], [2], "important"),
         ("w2", AISLE, [ANNA, DAVID], "trip", "important"),
     ]
-    assert [p.item for p in requested_plans(system, "change-1")] == [1, 2]
+    assert [p.partitionkey for p in requested_plans(system, "change-1")] == lanes(1, 2)
     assert system.broker.failed == []
 
 
@@ -1113,7 +1151,7 @@ async def test_a_party_leaving_with_no_new_words_asks_no_model_before_its_plan_r
     assert in_force(fact_of(system, "change-1")) == [
         ("w2", "a quiet hotel", [DAVID], [3], "important")
     ]
-    assert [p.item for p in requested_plans(system, "change-1")] == [3]
+    assert [p.partitionkey for p in requested_plans(system, "change-1")] == lanes(3)
 
 
 async def test_a_raised_limit_on_one_item_of_a_trip_with_wishes_asks_no_model_and_plans_it_alone(
@@ -1132,7 +1170,8 @@ async def test_a_raised_limit_on_one_item_of_a_trip_with_wishes_asks_no_model_an
     assert scripted.requests() == [] and scripted.unanswered() == []
     assert system.published("change-1") == ["booking.TripChanged", "planning.PlanRequested"]
     (again,) = requested_plans(system, "change-1")
-    assert again.item == 2 and again.price.at_most.amount.amount == 1000
+    assert again.partitionkey == render_key((1, 2))
+    assert asked(again).price.at_most.amount.amount == 1000
     assert [w[0] for w in in_force(fact_of(system, "change-1"))] == ["w1"]
 
 
@@ -1157,7 +1196,7 @@ async def test_an_item_added_is_shown_to_the_merge_and_each_wish_on_items_says_w
     assert in_force(fact_of(system, "change-1")) == [
         ("w1", "a quiet hotel", [ANNA, DAVID], [2], "important")
     ]
-    assert [p.item for p in requested_plans(system, "change-1")] == [3]
+    assert [p.partitionkey for p in requested_plans(system, "change-1")] == lanes(3)
     assert scripted.unanswered() == []
 
 

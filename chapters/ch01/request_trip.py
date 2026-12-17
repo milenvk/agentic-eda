@@ -18,7 +18,7 @@ SOURCE = "RequestTripScript"
 console.quiet_client_logs()
 
 # The running example from chapter 1: the request lost by the opening failure. Planning plans
-# one item of a trip per request, and `kind` names this one as the trip's flights.
+# one item per request, and `kind` names this one as flights.
 TRIP = {
     "kind": "flights",
     "origin": "New York (JFK)",

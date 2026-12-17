@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from agentic_eda import eda
 from agentic_eda.envelope import ContextAttributes
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
@@ -27,6 +28,7 @@ from booking_agent.trip import (
     RecordedPlan,
     Trip,
 )
+from pydantic import ValidationError
 from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, usd
 from conftest import trip as trip_of
 from travel_agency.event_types import TRIP_CHANGE_REQUESTED
@@ -52,16 +54,14 @@ from trips import (
     by_item,
     change_requested,
     ids,
+    judged_across,
+    judged_on_item,
     opened,
     quoted_stay,
     rejected,
     requested,
     selected,
 )
-
-APPLYING = "The parties' wishes that apply to this item:"
-NONE_APPLIES = "No wish of the parties applies to this item."
-ACROSS = "The parties' wishes that are judged across the whole trip, not on one item alone:"
 
 
 @pytest.fixture(autouse=True)
@@ -163,16 +163,36 @@ def test_a_plan_request_holds_its_items_brief():
     _, asked = opened(PAIR)
     stay_asked = by_item(asked)[2]
     assert stay_asked.request == PlanRequested(
-        trip_id=1,
-        item=2,
-        request_id=stay_asked.request_id,
         wanted=StayWanted(kind="stay", city="LIS", check_in=d(10), check_out=d(14), rooms=2),
         adults=2,
         children=[],
         price=None,
-        preferences=NONE_APPLIES,
+        wishes=[],
         reason=None,
     )
+
+
+def test_a_brief_built_with_a_name_it_does_not_declare_is_refused_by_that_name():
+    """A brief is built strictly, so a value under a removed name fails where the brief is
+    built, by keyword and from a dictionary alike, and is never dropped."""
+    brief = opened(PAIR)[0].brief(2).model_dump()
+    for build in (lambda: Brief(**brief, preferences=""), lambda: Brief.model_validate({**brief, "preferences": ""})):  # fmt: skip
+        with pytest.raises(ValidationError) as refused:
+            build()
+        (error,) = refused.value.errors()
+        assert (error["type"], error["loc"]) == ("extra_forbidden", ("preferences",))
+
+
+@pytest.mark.parametrize("name, value", [("plan_requests", 0), ("status", "approved")])
+def test_a_trip_built_with_a_name_it_does_not_declare_is_refused_by_that_name(name, value):
+    """A Trip is built strictly and loaded tolerantly by the library: a removed field, and the
+    status computed from what the Trip holds, are each refused where a Trip is built."""
+    for build in (lambda: Trip(trip_id=1, **{name: value}), lambda: Trip.model_validate({"trip_id": 1, name: value})):  # fmt: skip
+        with pytest.raises(ValidationError) as refused:
+            build()
+        (error,) = refused.value.errors()
+        assert (error["type"], error["loc"]) == ("extra_forbidden", (name,))
+    assert eda.read_tolerantly(Trip, {"trip_id": 1, name: value}) == Trip(trip_id=1)
 
 
 # Anna's party, with a seated child and a held infant, flies alone; David's, with a child of
@@ -236,20 +256,16 @@ def test_a_request_asked_holds_its_item_and_the_id_given_and_its_record_awaits_t
     trip, asked = opened(PAIR, given=given)
     assert [each.item for each in asked] == [1, 2]
     assert [each.request_id for each in asked] == given.given
-    assert [each.request.item for each in asked] == [1, 2]
-    assert [each.request.request_id for each in asked] == given.given  # the contract's field agrees
     assert [trip.record(n).awaited.request_id for n in (1, 2)] == given.given
 
 
-def test_no_request_asked_and_no_awaited_record_holds_the_drafts_id():
-    """The ids are asked for once, on drafts of the requests; only the requests built again
-    with the ids given are recorded and returned."""
+def test_each_request_is_built_once_and_handed_whole_to_the_one_call_for_its_id():
+    """The requests hold no id of their own: each is built once, and the requests returned are
+    those handed for their ids, in order."""
     given = Ids()
-    trip, asked = opened(PAIR, given=given)
-    assert {fact.request_id for call in given.handed for fact in call} == {trip_module.DRAFT}
-    held = [each.request.request_id for each in asked]
-    held += [trip.record(n).awaited.request_id for n in (1, 2)]
-    assert trip_module.DRAFT not in held
+    _, asked = opened(PAIR, given=given)
+    assert given.handed == [[each.request for each in asked]]
+    assert all(r is h for r, h in zip([a.request for a in asked], given.handed[0], strict=True))
 
 
 def test_an_operation_asking_for_no_request_asks_for_ids_once_on_nothing():
@@ -273,7 +289,6 @@ def test_the_trip_is_saved_and_loaded_as_one_document():
         "requirements_revision",
         "items",
         "replanned_for_lapse",
-        "plan_requests",
         "wishes_read",
         "proposals",
         "clarification",
@@ -281,7 +296,7 @@ def test_the_trip_is_saved_and_loaded_as_one_document():
     }
     assert document["schema_version"] == 1 and document["status"] == trip.status == "planning"
     document["status"] = "approved"
-    loaded = Trip.model_validate(document)
+    loaded = eda.read_tolerantly(Trip, document)  # as the activator loads it
     assert loaded == trip and loaded.status == "planning"
 
 
@@ -313,7 +328,7 @@ def test_an_item_record_holds_the_request_awaited_and_then_the_plan_recorded():
         adults=2,
         children=[],
         price=None,
-        preferences=NONE_APPLIES,
+        wishes=[],
     )
     stay_asked = by_item(requests)[2]
     assert trip.record(2) == ItemRecord(
@@ -470,11 +485,12 @@ def test_a_scripted_scope_answer_reaches_exactly_its_items_briefs():
         on_items("w2", "a quiet hotel", 3),
         on_the_trip("w3", "nothing too dear overall"),
     ]
-    texts = {each.item: each.request.preferences for each in trip.request_planning(ids=ids)}
-    assert texts == {
-        1: f"{APPLYING}\n  1. a window seat\n\n{ACROSS}\n  1. nothing too dear overall",
-        2: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. nothing too dear overall",
-        3: f"{APPLYING}\n  1. a quiet hotel\n\n{ACROSS}\n  1. nothing too dear overall",
+    wishes = {each.item: each.request.wishes for each in trip.request_planning(ids=ids)}
+    overall = judged_across("nothing too dear overall")
+    assert wishes == {
+        1: [judged_on_item("a window seat"), overall],
+        2: [overall],
+        3: [judged_on_item("a quiet hotel"), overall],
     }
 
 
@@ -524,8 +540,8 @@ def test_the_scoping_fallback_records_the_whole_text_as_one_wish_across_the_trip
     trip.open(requested(SHARED, preferences=SHARED_WORDS))
     trip.scope_unanswered()
     assert trip.revision.wishes == [on_the_trip("w1", SHARED_WORDS, by=(ANNA, DAVID))]
-    texts = {each.item: each.request.preferences for each in trip.request_planning(ids=ids)}
-    assert texts == {n: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {SHARED_WORDS}" for n in (1, 2, 3)}
+    wishes = {each.item: each.request.wishes for each in trip.request_planning(ids=ids)}
+    assert wishes == {n: [judged_across(SHARED_WORDS)] for n in (1, 2, 3)}
 
 
 def test_a_trip_without_free_text_is_not_scoped():
@@ -559,7 +575,7 @@ def test_new_words_answered_by_codes_fallback_plan_every_item_again():
     trip.merge_unanswered()
     first, second = trip.request_planning(plans, reason="no early flights", ids=ids)
     assert (first.item, first.request.reason, second.item) == (1, "no early flights", 2)
-    assert first.request.preferences == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. no early flights"
+    assert first.request.wishes == [judged_across("no early flights")]
 
 
 # --- planning: what plans an item again
@@ -1014,8 +1030,7 @@ def test_a_scope_of_no_wish_is_accepted_and_no_wish_applies_to_any_item():
     trip.open(requested(PAIR, preferences="a quiet hotel"))
     trip.scope([])
     assert not trip.scoping_due and trip.revision.wishes == []
-    texts = [each.request.preferences for each in trip.request_planning(ids=ids)]
-    assert texts == [NONE_APPLIES, NONE_APPLIES]
+    assert [each.request.wishes for each in trip.request_planning(ids=ids)] == [[], []]
 
 
 def test_a_wish_judged_across_the_trip_with_item_answers_is_refused():

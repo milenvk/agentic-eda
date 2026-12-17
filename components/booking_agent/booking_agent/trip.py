@@ -30,10 +30,15 @@ Once no answer is awaited, `combine` either plans items again, by the rule of
 when the model's turn ends without one. The turn reads the clock once, in `combine`: every
 check of the turn judges a lapsed offer at that reading.
 
-A plan request leaves the Trip as an `Asked`: the request, its item, and its id. The id is the
+A plan request leaves the Trip as an `Asked`: the request, its item, and its id. The request
+names nothing of the Trip's: the item and the id are the Trip's own record of it. The id is the
 request's event id on publication, given by the activation's `ids` before anything is
 published, so the Trip records the request awaited under the id named by its answer. The three
 operations making plan requests (`request_planning`, `combine`, `approve`) take `ids` for it.
+
+The Trip and its brief are built strictly: a value handed under a name of no field is refused
+by that name, never dropped. A stored Trip, and a stored plan, are loaded tolerantly by the
+library's one reading (`eda.read_tolerantly`), so a row of a later build loads.
 """
 
 import functools
@@ -79,6 +84,7 @@ from travel_agency.events.planning import (
     PriceRange,
     Wanted,
 )
+from travel_agency.events.planning import Wish as PlanningWish  # booking holds a Wish of its own
 from travel_agency.reference import trip_reference
 
 from .catalogue import (
@@ -107,7 +113,7 @@ from .pricing import (
     offer_ids,
     price,
 )
-from .requests import item_preferences
+from .requests import planning_wish
 from .requirements import (
     budget_on,
     covered,
@@ -130,10 +136,6 @@ SOLE = (
     "The one option planned",
     "Each item was planned with a single fare, so this is the one combination of them.",
 )
-
-# The request id of a draft request, handed to `ids` alone: no request recorded or returned
-# holds it, while the contract's request still requires an id.
-DRAFT = "draft"
 
 Status = Literal["new", "planning", "proposed", "awaiting clarification", "approved"]
 # Why nothing is proposed: the contract's causes, declared there alone.
@@ -203,19 +205,20 @@ class RequirementsRevision(BaseModel):
     )
 
 
-class Brief(BaseModel):
+class Brief(BaseModel, extra="forbid"):
     """What a plan request asks for one item: everything that makes its plan right or wrong.
 
     What is wanted, a stay always with its rooms and a linked stay with the days usable by a
     combination lining up; the people counted over its parties; the price range of the one
-    budget covering this item and no other; and its preferences text, composed by code.
+    budget covering this item and no other; and the wishes judged on the item, then those
+    judged across the trip, as planning's fields.
     """
 
     wanted: Wanted
     adults: int
     children: list[Child]
     price: PriceRange | None
-    preferences: str
+    wishes: list[PlanningWish]
 
 
 @dataclass(frozen=True)
@@ -415,8 +418,10 @@ def customers_request(*, listed: bool) -> Callable:
     return entry
 
 
-class Trip(BaseModel):
-    """One trip: its state, and its operations, each guarded by the Trip's rules."""
+class Trip(BaseModel, extra="forbid"):
+    """One trip: its state, and its operations, each guarded by the Trip's rules. Built strictly,
+    so a name of no field is refused where a Trip is built, and loaded tolerantly by the
+    library."""
 
     schema_version: int = 1
     trip_id: int
@@ -433,7 +438,6 @@ class Trip(BaseModel):
         description="Whether the Trip has planned again for lapsed offers since it last "
         "accepted a request of the customer.",
     )
-    plan_requests: int = Field(default=0, description="How many plan requests were made.")
     wishes_read: int = Field(
         default=0, description="How many wishes were read: a wish's id is w and its count."
     )
@@ -560,7 +564,7 @@ class Trip(BaseModel):
             adults=sum(party.adults for party in taking),
             children=_children(taking),
             price=_price_range(requirements, number),
-            preferences=item_preferences(applying, across),
+            wishes=[planning_wish(wish) for wish in [*applying, *across]],
         )
 
     # --- the operations
@@ -724,8 +728,7 @@ class Trip(BaseModel):
     ) -> list[Asked]:
         """`request_planning`, reading the lapse of an offer at the time given.
 
-        The requests are built by one function of their id, twice: as drafts handed to `ids`
-        alone, and again with the ids given, the only ones recorded and returned."""
+        Each request is built once, and the whole list is handed to `ids` in one call."""
         self._no_turn_of_the_wishes_open()
         by_request = {plan.request_id: plan for plan in plans}
         due, lapse = [], items is not None
@@ -741,25 +744,22 @@ class Trip(BaseModel):
             lapse = lapse or for_lapse
             due.append((number, record, brief, said or None))
 
-        def request(number: int, brief: Brief, said: str | None, request_id: str) -> PlanRequested:
-            return PlanRequested(
-                trip_id=self.trip_id,
-                item=number,
-                request_id=request_id,
+        requests = [
+            PlanRequested(
                 wanted=brief.wanted,
                 adults=brief.adults,
                 children=brief.children,
                 price=brief.price,
-                preferences=brief.preferences,
+                wishes=brief.wishes,
                 reason=said,
             )
-
-        given = ids([request(number, brief, said, DRAFT) for number, _, brief, said in due])
+            for _, _, brief, said in due
+        ]
+        given = ids(requests)
         made = []
-        for (number, record, brief, said), request_id in zip(due, given, strict=True):
-            self.plan_requests += 1
+        for (number, record, brief, _), request, request_id in zip(due, requests, given, strict=True):  # fmt: skip
             record.awaited = AwaitedRequest(request_id=request_id, brief=brief)
-            made.append(Asked(number, request_id, request(number, brief, said, request_id)))
+            made.append(Asked(number, request_id, request))
         self.replanned_for_lapse = self.replanned_for_lapse or lapse
         return made
 
@@ -878,10 +878,9 @@ class Trip(BaseModel):
         again, each request asked under the id given by `ids`, or propose.
 
         First the rule of `request_planning`: an item whose brief in force differs from the
-        brief answered by its plan (a new version of `item_wishes` changes every brief with no
-        request), and, where the Trip has not planned again for lapsed offers since it last
-        accepted a request of the customer, an item whose plan holds a lapsed offer, is
-        planned again, and nothing is combined. Otherwise every plan answers its brief in
+        brief answered by its plan, and, where the Trip has not planned again for lapsed offers
+        since it last accepted a request of the customer, an item whose plan holds a lapsed
+        offer, is planned again, and nothing is combined. Otherwise every plan answers its brief in
         force, and a fare with a lapsed offer is left out where its item has a fare with none,
         and used as it is where the item has no other. The clock is read once, here: the turn
         judges a lapsed offer at this reading. When every item has one alternative of one fare

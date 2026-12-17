@@ -3,15 +3,18 @@ plan as an event.
 
 A trip starts a workflow. The script generates the workflow's `correlationid`, and the
 Planner's activator copies it to everything caused by the requests. Each plan names the
-request answered as its `causationid`, so a plan is matched to its request by that alone.
-The request's class names the trip and the item as the fields keeping its order, so
-`publish_fact` sets both as the `partitionkey`: one item's events stay in order, and the
-items of a trip, like two trips, never wait for each other.
+request answered as its `causationid`, so a plan is matched to its request by that alone,
+and the script keeps each request with the number of its item. The script stands in for the
+Booking agent of chapter 3, with a trip number of its own: it hands each request's `subject`,
+the trip's number, and its order, the trip and the item, where it publishes the request, and
+the Planner echoes both on the plan. One item's events stay in order, and the items of a trip,
+like two trips, never wait for each other.
 """
 
 import asyncio
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
@@ -31,6 +34,7 @@ from travel_agency.events.planning import (
     PriceRange,
     StayFare,
     StayWanted,
+    Wish,
 )
 
 SOURCE = "RequestTripScript"
@@ -42,7 +46,25 @@ MONDAY, FRIDAY = 0, 4  # as `date.weekday` numbers the days
 console.quiet_client_logs()
 
 
-def lisbon_trip() -> list[PlanRequested]:
+@dataclass(frozen=True)
+class Trip:
+    """A trip of the script's own: its number, and each item's plan request beside the item's
+    number, in the order of the items."""
+
+    trip_id: int
+    items: list[tuple[int, PlanRequested]]
+
+
+@dataclass(frozen=True)
+class Sent:
+    """A plan request as published, beside the number of its item: the script's own record of
+    the request, and the one source of a plan's item."""
+
+    item: int
+    event: WireEvent
+
+
+def lisbon_trip() -> Trip:
     """The running example: New York to Lisbon for two, with three days in Madrid on the way.
 
     Three items: the flights of three journeys, and a stay in each city.
@@ -60,11 +82,14 @@ def lisbon_trip() -> list[PlanRequested]:
     )
     madrid = StayWanted(kind="stay", city="MAD", check_in=madrid_day, check_out=lisbon_day, rooms=1)  # fmt: skip
     lisbon = StayWanted(kind="stay", city="LIS", check_in=lisbon_day, check_out=home_day, rooms=1)  # fmt: skip
-    return [
-        plan_request(trip_id, 1, flights, 2, wishes("We would take a stop to save real money."), []),  # fmt: skip
-        plan_request(trip_id, 2, madrid, 2, wishes("Quiet, walkable neighbourhoods."), []),
-        plan_request(trip_id, 3, lisbon, 2, wishes("Quiet, walkable neighbourhoods."), []),
-    ]
+    return Trip(
+        trip_id,
+        [
+            (1, plan_request(flights, 2, wishes("We would take a stop to save real money."), [])),
+            (2, plan_request(madrid, 2, wishes("Quiet, walkable neighbourhoods."), [])),
+            (3, plan_request(lisbon, 2, wishes("Quiet, walkable neighbourhoods."), [])),
+        ],
+    )
 
 
 def ahead(weekday: int, weeks: int, today: date | None = None) -> date:
@@ -75,16 +100,9 @@ def ahead(weekday: int, weeks: int, today: date | None = None) -> date:
     return earliest + timedelta(days=(weekday - earliest.weekday()) % 7)
 
 
-def plan_request(trip_id, item, wanted, adults, preferences, children, price=None) -> PlanRequested:
+def plan_request(wanted, adults, wishes, children, price=None) -> PlanRequested:
     return PlanRequested(
-        trip_id=trip_id,
-        item=item,
-        request_id=f"{trip_id}-{item}",  # the item's first request; from chapter 3 the Trip numbers them
-        wanted=wanted,
-        adults=adults,
-        children=children,
-        price=price,
-        preferences=preferences,
+        wanted=wanted, adults=adults, children=children, price=price, wishes=wishes
     )
 
 
@@ -93,24 +111,13 @@ def at_most(amount: int, currency: str = "USD") -> PriceRange:
     return PriceRange(at_most=PriceLimit(amount=Money(amount=amount, currency=currency), firm=False))
 
 
-def wishes(*for_the_item: str, across: Sequence[str] = ()) -> str:
-    """The preferences text, composed as booking composes it from chapter 3: the wishes that
-    apply to this item, numbered, or the sentence that none applies; then, where there are any,
-    the wishes judged across the whole trip."""
-    if for_the_item:
-        parts = ["The parties' wishes that apply to this item:\n" + numbered(for_the_item)]
-    else:
-        parts = ["No wish of the parties applies to this item."]
-    if across:
-        parts.append(
-            "The parties' wishes that are judged across the whole trip, not on one item "
-            "alone:\n" + numbered(across)
-        )
-    return "\n\n".join(parts)
-
-
-def numbered(wishes: Sequence[str]) -> str:
-    return "\n".join(f"  {n}. {wish}" for n, wish in enumerate(wishes, start=1))
+def wishes(*for_the_item: str, across: Sequence[str] = ()) -> list[Wish]:
+    """The parties' wishes as fields, each of ordinary strength: those judged on the item, then
+    those judged across the whole."""
+    return [
+        *(Wish(words=words, strength="important", judged="item") for words in for_the_item),
+        *(Wish(words=words, strength="important", judged="whole") for words in across),
+    ]
 
 
 def journey(
@@ -131,15 +138,23 @@ def new_trip_id() -> int:
     return time.time_ns()
 
 
-async def request_plans(broker: EventBroker, trip: list[PlanRequested]) -> list[WireEvent]:
-    """Publish a trip's plan requests as the first events of one new workflow."""
+async def request_plans(broker: EventBroker, trip: Trip) -> list[Sent]:
+    """Publish a trip's plan requests as the first events of one new workflow, each about the
+    trip and in the lane of its trip and its item."""
     workflow = {"correlationid": str(uuid4())}
-    requests = []
-    for request in trip:
-        published = await publish_fact(broker, SOURCE, request, attributes=workflow)
+    sent = []
+    for item, request in trip.items:
+        published = await publish_fact(
+            broker,
+            SOURCE,
+            request,
+            attributes=workflow,
+            subject=str(trip.trip_id),
+            order_by=(trip.trip_id, item),
+        )
         console.show("PUBLISHED", published)
-        requests.append(published)
-    return requests
+        sent.append(Sent(item, published))
+    return sent
 
 
 def answers(request: WireEvent, event: WireEvent) -> bool:
@@ -147,21 +162,21 @@ def answers(request: WireEvent, event: WireEvent) -> bool:
     return getattr(event, "causationid", None) == request.id
 
 
-async def show_plans(broker: EventBroker, requests: list[WireEvent], patience: float | None = None):
+async def show_plans(broker: EventBroker, requests: list[Sent], patience: float | None = None):
     """Show each request's plan as it arrives, until all are answered or patience ends."""
     unanswered = list(requests)
     all_answered = asyncio.Event()
 
     async def show(event: WireEvent) -> None:
-        request = next((r for r in unanswered if answers(r, event)), None)
-        if request is None:
+        sent = next((s for s in unanswered if answers(s.event, event)), None)
+        if sent is None:
             return  # another workflow's plan
-        unanswered.remove(request)
+        unanswered.remove(sent)
         print(flush=True)
         console.show("RECEIVED", event)
         plan = PlanProposed.model_validate(event.data)
-        print("\n".join(plan_lines(plan)), flush=True)
-        console.success(f"the plan of item {plan.item} arrived in its request's workflow.")
+        print("\n".join(plan_lines(sent.item, plan)), flush=True)
+        console.success(f"the plan of item {sent.item} arrived in its request's workflow.")
         if not unanswered:
             all_answered.set()
 
@@ -178,10 +193,11 @@ async def show_plans(broker: EventBroker, requests: list[WireEvent], patience: f
     return unanswered
 
 
-def plan_lines(plan: PlanProposed) -> list[str]:
-    """A plan as the demo prints it: the first SHOWN alternatives, each with its fares, and
-    the note whole, on a line of its own, since the card clips it."""
-    lines = [f"  item {plan.item}: {len(plan.alternatives)} alternatives"]
+def plan_lines(item: int, plan: PlanProposed) -> list[str]:
+    """A plan as the demo prints it, under its request's item number: the first SHOWN
+    alternatives, each with its fares, and the note whole, on a line of its own, since the card
+    clips it."""
+    lines = [f"  item {item}: {len(plan.alternatives)} alternatives"]
     for alternative in plan.alternatives[:SHOWN]:
         lines.append(f"    {alternative.label}:")
         lines += [f"      {fare_text(fare)}" for fare in alternative.fares]

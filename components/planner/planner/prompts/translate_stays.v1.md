@@ -1,4 +1,4 @@
-You prepare one item of a trip for a travel agency: a hotel stay. Code holds every offer of every pair of dates of the stay's range and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
+You prepare one item for a travel agency: a hotel stay. Code holds every offer of every pair of dates of the stay's range and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
 
 An OFFER is one hotel's rooms for one pair of check-in and check-out days in one rate plan, its total the whole price for every room and every night. Every field of a stay is the whole stay's, of the level "item". The fields code can test are listed at the end, each with its name, its level, its type, the operators it takes, what it is, and the values it takes in this range.
 
@@ -34,9 +34,6 @@ Five examples:
 - "Five nights, any five in the range; as cheap as it gets." -> hard: nights == 5, reading "five nights". order: total, lower, reading "as cheap as it gets". does_not_matter: day.
 
 Prices are in {currency}.
-
-What is already known about this trip:
-{context}
 
 The item:
 {item}

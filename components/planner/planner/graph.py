@@ -1,4 +1,4 @@
-"""The Planner's graph: one item of a trip per request, planned by the specialist for its kind.
+"""The Planner's graph: one item per request, planned by the specialist for its kind.
 
 A first node reads what is wanted and routes to the flights specialist or the stays
 specialist. An item too wide or too large to search (`guards.py`) is searched on no day, and
@@ -53,10 +53,9 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
-from agentic_eda.hydration import Hydration
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
-from . import candidates, flights, guards, notes, plan, settings, stays, variety
+from . import candidates, flights, guards, notes, plan, prompts, settings, stays, variety
 from .facts import Row, variant_codes
 from .funnel import Funnel
 from .narrowing import Order
@@ -80,18 +79,16 @@ def build_graph(
     ask: Ask,
     airline: Airline,
     hotels: Hotels,
-    hydration: Hydration,
     rank_rows: int | None = None,
 ):
     """The graph; `rank_rows` is PLANNER_RANK_ROWS, read from the environment where not given."""
     limit = settings.rank_rows() if rank_rows is None else rank_rows
 
     async def route(state: PlannerState) -> dict:
-        # The checkpoint is kept per item, so a new request starts from a clean state: every
-        # value but the request back to its default, the context and the guards' reason set.
-        context = await hydration.context_for(str(state.request.trip_id))
+        # The checkpoint is kept under the request's key, so a new request starts from a clean
+        # state: every value but the request back to its default, and the guards' reason set.
         unavailable = guards.not_searched(state.request)
-        fresh = PlannerState(request=state.request, context=context, unavailable=unavailable)
+        fresh = PlannerState(request=state.request, unavailable=unavailable)
         return {name: value for name, value in fresh if name != "request"}
 
     async def flights_search(state: PlannerState) -> dict:
@@ -259,16 +256,13 @@ async def _translate(ask: Ask, state: PlannerState, specialist: Specialist) -> d
         translation = await ask(
             specialist.translate,
             Translation,
-            context=state.context or "nothing",
-            wishes=request.preferences,
+            wishes=prompts.item_wishes(request.wishes),
             **variables,
         )
     except Exception:
         # Every model of the chain failed (LiteLLM raises a plain Exception), or its answer
         # could not be read.
-        log.exception(
-            "the wishes of item %s of trip %s were not translated", request.item, request.trip_id
-        )
+        log.exception("the wishes of %s were not translated", plan.request_named(request))
         return {"translation": None, "notes": [*state.notes, notes.NOT_TRANSLATED]}
     return {"translation": translation}
 
@@ -401,7 +395,7 @@ def _ranking_request(
     return {
         "keep": RANKED_AT_MOST,
         **specialist.ranking_variables(state),
-        "wishes": state.request.preferences,
+        "wishes": prompts.item_wishes(state.request.wishes),
         "hard": "; ".join(p.words() for p in funnel.applied) or "none",
         "set_aside": "; ".join(p.words() for p in funnel.set_aside) or "none",
         "soft": "\n".join(f"- {soft.words()}" for soft in wishes.soft) or "- none stated",
@@ -418,13 +412,8 @@ def _ranking_request(
 def _log_funnel(state: PlannerState, funnel: Funnel, words: notes.Words, shown: int) -> None:
     request = state.request
     log.info(
-        (
-            "item %s of trip %s: %d requests, %d %s after the hard filter (price check %s), "
-            "%d rows, "
-            "%d ranked"
-        ),
-        request.item,
-        request.trip_id,
+        "%s: %d requests, %d %s after the hard filter (price check %s), %d rows, %d ranked",
+        plan.request_named(request),
         state.requests,
         len(funnel.passed),
         words.many,
@@ -454,16 +443,13 @@ async def _rank(ask: Ask, state: PlannerState, specialist: Specialist) -> PlanPr
         except Exception:
             # Every model of the chain failed (LiteLLM raises a plain Exception), or its answer
             # could not be read.
-            log.exception(
-                "the rows of item %s of trip %s were not ranked", request.item, request.trip_id
-            )
+            log.exception("the rows of %s were not ranked", plan.request_named(request))
             said.append(words.not_ranked)
     entries, dropped = read_ranking(ranking, rows)
     if dropped:
         log.warning(
-            "item %s of trip %s: entries of the ranking dropped: %s",
-            request.item,
-            request.trip_id,
+            "%s: entries of the ranking dropped: %s",
+            plan.request_named(request),
             dict(dropped),
         )
     if ranking is not None and not entries:  # the model answered, and named no row usable

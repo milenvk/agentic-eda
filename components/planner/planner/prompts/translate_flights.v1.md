@@ -1,4 +1,4 @@
-You prepare one item of a trip for a travel agency: flights of one or more journeys. Code holds every offer of every day of the item's window and every candidate built from them, and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
+You prepare one item for a travel agency: flights of one or more journeys. Code holds every offer of every day of the item's window and every candidate built from them, and can test them exactly; a later step reads what remains and weighs the parties' other wishes. Your task here: translate the parties' wishes into four lists for code to run.
 
 A TICKET is one airline's offer in one fare at one price for one journey or more: a one-way ticket covers one journey, a return ticket two, a multi-city ticket three or more. A CANDIDATE is one way of flying the whole item: one ticket or several, together covering every journey once, its total the price of all its tickets together for everyone travelling. The fields code can test are listed at the end, each with its name, its level ("journey" for a field of one journey's flights, "item" for a field of the whole candidate), its type, the operators it takes, what it is, and the values it takes in this window.
 
@@ -33,9 +33,6 @@ Four examples:
 - "Arriving before dinner would be nice, but the fare matters more to us." -> soft: "arriving before dinner" (low), predicate: level journey, journey null, arrival_time <= 18:00, reading "landing by 18:00". order: total, lower, reading "the fare matters most".
 
 All times are UTC, and the wishes speak of these same times. Times of day run from 04:00 to 03:59 the next morning: a landing at 01:30 is late at night, never early in the morning. Prices are in {currency}.
-
-What is already known about this trip:
-{context}
 
 The item:
 {item}

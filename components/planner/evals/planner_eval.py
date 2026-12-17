@@ -68,7 +68,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from agentic_eda.hydration import NoHydration
+from agentic_eda.envelope import ContextAttributes
 from planner import prompts, settings, stays, suppliers_clients
 from planner.facts import Row
 from planner.funnel import flights_funnel, stays_funnel
@@ -88,10 +88,11 @@ from planner_cases import (
     Way,
     candidate_ids,
     flown,
-    preferences,
+    wishes,
     stay_ids,
     total,
 )
+from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.planning import OriginDestination, PlanRequested
 
 MOST_RIGHT_SHARE = 0.02  # a case is rejected with right answers above this share of its candidates
@@ -150,16 +151,16 @@ class Signature:
 
 
 def request_of(case: Case) -> PlanRequested:
+    """The case's plan request, as the Planner's activator hands it: its event id is the
+    case's id."""
     item = ITEMS[case.item]
     return PlanRequested(
-        trip_id=1,
-        item=1,
-        request_id=case.id,
         wanted=item.wanted,
         adults=item.adults,
         children=[],
         price=case.price,
-        preferences=preferences(case.wishes),
+        wishes=wishes(case.wishes),
+        attributes_=ContextAttributes(id=case.id, type=PLAN_REQUESTED, source="PlannerEvaluation"),
     )
 
 
@@ -590,7 +591,6 @@ async def run_case(
             ask=recording(ask),
             airline=suppliers_clients.airline(),
             hotels=suppliers_clients.hotels(),
-            hydration=NoHydration(),
             rank_rows=limit,
         )
         started = time.perf_counter()

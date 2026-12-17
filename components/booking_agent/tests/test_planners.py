@@ -45,8 +45,16 @@ def connected(monkeypatch, broker: InMemoryBroker, planner: Planner) -> None:
 
 
 async def published(broker: InMemoryBroker, asked) -> None:
-    """A Trip's plan request, published as Booking publishes it: under its id, about its trip."""
-    await publish_fact(broker, "BookingAgent", asked.request, id=asked.request_id, subject="1")
+    """A Trip's plan request, published as Booking publishes it: under its id, about its trip,
+    in the lane of the trip and its item."""
+    await publish_fact(
+        broker,
+        "BookingAgent",
+        asked.request,
+        id=asked.request_id,
+        subject="1",
+        order_by=(1, asked.item),
+    )
 
 
 def answered(broker: InMemoryBroker) -> list[PlanProposed]:

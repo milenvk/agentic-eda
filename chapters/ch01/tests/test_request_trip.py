@@ -29,8 +29,8 @@ def test_ignores_events_that_reference_no_request():
 
 
 def test_the_running_example_is_the_trip_chapter_1_opens_with():
-    assert TRIP["kind"] == "flights"  # one item of a trip per request, named by its kind
-    assert "item" not in TRIP  # from chapter 2 on, `item` is the item's number within its trip
+    assert TRIP["kind"] == "flights"  # one item per request, named by its kind
+    assert "item" not in TRIP  # a request names no item: the item's number is its requester's
     assert TRIP["origin"] == "New York (JFK)"
     assert TRIP["destination"] == "Lisbon"
     assert TRIP["people"] == 2

@@ -7,12 +7,12 @@ import inspect
 from datetime import timedelta
 
 import pytest
+from agentic_eda import eda
 from agentic_eda.state import Refused
-from booking_agent import requests as requests_module
 from booking_agent import trip as trip_module
 from booking_agent.combinations import Limits
 from booking_agent.pricing import offer_ids
-from booking_agent.trip import AcceptedOption, Asked, Plan, Trip
+from booking_agent.trip import AcceptedOption, Asked, Trip
 from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from travel_agency.event_types import OPTION_SELECTION_REQUESTED, PROPOSAL_REJECTION_REQUESTED
@@ -31,6 +31,7 @@ from trips import (
     answer_with,
     change_requested,
     ids,
+    judged_across,
     opened,
     option,
     planned,
@@ -81,14 +82,6 @@ def plans_until(flights_until=None, stays_until=None) -> dict:
 
 
 ADDED = {3: [quoted(stayed(d(11), d(12), [90]), "h9")]}
-# A new version of the prompt file `item_wishes`, its wording changed.
-NEW_WORDING = (
-    "Wishes of the parties for this item:\n{applying}\n\n"
-    "The parties state no wish for this item.\n\n"
-    "Wishes judged over the whole trip:\n{across}\n\n"
-    "{wish}, a must\n\n"
-    "{wish}, nice to have\n"
-)
 
 
 def proposed(plans=None, requirements=ROUND) -> tuple[Trip, list]:
@@ -313,7 +306,7 @@ def test_every_refusal_of_a_rejection_names_a_rejection_as_the_request_refused(c
 
 def stored(trip: Trip) -> Trip:
     """The trip as the next activation loads it."""
-    return Trip.model_validate(trip.model_dump(mode="json"))
+    return eda.read_tolerantly(Trip, trip.model_dump(mode="json"))
 
 
 def test_a_refused_selection_or_rejection_changes_nothing_the_mark_included():
@@ -470,14 +463,25 @@ def test_after_a_rejection_of_fares_planned_without_a_quote_code_proposes_the_ot
     assert isinstance(trip.propose_unanswered(), ProposalReady)
 
 
-def test_a_rejected_fare_planned_without_a_quote_is_known_in_its_own_plan_alone(monkeypatch):
+def answered_otherwise(trip: Trip) -> None:
+    """Every item's recorded plan answering a brief other than the one in force, as a later
+    build composing briefs otherwise leaves it: every item is planned again within the
+    requirements in force."""
+    for record in trip.items:
+        earlier = record.plan.brief.model_copy(
+            update={"wishes": [judged_across("an earlier wish")]}
+        )
+        record.plan = record.plan.model_copy(update={"brief": earlier})
+
+
+def test_a_rejected_fare_planned_without_a_quote_is_known_in_its_own_plan_alone():
     """Every item planned again within the requirements in force: the code names a fare of
     another plan, and the rejected option names nothing on offer."""
     trip, recorded = planned(ROUND, UNQUOTED)
     trip.combine(recorded, ids=ids)
     trip.present([option("1-01a", "2-01a")])
     trip.reject(rejected(trip, 1))
-    trip, recorded = with_new_wording(monkeypatch, trip, recorded)
+    answered_otherwise(trip)
     requests = trip.combine(recorded, ids=ids)
     assert [r.item for r in requests] == [1, 2]
     assert trip.combine(answer_with(trip, requests, UNQUOTED), ids=ids) == []
@@ -731,38 +735,6 @@ def test_an_approval_closes_the_open_question():
     assert trip.clarification is None and trip.status == "approved"
 
 
-# --- a new version of the prompt file `item_wishes`: every brief changes, with no request
-
-
-def with_new_wording(monkeypatch, trip: Trip, plans) -> tuple[Trip, list[Plan]]:
-    """The trip and its plans as stored, loaded by a Booking agent started with a new version
-    of `item_wishes`."""
-    monkeypatch.setattr(requests_module, "text", lambda name: NEW_WORDING)
-    loaded = Trip.model_validate(trip.model_dump(mode="json"))
-    return loaded, [Plan.model_validate(plan.model_dump(mode="json")) for plan in plans]
-
-
-def test_a_rejection_after_a_new_wording_plans_every_item_again(monkeypatch):
-    trip, recorded = proposed()
-    trip, recorded = with_new_wording(monkeypatch, trip, recorded)
-    assert isinstance(trip.reject(rejected(trip, 1)), ProposalRejected)
-    assert [e.item for e in trip.combine(recorded, ids=ids)] == [1, 2]
-    assert trip.status == "planning"
-
-
-def test_a_selection_refused_for_expired_offers_after_a_new_wording_plans_the_rest(
-    monkeypatch, clock
-):
-    trip, recorded = proposed(plans_until(flights_until=minutes(10)))
-    clock.at = minutes(12)
-    trip, recorded = with_new_wording(monkeypatch, trip, recorded)
-    refusal, request = trip.approve(selected(trip, 1, 1), ids=ids)
-    assert isinstance(refusal, TripActionRefused) and request.item == 1
-    (fresh,) = answer_with(trip, [request], plans_until(flights_until=minutes(600)))
-    (again,) = trip.combine([fresh, recorded[1]], ids=ids)
-    assert isinstance(again, Asked) and again.item == 2
-
-
 # --- the seams
 
 
@@ -836,7 +808,7 @@ def test_a_combine_planning_again_takes_its_ids_from_one_call(clock):
     given = Ids()
     (again,) = trip.combine(recorded, ids=given)
     assert given.calls == [[again.request_id]]
-    assert (again.item, again.request.request_id) == (1, again.request_id)
+    assert (again.item, given.handed) == (1, [[again.request]])
     assert trip.record(1).awaited.request_id == again.request_id
 
 
@@ -846,7 +818,7 @@ def test_an_approval_planning_again_takes_its_ids_from_one_call(clock):
     given = Ids()
     _, again = trip.approve(selected(trip, 1, 1), ids=given)
     assert given.calls == [[again.request_id]]
-    assert (again.item, again.request.request_id) == (1, again.request_id)
+    assert (again.item, given.handed) == (1, [[again.request]])
     assert trip.record(1).awaited.request_id == again.request_id
 
 

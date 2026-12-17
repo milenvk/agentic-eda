@@ -125,9 +125,10 @@ async def change(conversation: Conversation, created: TripCreated, ready: Propos
         console.success(f"booking refused the change: {answer.data['reason']}.")
         return
     again = await proposed(conversation)
-    asked = [e.data["item"] for e in conversation.passed if e.type == event_types.PLAN_REQUESTED]
-    items = ", ".join(map(str, asked)) or "none"
-    console.success(f"{len(asked)} plan request(s) after the change, for item(s) {items}.")
+    # Each request's lane, whole, as its event holds it, in the order of arrival.
+    asked = [e.partitionkey for e in conversation.passed if e.type == event_types.PLAN_REQUESTED]
+    lanes = ", ".join(asked) or "none"
+    console.success(f"{len(asked)} plan request(s) after the change, in lane(s) {lanes}.")
     if again is not None:
         await select(conversation, again)
 

@@ -3,15 +3,27 @@
 The files are in this package, beside this module, so they are installed with it. `ask` is
 the Planner's one call of the model: a prompt's name and a typed answer's class in, an
 instance out. The settings of the call are the Planner's own, set here.
+
+A request's wishes are fields, and the text of them read by the Planner's two prompts is
+composed by `item_wishes` from the template of the same name, so that no word of instruction
+is in code. The template holds five paragraphs, in this order: the heading of the
+wishes judged on the item, the sentence that none is, the heading of the wishes judged across
+the whole, and the two lines of a wish's words with the label of its strength, a must and a
+nice to have. The text holds the first, with the wishes numbered, or else the second; then,
+when there are any, the third, with those wishes numbered. A wish of ordinary strength is its
+words alone, and a must or a nice to have is written in its line.
 """
 
 import logging
 import os
+from collections.abc import Sequence
 from importlib import resources
 from typing import TypeVar
 
 import litellm
 from pydantic import BaseModel
+
+from travel_agency.events.planning import Wish
 
 Answer = TypeVar("Answer", bound=BaseModel)
 
@@ -31,10 +43,35 @@ OUTPUT_TOKENS = {
 RELIED_ON = ("response_format", "max_tokens")
 
 
-def render(name: str, **variables: object) -> str:
+def text(name: str) -> str:
+    """The text of a prompt file, at the version in use (`v1` where none is chosen)."""
     version = os.environ.get("PROMPT_VERSION", "v1")
-    prompt = resources.files(__package__).joinpath(f"{name}.{version}.md")
-    return prompt.read_text(encoding="utf-8").format(**variables)
+    return resources.files(__package__).joinpath(f"{name}.{version}.md").read_text(encoding="utf-8")
+
+
+def render(name: str, **variables: object) -> str:
+    return text(name).format(**variables)
+
+
+def item_wishes(wishes: Sequence[Wish]) -> str:
+    """A request's wishes as the two prompts read them: those judged on the item, then those
+    judged across the whole, each list in the request's order, each wish with the label of its
+    strength where it is a must or a nice to have."""
+    heading, none_applies, across_heading, must, nice = text("item_wishes").strip().split("\n\n")
+    labelled = {"must": must, "important": "{wish}", "nice to have": nice}
+
+    def numbered(listed: Sequence[Wish]) -> str:
+        lines = [labelled[wish.strength].format(wish=wish.words) for wish in listed]
+        return "\n".join(f"  {number}. {line}" for number, line in enumerate(lines, 1))
+
+    judged: dict[str, list[Wish]] = {"item": [], "whole": []}
+    for wish in wishes:
+        judged[wish.judged].append(wish)  # a place of judging with no list raises
+    applying, across = judged["item"], judged["whole"]
+    parts = [heading.format(applying=numbered(applying)) if applying else none_applies]
+    if across:
+        parts.append(across_heading.format(across=numbered(across)))
+    return "\n\n".join(parts)
 
 
 def model() -> str | None:

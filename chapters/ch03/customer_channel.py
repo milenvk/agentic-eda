@@ -310,10 +310,9 @@ class Conversation:
                 return event
             self.passed.append(event)
             if event.type == event_types.PLAN_REQUESTED:
-                print(
-                    "\n".join(plan_request_lines(PlanRequested.model_validate(event.data))),
-                    flush=True,
-                )
+                request = PlanRequested.model_validate(event.data)
+                # The lane is the event's attribute, read strictly: the data holds no lane.
+                print("\n".join(plan_request_lines(request, event.partitionkey)), flush=True)
 
 
 def wish_lines(fact: TripCreated | TripChanged) -> list[str]:
@@ -352,10 +351,17 @@ def joined(words: list[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + f" and {words[-1]}"
 
 
-def plan_request_lines(request: PlanRequested) -> list[str]:
-    """A plan request as the script shows it: its item, its price range, and its wishes whole,
-    since the card clips them."""
-    lines = [f"  The plan request of item {request.item}:"]
+# Where a wish of a plan request is judged, and the label after a wish's words, as the script
+# shows them: its own display, from the fields.
+JUDGED = {"item": "on the item", "whole": "across the whole"}
+LABELS = {"must": " (a must)", "important": "", "nice to have": " (nice to have)"}
+
+
+def plan_request_lines(request: PlanRequested, lane: str) -> list[str]:
+    """A plan request as the script shows it: its lane, whole, as the event holds it; its price
+    range; and its wishes one a line, those judged on the item first, each with where it is
+    judged and its strength, since the card clips them."""
+    lines = [f"  The plan request in lane {lane}:"]
     if request.price is not None:
         for name, limit in (
             ("at least", request.price.at_least),
@@ -363,7 +369,14 @@ def plan_request_lines(request: PlanRequested) -> list[str]:
         ):
             if limit is not None:
                 lines.append(f"    price range: {name} {money(limit.amount)}, {firmness(limit)}")
-    lines += [f"    {line}" if line.strip() else "" for line in request.preferences.splitlines()]
+    for where in JUDGED:  # those judged on the item first
+        lines += [
+            f"    {JUDGED[where]}: {wish.words}{LABELS[wish.strength]}"
+            for wish in request.wishes
+            if wish.judged == where
+        ]
+    if not request.wishes:
+        lines.append("    no wish")
     return lines
 
 

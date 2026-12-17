@@ -4,8 +4,8 @@ answer is written by hand.
 
 A stand-in answers a plan request with the alternatives expected under the request's key,
 compared whole with the keys rendered by the library for the trip and the items expected; a key
-not expected raises. It echoes the request's `subject` at the component, as the Planner's own
-wiring does. Its delivery is stepped, in one of two modes:
+not expected raises. It echoes the request's `subject` and key at the component, as the
+Planner's own wiring does. Its delivery is stepped, in one of two modes:
 
 - immediate: each request is answered in the `settled()` of the publish causing it, in the order
   published;
@@ -32,7 +32,9 @@ from travel_agency.event_types import PLAN_PROPOSED
 from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
 
 SOURCE = "PlannerAgent"  # the Planner's client name, as its image names it
-ECHO = eda.echo("subject")  # the Planner's echo at the component, as in its `wiring.py`
+ECHO = eda.echo(
+    "subject", "partitionkey"
+)  # the Planner's echo at the component, as in its `wiring.py`
 UNAVAILABLE = "nothing was found"  # planning's reason for an item found with nothing
 
 
@@ -113,17 +115,10 @@ class Planner:
         )
 
     async def plan(self, request: PlanRequested) -> PlanProposed:
-        """The agent: the request's own fields copied as the Planner copies them, and the
-        alternatives expected under its key."""
+        """The agent: the alternatives expected under the request's key."""
         found = list(self.alternatives(request))
         self.answered.append(request.attributes_.id)
-        return PlanProposed(
-            trip_id=request.trip_id,
-            item=request.item,
-            request_id=request.request_id,
-            alternatives=found,
-            unavailable_reason=None if found else UNAVAILABLE,
-        )
+        return PlanProposed(alternatives=found, unavailable_reason=None if found else UNAVAILABLE)
 
     @asynccontextmanager
     async def running(self):

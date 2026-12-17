@@ -284,25 +284,19 @@ def _offer(offer_id: str, total) -> Offer:
     return Offer(supplier="sim", offer_id=offer_id, price=usd(total), valid_until=valid_until)
 
 
-def ids(drafts: Sequence) -> list[str]:
+def ids(requests: Sequence) -> list[str]:
     """The ids of plan requests, as an activation gives them: one of its own for each."""
-    return [f"plan-request-{uuid4()}" for _ in drafts]
+    return [f"plan-request-{uuid4()}" for _ in requests]
 
 
 def answered(asked: Asked, alternatives: Sequence[Alternative]) -> PlanProposed:
     """The Planner's answer to a plan request asked: the alternatives given, or none found."""
-    request = asked.request
-    return planned(request.trip_id, request.item, asked.request_id, alternatives)
+    return planned(asked.request_id, alternatives)
 
 
-def planned(
-    trip_id: int, item: int, request_id: str, alternatives: Sequence[Alternative]
-) -> PlanProposed:
-    """The Planner's answer to the request of an item, named by its `causationid`."""
+def planned(request_id: str, alternatives: Sequence[Alternative]) -> PlanProposed:
+    """The Planner's answer to a request, named by its `causationid`."""
     return PlanProposed(
-        trip_id=trip_id,
-        item=item,
-        request_id=request_id,
         alternatives=list(alternatives),
         unavailable_reason=None if alternatives else "no hotel has a room on those dates",
         attributes_=attributes("planning.PlanProposed", causationid=request_id),
@@ -460,9 +454,7 @@ async def approved_again_trip(booking: Booking, days: Days) -> Built:
     built = await reopened_trip(booking, days)
     trip = built.trip
     record = next(record for record in trip.items if record.awaited is not None)
-    plan = trip.record_answer(
-        planned(trip.trip_id, record.item, record.awaited.request_id, [stayed(days, [1100])])
-    )
+    plan = trip.record_answer(planned(record.awaited.request_id, [stayed(days, [1100])]))
     (ready,) = trip.combine([*built.plans, plan], ids=ids)
     assert isinstance(ready, ProposalReady)
     await booking.commit(built, [plan])

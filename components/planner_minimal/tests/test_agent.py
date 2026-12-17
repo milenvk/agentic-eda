@@ -108,9 +108,19 @@ def test_the_plan_has_the_shape_of_every_later_chapter():
     assert "offered" in asked and '"kind": "flights"' in asked
     assert '"fares": [' in asked and '"tickets": [' in asked and '"bases": []' in asked
     assert '"journeys": [' in asked and '"journey": 1' in asked  # the contract's shape
+    assert "trip" not in asked.lower()  # one item is planned, of nothing named
     assert '"basis"' not in asked and '"total": {' in asked
     assert "one ticket covering every journey" in asked
     assert "booking" not in asked.lower()
+
+
+async def test_its_log_lines_name_the_request_by_its_event_id(broker, llm, caplog):
+    with caplog.at_level("INFO", logger=agent.log.name):
+        await agent.plan(broker, plan_requested())
+
+    said = [record.getMessage() for record in caplog.records]
+    assert "planning request req-42 ..." in said
+    assert any(line.endswith("for request req-42") for line in said)
 
 
 async def test_the_answer_is_read_by_its_typed_class_from_the_providers_structured_output(broker, llm):  # fmt: skip

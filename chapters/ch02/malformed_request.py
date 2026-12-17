@@ -8,7 +8,7 @@ rejects the event before the agent or the model ever sees it.
 import asyncio
 from uuid import uuid4
 
-from request_trip import SOURCE, new_trip_id, show_plans
+from request_trip import SOURCE, Sent, show_plans
 
 from agentic_eda import console
 from agentic_eda.connect import event_broker
@@ -17,16 +17,12 @@ from travel_agency.event_types import PLAN_REQUESTED
 PATIENCE_SECONDS = 30
 
 # No journey, no adult, and a price range given as a word. Every other field is valid.
-TRIP_ID = new_trip_id()
 NOT_A_PLAN_REQUEST = {
-    "trip_id": TRIP_ID,
-    "item": 1,
-    "request_id": f"{TRIP_ID}-1",
     "wanted": {"kind": "flights", "journeys": []},
     "adults": 0,
     "children": [],
     "price": "cheap",
-    "preferences": "Surprise me.",
+    "wishes": [],
 }
 
 
@@ -41,7 +37,7 @@ async def main() -> None:
         console.show("PUBLISHED", request)
         print("\nThe broker took it. Waiting to see whether planning does...\n", flush=True)
 
-        unanswered = await show_plans(broker, [request], patience=PATIENCE_SECONDS)
+        unanswered = await show_plans(broker, [Sent(1, request)], patience=PATIENCE_SECONDS)
         if unanswered:
             console.success(
                 "no plan came: the Planner's activator rejected the event at its boundary."

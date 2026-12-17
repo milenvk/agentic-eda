@@ -1,11 +1,12 @@
 """Unit tests for the planning context's two contracts: a plan request and its plan."""
 
+import json
 from decimal import Decimal
 
 import pytest
 from pydantic import ValidationError
 
-from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
+from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of, stated
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 from travel_agency.events import planning
 from travel_agency.events.planning import (
@@ -21,6 +22,7 @@ from travel_agency.events.planning import (
     PriceRange,
     Stay,
     StayFare,
+    Wish,
 )
 
 FLIGHTS = {
@@ -38,16 +40,19 @@ def usd(amount: str, currency: str = "USD") -> dict:
 
 
 REQUEST = {
-    "trip_id": 42,
-    "item": 1,
-    "request_id": "42-1",
     "wanted": FLIGHTS,
     "adults": 2,
     "children": [],
     "price": {"at_most": {"amount": usd("2900.00"), "firm": False}},
-    "preferences": "The parties' wishes that apply to this item:\n  1. nonstop only\n\n"
-    "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-    "  1. quiet",
+    "wishes": [
+        {"words": "nonstop only", "strength": "must", "judged": "item"},
+        {"words": "quiet", "strength": "important", "judged": "whole"},
+    ],
+}
+# The names removed from this contract: each is refused where a fact is built.
+REMOVED = {
+    PlanRequested: ("trip_id", "item", "request_id", "preferences"),
+    PlanProposed: ("trip_id", "item", "request_id"),
 }
 STAY = {
     "kind": "stay",
@@ -123,30 +128,53 @@ def alternative(offered: dict, *fares: dict, breaks: list | None = None) -> dict
 
 
 def plan(*alternatives: dict, **more) -> dict:
-    return {
-        "trip_id": 42,
-        "item": 1,
-        "request_id": "42-1",
-        "alternatives": list(alternatives),
-        **more,
-    }
+    return {"alternatives": list(alternatives), **more}
 
 
-def test_each_contract_is_bound_to_its_type_and_ordered_within_one_item_of_one_trip():
+def test_each_contract_is_bound_to_its_type_and_its_order_is_stated_at_the_publish():
     assert binding_of(PlanRequested).type == PLAN_REQUESTED
     assert binding_of(PlanProposed).type == PLAN_PROPOSED
-    assert binding_of(PlanRequested).order_per == ("trip_id", "item")
-    assert binding_of(PlanProposed).order_per == ("trip_id", "item")
+    assert binding_of(PlanRequested).order_per is stated
+    assert binding_of(PlanProposed).order_per is stated
 
 
-def test_the_key_of_both_events_is_the_trip_and_the_item_together():
-    """The items of one trip are planned side by side; one item's requests stay in order."""
-    assert key_of(PlanRequested.model_validate(REQUEST)) == "[42,1]"
-    assert key_of(PlanProposed.model_validate(plan(alternative(ONE_WAY)))) == "[42,1]"
-    second = PlanRequested.model_validate(
-        {**REQUEST, "item": 2, "wanted": {**STAY_WANTED, "rooms": 1}}
-    )
-    assert key_of(second) == "[42,2]"
+def test_no_field_of_either_event_is_its_key_so_the_key_is_handed_where_it_is_published():
+    """The requester states the order of a request, and the Planner echoes it on the plan: the
+    library renders the values handed, and no field of the data names them."""
+    for fact in (
+        PlanRequested.model_validate(REQUEST),
+        PlanProposed.model_validate(plan(alternative(ONE_WAY))),
+    ):
+        with pytest.raises(TypeError, match=type(fact).__name__):
+            key_of(fact)
+
+
+@pytest.mark.parametrize(
+    "cls, name",
+    [(cls, name) for cls, names in REMOVED.items() for name in names],
+    ids=[f"{cls.__name__}.{name}" for cls, names in REMOVED.items() for name in names],
+)
+def test_each_removed_name_is_refused_where_the_fact_is_built(cls, name):
+    """A field removed from this contract is refused by its name, by a dictionary and by a
+    keyword alike, so a writer still naming it fails where the fact is built."""
+    valid = REQUEST if cls is PlanRequested else plan(alternative(ONE_WAY))
+    for build in (
+        lambda: cls.model_validate({**valid, name: 1}),
+        lambda: cls.model_validate_json(json.dumps({**valid, name: 1})),
+        lambda: cls(**valid, **{name: 1}),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            build()
+        (error,) = refused.value.errors()
+        assert (error["type"], error["loc"]) == ("extra_forbidden", (name,))
+
+
+def test_a_nested_value_class_still_ignores_a_key_it_does_not_declare():
+    """The refusal is declared on the two events alone: a nested value class keeps Pydantic's
+    default, so a later removal there adds the word to that class."""
+    wanted = {**FLIGHTS, "seats": "aisle"}
+    request = PlanRequested.model_validate({**REQUEST, "wanted": wanted})
+    assert "seats" not in data_of(request)["wanted"]
 
 
 def test_what_is_wanted_is_flights_or_a_stay_told_apart_by_its_kind():
@@ -228,24 +256,54 @@ def test_an_infant_has_a_seat_or_is_held_and_an_older_child_always_has_a_seat():
 def test_the_request_carries_no_car_and_a_reason_only_when_given():
     request = PlanRequested.model_validate(REQUEST)
     assert set(PlanRequested.model_fields) - NOT_DATA == {
-        "trip_id",
-        "item",
-        "request_id",
         "wanted",
         "adults",
         "children",
         "price",
-        "preferences",
+        "wishes",
         "reason",
     }  # exactly these: a field added under any name fails
+    assert set(PlanProposed.model_fields) - NOT_DATA == {
+        "alternatives",
+        "unavailable_reason",
+        "note",
+    }
     assert "reason" not in data_of(request)
     again = PlanRequested.model_validate({**REQUEST, "reason": "a day later"})
     assert data_of(again)["reason"] == "a day later"
+    assert "plans nothing" in PlanRequested.model_fields["reason"].description
 
 
-def test_the_preferences_are_described_as_the_two_headed_lists_booking_composes():
-    described = PlanRequested.model_fields["preferences"].description
-    assert "this item" in described and "whole trip" in described
+def test_the_wishes_travel_as_fields_each_with_its_strength_and_where_it_is_judged():
+    request = PlanRequested.model_validate(REQUEST)
+    assert request.wishes == [
+        Wish(words="nonstop only", strength="must", judged="item"),
+        Wish(words="quiet", strength="important", judged="whole"),
+    ]
+    assert data_of(request)["wishes"][1] == {"words": "quiet", "strength": "important", "judged": "whole"}  # fmt: skip
+    assert set(Wish.model_fields) == {"words", "strength", "judged"}
+    for name, wrong in (("strength", "a must"), ("judged", "trip")):
+        with pytest.raises(ValidationError, match=name):
+            Wish.model_validate(
+                {"words": "quiet", "strength": "must", "judged": "item", name: wrong}
+            )
+    with pytest.raises(ValidationError, match="wishes"):  # required: none is an empty list
+        PlanRequested.model_validate({k: v for k, v in REQUEST.items() if k != "wishes"})
+    assert PlanRequested.model_validate({**REQUEST, "wishes": []}).wishes == []
+
+
+def test_the_wishes_are_described_for_this_item_and_for_the_whole_and_name_no_trip():
+    described = " ".join(
+        field.description
+        for field in (*PlanRequested.model_fields.values(), *Wish.model_fields.values())
+        if field.description
+    )
+    assert "this item" in described and "the whole" in described
+    assert "trip" not in described.lower() and "booking" not in described.lower()
+
+
+def test_a_childs_age_is_taken_at_the_end_of_the_item():
+    assert planning.Child.model_fields["age"].description == "In years at the end of the item."
 
 
 def test_the_request_places_a_price_range_on_the_item_and_no_budget():

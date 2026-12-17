@@ -27,8 +27,12 @@ wish; and the proposing turn ends in code's own proposal or question, saying tha
 were not weighed.
 
 Every plan request leaves the Trip under the id given by the activation's `ids_of`, its event
-id on publication, and is handed to `answer` by one function, `hand_over`. A plan answers the
-request named by its `causationid`, and the activator loads the Trip named by its `subject`.
+id on publication, and is handed to `answer` by one function, `hand_over`, which orders each
+item's planning in a lane of the trip and the item (`order_by`): the one place of Booking
+composing that key, rendered by the library alone. A request's `subject` is the trip's id, the
+default of every fact of an agent with a state. A plan answers the request named by its
+`causationid`, and the activator loads the Trip named by its `subject`; Booking reads nothing
+else of a plan's envelope, and never its key.
 
 Nothing here knows about the broker or the store: the events consumed and produced are
 declared in `wiring.py` and attached where the agent is hosted, in `app.py`, the Trip under
@@ -204,18 +208,23 @@ class BookingAgent(BaseAgent):
                     break
 
     async def _plans(self, trip: Trip) -> list[Plan]:
-        """The plans of this trip committed before the activation."""
+        """The plans of this trip committed before the activation, each row read tolerantly by
+        the library's one reading, as the activator loads the Trip."""
         found = await self.plans.find(trip_id=trip.trip_id)
-        return [Plan.model_validate(document) for document in found]
+        return [eda.read_tolerantly(Plan, document) for document in found]
 
 
 def hand_over(*facts) -> None:
     """Hand the facts of an operation of the Trip to the running activation's `answer`, in the
-    order returned: each plan request asked in a call of its own, and every other fact as it is.
-    The one place of the agent handing a plan request over."""
+    order returned: each plan request asked in a call of its own, in the lane of the trip and
+    its item, and every other fact as it is. The one place of the agent handing a plan request
+    over, and of composing its key."""
     activation = eda.activation()
     for fact in facts:
-        activation.answer(fact.request if isinstance(fact, Asked) else fact)
+        if isinstance(fact, Asked):
+            activation.answer(fact.request, order_by=(activation.state.trip_id, fact.item))
+        else:
+            activation.answer(fact)
 
 
 def _refused(response: dict | None) -> bool:

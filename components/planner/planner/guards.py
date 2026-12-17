@@ -22,7 +22,8 @@ def not_searched(request: PlanRequested) -> str | None:
 def too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
     """Why the item's window is too wide for the Planner to search, or None.
 
-    The Trip checks a window too; this guard keeps a huge window from the supplier searches.
+    The requester may check a window too; this guard keeps a huge window from the supplier
+    searches.
     Only numbers of days are compared, so no date arithmetic is done on a huge number of days.
     """
     said = f"The Planner does not search a window of more than {WIDEST} days either way of a day"

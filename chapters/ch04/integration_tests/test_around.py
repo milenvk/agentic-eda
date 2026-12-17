@@ -28,6 +28,7 @@ from records import (
     events,
     exchange,
     handled,
+    lanes,
     messages_of,
     of_trip,
     one,
@@ -389,7 +390,9 @@ def test_a_suggestion_leaving_a_wish_out_is_taken(anna):
     # No scoping and no merge request after the change: the one request is the proposing turn.
     assert booking_turns() == [*turns, "propose"]
     replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
-    assert [e["data"]["item"] for e in replanned] == [2]  # the items of the wish left out
+    assert [e["partitionkey"] for e in replanned] == lanes(
+        trip_id, 2
+    )  # the items of the wish left out
     assert unanswered() == []
 
 
@@ -454,7 +457,7 @@ def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans
     # the proposing turn, on the plans of the stay planned again.
     assert booking_turns() == [*turns, "propose"]
     replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
-    assert [e["data"]["item"] for e in replanned] == [3]
+    assert [e["partitionkey"] for e in replanned] == lanes(trip_id, 3)
     assert unanswered() == []
 
 

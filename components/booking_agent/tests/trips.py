@@ -21,11 +21,22 @@ from travel_agency.events.planning import (
     Offer,
     PlanProposed,
 )
+from travel_agency.events.planning import Wish as PlanningWish
 
 CUSTOMER = 1
 STATED = datetime(2027, 2, 1, 9, 30, tzinfo=UTC)  # the time of a request, as its event states it
 NOW = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)  # the Trip's clock in the tests
 LATER = NOW + timedelta(days=1)  # an offer's validity, well after the Trip's clock
+
+
+def judged_on_item(words: str, strength: str = "important") -> PlanningWish:
+    """A wish of a plan request, as planning reads it: judged on the item."""
+    return PlanningWish(words=words, strength=strength, judged="item")
+
+
+def judged_across(words: str, strength: str = "important") -> PlanningWish:
+    """A wish of a plan request, as planning reads it: judged across the whole."""
+    return PlanningWish(words=words, strength=strength, judged="whole")
 
 
 def attributes(event_type: str, id: str, at: datetime = STATED) -> ContextAttributes:
@@ -124,14 +135,7 @@ def answered(asked: Asked, *alternatives: Alternative) -> PlanProposed:
     given."""
     if not alternatives:
         alternatives = (stayed(STATED.date(), STATED.date() + timedelta(days=1), [100]),)
-    request = asked.request
-    return PlanProposed(
-        trip_id=request.trip_id,
-        item=request.item,
-        request_id=request.request_id,
-        alternatives=list(alternatives),
-        attributes_=answering(asked),
-    )
+    return PlanProposed(alternatives=list(alternatives), attributes_=answering(asked))
 
 
 def quoted_stay(valid_until: datetime) -> Alternative:
@@ -185,15 +189,7 @@ def quoted(alternative: Alternative, *ids: str, valid_until: datetime = LATER) -
 
 def nothing_found(asked: Asked, reason: str) -> PlanProposed:
     """The Planner's answer of no alternative to a request asked, with its reason."""
-    request = asked.request
-    return PlanProposed(
-        trip_id=request.trip_id,
-        item=request.item,
-        request_id=request.request_id,
-        alternatives=[],
-        unavailable_reason=reason,
-        attributes_=answering(asked),
-    )
+    return PlanProposed(alternatives=[], unavailable_reason=reason, attributes_=answering(asked))
 
 
 def answer_with(

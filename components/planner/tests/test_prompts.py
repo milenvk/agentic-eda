@@ -5,6 +5,7 @@ import logging
 import threading
 from importlib import resources
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from string import Formatter
 from types import SimpleNamespace
 
 import pytest
@@ -17,7 +18,6 @@ from planner.prompts import ask, check_route, fallback
 VARIABLES = {
     "vocabulary": "day",
     "currency": "USD",
-    "context": "",
     "item": "",
     "fares": "",
     "schema": "",
@@ -47,6 +47,19 @@ RANK_VARIABLES = (
     "listing",
     "lines",
 )
+
+
+def slots(name: str) -> set[str]:
+    """The slots of a prompt file, read by Python's own reader of a format string."""
+    written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
+    return {slot for _, slot, _, _ in Formatter().parse(written) if slot}
+
+
+def test_the_two_translations_hold_these_slots_and_no_other():
+    common = {"vocabulary", "currency", "item", "schema", "wishes"}
+    assert slots("translate_flights") == common | {"fares"}
+    assert slots("translate_stays") == common | {"rate_plans"}
+    assert set(VARIABLES) == slots("translate_flights")  # the list rendered by these tests
 
 
 @pytest.fixture

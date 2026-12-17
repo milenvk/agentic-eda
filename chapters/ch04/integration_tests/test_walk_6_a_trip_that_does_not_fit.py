@@ -28,7 +28,7 @@ import days
 import pytest
 from conftest import ANNA_ID
 from chat import Chat
-from records import Exchange, events, exchange, of_trip, told, trip_read, trip_row, waited
+from records import Exchange, events, exchange, lanes, of_trip, told, trip_read, trip_row, waited
 from scripted import (
     BOOKING,
     PLANNER,
@@ -66,7 +66,9 @@ CAUSE = "keeps within every firm limit"  # in the request asking the parties, as
 
 
 def plans(trip_id: int, item: int) -> list[dict]:
-    return [e["data"] for e in of_trip(trip_id, types.PLAN_PROPOSED) if e["data"]["item"] == item]
+    """The plans of an item: those in the lane of the trip and the item, compared whole."""
+    (lane,) = lanes(trip_id, item)
+    return [e["data"] for e in of_trip(trip_id, types.PLAN_PROPOSED) if e["partitionkey"] == lane]
 
 
 def given_up(area: str) -> list[str]:
@@ -116,7 +118,7 @@ def to_the_moved_limit(anna) -> Trip:
     # on the beach first, then one in the Gothic Quarter, each giving a wish up.
     waited(lambda: holding(PLANNER, TRANSLATE_FLIGHTS) or None, "the flights held")
     (stay,) = waited(lambda: plans(trip_id, 2) or None, "the stay's plan")
-    hotels = fares(stay)
+    hotels = fares(2, stay)
     # The premise on the plans of this run: no hotel meets both wishes.
     areas = {code: alternative["offered"]["area"] for code, _, alternative in hotels}
     assert not any(beach(area) and gothic_quarter(area) for area in areas.values())
@@ -151,7 +153,8 @@ def to_the_moved_limit(anna) -> Trip:
     sent = "\n".join(str(m.get("content")) for m in request["messages"])
     (codes,) = re.findall(r"the nearest, ((?:\d+-\d{2}[a-z] ?)+), passes", sent)
     nearest = codes.split()
-    totals = {code: total for p in (stay, *plans(trip_id, 1)) for code, total, _ in fares(p)}
+    found = [(2, stay), *((1, p) for p in plans(trip_id, 1))]
+    totals = {code: total for item, p in found for code, total, _ in fares(item, p)}
     nearest_sum = sum(totals[code] for code in nearest)
     # The premise on the plans of this run: the nearest combination passes the firm budget.
     assert nearest_sum > walk.FIRM, nearest_sum
@@ -178,10 +181,16 @@ def check_the_moved_limit(trip: Trip, chat: Chat) -> None:
     (requested,) = events(types.TRIP_REQUESTED, correlationid=trip.opened.posted)
     # Two plan requests with the trip, the stay's holding both wishes and the flights' neither.
     first_round = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=requested)
-    briefs = {e["data"]["item"]: e["data"]["preferences"] for e in first_round}
-    assert sorted(briefs) == [1, 2] and created["causationid"] == requested["id"]
-    assert ON_THE_BEACH in briefs[2] and IN_THE_GOTHIC_QUARTER in briefs[2]
-    assert ON_THE_BEACH not in briefs[1] and IN_THE_GOTHIC_QUARTER not in briefs[1]
+    # The wishes of each request under its key, read under the keys rendered for the items.
+    flights, stays = lanes(trip_id, 1, 2)
+    assert sorted(e["partitionkey"] for e in first_round) == [flights, stays]  # each key once
+    briefs = {e["partitionkey"]: [w["words"] for w in e["data"]["wishes"]] for e in first_round}
+    assert created["causationid"] == requested["id"]
+    assert ON_THE_BEACH in briefs[stays] and IN_THE_GOTHIC_QUARTER in briefs[stays]
+    assert ON_THE_BEACH not in briefs[flights] and IN_THE_GOTHIC_QUARTER not in briefs[flights]
+    # The selection below reads the trip's planning: the requests of its first round are in it,
+    # so an empty selection after a change is shown to be one.
+    assert first_round and {e["id"] for e in first_round} <= {e["id"] for e in of_trip(trip_id, types.PLAN_REQUESTED)}  # fmt: skip
     # A wish in the `gives_up` of the first proposal's first option.
     first = trip.opened.fact(types.PROPOSAL_READY)["data"]
     assert first["proposal_reference"] == f"{ref}-1"
@@ -243,7 +252,7 @@ def test_a_trip_that_does_not_fit_from_the_wishes_to_the_day_trip_approved(anna)
     # The premise on the plans of this run: the flights planned again hold the same fares under
     # the same codes, so the nearest combination stays within the firm limit.
     before, after = (
-        [(code, total) for code, total, _ in fares(p)] for p in (flights_before, flights_after)
+        [(code, total) for code, total, _ in fares(1, p)] for p in (flights_before, flights_after)
     )
     assert after == before
 
@@ -311,7 +320,8 @@ def test_a_trip_that_does_not_fit_from_the_wishes_to_the_day_trip_approved(anna)
     assert (said["preferences"], said["withdrawn_wishes"], said["written_by"]) == (no, [], ANNA)
     assert of_trip(trip_id, types.PROPOSAL_REJECTED) == []
     (replanned,) = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=saying)
-    assert replanned["data"]["item"] == 1 and NOT_TOO_EARLY in replanned["data"]["preferences"]
+    assert [replanned["partitionkey"]] == lanes(trip_id, 1)
+    assert NOT_TOO_EARLY in [w["words"] for w in replanned["data"]["wishes"]]
     assert lasting.fact(types.PROPOSAL_READY)["data"]["proposal_reference"] == f"{ref}-3"
     approved = first_approval.fact(types.ITINERARY_APPROVED)["data"]
     assert (approved["proposal"], approved["requirements_revision"]) == (3, 4)
@@ -319,7 +329,7 @@ def test_a_trip_that_does_not_fit_from_the_wishes_to_the_day_trip_approved(anna)
     assert adding["data"]["requirements_revision"] == 4
     assert (adding["data"]["preferences"], adding["data"]["withdrawn_wishes"]) == ("", [])
     after = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=adding)
-    assert [e["data"]["item"] for e in after] == [3]
+    assert [e["partitionkey"] for e in after] == lanes(trip_id, 3)
     assert (planning, proposed) == ("planning", "proposed")
     assert added.fact(types.PROPOSAL_READY)["data"]["proposal_reference"] == f"{ref}-4"
     approved = second_approval.fact(types.ITINERARY_APPROVED)["data"]
@@ -372,8 +382,8 @@ def test_a_plain_rejection_in_place_of_the_lasting_no(anna):
     assert rejection["correlationid"] == rejected.posted
     # Nothing planned again since the trip opened: a plan request of the rejection would be
     # answered before the proposing turn asks, so none can still be in flight once it is told.
-    planned = [e["data"]["item"] for e in of_trip(trip_id, types.PLAN_REQUESTED)]
-    assert sorted(planned) == [1, 2]  # the plan requests of two items, in any order of arrival
+    planned = [e["partitionkey"] for e in of_trip(trip_id, types.PLAN_REQUESTED)]
+    assert sorted(planned) == lanes(trip_id, 1, 2)  # two items' requests, in any order of arrival
     # The reason stored with the second proposal's options, among the rejected options of
     # revision 3.
     _, _, state = trip_row(trip_id)

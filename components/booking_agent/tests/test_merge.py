@@ -12,7 +12,6 @@ from test_wishes import (
     ANNA_NONSTOP,
     FIVE,
     ITEMS,
-    NONE_APPLIES,
     POOL,
     QUIET,
     TOGETHER,
@@ -24,7 +23,7 @@ from test_wishes import (
     scoped,
 )
 from travel_agency.events.booking import Party
-from trips import NOW, answer_all, ids, requested
+from trips import NOW, answer_all, ids, judged_on_item, requested
 
 
 @pytest.fixture(autouse=True)
@@ -248,7 +247,7 @@ def test_d8_a_wish_on_the_item_its_party_left_alone_is_withdrawn_and_the_item_pl
     assert trip.revision.wishes == [on_items("w2", "a quiet hotel", [4, 5], [ANNA, DAVID])]
     assert trip.wishes_read == 2
     (again,) = trip.request_planning(plans, ids=ids)
-    assert again.item == 3 and again.request.preferences == NONE_APPLIES
+    assert again.item == 3 and again.request.wishes == []
 
 
 # --- words given blank, refused with a reason and no id used up
@@ -365,9 +364,7 @@ def test_an_item_is_planned_again_when_a_wishs_strength_alone_changes():
     trip.merge([], [stated("w1", 4, 5, strength="must")], [])
     again = trip.request_planning(plans, ids=ids)
     assert [request.item for request in again] == [4, 5]
-    assert again[0].request.preferences.startswith(
-        "The parties' wishes that apply to this item:\n  1. a quiet hotel (a must)\n"
-    )
+    assert again[0].request.wishes[0] == judged_on_item("a quiet hotel", "must")
 
 
 # --- the words of the tools, as the model reads them

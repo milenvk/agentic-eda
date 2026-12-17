@@ -13,6 +13,7 @@ from datetime import timedelta
 
 import generated
 import pytest
+from agentic_eda import eda
 from agentic_eda.state import Refused
 from booking_agent import requests as requests_module
 from booking_agent import trip as trip_module
@@ -684,30 +685,6 @@ def test_combining_plans_lapsed_items_again_once_then_proposes_from_the_plans_at
     assert isinstance(ready, ProposalReady) and trip.status == "proposed"
 
 
-# A new version of the prompt file `item_wishes`, its wording changed.
-NEW_WORDING = (
-    "Wishes of the parties for this item:\n{applying}\n\n"
-    "The parties state no wish for this item.\n\n"
-    "Wishes judged over the whole trip:\n{across}\n\n"
-    "{wish}, a must\n\n"
-    "{wish}, nice to have\n"
-)
-
-
-def test_after_a_new_wording_the_last_answer_plans_every_item_again(monkeypatch):
-    """The first answer is stored under the old wording, and the trip loaded under the new:
-    every brief has changed, with no request."""
-    trip, requests = opened(ROUND)
-    (first,) = answer_with(trip, requests[:1], PLANS)
-    monkeypatch.setattr(requests_module, "text", lambda name: NEW_WORDING)
-    trip = Trip.model_validate(trip.model_dump(mode="json"))
-    (second,) = answer_with(trip, requests[1:], PLANS)
-    assert not trip.awaiting
-    again = trip.combine([first, second], ids=ids)
-    assert [(e.item, e.request.reason) for e in again] == [(1, None), (2, None)]
-    assert all(isinstance(e, Asked) for e in again) and trip.status == "planning"
-
-
 def test_a_fare_with_a_lapsed_offer_is_left_out_where_its_item_has_another(clock):
     lapsing = quoted(flown([d(10), d(14)], [200]), "f2a", valid_until=NOW + timedelta(minutes=4))
     trip, recorded = planned(ROUND, {1: [FASTER, lapsing], 2: [HOTEL]})
@@ -830,7 +807,7 @@ def test_when_code_computes_no_combination_and_the_turn_is_unanswered_code_asks(
 
 def test_the_trip_stored_holds_no_proposing_turn():
     trip, _ = proposing()
-    loaded = Trip.model_validate(trip.model_dump())
+    loaded = eda.read_tolerantly(Trip, trip.model_dump())
     assert loaded.proposing is None
     with pytest.raises(Refused, match="not waiting for a proposal"):
         loaded.present([option("1-02a", "2-01b")])

@@ -10,6 +10,7 @@ nights on its dates is therefore 4 rows, each with 2 rate plans.
 from collections import Counter
 from datetime import date
 from decimal import Decimal
+from string import Formatter
 
 import conftest
 import pytest
@@ -33,6 +34,7 @@ from conftest import (
 )
 from conftest import predicate as flights_predicate
 
+from planner import notes
 from planner import plan as planner_plan
 from planner import stays as stays_module
 from planner import suppliers
@@ -57,7 +59,7 @@ def predicate(*written, **more):
 
 async def planned_stay(compiled, wanted=None, thread="[1,2]", **changes):
     """The plan of a stay, the item's second, on a thread of its own."""
-    return await planned(compiled, request(wanted or stay(), item=2, **changes), thread)
+    return await planned(compiled, request(wanted or stay(), **changes), thread)
 
 
 def hotels_of(alternatives) -> list[str]:
@@ -136,8 +138,8 @@ async def test_rooms_refused_as_too_few_are_searched_one_more_at_a_time_and_said
 
 
 def test_a_stay_stating_no_rooms_asks_for_one():
-    assert stays_module.asked_rooms(request(stay(rooms=None), item=2).wanted) == 1
-    assert stays_module.asked_rooms(request(stay(rooms=3), item=2).wanted) == 3
+    assert stays_module.asked_rooms(request(stay(rooms=None)).wanted) == 1
+    assert stays_module.asked_rooms(request(stay(rooms=3)).wanted) == 3
 
 
 async def test_a_stay_stating_no_rooms_is_searched_with_one_and_its_note_says_no_rooms_raised(
@@ -333,7 +335,7 @@ async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_t
     text = render("translate_stays", **asked)
     assert "write no predicate and no order key from it" in text  # a budget is no filter
     assert "is LOW: the later step is shown that it matters less." in text
-    assert "nonstop if we can" in text  # the preferences text, as composed by booking
+    assert "nonstop if we can" in text  # the wishes, as the Planner renders them
 
 
 async def test_each_amenity_found_is_a_field_of_yes_or_no_and_a_wish_for_it_an_exact_predicate(
@@ -373,7 +375,7 @@ async def test_each_amenity_found_is_a_field_of_yes_or_no_and_a_wish_for_it_an_e
 
 def test_an_amenity_of_no_known_words_is_a_field_named_as_the_hotels_name_it():
     offer = offer_of("Casa A", 3, 70, *ASKED).model_copy(update={"amenities": ["rooftop bar"]})
-    specialist = stays_module.Stays(request(stay(), item=2), [offer])
+    specialist = stays_module.Stays(request(stay()), [offer])
 
     (field,) = specialist.schema().named("rooftop_bar")
     assert (field.kind, field.about, field.get(offer)) == (
@@ -652,7 +654,7 @@ def test_a_dearer_hotel_of_more_stars_survives_the_many_dates_of_a_cheaper_one()
         for pair in RANGED_PAIRS
     ]
     offers += [offer_of("Dear C", 5, 200, *pair) for pair in RANGED_PAIRS]
-    specialist = stays_module.Stays(request(RANGED, item=2), offers)
+    specialist = stays_module.Stays(request(RANGED), offers)
     shortest = (date(2026, 10, 2), date(2026, 10, 4))
 
     narrowed = narrow(specialist.rows(offers), 3, Wishes(), specialist)
@@ -666,7 +668,7 @@ def test_a_dearer_hotel_of_more_stars_survives_the_many_dates_of_a_cheaper_one()
 
 
 def test_the_concerns_of_a_stay_are_the_price_the_stars_the_dates_the_nights_and_the_flexibility():
-    asked = request(RANGED, item=2)
+    asked = request(RANGED)
     offer = HotelOffer(
         offer_id="x",
         supplier="Hotel Reservation System",
@@ -730,7 +732,7 @@ def test_the_concerns_of_a_stay_are_the_price_the_stars_the_dates_the_nights_and
 
 def test_a_predicate_tests_the_whole_stay_and_an_order_key_on_the_lowest_total_or_the_most_stars_repeats_a_concern():
     offers = [offer_of("Casa A", 3, 70, *ASKED)]
-    specialist = stays_module.Stays(request(stay(), item=2), offers)
+    specialist = stays_module.Stays(request(stay()), offers)
     written = translated(
         soft=[liking("four stars", "normal", predicate("stars", ">=", "4"))],
         order=[
@@ -751,7 +753,6 @@ def test_a_stay_of_the_nights_asked_for_comes_before_a_shorter_or_a_longer_one_a
         stay(
             check_out="2026-10-05", latest_check_out="2026-10-06", earliest_check_out="2026-10-04"
         ),
-        item=2,
     )
     # 3, 4, 5 nights
     offers = [
@@ -773,7 +774,7 @@ def test_a_stay_of_the_nights_asked_for_comes_before_a_shorter_or_a_longer_one_a
 
 
 def test_the_general_value_weighs_the_price_a_night_the_days_moved_the_nights_and_the_stars_and_leaves_out_what_is_dismissed():
-    asked = request(RANGED, item=2)
+    asked = request(RANGED)
     offer = HotelOffer(
         offer_id="x",
         supplier="Hotel Reservation System",
@@ -907,7 +908,7 @@ async def test_every_alternative_carries_its_offer_as_quoted(model, airline, hot
 # The plan's places after the rows shown, filled for variety
 
 FILLED = (
-    "Then, for Booking, up to the plan's {places} alternatives: "
+    "Then, up to the plan's {places} alternatives: "
     "one stay for each hotel and pair of dates not yet among those above, "
     "the two taking turns{fit}, then the next stays; "
     "each the most balanced of those left on price, stars, dates, nights, "
@@ -918,7 +919,7 @@ FILLED = (
 def test_a_rate_plan_in_two_kinds_of_room_is_two_variants_the_second_named_with_its_room():
     double = offer_of("Casa A", 3, 70, *ASKED)
     twin = offer_of("Casa A", 3, 80, *ASKED).model_copy(update={"offer_id": "twin", "room": "twin"})
-    specialist = stays_module.Stays(request(stay(), item=2), [double, twin])
+    specialist = stays_module.Stays(request(stay()), [double, twin])
 
     (row,) = specialist.rows([twin, double])
 
@@ -945,7 +946,7 @@ def test_a_rate_plan_whose_terms_differ_by_hotel_is_listed_once_for_each_hotel_o
 
 def test_the_axes_of_variety_are_the_hotel_and_the_pair_of_dates_and_a_near_copy_shares_both():
     offer = offer_of("Casa A", 3, 70, *ASKED)
-    specialist = stays_module.Stays(request(stay(), item=2), [offer])
+    specialist = stays_module.Stays(request(stay()), [offer])
 
     assert specialist.variety(offer) == [{"Casa A"}, {ASKED}]
     # another rate plan, at any price
@@ -979,7 +980,9 @@ async def test_the_places_after_the_stays_shown_are_filled_with_the_other_hotels
 
     plan = await planned_stay(graph(model, airline, hotels, rank_rows=5), RANGED)
 
-    assert "for Booking" not in (every_row_shown.note or "")
+    opening = next(Formatter().parse(notes.STAYS_FILLED))[0]
+    assert opening not in (every_row_shown.note or "")
+    assert opening in plan.note  # where the sentence is due
     shown = [
         (line.split(" | ")[2].split(" ")[0], line.split(" | ")[1])
         for line in model.asked[-1][1]["lines"].splitlines()

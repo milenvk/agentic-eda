@@ -105,8 +105,11 @@ from pathlib import Path
 from typing import Self
 
 import uvicorn
-from agentic_eda import connect
+from agentic_eda import connect, eda
+from pydantic import ValidationError
 from agentic_eda.activator import Activator
+from agentic_eda.broker import WireEvent
+from agentic_eda.contracts import data_of, render_key
 from agentic_eda.envelope import ContextAttributes
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
@@ -145,6 +148,7 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
+from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
 RUNS = Path(__file__).with_name("runs")
@@ -185,8 +189,11 @@ def requests_of(case: Case) -> list[dict]:
     if case.group in READ_ALONE:
         return []
     trip = _read(case)
-    first = {a.item: _dumped(a.request) for a in trip.request_planning(ids=_afresh(trip))}
-    lines = [{"case": case.id, "revision": 1, "request": r} for r in first.values()]
+    asked = trip.request_planning(ids=_afresh(trip))
+    first = {a.item: _event(trip, a.item, a.request_id, a.request) for a in asked}
+    lines = [
+        {"case": case.id, "revision": 1, "item": item, "event": e} for item, e in first.items()
+    ]
     changes = _changes(case)
     if not changes:
         return lines
@@ -194,10 +201,10 @@ def requests_of(case: Case) -> list[dict]:
         _change(trip, change)
     lapsed = case.reopened is not None and case.reopened.lapsed
     for place, item in enumerate(trip.open_items(), 1):
-        request = _composed(trip, item, place)
-        asked = first.get(item)
-        if lapsed or asked is None or _asking(asked) != _asking(request):
-            lines.append({"case": case.id, "revision": 2, "request": request})
+        event = _composed(trip, item, place)
+        earlier = first.get(item)
+        if lapsed or earlier is None or _asking(earlier) != _asking(event):
+            lines.append({"case": case.id, "revision": 2, "item": item, "event": event})
     return lines
 
 
@@ -267,24 +274,27 @@ def _listed(wish) -> tuple:
 def _afresh(trip: Trip):
     """The ids of a trip planned afresh, numbered from 1 in the order of its requests, as
     `_composed` numbers them and the Planner's recorded answers are keyed."""
-    return lambda drafts: [f"{trip.trip_id}-{place}" for place in range(1, len(drafts) + 1)]
+    return lambda requests: [f"{trip.trip_id}-{place}" for place in range(1, len(requests) + 1)]
 
 
 def _composed(trip: Trip, item: int, place: int) -> dict:
     """An item's plan request composed from its brief in force, numbered as on a trip planned
     afresh, as the Planner's recorded answers are keyed."""
-    request = PlanRequested(
-        trip_id=trip.trip_id,
-        item=item,
-        request_id=f"{trip.trip_id}-{place}",
-        reason=None,
-        **trip.brief(item).model_dump(),
-    )
-    return _dumped(request)
+    request = PlanRequested(reason=None, **trip.brief(item).model_dump())
+    return _event(trip, item, f"{trip.trip_id}-{place}", request)
 
 
-def _dumped(request: PlanRequested) -> dict:
-    return request.model_dump(mode="json", exclude={"attributes_"})
+def _event(trip: Trip, item: int, request_id: str, request: PlanRequested) -> dict:
+    """A plan request as its event, as Booking publishes it: under its id, about its trip, in
+    the lane of the trip and its item, with its data."""
+    return WireEvent(
+        id=request_id,
+        type=PLAN_REQUESTED,
+        source="BookingAgent",
+        subject=str(trip.trip_id),
+        partitionkey=render_key((trip.trip_id, item)),
+        data=data_of(request),
+    ).model_dump(mode="json", exclude_none=True)
 
 
 # The attributes of a request opened, and of a change made, with no broker: any time before the
@@ -300,11 +310,11 @@ _CHANGED = ContextAttributes(
 )
 
 
-def _asking(request: dict) -> tuple:
-    return tuple(json.dumps(request[k], sort_keys=True) for k in _ASKED)
+def _asking(event: dict) -> tuple:
+    return tuple(json.dumps(event["data"][k], sort_keys=True) for k in _ASKED)
 
 
-_ASKED = ("wanted", "adults", "children", "price", "preferences")
+_ASKED = ("wanted", "adults", "children", "price", "wishes")
 
 
 def _requested(requirements, words: str, written_by: int | None = None) -> TripRequested:
@@ -342,15 +352,20 @@ class Recorded:
 
 
 def read_plans(path: Path) -> dict[tuple[str, int, int], Recorded]:
-    """The recorded plans, by case, revision and item."""
+    """The recorded plans, by case, revision and item. A plan of an earlier build, refused by
+    its reading class, stops the run with the file's name: no record is reused across the
+    change of its shape."""
     found = {}
     for line in path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
         record = json.loads(line)
-        found[(record["case"], record["revision"], record["item"])] = Recorded(
-            PlanProposed.model_validate(record["plan"]), datetime.fromisoformat(record["made_at"])
-        )
+        try:
+            plan = PlanProposed.model_validate(record["plan"])
+        except ValidationError as refused:
+            sys.exit(f"{path}: a plan of an earlier shape, so write the plans again:\n{refused}")
+        key = (record["case"], record["revision"], record["item"])
+        found[key] = Recorded(plan, datetime.fromisoformat(record["made_at"]))
     return found
 
 
@@ -547,7 +562,7 @@ class _System:
 
     async def trip(self) -> Trip:
         state, _ = await self.journal.state_store.load(1)
-        return Trip.model_validate(state)
+        return eda.read_tolerantly(Trip, state)
 
 
 @contextmanager
@@ -589,7 +604,7 @@ class _Planning:
     revision: int = 1
     gone: dict[int, tuple] = field(default_factory=dict)
     handed: dict[int, list] = field(default_factory=dict)  # the alternatives in force, by item
-    asked: list[PlanRequested] = field(default_factory=list)
+    asked: list[tuple[int, PlanRequested]] = field(default_factory=list)  # by item, in order
     reported: set[str] = field(default_factory=set)  # the answers' ids already returned
     # The item of a request, by its key, whole, among the keys of the case's items on trip 1.
     item_of: Callable[[PlanRequested], int] = field(init=False)
@@ -611,7 +626,7 @@ class _Planning:
         """The stand-in's alternatives for a request: its item's plan at the run's clock, the
         item found by the request's key."""
         item = self.item_of(request)
-        self.asked.append(request)
+        self.asked.append((item, request))
         alternatives = self.plan(item, at)
         self.handed[item] = alternatives
         return alternatives
@@ -809,7 +824,7 @@ async def _judged(system, planning, model, case, earlier) -> tuple[list[str], Tr
 def _after_code(trip: Trip, request: TripChangeRequested, at: datetime) -> Trip:
     """A copy of the Trip with the change's steps of code made, its merge still due where one
     is: the wishes in force as the merge turn is shown them."""
-    copy = Trip.model_validate(trip.model_dump(mode="json"))
+    copy = eda.read_tolerantly(Trip, trip.model_dump(mode="json"))
     attributes = _CHANGED.model_copy(update={"time": at})
     copy.change(request.model_copy(update={"attributes_": attributes}))
     return copy
@@ -913,10 +928,10 @@ def _reading(case: Case, trip: Trip, planning: _Planning) -> dict:
     if case.group not in READ_ALONE:
         reference = {}
         for line in requests_of(case):
-            item, preferences = line["request"]["item"], line["request"]["preferences"]
-            reference.setdefault(item, []).append(preferences)
+            reference.setdefault(line["item"], []).append(line["event"]["data"]["wishes"])
         otherwise = any(
-            request.preferences not in reference.get(request.item, []) for request in planning.asked
+            data_of(request)["wishes"] not in reference.get(item, [])
+            for item, request in planning.asked
         )
     return {"scope": wishes, **verdicts, "planned_otherwise": otherwise}
 

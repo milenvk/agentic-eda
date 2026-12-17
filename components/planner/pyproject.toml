@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "planner"
 version = "0.1.0"
-description = "The Planner agent: a LangGraph graph planning one item of a trip per request, routed to a flights or a stays specialist, hosted by a FastAPI app with the agent activator attached."
+description = "The Planner agent: a LangGraph graph planning one item per request, routed to a flights or a stays specialist, hosted by a FastAPI app with the agent activator attached."
 requires-python = ">=3.13"
 # The two libraries in lib/ are installed alongside this package; see Dockerfile.
 dependencies = [

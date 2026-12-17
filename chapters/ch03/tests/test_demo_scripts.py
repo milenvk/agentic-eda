@@ -42,6 +42,7 @@ from rejected_request import out_of_order
 from second_thoughts import LEAVING, NEW_WORDS, david_leaves, differences, new_words, without
 
 from agentic_eda.broker import WireEvent
+from agentic_eda.contracts import data_of, render_key
 from travel_agency import event_types
 from travel_agency.events.booking import (
     Budget,
@@ -88,13 +89,15 @@ class AnsweringBroker(RecordingBroker):
 
     async def publish(self, event_type, source, data, id=None, attributes=None) -> WireEvent:
         event = await super().publish(event_type, source, data, id=id, attributes=attributes)
-        for n, (answer_type, answer_data) in enumerate(self.answers.get(event_type, [])):
+        for n, (answer_type, answer_data, *more) in enumerate(self.answers.get(event_type, [])):
+            attributes = more[0] if more else {}  # a plan request's subject and key
             answer = WireEvent(
                 id=f"{event.id}-{n}",
                 type=answer_type,
                 source="BookingAgent",
                 data=answer_data(event) if callable(answer_data) else answer_data,
                 correlationid=event.correlationid,
+                **attributes,
             )
             await self.handler(answer)
         return event
@@ -173,15 +176,35 @@ def proposal(*options: dict, suggestions=()) -> ProposalReady:
 
 
 PLAN_REQUEST = {
-    "trip_id": 7,
-    "item": LISBON,
-    "request_id": "7-5",
     "wanted": {"kind": "stay", "city": "LIS", "check_in": "2027-05-13", "check_out": "2027-05-17"},
     "adults": 2,
     "children": [],
     "price": {"at_most": {"amount": usd(1000), "firm": False}},
-    "preferences": "The parties' wishes that apply to this item:\n  1. a hotel with a pool",
+    "wishes": [{"words": "a hotel with a pool", "strength": "important", "judged": "item"}],
 }
+
+
+def plan_request(trip_id: int, item: int) -> tuple[str, dict, dict]:
+    """A plan request scripted as Booking publishes it: its data built through the class, about
+    its trip, and in the lane rendered by the library for the trip and the item meant."""
+    data = data_of(PlanRequested.model_validate(PLAN_REQUEST))
+    lane = {"subject": str(trip_id), "partitionkey": render_key((trip_id, item))}
+    return event_types.PLAN_REQUESTED, data, lane
+
+
+def heard_request(id: str, trip_id: int, item: int, correlation: str) -> WireEvent:
+    """A scripted plan request as the channel hears it, in the workflow given."""
+    event_type, data, lane = plan_request(trip_id, item)
+    return WireEvent(
+        id=id, type=event_type, source="BookingAgent", data=data, correlationid=correlation, **lane
+    )
+
+
+def lanes(trip_id: int, *items: int) -> str:
+    """The lanes of a trip's plan requests for the items given, as the scripts print them."""
+    return ", ".join(render_key((trip_id, item)) for item in items)
+
+
 NO_POOL = {**STAY, "hotel": "Pátio das Andorinhas", "amenities": ["parking"]}
 
 
@@ -394,13 +417,7 @@ async def test_the_second_act_counts_the_plan_requests_following_the_change(monk
     second = first.model_copy(
         update={"proposal": 2, "proposal_reference": "4SZLCW-2", "requirements_revision": 2}
     )
-    planned = [
-        (
-            event_types.PLAN_REQUESTED,
-            {**PLAN_REQUEST, "trip_id": 1, "item": n, "request_id": f"1-{n}"},
-        )
-        for n in range(1, 6)
-    ]
+    planned = [plan_request(1, n) for n in range(1, 6)]
     broker = AnsweringBroker(
         {
             event_types.TRIP_REQUESTED: [
@@ -409,7 +426,7 @@ async def test_the_second_act_counts_the_plan_requests_following_the_change(monk
                 (event_types.PROPOSAL_READY, first.model_dump(mode="json")),
             ],
             event_types.TRIP_CHANGE_REQUESTED: [
-                (event_types.PLAN_REQUESTED, {**PLAN_REQUEST, "trip_id": 1, "request_id": "1-6"}),
+                plan_request(1, LISBON),
                 (event_types.TRIP_CHANGED, changed),
                 (event_types.PROPOSAL_READY, second.model_dump(mode="json")),
             ],
@@ -432,7 +449,7 @@ async def test_the_second_act_counts_the_plan_requests_following_the_change(monk
     (change,) = [e for e in broker.published if e.type == event_types.TRIP_CHANGE_REQUESTED]
     lisbon = change.data["requirements"]["budgets"][1]["at_most"]["amount"]
     assert Decimal(lisbon["amount"]) == LISBON_AT_MOST + 500
-    assert "1 plan request(s) after the change, for item(s) 5." in shown
+    assert f"1 plan request(s) after the change, in lane(s) {lanes(1, LISBON)}." in shown
     assert "option 1 of 4SZLCW-2 is approved" in shown
 
 
@@ -547,13 +564,7 @@ async def test_hearing_shows_the_events_on_the_way_and_returns_the_one_waited_fo
     broker = RecordingBroker()
     conversation = Conversation(broker)
     await conversation.listen()
-    planned = WireEvent(
-        id="p",
-        type=event_types.PLAN_REQUESTED,
-        source="BookingAgent",
-        data=PLAN_REQUEST,
-        correlationid=conversation.correlation_id,
-    )
+    planned = heard_request("p", 7, LISBON, conversation.correlation_id)
     ready = WireEvent(
         id="r",
         type=event_types.PROPOSAL_READY,
@@ -568,7 +579,27 @@ async def test_hearing_shows_the_events_on_the_way_and_returns_the_one_waited_fo
 
     assert heard.id == "r" and conversation.passed == [planned]
     shown = capsys.readouterr().out
-    assert shown.count("RECEIVED") == 2 and "    1. a hotel with a pool" in shown
+    assert shown.count("RECEIVED") == 2 and "    on the item: a hotel with a pool" in shown
+    assert f"The plan request in lane {render_key((7, LISBON))}:" in shown  # from the wire
+
+
+async def test_hearing_a_plan_request_with_no_lane_raises():
+    """Booking cannot publish one: the lane is read strictly, from the event heard."""
+    broker = RecordingBroker()
+    conversation = Conversation(broker)
+    await conversation.listen()
+    event_type, data, _ = plan_request(7, LISBON)
+    keyless = WireEvent(
+        id="p",
+        type=event_type,
+        source="BookingAgent",
+        data=data,
+        correlationid=conversation.correlation_id,
+    )
+    await broker.handler(keyless)
+
+    with pytest.raises(AttributeError, match="partitionkey"):
+        await conversation.hear(event_types.PROPOSAL_READY, within=1)
 
 
 async def test_hearing_nothing_within_the_limit_says_what_was_awaited_and_stops(
@@ -589,11 +620,28 @@ def test_the_wait_limits_follow_the_measured_times():
     assert TRIP_WITHIN >= 5 * 6 and PROPOSAL_WITHIN >= 3 * (12 + 37) and ANSWER_WITHIN >= 10
 
 
-def test_a_plan_request_is_shown_with_its_item_its_wishes_and_its_price_range():
-    request = PlanRequested.model_validate(PLAN_REQUEST)
-    shown = "\n".join(plan_request_lines(request))
-    assert "item 5" in shown and "  1. a hotel with a pool" in shown
-    assert "at most 1,000.00 USD, a liking" in shown
+def test_a_plan_request_is_shown_in_its_lane_with_its_wishes_and_its_price_range():
+    request = PlanRequested.model_validate(
+        {
+            **PLAN_REQUEST,
+            "wishes": [
+                {"words": "together", "strength": "nice to have", "judged": "whole"},
+                {"words": "a hotel with a pool", "strength": "must", "judged": "item"},
+            ],
+        }
+    )
+    shown = plan_request_lines(request, render_key((7, LISBON)))
+    assert shown == [
+        f"  The plan request in lane {render_key((7, LISBON))}:",
+        "    price range: at most 1,000.00 USD, a liking",
+        "    on the item: a hotel with a pool (a must)",
+        "    across the whole: together (nice to have)",
+    ]
+    bare = PlanRequested.model_validate({**PLAN_REQUEST, "price": None, "wishes": []})
+    assert plan_request_lines(bare, "a lane") == [
+        "  The plan request in lane a lane:",
+        "    no wish",
+    ]
 
 
 def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
@@ -825,22 +873,14 @@ def test_what_a_change_did_to_the_list_is_shown_wish_by_wish_by_id():
     assert differences(before, before, NAMES) == ["    The list is unchanged."]
 
 
-async def test_the_plan_requests_after_a_change_are_counted_by_item_in_order(capsys):
-    """Each plan request is keyed by its trip and its item, so the requests of one change may
-    arrive in any order: the count names their items in order all the same."""
+async def test_the_plan_requests_after_a_change_are_counted_by_lane_in_order(capsys):
+    """Each plan request is in the lane of its trip and its item, so the requests of one change
+    may arrive in any order: the count names their lanes in order all the same."""
     broker = RecordingBroker()
     conversation = Conversation(broker)
     await conversation.listen()
     for item in (5, 3, 4):
-        await broker.handler(
-            WireEvent(
-                id=f"p{item}",
-                type=event_types.PLAN_REQUESTED,
-                source="BookingAgent",
-                data={**PLAN_REQUEST, "item": item},
-                correlationid=conversation.correlation_id,
-            )
-        )
+        await broker.handler(heard_request(f"p{item}", 1, item, conversation.correlation_id))
     await broker.handler(
         WireEvent(
             id="r",
@@ -853,7 +893,28 @@ async def test_the_plan_requests_after_a_change_are_counted_by_item_in_order(cap
 
     await second_thoughts.replanned(conversation)
 
-    assert "3 plan request(s) after the change, for item(s) 3, 4, 5." in capsys.readouterr().out
+    assert (
+        f"3 plan request(s) after the change, in lane(s) {lanes(1, 3, 4, 5)}."
+        in capsys.readouterr().out
+    )
+
+
+async def test_with_no_plan_request_after_a_change_the_count_says_none(capsys):
+    broker = RecordingBroker()
+    conversation = Conversation(broker)
+    await conversation.listen()
+    ready = WireEvent(
+        id="r",
+        type=event_types.PROPOSAL_READY,
+        source="BookingAgent",
+        data=proposal(option(1)).model_dump(mode="json"),
+        correlationid=conversation.correlation_id,
+    )
+    await broker.handler(ready)
+
+    await second_thoughts.replanned(conversation)
+
+    assert "0 plan request(s) after the change, in lane(s) none." in capsys.readouterr().out
 
 
 async def test_the_fifth_act_sends_annas_words_then_davids_leaving_and_shows_what_each_did(
@@ -873,9 +934,7 @@ async def test_the_fifth_act_sends_annas_words_then_davids_leaving_and_shows_wha
         return changed
 
     def planned(*items: int) -> list:
-        return [
-            (event_types.PLAN_REQUESTED, {**PLAN_REQUEST, "trip_id": 1, "item": n}) for n in items
-        ]
+        return [plan_request(1, n) for n in items]
 
     first = proposal(option(1))
     later = [
@@ -936,11 +995,11 @@ async def test_the_fifth_act_sends_annas_words_then_davids_leaving_and_shows_wha
     assert f'Anna writes: "{NEW_WORDS}"' in shown
     assert shown.count("The wishes in force before the change:") == 2
     assert "    w1 is no longer in force" in shown
-    assert "2 plan request(s) after the change, for item(s) 1, 3." in shown
+    assert f"2 plan request(s) after the change, in lane(s) {lanes(1, 1, 3)}." in shown
     assert (
         "    w2 is no longer in force\n    w3 is now asked by Anna\n    w4 is now asked by Anna"
         in (shown)
     )
     assert "No model was asked" in shown
-    assert "3 plan request(s) after the change, for item(s) 3, 4, 5." in shown
+    assert f"3 plan request(s) after the change, in lane(s) {lanes(1, 3, 4, 5)}." in shown
     assert "option 1 of 4SZLCW-3 is approved" in shown

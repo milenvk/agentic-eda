@@ -45,6 +45,7 @@ import web_chat
 from customer import ACTS, CAP, Conversation
 from web_chat import Heard
 
+from agentic_eda.broker import WireEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
@@ -219,6 +220,38 @@ def the_customer() -> StandInModel:
             ("Please confirm your choice", send(YES)),
         ]
     )
+
+
+# --- the events of the trip created in a run
+
+
+def heard_event(id: str, event_type: str, data: dict, **attributes) -> WireEvent:
+    return WireEvent(id=id, type=event_type, source="BookingAgent", data=data, correlationid="m-1", **attributes)  # fmt: skip
+
+
+def test_the_trips_events_are_planning_ones_by_their_subject_and_booking_ones_by_their_data():
+    """A planning event names its trip by its subject alone, and a booking event in its data."""
+    heard = Heard()
+    heard.started("m-1")
+    heard.events = [
+        heard_event("c", types.TRIP_CREATED, TRIP),
+        heard_event("p1", types.PLAN_REQUESTED, {}, subject="7", partitionkey="[7,1]"),
+        heard_event("p2", types.PLAN_REQUESTED, {}, subject="8", partitionkey="[8,1]"),
+        heard_event("r", types.PROPOSAL_READY, {"trip_id": 7}),
+        heard_event("r2", types.PROPOSAL_READY, {"trip_id": 8}),
+    ]
+    assert [e.id for e in heard.of_trip(types.PLAN_REQUESTED, types.PROPOSAL_READY)] == ["p1", "r"]
+
+
+def test_a_planning_event_of_the_run_with_no_subject_raises_naming_it():
+    heard = Heard()
+    heard.started("m-1")
+    heard.events = [
+        heard_event("c", types.TRIP_CREATED, TRIP),
+        heard_event("p1", types.PLAN_REQUESTED, {}, partitionkey="[7,1]"),
+    ]
+    with pytest.raises(LookupError, match=f"{types.PLAN_REQUESTED} p1"):
+        heard.of_trip(types.PLAN_REQUESTED)
 
 
 # --- the customer of Acts 1 and 2: its four endings

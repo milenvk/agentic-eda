@@ -15,7 +15,6 @@ from decimal import Decimal
 import pytest
 
 from agentic_eda.envelope import ContextAttributes
-from agentic_eda.hydration import NoHydration
 from planner.graph import build_graph
 from planner.ranking import Ranked, Ranking
 from planner.suppliers import FlightOffer, HotelOffer, Itinerary, TooFewRooms
@@ -24,11 +23,10 @@ from travel_agency.events.planning import FlightSegment, Money, PlanRequested
 
 SOON = datetime.now(UTC) + timedelta(hours=2)
 GONE = datetime.now(UTC) - timedelta(hours=1)  # the end of an offer's validity, already past
-WISHES = (
-    "The parties' wishes that apply to this item:\n  1. nonstop if we can\n\n"
-    "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-    "  1. quiet"
-)
+WISHES = [
+    {"words": "nonstop if we can", "strength": "important", "judged": "item"},
+    {"words": "quiet", "strength": "important", "judged": "whole"},
+]
 
 
 def usd(amount) -> Money:
@@ -76,17 +74,14 @@ def price_range(at_most=None, at_least=None, firm: tuple[str, ...] = ()) -> dict
 
 
 def request(
-    wanted: dict = ROUND_TRIP, event_id: str = "req-1", price=None, item: int = 1, **changes
+    wanted: dict = ROUND_TRIP, event_id: str = "req-1", price=None, **changes
 ) -> PlanRequested:
     fields = {
-        "trip_id": 1,
-        "item": item,
-        "request_id": f"1-{item}",
         "wanted": wanted,
         "adults": 2,
         "children": [],
         "price": price,
-        "preferences": WISHES,
+        "wishes": WISHES,
         "attributes_": ContextAttributes(
             id=event_id, type="planning.PlanRequested", source="RequestTripScript"
         ),
@@ -500,9 +495,7 @@ def ranked_stay(code: str, rate_plan: str = "NONREF", gives_up: str = "") -> Pic
 def graph(model, airline, hotels, rank_rows: int | None = None):
     """The Planner's graph on the fakes; `rank_rows` None reads PLANNER_RANK_ROWS, 60 where
     unset, as the Planner does."""
-    return build_graph(
-        ask=model, airline=airline, hotels=hotels, hydration=NoHydration(), rank_rows=rank_rows
-    )
+    return build_graph(ask=model, airline=airline, hotels=hotels, rank_rows=rank_rows)
 
 
 async def planned(compiled, asked: PlanRequested, thread: str = "[1,1]"):

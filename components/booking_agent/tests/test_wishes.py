@@ -30,11 +30,17 @@ from travel_agency.events.booking import (
     WholeTrip,
     Wish,
 )
-from trips import NOW, answer_all, answer_with, change_requested, ids, requested, selected
-
-APPLYING = "The parties' wishes that apply to this item:"
-NONE_APPLIES = "No wish of the parties applies to this item."
-ACROSS = "The parties' wishes that are judged across the whole trip, not on one item alone:"
+from trips import (
+    NOW,
+    answer_all,
+    answer_with,
+    change_requested,
+    ids,
+    judged_across,
+    judged_on_item,
+    requested,
+    selected,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -190,10 +196,10 @@ def test_a_wish_read_with_blank_words_is_refused_and_no_id_is_used_up():
     assert trip.wishes_read == 1
 
 
-def test_a_scope_of_no_wish_is_accepted_and_every_brief_says_none_applies():
+def test_a_scope_of_no_wish_is_accepted_and_every_brief_holds_no_wish():
     trip = scoped(FIVE, words="We are easy.")
     assert trip.revision.wishes == [] and trip.wishes_read == 0
-    assert {r.request.preferences for r in trip.request_planning(ids=ids)} == {NONE_APPLIES}
+    assert [r.request.wishes for r in trip.request_planning(ids=ids)] == [[]] * len(FIVE.items)
 
 
 def test_the_fallback_reads_the_whole_text_as_one_wish_of_every_party_across_the_trip():
@@ -203,8 +209,8 @@ def test_the_fallback_reads_the_whole_text_as_one_wish_of_every_party_across_the
     trip.scope_unanswered()
     assert trip.revision.wishes == [across("w1", words, [ANNA, DAVID])]
     assert trip.wishes_read == 1
-    texts = {each.request.preferences for each in trip.request_planning(ids=ids)}
-    assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {words}"}
+    wishes = [each.request.wishes for each in trip.request_planning(ids=ids)]
+    assert wishes == [[judged_across(words)]] * len(FIVE.items)
 
 
 def test_the_words_are_stored_without_the_spaces_at_their_ends_where_they_enter():
@@ -217,8 +223,9 @@ def test_the_words_are_stored_without_the_spaces_at_their_ends_where_they_enter(
     assert trip.merging.words == "and a pool, please."
     trip.merge_unanswered()
     assert [w.words for w in trip.revision.wishes] == ["a quiet hotel", "and a pool, please."]
-    texts = {each.request.preferences for each in trip.request_planning(ids=ids)}
-    assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. a quiet hotel\n  2. and a pool, please."}
+    wishes = [each.request.wishes for each in trip.request_planning(ids=ids)]
+    both = [judged_across("a quiet hotel"), judged_across("and a pool, please.")]
+    assert wishes == [both] * len(FIVE.items)
 
 
 def test_the_fallbacks_read_the_stored_words_as_they_are():
@@ -611,8 +618,7 @@ def test_d3_an_item_new_with_no_words_and_no_wish_on_items_is_not_due_and_the_tr
     added = FIVE.model_copy(update={"items": [*FIVE.items, stay(6, [P(ANNA)], 17, 19)]})
     accepted(trip, added)
     assert not trip.merge_due
-    brief = trip.brief(6).preferences
-    assert brief == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. the two of us together"
+    assert trip.brief(6).wishes == [judged_across("the two of us together")]
 
 
 def test_d2_d3_a_wish_on_items_gone_with_its_removed_party_calls_for_no_merge_on_a_new_item():
@@ -777,10 +783,8 @@ def test_the_merges_fallback_with_no_new_words_leaves_the_wishes_as_code_left_th
 
 def test_each_items_brief_holds_the_words_of_the_wishes_applying_to_it():
     trip = scoped(FIVE, ANNA_NONSTOP, QUIET, TOGETHER)
-    texts = {each.item: each.request.preferences for each in trip.request_planning(ids=ids)}
-    assert texts[1] == (
-        f"{APPLYING}\n  1. Anna only flies nonstop (a must)\n\n{ACROSS}\n"
-        "  1. the two of us together"
-    )
-    assert texts[2] == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. the two of us together"
-    assert texts[4] == f"{APPLYING}\n  1. a quiet hotel\n\n{ACROSS}\n  1. the two of us together"
+    wishes = {each.item: each.request.wishes for each in trip.request_planning(ids=ids)}
+    together = judged_across("the two of us together")
+    assert wishes[1] == [judged_on_item("Anna only flies nonstop", "must"), together]
+    assert wishes[2] == [together]
+    assert wishes[4] == [judged_on_item("a quiet hotel"), together]

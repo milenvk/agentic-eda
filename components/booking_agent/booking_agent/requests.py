@@ -1,12 +1,9 @@
 """The Trip's state written as a model or the Planner reads it.
 
-An item's preferences text is composed by code from the template `item_wishes`, so that no
-word of instruction is in code. The template holds five paragraphs, in this order: the heading
-of the wishes applying to the item, the sentence that none applies, the heading of the wishes
-judged across the whole trip, and the two lines of a wish's words with the label of its
-strength, a must and a nice to have. The text holds the first, with the wishes numbered, or
-else the second; then, when there are any, the third, with those wishes numbered. A wish of
-ordinary strength is its words alone, and a must or a nice to have is written in its line.
+The module composes no text for planning: a plan request carries its wishes as fields, and
+`planning_wish` maps a wish of the Trip's to planning's by an exhaustive match, a wish on items
+judged on the item and a wish on the trip across the whole. The Planner writes them for its own
+model.
 
 The three requests of the Booking agent's model are written here too, each by rendering its
 prompt file with values formatted by code: `scope_request` for the scoping turn,
@@ -25,6 +22,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING
 
 from travel_agency.events.booking import Budget, Party, Pick, TripItem, TripRequirements, Wish
+from travel_agency.events import planning
 from travel_agency.events.planning import (
     Alternative,
     Fare,
@@ -38,7 +36,7 @@ from travel_agency.events.planning import (
 
 from .catalogue import CAP, Catalogue, Computed, EarlierPick, Shown, cut_words
 from .pricing import BudgetSum, choice_of, fare_code, offer_ids
-from .prompts import render, text
+from .prompts import render
 from .requirements import (
     budget_name,
     budget_on,
@@ -54,21 +52,19 @@ if TYPE_CHECKING:
     from .trip import Trip
 
 
-def item_preferences(applying: Sequence[Wish], across: Sequence[Wish]) -> str:
-    """An item's preferences text: the wishes applying to it, in their recorded wording and
-    order, then the wishes judged across the whole trip, each with the label of its strength
-    where it is a must or a nice to have."""
-    heading, none_applies, trip_wide, must, nice = text("item_wishes").strip().split("\n\n")
-    labelled = {"must": must, "important": "{wish}", "nice to have": nice}
-
-    def numbered(wishes: Sequence[Wish]) -> str:
-        lines = [labelled[wish.strength].format(wish=wish.words) for wish in wishes]
-        return "\n".join(f"  {number}. {line}" for number, line in enumerate(lines, 1))
-
-    parts = [heading.format(applying=numbered(applying)) if applying else none_applies]
-    if across:
-        parts.append(trip_wide.format(across=numbered(across)))
-    return "\n\n".join(parts)
+def planning_wish(wish: Wish) -> planning.Wish:
+    """A wish of the Trip's as planning reads it: its words, its strength, and where it is
+    judged, on the item for a wish on items and across the whole for a wish on the trip.
+    Planning declares its own strengths, so a strength of the Trip's unknown to planning is
+    refused there."""
+    match wish.applies_to.kind:
+        case "items":
+            judged = "item"
+        case "trip":
+            judged = "whole"
+        case other:
+            raise ValueError(f"a wish on {other} has no place of judging in planning")
+    return planning.Wish(words=wish.words, strength=wish.strength, judged=judged)
 
 
 def proposing_cap() -> int:

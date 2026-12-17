@@ -26,6 +26,7 @@ from agentic_eda.connect import event_broker  # noqa: E402
 from agentic_eda.publishing import publish_fact  # noqa: E402
 from customer_channel import LISBON, TO_THE_CUSTOMER  # noqa: E402
 from second_thoughts import NEW_WORDS  # noqa: E402
+from travel_agency import event_types  # noqa: E402
 
 SCRIPTED_LLM = os.environ["SCRIPTED_LLM_URL"]
 PATIENCE = 90  # seconds to wait for one event
@@ -44,10 +45,10 @@ def calls(model: str, contains: list[str], tool: str, arguments: dict, **rule) -
 # soft requirement and no order, and a ranking naming no row: code's own order stands, and the
 # plan says the rows were not ranked.
 NO_TRANSLATION = {"hard": [], "soft": [], "order": [], "does_not_matter": []}
-TRANSLATE_FLIGHTS = "You prepare one item of a trip for a travel agency: flights"
-TRANSLATE_STAYS = "You prepare one item of a trip for a travel agency: a hotel stay"
-RANK_FLIGHTS = "You plan one item of a trip for a travel agency: flights"
-RANK_STAYS = "You plan one item of a trip for a travel agency: a hotel stay"
+TRANSLATE_FLIGHTS = "You prepare one item for a travel agency: flights"
+TRANSLATE_STAYS = "You prepare one item for a travel agency: a hotel stay"
+RANK_FLIGHTS = "You plan one item for a travel agency: flights"
+RANK_STAYS = "You plan one item for a travel agency: a hotel stay"
 
 
 def planner(translation_seconds: float = 0) -> list[dict]:
@@ -306,8 +307,16 @@ def last_heard(channel, event_type: str) -> WireEvent:
     return heard[-1]
 
 
+PLANNING = {event_types.PLAN_REQUESTED, event_types.PLAN_PROPOSED}  # the types naming no trip
+
+
 def of_trip(trip_id: int, event_type: str) -> list[dict]:
-    """The events of a type about one trip in the audit record, in the order recorded."""
-    return [
-        e for e in audit_record() if e["type"] == event_type and e["data"].get("trip_id") == trip_id
-    ]
+    """The events of a type about one trip in the audit record, in the order recorded.
+
+    A planning event names its trip by its `subject`, a subject being its publisher's, and
+    Booking is the one requester of planning here, so the subject of a planning event is a
+    trip's id. A booking event names it in its data. Each is read strictly: an event of the
+    type with no such attribute or field raises."""
+    if event_type in PLANNING:
+        return [e for e in audit_record() if e["type"] == event_type and e["subject"] == str(trip_id)]  # fmt: skip
+    return [e for e in audit_record() if e["type"] == event_type and e["data"]["trip_id"] == trip_id]  # fmt: skip

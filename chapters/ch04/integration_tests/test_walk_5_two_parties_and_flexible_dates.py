@@ -17,7 +17,7 @@ from decimal import Decimal
 
 import days
 import pytest
-from records import events, exchange, of_trip, told, waited
+from records import events, exchange, lanes, of_trip, told, waited
 from scripted import (
     BOOKING,
     PLANNER,
@@ -39,6 +39,7 @@ from scripted import (
 )
 from walks import ANNA, DAVID, Walk5, fares, week_of_walk_5
 
+from agentic_eda.contracts import render_key
 from travel_agency import event_types as types
 
 pytestmark = pytest.mark.walks
@@ -57,27 +58,31 @@ def cheapest(found: list[tuple[str, Decimal]]) -> tuple[str, Decimal] | None:
     return min(found, key=lambda fare: fare[1], default=None)
 
 
-def cheapest_leaving(plan: dict, on: date) -> tuple[str, Decimal] | None:
+def cheapest_leaving(item: int, plan: dict, on: date) -> tuple[str, Decimal] | None:
     """The cheapest fare of a plan of flights, its first journey departing on the day given."""
-    return cheapest([(code, total) for code, total, a in fares(plan) if departs(a) == on])
+    return cheapest([(code, total) for code, total, a in fares(item, plan) if departs(a) == on])
 
 
-def cheapest_stay(plan: dict, check_in: date, check_out: date) -> tuple[str, Decimal] | None:
+def cheapest_stay(item: int, plan: dict, check_in: date, check_out: date) -> tuple[str, Decimal] | None:  # fmt: skip
     """The cheapest fare of a plan of a stay on the dates given."""
     dated = (check_in.isoformat(), check_out.isoformat())
     return cheapest(
         [
             (code, total)
-            for code, total, a in fares(plan)
+            for code, total, a in fares(item, plan)
             if (a["offered"]["check_in"], a["offered"]["check_out"]) == dated
         ]
     )
 
 
 def plan_of(trip_id: int, item: int) -> dict:
+    """The plan of an item, waited for: the plan in the lane of the trip and the item, its key
+    compared whole with the key rendered for them."""
+    lane = render_key((trip_id, item))
+
     def found():
         each = of_trip(trip_id, types.PLAN_PROPOSED)
-        each = [e["data"] for e in each if e["data"]["item"] == item]
+        each = [e["data"] for e in each if e["partitionkey"] == lane]
         return each[0] if each else None
 
     return waited(found, f"the plan of item {item} of trip {trip_id}")
@@ -120,10 +125,13 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     # The cheapest on the dates asked for, and the cheapest on another day of David's window:
     # a day later, the stay is the same; a day earlier, it checks in with him, a night sooner.
     # Each is code's own combination of those items, so the catalogue shows its fares.
-    asked = [cheapest_leaving(davids, walk.asked), cheapest_stay(stay, walk.asked, walk.home)]
+    asked = [cheapest_leaving(2, davids, walk.asked), cheapest_stay(3, stay, walk.asked, walk.home)]
     others = [
-        [cheapest_leaving(davids, walk.later), cheapest_stay(stay, walk.asked, walk.home)],
-        [cheapest_leaving(davids, walk.earlier), cheapest_stay(stay, walk.earlier, walk.home)],
+        [cheapest_leaving(2, davids, walk.later), cheapest_stay(3, stay, walk.asked, walk.home)],
+        [
+            cheapest_leaving(2, davids, walk.earlier),
+            cheapest_stay(3, stay, walk.earlier, walk.home),
+        ],
     ]
     assert None not in asked, asked
     other = min(
@@ -152,16 +160,15 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     planned = of_trip(trip_id, types.PLAN_REQUESTED)
     # No second planning round: its requests would be answered before the proposing turn, so
     # none can still be in flight once the proposal is told.
-    assert sorted(e["data"]["item"] for e in planned) == [1, 2, 3]
+    assert sorted(e["partitionkey"] for e in planned) == lanes(trip_id, 1, 2, 3)
     assert {e["causationid"] for e in planned} == {requested["id"]} == {created["causationid"]}
     assert [(w["words"], w["asked_by"]) for w in created["data"]["wishes"]] == [
         (AISLE, [ANNA]),
         (RIVER, [ANNA, DAVID]),
     ]
-    briefs = {e["data"]["item"]: e["data"]["preferences"] for e in planned}
-    assert AISLE in briefs[1] and RIVER not in briefs[1]
-    assert AISLE not in briefs[2] and RIVER not in briefs[2]
-    assert RIVER in briefs[3] and AISLE not in briefs[3]
+    # The wishes of each request under its key, against those expected under the rendered keys.
+    briefs = {e["partitionkey"]: [w["words"] for w in e["data"]["wishes"]] for e in planned}
+    assert briefs == {render_key((trip_id, 1)): [AISLE], render_key((trip_id, 2)): [], render_key((trip_id, 3)): [RIVER]}  # fmt: skip
     # The proposing request holds code's two combinations, on the dates asked for and on any.
     (request,) = holding(BOOKING, PROPOSING)
     sent = "\n".join(str(m.get("content")) for m in request["messages"])
@@ -171,7 +178,7 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     assert on_dates != any_day  # a cheaper day than the one asked for
     for code in [*on_dates, *any_day]:
         assert re.search(rf"^    {code}: ", sent, re.M), code  # every fare of both is shown
-    by_code = {code: alternative for code, _, alternative in fares(davids)}
+    by_code = {code: alternative for code, _, alternative in fares(2, davids)}
     (davids_on_dates,) = [c for c in on_dates if c.startswith("2-")]
     (davids_any_day,) = [c for c in any_day if c.startswith("2-")]
     assert departs(by_code[davids_on_dates]) == walk.asked

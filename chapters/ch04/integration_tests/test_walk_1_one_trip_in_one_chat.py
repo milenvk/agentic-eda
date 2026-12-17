@@ -12,8 +12,9 @@ second, so each plan needs two alternatives or more, a premise read on the trips
 
 import days
 import pytest
+import records
 from conftest import ANNA_ID
-from records import events, exchange, messages_of, of_trip, told
+from records import events, exchange, lanes, messages_of, of_trip, told
 from scripted import (
     FRONT_DESK,
     answered,
@@ -64,7 +65,7 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     assert created["partitionkey"] == str(trip_id)
     # One plan request an item, caused by the request and published with the trip.
     planned = of_trip(trip_id, types.PLAN_REQUESTED)
-    assert sorted(e["data"]["item"] for e in planned) == [1, 2]
+    assert sorted(e["partitionkey"] for e in planned) == lanes(trip_id, 1, 2)
     assert {e["causationid"] for e in planned} == {requested["id"]}
     assert first["data"]["proposal_reference"] == f"{ref}-1"
 
@@ -91,7 +92,7 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     (trip_changed,) = of_trip(trip_id, types.TRIP_CHANGED)
     assert trip_changed["data"]["requirements_revision"] == 2
     replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
-    assert [e["data"]["item"] for e in replanned] == [1]
+    assert [e["partitionkey"] for e in replanned] == lanes(trip_id, 1)
     assert changed.fact(types.PROPOSAL_READY)["data"]["proposal_reference"] == f"{ref}-2"
 
     # Step 11: the trip read from TripsView in the turn, with no event.
@@ -183,3 +184,13 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     # Booking's model turns, one request a turn, and an answer for every request.
     assert booking_turns() == ["scope", "propose", "merge", "propose"]
     assert unanswered() == []
+
+
+def test_a_planning_event_with_no_subject_fails_the_selection_by_trip(monkeypatch):
+    """A planning event names its trip by its `subject` alone, so a record holding one with no
+    subject is an error naming the attribute, never an event of no trip."""
+    unnamed = {"id": "r1", "type": types.PLAN_REQUESTED, "data": {}}
+    monkeypatch.setattr(records, "audit_record", lambda: [unnamed])
+
+    with pytest.raises(KeyError, match="subject"):
+        of_trip(7, types.PLAN_REQUESTED)

@@ -321,7 +321,7 @@ def event(*args, order_per: str | tuple[str, ...] | Stated | None = None):
     As a function, on a class you do not own, which comes back as a subclass an agent
     still receives as an instance of its own class::
 
-        PlanRequest = event(PlanRequest, PLAN_REQUESTED, order_per=("trip_id", "item"))
+        TripChange = event(TripChange, TRIP_CHANGE_REQUESTED, order_per="trip_id")
 
     ``order_per`` names a required field holding the id of what the events are about, such
     as a trip, or a tuple of two or more such fields, such as a trip and one of its items.

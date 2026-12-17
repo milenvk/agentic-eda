@@ -9,6 +9,7 @@ a request delivered twice; and a request refused by the Trip. The fifth act is w
 from decimal import Decimal
 from uuid import uuid4
 
+import conftest
 import pytest
 from aiokafka import AIOKafkaConsumer
 from change_of_mind import raise_by, raised, reason
@@ -33,6 +34,7 @@ from conftest import (
 from customer_channel import CUSTOMER_ID, LISBON, LISBON_AT_MOST, ON_LISBON, selection, the_trip
 from rejected_request import out_of_order
 
+from agentic_eda.contracts import render_key
 from travel_agency import event_types
 from travel_agency.events.booking import ProposalReady, TripCreated
 from travel_agency.events.planning import PlanRequested
@@ -41,7 +43,6 @@ from travel_agency.reference import proposal_reference, trip_reference
 pytestmark = pytest.mark.workflow
 
 OWN_WISHES = {1: "nonstop", 2: "cheapest", 3: "nonstop", 4: "quiet", 5: "pool"}  # a word of each
-APPLYING = "The parties' wishes that apply to this item:"
 
 
 async def test_the_first_act_a_trip_of_five_items_planned_proposed_and_approved(open_channel):
@@ -56,18 +57,19 @@ async def test_the_first_act_a_trip_of_five_items_planned_proposed_and_approved(
     assert requested.partitionkey == str(CUSTOMER_ID)  # no trip yet: ordered within the customer
     assert created.partitionkey == str(trip_id)
     assert created.data["trip_reference"] == trip_reference(trip_id)
-    # One plan request an item, published together with the trip, each with its own wishes.
-    asked = [
-        PlanRequested.model_validate(e.data)
-        for e in channel.passed
-        if e.type == event_types.PLAN_REQUESTED
-    ]
-    assert sorted(request.item for request in asked) == [1, 2, 3, 4, 5]
-    for request in asked:
-        assert request.preferences.startswith(APPLYING), request.item
-        assert OWN_WISHES[request.item] in request.preferences, request.item
-        others = set(OWN_WISHES.values()) - {OWN_WISHES[request.item]}
-        assert not any(word in request.preferences for word in others), request.item
+    # One plan request an item, published together with the trip, each in the lane of its trip
+    # and its item, with its own wishes.
+    heard = [e for e in channel.passed if e.type == event_types.PLAN_REQUESTED]
+    assert sorted(e.partitionkey for e in heard) == sorted(
+        render_key((trip_id, item)) for item in OWN_WISHES
+    )  # every key once: a request heard twice fails here
+    asked = {e.partitionkey: PlanRequested.model_validate(e.data) for e in heard}
+    for item, own in OWN_WISHES.items():
+        request = asked[render_key((trip_id, item))]  # a request missing raises
+        on_the_item = [wish.words for wish in request.wishes if wish.judged == "item"]
+        assert any(own in words for words in on_the_item), item
+        others = set(OWN_WISHES.values()) - {own}
+        assert not any(word in words for words in on_the_item for word in others), item
         assert request.price is None  # the one budget covers every item, so no item's brief
     proposal = ProposalReady.model_validate(ready.data)
     assert proposal.proposal_reference == proposal_reference(trip_id, 1)
@@ -89,14 +91,14 @@ async def test_the_first_act_a_trip_of_five_items_planned_proposed_and_approved(
     assert unanswered() == []  # a scripted answer for every request of every component
 
 
-def code_of(plan: dict, hotel: str, total: Decimal) -> tuple[str, str]:
-    """The code of a hotel's alternative in a plan, and the letter of its fare at this total, as
-    the proposing request names them."""
+def code_of(item: int, plan: dict, hotel: str, total: Decimal) -> tuple[str, str]:
+    """The code of a hotel's alternative in the plan of the item given, and the letter of its
+    fare at this total, as the proposing request names them."""
     for place, alternative in enumerate(plan["alternatives"], 1):
         if alternative["offered"]["hotel"] == hotel:
             for letter, fare in zip("abcdefgh", alternative["fares"], strict=False):
                 if Decimal(fare["total"]["amount"]) == total:
-                    return f"{plan['item']}-{place:02d}", letter
+                    return f"{item}-{place:02d}", letter
     raise AssertionError(f"{hotel} at {total} is not in the plan")
 
 
@@ -120,18 +122,19 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
 
     await channel.say(trip)
     created = await channel.hear(event_types.TRIP_CREATED)
+    trip_id = created.data["trip_id"]
+    in_lisbons_lane = render_key((trip_id, LISBON))  # a plan is in its request's lane
     planned = await channel.hear(event_types.PLAN_PROPOSED)
-    while planned.data["item"] != LISBON:
+    while planned.partitionkey != in_lisbons_lane:
         planned = await channel.hear(event_types.PLAN_PROPOSED)
     # The proposing turn presents the cheapest hotel with a pool, as a careful model would.
     pool_total, pool_hotel = cheapest_with_a_pool(planned.data)
-    also(pool_in_lisbon(*code_of(planned.data, pool_hotel, pool_total), pool_hotel))
+    also(pool_in_lisbon(*code_of(LISBON, planned.data, pool_hotel, pool_total), pool_hotel))
     ready = await channel.hear(event_types.PROPOSAL_READY)
-    trip_id = created.data["trip_id"]
     lisbon = [
         PlanRequested.model_validate(e.data)
         for e in channel.passed
-        if e.type == event_types.PLAN_REQUESTED and e.data["item"] == LISBON
+        if e.type == event_types.PLAN_REQUESTED and e.partitionkey == in_lisbons_lane
     ]
     (request,) = lisbon
     # A budget covering one item alone is that item's price range.
@@ -173,15 +176,15 @@ async def test_the_second_act_a_raised_limit_plans_the_lisbon_hotel_alone_again(
         for e in channel.passed
         if e.type in (event_types.PLAN_REQUESTED, event_types.PROPOSAL_READY)
     ]
-    (replanned,) = [
-        PlanRequested.model_validate(e.data) for e in after if e.type == event_types.PLAN_REQUESTED
-    ]
-    assert replanned.item == LISBON
-    assert replanned.price.at_most.amount.amount == limit + by
+    (replanned,) = [e for e in after if e.type == event_types.PLAN_REQUESTED]
+    assert replanned.partitionkey == in_lisbons_lane
+    assert PlanRequested.model_validate(replanned.data).price.at_most.amount.amount == limit + by
     await recorded(again)
     await recorded(last_heard(channel, event_types.PLAN_REQUESTED))
     requested = of_trip(trip_id, event_types.PLAN_REQUESTED)
-    assert [e["data"]["item"] for e in requested if e["causationid"] == change.id] == [LISBON]
+    assert [e["partitionkey"] for e in requested if e["causationid"] == change.id] == [
+        in_lisbons_lane
+    ]
     assert len(of_trip(trip_id, event_types.PROPOSAL_READY)) == 2
     # The change asked the model to read no wish: no scoping request and no merge request.
     assert (holding(SCOPING), holding(MERGING)) == asked == (1, 0)
@@ -245,3 +248,13 @@ async def test_every_topic_has_three_partitions():
             assert consumer.partitions_for_topic(topic) == {0, 1, 2}, topic
     finally:
         await consumer.stop()
+
+
+def test_a_planning_event_with_no_subject_fails_the_selection_by_trip(monkeypatch):
+    """A planning event names its trip by its `subject` alone, so a record holding one with no
+    subject is an error naming the attribute, never an event of no trip."""
+    unnamed = {"id": "r1", "type": event_types.PLAN_REQUESTED, "data": {}}
+    monkeypatch.setattr(conftest, "audit_record", lambda: [unnamed])
+
+    with pytest.raises(KeyError, match="subject"):
+        conftest.of_trip(7, event_types.PLAN_REQUESTED)
