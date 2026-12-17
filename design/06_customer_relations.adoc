@@ -660,7 +660,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
 * **Name:** plural, because the one component reads every trip: it is a view over the `trips`
   table, and its reads return a customer's list of trips or one trip of that list. The
   Observer's `TripMemory` (ch 6, `05_data_consistency_and_state_model.adoc`) is singular,
-  because the `SemanticViewStore` holds one per trip and an activation hydrates exactly one.
+  because the `SemanticViewStore` holds one for each trip; which component reads it, and how,
+  is left open for Chapter 6.
   The two differ in source and content as well: `TripsView` reads the `Trip` aggregate's
   committed rows and returns the trip's current state (status, items, revision, proposals,
   offer validity), while a `TripMemory` is projected from events and holds the trip's history
@@ -859,7 +860,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   numbers its messages again.
 * **No lock; the version check settles the conflict:** No row lock is taken and no second fence
   exists. The `Customer`'s inputs do not share one key: the customer's messages are keyed by
-  the customer, and each fact told to the customer is keyed by its own subject. A fact may therefore
+  the customer, and each fact told to the customer is keyed by its own key (a trip's facts by the trip's
+  id), and carries a `subject` of its own (`04_implementation_design.adoc`,
+  Attributes). A fact may therefore
   commit during a model turn, and the version check refuses the turn's commit and reruns the
   turn (`FrontDesk`, Order and conflict, above), as it settles the conflict between two
   replicas from Chapter 5 (`05_data_consistency_and_state_model.adoc`, Multiple Replicas of the
@@ -974,9 +977,10 @@ types and keys.
     `FrontDesk` never loads `Customer` by a missing key. One refusal takes the value from the
     request: on an ownership mismatch `TripActionRefused` carries the requester's
     `customer_id`, since the refusal answers the requester and must not reach the trip's owner. `TripRequested` and its
-    rejection, `TripRequestRejected`, declare `order_per="customer_id"` (no trip exists yet, so
-    the customer is the subject), and one customer's requests reach `BookingAgent` one at a
-    time, in order. The Chapter 3 demo scripts,
+    rejection, `TripRequestRejected`, declare `order_per="customer_id"`: no trip exists yet, so
+    the customer's id keeps the order of the requests, and one customer's requests reach
+    `BookingAgent` one at a time, in order. The `subject` of a rejection is the id of the
+    blank trip created for the request (`04_implementation_design.adoc`, Attributes). The Chapter 3 demo scripts,
     standing in for the customer channel, state a fixed `customer_id=1` on every request.
     An edge observation written by another component copies
     `customer_id` from the Booking agent's fact it answers: `RentalCarAgent` from
@@ -2171,10 +2175,6 @@ matrix are the facts as their owning contexts publish them.
 | `EMAIL_OUTREACH_ENABLED`
 | ch 5
 | `FrontDesk` durable-record `EmailFrontDeskSent` copy alongside non-email originating channels.
-
-| `HYDRATION_ADAPTER=semantic_view`
-| ch 6
-| `FrontDesk` (`/customers/{customer_id}/narrative` `Summary(1..S)` + `seq > S`) and `PlannerAgent` (`/trips/{trip_id}/...`) read projections written by `Observer`.
 
 | `INTERRUPTING_ENABLED`
 | ch 7

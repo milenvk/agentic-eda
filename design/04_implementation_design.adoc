@@ -26,9 +26,9 @@ what any agentic event-driven application needs and what only a travel agency ne
   `key_of`, `meanings_of`), `publishing` (`publish_fact`, `derived_id`), the `StateStore`
   port (`state.py`, with `StaleVersion` and `Refused`, the exception a state's operation
   refuses with) and its PostgreSQL and in-memory adapters, the `Journal` and `StateView`
-  ports with states created with an aggregate (the Booking agent's plans), the hydration port with its
-  adapter loading nothing, the agent activator with its LangGraph, ADK, and plain-function
-  adapters, the ADK face (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
+  ports with states created with an aggregate (the Booking agent's plans), the agent
+  activator with its LangGraph, ADK, and plain-function adapters, the ADK face
+  (`agentic_eda.adk`: a state's operations as an ADK agent's tools),
   the `eda` face imported by a developer, the `console` event renderer, and `reports`, the
   receive report written by the Kafka adapter (Topic Mapping, below). Held already and first
   used by the application in ch 4: the PydanticAI adapter and context-prefix matching. Added in their
@@ -84,9 +84,8 @@ What the library reads from its surroundings is configuration, never an import: 
 broker's address (`KAFKA_BOOTSTRAP_SERVERS`), a component's name (`COMPONENT_NAME`, set in
 the component's Dockerfile), the state store's address, table, and schema (`STATE_STORE_URL`,
 `STATE_STORE_TABLE`, `STATE_STORE_SCHEMA`), the attempt cap (`MAX_ATTEMPTS`), the receive
-report (`REPORT_RECEIVED_EVENTS`, off by default), an adapter's choice
-(`HYDRATION_ADAPTER`), and from ch 13 the path of the key registry, which is the
-application's data handed to the library's verifier.
+report (`REPORT_RECEIVED_EVENTS`, off by default), and from ch 13 the path of the key
+registry, which is the application's data handed to the library's verifier.
 
 A reader building their own application takes the library and leaves the agency: they
 install `agentic-eda` from this repository
@@ -268,9 +267,11 @@ start. When `created_by` is
 non-empty, `eda.state` checks at import that every non-key field of the state class has a default,
 which is how a blank `Trip` is built from `trip_id` alone before `open` records the request on it;
 when `created_by=()` (pre-seeded `Customer` rows loaded with `read_only=False`), required fields on
-the state class are allowed. Which events create is declared, never inferred:
-`eda.state(Trip, key="trip_id", created_by=[TripRequested])`, and a consumed event that neither
-creates nor carries the key is refused at startup.
+the state class are allowed. Which events create is declared, never inferred, and so is
+where each consumed event locates the state's key:
+`eda.state(Trip, key="trip_id", key_for={PlanProposed: eda.attribute("subject")}, created_by=[TripRequested])`.
+A consumed class neither creating the state nor holding a locator of its key (a field of its
+data, or the attribute named for it in `key_for`) is refused at startup.
 
 Two companion ports in `agentic_eda` keep the agents, `TripsView`, and the channels' reads
 free of raw SQL: the `Journal` and `StateView`, both from ch 3, where the Booking agent keeps its
@@ -354,8 +355,8 @@ publish, and the version fence are what the declaration buys and nothing else do
 until a chapter's component demonstrates one, in the order they are likely to be needed:
 
 . Several `state` declarations on one component, each with its own key and `created_by`, one
-  chosen per activation by the key the event carries; an event carrying two keys is refused at
-  import.
+  chosen for each activation by the key located for the event's class, in its data or in an
+  attribute; a class located for two of the keys is refused at import.
 . A read of another state inside an activation, `eda.load(Cls, id)` returning a copy, read-only
   by construction so one writer holds.
 . A natural key: a creating event allowed to carry the key, so a state is keyed by an id an
@@ -377,14 +378,21 @@ little is passed:
 * `datacontenttype`: `application/json` unless supplied in `attributes`.
 * `specversion`: declared on `ContextAttributes` as `Literal["1.0"]` with that default, so no
   caller sets it, and an event of another spec version is rejected when it is decoded.
-* `partitionkey` is never generated from nothing and never written by hand. It is rendered
-  from the field or fields named by the class's `order_per` (The Agent Activator, below), read
-  from the event's own data by `contracts.key_of`, the rendering's only implementation; a key unique per event would be no order
-  at all. The declaration is optional: a class declaring no `order_per` is published with a
-  null key, as ch 1's events are. `publishing.publish_fact(broker, source, fact, attributes, id=None)`
-  is the one function deriving an event's type and key, and every publisher of an event
-  instance goes through it: the activator, a demo script, an edge adapter, a relay. The key
-  of an event is therefore the same whichever of them publishes it.
+* `partitionkey` is never generated from nothing. It is rendered by the library alone, from
+  the field or fields named by the class's `order_per` (The Agent Activator, below) or from the
+  values handed where the fact is published, for a class declaring `order_per=eda.stated`
+  (`order_by=`, Attributes, below), by one rule (`contracts.render_key`, shared with
+  `contracts.key_of`); it is compared whole, and never parsed, by the library or by a reader.
+  A key unique per event would be no order at all. The declaration is optional: a class
+  declaring no `order_per` is published with a null key, as ch 1's events are.
+  `publishing.publish_fact(broker, source, fact, attributes=None, id=None, *, subject=None,
+  order_by=None)` is the one function deriving an event's type, key, and `subject`, and every
+  publisher of an event instance goes through it: the activator, a demo script, an edge
+  adapter, a relay. So the same fact handed the same values has the same key whichever of
+  them publishes it. `publish_fact` takes no echo, having no cause: a publisher outside an
+  activation copying another event's key hands it whole as one value
+  (`order_by=(key,)`, published as that text), and hands a `subject` only where a reader finds
+  something by it, as Chapter 2's demo script does for the Planner's echo.
 
 === Attributes
 
@@ -399,10 +407,12 @@ in order of introduction:
 * `causationid` (ch 2): the id of the event that directly caused this one.
 * `partitionkey` (the ch 2 practical; ordering is taught in ch 5, `ch05_order_per_key`): the
   standard CloudEvents partitioning extension, on every event of a class declaring `order_per`;
-  the identity of the subject ordered within that lane: `trip_id` on booking (once a trip exists),
-  policy, and servicing facts, and on the platform's `system.LivelockDetected`; the trip and
-  the item on planning facts (`order_per=("trip_id", "item")`, rendered `[42,1]`), since a
-  plan is asked for and answered per item and the items of one trip are planned side by side;
+  the identity of what is ordered within that lane: `trip_id` on booking (once a trip exists),
+  policy, and servicing facts, and on the platform's `system.LivelockDetected`; on planning
+  facts, their classes declaring `order_per=eda.stated`, the two values handed by the Booking
+  agent, the trip's id and the item's number (`order_by=(trip_id, item)`, rendered `[42,1]`),
+  and echoed by the Planner on its answer, so the requests and answers of one item are handled
+  in order and the items of one trip are planned side by side;
   `customer_id` on customer facts and on
   `booking.TripRequested` and `booking.TripRequestRejected` (`booking.TripCreated` is the first
   event keyed by `trip_id`);
@@ -416,6 +426,58 @@ in order of introduction:
   publishes, from the agent's own configuration (Prompts as configuration, below). No consumer
   acts on them; the dead-letter tooling, the replay script, and the audit record read them.
 * `identitytoken` (ch 13): the producer's signed identity (Producer Identity, below).
+
+Of the declared context attributes, `subject` has a rule of its own: it says what an event is
+about, in its publisher's naming, and the library sets it.
+
+* *The default.* Every fact of an activation with a state carries that state's id, as text, as
+  its `subject`: the Front Desk's facts the customer's id, the Booking agent's facts the trip's
+  id. The id is the loaded state's or, on an event of a `created_by` class, the new state's, so
+  a `booking.TripRequestRejected` carries the id of the blank trip created for the refused
+  request, an id named by no other event. A fact of an agent with no state carries no `subject`
+  unless one is handed.
+* *Its publisher's.* Two publishers may name different things by the same text, so a reader
+  reads a `subject` together with `source`, never alone.
+* *Three modifiers, at two levels.* `subject=` (a text), `order_by=` (a tuple of one value or
+  more, each an `int` or a `str`, for a class declaring `order_per=eda.stated`), and `echo=`
+  (the value returned by `eda.echo(...)`, naming the attributes copied from the cause) set two
+  attributes of each fact published. Each takes the same values and the same checks at both levels. At the
+  component, `attach(..., subject=None, order_by=None, echo=None)` applies them to every fact
+  of the attachment; at the publish, `eda.activation().answer(*facts, ...)` and
+  `eda.publish(fact, ...)` apply them to the facts of that call, and `publish_fact` takes
+  `subject=` and `order_by=` alone (Generation rules, above). For each attribute of each fact
+  one precedence holds: the source named at the publish, else the source named at the
+  component, else the default (for `subject` the state's id; for `partitionkey` the fields
+  named by `order_per`, and none for a stated class, so its fact is then refused). The two
+  attributes are resolved apart, so a publish handing `subject=` keeps the component's echo of
+  `partitionkey`.
+* *The echo.* It names `subject`, `partitionkey`, or both, and nothing else: `contextpath` and
+  every other attribute are their publisher's own and are never echoed. An echo is the source
+  of its attribute at its level: a cause with no `subject` gives facts with none, and the
+  default does not step in. The Planner echoes both at its component
+  (`echo=eda.echo("subject", "partitionkey")`), so every plan carries the `subject` and the key
+  of its request, unread. The precondition: a cause with no `partitionkey`, or with one of empty
+  text, is a `PoisonPill` naming the event and the attribute wherever that key is echoed. At the
+  component it is checked at the start of every activation, after the event's data validates
+  and before the state is loaded or the agent invoked, so an event both malformed and keyless is
+  refused for its data alone; at the publish it is checked where the fact is resolved, before
+  the commit for `answer` and inside the call for `eda.publish`, after the agent has run.
+* *The refusals*, defined once for both levels: a `TypeError` from `attach`; at the publish a
+  `RejectedAnswer` before the commit, or from `publish_fact` a `TypeError` or `ValueError`
+  before the broker is called. Refused: a `subject` that is no text or is empty; an `order_by`
+  that is no tuple, is empty, or holds a `bool`, a value of another type, or an empty text as
+  its only value; an echo naming another attribute, a name twice, or nothing; one attribute
+  from two sources at one level (`subject=` with an echo of `subject`, `order_by=` with an
+  echo of `partitionkey`); a source of the key for a class not stated (at the component, where
+  any produced class but `Nothing` is not stated); modifiers with nothing to apply to (an agent producing no
+  class, a call handing `Nothing` or no fact); and a fact of a stated class with no source of
+  its key at either level. `publish_fact` also refuses `subject=` beside a `subject` in its
+  `attributes`, and a fact of a stated class without `order_by=`: a `partitionkey` in
+  `attributes` is no source.
+* *Reading the attributes.* A reader uses `subject` for what an event is about,
+  `causationid` for the request answered, and a key compared whole, as text: with another event's key, or, in a test, with
+  `render_key` of the values expected. No reader takes a value out of a key, and the library
+  holds no function doing so.
 
 == Wire Format
 
@@ -675,10 +737,12 @@ both). The Kafka adapter keeps the promise as follows.
   key gets a lane of its own. Per-key order, one at a time, to one consumer follows from those
   two facts. The lane key is the record key alone, whatever the topic, so a replica holding
   one key's partitions on two topics runs that key's events of both topics in one lane, one
-  at a time. Two subjects with keys rendering alike share a lane too, which only serializes
-  them: a trip with the same id as its customer shares that customer's lane in the Front
-  Desk, while a key of several fields, a JSON array such as `[42,1]`, never renders like a key
-  of one field. Every turn of the delivery loop does three things, and none waits for another:
+  at a time. Two keys rendering alike share a lane too, which only serializes their events: a
+  trip with the same id as its customer shares that customer's lane in the Front Desk, and a
+  key of several values, from fields or handed at publish, a JSON array such as `[42,1]`,
+  renders like a key of one value only where that one value is the same text (the text
+  `[42,1]` handed whole; `render_key`'s docstring names the case). Every turn of the delivery
+  loop does three things, and none waits for another:
   fetch a batch, hand each record to its lane, commit what has finished. The commit is the
   watermark, per partition: the first offset still in flight, or one past the last fetched
   when none is, so a record is confirmed only once its handlers have returned and everything
@@ -751,14 +815,19 @@ is the same under the pull loop and under a push endpoint, which is what makes t
 model an adapter concern. The activator owns five things.
 
 * **The validating boundary.** Inbound: the adapter decodes the record into a `WireEvent`,
-  which checks the envelope's required attributes, and the activator validates the data
-  against the `@event` class bound to its type (below), which the agent
-  receives as that class, with the event's attributes beside its data in `attributes_`, and
-  never as an `WireEvent`, and from ch 13 the producer's identity; a rejected event
-  is logged and raised as a `PoisonPill`, which the adapter acknowledges until a cap is set
-  and dead-letters from ch 10, and it never reaches the handler; an event about a state
-  missing from the store is the same `PoisonPill`. Outbound: the same
-  contract on every publish, and the `partitionkey` of a class declaring `order_per`. A
+  checking the envelope's required attributes, and the activator reads the data tolerantly
+  into the `@event` class bound to its type (below): a field unknown to the class is ignored,
+  which is the consumer's half of additive evolution, so a producer may state a new optional
+  field before every consumer knows it. The loss at that reading of a nested class's
+  undeclared fields is named in the catalog as code (below), with the test pinning it. The
+  agent receives the data as that class, with the event's attributes beside it in
+  `attributes_`, and never as an `WireEvent`, and from ch 13 the producer's identity; a
+  rejected event is logged and raised as a `PoisonPill`, acknowledged by the adapter until a
+  cap is set and dead-lettered from ch 10, and it never reaches the handler; an event about a
+  state missing from the store is the same `PoisonPill`. Outbound: the same contract on every
+  publish, each fact built strictly, and each fact's `partitionkey` (from the class's fields,
+  or from the source named at the publish or at the component) and its `subject`, resolved by
+  one precedence (Attributes, above). A
   pattern added to a field of a published contract, as on the codes of the shared contracts
   (a city, an airport, a currency, a carrier, a flight number), is a tightening and not an
   addition: an event published before it, or a state stored before it, holding a value refused
@@ -767,12 +836,19 @@ model an adapter concern. The activator owns five things.
   competing host, and the agent never learns that a broker exists. Its developer writes the
   agent as the framework's own documentation would have it, plus two declarations of
   `@event` classes, `consumes = eda.consumes(...)` and `produces = eda.produces(...)`, a third
-  for an agent that owns state, `state = eda.state(Trip, key="trip_id", created_by=[TripRequested])`
-  (`created_by`: the classes that start a new state, any
-  number of them, each an event about no state yet, so none carries the key; `read_only`
-  defaults to `not bool(created_by)` and may be overridden explicitly with `read_only=False`
-  for pre-seeded rows such as `FrontDesk`'s `eda.state(Customer, key="customer_id",
-  read_only=False)`, while `_load` rejects a `None` key value as a `PoisonPill`),
+  for an agent that owns state,
+  `state = eda.state(Trip, key="trip_id", key_for={PlanProposed: eda.attribute("subject")}, created_by=[TripRequested])`
+  (`key`: the state's id field, located by default in a field of the same name in each
+  consumed event's data; `key_for`: a consumed class mapped to its one locator,
+  `eda.field(name)` or `eda.attribute(name)`, so a plan locates its trip in its `subject`;
+  `created_by`: the classes that start a new state, any number of them, each an event about
+  no state yet, so none locates a key; `read_only` defaults to `not bool(created_by)` and may
+  be overridden explicitly with `read_only=False` for pre-seeded rows such as `FrontDesk`'s
+  `eda.state(Customer, key="customer_id", read_only=False)`. Refused when the module loads: a
+  field not declared by its class, an attribute neither a context attribute nor one of the
+  library's extensions, a class in `key_for` not consumed or also in `created_by`, and an
+  attribute as `key`. At an activation a key value missing, null, or refused by `int()` is a
+  `PoisonPill` naming the event and its locator),
   and one `attach` line on the app that hosts the agent; the activator does the rest. A
   component may attach a second activator to the same app: each activator has its own
   subscriptions, and both share the component's name and consumer group. No component of the
@@ -780,8 +856,8 @@ model an adapter concern. The activator owns five things.
   the facts told to the customer, and `customer.ChatCustomerReceived`, an event of its
   own (`06_customer_relations.adoc`). An agent
   never meets the store any more than it meets the broker: the activator loads the declared
-  aggregate by the event's key before the activation and commits it after (One activation,
-  below). The two
+  aggregate by the state's key, located in the event as the declaration says, before the
+  activation and commits it after (One activation, below). The two
   helpers have the same shape and check their classes the moment the module loads (that each
   carries `@event`, and that what `produces` names survives the strict
   schema subset below), so a mistake fails at import. With one class `produces` returns that
@@ -790,7 +866,7 @@ model an adapter concern. The activator owns five things.
   OpenAI-family strict subset requires an object at the root and refuses a root-level `anyOf`.
   `produces` may be passed directly to an LLM's typed-output parameter only when every declared
   `@event` class carries zero principal, routing, or header fields; whenever an
-  `@event` carries any such field (`starter/review_triage/agent.py`, `PlannerAgent`,
+  `@event` carries any such field (`starter/review_triage/agent.py`,
   `DestinationInspirationAgent` with `SuggestionPackDraft`), the LLM receives a narrow
   content-only Pydantic
   model and deterministic Python stamps the verified principal, routing, or header fields
@@ -807,30 +883,37 @@ model an adapter concern. The activator owns five things.
   `produces` until a chapter needs one. `attach` takes further keyword arguments:
   `state`, the declaration above, with a second declaration beside it for a state created
   with the aggregate (States created with an aggregate, below); `source`, the component's name where
-  `COMPONENT_NAME` is not set; and `adapter`, for an agent of a framework unknown to the library.
+  `COMPONENT_NAME` is not set; `subject`, `order_by`, and `echo`, the component level of the
+  three modifiers, applied to every fact of the attachment (Attributes, above); and `adapter`,
+  for an agent of a framework unknown to the library.
 ** *The catalog as code.* One Pydantic model per event payload in `travel_agency.events`,
    one module per context mirroring the catalog in `02_workflows_and_events.adoc`, each bound
-   once to its type constant and, where its events have an order to keep, to the field or
-   fields keeping it: `@event(PROPOSAL_READY, order_per="trip_id")`, events sharing
+   once to its type constant and, where its events have an order to keep, to what keeps it:
+   `@event(PROPOSAL_READY, order_per="trip_id")`, events sharing
    that field's value delivered in publish order, one at a time, and nothing promised across
-   values. `order_per` names one field or a tuple of two or more different fields:
-   `@event(PLAN_PROPOSED, order_per=("trip_id", "item"))` orders planning's events within one
-   item of one trip. The key of one field is its value's text, as from ch 2; the key of
-   several fields is the JSON array of their values, rendered by
-   `json.dumps(values, separators=(",", ":"), ensure_ascii=False)` (such as `[42,1]`), so no
-   value can be mistaken for a separator and every process renders the same bytes for the
-   same item; `contracts.key_of` is the one implementation of both. Each field named is
-   required and never null, checked when the class is bound, because
-   events without a value there would share one key. `order_per` defaults to `None`, since
+   values. `order_per` names one field, a tuple of two or more different fields (a form
+   declared by no class of the application, only by the library's own example classes), or
+   `eda.stated`, which declares that the order is handed where each fact is published
+   (`order_by=`, Attributes, above): `@event(PLAN_PROPOSED, order_per=eda.stated)`, the key of
+   planning's events being their requester's choice. The key of one value is its text, as
+   from ch 2; the key of several values is the JSON array of them, rendered by
+   `json.dumps(values, separators=(",", ":"), ensure_ascii=False)` (such as `[42,1]` for the
+   values 42 and 1), so no value can be mistaken for a separator and every process renders the
+   same bytes for the same values. One rule renders a key from fields or from handed values,
+   shared by `contracts.key_of`, reading a fact's fields, and `contracts.render_key`, checking
+   and rendering the values handed; `key_of` refuses a fact of a stated class with a
+   `TypeError` naming the class, and no function of the library takes a key back to its
+   values. Each field named by `order_per` is required and never null, checked when the class
+   is bound, because events without a value there would share one key. `order_per` defaults to `None`, since
    the key is optional in CloudEvents and on every supported broker: such an event
    (`system.DutyOfCareSweepDue`) is published with a null key and handled in a lane of its
    own. The default is the weaker promise, so a class missing a needed declaration loses its
    order without a symptom, and ch 5 says so where ordering is taught. An event written
-   before its subject exists (`booking.TripRequested`, before the trip has an id) is ordered
+   before its trip exists (`booking.TripRequested`, before the trip has an id) is ordered
    within the customer (`customer_id`), whose id its data names. The function form,
-   `event(PlanRequest, PLAN_REQUESTED, order_per=("trip_id", "item"))`, binds a class the
-   developer does not own, so an existing agent's own models become the contract with no
-   edit to the agent: it returns a subclass of that class with `EventContract` mixed in, and
+   `event(PlanRequest, PLAN_REQUESTED, order_per=eda.stated)`, binds a class written
+   elsewhere, so an existing agent's own models become the contract with no edit to the
+   agent: it returns a subclass of that class with `EventContract` mixed in, and
    the agent still receives an instance of its own class. `contracts.data_of(fact)` is the one
    definition of what an event class puts on the wire (its own fields as JSON values,
    without its attributes or its type tag, and without an optional field left at its
@@ -838,6 +921,32 @@ model an adapter concern. The activator owns five things.
    contract may have is `None`, checked by `@event` at import through every class nested
    in the contract, so no stated value is ever missing from the wire), used by the activator on the way out and by a
    demo script publishing through the port.
+   A fact is built strictly and read tolerantly. Planning's two classes declare
+   `extra="forbid"` (`class PlanRequested(EventContract, extra="forbid")`), so a fact naming a
+   field not declared by its class is refused where it is built, by keyword, from a
+   dictionary, or from JSON, and a field removed from a contract fails at every writer still
+   naming it; the event classes of the other contexts follow in a change of their own. At the
+   boundary the activator reads an inbound event's data with a field unknown to its class
+   ignored, whatever the class declares (The validating boundary, above), so a producer may
+   state a new optional field before every consumer knows it. A nested value class with no
+   configuration (`Wish`, `Child`) still ignores an undeclared key inside its own data. The
+   rule is one for an event and for a state: the library reads a record written by another
+   build or another component, an inbound event's data and a state's stored document alike, by
+   one reading function, and a class is strict where its own component builds it. A record of a
+   component's own declares `extra="forbid"` too where a change removes one of its fields, as the
+   Booking agent's `Trip` and `Brief` and the Planner's graph state do; the Front Desk's
+   `Customer` follows in a change of its own. A script or a test validating an event's data
+   reads it as built, and a test loading a state's stored document reads it as the library
+   does. The tolerant reading drops the undeclared fields kept by a class nested in the
+   document with `extra="allow"`: a state storing a `ContextAttributes`, by itself or inside a
+   stored event, loses its extension attributes at the next load, and an event with such a class in its data
+   reaches the agent without them (its own `attributes_`, handed as an instance, stays whole).
+   So a state stores no `ContextAttributes`, and a contract nests no class keeping undeclared
+   fields. The library refuses nothing at attach for it: the suite of each component attached
+   through the library pins both by one test over the classes of the component's declarations
+   (each consumed class with its own `attributes_` left out, the state's class, and the created
+   class), each walked by the library's function naming the classes left out of a tolerant read,
+   and a component attached later adds the same test.
    A field's meaning is part of the contract wherever its name and type leave a question
    open: a unit, the meaning of a null, an order, the owner of an identifier. It is written
    as `Field(description=...)`, and the class's purpose as its docstring, never as a `#`
@@ -870,14 +979,16 @@ model an adapter concern. The activator owns five things.
    it never travels in the data, since the envelope carries the type. The attachment touches
    only the app's `router.lifespan_context`, so the `agentic_eda` library needs no web framework of its own:
    the components bring FastAPI, and Starlette and uvicorn are test dependencies alone.
-** *One activation.* For each inbound event the activator validates its data into the
-   class bound to the event's type, with its attributes in `attributes_`; for an agent with a
-   `state` declaration it first asks the `StateStore` whether this event was already handled
-   (acknowledging without an activation if so), loads the aggregate by the event's key, or
-   creates one under the event's id for an event of a `created_by` class (a request, before
-   its trip exists); every other consumed class must carry the key, checked when the
-   activator is built, so a stateful agent subscribed to an event about no state fails at
-   startup instead of creating a stray row; it makes the aggregate available to the agent as `eda.activation().state`, beside
+** *One activation.* For each inbound event the activator reads its data tolerantly into
+   the class bound to the event's type, with its attributes in `attributes_`, and after the
+   data validates it checks the precondition of an echo declared at the component (Attributes,
+   above); for an agent with a `state` declaration it then asks the `StateStore` whether this
+   event was already handled (acknowledging without an activation if so), loads the aggregate
+   by the state's key as located for the event's class (a field of its data, or the attribute
+   named in `key_for`), or creates one under the event's id for an event of a `created_by`
+   class (a request, before its trip exists); every other consumed class has a locator of the
+   key, checked when the activator is built, so a stateful agent subscribed to an event about
+   no state fails at startup instead of creating a stray row; it makes the aggregate available to the agent as `eda.activation().state`, beside
    the typed request as `eda.activation().request`; after the activation it commits
    the aggregate with the version it loaded and the event's id, with the states created with
    it (below), in the same step that from
@@ -890,7 +1001,8 @@ model an adapter concern. The activator owns five things.
    of classes in `produces`, or `Nothing` (an
    instance, a dict that validates as one, or JSON text parsed against `produces`, the
    wrapper unwrapped; a list is reduced item by item), rejects anything else at the boundary, and publishes each with its
-   envelope: type and key from the binding, `time` generated, `id` derived as a name-based
+   envelope: the type from the binding, the key and the `subject` resolved for each fact from
+   the publish, the component, and the default (Attributes, above), `time` generated, `id` derived as a name-based
    UUID (v5) from the component's name, the inbound event's id, the fact's type, and its
    ordinal among that type (`derived_id` in `publishing.py`, so a relay derives the same id),
    so that a rerun of the activation states the same fact under the
@@ -965,8 +1077,9 @@ model an adapter concern. The activator owns five things.
 ** *One event in, several facts out, relaxed as each pattern arrives.* The activator runs one activation per delivery unit and
    publishes the activation's facts after the `Journal` or `StateStore` commit succeeds.
    The unit is one event. From chapter 3 an activation may state several facts through one
-   verb: `eda.activation().answer(*facts)` adds facts to the activation's list, may be called
-   any number of times, by code and by an operation's tool alike, and the activator publishes
+   verb: `eda.activation().answer(*facts, subject=None, order_by=None, echo=None)` adds facts
+   to the activation's list, the three keywords applying to the facts of that call
+   (Attributes, above), may be called any number of times, by code and by an operation's tool alike, and the activator publishes
    the list in the order handed over, after the commit (through the outbox from chapter 8).
    Nothing distinguishes a fact of code from the event of a model's accepted call but its
    place in that order. The library sets no limit on the calls of a turn: whether an operation
@@ -1250,10 +1363,11 @@ promised.
    (ch 9). Both a generic publish tool (free `type`, `source`, or attributes) and an unbound
    field of `order_per` or `customer_id` are ruled out at construction so neither a confused LLM
    nor an untrusted A2A peer can redirect an event across trips or customers.
-** *`eda.publish(fact)`*, the code twin of the publish tool: callable from anywhere inside an
-   activation, through the activation's context variable, and the same path (the class is
-   one of `produces`, the answer is validated, the envelope is generated from the inbound event,
-   the publish counts toward the activation's answer). It exists because a typed answer
+** *`eda.publish(fact, subject=None, order_by=None, echo=None)`*, the code twin of the publish
+   tool: callable from anywhere inside an activation, through the activation's context
+   variable, and the same path (the class is one of `produces`, the answer is validated, the
+   envelope is resolved from the inbound event and the three keywords by the same functions as
+   an answered fact's, the publish counts toward the activation's answer). It exists because a typed answer
    returned at the end cannot commit each of several facts before the next: the Booking
    agent's reservation step (ch 7) publishes `FlightReserved` before it places the hotel
    hold, so a crash between the two loses nothing. Ch 7 introduces both twins together,
@@ -1326,8 +1440,8 @@ items).
   exits. One declaration uses `LaneInbox`, `interrupting=[...]` (ch 7): `PlannerAgent`
   declares `interrupting=[PlanRequested]`, abandoning the stale run with
   `planning.PlanRequestSuperseded` and starting again from a clean state with the newer
-  request. The lane is the item's (`order_per=("trip_id", "item")`), so only a newer request
-  for the same item supersedes a run, and the other items of the trip go on being planned.
+  request. The lane is the item's, by the key handed by the Booking agent and echoed on the
+  Planner's facts, so only a newer request for the same item supersedes a run, and the other items of the trip go on being planned.
   No component merges several inbound events into one activation. `FrontDesk` needs no such
   declaration: the activation of a customer's oldest unanswered message, or of a later one
   where the oldest one's `ChatCustomerReceived` was lost, runs a turn answering
@@ -1398,19 +1512,20 @@ A prompt is the part of an agent most likely to change, so prompts are configura
 code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
-files are the Planner's, for its two model steps (the translation and the ranking), and
-the Booking agent's four, each at `v1`: `scope.v1.md` for the scoping turn (the first
-reading of the wishes), `merge.v1.md` for the merge turn (new words of a change),
-`propose.v1.md` for the proposing turn, and `item_wishes.v1.md`, the template holding the two
-headings of an item's preferences text (the words of the wishes applying to this item,
-numbered, or the sentence that none applies; then the words of the wishes judged across the
-whole trip, numbered) and the label carried after its words by a must or a nice to have, so
-that no word of instruction is in code. Ch 4 adds `FrontDesk`'s and
+files are the Planner's, for its two model steps (the translation and the ranking) and for
+the wishes of a request, and the Booking agent's three, each at `v1`. The Planner's
+`item_wishes.v1.md` is the template rendering a request's wishes for its model steps: the
+two headings (the words of the wishes applying to the item, numbered, or the sentence that
+none applies; then the words of the wishes judged across the whole, numbered) and the label
+carried after its words by a must or a nice to have, so that no word of instruction is in
+code. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
+wishes), `merge.v1.md` for the merge turn (new words of a change), and `propose.v1.md` for
+the proposing turn. Ch 4 adds `FrontDesk`'s and
 `DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
 as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
-`requests.py` holds `scope_request`, `merge_request`, `propose_request`, the composition of an item's
-preferences text, and the catalogue as text, each alternative under a code
-`<item>-<two digits>` and each of its fares under that code and a letter
+`requests.py` holds `scope_request`, `merge_request`, `propose_request`, the mapping of each of
+the Booking agent's wishes to planning's `Wish`, and the catalogue as text, each alternative
+under a code `<item>-<two digits>` and each of its fares under that code and a letter
 (`<item>-<two digits><letter>`), the codes named by the model, so
 the agent module passes its state and the request and
 formats nothing. The Planner's module also holds `ask`, its one call of the LiteLLM SDK: a
@@ -1435,11 +1550,9 @@ compose and configuration file until the chapter that switches it on. A flag is 
 mechanism; a new component directory beside the old one, selected by compose, is used only where
 the added behaviour cannot be segregated cleanly behind a flag (01_system_overview.adoc,
 ground rules). A port
-switched off is the same kind of setting: the Planner's hydration adapter is
-`HYDRATION_ADAPTER` (default `none`, an adapter that loads nothing; present from ch 2) and
-its destination knowledge tool is `RESEARCH_AGENT_URL` (the Research agent's MCP
-server, unset by default, meaning off; added and switched on in ch 6), each read at start,
-switched on by the
+switched off is the same kind of setting: the Planner's destination knowledge tool is
+`RESEARCH_AGENT_URL` (the Research agent's MCP server, unset by default, meaning off; added
+and switched on in ch 6), read at start, switched on by the
 compose file of the chapter that teaches it, and mentioned by no earlier chapter's compose
 file, configuration file, or prose. The Booking agent has no flag through ch 3; its settings
 are its model and the cap of its proposing request (What an Agent Requires of Its Model,
@@ -2227,7 +2340,11 @@ sent no context size, and a proposing request is cut with no error.
   `litellm` 1.106.2 and `mcp` 2.3.0 beside it: ADK's extras cap `litellm` below 1.106.3, a
   cap tied by ADK's change log to a compromised `litellm` release, and `litellm`'s tool path
   imports `mcp`. Wherever `litellm` is pinned, it is pinned at 1.106.2, the newest release
-  under that cap.
+  under that cap. The Booking agent and the Planner each declare their attachment once, in a
+  module with no side effects, `wiring.py` (the events consumed and produced, the state, and
+  the modifiers at the component), read by the component's app, tests, and evaluation alike:
+  the Booking agent's from ch 3, and the Planner's from ch 2, holding the Planner's echo of
+  `subject` and `partitionkey` (Attributes, above).
 * `components/event_dashboard/`: the event dashboard, a tool of the repository and not a
   component of the application, located beside the components because it is built and run
   like one. It consumes the `EventBroker` port, imports `agentic_eda` and never

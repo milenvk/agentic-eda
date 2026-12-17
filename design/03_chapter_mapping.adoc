@@ -57,17 +57,17 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | W1 hardening: the ch 1 round trip on a real Planner, contracted, correlated, and keyed
 | The LangGraph Planner in place of the plain one (the book's one replacement: same events,
   new inside; a routing node reading the item's kind, then the flights or the stays
-  specialist, each a search, a validator node, a planner node translating the item's preferences
-  text into filters and orderings, the code running them, and a rank node ordering the rows left; a private
-  checkpoint, an empty hydration port), the Airline Reservation System sim
+  specialist, each a search, a validator node, a planner node translating the item's wishes
+  into filters and orderings, the code running them, and a rank node ordering the rows left;
+  a private checkpoint), the Airline Reservation System sim
   (REST) and the Hotel Reservation System sim (inventory over MCP), CloudEvents + Pydantic
   contract models as the event catalog in code (`@event`), the activator attached to the
   FastAPI app hosting the Planner,
   `consumes`, `produces`, and one `attach` line replacing ch 1's hand-rolled subscribe and
   publish, the validating boundary at the activator (inbound and outbound)
-| `correlationid`, `causationid`, and `partitionkey` on the wire, the `partitionkey` read from
-  the event by its class's `order_per` (for planning's two events the trip and the item
-  together, a key of two fields) and becoming the adapter's record key
+| `correlationid`, `causationid`, and `partitionkey` on the wire, the `partitionkey` rendered by
+  the library from the fields named by its class's `order_per`, or from the values handed at
+  the publish, as for planning's two events, and becoming the adapter's record key
 | The domain map (seven contexts and the platform beside it), the glossary's two
   meanings of "trip", "request", and "confirmation", the component boundary and the ten
   criteria (2.2: the searches stay inside, the plan crosses), data on the outside, agent
@@ -262,7 +262,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 | The channel perimeter in deterministic code, with no model (sender lookup, the
   `Auto-Submitted` rule, quote removal), the same on email and SMS and contrasted with ch 4's
   stateful conversational `FrontDesk`; order per key in the contract (`order_per` and `partitionkey`, `customer_id`,
-  `trip_id`, the trip and the item together, `conversation_id`, and `ticket_id` vs `correlationid`) and across
+  `trip_id`, the trip and the item handed at the publish on planning's events (`order_by`),
+  `conversation_id`, and `ticket_id` vs `correlationid`) and across
   competing replicas (`deploy.replicas: 2` per component group behind `nginx:alpine`; partition
   count caps replicas), concurrency inside one consumer process (per-key `Lanes`, `Watermark`
   offset commits, `max_in_flight` backpressure; client-side lanes on Kafka vs broker-serialized
@@ -278,8 +279,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
 
 | 6
 | Component
-| W3's ingestion; S1 in both variants with hydration; S1's context
-  paths and lessons follow in ch 7
+| W3's ingestion; S1 in both variants, answered from the memory of what was said; S1's
+  context paths and lessons follow in ch 7
 | `BlobStore` (MinIO), claim-check ingestion (`destination.BrochureUploaded`,
   `destination.DocumentAvailable`), Destination Research agent (LlamaIndex, an MCP tool server
   over the indexed brochures, the Planner's optional enrichment tool with graceful degradation),
@@ -288,15 +289,16 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   by context path: `/trips/{trip_id}/...` for a trip's views and
   `/customers/{customer_id}/narrative` for a customer's)
 | The Planner's MCP tool call to Destination Research; both Observer variants projecting into
-  `SemanticViewStore` for side-by-side A/B comparison; the Planner's hydration adapter
-  (`HYDRATION_ADAPTER`, stateless hydration by `trip_id`, `correlationid` scoping the current
-  workflow only); the drifting conversation run without `SemanticViewStore` hydration (seven
-  rounds, and the customer gives up) and with it (agreement in four rounds)
+  `SemanticViewStore` for side-by-side A/B comparison; what an agent knows at wake-up, taken
+  from the views with `correlationid` scoping the current workflow only, by a mechanism left
+  open, the Planner given nothing of a trip; the drifting conversation run without the
+  memory of `SemanticViewStore` (seven rounds, and the customer gives up) and with it
+  (agreement in four rounds)
 | Context bottleneck, event sourcing (NDC and ONE Order beside it), Claim Check (`BlobStore`
   + MinIO) paired with LlamaIndex MCP retrieval and graceful degradation, Agentic CQRS (evolving
   ch 4's point-to-point `TripsView` MCP read into cross-context materialized semantic views),
   summarizing vs experiential memory (`sb_ch06_memory_debate`), idempotent projections, Tier 1+2
-  stateless hydration; the three kinds of state named (working memory, the record, the log)
+  memory read at wake-up in place of a replay; the three kinds of state named (working memory, the record, the log)
 
 | 7
 | Workflow
@@ -336,8 +338,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   `LaneInbox`); `FrontDesk`'s
   `save_preference` (`customer.PreferencesUpdated`) and `FrontDesk`'s notifications of
   `ReservationFailed`, `CarRentalUnavailable`, `HotelReserved`, and `CarReserved`, consumed
-  directly; context paths and lessons filed under them, hydrated by the Planner in the second
-  run
+  directly; context paths and lessons filed under them, the second run's plan putting the
+  lesson to use, by a mechanism left open
 | Orchestration vs choreography (the rate negotiation as request and answer, applying ch 5's
   rule; the Rental Car agent as the choreography example) and the seven communication topologies, scatter-gather and the
   barrier on the broker (argued against the searches, which stay inside), A2A as the book's first

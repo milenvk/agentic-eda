@@ -136,8 +136,7 @@ an approval is walked in Walks 3 and 4.
   committed with the Trip, it publishes `booking.TripCreated` (key: trip 1, the first event
   keyed by the trip), carrying the trip reference `4SZLCW` and the list of wishes as read,
   together with one `planning.PlanRequested` per item (keys: trip 1 and item 1, trip 1 and
-  item 2), each carrying the words of its item's wishes and of the wishes judged across the
-  trip as its preferences text.
+  item 2), each carrying its item's wishes and the wishes judged across the trip, as fields.
   The plan requests are caused by `booking.TripRequested`: `booking.TripCreated` is their
   sibling, not their cause (`02`, W1 step 2; `05`, The operations).
 . *`FrontDesk` tells Anna.* On `booking.TripCreated` it finds Anna's stored message by the
@@ -354,9 +353,10 @@ rule. The lesson's wording varies by run; the tests pin it with fixtures (`02`, 
 *Second run.*
 
 . *David asks for the 8th on similar dates.* His words state the people, the rooms and no
-  budget, as Anna's did, so the Front Desk asks nothing. Trip 4 is `QFREML`. The Planner hydrates the
-  lesson at wake-up (its `Hydration` port), and its stays specialist puts forward the 8th
-  room, flagged last room, with a backup in the 16th on its stay fare. The scoping turn, the
+  budget, as Anna's did, so the Front Desk asks nothing. Trip 4 is `QFREML`. This time the
+  plan puts forward the 8th room, flagged last room, with a backup in the 16th on its stay
+  fare: the lesson used. How the lesson reaches planning is left open for the plans of
+  Chapters 6 and 7. The scoping turn, the
   proposing turn, and `booking.ProposalReady` (`QFREML-1`) run as in the first run.
 . *David is slow too, and the hotel fails the same way.* After his selection the rates, the
   barrier, and the flight's hold run as in the first run, and `booking.ReservationFailed` is
@@ -475,8 +475,8 @@ the approval run as in Walk 1, steps 13 and 14.
   `planning.PlanRequested` (keys: trip 6 and items 1, 2, and 3). David's request carries his
   window; the stay, linked to both arriving journeys and to both leaving ones, is asked for the
   range of check-in days usable by a valid combination, computed by code from that window. Each
-  request's preferences text holds the words of the wishes applying to its item and of the
-  wishes judged across the trip, and no wish placed on another item alone (`05`, The
+  request's `wishes` hold the wishes applying to its item and those judged across the trip,
+  and no wish placed on another item alone (`05`, The
   operations, Lining up the dates; Reading the wishes, and merging new words).
 . *The Planner plans the three items side by side.* For David's round trip the flights specialist
   searches every day of the window, builds every candidate (return tickets and pairs of
@@ -505,9 +505,8 @@ the approval run as in Walk 1, steps 13 and 14.
 
 *What a test checks:* one scoping request; three `planning.PlanRequested`, published with
 `booking.TripCreated`, and no second planning round; `booking.TripCreated` carrying the list
-of wishes; each plan request's preferences text
-holding the words of the wishes applying to its item and of the wishes judged across the trip,
-and no wish placed on another item alone; the proposing request holding the alternatives of the cheapest
+of wishes; each plan request's `wishes` holding the wishes applying to its item and those
+judged across the trip, and no wish placed on another item alone; the proposing request holding the alternatives of the cheapest
 valid combination on the dates asked for and of the cheapest valid combination on any dates;
 one `booking.ProposalReady` holding an option on the dates asked for and one on a cheaper
 day, every option's dates lining up and its total equal to the sum of its picks. Walked on the
@@ -533,7 +532,7 @@ Walks 1 and 5 are.
   wish to David, applies both wishes to the stay and neither to the flights, and code records the list
   (`05`, Reading the wishes, and merging new words). In the same activation the Booking agent publishes `booking.TripCreated`,
   carrying `C9HXNE` and the list, with two `planning.PlanRequested` (keys: trip 7 and items 1
-  and 2), the stay's preferences text holding the words of both wishes. Neither
+  and 2), the stay's request holding both wishes as fields. Neither
   wish is stated as a must, so neither limits the search, and the Planner answers each item
   with one `planning.PlanProposed` (`02`, W1 steps 2 and 3).
 . *The proposal gives a wish up.* The activation recording the last answer combines; a valid
@@ -649,8 +648,9 @@ merged into the list of wishes, and every rejection's reason shown to every late
 on an approved trip handled as any other, with the earlier choice and the customer's words for
 the change shown to the proposing turn.
 
-*What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, the stay's
-preferences text holding both wishes and the flights' neither; a wish in the `gives_up` of
+*What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, told apart by
+their keys, compared whole: the stay's request holding both wishes in its `wishes`, and the
+flights' neither; a wish in the `gives_up` of
 `C9HXNE-1`'s first option; after the lowered firm budget, no `planning.PlanRequested` and one
 `booking.ClarificationRequested` with the cause `firm budget not met`, its first suggestion's
 highest total equal to the nearest combination's sum; no `planning.PlanRequested` between the

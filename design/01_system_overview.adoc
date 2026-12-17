@@ -87,9 +87,8 @@ decisions:
   compose and configuration files mention only what that chapter switches on, an early
   chapter's files never name a later chapter's feature, and every earlier chapter's stack
   still runs from the tree as it stands. Where a later behaviour was cheap to build with the
-  component, it is already present and switched off: the Planner's hydration port
-  (`HYDRATION_ADAPTER`, an adapter loading nothing until ch 6), the airline simulator's
-  slow-vendor mode (`RESPONSE_DELAY_SECONDS`, ch 11), the Kafka adapter's attempt cap
+  component, it is already present and switched off: the airline simulator's slow-vendor
+  mode (`RESPONSE_DELAY_SECONDS`, ch 11) and the Kafka adapter's attempt cap
   (`MAX_ATTEMPTS`, ch 10). Everything else is added in the chapter that teaches it: the
   Booking agent's reservation, compensation, and payment steps arrive in ch 7, 9, and 10.
   A chapter's compose file states the infrastructure fragments it includes, the components
@@ -188,16 +187,18 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 | plan request, item, flights, journey (origin-destination), stay, window, brief,
   price range, alternative, fare, bases (cheapest, fastest, best value), plan, segment, rate
   plan, offer, validity, fare conditions, backup; PlanRequested, PlanProposed,
-  PlanRequestSuperseded; no aggregate. Planning plans one item of a trip per request. A plan
-  request names the trip and the item, and carries what is wanted (flights: one or more
+  PlanRequestSuperseded; no aggregate. Planning plans one item for each request: an item is
+  the one thing planned for a request, and planning knows no trip. A plan request names
+  neither a trip nor an item in its data, and carries what is wanted (flights: one or more
   journeys, each an origin-destination with an optional window; or a stay: a city, its
   check-in and check-out with an optional range of days at each end, and the rooms), the
   people counted over the item's parties, a price range only where one is placed on that
   item alone (a lowest total, a highest, or both, in one currency, each end a liking or firm),
-  and one preferences text composed by booking from the words of the wishes applying to the
-  item and of the wishes judged across the trip, a must or a nice to have labelled so after its
-  words. Planning's answer, the plan, names the `request_id` of its request and
-  holds at most 64 alternatives, each one way to provide the whole item: what is offered,
+  and the wishes as fields, each with its words, its strength, and whether it is judged on the
+  item or across the whole. Its trip is its `subject` and its lane its key, both chosen by its
+  requester. Planning's answer, the plan, holds no `request_id`: it names its request by
+  `causationid`, the request's event id, and holds at most 64 alternatives, each one way to
+  provide the whole item: what is offered,
   stated once (for flights every journey's flights, one segment per flight number; for a
   stay a Stay: the hotel with its stars, its area and its amenities, the number of rooms, and
   the dates), and one to four fares, each a way to buy it with its own total (for flights one
@@ -238,9 +239,10 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   (`requirements_revision`), each holding the requirements as stated (parties, items,
   budgets), the parties' words about their wishes said up to it in the order said, the list
   of wishes read from those words, the time of the statement, and the options rejected by the
-  customer while it was in force, with the reason and the time; per
-  item one record (the plan request awaited with its brief, the plan recorded with the brief answered by it, and from ch 7 the item's reservations); the
-  count of the plan requests made, which numbers each request; the count of the wishes read,
+  customer while it was in force, with the reason and the time; per item one record (the
+  plan request awaited, by the event id of that request, with its brief; the plan recorded
+  with the brief answered by it; and from ch 7 the item's reservations); the count of the
+  wishes read,
   which numbers each wish's id (`w1`, `w2`, never used twice in a trip); its
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options and its suggestions; the open question, asked
@@ -310,16 +312,20 @@ as text on the wire and never a binary floating-point number, and an ISO 4217 cu
 days each way), what an item wants (FlightsWanted: one or more journeys in travel order;
 StayWanted: a city, its check-in and check-out dates with an optional range of days at each
 end, and the rooms wanted, or none stated, for which Booking's fallback is one room per party), the
-item's alternatives (each naming what it offers by a `kind`: the flights of every journey, or a Stay, with fares of the same `kind`),
-and the people (the adults as a count, and a Child for every person under 18, with an
-age at the end of the trip and whether they have a seat of their own, since an infant under
-2 is held by an adult or seated, and nothing is assumed). A place is a string holding an
+item's alternatives (each naming what it offers by a `kind`: the flights of every journey,
+or a Stay, with fares of the same `kind`). A child is no value object shared by every context:
+planning and booking each define a `Child` of their own, both a person under 18 with an age
+and whether they have a seat of their own, since an infant under 2 is held by an adult or
+seated, and nothing is assumed. Planning's, a child of a plan request, is aged at the end of
+the item; booking's, a child of a party, is aged at the end of the trip; and Booking builds
+the first from the second, the age unchanged. A place is a string holding an
 IATA code, held by the contract's pattern to three capital letters, as a currency is to its
-ISO 4217 code and a flight's carrier and number to theirs. The value objects are defined
-beside the event classes using them (`travel_agency.events.planning`, imported by booking's
-module); booking's own Party
-(a number within the trip, a name as a label, the adults, the children) is defined in
-booking's module, and a person's name joins them with the Traveler entity.
+ISO 4217 code and a flight's carrier and number to theirs. The shared value objects are
+defined beside the planning event classes using them (`travel_agency.events.planning`), and
+booking's module imports them; booking's own `Party` (a number within the trip, a name as a
+label, the adults, the children) and booking's own `Child`, held by it, are defined in
+booking's module (`travel_agency.events.booking`), and a person's name joins them with the
+Traveler entity.
 The shared kernel is otherwise the identities and the catalog of event types, as code in
 `lib/travel_agency`: the contracts and the trip reference, and no rule of any context. The
 rules of the Trip (its checks, the lining up of dates, the requirements of a suggestion) are
@@ -523,8 +529,9 @@ wish, and an item's wishes are derived wherever an item is shown. A change state
 structure whole and, for the wishes, only what is new: new words, read into the list by the
 model, and the ids of wishes withdrawn, dropped by code.
 
-A Plan is identified by the `request_id` of its plan request and holds the trip, the item, the
-brief asked for, and the alternatives, each covering the whole item with its dates and its fares.
+A Plan is identified by the event id of its plan request, kept as its `request_id`, and holds
+the trip, the item, the brief asked for, and the alternatives, each covering the whole item with
+its dates and its fares.
 Plans are states of their own outside the Trip, and the planning context keeps no record of
 them: planning has no aggregate, no store, and no marking on approval. A proposal is booking's,
 kept in the Trip: numbered within the trip, answering one set of requirements, and naming its
@@ -551,7 +558,8 @@ booking's requirements, and in planning's plans.
 
 | party
 | One or more people who always travel or take part together, each an adult (18 or older) or a
-  child (under 18, with an age; an infant under 2 is held by an adult or has a seat). A wish is a party's.
+  child (under 18, with an age at the end of the trip; an infant under 2 is held by an adult or
+  has a seat). A wish is a party's.
 
 | journey
 | One movement of parties from one place to another on one day, such as New York to Lisbon
@@ -746,8 +754,9 @@ book.
 | plan
 | planning
 | Planning's answer to one plan request (`PlanProposed`): at most 64 alternatives for the
-  item, in the Planner's order, or none with the reason. Identified by its request's
-  `request_id`; kept by booking as a state of its own, the only record of it.
+  item, in the Planner's order, or none with the reason. Identified by its request's event
+  id, named by the plan's `causationid`; kept by booking as a state of its own, the only
+  record of it.
 
 | alternative
 | planning
@@ -771,9 +780,9 @@ book.
 
 | request
 | planning
-| A plan request (`PlanRequested`): one item of the trip as its requirements now stand, with
-  its wishes and the price range placed on it alone, if any, written by booking in planning's published
-  language; the plan answering it names its `request_id`.
+| A plan request (`PlanRequested`): one item as its requirements now stand, with its wishes
+  and the price range placed on it alone, if any, written by its requester in planning's
+  published language; the plan answering it names it by `causationid`.
 
 | confirmation
 | planning
@@ -1048,20 +1057,31 @@ Identity conventions, in the book's order of introduction:
   disruption) gets its own correlation id. The activator copies the label from the inbound
   event to every fact an activation answers with, and an inbound event carrying none starts a
   workflow labelled by its own id.
+* **`subject`** (CloudEvents core attribute): what an event is about, in its publisher's
+  naming. Every fact of an agent with a state carries that state's id as its `subject`: the
+  trip's id on booking's facts, the customer's id on the Front Desk's, and on
+  `booking.TripRequestRejected` the id of the blank trip, named by no other event. Planning's
+  events carry the trip's id as their `subject`, stated by Booking on a plan request and
+  echoed by the Planner on its answer, unread. A subject is its publisher's, so a reader reads
+  it with `source`; a publisher outside an activation hands one only where a reader finds
+  something by it, as ch 2's demo script does for its plan requests.
 * **`partitionkey`:** the standard CloudEvents partitioning extension, optional on an event and
-  read from the event's own data: the value of the field named by its class's `order_per`, or,
-  for a key of several fields, the JSON array of their values (`[42,1]` for trip 42's item 1),
-  so every publisher of an event computes the same key. A class with an order to keep declares
-  the fields from its first appearance (the planning events from the ch 2 practical), and the
-  book teaches ordering in ch 5 (`ch05_order_per_key`). The key is the id of the subject the event is
-  ordered within: the trip's id on every booking, servicing, and policy fact and on the platform's
-  `system.LivelockDetected`; the trip and the item on planning's events
-  (`order_per=("trip_id", "item")`), so the requests and answers of one item are handled in
+  rendered by the library alone: from the fields named by its class's `order_per`, or, for a
+  class declaring `order_per=eda.stated`, from the values handed where the fact is published
+  (`order_by=`). One value gives its text, and several the JSON array of the values (`[42,1]`
+  for the values 42 and 1), so every publisher of an event renders the same key; a key is
+  compared whole and never parsed. A class with an order to keep declares its fields, or
+  declares that its order is handed at publish, as the planning events do from the ch 2
+  practical, and the book teaches ordering in ch 5 (`ch05_order_per_key`). The key names the
+  scope of the event's order: the trip's id on every booking, servicing, and policy fact and
+  on the platform's `system.LivelockDetected`; on planning's events the two values handed by
+  Booking, the trip's id and the item's number (`order_by=(trip_id, item)`), echoed by the
+  Planner on its answers, so the requests and answers of one item are handled in
   order and several items of one trip are planned at once; `customer_id` on
   every `customer.*` fact, `negotiation_id` on `booking.RateNegotiationRequested` (ch 7, so that
   one trip's negotiations run side by side), `ticket_id` on
-  `support.*` facts, `customer_id` on `booking.TripRequested` and `booking.TripRequestRejected` (the customer is
-  the subject until a trip exists, so one customer's requests are handled in order), and
+  `support.*` facts, `customer_id` on `booking.TripRequested` and `booking.TripRequestRejected` (no trip exists
+  yet, so the customer's id keeps one customer's requests in order), and
   `conversation_id` on `destination.InspirationRequested` / `SuggestionPackReady`. Ordering by key is part of the broker contract: events sharing a
   `partitionkey` are delivered in publish order, one at a time, to one consumer. The promise holds within one
   topic: events sharing a key on two topics are not ordered against each other. The adapter maps the attribute to whatever its broker orders by (Kafka's record key, Pub/Sub's ordering
@@ -1085,8 +1105,9 @@ Identity conventions, in the book's order of introduction:
   correlation id in the ch 3 script (one request per workflow). From ch 4 `FrontDesk` keeps no
   link from a trip to a conversation: it finds the customer's message that started a fact's
   workflow among its own stored messages, by the correlation id copied to the fact
-  (`06_customer_relations.adoc`). In ch 1 and 2, with no Booking agent, the demo script generates a timestamp-based
-  integer for its `planning.PlanRequested`. Store-generated identity is a choice: the id
+  (`06_customer_relations.adoc`). In ch 2, with no Booking agent, the demo script generates a
+  timestamp-based integer and hands it as its plan requests' `subject` and in their key; ch
+  1's request is a plain dictionary of its own shape. Store-generated identity is a choice: the id
   exists before the creation event is built, and from ch 8 inside the transaction that writes
   the outbox row; ch 15's managed document store adapters (`DynamoStateStore`,
   `FirestoreStateStore`) allocate sequential integer ids via an atomic counter item (`ADD next_id
@@ -1100,10 +1121,12 @@ Identity conventions, in the book's order of introduction:
   the Trip: a first request numbers them from 1, and a change keeps every existing number and
   gives a new party or item the next number never used in any requirements of the trip, so a
   dropped item's number is never given again. Booking's contract refers to parties and items
-  by number, and a plan request names its item by `trip_id` and `item`.
-* **A plan** is identified by the `request_id` of its plan request. The Booking agent
-  generates a request id for each plan request; planning's answer carries it, the Plan state
-  stored by booking is identified by it, and a proposal names its source plans by it. Planning
+  by number. A plan request names its item in no field: Booking records the item beside the
+  request, and hands the trip's id and the item's number as the request's key.
+* **A plan** is identified by the event id of its plan request. The id of each plan request
+  is its event's id, known to the Booking agent before the request is published; planning's
+  answer names it by `causationid`, and the Plan state stored by booking and a proposal's
+  source plans are identified by it. Planning
   generates no identity of its own and keeps no record (ch 1's plain Planner replies with the
   free-form `request_id` shown in its chapter). The answer's event has an id of its own, with
   causation pointing at the request.
@@ -1123,11 +1146,12 @@ Identity conventions, in the book's order of introduction:
   construction, it needs no clash check, no query on the `StateStore`, no extra service, and
   no stored field, and a redelivered request cannot produce a second one. The function refuses
   an id outside 1 to 1,073,741,823 (30 bits). The reference is introduced in ch 3:
-  `booking.TripCreated` carries it as `trip_reference`, so a consumer of that event reads the reference as data and needs no function, and `booking.TripConfirmed` repeats it in ch 8. The trips of ch 1 and ch 2
+  `booking.TripCreated` carries it as `trip_reference`, so a consumer of that event reads the reference as data and needs no function, and `booking.TripConfirmed` repeats it in ch 8. The trips of ch 2
   have no store, carry ids generated by the demo script outside that range, and have no
   reference. The two notations are one identity, and one rule divides their use. `trip_id`,
-  the integer, is used for everything inside the system: event fields and the partition key,
-  the store's key, `contextpath`, and the logs. The reference is used
+  the integer, is used for everything inside the system: event fields, the partition key,
+  the `subject` of the trip's facts and of its planning events (as text), the store's key,
+  `contextpath`, and the logs. The reference is used
   for everything a person reads or types, and in whatever a model writes for a person or reads from one: message
   texts, the email subject, the parameters of `FrontDesk`'s tools, whose Python converts
   the reference and checks ownership, and the Booking agent's question to the customer
@@ -1145,7 +1169,7 @@ Identity conventions, in the book's order of introduction:
 * **`contextpath`** (from ch 7.5): hierarchical context scoping on the trip's id, e.g.
   `/trips/{trip_id}/paris/hotel`.
 * **`identitytoken`** (from ch 13): a signed identity extension attribute per agent whose
-  subject must match the CloudEvents `source`, verified at the activator boundary on
+  subject claim must match the CloudEvents `source`, verified at the activator boundary on
   consumption and by the Guardrail Worker on sensitive topics, so the rule is portable across
   brokers. Kafka principals with topic ACLs in the compose stack are defense in depth and the
   enforcement view of the single writer.
@@ -1261,8 +1285,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | Tool-Using
 | py (ch 1), LangGraph (from ch 2)
 | 1 (plain), replaced 2
-| The planning context's agent: it plans one item of a trip per request and keeps no record of
-  its plans. Consumes `planning.PlanRequested`, its only inbound request, and nothing else.
+| The planning context's agent: it plans one item for each request and keeps no record of its
+  plans. Consumes `planning.PlanRequested`, its only inbound request, and nothing else.
   Inside one LangGraph graph, a first node reads the request's `wanted.kind` and routes to the
   flights specialist or the stays specialist; each specialist is a search, a deterministic
   validator, a planner node (the translation, written after the search because its schema
@@ -1273,10 +1297,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (`04_implementation_design.adoc`, Code and Model in One Agent). A specialist calls its
   model at most twice for an item, whatever the number of offers: no ranking is asked for a
   single row.
-  *The translation.* The planner node reads the request's preferences text once (the item's
-  wishes and the wishes judged across the trip, composed by booking) and writes four things
-  for code to run against the fields of the supplier's offers, shown to it as a schema: a
-  hard filter, predicates for the requirements stated as firm and read with certainty, each
+  *The translation.* The planner node reads the request's wishes once, fields rendered by the
+  Planner's own template `item_wishes` (the wishes applying to the item, then those judged
+  across the whole), and writes four things for code to run against the fields of the
+  supplier's offers, shown to it as a schema: a hard filter, predicates for the requirements stated as firm and read with certainty, each
   with its reading in words ("no early flights" read as a departure at 10:00 or later), a
   liking never among them; soft predicates for every other wish expressible by a field, each
   with a chosen threshold, its reading, and its importance ("anxious on tight connections"
@@ -1458,15 +1482,14 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   requests at once to a supplier (`AT_ONCE`), each answer of the airline awaited for 30
   seconds. A supplier's refusal gives the reason of a plan with no alternative; any other failure
   of a supplier raises, and the activation fails. It publishes
-  `planning.PlanProposed`, each plan immutable and keyed by the trip and the item, and places no
-  holds; the activator publishes the typed answer found in the graph's final state, the one
+  `planning.PlanProposed`, each plan immutable and under its request's key, echoed, and places
+  no holds (it knows no trip, and no item of one); the activator publishes the typed answer found in the graph's final state, the one
   class in its `produces`
   (`04_implementation_design.adoc`, The Agent Activator). Its checkpoint is private to the
   graph, kept under the request's key, and a new request for the item starts from a clean
   state. Of the Planner's own classes, its checkpointer restores only those listed by the
-  Planner, beside LangGraph's own safe types. Its hydration port is empty until ch 6's
-  compose file selects the `SemanticViewStore` adapter. From ch 7 its own request type is
-  declared interrupting for its key: a newer request for the same item arriving mid-run is taken from
+  Planner, beside LangGraph's own safe types. From ch 7 its own request type is declared
+  interrupting for its key: a newer request for the same item arriving mid-run is taken from
   the lane's pending queue between steps, the run is abandoned, the older request is answered
   with `planning.PlanRequestSuperseded`, and the newer one starts from a clean state, as
   every request does. Its prompts are versioned files selected by `PROMPT_VERSION`, the subject
@@ -1512,7 +1535,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (the `StateStore`, a PostgreSQL row from ch 3), and `TripCreated`, carrying the list of
   wishes as read, is published together
   with one `planning.PlanRequested` per item, in the same activation, each request carrying
-  the words of its item's wishes and of the trip-wide wishes as its preferences text, so no
+  its item's wishes and the wishes judged across the trip as fields, so no
   request about the trip can arrive between a fact and the planning caused by it. On `planning.PlanProposed` it
   records the answer as a Plan, a state of its own, and waits while answers of other items are
   awaited; answers for several items of one trip run at once, and the version check with its
@@ -1685,7 +1708,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   summarizes the event log (plus the customer's stored messages, read through `StateView`, for
   `/customers/{customer_id}/narrative`) into Materialized Semantic Views through
   `SemanticViewStore`, comparing narrative summarization against structured experiential
-  learning; `FrontDesk` and the Planner enable `HYDRATION_ADAPTER=semantic_view` in ch 6. From ch 7 the experiential variant files
+  learning; from ch 6 the Front Desk answers from the customer's narrative written by the
+  Observer, by a mechanism left to ch 6's plan. From ch 7 the experiential variant files
   lessons learned under the context path where they were learned (`/trips/*/paris/hotel`).
   Runs beside the ch 1 audit consumer rather than replacing it.
 
@@ -1993,9 +2017,10 @@ outbound email capture.
 === Ports and infrastructure
 
 Ports in `lib/agentic_eda`: `EventBroker`, `EventScheduler`, `StateStore` (with states
-created beside an aggregate and committed with it), `StateView`, `Journal`, `Hydration` (the Planner's port at
-wake-up, loading nothing until ch 6), `SemanticViewStore`, `BlobStore`,
-`InboxStore`, `BarrierStore`, `IdempotencyStore`, and the platform's `GuardStateStore`. The
+created beside an aggregate and committed with it), `StateView`, `Journal`, `SemanticViewStore`,
+`BlobStore`, `InboxStore`, `BarrierStore`, `IdempotencyStore`, and the platform's
+`GuardStateStore`. No port gives the Planner anything of a trip at its wake-up; a port at an
+agent's wake-up joins the list if ch 6's plan decides so. The
 low-level design (exact port
 signatures, the event envelope, generation rules, naming, and repo layout conventions) is
 `04_implementation_design.adoc`.

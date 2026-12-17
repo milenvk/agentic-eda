@@ -30,8 +30,9 @@ by the customer channel when the customer asks and inherited by everything that 
 and separate from `conversation_id`; every booking and policy fact after
 `booking.TripRequested` carries `trip_id` as its partition key (one request excepted,
 `booking.RateNegotiationRequested` of ch 7, keyed by its own `negotiation_id`), every
-`planning.*` event carries the trip's id and the item's number together as its key,
-`TripRequested` and `TripRequestRejected` carry `customer_id`, and every
+`planning.*` event carries as its key the two values handed by Booking (the trip's id, then
+the item's number), echoed by the Planner and read back by no one, `TripRequested` and
+`TripRequestRejected` carry `customer_id`, and every
 `customer.*` fact carries `customer_id`. The chapter in brackets is where a step first runs. Before ch 3 the demo
 script stands in for the Booking agent; in ch 3 it stands in for the customer, writing booking's
 requests and printing what booking publishes; `ChatChannel` and `FrontDesk` form the customer
@@ -88,19 +89,21 @@ ch 5 (`06_customer_relations.adoc`).
    the Trip, the Booking agent publishes `booking.TripCreated` (the trip's id, the trip
    reference generated from it, the accepted requirements, their revision, the list of wishes
    as read, and the trip's id as the key from here on)
-   together with one `planning.PlanRequested` per item: the trip's id and the item's number as
-   the key, a `request_id` numbered by the Trip, the item's brief (what is wanted, the
-   people counted over its parties, its price range (the ends of the one budget covering
-   that item and no other, each soft or firm), its date window),
-   and its preferences text, composed by code as two headed lists: the words of the wishes
-   that apply to this item, then the words of the wishes judged across the trip. The causation of `TripCreated` and of
+   together with one `planning.PlanRequested` per item: the trip's id as its `subject`; as its
+   key, the trip's id, then the item's number, handed by Booking at the publish; as its
+   identity, its event id; and the item's brief (what is wanted, the people counted over its
+   parties, its price range (the ends of the one budget covering that item and no other, each
+   soft or firm), its date window), with the item's wishes as fields: the wishes applying to
+   this item, then the wishes judged across the trip, each with its words and its strength.
+   The request's data names no trip and no item. The causation of `TripCreated` and of
    every plan request is the `TripRequested`: the fact and the plan requests are siblings, and
    no plan request is caused by `TripCreated`. The Booking agent does not consume
    `TripCreated`, so no request can arrive between the fact and the planning caused by it. Booking asks planning in planning's own language, the open-host
-   pattern one hop in: any caller may ask under a `request_id` of its own, and the planning
-   topic's per-key lane orders an item's requests, while the items of one trip are planned side
-   by side. In ch 1 and 2 the demo script writes
-   `PlanRequested` itself, with a trip id of its own generation.
+   pattern one hop in: any caller may ask, each request identified by its event id and ordered
+   in the lane handed by its requester (for Booking, an item's), while the items of one trip
+   are planned side by side. In ch 1 the demo script writes `PlanRequested` itself; in ch 2 it
+   also hands a trip number of its own generation as each request's `subject` and, with the
+   item's number, as its key.
 3. **Planning plans each item** [1]. The Planner consumes `PlanRequested`, its only
    inbound request, and does all of its work inside: a first node reads the item's kind and
    routes to the flights specialist or the stays specialist. The specialist searches first,
@@ -111,10 +114,11 @@ ch 5 (`06_customer_relations.adoc`).
    holds about a stay's city [6]; the validator drops every offer no longer valid; the wishes
    are translated once by the model into filters and orderings run by code, which builds the
    candidates and keeps each journey after the one before it; and the rows left are ranked by
-   the model (`01_system_overview.adoc`, the Planner). It publishes `planning.PlanProposed`: the trip
-   id, the item, the `request_id` of the request answered, and at most 64 alternatives, each covering the
-   whole item with its dates, its offers and their validity, its price, a label, and a
-   rationale, in the Planner's order. The ranked rows come first, then the others; the cheapest, the fastest, and the best
+   the model (`01_system_overview.adoc`, the Planner). It publishes `planning.PlanProposed`,
+   naming the request answered by its `causationid` and carrying the request's `subject` and
+   key, echoed: at most 64 alternatives, each covering the whole item with its dates, its
+   offers and their validity, its price, a label, and a rationale, in the Planner's order. Its
+   data holds no trip id, no item and no `request_id`. The ranked rows come first, then the others; the cheapest, the fastest, and the best
    value on the dates asked for are kept among them, where there is one. A `note` says when a must of the wishes could not be met,
    and a plan with no alternative carries an `unavailable_reason` when the search finds no
    inventory or the item's window is wider than the Planner searches. The Planner keeps no record of its plans: the Booking agent records each answer
@@ -389,8 +393,8 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | 3
 
 | 4. Booking asks planning, one request per item
-| `planning.PlanRequested` (the item's brief and its preferences text: the words of the
-  wishes applying to the item, then of the trip-wide ones; schedules `PlanningTimedOut` in ch 8)
+| `planning.PlanRequested` (the item's brief with its wishes as fields: those applying to the
+  item, then those judged across the whole; schedules `PlanningTimedOut` in ch 8)
 | Booking agent (booking), together with `booking.TripCreated` in the same activation and
   committed with the Trip, causation the `TripRequested`, in planning's language; the demo
   script in ch 1 and 2
@@ -401,8 +405,8 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | 5. Planning plans the item; inside the Planner's graph: the routing node, the flights or stays
   specialist, the Airline sim over REST, the Hotel sim over MCP, from ch 6 the Research agent's
   tool, the validator node, the rank node
-| `planning.PlanProposed` (`request_id`, at most 64 alternatives in the Planner's order, a
-  `note`; or empty with `unavailable_reason`)
+| `planning.PlanProposed` (at most 64 alternatives in the Planner's order and a `note`, or
+  none with `unavailable_reason`)
 | Planner (planning)
 | Booking agent (records the answer and stores the plan), Observer; the demo script in ch 1
   and 2
@@ -615,8 +619,8 @@ store, and a message arriving while it runs is stored when it ends and answered 
 (superseding a running turn is a production refinement, outside the book's application). On the Planner, the delivery loop never stops fetching, so
 a newer request for the item under activation waits in the lane's queue; the running activation
 takes it from there between reasoning steps, abandons the run, answers the older request with
-`planning.PlanRequestSuperseded` (keyed by the trip and the item; causation: the newer
-request), and starts the newer one
+`planning.PlanRequestSuperseded` (under the request's `subject` and key, echoed; naming the
+abandoned request by its event id; causation: the newer request), and starts the newer one
 from a clean state. Both records' offsets commit when the activation returns, so a crash
 redelivers both in order and the rerun supersedes again. A request arriving after the
 activation has finished is an ordinary event and the Planner publishes a second plan; the
@@ -631,7 +635,7 @@ the Planner's running activation for that item takes the new request
 from its inbox between tool steps, publishes `PlanRequestSuperseded` for the old one, and
 starts again from a clean state with the new brief. An item whose brief did not change is
 not planned again: its awaited request and its plan stand. The book's other cases stay
-activation-level and are named beside it: hydration at wake-up (6.4), the semantic checkpoint
+activation-level and are named beside it: what an agent knows at wake-up (6.4), the semantic checkpoint
 resumed with the new fact (8.3), the stale input rejected (8.5), the loop stopped from outside
 (9.1).
 
@@ -835,15 +839,17 @@ the event catalog below, each from its owning context's topic, and projects `Tri
 its trip's `booking.TripCreated`: the plan requests and `booking.TripCreated` are published together, and a
 plan request's causation is the customer's request, not `TripCreated`, so the view cannot
 find the trip by walking the causation chain. The view therefore holds a planning event
-until it has read the `booking.TripCreated` carrying the same `trip_id`
-(`05_data_consistency_and_state_model.adoc`). Any waking agent hydrates through
-the context path (`/trips/{trip_id}/...` or `/customers/{customer_id}/narrative`, Tier 1 + Tier
-2) instead of replaying history, with `correlationid` scoping the current workflow only, since a
-second workflow on the same trip generates its own. Ch 6 compares the summarizing and
-experiential variants of the Observer and selects `SemanticViewStore` and the hydration
-adapters on `FrontDesk` and the Planner; ch 7 scopes views by `contextpath` (`/trips/{trip_id}/...`) so the Paris hotel work
-never sees Madrid's events, and files the experiential variant's lessons under the path where
-they were learned.
+until it has read the `booking.TripCreated` whose `trip_id` is the planning event's `subject`
+(`05_data_consistency_and_state_model.adoc`). From ch 6 an agent waking for a customer
+answers from what the views hold at the context path (`/customers/{customer_id}/narrative`,
+Tier 1 + Tier 2) and not from a replay of history, with `correlationid` scoping the current
+workflow only, since a second workflow on the same trip generates its own; how the views reach
+an agent is left open for Chapter 6, and the Planner is given nothing of a trip. Ch 6
+compares the summarizing and experiential variants of the Observer and selects
+`SemanticViewStore`; ch 7 scopes views by `contextpath` (`/trips/{trip_id}/...`) so the Paris
+hotel work never sees Madrid's events, and files the experiential variant's lessons under the
+path where they were learned. A `contextpath` is set by each event's publisher, and a
+planning answer echoes none: how planning's events carry one is an open point for Chapter 7.
 
 *The scenario ch 6 solves.* Before ch 6 a trip is planned and proposed from what the Trip
 holds: the requirements in force with the parties' wishes, and the options rejected under
@@ -854,18 +860,20 @@ one rejection. It is not enough for a conversation that drifts. A customer rejec
 expensive; changes the dates in round two; says in round three that the hotel from round one
 was fine and only the flight was the problem; and meanwhile tells support, in a separate
 conversation on another topic, that they cannot fly before ten in the morning. Each
-`PlanRequested` carries its item's brief in force and the latest reason, and nothing
-carries what the customer said earlier: the trip is re-planned against the last reason only, an option rejected in
+`PlanRequested` carries its item's brief in force, and the reason of the change for a reader
+of the record, with nothing planned from that reason; nothing carries what the customer said
+earlier: the trip is re-planned against the brief in force alone, an option rejected in
 round one returns after the change of round two, the support fact is never seen, and the proposals oscillate between two shapes until
 the customer gives up after seven rounds. From ch 6 the Observer, subscribed by exact type to the trip's and the customer's events,
 projects the conversation's summary into the `TripMemory`: what was rejected and why, every
-constraint stated across the rounds, the support fact. The Planner hydrates it at wake-up, and
-round three's proposal respects everything said so far; the conversation converges in four rounds.
+constraint stated across the rounds, the support fact. Round three's proposal respects
+everything said so far, and the conversation converges in four rounds; how that memory
+reaches planning is left open for Chapter 6.
 The demonstration runs the same recorded conversation twice, without and with the store, and
 the two audit records differ.
 
-*Built in:* ch 6 (CQRS + hydration + A/B variant comparison), ch 7 (context paths, lessons
-learned).
+*Built in:* ch 6 (CQRS + the memory of what was said, read at wake-up + A/B variant
+comparison), ch 7 (context paths, lessons learned).
 
 === S2: Duty of Care (supporting workflow)
 
@@ -961,20 +969,26 @@ Conventions:
   its one type, `log.EventReceived`, reports a reception for the event dashboard
   (`04_implementation_design.adoc`, Topic Mapping) and is no part of this catalog. The book uses the same qualified form. Payload schemas are
   Pydantic models (`ch02_semantic_data_contracts`), one `@event` class per event in
-  `travel_agency.events`, each bound to its type and its key (one field, or two for
-  planning's events: the trip and the item)
+  `travel_agency.events`, each bound to its type and its order (one field, or, for planning's
+  events, an order handed where the fact is published)
   (`04_implementation_design.adoc`, The Agent Activator; Customer Relations and additive field
   contracts in `06_customer_relations.adoc`); this catalog fixes names and
   ownership. An event's constant and class are added to
   `travel_agency` in its debut chapter; through ch 3 the package holds the two planning
   events of ch 1 and the twelve booking events with a ch 3 debut.
 * Every event carries `correlationid` and, where its class declares an order, `partitionkey`
-  (both from ch 2), `contextpath` (from ch 7), `promptversion` and `modelversion` on what an agent publishes (from ch 10), and
-  `identitytoken` (from ch 13) as CloudEvents extension attributes. `correlationid` is the
-  workflow's label, an id of its own and never `conversation_id`. `partitionkey` is the id of
-  the subject the event is ordered within: `trip_id` on booking, servicing, and policy
-  facts after creation and on the platform's `system.LivelockDetected`, the trip's id and the
-  item's number together on `planning.*` events (so requests for one item are handled in order,
+  (both from ch 2), `contextpath` (from ch 7, set by each event's publisher; a planning answer
+  echoes none, an open point for Chapter 7), `promptversion` and `modelversion` on what an
+  agent publishes (from ch 10), and `identitytoken` (from ch 13) as CloudEvents extension
+  attributes. Beside them, the CloudEvents `subject` names what an event is about, in its
+  publisher's naming: the state's id on every fact of an agent with a state, and the trip's id
+  on planning's events, stated by Booking and echoed by the Planner
+  (`04_implementation_design.adoc`, Attributes). `correlationid` is the
+  workflow's label, an id of its own and never `conversation_id`. `partitionkey` names what
+  the event is ordered within: `trip_id` on booking, servicing, and policy
+  facts after creation and on the platform's `system.LivelockDetected`, on `planning.*` events
+  the two values handed by Booking at the publish, the trip's id, then the item's number,
+  echoed by the Planner (so requests for one item are handled in order,
   and the items of one trip are planned side by side), `customer_id` on `customer.*` facts and on `booking.TripRequested` and
   `booking.TripRequestRejected` (no trip exists yet), `negotiation_id` on
   `booking.RateNegotiationRequested` (so the negotiations of one trip run side by side),
@@ -1023,9 +1037,9 @@ Conventions:
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item
-| PlanRequested | *open host.* The Booking agent, one per item in need of planning by the Trip's one rule (`05_data_consistency_and_state_model.adoc`, the `request_planning` row: with a request awaited, an item whose brief in force differs from that request's brief; with none awaited, an item with no plan, with a plan answering another brief, or with a plan holding a lapsed offer; on a selection refused for expired offers, the chosen option's items with expired offers and no other), in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejectionRequested`, on a refused `OptionSelectionRequested`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language: keyed by `trip_id` and `item`, a `request_id` numbered by the Trip, `wanted` (the journeys of a flights item, or a stay, with a date window where it has one, and with its `rooms`: the number stated by the request, or, where the request states none, Booking's fallback of one room per party of the item), `adults` and `children` counted over the item's parties, `price` (only the price range placed on this item: a lowest total, a highest, or both, in one currency, each end a liking or firm; null where none is placed), `preferences` (composed by Booking: the wishes that apply to this item, then the wishes judged across the trip, as two headed lists), and an optional `reason` | Planner (its only inbound request), audit, Observer | ch 1
-| PlanProposed | Planner; every plan immutable, keyed by `trip_id` and `item`, naming the `request_id` of the request answered, carrying at most 64 alternatives in the Planner's order, each covering the whole item with its dates: what is offered, stated once, the likings broken by every fare, and one to four fares, each with its offers, its total, its bases, and the likings broken by it and kept by another fare (or none, with `unavailable_reason`), and a `note` when a must of the wishes could not be met | Booking agent (records the answer and stores the plan as a state of its own), Observer; the demo script in ch 1 and 2 | ch 1
-| PlanRequestSuperseded | Planner, when a newer request for the same item interrupts the run in progress; keyed by `trip_id` and `item`; names the abandoned request, causation the newer one | Booking agent (the Trip stopped awaiting the abandoned request when it issued the newer one, so nothing changes), audit | ch 7
+| PlanRequested | *open host.* The Booking agent, one per item in need of planning by the Trip's one rule (`05_data_consistency_and_state_model.adoc`, the `request_planning` row: with a request awaited, an item whose brief in force differs from that request's brief; with none awaited, an item with no plan, with a plan answering another brief, or with a plan holding a lapsed offer; on a selection refused for expired offers, the chosen option's items with expired offers and no other), in the activation of the request or answer that causes it and committed with the Trip: with `booking.TripCreated` on `TripRequested`, with `booking.TripChanged` on `TripChangeRequested`, for lapsed or expired offers on `ProposalRejectionRequested`, on a refused `OptionSelectionRequested`, or on a `PlanProposed` whose combining found them, and in ch 9 on `policy.EntitlementDetermined`; its causation is that request or answer, never `TripCreated` (the demo script in ch 1 and 2). In planning's published language, with the trip's id as its `subject`, as its key the trip's id, then the item's number, handed by Booking at the publish (`order_by`), and its event id as its identity: `wanted` (the journeys of a flights item, or a stay, with a date window where it has one, and with its `rooms`: the number stated by the request, or, where the request states none, Booking's fallback of one room per party of the item), `adults` and `children` counted over the item's parties (each child aged as at the end of the item, Booking handing the ages held for the trip), `price` (only the price range placed on this item: a lowest total, a highest, or both, in one currency, each end a liking or firm; null where none is placed), `wishes` (planning's `Wish` for each wish applying to this item, then for each wish judged across the trip: its words, its strength, and whether it is judged on the item or across the whole), and an optional `reason`, for a reader of the record; its data names no trip and no item | Planner (its only inbound request), audit, Observer | ch 1
+| PlanProposed | Planner; every plan immutable, under its request's `subject` and key, echoed, naming the request answered by `causationid`, carrying at most 64 alternatives in the Planner's order, each covering the whole item with its dates: what is offered, stated once, the likings broken by every fare, and one to four fares, each with its offers, its total, its bases, and the likings broken by it and kept by another fare (or none, with `unavailable_reason`), and a `note` when a must of the wishes could not be met | Booking agent (records the answer and stores the plan as a state of its own), Observer; the demo script in ch 1 and 2 | ch 1
+| PlanRequestSuperseded | Planner, when a newer request for the same item interrupts the run in progress; under the request's `subject` and key, echoed; names the abandoned request by its event id, causation the newer one | Booking agent (the Trip stopped awaiting the abandoned request when it issued the newer one, so nothing changes), audit | ch 7
 
 4+e| booking: the trip's lifecycle, from request to confirmation or cancellation
 | TripRequested | *open host.* Whoever asks, in booking's published language: the demo script (ch 3), Front Desk (ch 4), `WebPortal` (ch 5), the partner adapter in V2 (ch 14); keyed by `customer_id`, the subject until a trip exists; carrying `conversation_id`, `customer_id`, and the requirements: `parties` (each numbered within the trip, with a name as a label, adults, and children), `items` (each numbered within the trip: flights or a stay, the parties it is for, each optionally with dates of its own), and `budgets` (each on everything, on kinds, or on items, with a highest total, a lowest total, or both, each end firm or a liking: a highest total firm unless the customer softened it, and a lowest total a liking unless the customer's words said that the cost must reach it; no two covering the same items); and beside the requirements `preferences` (the parties' wishes as free text, in their own words, no format asked; empty for none) and `written_by` (the number of the party writing, or null when the request does not say) | Booking agent (validates, reads the wishes into a list, and records the trip), audit, Observer | ch 3
@@ -1101,10 +1115,9 @@ Notes:
 * Chapter 1 publishes two event types, `planning.PlanRequested` (demo script to Planner
   and audit) and `planning.PlanProposed` (Planner to the script), the reply carrying the
   request event's id as a `request_id` payload field, promoted to a `causationid` extension
-  attribute in `ch02_correlation_id`. The ch 2 contract's own `request_id` is a different thing:
-  the plan request's identity as a business entity, numbered by its requester; it
-  identifies the plan, and from ch 3 the Trip checks an answer against it; the
-  envelope's `causationid` still links the events. From there both keep their shape for the whole book: the ch 1
+  attribute in `ch02_correlation_id`. The ch 2 contract holds no `request_id`: a plan
+  request's identity is its event id, named by the plan's `causationid`, and from ch 3 the
+  Trip matches an answer to its awaited request by that id. From there both keep their shape for the whole book: the ch 1
   Planner publishes one alternative for one flights item, and the ch 2 Planner fills the same
   shape.
 * The customer's requests (`OptionSelectionRequested`, `ProposalRejectionRequested`, `TripChangeRequested`) and
