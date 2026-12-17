@@ -787,7 +787,9 @@ The Trip's parts:
 | one statement of the requirements with everything recorded about it: the requirements as
   stated; the time of the statement (`stated_at`); the customer's words given with the change stating
   it, where a change did (`reason`); the parties' words about their wishes said up to it, in
-  the order said (`said`: the first request's text, then each change's new words); the list of
+  the order said (`said`: the first request's text, then each change's new words, each kept
+  without the spaces at its ends by `open` and `change`, where the words enter, and words of
+  nothing but spaces not kept); the list of
   wishes read from those words (`wishes`); and
   the options rejected while this revision was in force, each with its fares (for every
   item, the supplier offer ids, the code, and the plan drawn on), the customer's reason, and
@@ -1092,8 +1094,8 @@ it.
   participation, since no rule reads them. Items that do not touch are not checked against
   each other (Lining up the dates, below). A `written_by`, where the request
   states one, names a party of the request. A failed check: `booking.TripRequestRejected`, under
-  the customer's key. Otherwise the scoping turn where the request's `preferences` is not empty
-  (below), and then `booking.TripCreated`, carrying the list of wishes read (empty when the
+  the customer's key. Otherwise the scoping turn where the request's `preferences` holds more
+  than spaces (below), and then `booking.TripCreated`, carrying the list of wishes read (empty when the
   request states no words), together with the plan requests of every item, in the same
   activation.
 | Acts on a `new` Trip. Leaves `planning`, or `new` when the request is rejected.
@@ -1330,7 +1332,7 @@ is not changed. Every kind of change is named:
 |===
 | Kind of change | The merge
 
-| New words (the change's `preferences` not empty)
+| New words (the change's `preferences` holding more than spaces)
 | due
 
 | An item new or changed, with at least one wish on items in force after code's steps
@@ -1604,7 +1606,7 @@ code.
 **Reading the wishes, and merging new words.** A request states the wishes as free text, with
 no format asked, and the Booking agent's model reads them once into the list. The scoping turn
 runs after code's checks and before `request_planning`, in the activation of a
-`booking.TripRequested` whose `preferences` is not empty. The model is sent the parties by
+`booking.TripRequested` whose `preferences` holds more than spaces. The model is sent the parties by
 number, name, and size, the items by number (kind, route or city, dates, the names of their
 parties), the party writing where the request names one (`written_by`), and the parties'
 text. The budgets are not sent, since a budget line in a trip's description was read as a

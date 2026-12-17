@@ -902,3 +902,24 @@ def test_a_merge_request_is_written_only_while_a_merge_is_due():
     trip.merge_unanswered()
     with pytest.raises(RuntimeError, match="not waiting for a merge"):
         merge_request(trip)
+
+
+# --- the words said, as stored
+
+
+def test_every_request_shows_the_stored_words_as_they_are():
+    """The words are stripped once, where they enter the Trip (`open` and `change`), so no
+    request strips them again: words stored with spaces at their ends keep them."""
+    trip = scoping(SIX)
+    trip.revision.said = [" a hotel near the river "]
+    assert scope_request(trip).endswith("The parties' wishes:\n a hotel near the river \n")
+    trip = merging(NAMED, NAMED_WISHES, preferences="a pool")
+    trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
+    assert merge_request(trip).endswith("The parties' new words about their wishes:\n a pool \n")
+    trip = proposing_turn(TWO, found_for(TWO))
+    trip.revision.said = [" an early flight out "]
+    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == "\n an early flight out \n\n"
+    trip.revision.said = [" an early flight out ", " a window seat "]
+    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == (
+        "\n  1.  an early flight out \n  2.  a window seat \n\n"
+    )

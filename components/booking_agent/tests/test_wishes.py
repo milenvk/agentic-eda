@@ -3,6 +3,8 @@ in code (a party removed, an item removed, wishes withdrawn by id), when the mer
 is due, and the suggestion leaving a wish out. Every expected value is written by hand. Today is
 1 February 2027 on the Trip's clock; the trips travel in March 2027 (d(10) is 10 March)."""
 
+import dataclasses
+
 import pytest
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
@@ -205,16 +207,31 @@ def test_the_fallback_reads_the_whole_text_as_one_wish_of_every_party_across_the
     assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {words}"}
 
 
-def test_the_fallbacks_store_the_words_without_the_spaces_at_their_ends():
+def test_the_words_are_stored_without_the_spaces_at_their_ends_where_they_enter():
     trip = Trip(trip_id=1)
     trip.open(requested(FIVE, preferences="  a quiet hotel\n"))
+    assert trip.revision.said == ["a quiet hotel"]
     trip.scope_unanswered()
     accepted(trip, FIVE, preferences=" and a pool, please. \n")
+    assert trip.revision.said == ["a quiet hotel", "and a pool, please."]
+    assert trip.merging.words == "and a pool, please."
     trip.merge_unanswered()
     assert [w.words for w in trip.revision.wishes] == ["a quiet hotel", "and a pool, please."]
-    assert trip.revision.said == ["  a quiet hotel\n", " and a pool, please. \n"]
     texts = {request.preferences for request in trip.request_planning()}
     assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. a quiet hotel\n  2. and a pool, please."}
+
+
+def test_the_fallbacks_read_the_stored_words_as_they_are():
+    """The words are stripped once, where they enter the Trip (`open` and `change`), so the
+    fallbacks strip nothing again: words stored with spaces at their ends keep them."""
+    trip = Trip(trip_id=1)
+    trip.open(requested(FIVE, preferences="a quiet hotel"))
+    trip.revision.said = [" a quiet hotel "]
+    trip.scope_unanswered()
+    accepted(trip, FIVE, preferences="a pool")
+    trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
+    trip.merge_unanswered()
+    assert [w.words for w in trip.revision.wishes] == [" a quiet hotel ", " a pool "]
 
 
 def test_the_fallbacks_list_the_parties_in_the_order_of_their_numbers():
@@ -578,6 +595,15 @@ def test_d2_an_item_new_with_a_wish_on_items_in_force_makes_the_merge_due():
     added = FIVE.model_copy(update={"items": [*FIVE.items, stay(6, [P(ANNA)], 17, 19)]})
     accepted(trip, added)
     assert trip.merge_due and trip.merging.items == (6,)
+
+
+def test_d2_blank_new_words_of_a_change_due_for_an_item_are_none():
+    added = FIVE.model_copy(update={"items": [*FIVE.items, stay(6, [P(ANNA)], 17, 19)]})
+    for words in ("", " \n "):
+        trip = scoped(FIVE, QUIET)
+        accepted(trip, added, preferences=words)
+        assert trip.merge_due and trip.merging.words is None
+        assert trip.revision.said == ["the parties' words"]
 
 
 def test_d3_an_item_new_with_no_words_and_no_wish_on_items_is_not_due_and_the_trip_wide_one_covers_it():

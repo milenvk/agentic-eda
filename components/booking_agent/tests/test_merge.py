@@ -243,7 +243,7 @@ def test_d8_a_wish_on_the_item_its_party_left_alone_is_withdrawn_and_the_item_pl
     trip = scoped(FIVE, AISLE_ON_3, QUIET)
     plans = answer_all(trip, trip.request_planning())
     accepted(trip, ANNA_LEAVES_3)
-    assert trip.merging.items == (3,) and trip.merging.words == ""
+    assert trip.merging.items == (3,) and trip.merging.words is None
     trip.merge([], [stated("w2", 4, 5)], ["w1"])
     assert trip.revision.wishes == [on_items("w2", "a quiet hotel", [4, 5], [ANNA, DAVID])]
     assert trip.wishes_read == 2

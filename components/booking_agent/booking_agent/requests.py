@@ -100,7 +100,7 @@ def scope_request(trip: Trip) -> str:
         parties=_parties(requirements),
         items="\n".join(_item_line(requirements, item) for item in requirements.items),
         writer=_writer(requirements, turn.writer),
-        text=trip.revision.said[0].strip(),
+        text=trip.revision.said[0],
     )
 
 
@@ -123,7 +123,7 @@ def merge_request(trip: Trip) -> str:
         wishes="\n".join(_merged_line(requirements, wish) for wish in in_force) or "  none",
         changed_items=items_words(list(turn.items)) if turn.items else "",
         writer=_writer(requirements, turn.writer),
-        text=turn.words.strip() or "none",
+        text="none" if turn.words is None else turn.words,
     )
 
 
@@ -531,8 +531,8 @@ def _said(said: Sequence[str]) -> str:
     if not said:
         return "none"
     if len(said) == 1:
-        return said[0].strip()
-    return "\n".join(f"  {number}. {text.strip()}" for number, text in enumerate(said, 1))
+        return said[0]
+    return "\n".join(f"  {number}. {text}" for number, text in enumerate(said, 1))
 
 
 def _block(lines) -> str:

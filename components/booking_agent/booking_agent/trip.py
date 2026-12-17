@@ -184,7 +184,8 @@ class RequirementsRevision(BaseModel):
     requirements: TripRequirements
     said: list[str] = Field(
         description="The parties' words about their wishes stated up to this revision, in the "
-        "order said: the first request's, then each change's new words."
+        "order said: the first request's, then each change's new words, each without the spaces "
+        "at its ends. Words of nothing but spaces are no words, and are not kept."
     )
     wishes: list[Wish] = Field(description="The wishes in force with this revision, in order.")
     rejected: list[RejectedOption] = Field(
@@ -356,11 +357,11 @@ class ScopingTurn:
 
 @dataclass(frozen=True)
 class MergeTurn:
-    """A merge due on a change: the change's new words, the items new or changed by it, and the
-    party writing it, where the change names one. Never stored, since the turn ends in the
-    activation of the change."""
+    """A merge due on a change: the change's new words as the revision keeps them, or None for
+    none, the items new or changed by it, and the party writing it, where the change names one.
+    Never stored, since the turn ends in the activation of the change."""
 
-    words: str
+    words: str | None
     items: tuple[int, ...]
     writer: int | None = None
 
@@ -564,7 +565,8 @@ class Trip(BaseModel):
                 reason="; ".join(reasons),
             )
         self.customer_id = request.customer_id
-        said = _said_words([], request.preferences)
+        words = _entered(request.preferences)
+        said = [] if words is None else [words]
         self._put_in_force(requirements, _stated_at(request), reason=None, said=said, wishes=[])
         self._scoping = ScopingTurn(writer=writer) if said else None
         return None
@@ -601,12 +603,12 @@ class Trip(BaseModel):
         self._scoping = None
 
     def scope_unanswered(self) -> None:
-        """End a scoping turn with no accepted call: the whole free text, without the spaces at
-        its ends, is recorded as one wish asked by every party, judged across the trip, of
-        ordinary strength, so that every plan request and the proposing turn read it all."""
+        """End a scoping turn with no accepted call: the whole free text, as the revision keeps
+        it, is recorded as one wish asked by every party, judged across the trip, of ordinary
+        strength, so that every plan request and the proposing turn read it all."""
         if self._scoping is None:
             raise RuntimeError("the trip is not waiting for a scope")
-        self.revision.wishes = [self._whole(self.revision.said[0].strip())]
+        self.revision.wishes = [self._whole(self.revision.said[0])]
         self._scoping = None
 
     def merge(
@@ -656,13 +658,13 @@ class Trip(BaseModel):
 
     def merge_unanswered(self) -> None:
         """End a merge with no accepted call: the wishes stand as the change's steps left them,
-        and the change's new words, if any, are recorded without the spaces at their ends as one
-        wish asked by every party, judged across the trip, of ordinary strength."""
+        and the change's new words, if any, are recorded as one wish asked by every party, judged
+        across the trip, of ordinary strength."""
         turn = self._merging
         if turn is None:
             raise RuntimeError("the trip is not waiting for a merge")
-        if turn.words.strip():
-            self.revision.wishes = [*self.revision.wishes, self._whole(turn.words.strip())]
+        if turn.words is not None:
+            self.revision.wishes = [*self.revision.wishes, self._whole(turn.words)]
         self._merging = None
 
     def request_planning(
@@ -762,14 +764,14 @@ class Trip(BaseModel):
         stated by it, and for an id withdrawn naming no wish in force; a refusal changes
         nothing. Accepted on an approved trip, and the trip is then reopened. A number once
         given to a party or an item is never given to another. Requests awaited for items still
-        in force are kept; those of dropped items are no longer awaited. The new words are added
-        after the words said before. Then the wishes in force, in this order: a party removed
-        leaves every wish, and a wish left with no party is dropped; an item removed leaves
-        every wish on items, and a wish left with no item is dropped, while a wish judged
-        across the trip stays; the ids withdrawn are dropped. Where the merge is due (new words,
-        or an item new or changed with a wish on items in force), the Trip waits for it, and the
-        fact is composed once it has ended (`changed`). An accepted change clears the mark of a
-        re-plan for lapsed offers.
+        in force are kept; those of dropped items are no longer awaited. The new words, if any,
+        are added after the words said before. Then the wishes in force, in this order: a party
+        removed leaves every wish, and a wish left with no party is dropped; an item removed
+        leaves every wish on items, and a wish left with no item is dropped, while a wish
+        judged across the trip stays; the ids withdrawn are dropped. Where the merge is due
+        (new words, or an item new or changed with a wish on items in force), the Trip waits for
+        it, and the fact is composed once it has ended (`changed`). An accepted change clears the
+        mark of a re-plan for lapsed offers.
         """
         if request.requirements_revision != self.requirements_revision:
             reason = (
@@ -800,15 +802,14 @@ class Trip(BaseModel):
         for record in self.items:
             if record.item not in numbers:
                 record.awaited = None
-        said = _said_words(before.said, request.preferences)
+        words = _entered(request.preferences)
+        said = [*before.said] if words is None else [*before.said, words]
         stated_at, reason = _stated_at(request), request.reason
         self._put_in_force(requirements, stated_at, reason=reason, said=said, wishes=wishes)
         new = _new_or_changed(before.requirements, requirements)
         on_items = any(wish.applies_to.kind == "items" for wish in wishes)
-        if request.preferences.strip() or (new and on_items):
-            self._merging = MergeTurn(
-                words=request.preferences, items=tuple(new), writer=request.written_by
-            )
+        if words is not None or (new and on_items):
+            self._merging = MergeTurn(words=words, items=tuple(new), writer=request.written_by)
         return None
 
     def changed(self) -> TripChanged:
@@ -1769,10 +1770,10 @@ def _asking_problems(wish: ReadWish | ChangedWish, parties: list[int]) -> Iterat
             yield f"{said} names party {party} twice"
 
 
-def _said_words(said: list[str], words: str) -> list[str]:
-    """The words said up to a revision: those said before, then the words given, unless they
-    hold nothing but spaces."""
-    return [*said, words] if words.strip() else list(said)
+def _entered(text: str) -> str | None:
+    """The parties' words of a request or a change as the Trip keeps them, the one place of the
+    rule: the text without the spaces at its ends, or None for a text of nothing but spaces."""
+    return text.strip() or None
 
 
 def _kept(
