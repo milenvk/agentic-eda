@@ -360,6 +360,25 @@ def test_the_flights_are_stated_once_every_journey_in_order_and_each_fare_buys_t
         PlanProposed.model_validate(plan(alternative({"kind": "flights", "journeys": [{"journey": 2, "segments": [BACK]}]})))  # fmt: skip
     with pytest.raises(ValidationError, match="journey 2 is covered by no ticket"):
         PlanProposed.model_validate(plan(alternative(flown(SEGMENT, BACK), fare(ticket("O-1", 1)))))
+    with pytest.raises(ValidationError, match=r"cover the journeys \[1\], never \[1, 2\]"):
+        PlanProposed.model_validate(plan(alternative(ONE_WAY, fare(ticket("R-1", 1, 2)))))
+
+
+def test_the_rule_on_a_fare_and_what_is_offered_holds_its_kind_and_every_journey_offered():
+    """One rule, checked by an alternative for each of its fares and by a pick for its fare."""
+    rule = planning.require_a_fare_buying_what_is_offered
+    two = Flights.model_validate(flown(SEGMENT, BACK))
+    a_return = FlightsFare.model_validate(fare(ticket("R-1", 1, 2)))
+    rule(two, a_return)
+    rule(Stay.model_validate(STAY), StayFare.model_validate(STAY_FARE))
+    with pytest.raises(ValueError, match="of the kind of what is offered, flights"):
+        rule(two, StayFare.model_validate(STAY_FARE))
+    with pytest.raises(ValueError, match="of the kind of what is offered, stay"):
+        rule(Stay.model_validate(STAY), a_return)
+    with pytest.raises(ValueError, match="journey 2 is covered by no ticket"):
+        rule(two, FlightsFare.model_validate(fare(ticket("O-1", 1))))
+    with pytest.raises(ValueError, match=r"cover the journeys \[1\], never \[1, 2\]"):
+        rule(Flights.model_validate(ONE_WAY), a_return)
 
 
 def test_the_tickets_of_a_fare_may_cover_journeys_apart_one_ticket_between_the_two_of_another():

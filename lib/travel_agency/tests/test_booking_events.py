@@ -429,6 +429,23 @@ def test_an_option_picks_one_fare_of_one_alternative_for_each_item():
         ProposalReady(**TRIP, **READY, itineraries=[ITINERARY] * 11, suggestions=[])
 
 
+def test_a_pick_holds_a_fare_covering_every_journey_of_its_flights_and_no_other():
+    """The rule on an alternative's fares holds for the fare picked: of the kind offered, its
+    tickets covering every journey of the flights, no fewer and no more."""
+    back = {**SEGMENT, "number": "422", "origin": "LIS", "destination": "JFK",
+            "departs": "2027-05-17T08:30:00Z", "arrives": "2027-05-17T19:40:00Z"}  # fmt: skip
+    two = {"kind": "flights", "journeys": [*FLIGHTS_OFFERED["journeys"], {"journey": 2, "segments": [back]}]}  # fmt: skip
+    a_return = {**FLIGHTS_FARE, "tickets": [{**FLIGHTS_FARE["tickets"][0], "journeys": [1, 2]}]}
+    assert booking.Pick.model_validate({"item": 1, "offered": two, "fare": a_return}).item == 1
+    with pytest.raises(ValidationError, match="journey 2 is covered by no ticket"):
+        booking.Pick.model_validate({"item": 1, "offered": two, "fare": FLIGHTS_FARE})
+    with pytest.raises(ValidationError, match=r"cover the journeys \[1\], never \[1, 2\]"):
+        booking.Pick.model_validate({"item": 1, "offered": FLIGHTS_OFFERED, "fare": a_return})
+    uncovered = {**ITINERARY, "picks": [{"item": 1, "offered": two, "fare": FLIGHTS_FARE}]}
+    with pytest.raises(ValidationError, match="journey 2 is covered by no ticket"):
+        ProposalReady(**TRIP, **READY, itineraries=[uncovered], suggestions=[])
+
+
 def test_an_option_states_what_it_gives_up_and_every_soft_limit_it_passes():
     ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[])
     (broken,) = ready.itineraries[0].broken_limits

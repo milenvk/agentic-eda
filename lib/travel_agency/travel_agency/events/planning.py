@@ -393,6 +393,27 @@ Offered = Annotated[Flights | Stay, Field(discriminator="kind")]
 Fare = Annotated[FlightsFare | StayFare, Field(discriminator="kind")]
 
 
+def require_a_fare_buying_what_is_offered(
+    offered: Flights | Stay, fare: FlightsFare | StayFare
+) -> None:
+    """The rule on a fare and what is offered, for an alternative's fares and a pick's fare.
+
+    Raises ``ValueError`` where the fare is of another kind than what is offered, or where a
+    flights fare's tickets leave a journey of the flights uncovered or cover one not offered.
+    """
+    if fare.kind != offered.kind:
+        raise ValueError(f"a fare is of the kind of what is offered, {offered.kind}")
+    if offered.kind != "flights":
+        return
+    wanted = list(range(1, len(offered.journeys) + 1))
+    covered = sorted(n for ticket in fare.tickets for n in ticket.journeys)
+    missing = [n for n in wanted if n not in covered]
+    if missing:
+        raise ValueError(f"journey {missing[0]} is covered by no ticket")
+    if covered != wanted:
+        raise ValueError(f"a fare's tickets cover the journeys {wanted}, never {covered}")
+
+
 class Alternative(BaseModel):
     """One way to provide the whole item: its flights, or its hotel on its dates, with every
     fare open to buy it."""
@@ -416,21 +437,8 @@ class Alternative(BaseModel):
 
     @model_validator(mode="after")
     def _every_fare_buys_what_is_offered(self):
-        kind = self.offered.kind
         for fare in self.fares:
-            if fare.kind != kind:
-                raise ValueError(f"every fare is of the kind of what is offered, {kind}")
-        if kind == "flights":
-            wanted = list(range(1, len(self.offered.journeys) + 1))
-            for fare in self.fares:
-                covered = sorted(n for ticket in fare.tickets for n in ticket.journeys)
-                missing = [n for n in wanted if n not in covered]
-                if missing:
-                    raise ValueError(f"journey {missing[0]} is covered by no ticket")
-                if covered != wanted:
-                    raise ValueError(
-                        f"a fare's tickets cover the journeys {wanted}, never {covered}"
-                    )
+            require_a_fare_buying_what_is_offered(self.offered, fare)
         return self
 
 

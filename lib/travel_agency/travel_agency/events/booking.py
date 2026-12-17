@@ -34,6 +34,7 @@ from .planning import (
     Offered,
     PriceLimit,
     Wanted,
+    require_a_fare_buying_what_is_offered,
     require_an_adult_for_each_held_infant,
 )
 
@@ -189,8 +190,7 @@ class Pick(BaseModel):
 
     @model_validator(mode="after")
     def _the_fare_buys_what_is_offered(self):
-        if self.fare.kind != self.offered.kind:
-            raise ValueError(f"the fare is of the kind of what is offered, {self.offered.kind}")
+        require_a_fare_buying_what_is_offered(self.offered, self.fare)
         return self
 
 
