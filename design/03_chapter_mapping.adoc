@@ -209,8 +209,8 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   turn answers every message of the customer not yet answered, the activations of the others
   answering nothing (an agent advancing by consuming its own event, the lesson taught here); typed requests published when crossing into `booking`,
   `destination`, or `support` (the tools' Python fills the customer, converts the references,
-  reads the revision, and composes whole requirements from typed deltas, so the Booking agent
-  reads no conversation); a trip named to the customer and to the model by its trip
+  reads the revision, and composes whole requirements from the parts stated by the call, so
+  the Booking agent reads no conversation); a trip named to the customer and to the model by its trip
   reference, and a proposal by its proposal reference, shown in every proposal message and
   converted in Python, never guessed; a selection restated by code and confirmed in the
   customer's next message, on a pending selection set, sent and ended by code alone, each

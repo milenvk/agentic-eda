@@ -35,7 +35,7 @@ from typing import Literal
 from agentic_eda.state_view import StateView
 from travel_agency.events.booking import OptionSelectionRequested, TripItinerary
 
-from . import history, notifications, records
+from . import history, records
 from .customer import Customer, PendingSelection
 from .messages import Message
 
@@ -167,16 +167,24 @@ async def loaded(view: StateView, customer: Customer, own: dict) -> Held | None:
     return Held(selection, "sendable" if after else "before_record")
 
 
+class NoOption(LookupError):
+    """A rank of no option of a proposal: the proposal's reference, the rank named and the ranks
+    held, as fields, for the tool to fill its sentence from."""
+
+    def __init__(self, proposal: str, rank: int, ranks: list[int]) -> None:
+        super().__init__(proposal, rank, ranks)
+        self.proposal = proposal
+        self.rank = rank
+        self.ranks = ranks
+
+
 def chosen(read: dict, number: int, rank: int) -> TripItinerary:
-    """The option of rank `rank` of proposal `number` of the trip read; a `LookupError` naming
-    the ranks held where the proposal holds no such option. The proposal is one of the read."""
+    """The option of rank `rank` of proposal `number` of the trip read; a `NoOption` naming the
+    ranks held where the proposal holds no such option. The proposal is one of the read."""
     (named,) = [each for each in read["proposals"] if each["proposal"] == number]
     options = {each["rank"]: each for each in named["options"]}
     if rank not in options:
-        ranks = notifications.joined([str(each) for each in sorted(options)])
-        raise LookupError(
-            f"Proposal {named['proposal_reference']} has no option {rank}: its options are {ranks}."
-        )
+        raise NoOption(named["proposal_reference"], rank, sorted(options))
     return TripItinerary.model_validate(options[rank])
 
 

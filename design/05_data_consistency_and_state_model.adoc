@@ -1512,9 +1512,11 @@ same functions.
   stated by participations and the stay's own range fields. `revised` with a window a day
   wider widens one journey's window, so that a stay linked to it follows its days, or a
   stay's own range at an end with no link, a day each way and never past three days from the
-  day asked for. `revised` serves the suggestions listed by code and nothing else. A caller composes its
-  whole requirements with code of its own, as literal edits, and may so break a link: the
-  Front Desk moves the items named by the customer and no other.
+  day asked for. `revised` serves the suggestions listed by code and nothing else. A caller
+  sending whole requirements composes them with code of its own, each part as the call states
+  it, and may so break a link: the Front Desk's `change_trip` writes each part as its call
+  states it and no other, so a stay's end on a journey moved follows it only by the stay's own
+  replacement in the same call.
 
 Only a stay and the journeys touching it are lined up. A party's other items are the
 customer's own arrangement and are not checked against each other, so a party's unlinked

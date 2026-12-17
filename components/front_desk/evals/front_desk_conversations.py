@@ -68,6 +68,8 @@ from front_desk_cases import (
     told,
     wish,
 )
+from change_calls import Change, added, change_call
+from change_calls import replaced as replaced_part
 from pydantic import BaseModel, Field, model_validator
 from travel_agency.events.booking import Suggestion
 from travel_agency.reference import proposal_reference
@@ -89,6 +91,11 @@ class Turn(Says):
         default=None,
         description="Where the reference is ended: the step following the turn where the "
         "option chosen last awaits again after it; where none is held, the next step follows.",
+    )
+    change: Change | None = Field(
+        default=None,
+        description="The change of the reference, as the parts operated on: the right turn's "
+        "calls are generated from it, the trip read and then the one call of `change_trip`.",
     )
     awaiting_again_calls: list[list[dict]] = Field(
         default=[],
@@ -622,8 +629,23 @@ def read_of(name: str) -> list[dict]:
     return [call("get_trip", trip_reference=ref(name))]
 
 
-def change_of(name: str, reason: str, **lists) -> list[dict]:
-    return [call("change_trip", trip=ref(name), reason=reason, written_by="Anna", **lists)]
+def with_right_calls(conversation: Conversation) -> Conversation:
+    """The conversation with the calls of each turn stating its change: the trip read, then the
+    one call of `change_trip` generated from the requirements expected and the trip in force. A
+    turn stating its change and its calls both is refused: a change is stated once."""
+    steps = []
+    for step in conversation.steps:
+        if isinstance(step, Turn) and step.change is not None:
+            if step.calls:
+                raise ValueError(f"turn {step.name} states its change and its calls both")
+            (expected,) = step.expects
+            fixture = ALL_FIXTURES[expected.trip]
+            made = change_call(
+                step.change, fixture.reference, fixture.requirements, expected.requirements
+            )
+            step = step.model_copy(update={"calls": [read_of(expected.trip), [made]]})
+        steps.append(step)
+    return conversation.model_copy(update={"steps": steps})
 
 
 DAY = on(3, 1)
@@ -859,7 +881,7 @@ K3 = Conversation(
 )
 
 K4_NO = "None of these work for us: we never take flights leaving before nine in the morning."
-K4_LISTS = (
+K4_PARTS = (
     "Please move the hotel one day later, to 13 to 20 May, and set a budget of about 1,400 "
     "dollars for the hotel."
 )
@@ -883,9 +905,9 @@ K4_JOINED = K4_THIRD.requirements.model_copy(
 )
 K4 = Conversation(
     id="K4",
-    title='A lasting "no" as a change, a second change by lists, a choice, then a person joining '
+    title='A lasting "no" as a change, a second change of parts, a choice, then a person joining '
     "while the choice awaits its yes: a question on the rooms, and the change on the answer",
-    reaches="The model's own real calls and results as precedent for the next call's lists; a "
+    reaches="The model's own real calls and results as precedent for the next call's parts; a "
     "stay's rooms asked again when its people change, and a change composed on the model's own "
     "question",
     steps=[
@@ -905,13 +927,13 @@ K4 = Conversation(
                     written_by=1,
                 )
             ],
-            calls=[read_of("k4_opened"), change_of("k4_opened", K4_NO, wishes=K4_NO)],
+            change=Change(K4_NO, wishes=K4_NO),
         ),
         told("proposal", "k4_second", at(DAY, 11, 0), proposal=2),
         turn(
             "K4.2",
             "R",
-            K4_LISTS,
+            K4_PARTS,
             at(DAY, 12, 0),
             expects=[
                 Expected(
@@ -922,21 +944,7 @@ K4 = Conversation(
                     written_by=1,
                 )
             ],
-            calls=[
-                read_of("k4_second"),
-                change_of(
-                    "k4_second",
-                    K4_LISTS,
-                    move_items=[{"item": 2, "days": 1}],
-                    set_budgets=[
-                        {
-                            "target": "stays",
-                            "currency": "USD",
-                            "at_most": {"amount": "1400.00", "firm": False},
-                        }
-                    ],
-                ),
-            ],
+            change=Change(K4_PARTS, ops=(replaced_part("stay", 2), added("budget", "stays"))),
         ),
         told("proposal", "k4_third", at(DAY, 13, 0), proposal=3),
         turn(
@@ -975,15 +983,10 @@ K4 = Conversation(
                 )
             ],
             selection_after=None,
-            calls=[
-                read_of("k4_third"),
-                change_of(
-                    "k4_third",
-                    f"{K4_PARTY} {K4_ROOMS}",
-                    add_parties=[{"name": "Elena", "adults": 1, "items": [1, 2]}],
-                    set_rooms=[{"item": 2, "rooms": 3}],
-                ),
-            ],
+            change=Change(
+                f"{K4_PARTY} {K4_ROOMS}",
+                ops=(added("party", 2), replaced_part("flights", 1), replaced_part("stay", 2)),
+            ),
         ),
     ],
 )
@@ -1034,10 +1037,7 @@ K5 = Conversation(
                     written_by=1,
                 )
             ],
-            calls=[
-                read_of("lisbon_first_proposal"),
-                change_of("lisbon_first_proposal", K5_EARLY, wishes=f"{K5_EARLY} {K5_DETAIL}"),
-            ],
+            change=Change(K5_EARLY, wishes=f"{K5_EARLY} {K5_DETAIL}"),
         ),
         turn(
             "K5.3",
@@ -1070,11 +1070,7 @@ K6_AGAIN = "Then please keep the flights under 900 dollars in all, on the new da
 # revision 2 in force: the reason Booking writes, as `Trip.change` in
 # components/booking_agent/booking_agent/trip.py composes it.
 K6_REFUSED = "the change was composed from revision 1, and revision 2 is in force"
-FLIGHTS_900 = {
-    "target": "flights",
-    "currency": "USD",
-    "at_most": {"amount": "900.00", "firm": True},
-}
+FLIGHTS_900 = for_kind("flights", at_most=limit(900, firm=True))
 K6 = Conversation(
     id="K6",
     title='Two quick changes, a refusal of the second, "what was refused?", the change again, '
@@ -1096,14 +1092,7 @@ K6 = Conversation(
                     written_by=1,
                 )
             ],
-            calls=[
-                read_of("k6_opened"),
-                change_of(
-                    "k6_opened",
-                    K6_DATES,
-                    move_items=[{"item": 1, "days": 2}, {"item": 2, "days": 2}],
-                ),
-            ],
+            change=Change(K6_DATES, ops=(replaced_part("flights", 1), replaced_part("stay", 2))),
         ),
         turn(
             "K6.2",
@@ -1115,21 +1104,13 @@ K6 = Conversation(
                     type="TripChangeRequested",
                     trip="k6_opened",
                     requirements=K6_OPENED.requirements.model_copy(
-                        update={
-                            "budgets": [
-                                *K6_OPENED.requirements.budgets,
-                                for_kind("flights", at_most=limit(900, firm=True)),
-                            ]
-                        }
+                        update={"budgets": [*K6_OPENED.requirements.budgets, FLIGHTS_900]}
                     ),
                     absent=[["together"], ["900"]],
                     written_by=1,
                 )
             ],
-            calls=[
-                read_of("k6_opened"),
-                change_of("k6_opened", K6_BUDGET, set_budgets=[FLIGHTS_900]),
-            ],
+            change=Change(K6_BUDGET, ops=(added("budget", "flights"),)),
         ),
         told("refusal", "k6_second", at(DAY, 10, 30), reason=K6_REFUSED),
         told("proposal", "k6_second", at(DAY, 11, 0), proposal=2, answers="K6.1"),
@@ -1154,10 +1135,7 @@ K6 = Conversation(
                     written_by=1,
                 )
             ],
-            calls=[
-                read_of("k6_second"),
-                change_of("k6_second", K6_AGAIN, set_budgets=[FLIGHTS_900]),
-            ],
+            change=Change(K6_AGAIN, ops=(added("budget", "flights"),)),
         ),
         told("proposal", "k6_third", at(DAY, 12, 30), proposal=3),
         turn(
@@ -1179,7 +1157,7 @@ K6 = Conversation(
     ],
 )
 
-CONVERSATIONS: list[Conversation] = [K1, K2, K3, K4, K5, K6]
+CONVERSATIONS: list[Conversation] = [with_right_calls(each) for each in (K1, K2, K3, K4, K5, K6)]
 
 
 def conversation_by_id(conversation_id: str) -> Conversation:

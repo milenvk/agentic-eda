@@ -40,7 +40,11 @@ Where to read the code, in the chapter's order:
 - [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
   twelve tools, each tool sending a request answering in fields; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
-  requirements of a new trip or of a change composed by code, and
+  requirements of a new trip composed by code, and the check of a whole trip;
+  [operations.py](../../components/front_desk/front_desk/operations.py), a change as
+  operations over whole parts, its requirements composed by code from the trip read;
+  [sentences.py](../../components/front_desk/front_desk/sentences.py), the sentence of each
+  refusal, named and filled from typed values; and
   [selection.py](../../components/front_desk/front_desk/selection.py), the pending selection:
   the turn's one variable of it, and its three transitions, set, sent and ended.
 - [front_desk/history.py](../../components/front_desk/front_desk/history.py): the
@@ -406,12 +410,21 @@ weighs cost and time against each other.
   yet: the components answering them are not built in this chapter.
 - **One budget over several chosen items, one of them new,** is stated in a later message: a
   new item has no number until its request is sent.
-- **A budget left with nothing to cover by a removal** leaves with that removal, and the tool's
-  answer says so, for the model to tell the customer.
-- **A removal leaving two budgets on the same items** is refused by the Booking agent, whatever
-  the two budgets, and cannot be made in a conversation: no words drop a budget.
-- **A stay touching the flights at either end** is widened only through the flights, and its
-  other end keeps its dates.
+- **A removal leaving anything dangling is refused,** so a change is stated whole in one call:
+  a party leaving is taken off each of its items by the item's replacement, or the item is
+  removed, and an item leaving takes each budget covering it, removed or stated again, in the
+  same call. Code drops nothing to keep a request statable, and where the customer's words
+  leave such a part open, the model asks.
+- **A stay touching the flights at either end** has no window of its own at that end, only the
+  journey's, and moves with a journey only by its own replacement in the same call: code
+  changes only the parts named by the call. Its other end keeps its dates.
+- **No rule of a request collects a party's own dates in a stay.** The tools still carry
+  them, each party on dates of its own, and a stay replaced states them as `get_trip` shows
+  them.
+- **A change corrected in its turn names no new part.** A later call of the turn for the same
+  trip may correct the change staged, but a call naming a part outside it, or adding more parts
+  of a kind, is refused, and the change staged stands. A wrong part named, or a part missed, is
+  told to the customer, who says it again.
 - **Whether a limit is firm is the model's reading of the customer's words.** An end said
   plainly ("no more than", or a bare amount such as "3,000 dollars") is firm, and only a hedge
   ("ideally", "roughly") makes it a liking, for a lowest total as for a highest. A limit in force
@@ -425,28 +438,24 @@ weighs cost and time against each other.
   parties: the tools state who comes in the request's own terms, and the customer's words
   about the wishes stay as said.
 - **A party removed is taken off every wish:** the Booking agent drops a wish asked by no other
-  party, as an item left with no party leaves the trip.
+  party.
 - **The customer is told how the Booking agent read the wishes of a new trip,** and sees the
   reading after a change only on asking: `booking.TripChanged` is told on no channel.
 - **A wish naming no party is sent as said,** and the Booking agent gives it to every party on
   its items: the message of the new trip shows the reading, and one sentence of the customer
   corrects it.
-- **An item replaced by another keeps none of the wishes stated for it alone:** the tools
-  change no route or city of an item in place.
 - **An infant held on a lap has no seat of its own:** it is a count on its party.
-- **A party in force keeps its people.** Every party holds at least one adult, and no edit
-  changes a party's people: one person of a party cannot leave it, a person joining the trip
-  forms a party of their own, and a child cannot join alone. Where the customer asks for a
-  person to join a party in force or to leave one, the Front Desk tells the customer that the
-  change cannot be stated here.
 - **A limit said for each person or each night is not the request's quantity:** a budget holds
   a total for all the parties of its items together.
 - **Nothing refuses a request for more rooms than adults:** the stay is planned with the rooms
   asked for.
-- **A turn reads its messages by the day of writing of the newest one,** and the Booking agent
-  judges a date by the day of its handling of the request: a message written just before
-  midnight UTC and answered after it may have a date refused as past, and the customer is told
-  why.
+- **A date written by the call before today is refused by the tool,** today being the day of
+  writing of the newest message answered by the turn, so the model mends it before its reply,
+  most often a date given the wrong year. A date copied unchanged from the trip in force is not
+  refused, so a trip under way can still be changed. A date equal to today passes the tool, and
+  the Booking agent judges a date by the day of its handling of the request, by its own clock:
+  a message written just before midnight UTC and answered after it may have a date refused as
+  past by the Booking agent, and the customer is told why.
 
 ## The event dashboard
 
@@ -499,6 +508,10 @@ Ollama's downloaded models:
 ```sh
 docker compose --profile demo --profile dashboard down
 ```
+
+After an update of the chapter, run the same command with `--volumes` before the next start:
+the conversations stored by an earlier build are not converted, and their calls of the tools
+would be replayed as they were made.
 
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
 write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.

@@ -1757,22 +1757,36 @@ async def test_two_requests_staged_beside_a_restatement_are_marked_in_the_order_
 SUGGESTED = suggestion("Stay 3 a day later", "Item 3 a day later.", moved(1, 3))
 
 
+def change(reason: str, *operations: dict) -> dict:
+    return call(
+        "change_trip",
+        trip_reference=REFERENCE,
+        reason=reason,
+        operations=list(operations),
+        written_by=None,
+    )
+
+
 async def test_a_change_beside_a_restatement_tells_its_notes_in_the_tools_answers_alone(
     talking, trips
 ):
-    """Two `change_trip` calls for an approved trip, the first removing item 2 and with it its
-    budget, then the choice of an option: the tools' answers tell the items and budgets leaving
-    and the trip reopened, and no text of code's repeats them; the one change is marked once."""
+    """A `change_trip` call for an approved trip, removing item 2 and its budget and adding
+    words, then the choice of an option: the tool's answer tells the parts leaving and the trip
+    reopened, and no text of code's repeats them; the one change is marked once."""
     in_force = [budget(items(2), at_most=limit(900))]
     trips.add(ANNA, TRIP_ID, a_trip(status="approved", budgets=in_force))
-    removed = call("change_trip", trip=REFERENCE, reason="No first stay.", remove_items=[2])
-    worded = call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room.")
+    removed = change(
+        "No first stay, and quiet.",
+        {"remove": {"stay": 2}},
+        {"remove": {"items_budget": [2]}},
+        {"add": {"wish": "A quiet room."}},
+    )
     said = f"Drop the first stay, a quiet room, and take option 1 of {FIRST}."
-    first, second, _ = await turn(talking, said, "chat-1", removed, worded, propose(1))
+    first, _ = await turn(talking, said, "chat-1", removed, propose(1))
 
-    assert [item["item"] for item in first["content"]["items_leaving"]] == [2]
-    assert first["content"]["budgets_dropped"] == ["item 2"]
-    assert second["content"]["reopens_approved_trip"] is True
+    stay_2, its_budget = first["content"]["removed"]
+    assert (stay_2["stay"], its_budget["items_budget"]) == (2, [2])
+    assert first["content"]["reopens_approved_trip"] is True
     assert last_restated(talking) == RESTATED_1
     assert (last_reply(talking), last_sent(talking)) == (MODEL_WORDS, ["trip_change"])
     assert "Leaving the trip" not in str(talking.messages(ANNA))
@@ -1793,10 +1807,11 @@ async def test_a_suggestion_taken_on_an_approved_trip_is_marked_and_its_answer_t
 
 
 TAKE = call("take_suggestion", trip_reference=REFERENCE, suggestion=1)
-QUIET = call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room.")
-LATER = call("change_trip", trip=REFERENCE, reason="Later.", wishes="Flights after ten.")
-TWO_ROOMS = call(
-    "change_trip", trip=REFERENCE, reason="Rooms.", set_rooms=[{"item": 2, "rooms": 2}]
+QUIET = change("Quiet.", {"add": {"wish": "A quiet room."}})
+LATER = change("Later.", {"add": {"wish": "Flights after ten."}})
+NO_LATER_STAY = change("No later stay.", {"remove": {"stay": 3}})
+NO_LATER_STAY_QUIET = change(
+    "No later stay, quiet.", {"remove": {"stay": 3}}, {"add": {"wish": "A quiet room."}}
 )
 
 
@@ -1805,22 +1820,13 @@ TWO_ROOMS = call(
     [
         ([TAKE, QUIET], "suggestion_taken", [{"part": "wishes"}]),
         (
-            [
-                TAKE,
-                call(
-                    "change_trip",
-                    trip=REFERENCE,
-                    reason="Two rooms, quiet.",
-                    set_rooms=[{"item": 2, "rooms": 2}],
-                    wishes="A quiet room.",
-                ),
-            ],
+            [TAKE, NO_LATER_STAY_QUIET],
             "suggestion_taken",
             [{"part": "changes"}, {"part": "wishes"}],
         ),
         # Changes asked beside the suggestion, with no words
         (
-            [TAKE, TWO_ROOMS],
+            [TAKE, NO_LATER_STAY],
             "suggestion_taken",
             [{"part": "changes"}],
         ),
@@ -1838,8 +1844,8 @@ async def test_the_part_of_a_change_not_sent_is_told_in_its_tools_answer(
     talking, trips, calls, marked, not_sent
 ):
     """A second call for a trip with its change staged in the turn already sends nothing, but a
-    second `change_trip` after a change of `change_trip`: the tool's answer tells the model the
-    part not sent, the one change is marked once, and no text of code's tells the part."""
+    later `change_trip` correcting a change of `change_trip`: the tool's answer tells the model
+    the part not sent, the one change is marked once, and no text of code's tells the part."""
     choices = proposal(1, (OPTION_1, OPTION_2), suggestions=[SUGGESTED])
     trips.add(ANNA, TRIP_ID, trip_read(proposals=[choices]))
     said = f"Change my trip, and take option 1 of {FIRST}."
@@ -1860,20 +1866,8 @@ REJECT = call("reject_proposal", proposal_reference=FIRST, reason="Too early.")
     [
         ([LATER, REJECT], "trip_change"),
         ([REJECT, LATER], "proposal_rejection"),
-        ([REJECT, TWO_ROOMS], "proposal_rejection"),
-        (
-            [
-                REJECT,
-                call(
-                    "change_trip",
-                    trip=REFERENCE,
-                    reason="Two rooms, quiet.",
-                    set_rooms=[{"item": 2, "rooms": 2}],
-                    wishes="A quiet room.",
-                ),
-            ],
-            "proposal_rejection",
-        ),
+        ([REJECT, NO_LATER_STAY], "proposal_rejection"),
+        ([REJECT, NO_LATER_STAY_QUIET], "proposal_rejection"),
         ([REJECT, TAKE], "proposal_rejection"),
     ],
     ids=["a rejection after", "words after", "changes after", "both after", "a suggestion after"],
@@ -1982,6 +1976,16 @@ async def test_a_reference_of_another_customers_proposal_returns_a_tool_message_
     assert await pending(talking) is None
     assert last_reply(talking) == MODEL_WORDS
     assert selections(talking) == []
+
+
+def test_an_option_missing_from_a_proposal_raises_naming_it_in_fields():
+    """The error carries the proposal's reference, the rank named and the ranks held, and the
+    tool fills the sentence from them."""
+    with pytest.raises(selection.NoOption) as missing:
+        selection.chosen(a_trip(), 1, 3)
+
+    assert isinstance(missing.value, LookupError)
+    assert (missing.value.proposal, missing.value.rank, missing.value.ranks) == (FIRST, 3, [1, 2])
 
 
 @pytest.mark.parametrize(

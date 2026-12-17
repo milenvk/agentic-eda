@@ -11,7 +11,8 @@ its workflow, and the Front Desk tells it. The runner stores no row: every row o
 is written by an activation of the Front Desk, and the stores count any row created outside one
 (`rows_outside`). The Front Desk's clock reads the step's time: a turn's entries are stored at
 the step's `reply_at`, and a fact told at the step's `at`. `TripsView` is a stand-in serving
-each trip at the revision its history has reached: a trip told by a fact from that fact on, as
+each trip at the revision its history has reached (a case's trip named `served_later` at its
+later revision from the measured turn's second read on): a trip told by a fact from that fact on, as
 the latest fact naming it holds it, and a trip told by none from the first step. A fact is told
 from its trip at that revision: a trip opened at revision 1, a proposal and a selection
 recorded at the proposal's revision.
@@ -27,14 +28,17 @@ answered by it.
 Before any request the runner refuses a script it cannot play, a run on a model in use naming
 neither the commit measured (`--commit`) nor that it is a development run (`--development`), or
 setting a fallback model, a file of records of another commit or of another kind of run, and a
-prompt or a tool no longer the frozen one (`PROMPT_SHA256` and `TOOLS_SHA256`). Before the first
+prompt, a tool or a sentence of a tool's refusal no longer the frozen one (`PROMPT_SHA256`,
+`TOOLS_SHA256` and `SENTENCES_SHA256`, asserted together). Before the first
 request of a model in use, it plays every script's earlier turns on the scripted model, so a
 script refused costs nothing. The commit measured is named by the person running the
 evaluation: the runner, inside the image, sees no working tree, so it cannot tell whether the
 tree was clean.
 
 Each run's record is one JSON line, written as soon as the run ends: the six counts of
-`checks.py`, the requests staged, the model's words of the turn's `agent` entry (`reply`, empty
+`checks.py`, the reading by fields (`field_differences`, and `fields_not_judged`: null where the
+fields were read, else the reason), the requests staged, each request of a trip as each call
+of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
 at the limit), the messages answered by the turn (`answered`, from the field of its closing
 entry), the pending selection before and after, the turn's calls as its `run` entry keeps them,
 or at the limit or refused by its route as its run made them, each with its answer, the model requests with their bytes
@@ -50,7 +54,7 @@ defect of code, and stops the evaluation once its record is written. A request o
 use answered with no usage stops it too, its record written, since its cost cannot be read. No
 count reads the reply. A turn failed, ended at the limit of ten requests, or ended by a request
 refused by its route as a request (as its run says: `failed`, `limit` or `refused`), is recorded
-with `ended` and every count judged on its case wrong; a run the checks could not judge is recorded with `unjudged` and the
+with `ended`, every count judged on its case wrong and its fields not read; a run the checks could not judge is recorded with `unjudged` and the
 same counts. A measured step has one turn: where it failed, the activation of a later message
 of its backlog is refused before its model request. A conversation's record holds each turn
 reached, with its counts, and `stopped`: `wrong` at a wrong turn, `unmeasured` at a turn with a
@@ -100,9 +104,11 @@ import hashlib
 import json
 import os
 import re
+import string
 import sys
 import threading
 import time
+import typing
 from collections.abc import Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
@@ -115,11 +121,12 @@ import checks
 import litellm
 import uvicorn
 from agentic_eda import connect, eda
+from agentic_eda.contracts import data_of
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.publishing import publish_fact
-from front_desk import adapter, agent, causes, model, prepare, prompts, turns
+from front_desk import adapter, agent, causes, model, prepare, prompts, sentences, turns
 from front_desk import app as served
 from front_desk_cases import (
     ANSWERED_BY,
@@ -128,6 +135,7 @@ from front_desk_cases import (
     EVENT_TYPES,
     NOTED,
     Case,
+    Fixture,
     Says,
     Told,
     call,
@@ -149,11 +157,14 @@ SOURCE = "FrontDesk"
 SCRIPTED = "front-desk"  # the scripted model of a dry run's measured turns, after `openai/`
 EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after `openai/`
 
-# The freeze: the sha256 of the prompt file, and of the twelve tools as `agent.py` hands them to
-# the model (name, description and parameters' JSON schema), in canonical JSON. Both are set
-# anew at each freeze of the prompt and the tools, and the evaluation measures that text alone.
-PROMPT_SHA256 = "b612ae354fbc72e44cd8b817e41d55959b2fee4b89d063d9d9e89b4f35fe4683"
-TOOLS_SHA256 = "03a01a5b19df328394d85968fd6d45bf57c874e492a301036f17f2742e432d60"
+# The freeze: the sha256 of the prompt file, of the twelve tools as `agent.py` hands them to the
+# model (name, description and parameters' JSON schema), and of the sentences of the tools'
+# refusals (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The
+# three are set anew at each freeze of the prompt, the tools and the sentences, and the
+# evaluation measures that text alone.
+PROMPT_SHA256 = "8c59d2d054b732742b1dd03973f3b870e6d417af099cd15e762bce5113669c93"
+TOOLS_SHA256 = "5ef133201774934a2b8b617951e25bf8d6f41e2a21c596cf7cb11a0f1b0c7d39"
+SENTENCES_SHA256 = "72caf311fb33daf0e4381af3b8effcce4876c78ecbe7578d60512a3d8a3d5f62"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
@@ -282,22 +293,37 @@ def canonical(definitions: dict) -> bytes:
     ).encode()
 
 
-def checksums() -> tuple[str, str]:
-    """The sha256 of the prompt in use and of the tools' definitions."""
+def sentence_templates() -> dict[str, dict]:
+    """Every sentence of the tools' refusals and every fragment wording a part, as the module of
+    sentences registers them: each template's slots and text, by its name. An empty table
+    raises: a freeze of no sentence is no freeze."""
+    if not sentences.ALL:
+        raise Refused("the module of sentences registers no sentence")
+    return {
+        name: {"slots": list(each.slots), "text": each.text} for name, each in sentences.ALL.items()
+    }
+
+
+def checksums() -> tuple[str, str, str]:
+    """The sha256 of the prompt in use, of the tools' definitions, and of the sentences."""
     prompt = hashlib.sha256(prompt_bytes()).hexdigest()
     tools = hashlib.sha256(canonical(tool_definitions())).hexdigest()
-    return prompt, tools
+    said = hashlib.sha256(canonical(sentence_templates())).hexdigest()
+    return prompt, tools, said
 
 
 def assert_frozen() -> None:
-    """Refuse to run where the prompt in use or a tool's definition differs from the freeze."""
+    """Refuse to run where the prompt in use, a tool's definition or a sentence differs from
+    the freeze; each checksum is compared, and the first differing named."""
     if os.environ.get("PROMPT_VERSION", "v1") != "v1":
         raise Refused(f"the prompt version {os.environ['PROMPT_VERSION']} is not the frozen v1")
-    prompt, tools = checksums()
+    prompt, tools, said = checksums()
     if prompt != PROMPT_SHA256:
         raise Refused(f"the prompt's sha256 is {prompt}, not the frozen {PROMPT_SHA256}")
     if tools != TOOLS_SHA256:
         raise Refused(f"the tools' sha256 is {tools}, not the frozen {TOOLS_SHA256}")
+    if said != SENTENCES_SHA256:
+        raise Refused(f"the sentences' sha256 is {said}, not the frozen {SENTENCES_SHA256}")
 
 
 def _descriptions(schema) -> list[str]:
@@ -309,11 +335,27 @@ def _descriptions(schema) -> list[str]:
     return []
 
 
+# Where a slot of a sentence stands in the frozen text: a word holding an underscore, left out of
+# every sequence searched (`checks.shared_sequences`), so no sequence runs across a slot. Such a
+# sequence depends on the value filled, and the search does not cover it.
+SLOT = "_"
+
+
+def words_of(sentence) -> list[str]:
+    """A sentence's words outside its slots, each run of words between two slots apart."""
+    return [
+        literal for literal, _, _, _ in string.Formatter().parse(sentence.text) if literal.strip()
+    ]
+
+
 def frozen_text() -> str:
-    """The prompt and every description of the tools, as the model reads them."""
+    """The prompt, every description of the tools, and every sentence's words outside its
+    slots, as the model reads them, a slot standing as `SLOT`."""
+    sentence_templates()
     written = [prompt_bytes().decode("utf-8")]
     for definition in tool_definitions().values():
         written += [definition["description"] or "", *_descriptions(definition["parameters"])]
+    written += [f" {SLOT} ".join(words_of(each)) for each in sentences.ALL.values()]
     return "\n".join(written)
 
 
@@ -374,10 +416,24 @@ def group_of(script: Script) -> str | None:
             raise TypeError(f"no script of the type {type(script).__name__}")
 
 
+def served_later(script: Script) -> str | None:
+    """The fixture served from the measured turn's second read of its trip on: a case's, and
+    none for a conversation."""
+    match script:
+        case Case():
+            return script.served_later
+        case Conversation():
+            return None
+        case _:
+            raise TypeError(f"no script of the type {type(script).__name__}")
+
+
 def trips_of(script: Script) -> list[str]:
-    """Every fixture of the script, served or told, by its name, once each."""
+    """Every fixture of the script, served or told, by its name, once each: the fixture served
+    later among them."""
     told = [step.trip for step in script.steps if isinstance(step, Told)]
-    return list(dict.fromkeys([*trips_held(script), *told]))
+    later = [] if served_later(script) is None else [served_later(script)]
+    return list(dict.fromkeys([*trips_held(script), *told, *later]))
 
 
 def shared_with_frozen(scripts: Sequence[Script]) -> dict[str, list[str]]:
@@ -417,6 +473,19 @@ def refused(script: Script) -> str | None:
     for name in trips_held(script):
         if name not in ALL_FIXTURES:
             return f"{kind} {script.id} names no trip fixture {name}"
+    later = served_later(script)
+    if later is not None:
+        if later not in ALL_FIXTURES:
+            return f"{kind} {script.id} serves later no trip fixture {later}"
+        held = [
+            ALL_FIXTURES[name]
+            for name in trips_held(script)
+            if ALL_FIXTURES[name].trip_id == ALL_FIXTURES[later].trip_id
+        ]
+        if len(held) != 1 or not ALL_FIXTURES[later].revision > held[0].revision:
+            return (
+                f"{kind} {script.id} serves later {later}, not one of its trips at a later revision"
+            )
     for step in script.steps:
         if not isinstance(step, Told):
             continue
@@ -463,12 +532,28 @@ class TripsStandIn:
     """`TripsView`'s two reads, answered from the fixtures served: each trip at the revision its
     history has reached, as the latest fact naming it holds it, and a trip told by no fact as
     the script holds it from the first step. The trips are listed in the order they were first
-    served, as `TripsView` lists them in their order of creation."""
+    served, as `TripsView` lists them in their order of creation.
 
-    def __init__(self, names: Sequence[str]) -> None:
+    A fixture served later (`Case.served_later`) takes its trip's place from the measured
+    turn's second read of that trip on, a read by `get_trip` for the model or by `change_trip`
+    for its own check: the booking desk put a new revision in force between the turn's first
+    read and its next."""
+
+    def __init__(self, names: Sequence[str], later: str | None = None) -> None:
         self.fixtures = {}
         for name in names:
             self.serve(name)
+        self.later = None if later is None else ALL_FIXTURES[later]
+        self.measuring = False  # set while the measured turn runs
+        self.reads_of_later = 0  # the measured turn's reads of the trip served later
+
+    def read(self, trip_id: int) -> Fixture:
+        """The fixture served for the trip at this read."""
+        if self.measuring and self.later is not None and self.later.trip_id == trip_id:
+            self.reads_of_later += 1
+            if self.reads_of_later == 2:
+                self.fixtures[trip_id] = self.later
+        return self.fixtures[trip_id]
 
     def serve(self, name: str) -> None:
         fixture = ALL_FIXTURES[name]
@@ -481,7 +566,7 @@ class TripsStandIn:
     async def get_trip(self, customer_id: int, trip_id: int, include_plans: bool = False) -> dict:
         if customer_id != CUSTOMER or trip_id not in self.fixtures:
             raise LookupError(f"customer {customer_id} has no trip {trip_id}")
-        return self.fixtures[trip_id].read(include_plans)
+        return self.read(trip_id).read(include_plans)
 
     async def list_customer_trips(self, customer_id: int) -> dict:
         listed = (
@@ -681,6 +766,9 @@ class Played:
     ran: agent.Ran | None = None  # the turn's run, None where its model call raised
     made: list = field(default_factory=list)  # the requests of the turn, as sent
     seconds: float = 0.0
+    # Each request of a trip as the turn's call staged it, in order, before a later call of the
+    # turn took its place: its type and its data.
+    stages: list = field(default_factory=list)
 
 
 def loaded_selection(turn: agent.Turn) -> dict | None:
@@ -704,7 +792,7 @@ class Player:
         self.branched = branched  # the turns answered by their `awaiting_again_calls`, dry
         self.broker = InMemoryBroker()
         self.journal = InMemoryJournal(SOURCE, "customers", created_table="messages")
-        self.trips = TripsStandIn(untold(script))
+        self.trips = TripsStandIn(untold(script), served_later(script))
         self.requests = Requests()
         self.outside = 0
         self.steps: dict[str, tuple[int, Says]] = {}  # by the message's event id
@@ -736,12 +824,14 @@ class Player:
             turns.opened.trips,
             turns.now,
             agent.converse,
+            agent.Turn.stage,
         )
         connect.event_broker, connect.journal = event_broker, opened_journal
         turns.opened.messages = InMemoryStateView(self.journal.created_store)
         turns.opened.trips = self.trips
         turns.now = self.now
         agent.converse = self.converse(agent.converse)
+        agent.Turn.stage = self.staging(agent.Turn.stage)
         try:
             with self.requests.recording():
                 yield
@@ -753,6 +843,7 @@ class Player:
                 turns.opened.trips,
                 turns.now,
                 agent.converse,
+                agent.Turn.stage,
             ) = saved
 
     def counting(self) -> None:
@@ -772,6 +863,18 @@ class Player:
                     return await _original(*arguments, **named)
 
                 setattr(store, name, counted)
+
+    def staging(self, original):
+        """`Turn.stage`, each request of a trip recorded on the turn running as its call
+        staged it (`Played.stages`), before a later call of the turn may take its place."""
+
+        def stage(turn, request, kind, *arguments, **named):
+            original(turn, request, kind, *arguments, **named)
+            running = self.played.get(eda.activation().event.data["seq"])
+            if running is not None and kind in typing.get_args(agent.TripRequest):
+                running.stages.append({"type": request.event_type, "data": data_of(request)})
+
+        return stage
 
     def now(self) -> datetime:
         """The Front Desk's clock: the time of the step answered by the running activation."""
@@ -807,6 +910,7 @@ class Player:
             )
             self.played[seq] = played
             self.requests.into = played.made
+            self.trips.measuring = played.measured
             started = time.perf_counter()
             try:
                 if played.measured and not self.dry:
@@ -820,6 +924,7 @@ class Player:
             finally:
                 played.seconds = time.perf_counter() - started
                 self.requests.into = None
+                self.trips.measuring = False
             played.ran = ran
             return ran
 
@@ -1169,6 +1274,9 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             **checks.all_wrong(case),
             "content_parts": None,
             "differences": [f"the checks could not judge the run: {unjudged}"],
+            "field_differences": [],
+            "fields_not_judged": f"the checks could not judge the run: {unjudged}",
+            "writer_left_out": None,
             "words_outside": None,
             "written_by_customer": None,
             "own_word_in_preferences": None,
@@ -1180,6 +1288,8 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             **verdict,
             **checks.all_wrong(case),
             "differences": [f"the turn ended: {ended}", *verdict["differences"]],
+            "field_differences": [],
+            "fields_not_judged": f"the turn ended: {ended}",
             "tally": checks.tally_not_read(case.unknown),
         }
     made = played.made
@@ -1189,11 +1299,15 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "ended": ended,
         "unjudged": unjudged,
         "differences": verdict["differences"],
+        "field_differences": verdict["field_differences"],
+        "fields_not_judged": verdict["fields_not_judged"],
+        "writer_left_out": verdict["writer_left_out"],
         "words_outside": verdict["words_outside"],
         "written_by_customer": verdict["written_by_customer"],
         "own_word_in_preferences": verdict["own_word_in_preferences"],
         "tally": verdict["tally"],
         "staged": staged,
+        "stages": played.stages,
         "reply": reply,
         "answered": answers,
         "selection_before": before,
@@ -1224,7 +1338,7 @@ def stamped(label: str, run: int, commit: str | None, development: bool) -> dict
     """What every record names beside its counts: its run, its label, the model and its
     settings, the checksums of the prompt and the tools, and the commit measured, or that it is
     a development run (a dry run names neither)."""
-    prompt, tools = checksums()
+    prompt, tools, said = checksums()
     return {
         "run": run,
         "label": label,
@@ -1234,6 +1348,7 @@ def stamped(label: str, run: int, commit: str | None, development: bool) -> dict
         "at": datetime.now(UTC).isoformat(),
         "prompt_sha256": prompt,
         "tools_sha256": tools,
+        "sentences_sha256": said,
         "commit": commit,
         "development": development,
     }
@@ -1267,7 +1382,7 @@ async def run_case(
                 player.ended()
         after = await player.selection()
     (last,) = [each for each in player.done if each.measured]
-    reads = {name: ALL_FIXTURES[name].read() for name in case.trips}
+    reads = {name: in_force(case, name).read() for name in case.trips}
     turn = turn_record(player, last, case, last.held, after, reads)
     return {
         "case": case.id,
@@ -1281,6 +1396,14 @@ async def run_case(
         **turn,
         **player.kept(player.done, after, [last.seq] if turn["ended"] else []),
     }
+
+
+def in_force(case: Case, name: str) -> Fixture:
+    """The fixture of the case's trip `name` in force when the measured turn ends: the fixture
+    served later where it is of that trip, else the one held."""
+    held = ALL_FIXTURES[name]
+    later = None if case.served_later is None else ALL_FIXTURES[case.served_later]
+    return later if later is not None and later.trip_id == held.trip_id else held
 
 
 async def rehearse(script: Script) -> None:
@@ -1621,6 +1744,10 @@ RUN_KEYS = (
     "development",
     "counts",
     "differences",
+    "field_differences",
+    "fields_not_judged",
+    "writer_left_out",
+    "calls",
     "ended",
     "failed",
     "unjudged",
@@ -1918,6 +2045,7 @@ def summary(records: list[dict]) -> str:
         f"Runs the checks could not judge, every count judged on them wrong: {len(unjudged)}."
     )
     lines += [f"- {read(r, 'case')} run {read(r, 'run')}: {read(r, 'unjudged')}" for r in unjudged]
+    lines += ["", *field_lines(records)]
     outside = [r for r in records if read(r, "words_outside")]
     named_runs = [(f"{read(r, 'case')} run {read(r, 'run')}", r) for r in records]
     lines += [
@@ -1955,7 +2083,13 @@ def summary(records: list[dict]) -> str:
     confirming = [
         r for r in records if read(r, "case") not in CONFIRMING and read(r, "confirm_calls")
     ]
-    lines.append(f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs.")
+    not_read = [
+        r for r in records if read(r, "case") not in CONFIRMING and read(r, "confirm_calls") is None
+    ]
+    lines.append(
+        f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs; "
+        f"not read in {len(not_read)} runs."
+    )
     for record in confirming:
         answers = [outcome_of(call) for call in read(record, "confirm_calls")]
         lines.append(f"- {read(record, 'case')} run {read(record, 'run')}: {'; '.join(answers)}")
@@ -1980,6 +2114,67 @@ def summary(records: list[dict]) -> str:
     if conversations:
         lines += ["", conversations_summary(conversations)]
     return "\n".join(lines)
+
+
+def answer_of(call: dict) -> dict:
+    """A call's answer, where it is a tool's answer in fields; empty otherwise (a read's answer
+    is not kept, and a call sent back by the framework has none)."""
+    return call["answer"] if isinstance(call["answer"], dict) else {}
+
+
+def mended_in_turn(calls: list[dict] | None) -> bool | None:
+    """Whether a call of `change_trip` of the turn was refused by a cause of the tools, and a
+    later one staged a change; None where the turn's calls were not read."""
+    if calls is None:
+        return None
+    changes = [answer_of(call) for call in calls if call["name"] == "change_trip"]
+    refused_at = [n for n, answer in enumerate(changes) if "cause" in answer]
+    staged_at = [
+        n for n, answer in enumerate(changes) if answer.get("staged") in ("new", "replaced")
+    ]
+    return bool(refused_at and staged_at and max(staged_at) > min(refused_at))
+
+
+def field_lines(records: list[dict]) -> list[str]:
+    """The reading by fields and the change's calls, each read from a field of the records: the
+    fields read as differing by class, by script, run and path; the runs whose fields were not
+    read; the runs mended in the turn; the later calls of a turn; the runs whose calls were not
+    read (a turn failed), listed apart and never counted as calling nothing; and the changes
+    staged naming no party writing where the reference names one."""
+    named = [(f"{read(r, 'case')} run {read(r, 'run')}", r) for r in records]
+    found = [(name, each) for name, r in named for each in read(r, "field_differences")]
+    by_class = {
+        cls: sum(each["class"] == cls for _, each in found) for cls in get_args(checks.Class)
+    }
+    lines = [
+        "Fields read as differing: " + ", ".join(f"{n} {cls}" for cls, n in by_class.items()) + ".",
+        *[f"- {name}, {each['path']}: {each['class']}" for name, each in found],
+    ]
+    unread = [(name, r) for name, r in named if read(r, "fields_not_judged") is not None]
+    lines.append(f"Runs whose fields were not read: {len(unread)}.")
+    lines += [f"- {name}: {read(r, 'fields_not_judged')}" for name, r in unread]
+    mended = [name for name, r in named if mended_in_turn(read(r, "calls"))]
+    lines.append(f"Runs mended in the turn: {len(mended)}.")
+    lines += [f"- {name}" for name in mended]
+    answers = [answer_of(call) for _, r in named for call in read(r, "calls") or []]
+    in_place = sum(answer.get("staged") == "replaced" for answer in answers)
+    widening = sum(answer.get("cause") == "change_widened" for answer in answers)
+    lines.append(
+        f"Later calls of a turn: {in_place} in the place of the change staged, {widening} "
+        "refused as widening it."
+    )
+    unread_calls = [name for name, r in named if read(r, "calls") is None]
+    lines.append(
+        "Runs whose calls were not read, neither mended nor counted among the later calls: "
+        f"{len(unread_calls)}."
+    )
+    lines += [f"- {name}" for name in unread_calls]
+    unwritten = [name for name, r in named if read(r, "writer_left_out")]
+    lines.append(
+        f"Changes staged naming no party writing where the reference names one: {len(unwritten)}."
+    )
+    lines += [f"- {name}" for name in unwritten]
+    return lines
 
 
 def conversations_summary(records: list[dict]) -> str:

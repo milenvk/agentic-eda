@@ -1617,7 +1617,7 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
-  typed deltas; the turn's entries each have one author: a record written by code from the
+  the parts stated by the call; the turn's entries each have one author: a record written by code from the
   real object, for the pending choice, a fact of another desk, or the turn at the limit, its
   free texts quoted in parts of their own; and the model's words, holding the fields of each
   request sent by a staging tool, for the channel's marker. No record exists for

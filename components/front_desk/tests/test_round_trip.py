@@ -63,17 +63,20 @@ async def generated_log(talking, trips) -> None:
                id="m2")  # fmt: skip
     await talking.tell(trip_created(), "fact-1", correlation="m1")
     await talking.settled()
-    move = {"item": 3, "days": 1}
+    quiet = [{"add": {"wish": "A quiet room."}}]
+    quieter = [{"add": {"wish": "A quiet room, away from the lift."}}]
     await turn(
         talking,
-        "Move the hotel a day, and a quiet room.",
-        responding(call("change_trip", trip=REFERENCE, reason="later", move_items=[move])),
+        "A quiet room, away from the lift.",
+        responding(call("change_trip", trip_reference=REFERENCE, reason="quiet",
+                        operations=quiet, written_by="Anna")),
         responding(
-            call("change_trip", trip=REFERENCE, reason="quiet", wishes="A quiet room."),
+            call("change_trip", trip_reference=REFERENCE, reason="quieter", operations=quieter,
+                 written_by="Anna"),
             call("request_support", summary="A refund", details="For the first night."),
         ),
         id="m3",
-    )
+    )  # fmt: skip
     await turn(
         talking,
         "Option 1, no, option 2.",
@@ -235,6 +238,10 @@ async def test_every_turns_history_is_valid_on_the_three_routes(talking, trips, 
     marks = [made.get("sent_back") for each in talking.messages(ANNA) if each["kind"] == "run"
              for step in each["steps"] for made in step["calls"]]  # fmt: skip
     assert {"schema_refused", "unknown_tool"} <= set(marks)
+    replaced = [made for each in talking.messages(ANNA) if each["kind"] == "run"
+                for step in each["steps"] for made in step["calls"]
+                if made.get("replaced_by") is not None]  # fmt: skip
+    assert [made["name"] for made in replaced] == ["change_trip", "propose_selection"]
     assert types == {"fact_received", "choice_awaiting", "choice_sent", "choice_ended",
                      "turn_failed"}  # fmt: skip
     for said, view in await every_turns_view(talking):

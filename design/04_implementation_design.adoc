@@ -1662,15 +1662,25 @@ what each agent requires of a model, and which models were measured on which ste
   model fills no union: on `gemini/` LiteLLM sends a union in a tool parameter with no
   schema at all, and every provider's guidance asks for plain arguments. Where a call lists
   things of different kinds, each kind has a parameter of its own (`request_trip` takes a
-  list of flights and a list of stays, never one list holding either, and `change_trip`
-  takes one list for each kind of change, any of them empty), so two tools state a trip and
-  change one. Values of one shape share a parameter with an enum (a budget for everything,
-  for the flights, or for the stays). A budget on items takes two forms, each one shape: a
+  list of flights and a list of stays, never one list holding either), so two tools state a
+  trip and change one. Values of one shape share a parameter with an enum (a budget for
+  everything, for the flights, or for the stays). The rule is relaxed in one place, and says
+  so: `change_trip` takes one list of operations, and in an operation the key present names
+  the kind. An operation holds three keys, `add`, `replace` and `remove`, and under each a key
+  for each kind of part, every key a plain optional value, as an entry's optional `budget` is;
+  the tool's code requires one verb an operation and one kind a verb, and refuses any other
+  operation with a tool message. No union is sent, so the reason for the rule does not apply.
+  The key `with` of a replacement is a word reserved by Python, so its field holds another
+  name and takes `with` as its alias. Every operation and every entry declares
+  `extra="forbid"`, so an unknown key is sent back before the tool runs and never dropped in
+  silence. The entries of a replacement, every field required, are generated from the
+  entries of a new trip by one function (`whole`), and the entries of an item in a change,
+  its parties by number, by another (`numbered`), each keeping every description, so no twin
+  of an entry is written by hand. A budget on items takes two forms, each one shape: a
   budget on one item stated on that item's own entry, an optional `budget` and a plain value,
   with the item's number written by code; and a budget on items of the trip naming them by
-  number, in a parameter of its own, `change_trip`'s `set_item_budgets`. So the model writes
-  an item's number only where the item has one, and no parameter chooses which budget list
-  applies. The contracts keep their unions, built by code. Where
+  number, a part of its own of `change_trip` (`items_budget`). So the model writes an item's
+  number only where the item has one. The contracts keep their unions, built by code. Where
   a model must pick among things listed by code, it names them by their codes, as the
   proposing turn names fares and suggestions. A tool's code builds the event and hands
   it to the activation; the model never writes an event. The active set of an agent stays

@@ -303,7 +303,9 @@ def test_the_customers_words_are_the_users_and_the_models_words_its_own_response
 
 
 def test_a_run_is_the_models_responses_with_its_calls_as_made_and_their_stored_answers():
-    arguments = '{"trip": "QFREML",  "reason": "later",\n"move_items": [{"item": 2, "days": 1}]}'
+    arguments = (
+        '{"trip_reference": "QFREML",  "reason": "later",\n"operations": [{"remove": {"stay": 2}}]}'
+    )
     answer = {"sent_to": "booking_desk", "request": "trip_change", "reference": "QFREML"}
     window = [
         said(1),
@@ -359,13 +361,13 @@ def test_a_record_of_a_choice_is_shown_in_the_answer_of_its_call_and_nowhere_els
 
 def test_a_replaced_call_is_shown_with_its_answer_and_a_field_naming_the_later_call():
     first = {"sent_to": "booking_desk", "staged": "new"}
-    second = {"sent_to": "booking_desk", "staged": "joined"}
+    second = {"sent_to": "booking_desk", "staged": "replaced"}
     window = [
         said(1),
         run(
             2,
-            step(call("change_trip", '{"trip": "A"}', first, replaced_by=2)),
-            step(call("change_trip", '{"trip": "A", "x": 1}', second)),
+            step(call("change_trip", '{"trip_reference": "A"}', first, replaced_by=2)),
+            step(call("change_trip", '{"trip_reference": "A", "x": 1}', second)),
         ),
         said(3),
     ]
@@ -469,7 +471,7 @@ def test_a_call_is_shown_by_its_stored_class_and_never_by_the_absence_of_its_ans
     """A read's answer is the stub inviting a new read; a kept call's is its answer. A call of
     a row naming no class, as an earlier build stored it, raises: its volume is started anew."""
     read = call("get_trip", '{"trip_reference": "QFREML"}')
-    kept = call("change_trip", '{"trip": "A"}', {"staged": "new"})
+    kept = call("change_trip", '{"trip_reference": "A"}', {"staged": "new"})
     unclassed = {key: value for key, value in kept.items() if key != "tool_class"}
 
     shown = history.view([said(1), run(2, step(read, kept)), said(3)], OFFERED)

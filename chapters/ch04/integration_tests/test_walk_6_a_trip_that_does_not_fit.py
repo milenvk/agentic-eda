@@ -45,13 +45,14 @@ from scripted import (
     option,
     planner,
     presenting,
+    read_then_change,
     replies,
     script,
     scoping,
     unanswered,
     wish,
 )
-from walks import ANNA, DAVID, Walk6, beach, budget, fares, gothic_quarter
+from walks import ANNA, DAVID, Walk6, beach, budget, fares, gothic_quarter, replaced
 
 from travel_agency import event_types as types
 
@@ -134,17 +135,17 @@ def to_the_moved_limit(anna) -> Trip:
     # The firm budget below every combination: nothing planned, and a question with suggestions.
     also(
         [
-            on_message(
-                walk.LOWERED,
-                "change_trip",
-                trip=ref,
-                reason=f"Anna lowers the budget to {walk.FIRM} USD, a firm limit",
-                set_budgets=[budget(walk.FIRM, firm=True)],
-            ),
             asking(
                 "No option stays within the firm limit. Would a higher one do?", ["S1"], [CAUSE]
             ),
-        ]
+        ],
+        ahead=read_then_change(
+            walk.LOWERED,
+            ref,
+            reason=f"Anna lowers the budget to {walk.FIRM} USD, a firm limit",
+            operations=[replaced(budget(walk.FIRM, firm=True))],
+            written_by="Anna",
+        ),
     )
     lowered = exchange(anna, walk.LOWERED, types.CLARIFICATION_REQUESTED)
     (request,) = holding(BOOKING, PROPOSING, CAUSE)
@@ -226,9 +227,9 @@ def test_a_trip_that_does_not_fit_from_the_wishes_to_the_day_trip_approved(anna)
             on_message(
                 no,
                 "change_trip",
-                trip=ref,
+                trip_reference=ref,
                 reason="Anna finds the flights depart too early",
-                wishes=no,
+                operations=[{"add": {"wish": no}}],
                 written_by="Anna",
             ),
             merging(no, added=[wish(NOT_TOO_EARLY, 1, by=[ANNA, DAVID], items=2)]),
@@ -267,21 +268,20 @@ def test_a_trip_that_does_not_fit_from_the_wishes_to_the_day_trip_approved(anna)
     ]
     also(
         [
-            on_message(
-                walk.added,
-                "change_trip",
-                trip=ref,
-                reason="Anna adds a day trip to Madrid for both, and raises the budget",
-                add_flights=[walk.day_trip_flights],
-                set_budgets=[budget(walk.RAISED)],
-            ),
             merging("BCN to MAD", restated=restated),
             {**flights_later(5, NOT_TOO_EARLY)[0], "times": 1},
             presenting(
                 option([*trip.nearest, "3-01a"], "As approved, with the day trip", trip.given_up),
                 contains=["BCN to MAD"],
             ),
-        ]
+        ],
+        ahead=read_then_change(
+            walk.added,
+            ref,
+            reason="Anna adds a day trip to Madrid for both, and raises the budget",
+            operations=[{"add": {"flights": walk.day_trip_flights}}, replaced(budget(walk.RAISED))],
+            written_by="Anna",
+        ),
     )
     added = exchange(anna, walk.added)
     day_trip = (TRANSLATE_FLIGHTS, NOT_TOO_EARLY, "MAD")

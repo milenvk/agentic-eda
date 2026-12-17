@@ -161,11 +161,11 @@ an approval is walked in Walks 3 and 4.
   suggestions named, and the reference `4SZLCW-1` (`02`, W1 step 6; `06`, Outbound Channel
   Routing Matrix, References in outbound messages; What a proposal or a question tells).
 . *Anna asks for a morning flight.* The turn's `change_trip` takes the trip reference
-  `4SZLCW` and Anna's new words about the flight; Python converts the reference to trip 1,
-  checks that the trip is Anna's, reads the requirements in force and their revision from
-  `TripsView`, composes the whole revised requirements, and stages
-  `booking.TripChangeRequested` (key: trip 1), its `preferences` the new words (`06`,
-  Conversational Tools). The Booking agent's guards pass and the revision is the one in force;
+  `4SZLCW` and one operation adding a wish, Anna's words about the flight; Python converts the
+  reference to trip 1, checks that the trip is Anna's, reads the requirements in force and
+  their revision from `TripsView`, composes the whole revised requirements, and stages
+  `booking.TripChangeRequested` (key: trip 1), its `preferences` the words added (`06`,
+  Conversational Tools, tool 7). The Booking agent's guards pass and the revision is the one in force;
   the words are new, so the merge turn runs and adds the wish to the list, code giving it its
   id, and the activation publishes `booking.TripChanged` (revision 2), carrying the list,
   together with a `planning.PlanRequested` for each
@@ -226,12 +226,14 @@ once (`05`, Multiple Replicas of the Same Writer).
   in `CustomerDirectory` and publishes `customer.SmsCustomerSent` (key: customer 1) directly. A
   number of no customer gets a fixed refusal at the webhook and no event (`06`, `SmsChannel`).
   `FrontDesk` stores and handles the message in the same two activations as a chat message;
-  the turn's `change_trip` sends a shift of one day as `booking.TripChangeRequested` (key:
-  trip 2). Dates alone changed and no words are new, so the merge is not due and the
-  Booking agent asks no model: it publishes
-  `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for each item
-  whose brief changed (or whose offers lapsed), the shift moving the items linked to the one shifted (`05`, The
-  operations; Lining up the dates). Each entry of the turn goes back by SMS as a message of
+  the turn reads the trip with `get_trip`, and its `change_trip` replaces the flights item,
+  its outbound journey a day later, and the stay, its check-in following that journey, each
+  stated whole from the read, and stages `booking.TripChangeRequested` (key: trip 2) (`06`,
+  Conversational Tools, tool 7; Collecting a Request, Dates and places). Dates alone changed
+  and no words are new, so the merge is not due and the Booking agent asks no model: it
+  publishes `booking.TripChanged` (revision 2) together with a `planning.PlanRequested` for
+  each item whose brief changed (or whose offers lapsed) (`05`, The operations; Lining up the
+  dates). Each entry of the turn goes back by SMS as a message of
   its own, its sender id set by its `kind`: the model's words, longer than 160 characters, go
   in segments, `1/2` and `2/2`, from the front desk's sender, with one line appended by
   the channel for the change's marker, written from the entry's `sent` item (`06`,
@@ -328,8 +330,8 @@ The Replay Script). A lapsing hold is not a saga: the compensation saga is Walk 
   Matrix).
 . *Anna answers "try the 16th".* After a failed hold with no backup the Trip accepts the
   customer's requests again (`06`, Chapter 4 and `BookingAgent`: the Trip's Refusals). Her
-  turn's `change_trip` sends her words as the new words of a `booking.TripChangeRequested`,
-  and the Booking agent, after the merge turn, publishes `booking.TripChanged` together with
+  turn's `change_trip` adds her words as a wish, the new words of a
+  `booking.TripChangeRequested`, and the Booking agent, after the merge turn, publishes `booking.TripChanged` together with
   one
   `planning.PlanRequested`, for the stay item alone: the flights item, whose reservation
   stands, is kept. The Planner plans the stay only; the proposing turn composes the options
@@ -552,8 +554,8 @@ Walks 1 and 5 are.
 
 . *Anna lowers the budget and makes it firm, and nothing is planned again.* She writes that
   they cannot spend more than an amount below the cheapest combination's total. Her turn's
-  `change_trip` takes `C9HXNE` and the new highest total, marked firm since her words make it
-  so, and stages `booking.TripChangeRequested` (key: trip 7) (`06`, Conversational Tools,
+  `change_trip` takes `C9HXNE` and the budget in force replaced, its new highest total marked
+  firm since her words make it so and its other end copied, and stages `booking.TripChangeRequested` (key: trip 7) (`06`, Conversational Tools,
   tool 7). The guards pass. A budget covering several items is part of no item's brief, and a
   change of budgets alone states no new words and keeps the recorded wishes, so no model turn
   runs before the planning and no plan request is caused; nothing is awaited, so the same activation publishes
@@ -586,7 +588,7 @@ Walks 1 and 5 are.
 
 . *Anna answers `C9HXNE-2`: "no, these flights depart too early".* The Front Desk's model
   chooses the tool. Its prompt asks for a "no" stating a lasting wish to be sent as a change,
-  so it calls `change_trip` with the new words stating the wish (`06`, Conversational Tools,
+  so it calls `change_trip` adding the wish, her words as said (`06`, Conversational Tools,
   tool 9). The words are new, so the merge turn runs, adds the wish, and applies it to the
   flights: `booking.TripChanged` (revision 4) with a `planning.PlanRequested` for item 1 alone,
   since the wishes in force keep their words and the stay's brief is unchanged, then
@@ -610,8 +612,8 @@ Walks 1 and 5 are.
   items and reserved items).
 . *Anna adds a day trip, and raises the budget.* She asks for a round trip from Barcelona to
   Madrid on one day inside the stay, for both parties, and lets the budget rise to roughly
-  5,000 USD. Her turn's `change_trip` takes a flights item added and the budget set again, a
-  highest total of 5,000 USD for everything, a liking since her words hedge it; Python gives
+  5,000 USD. Her turn's `change_trip` takes a flights item added and the budget for everything
+  replaced, its highest total 5,000 USD, a liking since her words hedge it; Python gives
   the item the number 3, the next number never used in the trip, read from `TripsView`, and
   stages `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
   The budget must rise with the item: the suggestion taken moved the firm limit to the sum of

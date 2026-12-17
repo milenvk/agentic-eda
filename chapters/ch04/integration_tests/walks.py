@@ -41,9 +41,17 @@ def journey(origin: str, destination: str, on: date, before: int = 0, after: int
 
 
 def budget(amount: int, firm: bool = False) -> dict:
-    """A budget for the whole trip, its highest total in US dollars."""
+    """A budget for the whole trip, its highest total in US dollars and no lowest: both ends
+    stated, as a replacement states a limit whole (`replaced`)."""
     total = {"amount": f"{amount}.00", "firm": firm}
-    return {"target": "everything", "currency": "USD", "at_most": total}
+    return {"target": "everything", "currency": "USD", "at_most": total, "at_least": None}
+
+
+def replaced(stated: dict) -> dict:
+    """The `change_trip` operation replacing the budget for the target of `stated` with its
+    limit, stated whole."""
+    limit = {end: stated[end] for end in ("currency", "at_most", "at_least")}
+    return {"replace": {"budget": {"target": stated["target"], "with": limit}}}
 
 
 def party(name: str) -> dict:
@@ -302,8 +310,10 @@ class Walk6:
 
     @property
     def day_trip_flights(self) -> dict:
+        """The day trip's flights as a change adds them, naming the parties in force by their
+        numbers."""
         return {
-            "parties": ["Anna", "David"],
+            "parties": [ANNA, DAVID],
             "journeys": [
                 journey("BCN", "MAD", self.day_trip),
                 journey("MAD", "BCN", self.day_trip),

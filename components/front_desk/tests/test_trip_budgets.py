@@ -3,16 +3,13 @@ chosen items, and a removal and the budgets), each called by the scripted model 
 the running Front Desk:
 
 - a budget on one item is stated on that item's own entry, and Python writes the item's number
-  into it; a budget on items of the trip names them by number in `set_item_budgets`; a budget
-  for everything, the flights or the stays is stated by its target;
-- an entry meets the budget in force of the same key, the Front Desk's own key of a coverage:
-  each end stated replaces that end, an end not stated stays, and the budget keeps its
-  coverage as stored; with no such budget, one is added, its coverage written in the form of
-  the key;
-- a removal takes the removed item out of every budget naming it, and a budget left covering
-  no item leaves the requirements, named in the tool's result by its coverage before the
-  removal; a budget for a kind leaves only where no item of that kind is left once the items
-  added by the call are in;
+  into it; a budget on items of the trip names them by number; a budget for everything, the
+  flights or the stays is named by its target;
+- a change adds a budget for a coverage holding none, and replaces or removes a budget by its
+  coverage: a replacement writes each end differing, and the budget keeps its coverage as
+  stored; two entries of a new trip for one target are one budget;
+- a removal leaving a budget covering nothing, or naming an item gone, stages nothing: code
+  drops no budget, and the call removing the budget too passes;
 - an entry stating neither end stages nothing;
 - what stays the Booking agent's to refuse is staged as composed.
 
@@ -23,25 +20,28 @@ No test reads a budget by its place in the list: each finds a budget by its key,
 import json
 
 import pytest
-from conftest import ANNA, DAVID
-from facts import TRIP_ID, everything, items, kinds, requirements
-from front_desk import coverage, requirements as composing
+from conftest import ANNA
+from facts import TRIP_ID, everything, items, kinds
+from front_desk import coverage, sentences
+from front_desk import requirements as composing
 from pydantic import ValidationError
 from scripted import call
 from test_trip_tools import (
     CHANGE,
     REQUESTED,
     a_turn,
-    both,
+    add,
     change,
     flights,
-    flights_item,
+    listed_items,
     party,
+    read_trip,
+    refused,
+    remove,
     schemas,
+    staged,
     stated_of,
     stay,
-    stay_item,
-    staged,
 )
 from travel_agency.events.booking import Budget, TripRequirements
 from travel_agency.events.planning import Money, PriceLimit
@@ -61,6 +61,12 @@ def usd(amount: str, firm: bool = False) -> dict:
     return {"amount": amount, "firm": firm}
 
 
+def replace_budget(kind: str, covered, whole: dict) -> dict:
+    """A budget replaced by its coverage: a target, or the numbers of its items."""
+    named = "target" if kind == "budget" else "items"
+    return {"replace": {kind: {named: covered, "with": whole}}}
+
+
 def held(amount, firm: bool = False) -> PriceLimit:
     return PriceLimit(amount=Money(amount=str(amount), currency="USD"), firm=firm)
 
@@ -73,21 +79,6 @@ def covered_items(stated: TripRequirements, each: Budget) -> set[int]:
     if covers.kind == "kinds":
         return {item.item for item in stated.items if item.wanted.kind in covers.kinds}
     return set(covers.items) & {item.item for item in stated.items}
-
-
-def four_and_five() -> TripRequirements:
-    """The trip of `facts` with its stays numbered 4 and 5: stays 2 and 3 left in earlier
-    changes, and the same stays added again."""
-    stated = requirements()
-    return stated.model_copy(
-        update={
-            "items": [
-                flights_item(1, both()),
-                stay_item(4, 10, 14, both()),
-                stay_item(5, 14, 17, both()),
-            ]
-        }
-    )
 
 
 # --- request_trip
@@ -162,79 +153,6 @@ async def test_request_trip_writes_each_target_in_the_form_of_its_key(talking):
     ]
 
 
-# --- set_item_budgets
-
-
-async def test_set_item_budgets_adds_a_budget_on_an_item_with_no_budget_of_that_coverage(
-    talking, trips
-):
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[budget(everything(), at_most=limit(3000))]))
-    entry = {"items": [2], "currency": "USD", "at_most": usd("900")}
-
-    await a_turn(talking, [change(set_item_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert budget_on(stated, items(2)) == budget(items(2), at_most=held(900))
-    assert budget_on(stated, everything()) == budget(everything(), at_most=limit(3000))
-    assert len(stated.budgets) == 2
-
-
-async def test_set_item_budgets_replaces_the_end_stated_and_keeps_the_other(talking, trips):
-    """The highest total raised, the lowest total kept, and no budget added."""
-    held_budget = budget(items(2), at_most=limit(900), at_least=limit(300, firm=True))
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[held_budget]))
-    entry = {"items": [2], "currency": "USD", "at_most": usd("1100.50")}
-
-    await a_turn(talking, [change(set_item_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert stated.budgets == [
-        budget(items(2), at_most=held("1100.50"), at_least=limit(300, firm=True))
-    ]
-
-
-@pytest.mark.parametrize("named", [[4, 5], [5, 5, 4]])
-async def test_an_entry_naming_a_budgets_items_in_another_order_changes_that_budget(
-    talking, trips, named
-):
-    """A budget stored on items 5, 4, 5, met by its key; its coverage kept as stored."""
-    stored = budget(items(5, 4, 5), at_most=limit(2000))
-    trips.add(
-        ANNA, TRIP_ID, trip_read(stated=four_and_five().model_copy(update={"budgets": [stored]}))
-    )
-    entry = {"items": named, "currency": "USD", "at_least": usd("800")}
-
-    await a_turn(talking, [change(set_item_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [
-        budget(items(5, 4, 5), at_most=limit(2000), at_least=held(800))
-    ]
-
-
-async def test_an_entry_on_items_with_no_budget_writes_them_sorted_each_once(talking, trips):
-    """Items 5, 4, 4 are written as items 4 and 5."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=four_and_five()))
-    entry = {"items": [5, 4, 4], "currency": "USD", "at_most": usd("2000")}
-
-    await a_turn(talking, [change(set_item_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(items(4, 5), at_most=held(2000))]
-
-
-async def test_set_budgets_for_the_stays_meets_a_budget_stored_with_a_repeat(talking, trips):
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[budget(kinds("stay", "stay"), at_most=limit(900))]))
-    entry = {"target": "stays", "currency": "USD", "at_most": usd("950")}
-
-    await a_turn(talking, [change(set_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(kinds("stay", "stay"), at_most=held(950))]
-
-
 # --- an item added with a budget of its own
 
 
@@ -242,11 +160,11 @@ async def test_a_stay_added_with_a_budget_names_the_number_given_to_it(talking, 
     """The next number never used, read from `TripsView`, written by Python."""
     trips.add(ANNA, TRIP_ID, trip_read(next_item=7))
     added = {
-        **stay("Anna", check_in=17, check_out=19),
+        **stay(ANNA, check_in=17, check_out=19),
         "budget": {"currency": "USD", "at_most": usd("400"), "at_least": usd("150")},
     }
 
-    await a_turn(talking, [change(add_stays=[added])])
+    await a_turn(talking, [change(add("stay", added))])
 
     (request,) = staged(talking, CHANGE)
     stated = stated_of(request)
@@ -255,167 +173,91 @@ async def test_a_stay_added_with_a_budget_names_the_number_given_to_it(talking, 
 
 
 async def test_two_items_added_each_with_a_budget_take_their_own_numbers(talking, trips):
+    """The items added are numbered in the order of the operations."""
     trips.add(ANNA, TRIP_ID, trip_read())
     limit_of = {"currency": "USD", "at_most": usd("400")}
-    lists = {
-        "add_flights": [{**flights("Anna"), "budget": {**limit_of, "at_most": usd("700")}}],
-        "add_stays": [{**stay("Anna", check_in=17, check_out=19), "budget": limit_of}],
-    }
+    operations = [
+        add("stay", {**stay(ANNA, check_in=17, check_out=19), "budget": limit_of}),
+        add("flights", {**flights(ANNA), "budget": {**limit_of, "at_most": usd("700")}}),
+    ]
 
-    await a_turn(talking, [change(**lists)])
+    await a_turn(talking, [change(*operations)])
 
     (request,) = staged(talking, CHANGE)
     stated = stated_of(request)
-    assert budget_on(stated, items(4)) == budget(items(4), at_most=held(700))
-    assert budget_on(stated, items(5)) == budget(items(5), at_most=held(400))
+    assert budget_on(stated, items(4)) == budget(items(4), at_most=held(400))
+    assert budget_on(stated, items(5)) == budget(items(5), at_most=held(700))
 
 
-# --- a removal and the budgets
+# --- a budget added, replaced and removed by its coverage
 
 
-async def test_an_item_removed_leaves_every_budget_naming_it(talking, trips):
-    """A budget on two items names the other, and a budget on that item alone leaves."""
-    in_force = [budget(items(2, 3), at_most=limit(1500)), budget(items(2), at_most=limit(900))]
+async def test_a_limit_is_written_in_the_currency_stated(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    entry = {"target": "stays", "currency": "EUR", "at_most": usd("850"), "at_least": usd("400")}
+
+    await a_turn(talking, [change(add("budget", entry))])
+
+    (request,) = staged(talking, CHANGE)
+    (written,) = stated_of(request).budgets
+    assert (written.at_most.amount, written.at_least.amount) == (
+        Money(amount="850", currency="EUR"),
+        Money(amount="400", currency="EUR"),
+    )
+
+
+async def test_a_budget_replaced_by_its_target_and_one_removed_by_its_items(talking, trips):
+    """Each budget named by its coverage, as `get_trip` shows it: the end changed is written, the
+    end stated as it stands is kept, and the budget on items leaves whole."""
+    in_force = [budget(kinds("stay"), at_most=limit(900)), budget(items(2, 3), at_most=limit(500))]
     trips.add(ANNA, TRIP_ID, trip_read(budgets=in_force))
+    stays = {"currency": "USD", "at_most": usd("900.00"), "at_least": usd("300", firm=True)}
 
-    (answer,) = await a_turn(talking, [change(remove_items=[2])])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(items(3), at_most=limit(1500))]
-    assert answer["content"]["budgets_dropped"] == ["item 2"]
-
-
-async def test_a_removal_cuts_a_budget_stored_with_a_repeat_to_the_items_left(talking, trips):
-    """A budget stored on items 5, 4, 5, item 5 removed, covers item 4 alone."""
-    stored = budget(items(5, 4, 5), at_most=limit(2000))
-    trips.add(
-        ANNA, TRIP_ID, trip_read(stated=four_and_five().model_copy(update={"budgets": [stored]}))
+    _, answer = await a_turn(
+        talking,
+        [read_trip()],
+        [change(replace_budget("budget", "stays", stays), remove("items_budget", [3, 2]))],
     )
 
-    (answer,) = await a_turn(talking, [change(remove_items=[5])])
-
     (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(items(4), at_most=limit(2000))]
-    assert answer["content"]["budgets_dropped"] == []
-
-
-async def test_a_removal_keeps_the_rest_of_a_budgets_items_as_stored(talking, trips):
-    """Rule 1 takes the removed item out and nothing else: the items left keep their order and
-    their repeat."""
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[budget(items(3, 1, 3, 2), at_most=limit(2000))]))
-
-    await a_turn(talking, [change(remove_items=[2])])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(items(3, 1, 3), at_most=limit(2000))]
-
-
-def one_stay() -> TripRequirements:
-    """The flights of `facts` and one stay, under a budget for the stays and one for
-    everything."""
-    stated = requirements()
-    return stated.model_copy(
-        update={
-            "items": [flights_item(1, both()), stay_item(2, 10, 17, both())],
-            "budgets": [
-                budget(kinds("stay"), at_most=limit(800)),
-                budget(everything(), at_most=limit(3000)),
-            ],
-        }
-    )
+    assert stated_of(request).budgets == [
+        budget(kinds("stay"), at_most=limit(900), at_least=held(300, firm=True))
+    ]
+    (replaced,) = answer["content"]["replaced"]
+    assert replaced == {
+        "budget": "stays",
+        "was": {"at_least": None},
+        "now": {"at_least": {"amount": "300.00", "firm": True}},
+    }
+    assert [part.get("items_budget") for part in answer["content"]["removed"]] == [[2, 3]]
 
 
 @pytest.mark.parametrize(
-    "stated,lists",
-    [
-        (one_stay(), {"remove_items": [2]}),
-        (
-            one_stay().model_copy(
-                update={
-                    "parties": requirements().parties,
-                    "items": [flights_item(1, both(ANNA)), stay_item(2, 10, 17, both(DAVID))],
-                }
-            ),
-            {"remove_parties": ["David"]},
-        ),
-    ],
-)
-async def test_the_last_stay_removed_drops_the_budget_for_the_stays_and_says_so(
-    talking, trips, stated, lists
-):
-    """By an item removed, and by a party removed with its only stay; every budget left
-    covers an item."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=stated))
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    (request,) = staged(talking, CHANGE)
-    stated_after = stated_of(request)
-    assert budget_on(stated_after, kinds("stay")) is None
-    assert budget_on(stated_after, everything()) == budget(everything(), at_most=limit(3000))
-    assert all(covered_items(stated_after, each) for each in stated_after.budgets)
-    assert answer["content"]["budgets_dropped"] == ["the stays"]
-
-
-@pytest.mark.parametrize(
-    "kind,removed,added",
-    [
-        ("stay", 2, {"add_stays": [stay("Anna", "David", check_in=10, check_out=17)]}),
-        ("flights", 1, {"add_flights": [flights("Anna", "David")]}),
-    ],
-)
-async def test_the_only_item_of_a_kind_swapped_in_one_call_keeps_the_budget_for_that_kind(
-    talking, trips, kind, removed, added
-):
-    """A budget for a kind leaves only where no item of that kind is left once the items added
-    by the call are in. Accepted by the Booking agent's checks."""
-    for_kind = budget(kinds(kind), at_most=limit(800))
-    in_force = [for_kind, budget(everything(), at_most=limit(3000))]
-    stated = one_stay().model_copy(update={"budgets": in_force})
-    trips.add(ANNA, TRIP_ID, trip_read(stated=stated, next_item=3))
-
-    (answer,) = await a_turn(talking, [change(remove_items=[removed], **added)])
-
-    (request,) = staged(talking, CHANGE)
-    stated_after = stated_of(request)
-    assert sorted(item.item for item in stated_after.items) == sorted({1, 2, 3} - {removed})
-    assert budget_on(stated_after, kinds(kind)) == for_kind
-    assert budget_on(stated_after, everything()) == budget(everything(), at_most=limit(3000))
-    assert answer["content"]["budgets_dropped"] == []
-
-
-@pytest.mark.parametrize(
-    "added,expected,left",
+    "operation,expected",
     [
         (
-            {"add_stays": [stay("Anna", "David", check_in=10, check_out=17)]},
-            budget(kinds("stay"), at_most=held(700), at_least=limit(200)),
-            [],
+            add("budget", {"target": "stays", "currency": "USD", "at_most": usd("9")}),
+            refused("budget_in_force", "budget_in_force", coverage="the stays"),
         ),
-        ({}, None, ["the stays"]),
+        (
+            remove("budget", "flights"),
+            refused("no_such_budget", "no_such_budget", coverage="the flights"),
+        ),
     ],
+    ids=["added where one stands", "removed where none stands"],
 )
-async def test_the_last_stay_removed_with_an_entry_for_the_stays_is_told_as_staged(
-    talking, trips, added, expected, left
+async def test_a_budget_named_by_a_coverage_held_or_not_held_stages_nothing(
+    talking, trips, operation, expected
 ):
-    """The entry meets the budget for the stays; with a stay added that budget stays, and with
-    none it leaves with the removal, and the tool's result says so. Both are accepted by the
-    Booking agent's checks."""
-    stays = budget(kinds("stay"), at_most=limit(800), at_least=limit(200))
-    trips.add(
-        ANNA,
-        TRIP_ID,
-        trip_read(stated=one_stay().model_copy(update={"budgets": [stays]}), next_item=3),
-    )
-    entry = {"target": "stays", "currency": "USD", "at_most": usd("700")}
+    trips.add(ANNA, TRIP_ID, trip_read(budgets=[budget(kinds("stay"), at_most=limit(900))]))
 
-    (answer,) = await a_turn(talking, [change(remove_items=[2], set_budgets=[entry], **added)])
+    (answer,) = await a_turn(talking, [change(operation)])
 
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert budget_on(stated, kinds("stay")) == expected
-    assert all(covered_items(stated, each) for each in stated.budgets)
-    assert answer["content"]["budgets_dropped"] == left
+    assert answer == expected
+    assert staged(talking, CHANGE) == []
+
+
+# --- a removal and the budgets: nothing dangling, and no budget dropped by code
 
 
 async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking, trips):
@@ -424,11 +266,47 @@ async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking
     both_kinds = budget(kinds("flights", "stay"), at_most=limit(3000))
     trips.add(ANNA, TRIP_ID, trip_read(budgets=[both_kinds]))
 
-    (answer,) = await a_turn(talking, [change(remove_items=[1])])
+    (answer,) = await a_turn(talking, [change(remove("flights", 1))])
 
     (request,) = staged(talking, CHANGE)
     assert stated_of(request).budgets == [both_kinds]
-    assert answer["content"]["budgets_dropped"] == []
+    assert [part.get("flights") for part in answer["content"]["removed"]] == [1]
+
+
+async def test_a_removal_leaving_a_budget_covering_nothing_stages_nothing_until_it_leaves_too(
+    talking, trips
+):
+    """The flights' budget would cover no item once the flights leave: code drops no budget, and
+    the call removing both passes."""
+    flown = budget(kinds("flights"), at_most=limit(900))
+    trips.add(ANNA, TRIP_ID, trip_read(budgets=[flown]))
+
+    first, passed = await a_turn(
+        talking,
+        [change(remove("flights", 1))],
+        [change(remove("flights", 1), remove("budget", "flights"))],
+    )
+
+    assert first == refused(
+        "budget_covers_nothing", "budget_covers_nothing", coverage="the flights"
+    )
+    (request,) = staged(talking, CHANGE)
+    assert stated_of(request).budgets == []
+    assert [part.get("budget") for part in passed["content"]["removed"]] == [None, "flights"]
+
+
+async def test_a_removal_leaving_a_budget_naming_an_item_gone_stages_nothing(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read(budgets=[budget(items(2, 3), at_most=limit(1500))]))
+
+    (answer,) = await a_turn(talking, [change(remove("stay", 2))])
+
+    assert answer == refused(
+        "budget_names_absent_item",
+        "budget_names_absent_item",
+        coverage=coverage.words(items(2, 3)),
+        number=2,
+    )
+    assert staged(talking, CHANGE) == []
 
 
 @pytest.mark.parametrize(
@@ -442,7 +320,6 @@ async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking
             ],
             [2, 3],
         ),
-        ([budget(items(2, 3), at_most=limit(1500)), budget(items(3), at_most=limit(500))], [2]),
         (
             [budget(everything(), at_most=limit(3000)), budget(items(1, 2), at_most=limit(2000))],
             [3],
@@ -452,34 +329,36 @@ async def test_a_budget_on_both_kinds_stays_when_one_of_its_kinds_leaves(talking
 async def test_a_removal_leaving_two_budgets_on_the_same_items_is_staged_as_composed(
     talking, trips, in_force, removed
 ):
-    """A removal leaving two budgets on the same items, in four of its forms (the fourth: a
+    """A removal leaving two budgets on the same items, in three of its forms (the third: a
     budget for everything beside a budget on items 1 and 2, item 3 removed): the refusal is the
-    Booking agent's, which compares the items covered; the tool's result names no budget
-    dropped."""
+    Booking agent's, which compares the items covered."""
     trips.add(ANNA, TRIP_ID, trip_read(budgets=in_force))
 
-    (answer,) = await a_turn(talking, [change(remove_items=removed)])
+    await a_turn(talking, [change(*(remove("stay", number) for number in removed))])
 
     (request,) = staged(talking, CHANGE)
     stated = stated_of(request)
     assert len(stated.budgets) == 2
     first, second = (covered_items(stated, each) for each in stated.budgets)
     assert first == second
-    assert answer["content"]["budgets_dropped"] == []
 
 
-# --- a part above its whole, mended by a new end
+# --- a part above its whole
 
 PART = budget(items(1, 2), at_least=limit(1000))
 WHOLE = budget(kinds("stay"), at_most=limit(800))
 
 
-async def test_a_removal_leaving_a_part_above_its_whole_is_staged_as_composed(talking, trips):
-    """The flights removed, the budget on items 1 and 2 covers stay 2 alone, inside the
+async def test_a_change_leaving_a_part_above_its_whole_is_staged_as_composed(talking, trips):
+    """The flights removed, and the budget on items 1 and 2 restated on stay 2 alone, inside the
     budget for the stays, its lowest total above that budget's highest."""
     trips.add(ANNA, TRIP_ID, trip_read(budgets=[PART, WHOLE]))
+    stay_2 = {"items": [2], "currency": "USD", "at_least": usd("1000")}
 
-    await a_turn(talking, [change(remove_items=[1])])
+    await a_turn(
+        talking,
+        [change(remove("flights", 1), remove("items_budget", [1, 2]), add("items_budget", stay_2))],
+    )
 
     (request,) = staged(talking, CHANGE)
     stated = stated_of(request)
@@ -487,94 +366,7 @@ async def test_a_removal_leaving_a_part_above_its_whole_is_staged_as_composed(ta
     assert budget_on(stated, kinds("stay")) == WHOLE
 
 
-async def test_a_new_lowest_total_with_the_removal_replaces_that_end_alone(talking, trips):
-    """How the customer mends the Booking agent's refusal. Accepted by its checks."""
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[PART, WHOLE]))
-    entry = {"items": [2], "currency": "USD", "at_least": usd("700")}
-
-    await a_turn(talking, [change(remove_items=[1], set_item_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert budget_on(stated, items(2)) == budget(items(2), at_least=held(700))
-    assert budget_on(stated, kinds("stay")) == WHOLE
-
-
-# --- set_budgets
-
-
-@pytest.mark.parametrize(
-    "target,covers",
-    [("everything", everything()), ("flights", kinds("flights")), ("stays", kinds("stay"))],
-)
-@pytest.mark.parametrize(
-    "in_force,ends,expected",
-    [
-        (None, {"at_most": usd("900")}, {"at_most": held(900)}),
-        (
-            None,
-            {"at_most": usd("900", firm=True), "at_least": usd("100")},
-            {"at_most": held(900, firm=True), "at_least": held(100)},
-        ),
-        (
-            {"at_most": limit(900), "at_least": limit(100, firm=True)},
-            {"at_most": usd("1200")},
-            {"at_most": held(1200), "at_least": limit(100, firm=True)},
-        ),
-        (
-            {"at_most": limit(900, firm=True), "at_least": limit(100)},
-            {"at_least": usd("250", firm=True)},
-            {"at_most": limit(900, firm=True), "at_least": held(250, firm=True)},
-        ),
-    ],
-)
-async def test_set_budgets_adds_or_replaces_end_by_end_for_each_target(
-    talking, trips, target, covers, in_force, ends, expected
-):
-    """One end or both, firm and not, added, and replaced end by end."""
-    other = budget(items(2), at_most=limit(600))
-    budgets = [other] if in_force is None else [other, budget(covers, **in_force)]
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=budgets))
-
-    await a_turn(talking, [change(set_budgets=[{"target": target, "currency": "USD", **ends}])])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert budget_on(stated, covers) == budget(covers, **expected)
-    assert budget_on(stated, items(2)) == other
-    assert len(stated.budgets) == 2
-
-
-async def test_a_limit_is_written_in_the_currency_stated(talking, trips):
-    trips.add(ANNA, TRIP_ID, trip_read())
-    entry = {"target": "stays", "currency": "EUR", "at_most": usd("850"), "at_least": usd("400")}
-
-    await a_turn(talking, [change(set_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    (written,) = stated_of(request).budgets
-    assert (written.at_most.amount, written.at_least.amount) == (
-        Money(amount="850", currency="EUR"),
-        Money(amount="400", currency="EUR"),
-    )
-
-
-async def test_a_budget_on_both_kinds_by_another_writer_is_met_by_no_target(talking, trips):
-    """An entry for everything adds a budget beside it, as composed; the Booking agent
-    refuses the two on the same items."""
-    both_kinds = budget(kinds("flights", "stay"), at_most=limit(3000))
-    trips.add(ANNA, TRIP_ID, trip_read(budgets=[both_kinds]))
-    entry = {"target": "everything", "currency": "USD", "at_most": usd("3500")}
-
-    await a_turn(talking, [change(set_budgets=[entry])])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert budget_on(stated, kinds("flights", "stay")) == both_kinds
-    assert budget_on(stated, everything()) == budget(everything(), at_most=held(3500))
-
-
-# --- two entries of one key in a turn
+# --- two entries of one key in a call
 
 
 STAYS_TWICE = [
@@ -583,76 +375,86 @@ STAYS_TWICE = [
 ]
 
 
-@pytest.mark.parametrize(
-    "tool",
-    [
-        call(
-            "request_trip",
-            parties=[party("Anna")],
-            flights=[flights("Anna")],
-            stays=[stay("Anna")],
-            budgets=STAYS_TWICE,
-        ),
-        change(set_budgets=STAYS_TWICE),
-    ],
-)
-async def test_a_second_entry_of_one_call_meets_the_budget_composed_by_the_first(
-    talking, trips, tool
-):
-    """Reading 4: an entry meets a budget composed earlier in the same call, as one in force."""
-    trips.add(ANNA, TRIP_ID, trip_read())
+async def test_a_second_entry_of_a_new_trip_meets_the_budget_composed_by_the_first(talking):
+    """Reading 4: an entry meets a budget composed earlier in the same call."""
+    opened = call(
+        "request_trip",
+        parties=[party("Anna")],
+        flights=[flights("Anna")],
+        stays=[stay("Anna")],
+        budgets=STAYS_TWICE,
+    )
 
-    await a_turn(talking, [tool])
+    await a_turn(talking, [opened])
 
-    (request,) = [*staged(talking, REQUESTED), *staged(talking, CHANGE)]
+    (request,) = staged(talking, REQUESTED)
     assert stated_of(request).budgets == [
         budget(kinds("stay"), at_most=held(900), at_least=held(300))
     ]
 
 
-async def test_a_second_call_meets_the_budget_composed_by_the_first(talking, trips):
-    """A second call of the turn starts from the budgets staged by the first."""
+async def test_two_budgets_of_one_coverage_added_by_a_change_stage_nothing(talking, trips):
+    """A budget is named by its coverage, and no part is named by two operations."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(
-        talking,
-        [change(set_item_budgets=[{"items": [2], "currency": "USD", "at_most": usd("900")}])],
-        [change(set_item_budgets=[{"items": [2], "currency": "USD", "at_least": usd("300")}])],
-    )
+    (answer,) = await a_turn(talking, [change(*(add("budget", each) for each in STAYS_TWICE))])
 
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request).budgets == [budget(items(2), at_most=held(900), at_least=held(300))]
+    budget_part = sentences.ALL["part.budget"].of(coverage="the stays")
+    assert answer == refused(
+        "part_named_twice", "part_named_twice", part=budget_part, first=1, second=2
+    )
+    assert staged(talking, CHANGE) == []
 
 
 # --- an entry stating neither end
 
 
+NO_END = {"currency": "USD", "at_most": None, "at_least": None}
+
+
 @pytest.mark.parametrize(
-    "tool",
+    "turn, covered",
     [
-        call(
-            "request_trip",
-            parties=[party("Anna")],
-            stays=[stay("Anna")],
-            budgets=[{"target": "stays", "currency": "USD"}],
+        (
+            [
+                [
+                    call(
+                        "request_trip",
+                        parties=[party("Anna")],
+                        stays=[stay("Anna")],
+                        budgets=[{"target": "stays", "currency": "USD"}],
+                    )
+                ]
+            ],
+            "the stays",
         ),
-        change(set_budgets=[{"target": "stays", "currency": "USD"}]),
-        change(set_item_budgets=[{"items": [2], "currency": "USD"}]),
-        change(set_item_budgets=[{"items": [3], "currency": "USD", "at_most": None}]),
-        change(
-            add_stays=[{**stay("Anna", check_in=17, check_out=19), "budget": {"currency": "USD"}}]
+        ([[read_trip()], [change(replace_budget("budget", "stays", NO_END))]], "the stays"),
+        ([[read_trip()], [change(replace_budget("items_budget", [2], NO_END))]], "item 2"),
+        ([[change(add("items_budget", {"items": [3], "currency": "USD"}))]], "item 3"),
+        (
+            [
+                [
+                    change(
+                        add("stay", {**stay(ANNA, check_in=17, check_out=19), "budget": NO_END}),
+                    )
+                ]
+            ],
+            "item 4",
         ),
     ],
+    ids=["a new trip", "a target replaced", "items replaced", "items added", "an item added"],
 )
-async def test_an_entry_stating_neither_end_stages_nothing_and_says_so(talking, trips, tool):
+async def test_an_entry_stating_neither_end_stages_nothing_and_says_so(
+    talking, trips, turn, covered
+):
     """On an approved trip whose budgets in force the entries name: a request changing nothing
     of a budget would reopen the trip for nothing."""
     in_force = [budget(kinds("stay"), at_most=limit(900)), budget(items(2), at_most=limit(500))]
     trips.add(ANNA, TRIP_ID, trip_read(budgets=in_force, status="approved"))
 
-    (answer,) = await a_turn(talking, [tool])
+    *_, answer = await a_turn(talking, *turn)
 
-    assert "neither end" in answer["error"]
+    assert answer == refused("limit_without_end", "limit_without_end", coverage=covered)
     assert staged(talking, CHANGE) == [] and staged(talking, REQUESTED) == []
 
 
@@ -660,86 +462,98 @@ async def test_an_entry_stating_neither_end_stages_nothing_and_says_so(talking, 
 
 
 @pytest.mark.parametrize(
-    "lists,named",
+    "operations,expected",
     [
         (
-            {"set_item_budgets": [{"items": [9], "currency": "USD", "at_most": usd("9")}]},
-            "No item 9",
+            [add("items_budget", {"items": [9], "currency": "USD", "at_most": usd("9")})],
+            refused("no_such_item", "no_such_item", kind="item", number=9, items=listed_items()),
         ),
         (
-            {
-                "add_stays": [stay("Anna", check_in=17, check_out=19)],
-                "set_item_budgets": [{"items": [2, 4], "currency": "USD", "at_most": usd("9")}],
-            },
-            "No item 4",
+            [
+                add("stay", stay(ANNA, check_in=17, check_out=19)),
+                add("items_budget", {"items": [2, 4], "currency": "USD", "at_most": usd("9")}),
+            ],
+            refused("no_such_item", "no_such_item", kind="item", number=4, items=listed_items()),
         ),
         (
-            {
-                "add_stays": [stay("Anna", check_in=17, check_out=19)],
-                "set_rooms": [{"item": 4, "rooms": 2}],
-            },
-            "No item 4",
+            [
+                remove("stay", 2),
+                add("items_budget", {"items": [2], "currency": "USD", "at_most": usd("9")}),
+            ],
+            refused(
+                "budget_names_absent_item",
+                "budget_names_absent_item",
+                coverage=coverage.words(items(2)),
+                number=2,
+            ),
         ),
         (
-            {
-                "remove_items": [2],
-                "set_item_budgets": [{"items": [2], "currency": "USD", "at_most": usd("9")}],
-            },
-            "absent",
+            [add("items_budget", {"items": [], "currency": "USD", "at_most": usd("9")})],
+            refused("no_items_named", "no_items_named", place=1),
         ),
-        ({"set_item_budgets": [{"items": [], "currency": "USD", "at_most": usd("9")}]}, "no item"),
     ],
+    ids=["no item", "an item added by the call", "an item removed by the call", "no number"],
 )
-async def test_a_budget_naming_a_number_of_no_item_read_stages_nothing(
-    talking, trips, lists, named
+async def test_a_budget_naming_a_number_of_no_item_in_force_stages_nothing(
+    talking, trips, operations, expected
 ):
     """A number absent from the trip, the number an item added by the call will take, an
     item removed by the call, and an entry naming no item."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(**lists)])
+    (answer,) = await a_turn(talking, [change(*operations)])
 
-    assert named in answer["error"]
+    assert answer == expected
     assert staged(talking, CHANGE) == []
-
-
-def test_set_item_budgets_tells_the_model_how_to_limit_an_item_added_by_the_call():
-    """The tool says what to do in its description."""
-    described = schemas()["change_trip"]["properties"]["set_item_budgets"]["description"]
-    assert "added by this call is stated on its own entry" in " ".join(described.split())
 
 
 # --- the contract's error on a budget composed
 
 
 @pytest.mark.parametrize(
-    "lists",
+    "turn",
     [
-        {"set_budgets": [{"target": "stays", "currency": "USD", "at_most": usd("900.125")}]},
-        {"set_item_budgets": [{"items": [2], "currency": "USD", "at_least": usd("12.345")}]},
-        {"set_item_budgets": [{"items": [3], "currency": "USD", "at_most": usd("ten")}]},
-        {
-            "add_stays": [
-                {
-                    **stay("Anna", check_in=17, check_out=19),
-                    "budget": {"currency": "USD", "at_most": usd("1.001")},
-                }
+        [
+            [
+                change(
+                    add(
+                        "items_budget", {"items": [3], "currency": "USD", "at_least": usd("12.345")}
+                    )
+                )
             ]
-        },
+        ],
+        [[change(add("items_budget", {"items": [3], "currency": "USD", "at_most": usd("ten")}))]],
+        [
+            [
+                change(
+                    add(
+                        "stay",
+                        {
+                            **stay(ANNA, check_in=17, check_out=19),
+                            "budget": {"currency": "USD", "at_most": usd("1.001")},
+                        },
+                    )
+                )
+            ]
+        ],
+        [
+            [read_trip()],
+            [change(replace_budget("budget", "stays", {**NO_END, "at_most": usd("900.125")}))],
+        ],
     ],
+    ids=["three places", "no number", "an item added", "a budget replaced"],
 )
 async def test_an_amount_breaking_the_contract_returns_its_error_with_nothing_staged(
-    talking, trips, lists
+    talking, trips, turn
 ):
-    """A budget in force changed in place, and a budget added, each validated with the whole
-    requirements: the error names where it lies."""
+    """A budget added, each validated with the whole requirements, and a budget replaced,
+    validated as it is compared: the error names where it lies."""
     in_force = [budget(kinds("stay"), at_most=limit(800)), budget(items(2), at_most=limit(500))]
     trips.add(ANNA, TRIP_ID, trip_read(budgets=in_force))
 
-    (answer,) = await a_turn(talking, [change(**lists)])
+    *_, answer = await a_turn(talking, *turn)
 
-    assert "contract" in answer["error"] and "budgets." in answer["error"]
-    assert "amount" in answer["error"]
+    assert answer["cause"] == "contract_error" and "amount" in answer["error"]
     assert staged(talking, CHANGE) == []
 
 
@@ -750,14 +564,17 @@ def resolved(schema: dict, node: dict) -> dict:
     """A node of a schema with its `$ref` read from `$defs`."""
     if "$ref" in node:
         return schema["$defs"][node["$ref"].split("/")[-1]]
+    if "anyOf" in node:
+        (inner,) = [each for each in node["anyOf"] if each != {"type": "null"}]
+        return resolved(schema, inner)
     return node
 
 
-@pytest.mark.parametrize("tool,name", [("request_trip", "budgets"), ("change_trip", "set_budgets")])
-def test_no_entry_of_the_budgets_lists_holds_a_list_of_items(tool, name):
-    """Design 04's One tool, one shape: an entry names a target, never items."""
+@pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
+def test_no_budget_for_a_target_holds_a_list_of_items(tool):
+    """Design 04's One tool, one shape: a budget for a target names a target, never items."""
     schema = schemas()[tool]
-    entry = resolved(schema, schema["properties"][name]["items"])
+    entry = schema["$defs"]["BudgetStated"]
     assert "target" in entry["properties"]
     for field, node in entry["properties"].items():
         assert resolved(schema, node).get("type") != "array", field
@@ -766,9 +583,9 @@ def test_no_entry_of_the_budgets_lists_holds_a_list_of_items(tool, name):
 
 def test_the_items_of_a_budget_on_items_are_a_plain_list_of_numbers():
     schema = schemas()["change_trip"]
-    entry = resolved(schema, schema["properties"]["set_item_budgets"]["items"])
-    assert entry["properties"]["items"] == {
-        "description": entry["properties"]["items"]["description"],
-        "items": {"type": "integer"},
-        "type": "array",
-    }
+    for entry in (schema["$defs"]["ItemsBudget"], schema["$defs"]["ItemsBudgetReplaced"]):
+        assert entry["properties"]["items"] == {
+            "description": entry["properties"]["items"]["description"],
+            "items": {"type": "integer"},
+            "type": "array",
+        }

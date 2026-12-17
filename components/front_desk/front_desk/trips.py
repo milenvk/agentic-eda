@@ -13,13 +13,17 @@ event is delivered again.
 
 What the model is shown of a trip is the read with its ids left out: the trip is named by its
 reference and each proposal by its proposal reference, and the next numbers never used are
-not shown, since only the Front Desk's own code numbers a new item or party. The wishes in
-force are shown as `TripsView` returns them, each under its id with its words, the names of
-the parties asking it, where it applies and its strength, and each item with the ids of its
-wishes. Each budget, and each limit passed by an option, is shown with its coverage in the
-form of its key (`coverage.key`), so two coverages naming one budget read the same; no budget
-is numbered, and no limit is joined to a budget in force, since a limit is told by the
-coverage written by its own proposal's revision.
+not shown, since only the Front Desk's own code numbers a new item or party. Its parties, items
+and budgets are shown in the form taken by an operation of `change_trip`
+(`requirements.shown`): each part under the key of its kind, an item's parties by their
+numbers, and each coverage in the form of its key (`coverage.key`), so two coverages naming one
+budget read the same. The wishes in force are shown each under its id with its words, the
+numbers of the parties asking it, where it applies and its strength; an item holds no wish id,
+since each wish names its items. A suggestion is shown by its number, its label, its summary
+and the wishes withdrawn by it, and its computed requirements are hidden: the model takes a
+suggestion by its number, and copies no second trip into operations. Each limit passed by an
+option is shown with its coverage in the form of its key, and no limit is joined to a budget in
+force, since a limit is told by the coverage written by its own proposal's revision.
 
 A plan asked for is the plan recorded last for an item, and may answer the brief of another
 revision than the one in force, as on a trip approved again on an earlier revision. It is
@@ -33,9 +37,10 @@ from typing import Protocol
 
 from mcp import Client
 from pydantic import TypeAdapter
-from travel_agency.events.booking import Budget, Covers
+from travel_agency.events.booking import Covers, TripItem, TripRequirements
 
 from . import coverage
+from .requirements import item_shown, shown
 
 TIMEOUT = 0.8  # seconds: a read of `TripsView` not answered by then is an observation
 
@@ -97,31 +102,42 @@ async def read(call):
 
 
 def listed_trip(trip: dict) -> dict:
-    """A trip of the customer's list, by its reference and status, with its parties' names and
-    its items; no id. A listed trip holds the keys of `TripListed` and is read for no other."""
+    """A trip of the customer's list, by its reference and status, with its parties by number
+    and name and its items in the form shown; no id and no budget. A listed trip holds the keys
+    of `TripListed` and is read for no other."""
+    items = [TripItem.model_validate(item) for item in trip["items"]]
     return {
         "trip_reference": trip["trip_reference"],
         "status": trip["status"],
-        "parties": [party["name"] for party in trip["parties"]],
-        "items": [{"item": item["item"], "wanted": item["wanted"]} for item in trip["items"]],
+        "parties": [{"party": party["party"], "name": party["name"]} for party in trip["parties"]],
+        "flights": [item_shown(item) for item in items if item.wanted.kind == "flights"],
+        "stays": [item_shown(item) for item in items if item.wanted.kind == "stay"],
     }
 
 
 def shown_trip(read: dict) -> dict:
-    """One trip as the model is shown it: no id, no next number, each coverage in the form of
-    its key (the budgets of every suggestion's requirements too), the wishes in force with the
-    names of the parties asking each, and a plan apart from the options."""
+    """One trip as the model is shown it: no id and no next number; its parts in the form taken
+    by an operation (`requirements.shown`); the wishes in force, each under its id with the
+    numbers of the parties asking it; each suggestion without its requirements; and a plan apart
+    from the options."""
+    stated = TripRequirements.model_validate(
+        {key: read[key] for key in ("parties", "items", "budgets")}
+    )
     trip = {
         "trip_reference": read["trip_reference"],
         "status": read["status"],
         "requirements_revision": read["requirements_revision"],
-        "parties": read["parties"],
-        "items": read["items"],
+        **shown(stated),
         "wishes": [
-            {**wish, "asked_by": [asking["name"] or asking["party"] for asking in wish["asked_by"]]}
+            {
+                "wish": wish["id"],
+                "words": wish["words"],
+                "asked_by": [asking["party"] for asking in wish["asked_by"]],
+                "applies_to": wish["applies_to"],
+                "strength": wish["strength"],
+            }
             for wish in read["wishes"]
         ],
-        "budgets": [_budget(each) for each in read["budgets"]],
         "proposals": [_proposal(each) for each in read["proposals"]],
         "clarification": _clarification(read["clarification"]),
         "accepted": read["accepted"],
@@ -142,28 +158,31 @@ def keyed(covers: dict) -> dict:
     return coverage.content(coverage.key(COVERS.validate_python(covers)))
 
 
-def _budget(budget: dict) -> dict:
-    stated = Budget.model_validate(budget).model_dump(mode="json")
-    return {**stated, "covers": keyed(budget["covers"])}
-
-
-def _suggestion(suggestion: dict) -> dict:
-    """A suggestion with the budgets of its requirements in the form of their key."""
-    requirements = suggestion["requirements"]
-    budgets = [_budget(each) for each in requirements["budgets"]]
-    return {**suggestion, "requirements": {**requirements, "budgets": budgets}}
+def _suggestions(suggestions: list[dict]) -> list[dict]:
+    """The suggestions of a list, each by its number from 1, its label, its summary and the
+    wishes withdrawn by it: its computed requirements hidden, so no second trip is copied into
+    operations."""
+    return [
+        {
+            "suggestion": number,
+            "label": each["label"],
+            "summary": each["summary"],
+            "withdrawn_wishes": each["withdrawn_wishes"],
+        }
+        for number, each in enumerate(suggestions, 1)
+    ]
 
 
 def _clarification(clarification: dict | None) -> dict | None:
     if clarification is None:
         return None
-    return {**clarification, "suggestions": [_suggestion(s) for s in clarification["suggestions"]]}
+    return {**clarification, "suggestions": _suggestions(clarification["suggestions"])}
 
 
 def _proposal(proposal: dict) -> dict:
     return {
         **proposal,
-        "suggestions": [_suggestion(each) for each in proposal["suggestions"]],
+        "suggestions": _suggestions(proposal["suggestions"]),
         "options": [
             {
                 **option,

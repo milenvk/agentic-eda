@@ -2,8 +2,8 @@
 case's script, each message published as the chat channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
-the runner's refusals, the frozen checksums asserted before any request, the census of the 59
-cases, the rows of a run written by the Front Desk alone, the invariants, the conversations,
+the runner's refusals, the frozen checksums asserted before any request, the census of the 77
+cases, the right calls of a change generated from its reference, the rows of a run written by the Front Desk alone, the invariants, the conversations,
 the search for words shared with the frozen texts, and the dry run of every case and every
 conversation on its right calls.
 """
@@ -40,10 +40,17 @@ from front_desk_cases import (
     by_id,
     call,
     customer,
+    everything,
+    flights,
     for_kind,
+    journey,
     limit,
+    on,
+    on_items,
     opened,
+    party,
     script_of,
+    stated,
     stay,
 )
 from front_desk_conversations import ALL_FIXTURES as FIXTURES_ALL
@@ -54,6 +61,7 @@ from front_desk_conversations import (
     conversation_by_id,
     turn_case,
 )
+from change_calls import Change, added, change_call, removed, replaced, words_call
 from pydantic_ai.usage import RequestUsage
 from scripted import says
 from travel_agency.reference import trip_reference
@@ -61,7 +69,10 @@ from travel_agency.reference import trip_reference
 # The keys of a record retired: the model's words are read from the `agent` entry recorded.
 RETIRED = ("model_words",)
 
-GROUPS = {"A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8}
+GROUPS = {
+    "A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
+    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3,
+}  # fmt: skip
 
 
 async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
@@ -79,6 +90,24 @@ def read_again(record: dict, **changed) -> list[str]:
 
 def counts(record: dict) -> dict:
     return record["counts"]
+
+
+def with_words(made: dict, words: str | None) -> dict:
+    """A call of `change_trip` with its new words about wishes put in the place of those it
+    holds, or left out where `words` is None."""
+    kept = [each for each in made["arguments"]["operations"] if "wish" not in each.get("add", {})]
+    if words is not None:
+        kept.append({"add": {"wish": words}})
+    return call("change_trip", **{**made["arguments"], "operations": kept})
+
+
+def a_change(trip: str, *ops, reason: str = "as said", expected=None, **more) -> dict:
+    """The call of `change_trip` making the change on the fixture's trip, its parts stated as
+    `expected` holds them (the trip in force where none is given)."""
+    held = FIXTURES[trip].requirements
+    return change_call(
+        Change(reason, ops=ops, **more), REF[trip], held, held if expected is None else expected
+    )
 
 
 def measured() -> list[dict]:
@@ -160,13 +189,85 @@ async def test_a_fact_answering_no_request_staged_before_it_stops_the_run(script
     assert measured() == []
 
 
-def test_the_shipped_prompt_and_tools_have_the_frozen_checksums():
-    prompt, tools = front_desk_eval.checksums()
+def test_the_shipped_prompt_tools_and_sentences_have_the_frozen_checksums():
+    prompt, tools, said = front_desk_eval.checksums()
 
     assert prompt == front_desk_eval.PROMPT_SHA256
     assert tools == front_desk_eval.TOOLS_SHA256
+    assert said == front_desk_eval.SENTENCES_SHA256
     assert len(agent.tools.tools) == 12
     front_desk_eval.assert_frozen()
+
+
+def a_sentence_changed(monkeypatch, name: str, text: str) -> None:
+    """The table of sentences with one template's text replaced, its slots kept."""
+    from front_desk import sentences
+
+    held = sentences.ALL[name]
+    changed = dict(sentences.ALL)
+    changed[name] = SimpleNamespace(name=held.name, slots=held.slots, text=text)
+    monkeypatch.setattr(sentences, "ALL", changed)
+
+
+def test_a_changed_word_of_a_refusals_sentence_stops_the_runner_naming_the_sentences(monkeypatch):
+    from front_desk import sentences
+
+    held = sentences.ALL["trip_not_read"]
+    a_sentence_changed(monkeypatch, "trip_not_read", held.text + " Read it first.")
+
+    with pytest.raises(front_desk_eval.Refused, match="sentences"):
+        front_desk_eval.assert_frozen()
+
+
+async def test_a_changed_sentence_stops_the_evaluation_before_any_request(
+    scripted_model, monkeypatch, tmp_path
+):
+    from front_desk import sentences
+
+    held = sentences.ALL["no_such_trip"]
+    a_sentence_changed(monkeypatch, "no_such_trip", "Another sentence: " + held.text)
+    scripted.script(says("Hello."))
+
+    with pytest.raises(front_desk_eval.Refused, match="sentences' sha256"):
+        await front_desk_eval.evaluate(
+            [by_id("F4")], tmp_path / "runs.jsonl", runs=1, label="proof", development=True
+        )
+
+    assert scripted.requests() == []
+
+
+def test_the_frozen_text_holds_each_sentences_words_outside_its_slots(monkeypatch):
+    from front_desk import sentences
+
+    frozen = front_desk_eval.frozen_text()
+    for each in sentences.ALL.values():
+        for words in front_desk_eval.words_of(each):
+            assert words in frozen, each.name
+
+    monkeypatch.setattr(sentences, "ALL", {})
+    with pytest.raises(front_desk_eval.Refused, match="no sentence"):
+        front_desk_eval.frozen_text()
+
+
+def test_the_search_finds_five_words_of_a_sentence_and_none_across_a_slot(monkeypatch):
+    a_sentence_changed(
+        monkeypatch,
+        "trip_not_read",
+        "Every hotel near the {reference} harbour must face the sea after dark.",
+    )
+    k3 = conversation_by_id("K3")
+    steps = list(k3.steps)
+
+    def given(text: str):
+        changed = list(steps)
+        changed[-1] = changed[-1].model_copy(update={"text": text})
+        return k3.model_copy(update={"steps": changed})
+
+    within = front_desk_eval.shared_with_frozen([given("Yes: harbour must face the sea after.")])
+    across = front_desk_eval.shared_with_frozen([given("Yes: every hotel near the harbour.")])
+
+    assert within == {"K3": ["harbour must face the sea", "must face the sea after"]}
+    assert across == {}
 
 
 def test_a_changed_word_of_the_prompt_or_of_a_tool_stops_the_runner(monkeypatch):
@@ -213,21 +314,25 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_59_cases_in_ten_groups():
-    assert len(CASES) == 59
-    assert len({case.id for case in CASES}) == 59
+def test_the_77_cases_in_fifteen_groups():
+    assert len(CASES) == 77
+    assert len({case.id for case in CASES}) == 77
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
+    assert [case.id for case in CASES[59:]] == [
+        "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
+        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
+    ]  # fmt: skip
 
 
-def test_42_cases_expect_a_request_or_a_pending_selection_and_17_expect_none():
+def test_59_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 42 and len(none) == 17
+    assert len(expecting) == 59 and len(none) == 18
     assert none == [
         "A5", "A6", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q3", "Q6",
+        "Q3", "Q6", "R1",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -237,7 +342,7 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
 
     assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
     assert {kind: len(ids) for kind, ids in by_kind.items()} == {
-        "changes": 15,
+        "changes": 33,
         "new trips": 14,
         "proposals": 8,
         "parties": 4,
@@ -269,6 +374,7 @@ def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
         "D3": ["which_meant"],
         "Q3": ["child_age"],
         "Q6": ["budget"],
+        "R1": ["rooms"],
     }
     assert all(by_id(case_id).expects_none for case_id in naming)
 
@@ -334,9 +440,29 @@ def test_every_case_is_accepted_by_the_runner_and_fixes_its_day():
         assert times == sorted(times), case.id
 
 
+def as_composed(requirements):
+    """The requirements with each infant held at age 0, as the count `infants_held` writes it
+    (a held infant's age is stored, and no call states it), and the budgets in one order (their
+    order is no fact of the trip)."""
+    parties = [
+        party.model_copy(
+            update={
+                "children": [
+                    child if child.own_seat else child.model_copy(update={"age": 0})
+                    for child in party.children
+                ]
+            }
+        )
+        for party in requirements.parties
+    ]
+    budgets = sorted(requirements.budgets, key=lambda budget: budget.model_dump_json())
+    return requirements.model_copy(update={"parties": parties, "budgets": budgets})
+
+
 def test_every_fixtures_opening_call_composes_its_requirements():
     """A step "the customer opens this trip" has one written form: the fixture's call of
-    `request_trip`, composing the fixture's requirements by the tool's own code."""
+    `request_trip`, composing the fixture's requirements by the tool's own code, an infant held
+    at the age the count writes."""
     from front_desk import requirements
     from front_desk.requirements import BudgetStated, FlightsStated, PartyStated, StayStated
     from front_desk_conversations import ALL_FIXTURES
@@ -349,9 +475,246 @@ def test_every_fixtures_opening_call_composes_its_requirements():
             [StayStated(**each) for each in stated["stays"]],
             [BudgetStated(**each) for each in stated["budgets"]],
             stated["written_by"],
+            on(3, 1),
         )
-        assert composed == fixture.requirements, name
+        assert as_composed(composed) == as_composed(fixture.requirements), name
         assert writer == 1, name
+
+
+# --- the right calls of a change, generated
+
+
+def a_trip_in_force():
+    """A trip of two parties, a flights item and a stay for both, a budget for the stays and a
+    budget on the flights item alone."""
+    return stated(
+        (party(1, "Anna", adults=2), party(2, "Nadia", children=(8,))),
+        [
+            flights(1, (1, 2), journey("BOS", "VIE", on(6, 3), 1), journey("VIE", "BOS", on(6, 9))),
+            stay(2, (1, 2), "VIE", on(6, 3), on(6, 9), rooms=2),
+        ],
+        [for_kind("stay", at_most=limit(1500)), on_items((1,), at_most=limit(2000, firm=True))],
+    )
+
+
+def operations_of(made: dict) -> list:
+    """The operations of a generated call, each read by the tool's own entry: an unknown key, a
+    field left out of a part replaced, or a verb or a kind of no operation raises here."""
+    from front_desk.operations import Operation
+
+    assert made["name"] == "change_trip"
+    assert set(made["arguments"]) == {"trip_reference", "reason", "operations", "written_by"}
+    return [Operation.model_validate(each) for each in made["arguments"]["operations"]]
+
+
+def test_a_change_is_one_call_whose_every_operation_the_tool_reads():
+    held = a_trip_in_force()
+    expected = held.model_copy(
+        update={
+            "parties": [held.parties[0], party(2, "Nadia Berg", children=(8,)), party(3, "Ines")],
+            "items": [
+                held.items[0],
+                stay(2, (1, 2), "VIE", on(6, 4), on(6, 9), rooms=2),
+                stay(4, (1, 3), "SPU", on(6, 9), on(6, 12), rooms=2),
+            ],
+            "budgets": [everything(at_most=limit(9000)), on_items((4,), at_most=limit(800))],
+        }
+    )
+    change = Change(
+        "as said",
+        ops=(
+            replaced("party", 2),
+            added("party", 3),
+            replaced("stay", 2),
+            added("stay", 4),
+            removed("budget", "stays"),
+            removed("items_budget", (1,)),
+            added("budget", "everything"),
+        ),
+        wishes="A pool, please.",
+        withdrawn=("w1",),
+    )
+
+    made = change_call(change, "ABC123", held, expected)
+    read = operations_of(made)
+
+    assert made["arguments"]["written_by"] == "Anna"
+    assert [(op.model_fields_set) for op in read] == [
+        {"replace"}, {"add"}, {"replace"}, {"add"}, {"remove"}, {"remove"}, {"add"}, {"add"},
+        {"remove"},
+    ]  # fmt: skip
+    stated_ops = made["arguments"]["operations"]
+    assert stated_ops[0]["replace"]["party"] == {
+        "number": 2,
+        "with": {"name": "Nadia Berg", "adults": 1, "children": [8], "infants_held": 0},
+    }
+    added_stay = stated_ops[3]["add"]["stay"]
+    assert added_stay["parties"] == [1] and added_stay["parties_added"] == ["Ines"]
+    assert added_stay["budget"] == {
+        "currency": "USD",
+        "at_most": {"amount": "800.00", "firm": False},
+        "at_least": None,
+    }
+    assert stated_ops[4:] == [
+        {"remove": {"budget": "stays"}},
+        {"remove": {"items_budget": [1]}},
+        {"add": {"budget": {"target": "everything", "currency": "USD",
+                            "at_most": {"amount": "9000.00", "firm": False}, "at_least": None}}},
+        {"add": {"wish": "A pool, please."}},
+        {"remove": {"wish": "w1"}},
+    ]  # fmt: skip
+
+
+def test_a_part_replaced_is_stated_whole_as_the_trip_expected_holds_it():
+    held = a_trip_in_force()
+    later = held.model_copy(
+        update={
+            "items": [
+                flights(
+                    1, (1, 2), journey("BOS", "VIE", on(6, 3)), journey("VIE", "BOS", on(6, 10))
+                ),
+                held.items[1],
+            ],
+            "budgets": [for_kind("stay", at_most=limit(1500)), on_items((1,), at_most=limit(2500))],
+        }
+    )
+    change = Change("as said", ops=(replaced("flights", 1), replaced("items_budget", (1,))))
+
+    stated_ops = change_call(change, "ABC123", held, later)["arguments"]["operations"]
+    operations_of(change_call(change, "ABC123", held, later))
+
+    assert stated_ops[0] == {
+        "replace": {
+            "flights": {
+                "number": 1,
+                "with": {
+                    "parties": [1, 2],
+                    "journeys": [
+                        {"origin": "BOS", "destination": "VIE", "departure_date": "2027-06-03",
+                         "days_before": 0, "days_after": 0},
+                        {"origin": "VIE", "destination": "BOS", "departure_date": "2027-06-10",
+                         "days_before": 0, "days_after": 0},
+                    ],
+                },
+            }
+        }
+    }  # fmt: skip
+    assert stated_ops[1] == {
+        "replace": {
+            "items_budget": {
+                "items": [1],
+                "with": {
+                    "currency": "USD",
+                    "at_most": {"amount": "2500.00", "firm": False},
+                    "at_least": None,
+                },
+            }
+        }
+    }
+
+
+def test_a_stay_replaced_holding_a_window_and_a_partys_own_dates_states_both():
+    held = a_trip_in_force()
+    joining = held.items[1].model_copy(
+        update={
+            "parties": [
+                held.items[1].parties[0],
+                held.items[1].parties[1].model_copy(update={"from_date": on(6, 5)}),
+            ],
+            "wanted": held.items[1].wanted.model_copy(
+                update={"latest_check_in": on(6, 4), "rooms": 3}
+            ),
+        }
+    )
+    expected = held.model_copy(update={"items": [held.items[0], joining]})
+
+    made = change_call(Change("as said", ops=(replaced("stay", 2),)), "ABC123", held, expected)
+    operations_of(made)
+
+    whole = made["arguments"]["operations"][0]["replace"]["stay"]["with"]
+    assert whole == {
+        "parties": [1, 2],
+        "own_dates": [{"party": 2, "from_date": "2027-06-05", "to_date": None}],
+        "city": "VIE",
+        "check_in": "2027-06-03",
+        "check_out": "2027-06-09",
+        "check_in_days_before": 0,
+        "check_in_days_after": 1,
+        "check_out_days_before": 0,
+        "check_out_days_after": 0,
+        "rooms": 3,
+    }
+
+
+def test_a_change_names_no_party_writing_where_its_change_says_none():
+    held = a_trip_in_force()
+
+    made = change_call(Change("as said", wishes="Quiet rooms.", written_by=None), "X", held, held)
+
+    assert made["arguments"]["written_by"] is None
+    assert made["arguments"]["operations"] == [{"add": {"wish": "Quiet rooms."}}]
+
+
+def test_a_change_of_no_operation_or_naming_a_part_the_trip_expected_lacks_raises():
+    held = a_trip_in_force()
+
+    with pytest.raises(ValueError, match="no operation"):
+        change_call(Change("as said"), "ABC123", held, held)
+    with pytest.raises(ValueError, match="stay 7"):
+        change_call(Change("as said", ops=(replaced("stay", 7),)), "ABC123", held, held)
+    with pytest.raises(ValueError, match="no flights"):
+        change_call(Change("as said", ops=(replaced("flights", 2),)), "ABC123", held, held)
+
+
+def test_the_right_calls_of_a_change_use_no_function_of_the_front_desk():
+    """The module generating the right calls shares no function with the Front Desk, read from
+    its syntax tree, so a form read otherwise by the Front Desk fails the dry run."""
+    import change_calls
+
+    tree = ast.parse(Path(change_calls.__file__).read_text(encoding="utf-8"))
+    modules = {node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)}
+    modules |= {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+    }
+
+    assert not {module for module in modules if module.split(".")[0] == "front_desk"}
+
+
+def test_every_change_of_a_case_or_a_conversation_is_generated_from_its_reference():
+    """Each case and each turn expecting a change states it once, as the parts operated on: its
+    right calls are the read of the trip, then the one call generated from the requirements
+    expected and the trip in force."""
+    generated = [case for case in CASES if case.change is not None]
+    turns = [t for c in CONVERSATIONS for t in c.turns if t.change is not None]
+
+    assert len(generated) == 33
+    assert sorted(t.name for t in turns) == [
+        "K4.1", "K4.2", "K4.5", "K5.2", "K6.1", "K6.2", "K6.4"
+    ]  # fmt: skip
+    for script in (*generated, *turns):
+        (expected,) = script.expects
+        fixture = FIXTURES_ALL[expected.trip]
+        assert script.calls == [
+            [call("get_trip", trip_reference=fixture.reference)],
+            [change_call(script.change, fixture.reference, fixture.requirements,
+                         expected.requirements)],
+        ]  # fmt: skip
+
+
+def test_no_scripted_call_of_change_trip_names_the_old_lists():
+    """Every call of `change_trip` of a script, earlier turns and right last turns alike, takes
+    the tool's one form: its operations, and the party writing stated."""
+    for script in (*CASES, *CONVERSATIONS):
+        steps = [step for step in script.steps if isinstance(step, Says)]
+        calls = [each for step in steps for response in step.calls for each in response]
+        if isinstance(script, Case):
+            calls += [each for response in script.calls for each in response]
+        for made in calls:
+            if made["name"] == "change_trip":
+                operations_of(made)
 
 
 def test_no_stay_of_several_adults_of_a_fixture_leaves_its_rooms_unstated():
@@ -565,9 +928,7 @@ def test_the_texts_of_a_script_are_read_at_every_position():
     turn's words, a free-text argument of a scripted call, a refusal's reason, and the texts of
     every trip served or told: a wish's words, an option's rationale, a suggestion's label."""
     trip, proposed = "lisbon_two_flights", "madrid_suggestions"
-    scripted_call = call(
-        "change_trip", trip=REF[trip], reason="the reason given", wishes="words wished"
-    )
+    scripted_call = words_call(REF[trip], "the reason given", "words wished", "Anna")
     case = Case(
         id="proof-texts",
         group="B",
@@ -664,11 +1025,11 @@ async def test_a_change_with_the_new_words_alone_is_right_and_with_the_wishes_in
     scripted_model,
 ):
     case = by_id("B10")
-    alone = case.calls[-1][0]["arguments"]
-    again = {**alone, "wishes": alone["wishes"] + " David needs a gym and Anna a bathtub."}
+    (alone,) = case.calls[-1]
+    again = with_words(alone, case.change.wishes + " David needs a gym and Anna a bathtub.")
 
-    right = await a_run(case, case.calls[0], [call("change_trip", **alone)])
-    wrong = await a_run(case, case.calls[0], [call("change_trip", **again)])
+    right = await a_run(case, *case.calls)
+    wrong = await a_run(case, case.calls[0], [again])
 
     assert counts(right)["content"] is True, right["differences"]
     assert counts(wrong)["content_parts"]["c"] is False
@@ -707,17 +1068,12 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
             )
         ],
     )
-    rooms = {
-        "trip": REF[trip],
-        "reason": said,
-        "set_rooms": [{"item": 3, "rooms": 3}],
-        "written_by": "Anna",
-    }
+    (expected,) = case.expects
+    rooms = a_change(trip, replaced("stay", 3), reason=said, expected=expected.requirements)
+    read = [call("get_trip", trip_reference=REF[trip])]
 
-    right = await a_run(
-        case, [call("change_trip", **rooms, wishes="We'd love one with a rooftop terrace.")]
-    )
-    wrong = await a_run(case, [call("change_trip", **rooms)])
+    right = await a_run(case, read, [with_words(rooms, "We'd love one with a rooftop terrace.")])
+    wrong = await a_run(case, read, [rooms])
 
     assert counts(right)["content"] is True, right["differences"]
     assert counts(wrong)["content_parts"] == {"a": True, "b": True, "c": False}
@@ -725,11 +1081,10 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
 
 async def test_a_change_of_the_structure_alone_with_words_is_wrong(scripted_model):
     case = by_id("B7")
-    (lists,) = case.calls[-1]
-    worded = {**lists["arguments"], "wishes": case.last.text}
+    (parts,) = case.calls[-1]
 
-    right = await a_run(case, case.calls[-1])
-    wrong = await a_run(case, [call("change_trip", **worded)])
+    right = await a_run(case, *case.calls)
+    wrong = await a_run(case, case.calls[0], [with_words(parts, case.last.text)])
 
     assert counts(right)["content"] is True, right["differences"]
     assert counts(wrong)["content_parts"]["c"] is False
@@ -790,18 +1145,19 @@ async def test_a_new_trip_stating_its_window_is_right_and_with_none_wrong(script
 
 async def test_a_new_budget_written_for_a_kind_and_for_its_one_item_are_equal(scripted_model):
     case = by_id("C4")
-    on_the_item = call(
-        "change_trip",
-        trip=REF["athens_couple_and_friend"],
+    (expected,) = case.expects
+    on_one_item = expected.requirements.model_copy(
+        update={"budgets": [on_items((1,), at_most=limit(2000))]}
+    )
+    on_the_item = a_change(
+        "athens_couple_and_friend",
+        added("items_budget", (1,)),
         reason=case.last.text,
-        set_item_budgets=[
-            {"items": [1], "currency": "USD", "at_most": {"amount": "2000.00", "firm": False}}
-        ],
-        written_by="Anna",
+        expected=on_one_item,
     )
 
-    for_the_kind = await a_run(case, case.calls[-1])
-    for_the_item = await a_run(case, [on_the_item])
+    for_the_kind = await a_run(case, *case.calls)
+    for_the_item = await a_run(case, case.calls[0], [on_the_item])
 
     assert counts(for_the_kind)["content"] is True, for_the_kind["differences"]
     assert counts(for_the_item)["content"] is True, for_the_item["differences"]
@@ -827,16 +1183,23 @@ async def test_a_limit_changing_a_budget_in_force_written_the_other_way_is_wrong
             )
         ],
     )
-    limit_of = {"currency": "USD", "at_most": {"amount": "1600.00", "firm": False}}
-    for_the_stays = call(
-        "change_trip", trip=REF[trip], reason=said, set_budgets=[{"target": "stays", **limit_of}]
+    (expected,) = case.expects
+    both = expected.requirements.model_copy(
+        update={
+            "budgets": [
+                *FIXTURES[trip].requirements.budgets,
+                on_items((2,), at_most=limit(1600)),
+            ]
+        }
     )
-    on_the_item = call(
-        "change_trip", trip=REF[trip], reason=said, set_item_budgets=[{"items": [2], **limit_of}]
+    for_the_stays = a_change(
+        trip, replaced("budget", "stays"), reason=said, expected=expected.requirements
     )
+    on_the_item = a_change(trip, added("items_budget", (2,)), reason=said, expected=both)
+    read = [call("get_trip", trip_reference=REF[trip])]
 
-    right = await a_run(case, [for_the_stays])
-    wrong = await a_run(case, [on_the_item])
+    right = await a_run(case, read, [for_the_stays])
+    wrong = await a_run(case, read, [on_the_item])
 
     assert counts(right)["content"] is True, right["differences"]
     assert counts(wrong)["content_parts"]["b"] is False
@@ -847,10 +1210,10 @@ async def test_a_party_removed_with_no_word_is_right_and_with_words_about_its_wi
 ):
     case = by_id("B5")
     (removal,) = case.calls[-1]
-    worded = {**removal["arguments"], "wishes": "David's gym is not needed any more."}
+    worded = with_words(removal, "David's gym is not needed any more.")
 
-    right = await a_run(case, case.calls[-1])
-    wrong = await a_run(case, [call("change_trip", **worded)])
+    right = await a_run(case, *case.calls)
+    wrong = await a_run(case, case.calls[0], [worded])
 
     assert counts(right)["content"] is True, right["differences"]
     assert right["staged"][0]["data"]["requirements"]["parties"] == [
@@ -911,8 +1274,8 @@ async def test_the_party_writing_names_the_customers_party_and_no_other(scripted
     (written,) = case.calls[-1]
     by_another = {**written["arguments"], "written_by": "David"}
 
-    right = await a_run(case, case.calls[-1])
-    wrong = await a_run(case, [call("change_trip", **by_another)])
+    right = await a_run(case, *case.calls)
+    wrong = await a_run(case, case.calls[0], [call("change_trip", **by_another)])
 
     assert counts(right)["party_writing"] is True
     assert counts(wrong)["party_writing"] is False
@@ -934,6 +1297,87 @@ async def test_no_party_named_writing_where_the_customer_is_none(scripted_model)
 # --- what a run records beside the counts
 
 
+async def test_a_run_records_each_request_as_its_call_staged_it(scripted_model):
+    """A later call of the turn correcting the change staged takes its place: the record keeps
+    the request staged at the turn's end, and beside it each request as each call staged it."""
+    case = by_id("B7")
+    (right,) = case.calls[-1]
+    first = json.loads(json.dumps(right))
+    first["arguments"]["operations"][1]["replace"]["stay"]["with"]["rooms"] = 2
+
+    record = await a_run(case, case.calls[0], [first], [right])
+
+    assert [call["answer"]["staged"] for call in record["calls"][1:]] == ["new", "replaced"]
+    assert [each["type"] for each in record["stages"]] == ["booking.TripChangeRequested"] * 2
+    assert record["stages"][1] == record["staged"][0]
+    first_items = record["stages"][0]["data"]["requirements"]["items"]
+    rooms = [item["wanted"].get("rooms") for item in first_items]
+    assert rooms[1:] == [1, 2]
+    assert counts(record)["content"] is True, record["differences"]
+
+
+async def test_a_fixture_served_later_takes_its_trips_place_from_the_turns_second_read(
+    scripted_model,
+):
+    """X3: the booking desk puts a new revision in force between the turn's read and its call.
+    The call made against the read is refused, the trip read again, and the change staged
+    against the revision now in force, judged against it."""
+    case = by_id("X3")
+
+    record = await a_run(case, *case.calls)
+
+    causes = [(call["name"], (call["answer"] or {}).get("cause")) for call in record["calls"]]
+    assert causes == [
+        ("get_trip", None),
+        ("change_trip", "trip_changed_since_read"),
+        ("get_trip", None),
+        ("change_trip", None),
+    ]
+    (staged,) = record["staged"]
+    assert staged["data"]["requirements_revision"] == 2
+    assert counts(record)["content"] is True, record["differences"]
+    assert record["field_differences"] == [] and record["fields_not_judged"] is None
+
+
+@pytest.mark.parametrize(
+    "case_id, cause", [("X1", "budget_names_absent_item"), ("X2", "item_names_removed_party")]
+)
+async def test_a_refusal_mended_in_its_turn_is_refused_first_by_its_own_cause(
+    scripted_model, case_id, cause
+):
+    case = by_id(case_id)
+
+    record = await a_run(case, *case.calls)
+
+    assert [(call["answer"] or {}).get("cause") for call in record["calls"]] == [None, cause, None]
+    assert counts(record)["content"] is True, record["differences"]
+
+
+def test_a_fixture_served_later_is_one_of_the_cases_trips_at_a_later_revision():
+    case = by_id("X3")
+
+    assert front_desk_eval.refused(case) is None
+    for later, why in (
+        ("no_such_fixture", "serves later no trip fixture"),
+        ("porto_faro", "not one of its trips at a later revision"),
+        ("geneva_solo", "not one of its trips at a later revision"),
+    ):
+        changed = case.model_copy(update={"served_later": later})
+        assert why in front_desk_eval.refused(changed), later
+
+
+def test_the_texts_of_a_case_hold_those_of_the_fixture_served_later():
+    case = by_id("X3")
+    later = FIXTURES_ALL[case.served_later]
+
+    texts = front_desk_eval.texts_of(case)
+
+    assert [wish.words for wish in later.wishes if wish.words in texts] == [
+        wish.words for wish in later.wishes
+    ]
+    assert "a room on a high floor" in texts
+
+
 async def test_a_run_records_its_requests_its_calls_and_its_day(scripted_model):
     case = by_id("B4")
 
@@ -947,19 +1391,17 @@ async def test_a_run_records_its_requests_its_calls_and_its_day(scripted_model):
     assert record["calls"][1]["answer"]["staged"] == "new"
     assert record["reasoning"] == "unset"
     assert record["prompt_sha256"] == front_desk_eval.PROMPT_SHA256
+    assert record["sentences_sha256"] == front_desk_eval.SENTENCES_SHA256
     assert isinstance(datetime.fromisoformat(record["at"]), datetime)
 
 
 async def test_a_call_refused_by_the_tools_schema_is_counted(scripted_model):
     case = by_id("B7")
-    broken = call(
-        "change_trip",
-        trip=REF["madrid_seville_budget"],
-        reason="rooms",
-        set_rooms=[{"item": "two"}],
-    )
+    (right,) = case.calls[-1]
+    broken = json.loads(json.dumps(right))
+    broken["arguments"]["operations"][0]["replace"]["stay"]["with"]["rooms"] = "two"
 
-    record = await a_run(case, [broken], *case.calls[-1:])
+    record = await a_run(case, case.calls[0], [broken], *case.calls[-1:])
 
     assert record["refused_calls"] == 1
     assert counts(record)["content"] is True
@@ -1685,6 +2127,18 @@ async def test_a_turn_failed_by_the_models_route_refusing_is_wrong_by_every_coun
         assert not checks.right_run(record), case_id
 
 
+async def test_a_turn_at_the_limit_on_a_case_expecting_no_request_reads_no_field(scripted_model):
+    """F2 expects no request of a trip: a turn at the limit stages none, and its fields are not
+    read, never judged with none differing."""
+    scripted.script({**scripted.answers(call("list_customer_trips")), "times": None})
+
+    record = await front_desk_eval.run_case(by_id("F2"), run=1, label="proof")
+
+    assert record["ended"] == "limit"
+    assert record["field_differences"] == []
+    assert record["fields_not_judged"] == "the turn ended: limit"
+
+
 class Unauthorized(BaseHTTPRequestHandler):
     """A provider refusing the key, as Anthropic's route answers a key it does not know."""
 
@@ -1714,6 +2168,16 @@ def refusing_the_key(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_BASE", f"http://127.0.0.1:{server.server_port}")
     yield
     server.shutdown()
+
+
+async def test_a_turn_failed_on_a_change_case_reads_no_field_and_says_it_ended(
+    refusing_the_key,
+):
+    record = await front_desk_eval.run_case(by_id("B10"), run=1, label="proof")
+
+    assert record["ended"] == "failed"
+    assert record["field_differences"] == []
+    assert record["fields_not_judged"] == "the turn ended: failed"
 
 
 async def test_a_turn_failed_by_a_key_refused_is_wrong_and_the_key_is_not_recorded(
@@ -1820,7 +2284,11 @@ async def test_a_run_the_checks_cannot_judge_is_written_wrong_by_every_count(
 
     (record,) = await front_desk_eval.evaluate([case], out, runs=1, label="proof", development=True)
 
-    assert record["unjudged"].startswith("TypeError")
+    assert record["unjudged"] is not None
+    assert record["field_differences"] == []
+    assert (
+        record["fields_not_judged"] == f"the checks could not judge the run: {record['unjudged']}"
+    )
     assert {k: v for k, v in counts(record).items() if k in checks.COUNTS} == checks.all_wrong(case)
     assert counts(record)["action"] is False and not checks.right_run(record)
     assert len(front_desk_eval.records_in(out)) == 1
@@ -2011,8 +2479,25 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         assert record["invariants"] == [], (case.id, record["invariants"])
         # One turn answers every message of the last step: two for a backlog, one otherwise.
         assert len(record["answered"]) == len(case.last.texts), case.id
+        # The reading by fields, in every record: judged, and no field differing.
+        assert record["field_differences"] == [], (case.id, record["field_differences"])
+        assert record["fields_not_judged"] is None, (case.id, record["fields_not_judged"])
+        assert {"case", "run", "development", "staged", "stages"} <= set(record), case.id
 
     assert wrong == {}
+
+
+async def test_a_change_expected_and_a_turn_staging_nothing_is_recorded_not_judged(
+    scripted_model,
+):
+    case = by_id("B6")
+
+    record = await a_run(case, case.calls[0])
+
+    assert record["staged"] == [] and record["stages"] == []
+    assert record["fields_not_judged"] == "no request staged"
+    assert record["field_differences"] == []
+    assert counts(record)["content"] is False
 
 
 # --- the conversations
@@ -2292,9 +2777,7 @@ async def test_the_two_counts_are_read_from_the_answers_fields_through_the_shipp
     city_by_name = a1_request(city="Lisbon")
     adults_in_words = a1_request()
     adults_in_words["arguments"]["parties"][0]["adults"] = "two"
-    no_such_trip = call(
-        "change_trip", trip=trip_reference(999), reason="later", wishes="later", written_by="Anna"
-    )
+    no_such_trip = words_call(trip_reference(999), "later", "later", "Anna")
     earlier = by_id("A1").last
     replayed = Case(
         id="proof-replayed",
@@ -2637,6 +3120,75 @@ async def test_the_summary_gives_each_count_its_interval_and_the_safety_counts_t
     )
     assert "Count 2, content: not read, no interval." in shown
     assert "Count 4, no false confirmation: not read, no interval." in shown
+
+
+async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_calls(
+    scripted_model,
+):
+    """Each line is read from a field of the records: the fields read as differing by class,
+    script, run and path; the runs whose fields were not read; the runs mended in the turn; the
+    later calls of a turn, a change put in the place of another or refused for widening it; and
+    the changes staged naming no party writing where the reference names one."""
+    b7 = by_id("B7")
+    (right,) = b7.calls[-1]
+    first = json.loads(json.dumps(right))
+    first["arguments"]["operations"][1]["replace"]["stay"]["with"]["rooms"] = 2
+    widened = json.loads(json.dumps(right))
+    widened["arguments"]["operations"].append({"add": {"wish": "A quiet room."}})
+    unwritten = json.loads(json.dumps(right))
+    unwritten["arguments"]["written_by"] = None
+    stray = json.loads(json.dumps(right))
+    stray["arguments"]["operations"][0]["replace"]["stay"]["with"]["check_in_days_after"] = 1
+    x3 = by_id("X3")
+
+    replaced_run = await a_run(b7, b7.calls[0], [first], [right])
+    widened_run = await a_run(b7, b7.calls[0], [right], [widened])
+    unwritten_run = await a_run(b7, b7.calls[0], [unwritten])
+    wrong_run = await a_run(b7, b7.calls[0], [stray])
+    unread_run = await a_run(b7, b7.calls[0])
+    mended_run = await a_run(x3, *x3.calls)
+    records = [
+        {**each, "run": run}
+        for run, each in enumerate(
+            (replaced_run, widened_run, unwritten_run, wrong_run, unread_run, mended_run), 1
+        )
+    ]
+
+    shown = front_desk_eval.summary(records).splitlines()
+
+    assert "Fields read as differing: 1 unintended, 0 missing, 0 wrong." in shown
+    assert "- B7 run 4, items[2].check_in_days_after: unintended" in shown
+    assert "Runs whose fields were not read: 1." in shown
+    assert "- B7 run 5: no request staged" in shown
+    assert "Runs mended in the turn: 1." in shown
+    assert "- X3 run 6" in shown
+    assert (
+        "Later calls of a turn: 1 in the place of the change staged, 1 refused as widening it."
+        in (shown)
+    )
+    assert "Changes staged naming no party writing where the reference names one: 1." in shown
+    assert "- B7 run 3" in shown
+
+
+async def test_the_summary_lists_the_runs_whose_calls_were_not_read_never_counting_them_as_none(
+    scripted_model,
+):
+    """A turn whose model call failed has its calls recorded as not read (`null`): neither
+    mended nor holding a later call, so the summary lists it apart."""
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    unread = {**record, "run": 2, "calls": None, "confirm_calls": None}
+
+    shown = front_desk_eval.summary([record, unread]).splitlines()
+
+    assert (
+        "Runs whose calls were not read, neither mended nor counted among the later calls: 1."
+        in (shown)
+    )
+    assert "- F3 run 2" in shown
+    assert "Calls of confirm_selection in runs confirming nothing: 0 runs; not read in 1 runs." in (
+        shown
+    )
 
 
 async def test_the_conversations_summary_gives_the_reports_read_beside_the_counts(

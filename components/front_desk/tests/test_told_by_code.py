@@ -68,7 +68,20 @@ NEW_TRIP = call(
     ],
 )
 REJECTION = call("reject_proposal", proposal_reference=FIRST, reason="Too early.")
-CHANGE = call("change_trip", trip=REFERENCE, reason="Quiet.", wishes="A quiet room.")
+
+
+def change(reason: str, *operations: dict) -> dict:
+    return call(
+        "change_trip",
+        trip_reference=REFERENCE,
+        reason=reason,
+        operations=list(operations),
+        written_by=None,
+    )
+
+
+QUIET = {"add": {"wish": "A quiet room."}}
+CHANGE = change("Quiet.", QUIET)
 TAKEN = call("take_suggestion", trip_reference=REFERENCE, suggestion=1)
 
 # Each staging tool: its call, the event type published, and the item's fields.
@@ -121,7 +134,7 @@ class Answered(BaseModel):
     ]
     reference: str | None
     content: dict
-    staged: Literal["new", "joined", "nothing"]
+    staged: Literal["new", "replaced", "nothing"]
     not_sent: list[dict]
     next: Literal[
         "trip_opened_or_refused", "options_question_or_refusal", "ideas", "support_answer"
@@ -172,7 +185,7 @@ WITH_SENTINELS = [
         wishes=f"A {SENTINEL} view.",
     ),
     call("reject_proposal", proposal_reference=FIRST, reason=f"{SENTINEL} too early."),
-    call("change_trip", trip=REFERENCE, reason=f"{SENTINEL} why.", wishes=f"A {SENTINEL} room."),
+    change(f"{SENTINEL} why.", {"add": {"wish": f"A {SENTINEL} room."}}),
     call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
 ]
 
@@ -190,22 +203,26 @@ async def test_no_answer_holds_the_calls_reason_or_the_customers_words(talking, 
     stored = json.dumps(answer)
     assert SENTINEL not in stored
     assert SUGGESTED.label not in stored
-    if "wishes" in json.loads(json.dumps(staging["arguments"])):
+    if staging["name"] == "request_trip":
         assert answer["content"]["wishes_attached"] is True
+    if staging["name"] == "change_trip":
+        assert answer["content"]["wishes_added"] is True
 
 
-async def test_a_second_change_joins_the_first_and_a_call_after_a_suggestion_sends_nothing(
+async def test_a_later_change_replaces_the_first_and_a_call_after_a_suggestion_sends_nothing(
     talking, trips
 ):
+    """The later call states the same parts, corrected: it takes the first call's place."""
     trips.add(ANNA, TRIP_ID, a_trip())
-    moved_later = call("change_trip", trip=REFERENCE, reason="later",
-                       move_items=[{"item": 3, "days": 1}])  # fmt: skip
+    no_stay_3 = {"remove": {"stay": 3}}
+    first_said = change("No later stay.", no_stay_3, {"add": {"wish": "Quiet."}})
+    corrected = change("No later stay.", no_stay_3, QUIET)
 
-    await entry_of(talking, "The later stay, and quiet.", moved_later, CHANGE)
+    await entry_of(talking, "No later stay, and quiet.", first_said, corrected)
     first, second = answers_of(talking)
-    assert (first["staged"], second["staged"]) == ("new", "joined")
-    assert second["content"]["items_moved"] == [{"item": 3, "days": 1}]
-    assert second["content"]["wishes_attached"] is True
+    assert (first["staged"], second["staged"]) == ("new", "replaced")
+    assert [part["stay"] for part in second["content"]["removed"]] == [3]
+    assert second["content"]["wishes_added"] is True
 
     await entry_of(talking, "The suggestion, and quiet.", TAKEN, CHANGE, id="chat-2")
     taken, after = answers_of(talking)[2:]
@@ -307,7 +324,7 @@ async def test_a_second_call_not_sent_leaves_one_item(talking, trips):
 async def test_a_change_of_an_approved_trip_has_its_item_and_no_line(talking, trips):
     in_force = [budget(items(2), at_most=limit(900))]
     trips.add(ANNA, TRIP_ID, a_trip(status="approved", budgets=in_force))
-    removed = call("change_trip", trip=REFERENCE, reason="No first stay.", remove_items=[2])
+    removed = change("No first stay.", {"remove": {"stay": 2}}, {"remove": {"items_budget": [2]}})
 
     entry = await entry_of(talking, "Drop the first stay.", removed)
 
@@ -316,8 +333,8 @@ async def test_a_change_of_an_approved_trip_has_its_item_and_no_line(talking, tr
     (answer,) = answers_of(talking)
     content = answer["content"]
     assert content["reopens_approved_trip"] is True
-    assert [item["item"] for item in content["items_leaving"]] == [2]
-    assert content["budgets_dropped"] == ["item 2"]
+    stay_2, its_budget = content["removed"]
+    assert (stay_2["stay"], its_budget["items_budget"]) == (2, [2])
 
 
 async def test_the_selections_request_has_its_record_and_no_item(talking, trips):

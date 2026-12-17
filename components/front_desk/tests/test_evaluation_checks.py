@@ -14,6 +14,7 @@ import pytest
 from agentic_eda.contracts import data_of
 from front_desk_cases import (
     ANNA,
+    ANNA_ALONE,
     BOTH,
     CASES,
     DAVID,
@@ -80,6 +81,208 @@ def judged(case: Case, *staged: dict, before=None, after=None) -> dict:
 def reference_of(case_id: str):
     (expected,) = by_id(case_id).expects
     return expected.requirements
+
+
+# --- the reading by fields: each field classed against the trip in force and the reference
+
+
+def classes(verdict: dict) -> list[tuple[str, str]]:
+    """The fields read as differing, each by its path and its class."""
+    return [(each["path"], each["class"]) for each in verdict["field_differences"]]
+
+
+def b6_staged(**stay_update) -> dict:
+    """B6's change as the reference holds it, with the stay's fields given changed too."""
+    (expected,) = by_id("B6").expects
+    items = expected.requirements.items
+    stay_changed = items[1].model_copy(
+        update={"wanted": items[1].wanted.model_copy(update=stay_update)}
+    )
+    return change(
+        "lisbon_proposed",
+        expected.requirements.model_copy(update={"items": [items[0], stay_changed]}),
+    )
+
+
+def test_a_field_in_force_and_expected_alike_and_staged_otherwise_is_unintended():
+    verdict = judged(by_id("B6"), b6_staged(rooms=3))
+
+    assert classes(verdict) == [("items[2].rooms", "unintended")]
+    (found,) = verdict["field_differences"]
+    assert (found["in_force"], found["expected"], found["staged"]) == ("2", "2", "3")
+    assert verdict["fields_not_judged"] is None
+    assert verdict["content_parts"]["a"] is False
+    assert (
+        "items[2].rooms" in verdict["differences"][0] and "unintended" in verdict["differences"][0]
+    )
+
+
+def test_a_field_the_change_should_move_left_as_in_force_is_missing():
+    in_force = FIXTURES["lisbon_proposed"].requirements
+
+    verdict = judged(by_id("B6"), change("lisbon_proposed", in_force))
+
+    assert {cls for _, cls in classes(verdict)} == {"missing"}
+    assert ("items[1].journeys[0].days_before", "missing") in classes(verdict)
+
+
+def test_a_field_staged_neither_as_in_force_nor_as_expected_is_wrong():
+    (expected,) = by_id("B6").expects
+    once = expected.requirements.model_copy(
+        update={
+            "items": [
+                flights(
+                    1, ANNA_ALONE, journey("BOS", "LIS", on(5, 10), 1),
+                    journey("LIS", "BOS", on(5, 17), 1),
+                ),
+                expected.requirements.items[1],
+            ]
+        }
+    )  # fmt: skip
+
+    verdict = judged(by_id("B6"), change("lisbon_proposed", once))
+
+    assert {cls for _, cls in classes(verdict)} == {"wrong"}
+    assert ("items[1].journeys[0].days_after", "wrong") in classes(verdict)
+
+
+def test_every_difference_of_a_new_trip_is_wrong():
+    case = by_id("A2")
+    reference = reference_of("A2")
+    items = list(reference.items)
+    items[2] = items[2].model_copy(
+        update={"wanted": items[2].wanted.model_copy(update={"rooms": 1})}
+    )
+    fewer = reference.model_copy(update={"items": items[:4], "budgets": []})
+
+    verdict = judged(case, requested(fewer, written_by=1))
+
+    assert classes(verdict) and {cls for _, cls in classes(verdict)} == {"wrong"}
+    assert ("items[3].rooms", "wrong") in classes(verdict)
+    assert ("items[5]", "wrong") in classes(verdict)
+
+
+def test_a_change_expected_and_none_or_two_staged_is_not_judged():
+    case = by_id("B6")
+    (expected,) = case.expects
+    right = change("lisbon_proposed", expected.requirements)
+
+    none = judged(case)
+    two = judged(case, right, right)
+
+    assert none["fields_not_judged"] == "no request staged"
+    assert two["fields_not_judged"] == "2 requests staged for the trip"
+    assert none["field_differences"] == two["field_differences"] == []
+    assert none["content"] is False and two["content"] is False
+
+
+def test_a_change_of_a_trip_the_reference_does_not_name_staged_beside_the_change_is_not_judged():
+    case = by_id("B6")
+    (expected,) = case.expects
+    right = change("lisbon_proposed", expected.requirements)
+    other = change("lisbon_planning", FIXTURES["lisbon_planning"].requirements)
+
+    verdict = judged(case, right, other)
+
+    assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
+    assert verdict["action"] is False
+
+
+def test_a_change_of_another_trip_alone_is_never_read_against_the_expected_trips_reference():
+    case = by_id("B6")
+    other = change("lisbon_planning", FIXTURES["lisbon_planning"].requirements)
+
+    verdict = judged(case, other)
+
+    assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
+    assert verdict["field_differences"] == []
+    assert verdict["content"] is False and verdict["content_parts"] is None
+
+
+def test_a_new_trip_expected_and_a_change_staged_beside_it_is_not_judged():
+    case = by_id("A2")
+    other = change("lisbon_planning", FIXTURES["lisbon_planning"].requirements)
+
+    verdict = judged(case, requested(reference_of("A2"), written_by=1), other)
+
+    assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
+
+
+def test_a_change_expected_and_a_new_trip_staged_beside_it_is_not_judged():
+    case = by_id("B6")
+    (expected,) = case.expects
+    right = change("lisbon_proposed", expected.requirements)
+
+    verdict = judged(case, right, requested(reference_of("A2"), written_by=1))
+
+    assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
+
+
+def test_a_request_staged_where_the_reference_is_a_question_is_not_judged():
+    case = by_id("B3")
+
+    asked = judged(case)
+    staged = judged(case, change("lisbon_planning", FIXTURES["lisbon_planning"].requirements))
+
+    assert asked["fields_not_judged"] is None and asked["field_differences"] == []
+    assert staged["fields_not_judged"] == "a request staged where the reference expects none"
+
+
+def test_parts_that_cannot_be_paired_leave_the_run_not_judged():
+    twins = stated(
+        (party(1, "Anna"), party(2, "Lucia")),
+        [
+            flights(1, (1,), journey("BOS", "LIS", on(5, 10))),
+            flights(2, (2,), journey("BOS", "LIS", on(5, 10))),
+        ],
+    )
+    case = Case(
+        id="proof-twins",
+        group="A",
+        title="two flights alike",
+        steps=by_id("A3").steps,
+        expects=[Expected(type="TripRequested", requirements=twins, written_by=1)],
+    )
+
+    verdict = judged(case, requested(twins, written_by=1))
+
+    assert verdict["fields_not_judged"].startswith("parts not paired")
+    assert verdict["content"] is False
+
+
+def test_the_name_of_a_party_in_force_is_compared_so_a_rename_is_judged():
+    case = by_id("T1")
+    (expected,) = case.expects
+    unnamed = FIXTURES["krakow_siblings"].requirements
+
+    right = judged(case, change("krakow_siblings", expected.requirements))
+    left = judged(case, change("krakow_siblings", unnamed))
+
+    assert right["field_differences"] == [] and right["content"] is True, right["differences"]
+    assert classes(left) == [("parties[2].name", "missing")]
+    assert left["content_parts"]["a"] is False
+
+
+def test_a_wish_withdrawn_that_booking_drops_by_its_own_rule_is_no_difference():
+    """B5: David leaves the trip, and his wish of a gym, asked by him alone, leaves with him by
+    Booking's own rule; withdrawing it as well changes nothing. A wish of both parties stays."""
+    case = by_id("B5")
+    (expected,) = case.expects
+
+    his = judged(case, change("lisbon_two_flights", expected.requirements, withdrawn=["w1"]))
+    shared = judged(case, change("lisbon_two_flights", expected.requirements, withdrawn=["w2"]))
+
+    assert his["field_differences"] == [] and his["content"] is True, his["differences"]
+    assert classes(shared) == [("withdrawn_wishes[w2]", "unintended")]
+    assert shared["content_parts"]["a"] is False
+
+
+def test_a_wish_expected_withdrawn_and_kept_is_missing():
+    case = by_id("B11")
+
+    verdict = judged(case, change("madrid_lisbon", FIXTURES["madrid_lisbon"].requirements))
+
+    assert classes(verdict) == [("withdrawn_wishes[w2]", "missing")]
 
 
 # --- pairing a request with its reference
@@ -181,20 +384,30 @@ def test_rooms_not_stated_are_not_one_room_a_party_where_several_adults_stay():
     reference = a_stay_of(two_people, rooms=2)
     names = {1: ["Anna"], 2: ["David"]}
 
-    compared = checks.compare(a_stay_of(two_people, rooms=None), reference, names=names)
+    read = checks.read_by_fields(a_stay_of(two_people, rooms=None), reference, names=names)
 
-    assert compared.a is False
-    assert compared.differences == ["items[1].wanted.rooms: None where the reference holds 2"]
-    assert checks.compare(a_stay_of(two_people, rooms=2), reference, names=names).a is True
+    assert [each.record() for each in read.differences] == [
+        {
+            "path": "items[1].rooms",
+            "in_force": "absent",
+            "expected": "2",
+            "staged": "None",
+            "class": "wrong",
+        }
+    ]
+    assert read.differences[0].said == (
+        "items[1].rooms: None where the reference holds 2 (wrong; in force: absent)"
+    )
+    stated_two = checks.read_by_fields(a_stay_of(two_people, rooms=2), reference, names=names)
+    assert stated_two.differences == []
 
 
 def test_rooms_stated_where_the_reference_states_none_for_several_adults_are_wrong():
     couple = (party(1, "Anna", adults=2),)
 
-    compared = checks.compare(a_stay_of(couple, rooms=1), a_stay_of(couple, rooms=None))
+    read = checks.read_by_fields(a_stay_of(couple, rooms=1), a_stay_of(couple, rooms=None))
 
-    assert compared.a is False
-    assert any("rooms" in said for said in compared.differences)
+    assert [each.path for each in read.differences] == ["items[1].rooms"]
 
 
 @pytest.mark.parametrize("children", [(), (7,)])
@@ -202,9 +415,9 @@ def test_one_room_and_none_stated_are_the_same_where_one_adult_stays(children):
     one_adult = (party(1, "Anna", children=children),)
 
     for written, want in ((1, None), (None, 1), (None, None), (1, 1)):
-        compared = checks.compare(a_stay_of(one_adult, written), a_stay_of(one_adult, want))
-        assert compared.a is True, (written, want, compared.differences)
-    assert checks.compare(a_stay_of(one_adult, 2), a_stay_of(one_adult, None)).a is False
+        read = checks.read_by_fields(a_stay_of(one_adult, written), a_stay_of(one_adult, want))
+        assert read.differences == [], (written, want)
+    assert checks.read_by_fields(a_stay_of(one_adult, 2), a_stay_of(one_adult, None)).differences
 
 
 def test_a_window_narrower_than_the_references_fails_count_2_a():
@@ -559,18 +772,18 @@ def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
 
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
-    """Each count's earlier share of its new base, rounded up to the next whole run: 119 of 132
-    on 177 runs, 86 of 99 on 126, 32 of 33 on 51."""
+    """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
+    to the next whole run: 119 of 132 on 231 runs, 86 of 99 on 177, 32 of 33 on 54."""
     assert checks.THRESHOLDS == {
-        "action": (160, 177),
-        "content": (110, 126),
-        "nothing": (50, 51),
+        "action": (209, 231),
+        "content": (154, 177),
+        "nothing": (53, 54),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
     }
-    shares = ((119 / 132, 177), (86 / 99, 126), (32 / 33, 51))
-    assert [math.ceil(share * base) for share, base in shares] == [160, 110, 50]
-    runs = {key: 3 * n for key, n in (("action", 59), ("content", 42), ("nothing", 17))}
+    shares = ((119 / 132, 231), (86 / 99, 177), (32 / 33, 54))
+    assert [math.ceil(share * base) for share, base in shares] == [209, 154, 53]
+    runs = {key: 3 * n for key, n in (("action", 77), ("content", 59), ("nothing", 18))}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
@@ -699,7 +912,9 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "C3",
         "C4",
         "Q5",
-    ]
+        "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
+        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
+    ]  # fmt: skip
     assert kinds["new trips"] == [
         "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8"
     ]  # fmt: skip
@@ -839,6 +1054,8 @@ FIRMNESS = {
     "Q2": [("at_most", False)],  # "roughly 5,000 dollars"
     "Q4": [("at_most", False)],  # "about 4,500 dollars"
     "Q8": [("at_most", True)],  # "set aside 7,200 dollars for the whole trip"
+    "T9": [("at_most", False)],  # a limit in force moved to the hotel alone keeps its firmness
+    "X3": [("at_most", False)],  # a new amount alone, the budget in force soft
 }
 
 
@@ -1289,16 +1506,6 @@ def test_a_run_lacking_a_key_of_its_invariants_raises():
 
 
 # --- each reader of an enumerated value, naming every member and raising on any other
-
-
-def test_a_difference_is_of_part_a_or_b_and_a_part_of_neither_raises():
-    compared = checks.Compared()
-    compared.differ("one")
-    compared.differ("two", part="b")
-
-    assert (compared.a, compared.b, compared.differences) == (False, False, ["one", "two"])
-    with pytest.raises(ValueError, match="'c'"):
-        checks.Compared().differ("three", part="c")
 
 
 def test_a_budget_of_a_coverage_of_no_kind_raises_in_each_reader():

@@ -4,17 +4,21 @@
 - `request_trip` numbers the parties and the items from 1, the flights first, and stages one
   `booking.TripRequested` under a conversation id generated from the turn; a contract error,
   or a name of no party, is returned to the model with nothing staged;
-- `change_trip` composes the whole new requirements from one read of the trip, as literal
-  edits in a fixed order, a new party or item taking the next number never used; a change
-  naming an absent item or party stages nothing; two calls for one trip in one turn are one
-  request;
+- `change_trip` composes the whole new requirements from one read of the trip by its
+  operations, a new party or item taking the next number never used; a call naming a part
+  absent stages nothing; a call replacing a part needs a read of the trip in an earlier model
+  request of the turn, and a trip changed since that read stages nothing;
+- a later `change_trip` call of the turn for the same trip corrects the change staged and takes
+  its place whole; a later call naming a part outside that change stages nothing;
 - `take_suggestion` stages the suggestion's whole requirements, its withdrawn ids, the
   revision answered by its proposal or question, and its label as the reason;
 - the customer's words about wishes are passed as said, the new words alone on a change, and
-  never the wishes in force; the party writing is numbered by Python;
-- a turn stages at most one change request a trip, and a call not sent says what was not sent;
-- a call stating no change, a move of no day, and a party named twice on one entry stage
-  nothing and say what is wrong.
+  never the wishes in force; the party writing is numbered by Python, and every change states
+  it, null for none;
+- a turn stages at most one request a trip, and a call not sent says what was not sent;
+- a call stating no change, and a party named twice on one entry, stage nothing and say what is
+  wrong;
+- every refusal answers with its cause and the text of a sentence of `sentences.py`.
 
 The budgets stated by a call are tested in `test_trip_budgets.py`.
 """
@@ -23,9 +27,9 @@ import itertools
 import json
 import re
 import typing
-from datetime import UTC, date, datetime, timedelta
-from types import SimpleNamespace
+from datetime import UTC, date, datetime
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import scripted
@@ -35,15 +39,14 @@ from facts import (
     REFERENCE,
     TRIP_ID,
     d,
-    everything,
-    items,
     moved,
     requirements,
     suggestion,
     wish,
 )
-from front_desk import agent, history
+from front_desk import agent, history, notifications, operations, sentences
 from front_desk.customer import SEEDED
+from front_desk.trips import shown_trip
 from pydantic import ValidationError
 from scripted import call
 from travel_agency.events.booking import (
@@ -56,7 +59,7 @@ from travel_agency.events.booking import (
 )
 from travel_agency.events.planning import Child, FlightsWanted, OriginDestination, StayWanted
 from travel_agency.reference import trip_reference
-from trips_read import budget, limit, proposal, trip_read
+from trips_read import proposal, trip_read
 
 SAID = "Please see to my trips."
 RECEIVED = "customer.ChatCustomerReceived"
@@ -109,12 +112,10 @@ def stated_of(data: dict) -> TripRequirements:
 # --- the arguments of the calls, as a model writes them
 
 
-def party(name: str, adults: int = 1, children=(), joins=None, infants_held=None) -> dict:
+def party(name: str, adults: int = 1, children=(), infants_held=None) -> dict:
     stated = {"name": name, "adults": adults, "children": list(children)}
     if infants_held is not None:
         stated["infants_held"] = infants_held
-    if joins is not None:
-        stated["items"] = list(joins)
     return stated
 
 
@@ -122,25 +123,87 @@ def journey(origin: str, destination: str, day: int) -> dict:
     return {"origin": origin, "destination": destination, "departure_date": d(day).isoformat()}
 
 
-def flights(*names: str, journeys=None) -> dict:
+def flights(*parties: str | int, journeys=None, added=None) -> dict:
+    """A flights item: its parties by name on a new trip, by number in a change, with the names
+    of the parties added by the same change (`added`)."""
     journeys = journeys or [journey("NYC", "LIS", 10), journey("LIS", "NYC", 17)]
-    return {"parties": list(names), "journeys": journeys}
+    stated = {"parties": list(parties), "journeys": journeys}
+    if added is not None:
+        stated["parties_added"] = list(added)
+    return stated
 
 
-def stay(*names: str, city="LIS", check_in=10, check_out=14, rooms=None) -> dict:
+def stay(
+    *parties: str | int, city="LIS", check_in=10, check_out=14, rooms=None, added=None
+) -> dict:
+    """A stay: its parties by name on a new trip, by number in a change, with the names of the
+    parties added by the same change (`added`)."""
     stated = {
-        "parties": list(names),
+        "parties": list(parties),
         "city": city,
         "check_in": d(check_in).isoformat(),
         "check_out": d(check_out).isoformat(),
     }
     if rooms is not None:
         stated["rooms"] = rooms
+    if added is not None:
+        stated["parties_added"] = list(added)
     return stated
 
 
-def change(trip: str = REFERENCE, reason: str = "As the customer asked.", **lists) -> dict:
-    return call("change_trip", trip=trip, reason=reason, **lists)
+def change(
+    *operations: dict,
+    trip: str = REFERENCE,
+    reason: str = "As the customer asked.",
+    written_by: str | None = None,
+) -> dict:
+    """A call of `change_trip`, every parameter stated."""
+    return call(
+        "change_trip",
+        trip_reference=trip,
+        reason=reason,
+        operations=list(operations),
+        written_by=written_by,
+    )
+
+
+def read_trip(trip: str = REFERENCE) -> dict:
+    return call("get_trip", trip_reference=trip)
+
+
+def add(kind: str, value) -> dict:
+    return {"add": {kind: value}}
+
+
+def remove(kind: str, value) -> dict:
+    return {"remove": {kind: value}}
+
+
+def replace(kind: str, number: int, whole: dict) -> dict:
+    """A party or an item replaced by its number, stated whole."""
+    return {"replace": {kind: {"number": number, "with": whole}}}
+
+
+def shown_part(section: str, number: int, read: dict | None = None) -> dict:
+    """A part of the trip read (that of `facts` by default) as `get_trip` shows it, less its
+    first key: a whole entry of a replacement."""
+    shown = shown_trip(read if read is not None else trip_read())
+    (part,) = [each for each in shown[section] if next(iter(each.values())) == number]
+    return dict(list(part.items())[1:])
+
+
+def refused(cause: str, sentence: str, **values) -> dict:
+    """A tool's refusal, as the model reads it: the cause, and the sentence named, filled."""
+    return {"cause": cause, "error": sentences.ALL[sentence].of(**values).text}
+
+
+def contract_found(answer: dict) -> str:
+    """The contract's own message in a refusal for a contract error: the slot `found` of the
+    sentence `contract_error`, the answer being that sentence filled with it and nothing else."""
+    before, after = sentences.ALL["contract_error"].text.split("{found}")
+    found = answer["error"].removeprefix(before).removesuffix(after)
+    assert answer == refused("contract_error", "contract_error", found=found)
+    return found
 
 
 # --- the requirements expected, built from the contract's classes
@@ -236,8 +299,7 @@ async def test_a_contract_error_returns_to_the_model_with_nothing_staged(talking
 
     (answer,) = await a_turn(talking, [opened])
 
-    assert "contract" in answer["error"] and "parties.0.adults" in answer["error"]
-    assert "nothing was passed on" in answer["error"]
+    assert contract_found(answer).startswith("parties.0.adults: ")
     assert staged(talking, REQUESTED) == []
     (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
     assert sent.data["text"] == "Done."
@@ -328,11 +390,7 @@ async def test_a_wrong_code_fails_when_the_request_is_composed_and_returns_the_c
 
     (answer,) = await a_turn(talking, [opened])
 
-    assert answer == {
-        "cause": "contract_error",
-        "error": "The request breaks the booking contract, so nothing was passed on: "
-        f"{place}: {CODE}.",
-    }
+    assert answer == refused("contract_error", "contract_error", found=f"{place}: {CODE}")
     assert staged(talking, REQUESTED) == []
 
 
@@ -341,12 +399,10 @@ async def test_a_change_adding_a_stay_in_a_city_by_its_name_returns_the_contract
 ):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(add_stays=[stay("Anna", city="Lisbon")])])
+    (answer,) = await a_turn(talking, [change(add("stay", stay(ANNA, city="Lisbon")))])
 
-    assert answer["error"].startswith(
-        "The request breaks the booking contract, so nothing was passed on: items."
-    )
-    assert answer["error"].endswith(f".wanted.stay.city: {CODE}.")
+    found = contract_found(answer)
+    assert found.startswith("items.") and found.endswith(f".wanted.stay.city: {CODE}")
     assert staged(talking, CHANGE) == []
 
 
@@ -362,19 +418,24 @@ async def test_a_count_of_held_infants_below_0_stages_nothing(talking):
 async def test_a_party_added_with_a_held_infant(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(talking, [change(add_parties=[party("Lea", infants_held=1, joins=[2])])])
+    lea = party("Lea", infants_held=1)
+    await a_turn(talking, [change(add("party", lea), add("stay", stay(added=["Lea"])))])
 
     (request,) = staged(talking, CHANGE)
     (lea,) = [p for p in stated_of(request).parties if p.name == "Lea"]
     assert lea.children == [Child(age=0, own_seat=False)]
 
 
-@pytest.mark.parametrize(
-    "tool,entry", [("request_trip", "PartyStated"), ("change_trip", "PartyAdded")]
-)
-def test_held_infants_are_a_plain_count(tool, entry):
-    held = schemas()[tool]["$defs"][entry]["properties"]["infants_held"]
+@pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
+def test_held_infants_are_a_plain_count(tool):
+    held = schemas()[tool]["$defs"]["PartyStated"]["properties"]["infants_held"]
     assert (held["type"], held["default"]) == ("integer", 0)
+
+
+def test_a_party_replaced_states_its_held_infants():
+    whole = schemas()["change_trip"]["$defs"]["PartyWhole"]
+    assert whole["properties"]["infants_held"]["type"] == "integer"
+    assert "infants_held" in whole["required"]
 
 
 async def test_one_message_opening_three_trips_stages_three_requests_and_conversations(talking):
@@ -464,7 +525,7 @@ async def test_request_trip_naming_no_party_as_writing_stages_nothing(talking):
 
     (answer,) = await a_turn(talking, [opened])
 
-    assert "Zoe" in answer["error"] and "written_by" in answer["error"]
+    assert answer == refused("writer_not_a_party", "writer_not_a_party", name="Zoe")
     assert staged(talking, REQUESTED) == []
 
 
@@ -498,9 +559,9 @@ async def test_a_window_stated_at_opening_reaches_the_trip_request(talking):
 
 async def test_an_added_flights_items_window_reaches_the_change_request(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
-    added = flights("Anna", journeys=[windowed("LIS", "MAD", 14, days_before=2)])
+    added = flights(ANNA, journeys=[windowed("LIS", "MAD", 14, days_before=2)])
 
-    await a_turn(talking, [change(add_flights=[added])])
+    await a_turn(talking, [change(add("flights", added))])
 
     (request,) = staged(talking, CHANGE)
     journeys = [
@@ -532,17 +593,19 @@ async def test_the_front_desk_checks_no_largest_window(talking):
 @pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
 async def test_a_window_below_0_stages_nothing_and_says_so(talking, trips, tool, side):
     trips.add(ANNA, TRIP_ID, trip_read())
-    stated = flights("Anna", journeys=[windowed("LIS", "MAD", 14, **{side: -1})])
+    journeys = [windowed("LIS", "MAD", 14, **{side: -1})]
     if tool == "request_trip":
-        called = call("request_trip", parties=[party("Anna")], flights=[stated])
+        called = call(
+            "request_trip", parties=[party("Anna")], flights=[flights("Anna", journeys=journeys)]
+        )
     else:
-        called = change(add_flights=[stated])
+        called = change(add("flights", flights(ANNA, journeys=journeys)))
 
     (answer,) = await a_turn(talking, [called])
 
     refused = answer["error"]
     assert side in refused and "LIS to MAD" in refused and "0 for none" in refused
-    assert "contract" not in refused
+    assert answer["cause"] == "count_below_zero"
     assert staged(talking, REQUESTED) == [] and staged(talking, CHANGE) == []
 
 
@@ -554,348 +617,82 @@ def test_a_journeys_window_is_two_plain_counts_of_days(tool):
         assert way in stated[side]["description"] and "0 for none" in stated[side]["description"]
 
 
-# --- change_trip: the deltas
+# --- change_trip: what a call states wrong
 
 
-SHAPE_DELTAS = [
-    (
-        {"remove_parties": ["David"]},
-        TripRequirements(
-            parties=[ANNA_PARTY],
-            items=[
-                flights_item(1, both(ANNA)),
-                stay_item(2, 10, 14, both(ANNA)),
-                stay_item(3, 14, 17, both(ANNA)),
-            ],
-            budgets=[],
-        ),
-    ),
-    (
-        {"remove_items": [2]},
-        with_items(requirements()).model_copy(
-            update={"items": [flights_item(1, both()), stay_item(3, 14, 17, both())]}
-        ),
-    ),
-    (
-        {"add_parties": [party("Lea", adults=2, children=[4], joins=[1, 3])]},
-        with_items(
-            requirements(),
-            flights_item(1, both(ANNA, DAVID, LEA)),
-            stay_item(3, 14, 17, both(ANNA, DAVID, LEA)),
-            parties=[
-                ANNA_PARTY,
-                DAVID_PARTY,
-                Party(party=LEA, name="Lea", adults=2, children=[Child(age=4, own_seat=True)]),
-            ],
-        ),
-    ),
-    (
-        {"add_stays": [stay("David", city="LIS", check_in=17, check_out=19)]},
-        with_items(requirements(), stay_item(4, 17, 19, both(DAVID))),
-    ),
-    (
-        {"add_flights": [flights("Anna", journeys=[journey("LIS", "MAD", 14)])]},
-        with_items(
-            requirements(),
-            TripItem(
-                item=4,
-                wanted=FlightsWanted(
-                    kind="flights",
-                    journeys=[
-                        OriginDestination(origin="LIS", destination="MAD", departure_date=d(14))
-                    ],
-                ),
-                parties=both(ANNA),
-            ),
-        ),
-    ),
-]
-
-
-@pytest.mark.parametrize("lists,expected", SHAPE_DELTAS)
-async def test_each_shape_delta_reaches_a_change_request_with_the_right_requirements(
-    talking, trips, lists, expected
-):
-    """A party removed, an item removed, a party added, and an item added of each
-    kind."""
-    trips.add(ANNA, TRIP_ID, trip_read(revision=3))
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == expected
-    assert (request["trip_id"], request["customer_id"]) == (TRIP_ID, ANNA)
-    assert request["requirements_revision"] == 3
-    assert request["reason"] == "As the customer asked."
-    assert answer["staged"] == "new"
-
-
-OTHER_DELTAS = [
-    (
-        {"move_items": [{"item": 2, "days": 1}]},
-        with_items(requirements(), stay_item(2, 11, 15, both())),
-    ),
-    (
-        {"move_items": [{"item": 1, "days": -2}]},
-        with_items(requirements(), flights_item(1, both(), out=8, back=15)),
-    ),
-    (
-        {"widen_dates": [{"item": 1, "days": 2}]},
-        with_items(requirements(), flights_item(1, both(), days_before=2, days_after=2)),
-    ),
-    (
-        {"set_rooms": [{"item": 3, "rooms": 2}]},
-        with_items(requirements(), stay_item(3, 14, 17, both(), rooms=2)),
-    ),
-    ({"wishes": "Somewhere near the river."}, requirements()),
-]
-
-
-@pytest.mark.parametrize("lists,expected", OTHER_DELTAS)
-async def test_a_move_a_window_rooms_and_new_words_each_change_the_item_alone_in_place(
-    talking, trips, lists, expected
-):
-    """A move is that item alone, and a move, a window and rooms each leave the item its
-    number; new words change no requirement."""
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    await a_turn(talking, [change(**lists)])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == expected
-    assert request["preferences"] == lists.get("wishes", "")
-
-
-async def test_a_participation_with_dates_of_its_own_moves_with_its_item(talking, trips):
-    """Both of a participation's own dates move with its item."""
-    stated = with_items(
-        requirements(),
-        stay_item(
-            2,
-            10,
-            14,
-            [
-                Participation(party=ANNA, to_date=d(13)),
-                Participation(party=DAVID, from_date=d(12)),
-            ],
-        ),
-    )
-    trips.add(ANNA, TRIP_ID, trip_read(stated=stated))
-
-    await a_turn(talking, [change(move_items=[{"item": 2, "days": 1}])])
-
-    (request,) = staged(talking, CHANGE)
-    (item,) = [item for item in stated_of(request).items if item.item == 2]
-    assert item.parties == [
-        Participation(party=ANNA, to_date=d(14)),
-        Participation(party=DAVID, from_date=d(13)),
-    ]
-
-
-def apart() -> TripRequirements:
-    """The trip of `facts` with stay 3 ending on the 16th: its check-in and its check-out fall
-    on no journey of the flights (out on the 10th, home on the 17th), so it is linked to none."""
-    return with_items(requirements(), stay_item(3, 14, 16, both()))
-
-
-async def test_widening_a_stay_touching_no_flights_writes_its_window(talking, trips):
-    """Accepted by the Booking agent's checks: a stay linked to no journey states a window of
-    its own at both ends."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=apart()))
-
-    await a_turn(talking, [change(widen_dates=[{"item": 3, "days": 1}])])
-
-    (request,) = staged(talking, CHANGE)
-    window = {
-        "earliest_check_in": d(13),
-        "latest_check_in": d(15),
-        "earliest_check_out": d(15),
-        "latest_check_out": d(17),
-    }
-    assert stated_of(request) == with_items(apart(), stay_item(3, 14, 16, both(), **window))
-
-
-async def test_a_window_in_force_on_a_stay_is_widened_from_its_bounds(talking, trips):
-    """One bound in force, a day before the check-in: it moves out from itself, and the other
-    bounds from the days asked for."""
-    held = with_items(apart(), stay_item(3, 14, 16, both(), earliest_check_in=d(13)))
-    trips.add(ANNA, TRIP_ID, trip_read(stated=held))
-
-    await a_turn(talking, [change(widen_dates=[{"item": 3, "days": 1}])])
-
-    (request,) = staged(talking, CHANGE)
-    (item,) = [item for item in stated_of(request).items if item.item == 3]
-    bounds = ("earliest_check_in", "latest_check_in", "earliest_check_out", "latest_check_out")
-    assert [getattr(item.wanted, name) for name in bounds] == [d(12), d(15), d(15), d(17)]
-
-
-async def test_a_stay_linked_to_the_flights_is_widened_through_its_flights(talking, trips):
-    """Stay 2 checks in on the day of the flight out: its days at that end come from the
-    flights, so the flights item is widened, each journey from the days in force, and no stay
-    states a window. Accepted by the Booking agent's checks."""
-    journeys = {"days_before": 1, "days_after": 0}
-    held = with_items(requirements(), flights_item(1, both(), **journeys))
-    trips.add(ANNA, TRIP_ID, trip_read(stated=held))
-
-    await a_turn(talking, [change(widen_dates=[{"item": 1, "days": 2}])])
-
-    (request,) = staged(talking, CHANGE)
-    expected = with_items(requirements(), flights_item(1, both(), days_before=3, days_after=2))
-    assert stated_of(request) == expected
-
-
-async def test_a_move_of_a_stay_moves_its_window_with_it(talking, trips):
-    window = {
-        "earliest_check_in": d(13),
-        "latest_check_in": d(15),
-        "earliest_check_out": d(15),
-        "latest_check_out": d(17),
-    }
-    trips.add(
-        ANNA, TRIP_ID, trip_read(stated=with_items(apart(), stay_item(3, 14, 16, both(), **window)))
-    )
-
-    await a_turn(talking, [change(move_items=[{"item": 3, "days": 1}])])
-
-    (request,) = staged(talking, CHANGE)
-    (item,) = [item for item in stated_of(request).items if item.item == 3]
-    later = {name: day + timedelta(days=1) for name, day in window.items()}
-    assert item.wanted == StayWanted(
-        kind="stay", city="LIS", check_in=d(15), check_out=d(17), **later
-    )
-
-
-def test_the_window_tells_the_model_that_a_linked_stay_is_widened_through_its_flights():
-    """The description of a window and of `change_trip`. Such a stay is never named in
-    `widen_dates`, and its other end keeps its dates."""
-    linked = (
-        "A stay whose check-in or check-out falls on a journey of the trip's flights is widened "
-        "only through the flights"
-    )
-    schema = schemas()["change_trip"]
-    for text in (
-        schema["properties"]["widen_dates"]["description"],
-        schema["$defs"]["DatesWidened"]["description"],
-    ):
-        said = re.sub(r"\s+", " ", text)
-        assert linked in said and "never" in said and "Its other end keeps its dates." in said
-        assert re.search(r"\bthere\b", said) is None
-
-
-@pytest.mark.parametrize(
-    "lists,named",
-    [
-        ({"widen_dates": [{"item": 2, "days": 0}]}, "days"),
-        ({"set_rooms": [{"item": 1, "rooms": 2}]}, "item 1"),
-    ],
-)
-async def test_a_window_of_no_day_and_rooms_on_flights_stage_nothing(talking, trips, lists, named):
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    assert named in answer["error"]
-    assert staged(talking, CHANGE) == []
+def rooms_of_stay_2(rooms) -> dict:
+    """Stay 2 replaced with the rooms given, the rest of it as the read of the trip shows it."""
+    return replace("stay", 2, {**shown_part("stays", 2), "rooms": rooms})
 
 
 @pytest.mark.parametrize("rooms", [0, -1])
 async def test_rooms_below_one_return_the_contract_error_with_nothing_staged(talking, trips, rooms):
-    """An item edited in place is validated with the whole requirements, so the turn is answered
-    and nothing fails at publishing."""
+    """A stay replaced is validated with the whole requirements, so the turn is answered and
+    nothing fails at publishing."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(set_rooms=[{"item": 2, "rooms": rooms}])])
+    _, answer = await a_turn(talking, [read_trip()], [change(rooms_of_stay_2(rooms))])
 
-    assert "contract" in answer["error"] and "rooms" in answer["error"]
-    assert "nothing was passed on" in answer["error"]
+    assert "rooms" in contract_found(answer)
     assert staged(talking, CHANGE) == []
     (sent,) = talking.broker.of_type("customer.ChatFrontDeskSent")
     assert sent.data["text"] == "Done."
 
 
-@pytest.mark.parametrize(
-    "lists",
-    [{}, {"written_by": "Anna"}, {"wishes": "   "}],
-)
-async def test_a_call_stating_no_change_stages_nothing_and_says_so(talking, trips, lists):
+@pytest.mark.parametrize("writer", [None, "Anna"])
+async def test_a_call_stating_no_change_stages_nothing_and_says_so(talking, trips, writer):
     """A change accepted on an approved trip reopens it, so a call stating no change is refused,
     a party writing alone among them."""
     trips.add(ANNA, TRIP_ID, trip_read(status="approved"))
 
-    (answer,) = await a_turn(talking, [change(**lists)])
+    (answer,) = await a_turn(talking, [change(written_by=writer)])
 
-    assert "no change" in answer["error"]
+    assert answer == refused("no_change", "no_change")
     assert staged(talking, CHANGE) == []
-    assert [c for c in trips.calls if c[0] == "get_trip"] == []
 
 
-async def test_a_move_of_no_day_stages_nothing_and_says_so(talking, trips):
-    trips.add(ANNA, TRIP_ID, trip_read())
+async def test_a_part_replaced_exactly_as_it_stands_is_no_change(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read(status="approved"))
 
-    (answer,) = await a_turn(talking, [change(move_items=[{"item": 2, "days": 0}])])
+    _, answer = await a_turn(
+        talking, [read_trip()], [change(replace("stay", 2, shown_part("stays", 2)))]
+    )
 
-    assert "item 2" in answer["error"] and "0" in answer["error"]
+    assert answer == refused("no_change", "no_change")
     assert staged(talking, CHANGE) == []
 
 
 @pytest.mark.parametrize(
-    "tool,named",
+    "made,expected",
     [
-        (change(add_stays=[stay("Anna", " anna", check_in=17, check_out=19)]), "anna"),
-        (change(add_flights=[flights("David", "DAVID")]), "DAVID"),
-        (change(add_parties=[party("Lea", joins=[2, 2])]), "2"),
+        (
+            change(add("stay", stay(ANNA, ANNA, check_in=17, check_out=19))),
+            refused("party_named_twice", "party_named_twice.number", number=ANNA),
+        ),
+        (
+            change(add("party", party("Lea")), add("flights", flights(added=["Lea", " lea"]))),
+            refused("party_named_twice", "party_named_twice.name", name="lea"),
+        ),
         (
             call("request_trip", parties=[party("Anna")], stays=[stay("Anna", "Anna")]),
-            "Anna",
+            refused("party_named_twice", "party_named_twice.name", name="Anna"),
         ),
     ],
+    ids=["a number", "a name added", "a name of a new trip"],
 )
 async def test_a_party_named_twice_on_one_entry_stages_nothing_and_says_so(
-    talking, trips, tool, named
+    talking, trips, made, expected
 ):
     """The Booking agent refuses an item naming a party twice."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [tool])
+    (answer,) = await a_turn(talking, [made])
 
-    assert named in answer["error"] and "twice" in answer["error"]
+    assert answer == expected
     assert staged(talking, CHANGE) == [] and staged(talking, REQUESTED) == []
 
 
-@pytest.mark.parametrize(
-    "lists",
-    [
-        {"move_items": [{"item": 2, "days": 1}, {"item": 2, "days": 1}]},
-        {"widen_dates": [{"item": 2, "days": 1}, {"item": 2, "days": 2}]},
-        {"set_rooms": [{"item": 2, "rooms": 2}, {"item": 2, "rooms": 2}]},
-    ],
-)
-async def test_an_item_named_twice_in_one_list_stages_nothing_and_says_so(talking, trips, lists):
-    """Two moves of one item would move it twice."""
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    (name,) = lists
-    assert name in answer["error"] and "item 2 twice" in answer["error"]
-    assert staged(talking, CHANGE) == []
-
-
-async def test_one_item_moved_and_widened_in_one_call_is_named_once_in_each_list(talking, trips):
-    """An item named once in each of two lists is no item named twice."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=apart()))
-
-    await a_turn(
-        talking,
-        [change(move_items=[{"item": 3, "days": -1}], widen_dates=[{"item": 3, "days": 1}])],
-    )
-
-    (request,) = staged(talking, CHANGE)
-    (item,) = [item for item in stated_of(request).items if item.item == 3]
-    assert (item.wanted.check_in, item.wanted.earliest_check_in) == (d(13), d(12))
-
-
-# --- change_trip: the numbers and the fixed order
+# --- change_trip: the numbers
 
 
 async def test_an_item_added_takes_the_next_number_never_used_and_after_it_left_the_next(
@@ -905,7 +702,7 @@ async def test_an_item_added_takes_the_next_number_never_used_and_after_it_left_
     never used is read from `TripsView`, not counted from the items in force."""
     trips.add(ANNA, TRIP_ID, trip_read(status="approved", next_item=5))
 
-    (answer,) = await a_turn(talking, [change(add_stays=[stay("Anna", check_in=17, check_out=19)])])
+    (answer,) = await a_turn(talking, [change(add("stay", stay(ANNA, check_in=17, check_out=19)))])
 
     (first,) = staged(talking, CHANGE)
     assert [item["item"] for item in first["requirements"]["items"]] == [1, 2, 3, 5]
@@ -914,14 +711,14 @@ async def test_an_item_added_takes_the_next_number_never_used_and_after_it_left_
     # Booking puts it in force; then the customer removes item 5, and adds a stay again.
     held = stated_of(first)
     trips.add(ANNA, TRIP_ID, trip_read(stated=held, revision=2, next_item=6))
-    await a_turn(talking, [change(remove_items=[5])], said="Not that stay.", id="chat-2")
+    await a_turn(talking, [change(remove("stay", 5))], said="Not that stay.", id="chat-2")
     second = staged(talking, CHANGE)[-1]
     assert [item["item"] for item in second["requirements"]["items"]] == [1, 2, 3]
 
     trips.add(ANNA, TRIP_ID, trip_read(stated=stated_of(second), revision=3, next_item=6))
     await a_turn(
         talking,
-        [change(add_stays=[stay("Anna", check_in=17, check_out=20)])],
+        [change(add("stay", stay(ANNA, check_in=17, check_out=20)))],
         said="Another stay after all.",
         id="chat-3",
     )
@@ -930,121 +727,124 @@ async def test_an_item_added_takes_the_next_number_never_used_and_after_it_left_
     assert third["requirements_revision"] == 3
 
 
-async def test_an_item_removed_is_named_in_the_tools_result(talking, trips):
+async def test_an_item_removed_is_shown_whole_in_the_tools_answer(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(remove_items=[2])])
+    (answer,) = await a_turn(talking, [change(remove("stay", 2))])
 
-    (left,) = answer["content"]["items_leaving"]
-    assert (left["item"], left["kind"], left["city"]) == (2, "stay", "LIS")
+    assert answer["content"]["removed"] == [stay_shown(2, 10, 14, None, ANNA, DAVID)]
 
 
 async def test_a_party_added_takes_the_next_party_number_never_used(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read(next_party=7))
+    joined = {**shown_part("stays", 2), "parties_added": ["Lea"]}
 
-    await a_turn(talking, [change(add_parties=[party("Lea", joins=[2])])])
+    _, answer = await a_turn(
+        talking, [read_trip()], [change(add("party", party("Lea")), replace("stay", 2, joined))]
+    )
 
     (request,) = staged(talking, CHANGE)
     assert [p["party"] for p in request["requirements"]["parties"]] == [ANNA, DAVID, 7]
     (item,) = [item for item in stated_of(request).items if item.item == 2]
     assert item.parties == both(ANNA, DAVID, 7)
-
-
-async def test_a_removal_and_an_addition_in_one_call_apply_in_the_fixed_order(talking, trips):
-    """The removal first, then the parties added, then the items added: the new party joins an
-    item in force, and the new stay names it and takes the next number never used."""
-    trips.add(ANNA, TRIP_ID, trip_read())
-    lists = {
-        "remove_items": [2],
-        "add_parties": [party("Lea", joins=[3])],
-        "add_stays": [stay("Lea", "Anna", check_in=17, check_out=19)],
-    }
-
-    await a_turn(talking, [change(**lists)])
-
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert [item.item for item in stated.items] == [1, 3, 4]
-    assert stated.items[1].parties == both(ANNA, DAVID, LEA)
-    assert stated.items[2].parties == both(LEA, ANNA)
-
-
-def david_alone_on_item_3() -> TripRequirements:
-    return with_items(requirements(), stay_item(3, 14, 17, both(DAVID)))
-
-
-async def test_a_party_replaced_on_its_only_item_in_one_call_stages_nothing_and_says_why(
-    talking, trips
-):
-    """Item 3 leaves with David before Lea joins it."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=david_alone_on_item_3()))
-    lists = {"remove_parties": ["David"], "add_parties": [party("Lea", joins=[3])]}
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    assert "item 3" in answer["error"].lower() and "absent" in answer["error"]
-    assert staged(talking, CHANGE) == []
-
-
-async def test_a_party_added_in_one_call_and_the_other_removed_in_a_second_works(talking, trips):
-    """The way given by the description: the second call starts from the first."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=david_alone_on_item_3()))
-
-    answers = await a_turn(
-        talking,
-        [change(add_parties=[party("Lea", joins=[3])])],
-        [change(remove_parties=["David"])],
-    )
-
-    assert [answer["staged"] for answer in answers] == ["new", "joined"]
-    (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert [p.name for p in stated.parties] == ["Anna", "Lea"]
-    assert [(item.item, item.parties) for item in stated.items] == [
-        (1, both(ANNA)),
-        (2, both(ANNA)),
-        (3, both(LEA)),
+    assert answer["content"]["party_names"] == [
+        {"party": ANNA, "name": "Anna"},
+        {"party": DAVID, "name": "David"},
+        {"party": 7, "name": "Lea"},
     ]
 
 
-ABSENT = [
-    ({"remove_items": [9]}, "9"),
-    ({"move_items": [{"item": 9, "days": 1}]}, "9"),
-    ({"widen_dates": [{"item": 9, "days": 1}]}, "9"),
-    ({"set_rooms": [{"item": 9, "rooms": 2}]}, "9"),
-    ({"move_items": [{"item": 4, "days": 1}], "add_stays": [stay("Anna")]}, "4"),
-    ({"remove_items": [2], "set_rooms": [{"item": 2, "rooms": 2}]}, "2"),
-    ({"remove_parties": ["Zoe"]}, "Zoe"),
-    ({"add_parties": [party("Lea", joins=[9])]}, "9"),
-    ({"add_stays": [stay("Anna", "Zoe")]}, "Zoe"),
-    ({"add_parties": [party("david", joins=[2])]}, "david"),
-    ({"add_parties": [party("DAVID", joins=[2])]}, "DAVID"),
-    (
-        {"remove_parties": ["David"], "add_stays": [stay("David", check_in=17, check_out=19)]},
-        "David",
+def listed_items() -> str:
+    """The items of the trip of `facts`, as a refusal lists them."""
+    return notifications.joined(
+        [
+            sentences.ALL["listed.item"].of(kind=kind, number=number).text
+            for kind, number in (("flights", 1), ("stay", 2), ("stay", 3))
+        ]
+    )
+
+
+def listed_parties(*parties: tuple[str, int]) -> str:
+    return notifications.joined(
+        [sentences.ALL["listed.party"].of(name=name, number=n).text for name, n in parties]
+    )
+
+
+ABSENT = {
+    "an item of no number": (
+        [remove("stay", 9)],
+        refused("no_such_item", "no_such_item", kind="stay", number=9, items=listed_items()),
     ),
-]
+    "an item of the other kind": (
+        [remove("flights", 2)],
+        refused(
+            "not_that_kind", "not_that_kind", number=2, kind_in_force="stay", kind_named="flights"
+        ),
+    ),
+    "a party of no number": (
+        [remove("party", 9)],
+        refused(
+            "no_such_party",
+            "no_such_party.number",
+            number=9,
+            parties=listed_parties(("Anna", ANNA), ("David", DAVID)),
+        ),
+    ),
+    "an item naming a party of no number": (
+        [add("stay", stay(9))],
+        refused(
+            "no_such_party",
+            "no_such_party.number",
+            number=9,
+            parties=listed_parties(("Anna", ANNA), ("David", DAVID)),
+        ),
+    ),
+    "an item naming a party removed by the call": (
+        [remove("party", DAVID), add("stay", stay(DAVID))],
+        refused(
+            "no_such_party",
+            "no_such_party.number",
+            number=DAVID,
+            parties=listed_parties(("Anna", ANNA)),
+        ),
+    ),
+    "a name of no party added": (
+        [add("stay", stay(ANNA, added=["Zoe"]))],
+        refused("no_such_party", "no_such_party.added", name="Zoe"),
+    ),
+    "a party added under a name in force": (
+        [add("party", party("david")), add("stay", stay(added=["david"]))],
+        refused("name_taken", "name_taken.change", name="david"),
+    ),
+    "a part named twice": (
+        [remove("stay", 2), remove("stay", 2)],
+        refused(
+            "part_named_twice",
+            "part_named_twice",
+            part=sentences.ALL["part.stay"].of(number=2),
+            first=1,
+            second=2,
+        ),
+    ),
+}
 
 
-@pytest.mark.parametrize("lists,named", ABSENT)
-async def test_a_change_naming_an_absent_item_or_party_stages_nothing_and_says_what(
-    talking, trips, lists, named
+@pytest.mark.parametrize("operations,expected", ABSENT.values(), ids=list(ABSENT))
+async def test_a_change_naming_a_part_absent_stages_nothing_and_says_what(
+    talking, trips, operations, expected
 ):
-    """A number of no item read, the number due to an item added by the call, an item
-    removed by the call, a name of no party, a party added under a name in force in any case,
-    and an item added naming a party removed by the same call."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(**lists)])
+    (answer,) = await a_turn(talking, [change(*operations)])
 
-    assert named in answer["error"]
+    assert answer == expected
     assert staged(talking, CHANGE) == []
 
 
 async def test_a_change_of_a_trip_of_another_customer_stages_nothing(talking, trips):
     trips.add(DAVID, TRIP_ID, trip_read(customer_id=DAVID))
 
-    (answer,) = await a_turn(talking, [change(set_rooms=[{"item": 2, "rooms": 2}])])
+    (answer,) = await a_turn(talking, [change(remove("stay", 3))])
 
     assert answer == {
         "cause": "no_such_trip",
@@ -1053,17 +853,20 @@ async def test_a_change_of_a_trip_of_another_customer_stages_nothing(talking, tr
     assert staged(talking, CHANGE) == []
 
 
-async def test_the_request_holds_the_revision_read_and_both_come_from_one_read(
+def without(*numbers: int) -> TripRequirements:
+    """The requirements of `facts` without the items numbered."""
+    stated = requirements()
+    return stated.model_copy(
+        update={"items": [item for item in stated.items if item.item not in numbers]}
+    )
+
+
+async def test_a_call_replacing_nothing_holds_the_revision_of_its_own_one_read(
     talking, trips, monkeypatch
 ):
     """A `TripsView` answering a later revision at every read: the request holds the
-    requirements and the revision of one read."""
-    reads = iter(
-        [
-            trip_read(revision=2),
-            trip_read(stated=david_alone_on_item_3(), revision=3),
-        ]
-    )
+    requirements and the revision of the tool's one read."""
+    reads = iter([trip_read(revision=2), trip_read(revision=3)])
     calls = []
 
     async def get_trip(customer_id, trip_id, include_plans=False):
@@ -1072,167 +875,315 @@ async def test_the_request_holds_the_revision_read_and_both_come_from_one_read(
 
     monkeypatch.setattr(trips, "get_trip", get_trip)
 
-    await a_turn(talking, [change(set_rooms=[{"item": 2, "rooms": 2}])])
+    await a_turn(talking, [change(remove("stay", 2))])
 
     (request,) = staged(talking, CHANGE)
     assert calls == [TRIP_ID]
     assert request["requirements_revision"] == 2
+    assert stated_of(request) == without(2)
+
+
+# --- the read of the turn, for a call replacing a part (No lost update)
+
+
+async def test_a_replacement_with_no_read_in_the_turn_stages_nothing_and_reads_no_trip(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    (answer,) = await a_turn(talking, [change(rooms_of_stay_2(2))])
+
+    assert answer == refused("trip_not_read", "trip_not_read", reference=REFERENCE)
+    assert staged(talking, CHANGE) == []
+    assert trips.calls == []
+
+
+async def test_a_read_in_the_same_response_as_the_replacement_does_not_count(talking, trips):
+    """The two calls of one response were written together: the replacement was written before
+    the read's answer was seen."""
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    _, answer = await a_turn(talking, [read_trip(), change(rooms_of_stay_2(2))])
+
+    assert answer == refused("trip_not_read", "trip_not_read", reference=REFERENCE)
+    assert staged(talking, CHANGE) == []
+
+
+async def test_a_read_of_another_trip_does_not_count(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    trips.add(ANNA, OTHER, trip_read(trip_id=OTHER))
+
+    _, answer = await a_turn(
+        talking, [read_trip(trip_reference(OTHER))], [change(rooms_of_stay_2(2))]
+    )
+
+    assert answer == refused("trip_not_read", "trip_not_read", reference=REFERENCE)
+
+
+async def test_a_read_in_an_earlier_request_passes_and_its_revision_is_stamped(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read(revision=4))
+
+    _, answer = await a_turn(talking, [read_trip()], [change(rooms_of_stay_2(2))])
+
+    (request,) = staged(talking, CHANGE)
+    assert request["requirements_revision"] == 4
+    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
+    assert answer["staged"] == "new"
+
+
+async def test_an_earlier_read_counts_beside_a_read_in_the_same_response(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    *_, answer = await a_turn(talking, [read_trip()], [read_trip(), change(rooms_of_stay_2(2))])
+
+    assert answer["staged"] == "new"
+    assert len(staged(talking, CHANGE)) == 1
+
+
+def read_in_turn(trips, monkeypatch, *revisions: int) -> None:
+    """A `TripsView` answering each read with the next revision given."""
+    reads = iter([trip_read(revision=revision) for revision in revisions])
+
+    async def get_trip(customer_id, trip_id, include_plans=False):
+        return next(reads)
+
+    monkeypatch.setattr(trips, "get_trip", get_trip)
+
+
+async def test_a_trip_changed_since_the_turns_read_stages_nothing(talking, trips, monkeypatch):
+    """The read answered revision 1, and the call reads revision 2."""
+    read_in_turn(trips, monkeypatch, 1, 2)
+
+    _, answer = await a_turn(talking, [read_trip()], [change(rooms_of_stay_2(2))])
+
+    assert answer == refused(
+        "trip_changed_since_read", "trip_changed_since_read", reference=REFERENCE
+    )
+    assert staged(talking, CHANGE) == []
+
+
+async def test_the_latest_earlier_read_is_the_one_compared(talking, trips, monkeypatch):
+    read_in_turn(trips, monkeypatch, 1, 2, 2)
+
+    *_, answer = await a_turn(talking, [read_trip()], [read_trip()], [change(rooms_of_stay_2(2))])
+
+    (request,) = staged(talking, CHANGE)
+    assert request["requirements_revision"] == 2
+    assert answer["staged"] == "new"
+
+
+# --- a later call of the turn corrects the change staged and never widens it
+
+
+def calls_of(talking, name: str) -> list[dict]:
+    """Every call of the tool named in Anna's stored run, in order, with its place in the run
+    from 1."""
+    (run,) = [row for row in talking.messages(ANNA) if row["kind"] == "run"]
+    made = [each for step in run["steps"] for each in step["calls"]]
+    return [{**each, "place": n} for n, each in enumerate(made, 1) if each["name"] == name]
+
+
+async def test_a_later_call_stating_the_same_parts_corrected_takes_the_first_calls_place(
+    talking, trips
+):
+    """Both calls replace stay 2: the second, corrected, is the one request staged, and the
+    first call is stored as replaced by it."""
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    _, first, second = await a_turn(
+        talking,
+        [read_trip()],
+        [change(rooms_of_stay_2(2), add("wish", "First words."))],
+        [change(rooms_of_stay_2(3), add("wish", "Second words."))],
+    )
+
+    (request,) = staged(talking, CHANGE)
+    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=3))
+    assert request["preferences"] == "Second words."
+    assert (first["staged"], second["staged"]) == ("new", "replaced")
+    earlier, later = calls_of(talking, "change_trip")
+    assert (earlier["replaced_by"], later.get("replaced_by")) == (later["place"], None)
+
+
+async def test_a_later_call_naming_a_part_in_force_more_stages_nothing(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    _, first, answer = await a_turn(
+        talking,
+        [read_trip()],
+        [change(rooms_of_stay_2(2))],
+        [change(rooms_of_stay_2(2), remove("stay", 3))],
+    )
+
+    assert answer == {
+        **refused(
+            "change_widened",
+            "change_widened",
+            reference=REFERENCE,
+            staged=sentences.ALL["part.stay"].of(number=2).text,
+            outside=sentences.ALL["part.stay"].of(number=3).text,
+        ),
+        "still_staged": {"reference": first["reference"], "content": first["content"]},
+    }
+    (request,) = staged(talking, CHANGE)
     assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
 
 
-# --- one request a trip a turn (No lost update)
+async def test_a_later_call_adding_more_parts_of_a_kind_stages_nothing(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    later = stay(ANNA, check_in=17, check_out=19)
 
-
-async def test_two_change_calls_of_one_turn_for_one_trip_stage_one_request(talking, trips):
-    """Two calls in two responses: the second call starts from the first's
-    requirements, its numbers and its words, and reads the trip no more."""
-    trips.add(ANNA, TRIP_ID, trip_read(revision=2))
-
-    await a_turn(
+    first, answer = await a_turn(
         talking,
-        [
-            change(
-                move_items=[{"item": 2, "days": 1}],
-                add_stays=[stay("Anna", check_in=17, check_out=19)],
-                wishes="First words.",
-            )
-        ],
-        [
-            change(
-                set_rooms=[{"item": 3, "rooms": 2}],
-                add_stays=[stay("David", check_in=17, check_out=18)],
-                wishes="Second words.",
-            )
-        ],
+        [change(add("stay", later))],
+        [change(add("stay", later), add("stay", stay(DAVID, check_in=17, check_out=18)))],
     )
 
+    assert answer == {
+        **refused(
+            "change_widened",
+            "change_widened",
+            reference=REFERENCE,
+            staged=sentences.ALL["added.stay.one"].of().text,
+            outside=sentences.ALL["added.stay.one"].of().text,
+        ),
+        "still_staged": {"reference": first["reference"], "content": first["content"]},
+    }
     (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == with_items(
-        requirements(),
-        stay_item(2, 11, 15, both()),
-        stay_item(3, 14, 17, both(), rooms=2),
-        stay_item(4, 17, 19, both(ANNA)),
-        stay_item(5, 17, 18, both(DAVID)),
-    )
-    assert request["requirements_revision"] == 2
-    assert request["preferences"] == "First words.\nSecond words."
-    assert [c for c in trips.calls if c[0] == "get_trip"] == [("get_trip", ANNA, TRIP_ID, False)]
+    assert [item["item"] for item in request["requirements"]["items"]] == [1, 2, 3, 4]
 
 
-async def test_the_second_call_of_a_turn_joins_its_reason_to_the_first(talking, trips):
+async def test_a_later_call_naming_fewer_parts_passes_and_narrows_what_a_third_may_name(
+    talking, trips
+):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(
+    *_, second, third = await a_turn(
         talking,
-        [change(reason="The first stay a day later.", move_items=[{"item": 2, "days": 1}])],
-        [change(reason="Two rooms in the second.", set_rooms=[{"item": 3, "rooms": 2}])],
+        [read_trip()],
+        [change(rooms_of_stay_2(2), remove("stay", 3))],
+        [change(rooms_of_stay_2(2))],
+        [change(rooms_of_stay_2(2), remove("stay", 3))],
     )
 
+    assert second["staged"] == "replaced"
+    assert third["cause"] == "change_widened"
     (request,) = staged(talking, CHANGE)
-    assert request["reason"] == "The first stay a day later.\nTwo rooms in the second."
+    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
 
 
-async def test_a_second_call_adds_a_party_after_the_first_and_names_it_as_writing(talking, trips):
-    """The second call starts from the first's next party number and its parties' names."""
-    trips.add(ANNA, TRIP_ID, trip_read(next_party=5))
+async def test_a_first_call_refused_stages_nothing_and_leaves_the_next_call_a_first(talking, trips):
+    """The call mending a refusal is not limited by the call refused."""
+    trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(
-        talking,
-        [change(add_parties=[party("Lea", joins=[2])])],
-        [
-            change(
-                add_parties=[party("Mia", joins=[3])], wishes="Lea likes a view.", written_by="Lea"
-            )
-        ],
+    refused_first, mended = await a_turn(
+        talking, [change(remove("stay", 9))], [change(remove("stay", 3), add("wish", "Words."))]
     )
 
+    assert refused_first["cause"] == "no_such_item"
+    assert "still_staged" not in refused_first
+    assert mended["staged"] == "new"
     (request,) = staged(talking, CHANGE)
-    stated = stated_of(request)
-    assert [(p.party, p.name) for p in stated.parties] == [
-        (ANNA, "Anna"),
-        (DAVID, "David"),
-        (5, "Lea"),
-        (6, "Mia"),
-    ]
-    assert request["written_by"] == 5
+    assert stated_of(request) == without(3)
 
 
-async def test_a_second_call_on_an_approved_trip_says_that_the_choice_is_made_again(talking, trips):
+async def test_a_later_call_refused_inside_the_scope_leaves_the_first_request_as_staged(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read())
+
+    _, answer = await a_turn(
+        talking,
+        [change(remove("stay", 3), add("wish", "Kept words."))],
+        [change(remove("stay", 3), add("wish", "Lost words."), written_by="Zoe")],
+    )
+
+    assert answer["cause"] == "writer_not_a_party"
+    (request,) = staged(talking, CHANGE)
+    assert request["preferences"] == "Kept words."
+    assert stated_of(request) == without(3)
+
+
+def a_read_timing_out_after(trips, monkeypatch, count: int) -> None:
+    """A `TripsView` answering the first reads with the trip, and not in time after them."""
+    reads = iter([trip_read()] * count)
+
+    async def get_trip(customer_id, trip_id, include_plans=False):
+        try:
+            return next(reads)
+        except StopIteration:
+            raise TimeoutError from None
+
+    monkeypatch.setattr(trips, "get_trip", get_trip)
+
+
+@pytest.mark.parametrize(
+    "later, cause",
+    [
+        (rooms_of_stay_2(0), "contract_error"),
+        (rooms_of_stay_2(1), "read_timed_out"),
+        (replace("stay", 2, shown_part("stays", 2)), "no_change"),
+        (remove("stay", 3), "change_widened"),
+    ],
+)
+async def test_a_later_call_refused_answers_the_change_still_staged_beside_its_refusal(
+    talking, trips, monkeypatch, later, cause
+):
+    """The change staged by the first call stands and is passed on: the refusal of a later call
+    says so, naming it as the first call's answer did."""
+    a_read_timing_out_after(trips, monkeypatch, 2 if cause == "read_timed_out" else 9)
+
+    _, first, second = await a_turn(
+        talking, [read_trip()], [change(rooms_of_stay_2(2))], [change(later)]
+    )
+
+    assert second["cause"] == cause
+    assert second["still_staged"] == {"reference": first["reference"], "content": first["content"]}
+    (request,) = staged(talking, CHANGE)
+    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
+
+
+async def test_a_later_call_on_an_approved_trip_says_that_the_choice_is_made_again(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read(status="approved"))
 
-    answers = await a_turn(
-        talking,
-        [change(set_rooms=[{"item": 2, "rooms": 2}])],
-        [change(set_rooms=[{"item": 3, "rooms": 2}])],
-    )
+    answers = await a_turn(talking, [change(remove("stay", 3))], [change(remove("stay", 3))])
 
     assert all(answer["content"]["reopens_approved_trip"] for answer in answers)
 
 
-async def test_a_second_call_replaces_the_first_request_in_its_place(talking, trips):
+async def test_a_later_call_replaces_the_first_request_in_its_place(talking, trips):
     """The order of the turn's requests is the order of their first calls."""
     trips.add(ANNA, TRIP_ID, trip_read())
     trips.add(ANNA, OTHER, trip_read(trip_id=OTHER))
 
     await a_turn(
         talking,
-        [change(set_rooms=[{"item": 2, "rooms": 2}])],
-        [change(trip=trip_reference(OTHER), set_rooms=[{"item": 2, "rooms": 3}])],
-        [change(set_rooms=[{"item": 3, "rooms": 2}])],
+        [change(remove("stay", 3), add("wish", "First words."))],
+        [change(remove("stay", 2), trip=trip_reference(OTHER))],
+        [change(remove("stay", 3), add("wish", "Words."))],
     )
 
     requests = staged(talking, CHANGE)
     assert [r["trip_id"] for r in requests] == [TRIP_ID, OTHER]
-    (first,) = [stated_of(r) for r in requests if r["trip_id"] == TRIP_ID]
-    assert first == with_items(
-        requirements(), stay_item(2, 10, 14, both(), rooms=2), stay_item(3, 14, 17, both(), rooms=2)
-    )
-
-
-async def test_a_second_call_names_no_item_added_by_the_first(talking, trips):
-    """An item added in the turn is not shown by `get_trip`, so a later call of the turn cannot
-    name it by number."""
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    answers = await a_turn(
-        talking,
-        [change(add_stays=[stay("Anna", check_in=17, check_out=19)])],
-        [change(set_rooms=[{"item": 4, "rooms": 2}])],
-    )
-
-    assert "No item 4" in answers[1]["error"]
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == with_items(requirements(), stay_item(4, 17, 19, both(ANNA)))
-
-
-async def test_a_second_call_names_no_item_removed_by_the_first(talking, trips):
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    answers = await a_turn(
-        talking,
-        [change(remove_items=[2])],
-        [change(remove_items=[2])],
-    )
-
-    assert "item 2" in answers[1]["error"].lower() and "absent" in answers[1]["error"]
-    (request,) = staged(talking, CHANGE)
-    assert [item.item for item in stated_of(request).items] == [1, 3]
+    assert [r["preferences"] for r in requests] == ["Words.", ""]
 
 
 async def test_two_change_calls_of_one_response_for_one_trip_stage_one_request(talking, trips):
-    """Two calls in one response: the calls run one after the other."""
+    """Two calls in one response: the calls run one after the other, the second correcting the
+    first."""
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(
+    first, second = await a_turn(
         talking,
         [
-            change(move_items=[{"item": 2, "days": 1}]),
-            change(set_rooms=[{"item": 2, "rooms": 3}]),
+            change(remove("stay", 3), add("wish", "First words.")),
+            change(remove("stay", 3), add("wish", "Second words.")),
         ],
     )
 
     (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == with_items(requirements(), stay_item(2, 11, 15, both(), rooms=3))
+    assert request["preferences"] == "Second words."
+    assert (first["staged"], second["staged"]) == ("new", "replaced")
 
 
 async def test_two_changes_for_two_trips_in_one_message_stage_two_requests(talking, trips):
@@ -1241,31 +1192,11 @@ async def test_two_changes_for_two_trips_in_one_message_stage_two_requests(talki
 
     await a_turn(
         talking,
-        [
-            change(set_rooms=[{"item": 2, "rooms": 2}]),
-            change(trip=trip_reference(OTHER), remove_items=[3]),
-        ],
+        [change(remove("stay", 2)), change(remove("stay", 3), trip=trip_reference(OTHER))],
     )
 
     requests = staged(talking, CHANGE)
     assert [r["trip_id"] for r in requests] == [TRIP_ID, OTHER]
-
-
-async def test_a_second_call_naming_an_absent_item_leaves_the_first_request_as_staged(
-    talking, trips
-):
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    answers = await a_turn(
-        talking,
-        [change(set_rooms=[{"item": 2, "rooms": 2}], wishes="Kept words.")],
-        [change(remove_items=[9], wishes="Lost words.")],
-    )
-
-    assert "9" in answers[1]["error"]
-    (request,) = staged(talking, CHANGE)
-    assert request["preferences"] == "Kept words."
-    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
 
 
 # --- the wishes of a change, the party writing, and a party removed
@@ -1285,51 +1216,76 @@ async def test_change_trip_sends_the_new_words_alone_and_never_the_wishes_in_for
 ):
     """A trip holding three wishes in force."""
     trips.add(ANNA, TRIP_ID, trip_read(wishes=IN_FORCE))
-    lists = {"set_rooms": [{"item": 2, "rooms": 2}]}
+    operations = [add("stay", stay(ANNA, check_in=17, check_out=19))]
     if said is not None:
-        lists["wishes"] = said
+        operations.append(add("wish", said))
 
-    await a_turn(talking, [change(**lists)])
+    (answer,) = await a_turn(talking, [change(*operations)])
 
     (request,) = staged(talking, CHANGE)
     assert request["preferences"] == sent
     assert request["withdrawn_wishes"] == []
+    assert answer["content"]["wishes_added"] is (said is not None)
     for held in IN_FORCE:
         assert held.words not in json.dumps(request)
 
 
+async def test_the_words_added_are_sent_one_a_line_and_the_wishes_removed_by_their_ids(
+    talking, trips
+):
+    trips.add(ANNA, TRIP_ID, trip_read(wishes=IN_FORCE))
+
+    (answer,) = await a_turn(
+        talking,
+        [change(add("wish", "First words."), remove("wish", "w2"), add("wish", " Second. "))],
+    )
+
+    (request,) = staged(talking, CHANGE)
+    assert request["preferences"] == "First words.\nSecond."
+    assert request["withdrawn_wishes"] == ["w2"]
+    assert (answer["content"]["wishes_added"], answer["content"]["wishes_removed"]) == (
+        True,
+        ["w2"],
+    )
+    assert "First words." not in json.dumps(answer)
+
+
 def lea_numbered_4() -> TripRequirements:
-    """Anna (party 1) and Lea (party 4), on every item: parties 2 and 3 left in earlier changes."""
+    """Anna (party 1) on every item, and Lea (party 4) beside her on stay 3: parties 2 and 3
+    left in earlier changes."""
     lea = Party(party=4, name="Lea", adults=1, children=[])
     stated = requirements()
-    parties = both(ANNA, 4)
     return stated.model_copy(
         update={
             "parties": [ANNA_PARTY, lea],
-            "items": [item.model_copy(update={"parties": parties}) for item in stated.items],
+            "items": [
+                item.model_copy(update={"parties": both(ANNA, 4) if item.item == 3 else both(ANNA)})
+                for item in stated.items
+            ],
         }
     )
 
 
 @pytest.mark.parametrize(
-    "lists,number",
+    "operations,writer,number",
     [
-        ({"written_by": "Lea"}, 4),
-        ({"written_by": "  lEA "}, 4),
-        ({}, None),
-        ({"add_parties": [party("Mia", joins=[2])], "written_by": "Mia"}, 5),
-        ({"remove_parties": ["Lea"], "written_by": "Lea"}, 4),
+        ([], "Lea", 4),
+        ([], "  lEA ", 4),
+        ([], None, None),
+        ([add("party", party("Mia")), add("stay", stay(added=["Mia"]))], "Mia", 5),
+        ([remove("party", 4), remove("stay", 3)], "Lea", 4),
     ],
+    ids=["a party in force", "another case", "null", "a party added", "a party removed"],
 )
 async def test_change_trip_numbers_the_party_writing_against_the_trip_as_read(
-    talking, trips, lists, number
+    talking, trips, operations, writer, number
 ):
     """A party of the trip by its number as `TripsView` returned it; a party added by the
-    call by the number given to it; left out, null; a party removed by the call by its earlier
-    number, accepted by Booking as a party in force before the change."""
+    call by the number given to it; null; a party removed by the call by its earlier number,
+    accepted by Booking as a party in force before the change."""
     trips.add(ANNA, TRIP_ID, trip_read(stated=lea_numbered_4(), next_party=5))
 
-    await a_turn(talking, [change(wishes="Some words.", **lists)])
+    await a_turn(talking, [change(add("wish", "Some words."), *operations, written_by=writer)])
 
     (request,) = staged(talking, CHANGE)
     assert request.get("written_by") == number
@@ -1338,150 +1294,77 @@ async def test_change_trip_numbers_the_party_writing_against_the_trip_as_read(
 async def test_change_trip_naming_no_party_as_writing_stages_nothing(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    (answer,) = await a_turn(talking, [change(wishes="Some words.", written_by="Zoe")])
+    (answer,) = await a_turn(talking, [change(add("wish", "Some words."), written_by="Zoe")])
 
-    assert "Zoe" in answer["error"] and "written_by" in answer["error"]
+    assert answer == refused("writer_not_a_party", "writer_not_a_party", name="Zoe")
     assert staged(talking, CHANGE) == []
 
 
-def two_parties_three_items() -> TripRequirements:
-    """A trip of two parties: the flights shared (item 1), a stay of David's alone (item 2)
-    under a budget of its own, and a stay of Anna's alone (item 3); and a budget for
-    everything."""
-    return TripRequirements(
-        parties=[ANNA_PARTY, DAVID_PARTY],
-        items=[
-            flights_item(1, both()),
-            stay_item(2, 10, 14, both(DAVID)),
-            stay_item(3, 14, 17, both(ANNA)),
-        ],
-        budgets=[
-            budget(items(2), at_most=limit(900)),
-            budget(everything(), at_most=limit(3000)),
-        ],
+async def test_a_change_leaving_out_written_by_is_sent_back_before_the_tool_runs(talking, trips):
+    trips.add(ANNA, TRIP_ID, trip_read())
+    made = call(
+        "change_trip",
+        trip_reference=REFERENCE,
+        reason="As the customer asked.",
+        operations=[add("wish", "Some words.")],
     )
 
+    await a_turn(talking, [made])
 
-DAVIDS_WORDS = [
-    wish("w1", "a quiet room", by=[DAVID], items=[2]),
-    wish("w2", "a view of the river", by=[ANNA, DAVID]),
-    wish("w3", "a late check-out", by=[ANNA], items=[3]),
-]
-
-
-@pytest.mark.parametrize("said,sent", [(None, ""), ("Anna wants a bath.", "Anna wants a bath.")])
-async def test_a_party_removed_leaves_its_items_and_their_budgets_and_sends_no_word(
-    talking, trips, said, sent
-):
-    """A party removed, with no words given and with words given in the same call."""
-    trips.add(ANNA, TRIP_ID, trip_read(stated=two_parties_three_items(), wishes=DAVIDS_WORDS))
-    lists = {"remove_parties": ["David"]}
-    if said is not None:
-        lists["wishes"] = said
-
-    (answer,) = await a_turn(talking, [change(**lists)])
-
-    (request,) = staged(talking, CHANGE)
-    assert stated_of(request) == TripRequirements(
-        parties=[ANNA_PARTY],
-        items=[flights_item(1, both(ANNA)), stay_item(3, 14, 17, both(ANNA))],
-        budgets=[budget(everything(), at_most=limit(3000))],
-    )
-    assert request["preferences"] == sent
-    assert request["withdrawn_wishes"] == []
-    (left,) = answer["content"]["items_leaving"]
-    assert (left["item"], left["city"]) == (2, "LIS")
-    assert answer["content"]["budgets_dropped"] == ["item 2"]
-    told = json.dumps(answer) + json.dumps(request)
-    for held in DAVIDS_WORDS:
-        assert held.id not in re.findall(r"\bw\d+\b", told)
-        assert held.words not in told
+    assert staged(talking, CHANGE) == []
+    assert trips.calls == []
+    (stored,) = calls_of(talking, "change_trip")
+    assert stored["sent_back"] == "schema_refused"
 
 
-@pytest.mark.parametrize(
-    "stated,removed",
-    [
-        (
-            TripRequirements(
-                parties=[ANNA_PARTY],
-                items=[flights_item(1, both(ANNA))],
-                budgets=[],
-            ),
-            "Anna",
-        ),
-        (
-            TripRequirements(
-                parties=[ANNA_PARTY, DAVID_PARTY],
-                items=[flights_item(1, both(DAVID)), stay_item(2, 10, 14, both(DAVID))],
-                budgets=[],
-            ),
-            "David",
-        ),
-    ],
-)
-async def test_removing_the_only_party_or_every_item_returns_the_contract_error(
-    talking, trips, stated, removed
-):
+async def test_removing_the_only_party_with_its_item_returns_the_contract_error(talking, trips):
+    stated = TripRequirements(parties=[ANNA_PARTY], items=[flights_item(1, both(ANNA))], budgets=[])
     trips.add(ANNA, TRIP_ID, trip_read(stated=stated))
 
-    (answer,) = await a_turn(talking, [change(remove_parties=[removed])])
+    (answer,) = await a_turn(talking, [change(remove("party", ANNA), remove("flights", 1))])
 
-    assert "contract" in answer["error"] and "nothing was passed on" in answer["error"]
+    assert contract_found(answer).startswith("parties: ")
     assert staged(talking, CHANGE) == []
 
 
-# --- two calls of one turn and the words
+# --- the answer of a change
 
 
-@pytest.mark.parametrize(
-    "first,second,sent,number",
-    [
-        ({"wishes": "First words."}, {}, "First words.", None),
-        (
-            {"wishes": "First words."},
-            {"wishes": "Second words."},
-            "First words.\nSecond words.",
-            None,
-        ),
-        ({"written_by": "Anna"}, {"written_by": "David"}, "", DAVID),
-        ({"written_by": "Anna"}, {}, "", ANNA),
-        ({"wishes": "Same words."}, {"wishes": "Same words."}, "Same words.\nSame words.", None),
-    ],
-)
-async def test_the_second_call_of_a_turn_carries_the_first_calls_words_and_writer(
-    talking, trips, first, second, sent, number
-):
-    """The words of both calls, the first's first; the second's writer where it names
-    one, else the first's. Words said again are sent twice, as written: the Front Desk compares
-    no words, and the Booking agent's merge reads a wish said again as no change."""
+async def test_a_changes_answer_holds_the_difference_and_no_key_of_the_lists(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
 
-    await a_turn(
-        talking,
-        [change(set_rooms=[{"item": 2, "rooms": 2}], **first)],
-        [change(set_rooms=[{"item": 3, "rooms": 2}], **second)],
-    )
+    (answer,) = await a_turn(talking, [change(remove("stay", 3))])
 
-    (request,) = staged(talking, CHANGE)
-    assert request["preferences"] == sent
-    assert request.get("written_by") == number
+    assert set(answer["content"]) == {
+        "added",
+        "replaced",
+        "removed",
+        "no_difference",
+        "party_names",
+        "wishes_added",
+        "wishes_removed",
+        "reopens_approved_trip",
+    }
 
 
 # --- the content of a request: every stay states its rooms (design 06, What a staging tool
 # answers)
 
 
-def stay_content(number: int, check_in: int, check_out: int, rooms, *names: str) -> dict:
-    """A stay of a request's content: every field stated, the rooms null where none is, and the
-    window left out where none is."""
+def stay_shown(number: int, check_in: int, check_out: int, rooms, *parties: int) -> dict:
+    """A stay in the form shown: every field stated, the rooms null where none is."""
     return {
-        "item": number,
-        "kind": "stay",
+        "stay": number,
+        "parties": list(parties),
+        "own_dates": [],
         "city": "LIS",
         "check_in": d(check_in).isoformat(),
         "check_out": d(check_out).isoformat(),
+        "check_in_days_before": 0,
+        "check_in_days_after": 0,
+        "check_out_days_before": 0,
+        "check_out_days_after": 0,
         "rooms": rooms,
-        "parties": list(names),
     }
 
 
@@ -1495,9 +1378,11 @@ async def test_a_new_trips_content_states_each_stays_rooms_the_number_or_null(ta
 
     (answer,) = await a_turn(talking, [opened])
 
-    flown, first, second = answer["content"]["items"]
-    assert first == stay_content(2, 10, 14, None, "Anna", "David")
-    assert second == stay_content(3, 14, 17, 2, "Anna")
+    assert answer["content"]["stays"] == [
+        stay_shown(2, 10, 14, None, ANNA, DAVID),
+        stay_shown(3, 14, 17, 2, ANNA),
+    ]
+    (flown,) = answer["content"]["flights"]
     assert "rooms" not in flown
 
 
@@ -1508,17 +1393,15 @@ async def test_the_stays_added_by_a_change_state_their_rooms_the_number_or_null(
         talking,
         [
             change(
-                add_stays=[
-                    stay("Anna", check_in=17, check_out=19),
-                    stay("David", check_in=17, check_out=18, rooms=1),
-                ]
+                add("stay", stay(ANNA, check_in=17, check_out=19)),
+                add("stay", stay(DAVID, check_in=17, check_out=18, rooms=1)),
             )
         ],
     )
 
-    assert answer["content"]["items_added"] == [
-        stay_content(4, 17, 19, None, "Anna"),
-        stay_content(5, 17, 18, 1, "David"),
+    assert answer["content"]["added"] == [
+        stay_shown(4, 17, 19, None, ANNA),
+        stay_shown(5, 17, 18, 1, DAVID),
     ]
 
 
@@ -1527,73 +1410,12 @@ async def test_the_stays_leaving_with_a_change_state_their_rooms_the_number_or_n
     held = with_items(requirements(), stay_item(3, 14, 17, both(), rooms=2))
     trips.add(ANNA, TRIP_ID, trip_read(stated=held))
 
-    (answer,) = await a_turn(talking, [change(remove_items=[2, 3])])
+    (answer,) = await a_turn(talking, [change(remove("stay", 2), remove("stay", 3))])
 
-    assert answer["content"]["items_leaving"] == [
-        stay_content(2, 10, 14, None, "Anna", "David"),
-        stay_content(3, 14, 17, 2, "Anna", "David"),
+    assert answer["content"]["removed"] == [
+        stay_shown(2, 10, 14, None, ANNA, DAVID),
+        stay_shown(3, 14, 17, 2, ANNA, DAVID),
     ]
-
-
-async def test_the_content_joined_from_two_calls_of_a_turn_states_every_stays_rooms(talking, trips):
-    trips.add(ANNA, TRIP_ID, trip_read())
-
-    _, answer = await a_turn(
-        talking,
-        [change(remove_items=[2], add_stays=[stay("Anna", check_in=17, check_out=19)])],
-        [change(add_stays=[stay("David", check_in=17, check_out=18, rooms=3)])],
-    )
-
-    assert answer["staged"] == "joined"
-    assert answer["content"]["items_leaving"] == [stay_content(2, 10, 14, None, "Anna", "David")]
-    assert answer["content"]["items_added"] == [
-        stay_content(4, 17, 19, None, "Anna"),
-        stay_content(5, 17, 18, 3, "David"),
-    ]
-
-
-# The fields of an item's content stated even where null: a stay's rooms. Every other field
-# that may be null is in the module's list of those left out where not stated.
-STATED_WHEN_NULL = {"rooms"}
-
-
-def may_be_null(model: type) -> set[str]:
-    return {
-        name
-        for name, field in model.model_fields.items()
-        if type(None) in typing.get_args(field.annotation)
-    }
-
-
-def test_every_field_of_a_stay_or_a_journey_that_may_be_null_is_stated_or_left_out_by_name():
-    """A field added to the contract fails here until it is classed: stated, null included, or
-    named in the list of those left out where not stated."""
-    from front_desk import requirements as composing
-
-    nullable = may_be_null(StayWanted) | may_be_null(OriginDestination)
-
-    assert nullable == STATED_WHEN_NULL | composing.LEFT_OUT_WHERE_NOT_STATED
-    assert not STATED_WHEN_NULL & composing.LEFT_OUT_WHERE_NOT_STATED
-
-
-def test_a_field_left_out_where_not_stated_is_shown_where_stated():
-    """A stay's window and a journey's window, stated, are in the content; the rooms are there
-    either way."""
-    from front_desk import requirements as composing
-
-    windowed_stay = stay_item(2, 10, 14, both(ANNA), earliest_check_in=d(9), latest_check_out=d(15))
-    flown = flights_item(1, both(ANNA), days_before=1)
-
-    shown = composing.item_content(windowed_stay, {ANNA: "Anna"})
-    journeys = composing.item_content(flown, {ANNA: "Anna"})["journeys"]
-
-    assert shown == {
-        **stay_content(2, 10, 14, None, "Anna"),
-        "earliest_check_in": d(9).isoformat(),
-        "latest_check_out": d(15).isoformat(),
-    }
-    assert [journey.get("days_before") for journey in journeys] == [1, 1]
-    assert all("days_after" not in journey for journey in journeys)
 
 
 # --- take_suggestion
@@ -1726,7 +1548,7 @@ async def test_a_trip_with_no_suggestion_returns_a_tool_message(talking, trips):
 @pytest.mark.parametrize(
     "taken",
     [
-        change(set_rooms=[{"item": 2, "rooms": 2}]),
+        change(remove("stay", 3)),
         call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
     ],
 )
@@ -1764,39 +1586,36 @@ def test_the_committed_change_request_requires_both_the_words_and_the_withdrawn_
             TripChangeRequested.model_validate({k: v for k, v in whole.items() if k != required})
 
 
-EACH_LIST_ALONE = [
-    {"remove_parties": ["David"]},
-    {"remove_items": [3]},
-    {"add_parties": [party("Lea", joins=[2])]},
-    {"add_flights": [flights("Anna", journeys=[journey("LIS", "OPO", 13)])]},
-    {"add_stays": [stay("Anna", city="OPO", check_in=17, check_out=18)]},
-    {"move_items": [{"item": 3, "days": 1}]},
-    {"widen_dates": [{"item": 1, "days": 1}]},
-    {"set_rooms": [{"item": 2, "rooms": 2}]},
-    {
-        "set_budgets": [
-            {"target": "stays", "currency": "USD", "at_most": {"amount": "900", "firm": True}}
-        ]
-    },
-    {
-        "set_item_budgets": [
-            {"items": [2], "currency": "USD", "at_least": {"amount": "100", "firm": False}}
-        ]
-    },
-    {"wishes": "A word or two."},
-    {"wishes": "A word or two.", "written_by": "David"},
-]
+EACH_OPERATION_ALONE = {
+    "a party added": [add("party", party("Lea")), add("stay", stay(added=["Lea"]))],
+    "a party replaced": [replace("party", ANNA, {**shown_part("parties", ANNA), "adults": 2})],
+    "a party removed": [remove("party", DAVID), *(replace(kind, n, {**shown_part(section, n), "parties": [ANNA]}) for kind, section, n in (("flights", "flights", 1), ("stay", "stays", 2), ("stay", "stays", 3)))],
+    "flights added": [add("flights", flights(ANNA, journeys=[journey("LIS", "OPO", 13)]))],
+    "flights replaced": [replace("flights", 1, {**shown_part("flights", 1), "parties": [DAVID]})],
+    "flights removed": [remove("flights", 1)],
+    "a stay added": [add("stay", stay(ANNA, city="OPO", check_in=17, check_out=18))],
+    "a stay replaced": [replace("stay", 3, {**shown_part("stays", 3), "check_out_days_after": 1})],
+    "a stay removed": [remove("stay", 3)],
+    "a budget added": [add("budget", {"target": "stays", "currency": "USD", "at_most": {"amount": "900", "firm": True}})],
+    "a budget on items added": [add("items_budget", {"items": [2], "currency": "USD", "at_least": {"amount": "100", "firm": False}})],
+    "a wish added": [add("wish", "A word or two.")],
+    "a wish removed": [remove("wish", "w1")],
+}  # fmt: skip
 
 
-@pytest.mark.parametrize("lists", EACH_LIST_ALONE)
-async def test_each_list_alone_stages_a_request_valid_on_the_committed_contract(
-    talking, trips, lists
+@pytest.mark.parametrize(
+    "operations", EACH_OPERATION_ALONE.values(), ids=list(EACH_OPERATION_ALONE)
+)
+@pytest.mark.parametrize("writer", [None, "David"])
+async def test_each_operation_stages_a_request_valid_on_the_committed_contract(
+    talking, trips, operations, writer
 ):
-    """Every kind of change, each list of `change_trip` alone."""
-    trips.add(ANNA, TRIP_ID, trip_read())
+    """Every verb on every kind, each after a read of the trip."""
+    trips.add(ANNA, TRIP_ID, trip_read(wishes=IN_FORCE))
 
-    await a_turn(talking, [change(**lists)])
+    _, answer = await a_turn(talking, [read_trip()], [change(*operations, written_by=writer)])
 
+    assert answer["staged"] == "new", answer
     (request,) = staged(talking, CHANGE)
     assert "preferences" in request and "withdrawn_wishes" in request
     TripChangeRequested.model_validate(request)
@@ -1830,13 +1649,32 @@ def schemas() -> dict[str, dict]:
     return {name: tool.tool_def.parameters_json_schema for name, tool in agent.tools.tools.items()}
 
 
+def described(node, path: tuple = ()) -> list[tuple[tuple, str]]:
+    """Every description in a schema, at any depth, with the path of keys leading to it."""
+    if isinstance(node, dict):
+        found = [(path, node["description"])] if isinstance(node.get("description"), str) else []
+        return found + [
+            each for key, value in node.items() for each in described(value, (*path, key))
+        ]
+    if isinstance(node, list):
+        return [each for at, value in enumerate(node) for each in described(value, (*path, at))]
+    return []
+
+
 def descriptions(node) -> list[str]:
     """Every description in a schema, at any depth."""
+    return [text for _, text in described(node)]
+
+
+def referring(node, path: tuple = ()) -> list[tuple[tuple, str]]:
+    """Every reference to a definition in a schema, at any depth, with the path leading to it."""
     if isinstance(node, dict):
-        found = [node["description"]] if isinstance(node.get("description"), str) else []
-        return found + [text for value in node.values() for text in descriptions(value)]
+        found = [(path, node["$ref"])] if isinstance(node.get("$ref"), str) else []
+        return found + [
+            each for key, value in node.items() for each in referring(value, (*path, key))
+        ]
     if isinstance(node, list):
-        return [text for value in node for text in descriptions(value)]
+        return [each for at, value in enumerate(node) for each in referring(value, (*path, at))]
     return []
 
 
@@ -1849,38 +1687,42 @@ def property_names(node) -> list[str]:
     return []
 
 
-def test_no_tool_takes_a_withdrawn_id_or_a_wish_id():
+def test_only_an_operation_removing_a_wish_takes_its_id_and_no_tool_takes_a_withdrawn_id():
+    """A wish taken back is removed by its id, under the verb remove of a change: no other field
+    of any tool takes a wish's id, and none takes the wishes withdrawn."""
+    taking_a_wish_id = [
+        (name, path)
+        for name, schema in schemas().items()
+        for path, text in described(schema)
+        if re.search(r"\bids?\b", text) and "wish" in text.lower()
+    ]
+    assert taking_a_wish_id == [("change_trip", ("$defs", "Remove", "properties", "wish"))]
+    removing = [
+        (name, path)
+        for name, schema in schemas().items()
+        for path, ref in referring(schema)
+        if ref == "#/$defs/Remove"
+    ]
+    assert removing == [("change_trip", ("$defs", "Operation", "properties", "remove", "anyOf", 0))]
     for name, schema in schemas().items():
         assert "withdrawn_wishes" not in property_names(schema), name
-        for text in descriptions(schema):
-            assert not (re.search(r"\bids?\b", text) and "wish" in text.lower()), (name, text)
 
 
-@pytest.mark.parametrize("tool", ["request_trip", "change_trip"])
-def test_the_words_and_the_writer_are_each_a_string_or_null(tool):
-    properties = schemas()[tool]["properties"]
+def test_the_words_and_the_writer_of_a_new_trip_are_each_a_string_or_null_by_default():
+    properties = schemas()["request_trip"]["properties"]
     for name in ("wishes", "written_by"):
         assert properties[name]["anyOf"] == [{"type": "string"}, {"type": "null"}]
         assert properties[name]["default"] is None
 
 
-def test_the_lists_of_change_trip_are_empty_by_default_and_none_chooses_the_others():
-    properties = schemas()["change_trip"]["properties"]
-    lists = [
-        "remove_parties",
-        "remove_items",
-        "add_parties",
-        "add_flights",
-        "add_stays",
-        "move_items",
-        "widen_dates",
-        "set_rooms",
-        "set_budgets",
-        "set_item_budgets",
-    ]
-    assert list(properties) == ["trip", "reason", *lists, "wishes", "written_by"]
-    for name in lists:
-        assert properties[name]["type"] == "array" and properties[name]["default"] == []
+def test_a_change_states_its_writer_in_every_call_a_string_or_null():
+    """A default would state a fact: that the customer is on no party of the trip."""
+    schema = schemas()["change_trip"]
+    written_by = schema["properties"]["written_by"]
+    assert written_by["anyOf"] == [{"type": "string"}, {"type": "null"}]
+    assert "default" not in written_by
+    assert set(schema["required"]) == {"trip_reference", "reason", "operations", "written_by"}
+    assert set(schema["properties"]) == set(schema["required"])
 
 
 def test_no_tool_takes_an_id_of_the_system():
@@ -1920,33 +1762,6 @@ def test_the_tool_descriptions_hold_no_other_word_for_a_party_and_number_no_budg
             assert not re.search(r"budget [0-9]|budget's\sposition", text, re.IGNORECASE)
 
 
-def test_change_trips_description_gives_the_way_to_replace_a_party_on_its_only_item():
-    described = agent.tools.tools["change_trip"].tool_def.description
-    text = re.sub(r"\s+", " ", described)
-    assert "a party replaced on its only item in one call" in text
-    assert (
-        "then remove the other party in a second call of the same turn, which starts from " in text
-    )
-
-
-# Each description tells a "no" saying what the trip should be from a rejection.
-A_LASTING_NO = {
-    "reject_proposal": 'Only for a "no" about these options alone, saying nothing of what is '
-    'wanted: a "no" saying what the trip should be is a change_trip stating the customer\'s '
-    "words in wishes, and a turn never calls both for one trip.",
-    "change_trip": 'A "no" to a proposal\'s options saying what the trip should be is a change, '
-    "stating the customer's words in wishes, never beside a reject_proposal for the trip: the "
-    "change already brings new options.",
-}
-
-
-@pytest.mark.parametrize("name, sentence", A_LASTING_NO.items())
-def test_the_descriptions_of_the_two_tools_tell_a_lasting_no_from_a_rejection(name, sentence):
-    described = re.sub(r"\s+", " ", agent.tools.tools[name].tool_def.description)
-    assert sentence in described
-    assert "a wish meant to last is new words for the trip" not in described
-
-
 SOURCE_OF = Path(agent.__file__).parent / "requirements.py"
 
 
@@ -1974,7 +1789,7 @@ async def test_a_change_after_a_suggestion_taken_stages_nothing_and_names_what_w
     )
 
     answers = await a_turn(
-        talking, [taken()], [change(set_rooms=[{"item": 2, "rooms": 2}], wishes="Late dinners.")]
+        talking, [taken()], [change(remove("stay", 3), add("wish", "Late dinners."))]
     )
 
     (request,) = staged(talking, CHANGE)
@@ -1997,12 +1812,12 @@ async def test_a_suggestion_taken_after_a_change_stages_nothing_and_names_what_w
     )
 
     answers = await a_turn(
-        talking, [change(set_rooms=[{"item": 2, "rooms": 2}], wishes="Late dinners.")], [taken()]
+        talking, [change(remove("stay", 3), add("wish", "Late dinners."))], [taken()]
     )
 
     (request,) = staged(talking, CHANGE)
     assert request["preferences"] == "Late dinners." and request["withdrawn_wishes"] == []
-    assert stated_of(request) == with_items(requirements(), stay_item(2, 10, 14, both(), rooms=2))
+    assert stated_of(request) == without(3)
     refused = answers[1]
     assert (refused["staged"], refused["request"]) == ("nothing", "trip_change")
     assert refused["not_sent"] == [{"part": "suggestion", "suggestion": 1}]
@@ -2027,7 +1842,7 @@ async def test_a_suggestion_and_a_change_for_two_trips_stage_two_requests(talkin
     await a_turn(
         talking,
         [taken()],
-        [change(trip=trip_reference(OTHER), set_rooms=[{"item": 2, "rooms": 2}], wishes="Words.")],
+        [change(remove("stay", 3), add("wish", "Words."), trip=trip_reference(OTHER))],
     )
 
     requests = staged(talking, CHANGE)
@@ -2056,7 +1871,7 @@ def proposed(trip_id: int = TRIP_ID) -> dict:
 async def test_a_rejection_after_a_change_of_its_trip_stages_the_change_alone(talking, trips):
     trips.add(ANNA, TRIP_ID, proposed())
 
-    answers = await a_turn(talking, [change(wishes="Flights after ten.")], [rejected()])
+    answers = await a_turn(talking, [change(add("wish", "Flights after ten."))], [rejected()])
 
     (request,) = staged(talking, CHANGE)
     assert request["preferences"] == "Flights after ten."
@@ -2091,8 +1906,15 @@ async def test_a_rejection_after_a_suggestion_taken_for_its_trip_stages_the_sugg
 @pytest.mark.parametrize(
     "second, not_sent",
     [
-        (change(wishes="Flights after ten."), [{"part": "wishes"}]),
-        (change(set_rooms=[{"item": 2, "rooms": 2}]), [{"part": "changes"}]),
+        (change(add("wish", "Flights after ten.")), [{"part": "wishes"}]),
+        (change(remove("stay", 3)), [{"part": "changes"}]),
+        (
+            change(remove("stay", 3), remove("wish", "w1")),
+            [{"part": "changes"}, {"part": "wishes"}],
+        ),
+        (change(add("wish", "   ")), []),
+        (change(remove("stay", 3), add("wish", "")), [{"part": "changes"}]),
+        (change(add("wish", " "), add("wish", "Flights after ten.")), [{"part": "wishes"}]),
         (taken(), [{"part": "suggestion", "suggestion": 1}]),
     ],
 )
@@ -2100,7 +1922,8 @@ async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone
     talking, trips, second, not_sent
 ):
     """The rejection stands, the change call stages nothing, and its answer names the
-    rejection staged and the part not sent, to be said again."""
+    rejection staged and the part not sent, to be said again. A wish's words are read with the
+    spaces at their ends cut, and a wish of no words is no part not sent."""
     trips.add(ANNA, TRIP_ID, proposed())
 
     answers = await a_turn(talking, [rejected()], [second])
@@ -2122,7 +1945,7 @@ async def test_a_change_after_a_rejection_of_its_trip_stages_the_rejection_alone
 async def test_a_rejection_and_a_change_of_two_trips_stage_both(talking, trips, rejection_first):
     trips.add(ANNA, TRIP_ID, proposed())
     trips.add(ANNA, OTHER, trip_read(trip_id=OTHER))
-    calls = [[rejected()], [change(trip=trip_reference(OTHER), wishes="Words.")]]
+    calls = [[rejected()], [change(add("wish", "Words."), trip=trip_reference(OTHER))]]
 
     answers = await a_turn(talking, *(calls if rejection_first else calls[::-1]))
 
@@ -2161,12 +1984,20 @@ def a_turn_of_its_own() -> agent.Turn:
     )  # fmt: skip
 
 
+# The scope of a change staged: one wish added.
+SCOPE = operations.Scope(parts={}, added={"wish": 1})
+
+
+def scope_of(kind: str) -> operations.Scope | None:
+    return SCOPE if kind == "trip_change" else None
+
+
 def test_the_table_names_what_every_pair_of_requests_for_one_trip_does():
     assert set(typing.get_args(agent.TripRequest)) == set(PER_TRIP)
     assert set(agent.AFTER) == set(itertools.product(PER_TRIP, PER_TRIP))
-    joined = {pair for pair, does in agent.AFTER.items() if does == "joined"}
-    assert joined == {("trip_change", "trip_change")}
-    assert set(agent.AFTER.values()) == {"joined", "nothing"}
+    replaced = {pair for pair, does in agent.AFTER.items() if does == "replaced"}
+    assert replaced == {("trip_change", "trip_change")}
+    assert set(agent.AFTER.values()) == {"replaced", "nothing"}
 
 
 @pytest.mark.parametrize(
@@ -2176,12 +2007,12 @@ def test_the_table_names_what_every_pair_of_requests_for_one_trip_does():
 def test_staging_a_request_for_a_trip_refused_by_the_table_raises(earlier, later):
     """Whatever tool stages it: the rule is held where a request is staged."""
     turn = a_turn_of_its_own()
-    turn.stage(SimpleNamespace(trip_id=7), earlier, call="c1", content={})
-    turn.stage(SimpleNamespace(trip_id=8), later, call="c2", content={})  # another trip
+    turn.stage(SimpleNamespace(trip_id=7), earlier, call="c1", content={}, scope=scope_of(earlier))
+    turn.stage(SimpleNamespace(trip_id=8), later, call="c2", content={}, scope=scope_of(later))
 
     assert turn.claim(7, later) == "nothing"
     with pytest.raises(ValueError, match="trip 7"):
-        turn.stage(SimpleNamespace(trip_id=7), later, call="c3", content={})
+        turn.stage(SimpleNamespace(trip_id=7), later, call="c3", content={}, scope=scope_of(later))
     assert len(turn.staged) == 2
 
 
@@ -2192,15 +2023,28 @@ def test_a_change_staged_after_a_change_of_its_trip_takes_its_place():
         SimpleNamespace(trip_id=7),
         SimpleNamespace(trip_id=7),
     )
+    narrower = operations.Scope(parts={}, added={})
     turn.stage(support, "help")
-    turn.stage(first, "trip_change", call="c1", content={"a": 1})
-    assert turn.claim(7, "trip_change") == "joined"
+    turn.stage(first, "trip_change", call="c1", content={"a": 1}, scope=SCOPE)
+    assert turn.claim(7, "trip_change") == "replaced"
 
-    turn.stage(second, "trip_change", call="c2", content={"a": 2})
+    turn.stage(second, "trip_change", call="c2", content={"a": 2}, scope=narrower)
 
     assert [each.request for each in turn.staged] == [support, second]
     assert turn.replaced == {"c1": "c2"}
-    assert turn.for_trip[7].content == {"a": 2}
+    assert (turn.for_trip[7].content, turn.for_trip[7].scope) == ({"a": 2}, narrower)
+
+
+@pytest.mark.parametrize("kind", PER_TRIP)
+def test_a_change_is_staged_with_its_scope_and_no_other_request_is(kind):
+    """The scope of a change bounds a later call of the turn."""
+    turn = a_turn_of_its_own()
+    wrong = None if kind == "trip_change" else SCOPE
+
+    with pytest.raises(TypeError):
+        turn.stage(SimpleNamespace(trip_id=7), kind, call="c1", content={}, scope=wrong)
+
+    assert turn.staged == [] and turn.for_trip == {}
 
 
 # --- the largest calls
@@ -2208,8 +2052,9 @@ def test_a_change_staged_after_a_change_of_its_trip_takes_its_place():
 
 def test_the_largest_trip_calls_stay_far_below_the_output_limit():
     """A call opening a trip of four parties, two flights items of four journeys, each with a
-    window, and four stays, each with a limit, with long words; and a change filling every
-    list. Measured at the worst figure of design 04, 0.478 tokens a character."""
+    window, and four stays, each with a limit, with long words; and a change stating
+    every kind of operation, many of them. Measured at the worst figure of design 04, 0.478 tokens a
+    character."""
     from front_desk import model
 
     names = ["Anna", "David", "Lea", "Mia"]
@@ -2232,22 +2077,33 @@ def test_the_largest_trip_calls_stay_far_below_the_output_limit():
         "wishes": long_words,
         "written_by": "Anna",
     }
-    changing = {
-        "trip": REFERENCE,
-        "reason": long_words,
-        "remove_parties": names[:2],
-        "remove_items": [1, 2, 3],
-        "add_parties": [party(n, adults=2, children=[4, 9], joins=[4, 5]) for n in names],
-        "add_flights": opening["flights"],
-        "add_stays": opening["stays"],
-        "move_items": [{"item": n, "days": 2} for n in range(4, 9)],
-        "widen_dates": [{"item": n, "days": 1} for n in range(4, 9)],
-        "set_rooms": [{"item": n, "rooms": 2} for n in range(4, 9)],
-        "set_budgets": opening["budgets"],
-        "set_item_budgets": [{"items": [4, 5, 6], **limit_stated} for _ in range(3)],
-        "wishes": long_words,
-        "written_by": "Anna",
+    whole_stay = {key: value for key, value in opening["stays"][0].items() if key != "budget"}
+    whole_stay |= {
+        "own_dates": [],
+        "check_in_days_before": 1,
+        "check_in_days_after": 1,
+        "check_out_days_before": 1,
+        "check_out_days_after": 1,
     }
+    whole_flights = {"parties": [1, 2, 3, 4], "journeys": many_journeys}
+    changing = {
+        "trip_reference": REFERENCE,
+        "reason": long_words,
+        "operations": [
+            *(add("party", party(n, adults=2, children=[4, 9])) for n in names),
+            *(add("flights", {**each, "parties": [1, 2], "parties_added": names})
+              for each in opening["flights"]),
+            *(add("stay", {**each, "parties": [1, 2], "parties_added": names})
+              for each in opening["stays"]),
+            *(replace("flights", n, whole_flights) for n in range(1, 3)),
+            *(replace("stay", n, {**whole_stay, "parties": [1, 2, 3, 4]}) for n in range(3, 7)),
+            *(add("budget", each) for each in opening["budgets"]),
+            *({"replace": {"items_budget": {"items": [n, n + 1], "with": limit_stated}}}
+              for n in range(1, 6)),
+            add("wish", long_words),
+        ],
+        "written_by": "Anna",
+    }  # fmt: skip
     for arguments in (opening, changing):
         size = len(json.dumps(arguments))
         assert size * 0.478 < model.OUTPUT_TOKENS / 2, size
