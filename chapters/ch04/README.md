@@ -425,10 +425,11 @@ weighs cost and time against each other.
   trip may correct the change staged, but a call naming a part outside it, or adding more parts
   of a kind, is refused, and the change staged stands. A wrong part named, or a part missed, is
   told to the customer, who says it again.
-- **Whether a limit is firm is the model's reading of the customer's words.** An end said
-  plainly ("no more than", or a bare amount such as "3,000 dollars") is firm, and only a hedge
-  ("ideally", "roughly") makes it a liking, for a lowest total as for a highest. A limit in force
-  given a new amount alone keeps its firmness.
+- **Whether a limit is firm is the model's reading of the customer's words.** A highest total
+  said plainly ("no more than", or a bare amount such as "3,000 dollars") is firm, and only a
+  hedge ("ideally", "roughly") makes it a liking. A lowest total is a liking, firm only where the
+  words say that the cost must reach it. A limit in force given a new amount alone keeps its
+  firmness.
 - **A "no" to the options shown is told apart by the model:** a "no" saying what the trip
   should be ("these flights leave too early") is sent as a change carrying the customer's
   words, merged by the Booking agent into the wishes, and a "no" about these options alone as a
