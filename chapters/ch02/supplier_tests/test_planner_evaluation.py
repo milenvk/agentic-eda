@@ -272,7 +272,31 @@ async def test_a_wrong_hard_predicate_is_recorded_as_lost_at_the_hard_filter():
 
     record = await lost("W3-one-way-free-change", scripted(wrong))
 
-    assert (record["first"], record["in_plan"], record["lost_at"]) == (False, False, "hard filter")
+    assert (record["first"], record["in_plan"]) == (False, False)
+    assert record["lost_at"] is planner_eval.Step.HARD_FILTER
+
+
+async def test_a_plan_with_no_alternative_is_recorded_as_such_with_its_reason_in_a_field_of_its_own(
+    monkeypatch,
+):
+    """The hotels refuse the search: the plan holds no alternative, and its reason is kept as
+    the plan states it, beside the step."""
+    one = case("S1-price-four-stars")
+    fixed, _ = await planner_eval.fix([one])
+
+    class Refusing(FakeHotels):
+        async def availability(self, question, adults, children):
+            raise LookupError("closed for works")
+
+    monkeypatch.setattr(planner_eval.suppliers_clients, "hotels", Refusing)
+    record = await planner_eval.run_case(
+        one, fixed[one.id], scripted(translation()), 60, 1, "scripted"
+    )
+
+    city = planner_eval.request_of(one).wanted.city
+    assert (record["first"], record["in_plan"]) == (False, False)
+    assert record["lost_at"] is planner_eval.Step.NO_ALTERNATIVE
+    assert record["unavailable_reason"] == f"The hotels refused to search {city}: closed for works"
 
 
 async def test_a_wrong_soft_predicate_loses_no_right_answer_before_the_ranking():
@@ -298,7 +322,7 @@ async def test_a_right_answer_left_out_by_the_cut_is_recorded_as_lost_at_the_cut
     record = await lost("W1-one-way-cheapest-day-not-before-8", scripted(translation()), limit=2)
 
     assert record["rows_open"] > record["rows_shown"] == 2
-    assert record["lost_at"] == "cut"
+    assert record["lost_at"] is planner_eval.Step.CUT
 
 
 async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_test_passes():
@@ -349,7 +373,7 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
         perfect, lambda lines, answer: Ranking(order=[Ranked(code="R999a", gives_up="")])
     )
     record = await lost(gem, unknown)
-    assert record["lost_at"] == "ranking unusable"
+    assert record["lost_at"] is planner_eval.Step.RANKING_UNUSABLE
 
     def first_line(lines, answer):
         # the first line's first variant
@@ -357,8 +381,23 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
         return answer.model_validate({"order": [{"code": code, "gives_up": "it costs 9 more"}]})
 
     record = await lost(gem, scripted(perfect, first_line))
-    assert record["lost_at"] == "ranking order"
+    assert record["lost_at"] is planner_eval.Step.RANKING_ORDER
     assert (record["gives_up_said"], record["gives_up_with_a_figure"]) == (1, 1)
+
+
+def summed(lost_at) -> dict:
+    """A record of one run of the first case, its right answer lost at `lost_at`."""
+    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "invalid": 0, "gives_up_said": 0, "gives_up_with_a_figure": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
+
+
+def test_the_summary_counts_each_step_by_its_member_and_a_value_of_no_step_is_an_error():
+    """A value naming no step is never counted under another: the earlier record's string, the
+    step and the plan's reason in one, is an error."""
+    counted = planner_eval.summary([summed("no alternative"), summed("hard filter"), summed(None)])
+
+    assert "| hard filter 1, no alternative 1 |" in counted
+    with pytest.raises(ValueError, match="no alternative: The hotels refused"):
+        planner_eval.summary([summed("no alternative: The hotels refused to search LIS")])
 
 
 # The records: their default file, and a stopped evaluation continued
@@ -434,8 +473,19 @@ def test_a_records_file_of_the_reading_before_the_fares_is_refused_so_two_readin
     would count old places and new ones in one summary."""
     old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
     old.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
-    new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
+    new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False, "lost_at": "cut", "unavailable_reason": None}) + "\n", encoding="utf-8")  # fmt: skip
 
     with pytest.raises(SystemExit, match="written before a right answer's place named its fare"):
         planner_eval.records_in(old)
     assert [r["fare"] for r in planner_eval.records_in(new)] == [2]
+
+
+def test_a_records_file_of_the_reading_before_the_plans_reason_had_a_field_is_refused_naming_the_file(tmp_path):  # fmt: skip
+    """A record holding the step and the plan's reason in one string, and no
+    `unavailable_reason`, is of the earlier shape: no run of the file is continued."""
+    earlier = tmp_path / "earlier.jsonl"
+    written = {"case": "C1", "run": 1, "place": None, "fare": None, "first": False, "lost_at": "no alternative: The hotels refused to search LIS"}  # fmt: skip
+    earlier.write_text(json.dumps(written) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=f"{earlier}.*predates"):
+        planner_eval.records_in(earlier)

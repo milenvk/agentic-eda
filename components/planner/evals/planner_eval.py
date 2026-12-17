@@ -17,14 +17,16 @@ Each run plans the item with the Planner's own graph, as the Planner runs it, ag
 simulators, and records: the place of the first right answer in the plan, as its alternative
 and its fare (first: the first fare of the first alternative; in the first ten, and in the
 plan at all: any fare of those alternatives); where a right answer was lost when it is not
-first (the hard filter, the price check, the cut, the ranking's answer unusable, or the
-ranking's order); the predicates and order keys dropped as invalid; how often what the model
-said a choice gives up held a figure (for information only: the words are kept in the plan
-either way); the model calls, their input and output tokens, and the seconds. Each run's
-record is written as one JSON line as soon as it is made, so a stopped evaluation is
-continued by running it again: a case and run already in the file is not asked again. A file
-holding records of the reading before a place named its fare is refused, so that two
-readings are never counted together.
+first (the plan holding no alternative, with the plan's reason in a field of its own, the
+hard filter, the price check, the cut, the ranking's answer unusable, or the ranking's order);
+the predicates and order keys dropped as invalid; how often what the model said a choice
+gives up held a figure (for information only: the words are kept in the plan either way); the
+model calls, their input and output tokens, and the seconds. Each run's record is written as
+one JSON line as soon as it is made, so a stopped evaluation is continued by running it again:
+a case and run already in the file is not asked again. A file holding records of the reading
+before a place named its fare is refused, so that two readings are never counted together,
+and so is a file holding records written before the plan's reason for holding no alternative
+had a field of its own.
 
 The dry run asks no model: a scripted perfect model writes each case's translation as a
 perfect reader would, and its ranking from the right answers themselves, each found in the
@@ -66,6 +68,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 
 from agentic_eda.envelope import ContextAttributes
@@ -105,11 +108,23 @@ PROMPTS = {
     STAYS.translate: ("translate", "stays"),
     STAYS.rank: ("rank", "stays"),
 }
-STEPS = ("hard filter", "price check", "cut", "ranking unusable", "ranking order")
+
 # the least time from a journey's landing to the next journey's departure
 STOPOVER = timedelta(hours=3)
 AT_ONCE = 8  # the most searches of the airline in flight at once
 SETS = {"cases": CASES, "gems": GEMS, "all": CASES + GEMS}  # the sets of cases open to `--set`
+
+
+class Step(StrEnum):
+    """The step losing the right answers of a run not putting one first, in the Planner's
+    order; a record holds its value, and a value naming no step is an error."""
+
+    NO_ALTERNATIVE = "no alternative"  # the plan's reason in the record's `unavailable_reason`
+    HARD_FILTER = "hard filter"
+    PRICE_CHECK = "price check"
+    CUT = "cut"
+    RANKING_UNUSABLE = "ranking unusable"
+    RANKING_ORDER = "ranking order"
 
 
 def most_right(candidates: int) -> int:
@@ -554,29 +569,28 @@ def funnel_of(case: Case, state: dict, limit: int):
     return stays_funnel(state["request"], state["stays"], state.get("translation"), limit)
 
 
-def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> str:
+def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> Step:
     """The step losing the right answers, for a run not putting one first."""
-    plan = state["plan"]
-    if plan.unavailable_reason or funnel is None:
-        return f"no alternative: {plan.unavailable_reason}"
+    if state["plan"].unavailable_reason or funnel is None:
+        return Step.NO_ALTERNATIVE
 
     def holds(found) -> bool:
         return any(ids_of(c) in right for c in found)
 
     if not holds(funnel.passed):
-        return "hard filter"
+        return Step.HARD_FILTER
     if not holds(funnel.remaining):
-        return "price check"
+        return Step.PRICE_CHECK
     if not holds(choice for row in funnel.narrowed.rows for choice in row.choices()):
-        return "cut"
+        return Step.CUT
     ranking = next((c for c in calls if PROMPTS[c["prompt"]][0] == "rank"), None)
     if ranking is not None:
         shown = {row.code: Row(row.code, row.fares) for row in state["shortlist"].rows}
         answer = None if ranking["answer"] is None else Ranking.model_validate(ranking["answer"])
         entries, _ = read_ranking(answer, shown)
         if not entries:
-            return "ranking unusable"
-    return "ranking order"
+            return Step.RANKING_UNUSABLE
+    return Step.RANKING_ORDER
 
 
 async def run_case(
@@ -621,6 +635,7 @@ async def run_case(
         "candidates": fixed.candidates,
         **counted(place),
         "lost_at": None if place == (1, 1) else lost_at(funnel, state, fixed.right, calls),
+        "unavailable_reason": plan.unavailable_reason,
         "rows_open": funnel.narrowed.open if funnel and funnel.narrowed else 0,  # before the cut
         "rows_shown": len(shortlist.rows) if shortlist else 0,
         "dropped": dict(wishes.dropped) if wishes else {},
@@ -664,7 +679,8 @@ def records_file(model: str) -> Path:
 
 def records_in(path: Path) -> list[dict]:
     """Every record already written; a file holding a record with no `fare`, written before a
-    right answer's place named its fare, is refused."""
+    right answer's place named its fare, or with no `unavailable_reason`, written before the
+    plan's reason for holding no alternative had a field of its own, is refused."""
     if not path.exists():
         return []
     records = [
@@ -674,6 +690,12 @@ def records_in(path: Path) -> list[dict]:
         raise SystemExit(
             f"{path} holds records written before a right answer's place named its fare, "
             "counted another way: name another file with --out"
+        )
+    if any("unavailable_reason" not in record for record in records):
+        raise SystemExit(
+            f"{path} holds a record with no unavailable_reason: the record predates the plan's "
+            "reason for holding no alternative having a field of its own, apart from the step "
+            "losing the right answers, so name another file with --out"
         )
     return records
 
@@ -725,7 +747,7 @@ def _summary_cells(name: str, runs: list[dict]) -> list[str]:
     def mean(key: str) -> float:
         return sum(r[key] for r in runs) / n
 
-    lost = Counter(_step(r["lost_at"]) for r in runs if r["lost_at"])
+    lost = Counter(Step(r["lost_at"]) for r in runs if r["lost_at"])
     said = sum(r["gives_up_said"] for r in runs)
     with_a_figure = sum(r["gives_up_with_a_figure"] for r in runs)
     return [
@@ -750,10 +772,6 @@ def _table_row(cells) -> str:
 
 def _case(case_id: str) -> Case:
     return next(case for case in SETS["all"] if case.id == case_id)
-
-
-def _step(lost: str) -> str:
-    return lost if lost in STEPS else "no alternative"
 
 
 async def main(argv: list[str]) -> int:
@@ -818,6 +836,8 @@ async def main(argv: list[str]) -> int:
                 if not record["first"]:
                     where = f"place {record['place']}, fare {record['fare']}"
                     where += f", lost at {record['lost_at']}"
+                    if record["unavailable_reason"]:
+                        where += f": {record['unavailable_reason']}"
                 print(f"  {case.id} run {run}: {where} ({record['seconds']:.1f} s)", flush=True)
     print(f"\n{model}, PLANNER_RANK_ROWS {limit}, records in {out}\n")
     print(summary([r for r in records if r["case"] in {c.id for c in cases}]))
