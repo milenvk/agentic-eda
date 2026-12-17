@@ -26,6 +26,10 @@ the wishes as the change's steps left them, and records the new words, if any, a
 wish; and the proposing turn ends in code's own proposal or question, saying that the wishes
 were not weighed.
 
+Every plan request leaves the Trip under the id given by the activation's `ids_of`, its event
+id on publication, and is handed to `answer` by one function, `hand_over`. A plan answers the
+request named by its `causationid`, and the activator loads the Trip named by its `subject`.
+
 Nothing here knows about the broker or the store: the events consumed and produced are
 declared in `wiring.py` and attached where the agent is hosted, in `app.py`, the Trip under
 activation comes from the activator, and the plans are read through the view handed to the
@@ -61,7 +65,7 @@ from travel_agency.events.planning import PlanProposed
 from .catalogue import CAP
 from .requests import merge_request, propose_request, proposing_cap, scope_request
 from .requirements import items_words
-from .trip import Plan, Trip
+from .trip import Asked, Plan, Trip
 
 log = logging.getLogger("BookingAgent")
 
@@ -101,7 +105,7 @@ class BookingAgent(BaseAgent):
                 return
             async for event in self._scoped(ctx, trip):
                 yield event
-            activation.answer(trip.created(request), *trip.request_planning())
+            hand_over(trip.created(request), *trip.request_planning(ids=activation.ids_of))
         elif isinstance(request, TripChangeRequested):
             refused = trip.change(request)
             if refused is not None:
@@ -111,15 +115,20 @@ class BookingAgent(BaseAgent):
                 yield event
             activation.answer(trip.changed())
             plans = await self._plans(trip)
-            made = trip.request_planning(plans, reason=request.reason)
-            activation.answer(*made)
+            made = trip.request_planning(plans, reason=request.reason, ids=activation.ids_of)
+            hand_over(*made)
             if not made and not trip.awaiting:
                 async for event in self._combined(ctx, trip, plans):
                     yield event
         elif isinstance(request, PlanProposed):
+            answering = getattr(request.attributes_, "causationid", None)
+            if answering is None:
+                named = f"{activation.event.id} names no request: it holds no causationid"
+                activation.answer(eda.Nothing(reason=f"the answer {named}"))
+                return
             plan = trip.record_answer(request)
             if plan is None:
-                activation.answer(eda.Nothing(reason=f"no request {request.request_id} is awaited"))
+                activation.answer(eda.Nothing(reason=f"no request {answering} is awaited"))
                 return
             activation.create(plan)
             if trip.awaiting:
@@ -128,7 +137,7 @@ class BookingAgent(BaseAgent):
             async for event in self._combined(ctx, trip, [*await self._plans(trip), plan]):
                 yield event
         elif isinstance(request, OptionSelectionRequested):
-            activation.answer(*trip.approve(request))
+            hand_over(*trip.approve(request, ids=activation.ids_of))
         elif isinstance(request, ProposalRejectionRequested):
             rejected = trip.reject(request)
             activation.answer(rejected)
@@ -170,8 +179,8 @@ class BookingAgent(BaseAgent):
         """Combine, off the event loop, since the builds of code's answers are long; then the
         proposing turn where one opens, and code's own answer where it ends with none."""
         activation = eda.activation()
-        found = await asyncio.to_thread(trip.combine, plans, cap=self.cap)
-        activation.answer(*found)
+        found = await asyncio.to_thread(trip.combine, plans, ids=activation.ids_of, cap=self.cap)
+        hand_over(*found)
         if trip.proposing is None:
             return
         async for event in self._turn(self.propose, ctx, lambda: trip.proposing is None):
@@ -198,6 +207,15 @@ class BookingAgent(BaseAgent):
         """The plans of this trip committed before the activation."""
         found = await self.plans.find(trip_id=trip.trip_id)
         return [Plan.model_validate(document) for document in found]
+
+
+def hand_over(*facts) -> None:
+    """Hand the facts of an operation of the Trip to the running activation's `answer`, in the
+    order returned: each plan request asked in a call of its own, and every other fact as it is.
+    The one place of the agent handing a plan request over."""
+    activation = eda.activation()
+    for fact in facts:
+        activation.answer(fact.request if isinstance(fact, Asked) else fact)
 
 
 def _refused(response: dict | None) -> bool:

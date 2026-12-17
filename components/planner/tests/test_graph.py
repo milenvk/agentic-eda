@@ -41,7 +41,7 @@ from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
 from planner import plan as planner_plan
-from planner import prompts
+from planner import prompts, wiring
 from planner.graph import build_graph
 from planner.plan import CAP
 from planner.prompts import render
@@ -542,7 +542,7 @@ def test_the_agent_module_knows_nothing_of_events():
     from planner import agent
 
     assert hasattr(agent.agent, "ainvoke")  # a compiled graph, as its developer built it
-    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in app.py
+    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in wiring.py
 
 
 def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(monkeypatch):
@@ -569,8 +569,10 @@ def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(mon
     from planner import agent
 
     assert attached["app"] is hosting.app and attached["agent"] is agent.agent
+    assert {name: attached[name] for name in wiring.declarations()} == wiring.declarations()
     assert attached["consumes"].classes == (PlanRequested,)
     assert attached["produces"] is PlanProposed
+    assert attached["echo"] == eda.echo("subject")  # every plan about its request's subject
 
 
 async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
@@ -598,12 +600,7 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
         yield StubBroker()
 
     monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    activator = Activator(
-        graph(model, airline, hotels),
-        consumes=eda.consumes(PlanRequested),
-        produces=eda.produces(PlanProposed),
-        source="PlannerAgent",
-    )
+    activator = Activator(graph(model, airline, hotels), **wiring.declarations(), source="PlannerAgent")  # fmt: skip
     asked = WireEvent(
         id="req-1",
         type=PLAN_REQUESTED,
@@ -611,6 +608,7 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
         data=data_of(request(stay(), item=2)),
         correlationid="req-1",
         partitionkey="[1,2]",
+        subject="a subject of the requester's",
     )
 
     async with activator.running():
@@ -619,6 +617,7 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
     (plan,) = published
     assert plan.type == PLAN_PROPOSED
     assert (plan.causationid, plan.correlationid) == ("req-1", "req-1")
+    assert plan.subject == "a subject of the requester's"  # echoed, unread
     assert plan.partitionkey == "[1,2]"  # the trip and the item, read from the plan itself
     assert PlanProposed.model_validate(plan.data).alternatives  # a valid contract, on the wire
     # money as text
@@ -645,12 +644,7 @@ async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_ne
         yield StubBroker()
 
     monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    activator = Activator(
-        graph(model, airline, hotels),
-        consumes=eda.consumes(PlanRequested),
-        produces=eda.produces(PlanProposed),
-        source="PlannerAgent",
-    )
+    activator = Activator(graph(model, airline, hotels), **wiring.declarations(), source="PlannerAgent")  # fmt: skip
     too_large = {"at_most": {"amount": {"amount": "1e30", "currency": "USD"}, "firm": True}}
     data = {**data_of(request(ROUND_TRIP)), "price": too_large}
     asked = WireEvent(

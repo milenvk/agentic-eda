@@ -23,7 +23,7 @@ from uuid import uuid4
 import booking_agent.trip
 from agentic_eda.envelope import ContextAttributes
 from booking_agent.pricing import fare_code
-from booking_agent.trip import ChangedWish, ItemAnswer, Option, Plan, ReadWish, Trip
+from booking_agent.trip import Asked, ChangedWish, ItemAnswer, Option, Plan, ReadWish, Trip
 from travel_agency.events.booking import (
     Budget,
     Items,
@@ -50,7 +50,6 @@ from travel_agency.events.planning import (
     Offer,
     OriginDestination,
     PlanProposed,
-    PlanRequested,
     PriceLimit,
     Stay,
     StayFare,
@@ -126,9 +125,14 @@ class Booking:
 # --- requests and answers, as the activator hands them to the Trip
 
 
-def attributes(event_type: str) -> ContextAttributes:
+def attributes(event_type: str, **extensions: str) -> ContextAttributes:
+    """An event's attributes, with the extension attributes given, such as a `causationid`."""
     return ContextAttributes(
-        id=str(uuid4()), type=event_type, source="TripsViewSuite", time=datetime.now(UTC)
+        id=str(uuid4()),
+        type=event_type,
+        source="TripsViewSuite",
+        time=datetime.now(UTC),
+        **extensions,
     )
 
 
@@ -280,14 +284,28 @@ def _offer(offer_id: str, total) -> Offer:
     return Offer(supplier="sim", offer_id=offer_id, price=usd(total), valid_until=valid_until)
 
 
-def answered(request: PlanRequested, alternatives: Sequence[Alternative]) -> PlanProposed:
-    """The Planner's answer to a plan request: the alternatives given, or none found."""
+def ids(drafts: Sequence) -> list[str]:
+    """The ids of plan requests, as an activation gives them: one of its own for each."""
+    return [f"plan-request-{uuid4()}" for _ in drafts]
+
+
+def answered(asked: Asked, alternatives: Sequence[Alternative]) -> PlanProposed:
+    """The Planner's answer to a plan request asked: the alternatives given, or none found."""
+    request = asked.request
+    return planned(request.trip_id, request.item, asked.request_id, alternatives)
+
+
+def planned(
+    trip_id: int, item: int, request_id: str, alternatives: Sequence[Alternative]
+) -> PlanProposed:
+    """The Planner's answer to the request of an item, named by its `causationid`."""
     return PlanProposed(
-        trip_id=request.trip_id,
-        item=request.item,
-        request_id=request.request_id,
+        trip_id=trip_id,
+        item=item,
+        request_id=request_id,
         alternatives=list(alternatives),
         unavailable_reason=None if alternatives else "no hotel has a room on those dates",
+        attributes_=attributes("planning.PlanProposed", causationid=request_id),
     )
 
 
@@ -333,7 +351,7 @@ async def opened(
     days: Days,
     budgets: Sequence[Budget] = (),
     words: str = "",
-) -> tuple[Built, list[PlanRequested]]:
+) -> tuple[Built, list[Asked]]:
     """The request's activation: the trip opened, its words scoped where it has some, and its
     items asked for."""
     trip = await booking.new()
@@ -343,14 +361,14 @@ async def opened(
     if trip.scoping_due:
         trip.scope(scope_of_the_words())
     trip.created(request)
-    requests = trip.request_planning()
+    requests = trip.request_planning(ids=ids)
     built = Built(trip)
     await booking.commit(built)
     return built, requests
 
 
 async def answered_all(
-    booking: Booking, built: Built, requests: Sequence[PlanRequested], found: dict
+    booking: Booking, built: Built, requests: Sequence[Asked], found: dict
 ) -> tuple[list, list[Plan]]:
     """The answers' activations: each recorded, and the last one combining. Returns what
     `combine` returned, with the plans still to commit. Where `combine` returns nothing, a
@@ -365,7 +383,7 @@ async def answered_all(
         await booking.commit(built, [plan])
     plan = trip.record_answer(answered(last, found[last.item]))
     assert plan is not None
-    combined = trip.combine([*built.plans, plan])
+    combined = trip.combine([*built.plans, plan], ids=ids)
     if not combined:
         return combined, [plan]
     await booking.commit(built, [plan])
@@ -414,7 +432,7 @@ async def clarification_trip(booking: Booking, days: Days) -> Built:
 async def approved_trip(booking: Booking, days: Days) -> Built:
     """At status `approved`: option 1 of proposal 1 accepted."""
     built = await proposed_once(booking, days)
-    (approval,) = built.trip.approve(selected(built.trip, 1))
+    (approval,) = built.trip.approve(selected(built.trip, 1), ids=ids)
     assert built.trip.status == "approved", approval
     await booking.commit(built)
     return built
@@ -429,7 +447,7 @@ async def reopened_trip(booking: Booking, days: Days) -> Built:
     refusal = trip.change(change_requested(trip, stated(days, rooms=3), "three rooms, please"))
     assert refusal is None, refusal
     trip.changed()
-    trip.request_planning(built.plans, "three rooms, please")
+    trip.request_planning(built.plans, "three rooms, please", ids=ids)
     await booking.commit(built)
     assert trip.status == "planning"
     return built
@@ -441,19 +459,14 @@ async def approved_again_trip(booking: Booking, days: Days) -> Built:
     back in force."""
     built = await reopened_trip(booking, days)
     trip = built.trip
-    request = next(record.awaited for record in trip.items if record.awaited is not None)
+    record = next(record for record in trip.items if record.awaited is not None)
     plan = trip.record_answer(
-        PlanProposed(
-            trip_id=trip.trip_id,
-            item=2,
-            request_id=request.request_id,
-            alternatives=[stayed(days, [1100])],
-        )
+        planned(trip.trip_id, record.item, record.awaited.request_id, [stayed(days, [1100])])
     )
-    (ready,) = trip.combine([*built.plans, plan])
+    (ready,) = trip.combine([*built.plans, plan], ids=ids)
     assert isinstance(ready, ProposalReady)
     await booking.commit(built, [plan])
-    (approval,) = trip.approve(selected(trip, 1))
+    (approval,) = trip.approve(selected(trip, 1), ids=ids)
     assert trip.status == "approved" and trip.requirements_revision == 1, approval
     await booking.commit(built)
     return built
@@ -477,7 +490,7 @@ async def party_removed_trip(booking: Booking, days: Days) -> Built:
     refusal = trip.change(change)
     assert refusal is None and not trip.merge_due, refusal
     trip.changed()
-    trip.request_planning(built.plans, "David cannot come")
+    trip.request_planning(built.plans, "David cannot come", ids=ids)
     await booking.commit(built)
     return built
 
@@ -517,7 +530,7 @@ async def merged_trip(booking: Booking, days: Days) -> Built:
         withdrawn=["w3"],
     )
     trip.changed()
-    trip.request_planning(built.plans, "new wishes")
+    trip.request_planning(built.plans, "new wishes", ids=ids)
     await booking.commit(built)
     return built
 

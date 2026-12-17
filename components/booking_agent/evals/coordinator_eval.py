@@ -96,8 +96,8 @@ import re
 import sys
 import threading
 import time
-from collections.abc import Iterator, Mapping, Sequence
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -134,6 +134,8 @@ from coordinator_cases import (
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 from judge import Judged, NotJudged, SoftLimit, judge, met
+from planners import SOURCE as PLANNER
+from planners import Planner, expected
 from scripted_llm_sim import app as simulator
 from travel_agency.events.booking import (
     ClarificationRequested,
@@ -183,7 +185,7 @@ def requests_of(case: Case) -> list[dict]:
     if case.group in READ_ALONE:
         return []
     trip = _read(case)
-    first = {r.item: _dumped(r) for r in trip.request_planning()}
+    first = {a.item: _dumped(a.request) for a in trip.request_planning(ids=_afresh(trip))}
     lines = [{"case": case.id, "revision": 1, "request": r} for r in first.values()]
     changes = _changes(case)
     if not changes:
@@ -260,6 +262,12 @@ def _listed(wish) -> tuple:
         return wish.wish, tuple(wish.asked_by), on, wish.strength
     on = None if wish.applies_to.kind == "trip" else tuple(wish.applies_to.items)
     return wish.words, tuple(wish.asked_by), on, wish.strength
+
+
+def _afresh(trip: Trip):
+    """The ids of a trip planned afresh, numbered from 1 in the order of its requests, as
+    `_composed` numbers them and the Planner's recorded answers are keyed."""
+    return lambda drafts: [f"{trip.trip_id}-{place}" for place in range(1, len(drafts) + 1)]
 
 
 def _composed(trip: Trip, item: int, place: int) -> dict:
@@ -510,13 +518,15 @@ class Calls:
 
 @dataclass
 class _System:
-    """The in-memory ports of one run: a broker for each agent in turn, one journal."""
+    """The in-memory ports of one run: a broker for each agent in turn, one journal, and the
+    stand-in Planner on the broker in use, where the steps ask for plans."""
 
     clock: datetime
     journal: InMemoryJournal = field(
         default_factory=lambda: InMemoryJournal(SOURCE, "trips", created_table="plans")
     )
     broker: InMemoryBroker = field(default_factory=InMemoryBroker)
+    planner: Planner | None = None
     sent: int = 0
 
     async def send(self, fact, at: datetime) -> str:
@@ -546,7 +556,7 @@ def _ports(system: _System) -> Iterator[None]:
 
     @asynccontextmanager
     async def event_broker(client_name, start="now"):
-        yield system.broker
+        yield system.planner.delivery if client_name == PLANNER else system.broker
 
     @asynccontextmanager
     async def journal(client_name, created_table=None):
@@ -571,15 +581,22 @@ def _activator(system: _System, model=None, cap: int | None = None) -> Activator
 
 @dataclass
 class _Planning:
-    """The case's plans as handed over: the first plans, then those of the change judged."""
+    """The case's plans as handed over by the stand-in Planner: the first plans, then those of
+    the change judged."""
 
     case: Case
     recorded: Mapping[tuple[str, int, int], Recorded]
     revision: int = 1
     gone: dict[int, tuple] = field(default_factory=dict)
     handed: dict[int, list] = field(default_factory=dict)  # the alternatives in force, by item
-    answered: set[str] = field(default_factory=set)
     asked: list[PlanRequested] = field(default_factory=list)
+    reported: set[str] = field(default_factory=set)  # the answers' ids already returned
+    # The item of a request, by its key, whole, among the keys of the case's items on trip 1.
+    item_of: Callable[[PlanRequested], int] = field(init=False)
+
+    def __post_init__(self) -> None:
+        items = {item for (case_id, _, item) in self.recorded if case_id == self.case.id}
+        self.item_of = expected(1, {item: item for item in items})
 
     def plan(self, item: int, at: datetime) -> list:
         found = self.recorded.get((self.case.id, self.revision, item))
@@ -590,31 +607,32 @@ class _Planning:
             alternatives = _without(alternatives, self.gone[item])
         return alternatives
 
-    async def answer(self, system: _System) -> list[str]:
-        """Every plan request published and not answered, answered in turn: the ids sent."""
-        sent = []
-        while True:
-            waiting = [
-                PlanRequested.model_validate(e.data)
-                for e in system.broker.published
-                if e.type == "planning.PlanRequested"
-                and PlanRequested.model_validate(e.data).request_id not in self.answered
-            ]
-            if not waiting:
-                return sent
-            request = waiting[0]
-            self.answered.add(request.request_id)
-            self.asked.append(request)
-            alternatives = self.plan(request.item, system.clock)
-            self.handed[request.item] = alternatives
-            answer = PlanProposed(
-                trip_id=request.trip_id,
-                item=request.item,
-                request_id=request.request_id,
-                alternatives=alternatives,
-                unavailable_reason=None if alternatives else "nothing was found",
-            )
-            sent.append(await system.send(answer, system.clock))
+    def alternatives(self, request: PlanRequested, at: datetime) -> list:
+        """The stand-in's alternatives for a request: its item's plan at the run's clock, the
+        item found by the request's key."""
+        item = self.item_of(request)
+        self.asked.append(request)
+        alternatives = self.plan(item, at)
+        self.handed[item] = alternatives
+        return alternatives
+
+    @asynccontextmanager
+    async def answering(self, system: _System) -> AsyncIterator[None]:
+        """The stand-in Planner on the run's broker in use, answering every request in the
+        settling of the publish causing it, in the order published."""
+        system.planner = Planner(system.broker, lambda request: self.alternatives(request, system.clock))  # fmt: skip
+        async with system.planner.running():
+            yield
+
+    def answers(self, system: _System) -> list[str]:
+        """The ids of the answers published since the last call, in order."""
+        found = [
+            e.id
+            for e in system.broker.published
+            if e.type == "planning.PlanProposed" and e.id not in self.reported
+        ]
+        self.reported.update(found)
+        return found
 
 
 class _Ended:
@@ -703,11 +721,12 @@ async def _opened_trip(system, planning, model, case) -> list[str]:
     """The trip requested on the model evaluated, and planned unless its case is judged on the
     reading alone: the ids sent."""
     request = _requested(case.requirements, case.words, case.written_by)
-    async with _activator(system, model).running():
+    if case.group in READ_ALONE:
+        async with _activator(system, model).running():
+            return [await system.send(request, system.clock)]
+    async with _activator(system, model).running(), planning.answering(system):
         ids = [await system.send(request, system.clock)]
-        if case.group not in READ_ALONE:
-            ids += await planning.answer(system)
-    return ids
+        return ids + planning.answers(system)
 
 
 async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
@@ -737,9 +756,9 @@ async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
             for item, (a, f) in places.items()
         }
     _rules(*_present_rules(codes))
-    async with _activator(system, scripted.model(SETUP), cap=SETUP_CAP).running():
+    setup = _activator(system, scripted.model(SETUP), cap=SETUP_CAP)
+    async with setup.running(), planning.answering(system):
         await system.send(request, system.clock)
-        await planning.answer(system)
         if reopened is None:
             return earlier
         await system.send(_selected(1), system.clock)
@@ -752,7 +771,6 @@ async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
                     _rules(_merge_rule(merge_call(stepped, step.merged)))
                 _rules(*_present_rules(codes))
                 await system.send(changed, system.clock)
-                await planning.answer(system)
             else:
                 _rules(_ask_rule())
                 await system.send(_rejected(len(trip.proposals), step.reason), system.clock)
@@ -771,7 +789,10 @@ async def _judged(system, planning, model, case, earlier) -> tuple[list[str], Tr
     if case.reopened is not None:
         planning.gone = {item: offer_ids(earlier[item][1]) for item in case.reopened.gone}
     stepped = None
-    async with _activator(system, model).running():
+    async with AsyncExitStack() as running:
+        await running.enter_async_context(_activator(system, model).running())
+        if case.group not in READ_ALONE:
+            await running.enter_async_context(planning.answering(system))
         trip = await system.trip()
         if isinstance(judged, Change):
             changed = _change_requested(trip, judged)
@@ -781,7 +802,7 @@ async def _judged(system, planning, model, case, earlier) -> tuple[list[str], Tr
             proposal = len(trip.proposals)
             ids = [await system.send(_rejected(proposal, judged.reason), system.clock)]
         if case.group not in READ_ALONE:
-            ids += await planning.answer(system)
+            ids += planning.answers(system)
     return ids, stepped
 
 

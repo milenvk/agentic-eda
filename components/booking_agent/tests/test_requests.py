@@ -25,6 +25,7 @@ from trips import (
     answer_with,
     answered,
     change_requested,
+    ids,
     option,
     planned,
     quoted,
@@ -67,7 +68,7 @@ WORDS = {2: "an early flight out", 6: "a hotel near the river; a direct flight f
 
 def proposing_turn(requirements, found):
     trip, plans = planned(requirements, found, wishes=_wishes(requirements))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     return trip
 
 
@@ -209,7 +210,7 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
     ]
     trip, plans = planned(requirements, {1: out, 2: stays})
     with caplog.at_level(logging.INFO):
-        assert trip.combine(plans, cap=80) == []
+        assert trip.combine(plans, cap=80, ids=ids) == []
 
     said = propose_request(trip)
     counts = "item 1, 40 of 64 shown; item 2, 40 of 64 shown"
@@ -253,18 +254,18 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         ],
     }
     trip, plans = planned(requirements, found)
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01a", "2-01a"), option("1-02a", "2-02a")])
     trip.reject(rejected(trip, 1, "the hotel is too far out"))
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01b", "2-01b")])
-    trip.approve(selected(trip, 2))
+    trip.approve(selected(trip, 2), ids=ids)
     later = requirements.model_copy(update={"budgets": [budget([2], at_most=limit(395))]})
     trip.change(change_requested(trip, later, reason="the hotel must cost less"))
-    (again,) = trip.request_planning(plans, reason="the hotel must cost less")
+    (again,) = trip.request_planning(plans, reason="the hotel must cost less", ids=ids)
     gone = quoted(stayed(d(10), d(14), [390]), "h-9")  # the earlier hotel's rate is gone
     plans.append(trip.record_answer(answered(again, gone)))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
 
     said = propose_request(trip)
     earlier = said.split("The option the parties approved earlier, item by item:")[1]
@@ -307,13 +308,13 @@ def rejected_then_planned_again(monkeypatch, found_again):
         2: [quoted(stayed(d(10), d(14), [400, 380], best=0), "h-1", "h-2", valid_until=soon)],
     }
     trip, plans = planned(requirements, found)
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01a", "2-01a")])
     trip.reject(rejected(trip, 1, "the hotel is too far out"))
     monkeypatch.setattr(trip_module, "now", lambda: NOW + timedelta(hours=2))
-    (again,) = trip.combine(plans)
+    (again,) = trip.combine(plans, ids=ids)
     plans.append(trip.record_answer(answered(again, *found_again)))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     return propose_request(trip)
 
 
@@ -680,8 +681,8 @@ def test_the_proposing_request_shows_each_text_said_on_a_numbered_line_in_the_or
     for words in ("a window seat", "  and a late checkout\n"):
         assert trip.change(change_requested(trip, TWO, preferences=words)) is None
         trip.merge_unanswered()
-    plans += answer_with(trip, trip.request_planning(plans), found_for(TWO))
-    assert trip.combine(plans) == []
+    plans += answer_with(trip, trip.request_planning(plans, ids=ids), found_for(TWO))
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, IN_FORCE) == (
         "\n  1. an early flight out\n  2. a window seat\n  3. and a late checkout\n\n"
@@ -692,7 +693,7 @@ def test_the_proposing_request_shows_one_text_said_as_it_is_and_none_as_none():
     said = propose_request(proposing_turn(TWO, found_for(TWO)))
     assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
     trip, plans = planned(TWO, found_for(TWO))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, "\n\n") == "\nnone"
     assert IN_FORCE not in said  # no wish in force, so the heading's line is left out
@@ -702,8 +703,8 @@ def test_the_proposing_request_shows_the_one_text_said_without_the_spaces_at_its
     trip = Trip(trip_id=1)
     trip.open(requested(TWO, preferences="  an early flight out \n"))
     trip.scope(_wishes(TWO))
-    plans = answer_with(trip, trip.request_planning(), found_for(TWO))
-    assert trip.combine(plans) == []
+    plans = answer_with(trip, trip.request_planning(ids=ids), found_for(TWO))
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
 
@@ -725,7 +726,7 @@ def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_streng
         wish("landing together", [DAVID, ANNA], "important"),
     ]
     trip, plans = planned(NAMED, found_for(NAMED), wishes=wishes)
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     shown = between(propose_request(trip), IN_FORCE, "\n\n")
     assert shown.splitlines()[1:] == [
         "  w1 (must; asked by Anna): Anna only flies nonstop: items 1 and 4",

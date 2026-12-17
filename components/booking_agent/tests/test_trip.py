@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from agentic_eda.envelope import ContextAttributes
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
 from booking_agent.pricing import fare_code
@@ -45,10 +46,12 @@ from travel_agency.events.planning import FlightsWanted, PlanRequested, PriceRan
 from trips import (
     NOW,
     STATED,
+    Ids,
     answer_all,
     answered,
     by_item,
     change_requested,
+    ids,
     opened,
     quoted_stay,
     rejected,
@@ -157,11 +160,12 @@ def test_a_plan_request_holds_its_items_brief():
     """The stay states no rooms, so its brief has one room a party; the people are counted
     over its parties; no budget and no wish, so no price range and the sentence that no wish
     applies."""
-    _, requests = opened(PAIR)
-    assert by_item(requests)[2] == PlanRequested(
+    _, asked = opened(PAIR)
+    stay_asked = by_item(asked)[2]
+    assert stay_asked.request == PlanRequested(
         trip_id=1,
         item=2,
-        request_id="1-2",
+        request_id=stay_asked.request_id,
         wanted=StayWanted(kind="stay", city="LIS", check_in=d(10), check_out=d(14), rooms=2),
         adults=2,
         children=[],
@@ -202,7 +206,7 @@ def test_a_briefs_children_are_those_of_the_items_parties_built_as_planning_chil
     assert seats(staying.children) == [(7, True), (1, False), (10, True)]
     for child in [*flying.children, *staying.children]:
         assert type(child) is planning.Child
-    assert [by_item(requests)[n].children for n in (1, 2)] == [flying.children, staying.children]
+    assert [by_item(requests)[n].request.children for n in (1, 2)] == [flying.children, staying.children]  # fmt: skip
 
 
 def test_a_child_of_a_party_and_a_child_of_a_plan_request_hold_the_same_fields():
@@ -211,13 +215,48 @@ def test_a_child_of_a_party_and_a_child_of_a_plan_request_hold_the_same_fields()
     assert list(booking.Child.model_fields) == list(planning.Child.model_fields)
 
 
-def test_each_plan_request_is_numbered_by_the_trip():
-    trip, requests = opened(SOLO)
-    assert [request.request_id for request in requests] == ["1-1", "1-2"]
-    plans = answer_all(trip, requests)
+def test_the_requests_of_one_operation_take_their_ids_from_one_call_on_the_whole_list():
+    """An activation numbers its facts by their type among those answered and those handed,
+    so a call for each request would give every request of one activation the same id."""
+    given = Ids()
+    trip, asked = opened(SOLO, given=given)
+    plans = answer_all(trip, asked)
     moved = trip_of(flights(1, [P(ANNA)], J(11), J(14)), stay(2, [P(ANNA)], 11, 14))
     changing(trip, moved)
-    assert [request.request_id for request in trip.request_planning(plans)] == ["1-3", "1-4"]
+    again = trip.request_planning(plans, ids=given)
+    assert [len(call) for call in given.calls] == [2, 2]
+    assert [type(fact) for call in given.handed for fact in call] == [PlanRequested] * 4
+    assert [(each.item, each.request_id) for each in [*asked, *again]] == list(
+        zip([1, 2, 1, 2], given.given, strict=True)
+    )
+
+
+def test_a_request_asked_holds_its_item_and_the_id_given_and_its_record_awaits_that_id():
+    given = Ids()
+    trip, asked = opened(PAIR, given=given)
+    assert [each.item for each in asked] == [1, 2]
+    assert [each.request_id for each in asked] == given.given
+    assert [each.request.item for each in asked] == [1, 2]
+    assert [each.request.request_id for each in asked] == given.given  # the contract's field agrees
+    assert [trip.record(n).awaited.request_id for n in (1, 2)] == given.given
+
+
+def test_no_request_asked_and_no_awaited_record_holds_the_drafts_id():
+    """The ids are asked for once, on drafts of the requests; only the requests built again
+    with the ids given are recorded and returned."""
+    given = Ids()
+    trip, asked = opened(PAIR, given=given)
+    assert {fact.request_id for call in given.handed for fact in call} == {trip_module.DRAFT}
+    held = [each.request.request_id for each in asked]
+    held += [trip.record(n).awaited.request_id for n in (1, 2)]
+    assert trip_module.DRAFT not in held
+
+
+def test_an_operation_asking_for_no_request_asks_for_ids_once_on_nothing():
+    given = Ids()
+    trip, asked = opened(SOLO, given=given)
+    assert trip.request_planning(answer_all(trip, asked), ids=given) == []
+    assert given.calls[1:] == [[]]
 
 
 def test_the_trip_is_saved_and_loaded_as_one_document():
@@ -276,20 +315,22 @@ def test_an_item_record_holds_the_request_awaited_and_then_the_plan_recorded():
         price=None,
         preferences=NONE_APPLIES,
     )
+    stay_asked = by_item(requests)[2]
     assert trip.record(2) == ItemRecord(
-        item=2, awaited=AwaitedRequest(request_id="1-2", brief=brief)
+        item=2, awaited=AwaitedRequest(request_id=stay_asked.request_id, brief=brief)
     )
-    plan = trip.record_answer(answered(by_item(requests)[2]))
+    plan = trip.record_answer(answered(stay_asked))
     assert plan == Plan(
         trip_id=1,
         item=2,
-        request_id="1-2",
+        request_id=stay_asked.request_id,
         brief=brief,
-        alternatives=answered(by_item(requests)[2]).alternatives,
+        alternatives=answered(stay_asked).alternatives,
         unavailable_reason=None,
         note=None,
     )
-    assert trip.record(2) == ItemRecord(item=2, plan=RecordedPlan(request_id="1-2", brief=brief))
+    recorded = RecordedPlan(request_id=stay_asked.request_id, brief=brief)
+    assert trip.record(2) == ItemRecord(item=2, plan=recorded)
 
 
 def test_every_item_in_force_is_open():
@@ -302,7 +343,7 @@ def test_planning_asks_the_one_function_which_items_are_open(monkeypatch):
     monkeypatch.setattr(Trip, "open_items", lambda self: [2])
     trip = Trip(trip_id=1)
     trip.open(requested(PAIR))
-    assert [request.item for request in trip.request_planning()] == [2]
+    assert [request.item for request in trip.request_planning(ids=ids)] == [2]
     assert trip.record(1) is None
 
 
@@ -361,7 +402,7 @@ def test_the_status_left_by_each_event_of_these_operations():
             flights(1, [P(ANNA), P(DAVID)], J(11), J(14)), stay(2, [P(ANNA), P(DAVID)], 11, 14)
         ),
     )
-    trip.request_planning()
+    trip.request_planning(ids=ids)
     assert trip.status == "planning"  # a change planning its items again
 
 
@@ -429,7 +470,7 @@ def test_a_scripted_scope_answer_reaches_exactly_its_items_briefs():
         on_items("w2", "a quiet hotel", 3),
         on_the_trip("w3", "nothing too dear overall"),
     ]
-    texts = {request.item: request.preferences for request in trip.request_planning()}
+    texts = {each.item: each.request.preferences for each in trip.request_planning(ids=ids)}
     assert texts == {
         1: f"{APPLYING}\n  1. a window seat\n\n{ACROSS}\n  1. nothing too dear overall",
         2: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. nothing too dear overall",
@@ -475,7 +516,7 @@ def test_planning_waits_for_the_scope():
     trip = Trip(trip_id=1)
     trip.open(requested(SHARED, preferences=SHARED_WORDS))
     with pytest.raises(RuntimeError, match="the scoping turn has not ended"):
-        trip.request_planning()
+        trip.request_planning(ids=ids)
 
 
 def test_the_scoping_fallback_records_the_whole_text_as_one_wish_across_the_trip():
@@ -483,7 +524,7 @@ def test_the_scoping_fallback_records_the_whole_text_as_one_wish_across_the_trip
     trip.open(requested(SHARED, preferences=SHARED_WORDS))
     trip.scope_unanswered()
     assert trip.revision.wishes == [on_the_trip("w1", SHARED_WORDS, by=(ANNA, DAVID))]
-    texts = {request.item: request.preferences for request in trip.request_planning()}
+    texts = {each.item: each.request.preferences for each in trip.request_planning(ids=ids)}
     assert texts == {n: f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {SHARED_WORDS}" for n in (1, 2, 3)}
 
 
@@ -505,7 +546,7 @@ def test_a_change_of_a_budget_alone_asks_no_merge_and_keeps_the_recorded_wishes(
         on_items("w1", "a quiet hotel", 3),
         on_the_trip("w2", "nothing too dear"),
     ]
-    assert trip.request_planning(plans) == []
+    assert trip.request_planning(plans, ids=ids) == []
 
 
 def test_new_words_answered_by_codes_fallback_plan_every_item_again():
@@ -516,9 +557,9 @@ def test_new_words_answered_by_codes_fallback_plan_every_item_again():
     refusal = trip.change(change_requested(trip, SOLO, preferences="no early flights"))
     assert refusal is None and trip.merge_due
     trip.merge_unanswered()
-    first, second = trip.request_planning(plans, reason="no early flights")
-    assert (first.item, first.reason, second.item) == (1, "no early flights", 2)
-    assert first.preferences == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. no early flights"
+    first, second = trip.request_planning(plans, reason="no early flights", ids=ids)
+    assert (first.item, first.request.reason, second.item) == (1, "no early flights", 2)
+    assert first.request.preferences == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. no early flights"
 
 
 # --- planning: what plans an item again
@@ -534,27 +575,31 @@ def test_a_budget_on_the_kind_of_stays_in_a_trip_of_one_stay_is_that_stays_price
     range_of_the_stay = PriceRange(at_most=limit(900, firm=False))
     for requirements in (on_the_kind, on_the_number):
         _, requests = opened(requirements)
-        assert by_item(requests)[2].price == range_of_the_stay
-        assert by_item(requests)[1].price is None
+        assert by_item(requests)[2].request.price == range_of_the_stay
+        assert by_item(requests)[1].request.price is None
 
 
 def test_a_stay_added_plans_the_first_without_its_range_and_one_dropped_brings_it_back():
     one_stay = SOLO.model_copy(update={"budgets": [budget("stay", at_most=limit(900, firm=False))]})
-    trip, requests = opened(one_stay)
+    given = Ids()
+    trip, requests = opened(one_stay, given=given)
     plans = answer_all(trip, requests)
     two_stays = one_stay.model_copy(update={"items": [*one_stay.items, stay(3, [P(ANNA)], 20, 22)]})
     changing(trip, two_stays)
-    added = trip.request_planning(plans, reason="a second stay")
-    assert [(r.item, r.request_id, r.price, r.reason) for r in added] == [
-        (2, "1-3", None, "a second stay"),
-        (3, "1-4", None, None),
+    added = trip.request_planning(plans, reason="a second stay", ids=given)
+    assert [(r.item, r.request.price, r.request.reason) for r in added] == [
+        (2, None, "a second stay"),
+        (3, None, None),
     ]
+    assert [r.request_id for r in added] == given.given[2:4]
     plans += answer_all(trip, added)
     changing(trip, one_stay)
-    (again,) = trip.request_planning(plans, reason="no second stay")
-    assert (again.item, again.request_id, again.reason) == (2, "1-5", "no second stay")
-    assert again.price == PriceRange(at_most=limit(900, firm=False))
-    assert trip.record(3).plan.request_id == "1-4"  # a record stays when its item is dropped
+    (again,) = trip.request_planning(plans, reason="no second stay", ids=given)
+    assert (again.item, again.request.reason) == (2, "no second stay")
+    assert again.request_id == given.given[4]
+    assert again.request.price == PriceRange(at_most=limit(900, firm=False))
+    # A record stays when its item is dropped.
+    assert trip.record(3).plan.request_id == given.given[3]
 
 
 def test_a_budget_on_a_kind_covering_two_items_is_part_of_no_brief():
@@ -564,10 +609,10 @@ def test_a_budget_on_a_kind_covering_two_items_is_part_of_no_brief():
         budgets=[budget("stay", at_most=limit(1200))],
     )
     trip, requests = opened(two_stays)
-    assert [request.price for request in requests] == [None, None]
+    assert [each.request.price for each in requests] == [None, None]
     plans = answer_all(trip, requests)
     changing(trip, two_stays.model_copy(update={"budgets": [budget("stay", at_most=limit(1500))]}))
-    assert trip.request_planning(plans) == []
+    assert trip.request_planning(plans, ids=ids) == []
 
 
 def test_a_change_of_one_items_price_range_plans_that_item_and_no_other():
@@ -575,8 +620,8 @@ def test_a_change_of_one_items_price_range_plans_that_item_and_no_other():
     trip, requests = opened(priced)
     plans = answer_all(trip, requests)
     changing(trip, SOLO.model_copy(update={"budgets": [budget([2], at_most=limit(1000))]}))
-    (request,) = trip.request_planning(plans)
-    assert (request.item, request.price) == (2, PriceRange(at_most=limit(1000)))
+    (asked,) = trip.request_planning(plans, ids=ids)
+    assert (asked.item, asked.request.price) == (2, PriceRange(at_most=limit(1000)))
 
 
 def test_a_change_of_a_budget_of_several_items_plans_nothing():
@@ -584,15 +629,15 @@ def test_a_change_of_a_budget_of_several_items_plans_nothing():
     trip, requests = opened(priced)
     plans = answer_all(trip, requests)
     changing(trip, SOLO.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
-    assert trip.request_planning(plans) == []
+    assert trip.request_planning(plans, ids=ids) == []
     assert not trip.awaiting
 
 
 def test_a_change_that_drops_an_awaited_item_stops_awaiting_it():
     trip, requests = opened(SOLO)
     changing(trip, trip_of(flights(1, [P(ANNA)], J(10), J(14))))
-    assert trip.request_planning() == []  # the flights keep their awaited request
-    assert trip.record(1).awaited.request_id == "1-1"
+    assert trip.request_planning(ids=ids) == []  # the flights keep their awaited request
+    assert trip.record(1).awaited.request_id == by_item(requests)[1].request_id
     assert trip.record(2).awaited is None
     assert trip.record_answer(answered(by_item(requests)[2])) is None
     assert trip.record(2).plan is None
@@ -602,9 +647,9 @@ def test_a_change_widening_a_linked_journeys_window_plans_its_stay_again():
     trip, requests = opened(SOLO)
     plans = answer_all(trip, requests)
     changing(trip, trip_of(flights(1, [P(ANNA)], J(10, 1, 1), J(14)), stay(2, [P(ANNA)], 10, 14)))
-    flights_request, stay_request = trip.request_planning(plans)
-    assert flights_request.wanted == FlightsWanted(kind="flights", journeys=[J(10, 1, 1), J(14)])
-    assert stay_request.wanted == StayWanted(
+    flights_request, stay_request = trip.request_planning(plans, ids=ids)
+    assert flights_request.request.wanted == FlightsWanted(kind="flights", journeys=[J(10, 1, 1), J(14)])  # fmt: skip
+    assert stay_request.request.wanted == StayWanted(
         kind="stay",
         city="LIS",
         check_in=d(10),
@@ -620,11 +665,13 @@ def test_an_answer_for_an_item_with_its_brief_kept_by_a_change_is_recorded_besid
     apart = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 20, 22))
     trip, requests = opened(apart)
     changing(trip, trip_of(flights(1, [P(ANNA)], J(11), J(15)), stay(2, [P(ANNA)], 20, 22)))
-    (moved,) = trip.request_planning()
-    assert (moved.item, moved.request_id) == (1, "1-3")
-    assert trip.record(2).awaited.request_id == "1-2"
-    plan = trip.record_answer(answered(by_item(requests)[2]))
-    assert plan.request_id == "1-2"
+    given = Ids()
+    (moved,) = trip.request_planning(ids=given)
+    assert (moved.item, moved.request_id) == (1, *given.given)
+    stay_asked = by_item(requests)[2]
+    assert trip.record(2).awaited.request_id == stay_asked.request_id
+    plan = trip.record_answer(answered(stay_asked))
+    assert plan.request_id == stay_asked.request_id
     assert trip.awaiting and trip.status == "planning"
     assert trip.record_answer(answered(by_item(requests)[1])) is None  # no longer awaited
 
@@ -641,25 +688,52 @@ def test_a_lapsed_offer_plans_its_item_again_once_for_one_customer_request():
     second = trip.record_answer(answered(requests[1], quoted_stay(NOW + timedelta(minutes=6))))
     plans = [first, second]
     changing(trip, two_stays.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
-    (again,) = trip.request_planning(plans, reason="a lower budget")
-    assert (again.item, again.request_id, again.reason) == (1, "1-3", "an offer of its plan lapsed")
+    given = Ids()
+    (again,) = trip.request_planning(plans, reason="a lower budget", ids=given)
+    assert (again.item, again.request.reason) == (1, "an offer of its plan lapsed")
+    assert given.given == [again.request_id]
     assert trip.replanned_for_lapse
     plans.append(trip.record_answer(answered(again, quoted_stay(NOW + timedelta(minutes=1)))))
-    assert trip.request_planning(plans) == []  # the one re-plan of this request is spent
+    assert trip.request_planning(plans, ids=ids) == []  # the one re-plan of this request is spent
     changing(trip, two_stays)  # the customer's next request
     assert not trip.replanned_for_lapse
-    assert [request.item for request in trip.request_planning(plans)] == [1]
+    assert [request.item for request in trip.request_planning(plans, ids=ids)] == [1]
 
 
 # --- answers
 
 
 def test_an_answer_to_no_awaited_request_is_ignored():
-    trip, requests = opened(PAIR)
+    """An answer names its request by its `causationid` alone."""
+    trip, asked = opened(PAIR)
     before = trip.model_dump()
-    stray = answered(requests[0]).model_copy(update={"request_id": "1-9"})
+    stray = answered(asked[0]).model_copy(update={"attributes_": answering_none()})
     assert trip.record_answer(stray) is None
     assert trip.model_dump() == before
+
+
+def answering_none():
+    """The attributes of an answer naming a request never asked for."""
+    return ContextAttributes(
+        id="answer-9",
+        type="planning.PlanProposed",
+        source="PlannerAgent",
+        causationid="never-asked",
+    )
+
+
+def test_an_answer_is_recorded_on_the_item_awaiting_the_request_named_by_its_causationid():
+    """The item, the trip and the request id in the answer's data are read no more: the item
+    record awaiting the request named by the answer's `causationid` takes the plan."""
+    trip, asked = opened(PAIR)
+    stay_asked = by_item(asked)[2]
+    elsewhere = answered(stay_asked).model_copy(
+        update={"trip_id": 2, "item": 1, "request_id": asked[0].request_id}
+    )
+    plan = trip.record_answer(elsewhere)
+    assert (plan.trip_id, plan.item, plan.request_id) == (1, 2, stay_asked.request_id)
+    assert trip.record(2).plan.request_id == stay_asked.request_id
+    assert trip.record(1).awaited.request_id == asked[0].request_id
 
 
 # --- no window between a fact and its planning
@@ -667,16 +741,17 @@ def test_an_answer_to_no_awaited_request_is_ignored():
 
 def test_a_change_of_dates_and_back_before_any_answer_plans_the_item_for_the_dates_in_force():
     asked = trip_of(flights(1, [P(ANNA)], J(10)))
-    trip, (first,) = opened(asked)
+    given = Ids()
+    trip, (first,) = opened(asked, given=given)
     changing(trip, trip_of(flights(1, [P(ANNA)], J(11))))
-    (second,) = trip.request_planning()
+    (second,) = trip.request_planning(ids=given)
     changing(trip, asked)
-    (third,) = trip.request_planning()
-    assert [r.request_id for r in (first, second, third)] == ["1-1", "1-2", "1-3"]
-    assert third.wanted == FlightsWanted(kind="flights", journeys=[J(10)])
+    (third,) = trip.request_planning(ids=given)
+    assert [r.request_id for r in (first, second, third)] == given.given
+    assert third.request.wanted == FlightsWanted(kind="flights", journeys=[J(10)])
     assert trip.record_answer(answered(first)) is None
     assert trip.record_answer(answered(second)) is None
-    assert trip.record_answer(answered(third)).request_id == "1-3"
+    assert trip.record_answer(answered(third)).request_id == third.request_id
     assert trip.record(1).plan.brief.wanted == FlightsWanted(kind="flights", journeys=[J(10)])
     assert trip.requirements_revision == 3
 
@@ -684,13 +759,14 @@ def test_a_change_of_dates_and_back_before_any_answer_plans_the_item_for_the_dat
 def test_a_change_altering_an_item_without_changing_its_brief_keeps_its_awaited_request():
     """The stay stated no rooms, so its brief had one room a party: two. Stating two changes
     the item and not its brief."""
-    trip, _ = opened(PAIR)
+    given = Ids()
+    trip, _ = opened(PAIR, given=given)
     stated = PAIR.model_copy(
         update={"items": [PAIR.items[0], stay(2, [P(ANNA), P(DAVID)], 10, 14, rooms=2)]}
     )
     changing(trip, stated)
-    assert trip.request_planning() == []
-    assert [trip.record(n).awaited.request_id for n in (1, 2)] == ["1-1", "1-2"]
+    assert trip.request_planning(ids=given) == []
+    assert [trip.record(n).awaited.request_id for n in (1, 2)] == given.given[:2]
 
 
 # --- the guards of a change
@@ -840,7 +916,7 @@ def test_a_change_adding_an_item_on_an_approved_trip_reopens_it_and_plans_the_it
     approved(trip, plans)
     added = SOLO.model_copy(update={"items": [*SOLO.items, stay(3, [P(ANNA)], 20, 22)]})
     changing(trip, added)
-    (request,) = trip.request_planning(plans)
+    (request,) = trip.request_planning(plans, ids=ids)
     assert request.item == 3
     assert trip.status == "planning"
     assert trip.accepted.proposal == 1  # the earlier choice is kept
@@ -853,9 +929,9 @@ def test_a_change_and_a_change_back_on_an_approved_trip_leave_it_reopened():
     plans = answer_all(trip, requests)
     approved(trip, plans)
     changing(trip, SOLO.model_copy(update={"budgets": [budget(at_most=limit(2500))]}))
-    assert trip.request_planning(plans) == []
+    assert trip.request_planning(plans, ids=ids) == []
     changing(trip, priced)
-    assert trip.request_planning(plans) == []
+    assert trip.request_planning(plans, ids=ids) == []
     assert trip.requirements == priced and trip.requirements_revision == 3
     assert trip.status != "approved"
 
@@ -938,7 +1014,7 @@ def test_a_scope_of_no_wish_is_accepted_and_no_wish_applies_to_any_item():
     trip.open(requested(PAIR, preferences="a quiet hotel"))
     trip.scope([])
     assert not trip.scoping_due and trip.revision.wishes == []
-    texts = [request.preferences for request in trip.request_planning()]
+    texts = [each.request.preferences for each in trip.request_planning(ids=ids)]
     assert texts == [NONE_APPLIES, NONE_APPLIES]
 
 
@@ -969,12 +1045,14 @@ def test_a_request_event_stating_no_time_is_refused_as_malformed():
 
 def test_a_budget_on_everything_in_a_trip_of_one_item_is_that_items_price_range():
     alone = trip_of(stay(1, [P(ANNA)], 10, 14), budgets=[budget(at_most=limit(900))])
-    _, (request,) = opened(alone)
-    assert request.price == PriceRange(at_most=limit(900))
+    _, (asked,) = opened(alone)
+    assert asked.request.price == PriceRange(at_most=limit(900))
 
 
-def test_an_answer_naming_another_trip_is_ignored():
-    trip, requests = opened(PAIR)
-    elsewhere = answered(requests[0]).model_copy(update={"trip_id": 2})
-    assert trip.record_answer(elsewhere) is None
-    assert trip.record(1).awaited.request_id == "1-1"
+def test_an_answer_to_a_request_of_another_trip_is_ignored():
+    """A subject naming this trip by chance matches none of its awaited requests."""
+    trip, asked = opened(PAIR)
+    _, (of_another, _) = opened(PAIR, trip_id=2)
+    before = trip.model_dump()
+    assert trip.record_answer(answered(of_another)) is None
+    assert trip.model_dump() == before

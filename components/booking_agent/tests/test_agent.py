@@ -2,9 +2,11 @@
 
 The agent runs as it is attached in `app.py`: the in-memory broker and stores stand in for
 Kafka and PostgreSQL, and the scripted model, reached through LiteLLM's `openai/` route,
-stands in for the provider. Each test loads the model's answers, publishes the customer's
-requests and planning's answers, and reads the events published and every request made by
-the agent. Today is 1 February 2027 on the Trip's clock; the trips travel in March 2027.
+stands in for the provider. The stand-in Planner runs beside the agent, attached through the
+library as the Planner is, and holds each plan request until a test answers it. Each test loads
+the model's answers, publishes the customer's requests, answers planning's requests through the
+stand-in, and reads the events published and every request made by the agent. Today is
+1 February 2027 on the Trip's clock; the trips travel in March 2027.
 """
 
 import logging
@@ -32,6 +34,8 @@ from booking_agent.wiring import declarations
 from conftest import ANNA, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from google.adk.agents.invocation_context import LlmCallsLimitExceededError
+from planners import SOURCE as PLANNER
+from planners import Planner, expected
 from pydantic import TypeAdapter
 from scripted import answers, ask, call, merge, present, restated, says, scope, wish
 from travel_agency.events.booking import (
@@ -42,8 +46,9 @@ from travel_agency.events.booking import (
     TripChanged,
     TripChangeRequested,
 )
-from travel_agency.events.planning import Alternative, PlanRequested
-from trips import NOW, STATED, answered, nothing_found, quoted, requested
+from travel_agency.event_types import PLAN_REQUESTED
+from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
+from trips import NOW, STATED, quoted, requested
 
 SOURCE = "BookingAgent"
 TURN_EVENTS = ("booking.ProposalReady", "booking.ClarificationRequested")
@@ -74,6 +79,7 @@ def provider():
 class System:
     broker: InMemoryBroker
     journal: InMemoryJournal
+    planner: Planner  # the stand-in Planner, holding each request until a test answers it
 
     def published(self, cause: str) -> list[str]:
         """The types published in answer to one event, in order."""
@@ -111,10 +117,11 @@ def system(monkeypatch, provider) -> System:
     monkeypatch.setenv("OPENAI_API_BASE", provider.base)
     monkeypatch.setenv("OPENAI_API_KEY", "scripted")
     broker, journal = InMemoryBroker(), InMemoryJournal(SOURCE, "trips", created_table="plans")
+    planner = Planner(broker, expected(1, FOUND), held=True)
 
     @asynccontextmanager
     async def event_broker(client_name, start="now"):
-        yield broker
+        yield planner.delivery if client_name == PLANNER else broker
 
     @asynccontextmanager
     async def opened_journal(client_name, created_table=None):
@@ -124,13 +131,20 @@ def system(monkeypatch, provider) -> System:
     monkeypatch.setattr(connect, "journal", opened_journal)
     monkeypatch.setattr(trip_module, "now", lambda: NOW)
     scripted.script()
-    return System(broker, journal)
+    return System(broker, journal, planner)
 
 
 def booking(system: System) -> Activator:
     """The Booking agent attached as `app.py` attaches it, on the in-memory ports."""
     agent = build_agent(plans=InMemoryStateView(system.journal.created_store))
     return Activator(agent, **declarations(), source=SOURCE)
+
+
+@asynccontextmanager
+async def running(system: System, activator: Activator | None = None):
+    """The Booking agent running, the stand-in Planner running beside it."""
+    async with (activator or booking(system)).running(), system.planner.running():
+        yield
 
 
 async def test_an_activation_of_a_class_the_dispatch_does_not_name_raises(monkeypatch, system):
@@ -159,21 +173,20 @@ def requested_plans(system: System, cause: str) -> list[PlanRequested]:
     ]
 
 
+async def answer_every(system: System, found=FOUND) -> str:
+    """Every request held by the stand-in Planner answered with what is found for its item, in
+    the order published: the id of the last answer, whose activation combines. An item found
+    with nothing is answered with planning's reason."""
+    system.planner.alternatives = expected(1, found)
+    answers = [await system.planner.answer(id=request.id) for request in system.planner.delivery.kept[:]]  # fmt: skip
+    return answers[-1].id
+
+
 async def planned(system: System, requirements=PAIR, found=FOUND) -> str:
     """The trip requested and every item answered: the id of the last answer, whose activation
-    combines. An item found with nothing is answered with planning's reason."""
+    combines."""
     await send(system, requested(requirements), "request-1")
-    last = ""
-    for n, plan_request in enumerate(requested_plans(system, "request-1")):
-        alternatives = found[plan_request.item]
-        answer = (
-            answered(plan_request, *alternatives)
-            if alternatives
-            else nothing_found(plan_request, "no hotel has rooms on those dates")
-        )
-        last = f"answer-{n}"
-        await send(system, answer, last)
-    return last
+    return await answer_every(system, found)
 
 
 def turns() -> list[str]:
@@ -185,7 +198,7 @@ def turns() -> list[str]:
 
 async def test_a_turn_presenting_only_codes_own_combinations_costs_one_request(system):
     scripted.script(answers(present(CHEAPEST, FASTEST)))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (proposal,) = system.of_turn(last)
@@ -196,7 +209,7 @@ async def test_a_turn_presenting_only_codes_own_combinations_costs_one_request(s
 
 async def test_an_option_code_did_not_compute_is_presented_at_the_first_request(system):
     scripted.script(answers(present(UNSEEN)))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (proposal,) = system.of_turn(last)
@@ -204,21 +217,28 @@ async def test_an_option_code_did_not_compute_is_presented_at_the_first_request(
     assert turns() == ["propose"]
 
 
+async def stored(system: System) -> Trip:
+    document, _ = await system.journal.state_store.load(1)
+    return eda.read_tolerantly(Trip, document)
+
+
 async def test_a_proposing_request_holds_the_built_text_and_no_events_json(system):
     scripted.script(answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (record,) = scripted.requests()
     said = "\n".join(str(message.get("content")) for message in record["messages"])
     assert "The alternatives, item by item:" in said and "1-02a" in said
-    assert '"request_id"' not in said and '"alternatives"' not in said
+    recorded = [item.plan.request_id for item in (await stored(system)).items]
+    assert len(recorded) == 2 and not [id for id in recorded if id in said]
+    assert '"alternatives"' not in said
     assert len(system.of_turn(last)) == 1
 
 
 async def test_the_propose_agent_offers_present_and_request_clarification_alone(system):
     scripted.script(answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await planned(system)
 
     (record,) = scripted.requests()
@@ -235,7 +255,7 @@ async def test_after_a_refused_first_call_the_second_requests_last_message_holds
         answers(present(["1-09a", "2-01a"])),
         answers(present(CHEAPEST), last_contains=[NO_FARE]),
     )
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     _, second = scripted.requests()
@@ -245,7 +265,7 @@ async def test_after_a_refused_first_call_the_second_requests_last_message_holds
 
 async def test_a_trip_whose_every_item_has_one_alternative_of_one_fare_costs_no_request(system):
     found = {1: [flown([d(10), d(14)], [300])], 2: [stayed(d(10), d(14), [400])]}
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system, found=found)
 
     assert [type(e).__name__ for e in system.of_turn(last)] == ["ProposalReady"]
@@ -259,7 +279,7 @@ async def test_a_third_refused_present_hands_the_turn_to_codes_rule_at_three_req
     """Each refusal is the Trip's own reason, answered to the model, which tries again in the
     same turn; the third ends the turn, and code answers by its rule."""
     scripted.script(answers(present(["1-09a", "2-01a"]), times=None))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     assert turns() == ["propose"] * 3
@@ -281,7 +301,7 @@ async def test_a_fare_cut_by_the_cap_is_not_shown(system, monkeypatch):
         2: [stayed(d(10), d(14), [400], best=0)],
     }
     scripted.script(answers(present(["1-01a", "2-01a"])))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system, found=found)
 
     (first,) = scripted.requests()
@@ -308,7 +328,7 @@ async def test_a_fare_on_offer_but_cut_by_the_cap_is_refused_as_not_shown(system
         answers(present(["1-03a", "2-01a"])),
         answers(present(["1-01a", "2-01a"]), last_contains=[NOT_SHOWN]),
     )
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system, found=found)
 
     first, second = scripted.requests()
@@ -322,7 +342,7 @@ async def test_a_malformed_present_is_answered_by_its_validation_and_counted_amo
     system,
 ):
     scripted.script(answers(call("present", options="1-01a 2-01a"), times=None))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     records = scripted.requests()
@@ -341,7 +361,7 @@ async def test_both_requests_of_a_turn_show_the_same_text_though_an_offer_lapses
     monkeypatch.setattr(trip_module, "now", lambda: later if scripted.requests() else NOW)
     lapsing = quoted(FOUND[2][0], "h-1", "h-2", valid_until=NOW + timedelta(hours=1))
     scripted.script(answers(present(["1-09a", "2-01a"])), answers(present(UNSEEN)))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system, found={1: FOUND[1], 2: [lapsing]})
 
     first, second = scripted.requests()
@@ -363,23 +383,21 @@ async def test_the_proposing_request_after_a_scoping_turn_holds_nothing_of_the_s
 ):
     found = {1: FOUND[1], 2: FOUND[2]}
     scripted.script(answers(QUIET), answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
-        plans = requested_plans(system, "request-1")
-        await send(system, answered(plans[0], *found[1]), "answer-0")
-        await send(system, answered(plans[1], *found[2]), "answer-1")
+        last = await answer_every(system, found)
 
     _, proposing = scripted.requests()
     assert [message["role"] for message in proposing["messages"]] == ["system", "user"]
     said = proposing["messages"][1]["content"]
     assert "The alternatives, item by item:" in said
     assert "Break the text into separate wishes" not in said
-    assert len(system.of_turn("answer-1")) == 1
+    assert len(system.of_turn(last)) == 1
 
 
 async def test_a_scoping_request_holds_no_budget(system):
     scripted.script(answers(QUIET))
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
 
     (scoping,) = scripted.requests()
@@ -402,11 +420,10 @@ async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_
     three refused presents, ends by code's rule in one event and no failed activation."""
     refused_scope = answers(call("scope", wishes="all of it"), times=None, contains=[SCOPING])
     scripted.script(refused_scope, answers(present(CHEAPEST), contains=[PROPOSING]))
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
         plans = requested_plans(system, "request-1")
-        await send(system, answered(plans[0], *FOUND[1]), "answer-0")
-        await send(system, answered(plans[1], *FOUND[2]), "answer-1")
+        await answer_every(system)
         scripted.script(refused_scope, answers(REFUSED, times=None, contains=[PROPOSING]))
         # A party's name changed calls for no merge: the wishes stand, and nothing is planned.
         parties = [
@@ -426,11 +443,9 @@ async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_
 
 async def test_a_change_of_the_budget_alone_asks_the_model_for_its_proposing_turn_alone(system):
     scripted.script(answers(QUIET), answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
-        plans = requested_plans(system, "request-1")
-        await send(system, answered(plans[0], *FOUND[1]), "answer-0")
-        await send(system, answered(plans[1], *FOUND[2]), "answer-1")
+        await answer_every(system)
         scripted.script(answers(present(CHEAPEST)))
         lowered = PAIR_WITH_WISHES.model_copy(update={"budgets": [budget(at_most=limit(1900))]})
         await send(system, changed(lowered), "change-1")
@@ -452,7 +467,7 @@ def built_text(record: dict) -> str:
 
 async def test_a_rejection_turns_first_request_holds_the_rejections_reason(system):
     scripted.script(answers(present(CHEAPEST, FASTEST)))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
         (first,) = scripted.requests()
         (proposal,) = system.of_turn(last)
@@ -473,13 +488,11 @@ async def test_a_reopened_trips_turns_each_hold_their_own_lines(system):
     """The change's turn shows the earlier choice; the rejection's turn after it shows the
     earlier choice and the rejection's reason. Neither request is an earlier turn's."""
     scripted.script(answers(QUIET), answers(present(CHEAPEST, FASTEST)))
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
-        plans = requested_plans(system, "request-1")
-        await send(system, answered(plans[0], *FOUND[1]), "answer-0")
-        await send(system, answered(plans[1], *FOUND[2]), "answer-1")
+        last = await answer_every(system)
         _, first = scripted.requests()
-        (proposal,) = system.of_turn("answer-1")
+        (proposal,) = system.of_turn(last)
         selection = OptionSelectionRequested(
             trip_id=1, customer_id=1, proposal=proposal.proposal, rank=2
         )
@@ -507,7 +520,7 @@ async def test_a_reopened_trips_turns_each_hold_their_own_lines(system):
 
 async def test_a_change_of_one_items_budget_plans_that_item_alone(system):
     scripted.script(answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await planned(system)
         on_the_stay = PAIR.model_copy(update={"budgets": [budget([2], at_most=limit(900))]})
         await send(system, changed(on_the_stay), "change-1")
@@ -536,13 +549,104 @@ def changed(
 
 async def test_each_plan_request_is_caused_by_the_request_that_activated_booking(system):
     scripted.script(answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await planned(system)
         on_the_stay = PAIR.model_copy(update={"budgets": [budget([2], at_most=limit(900))]})
         await send(system, changed(on_the_stay), "change-1")
 
     causes = [e.causationid for e in system.broker.published if e.type == "planning.PlanRequested"]
     assert causes == ["request-1", "request-1", "change-1"]
+
+
+# --- the ids of the plan requests: each published under the id recorded for it by the Trip
+
+
+def published_requests(system: System, cause: str) -> list[str]:
+    """The ids of the plan requests published in answer to one event, in order."""
+    return [
+        e.id
+        for e in system.broker.published
+        if e.type == PLAN_REQUESTED and getattr(e, "causationid", None) == cause
+    ]
+
+
+def awaited(trip: Trip) -> list[str]:
+    return [record.awaited.request_id for record in trip.items if record.awaited is not None]
+
+
+async def test_the_requests_of_a_trip_requested_are_published_under_the_ids_it_records(system):
+    async with running(system):
+        await send(system, requested(PAIR), "request-1")
+
+    ids = published_requests(system, "request-1")
+    assert len(set(ids)) == 2 and ids == awaited(await stored(system))
+
+
+async def test_the_requests_of_a_combination_planning_again_are_published_under_the_ids_it_records(  # fmt: skip
+    system,
+):
+    """The stay's offer lapses before the last answer's activation combines: the stay is
+    planned again there, and nothing is proposed."""
+    lapsed = quoted(FOUND[2][0], "h-1", "h-2", valid_until=NOW)
+    async with running(system):
+        last = await planned(system, found={1: FOUND[1], 2: [lapsed]})
+
+    ids = published_requests(system, last)
+    assert len(ids) == 1 and ids == awaited(await stored(system))
+    assert system.of_turn(last) == []
+
+
+async def test_the_requests_of_an_approval_planning_again_are_published_under_the_ids_it_records(  # fmt: skip
+    system, monkeypatch
+):
+    """The option chosen holds the stay's offer, expired by the time of the selection: the
+    stay is planned again in the selection's activation."""
+    expiring = quoted(FOUND[2][0], "h-1", "h-2", valid_until=NOW + timedelta(hours=1))
+    scripted.script(answers(present(CHEAPEST)))
+    async with running(system):
+        last = await planned(system, found={1: FOUND[1], 2: [expiring]})
+        (proposal,) = system.of_turn(last)
+        monkeypatch.setattr(trip_module, "now", lambda: NOW + timedelta(hours=2))
+        selection = OptionSelectionRequested(
+            trip_id=1, customer_id=1, proposal=proposal.proposal, rank=1
+        )
+        await send(system, selection, "selection-1")
+
+    ids = published_requests(system, "selection-1")
+    assert len(ids) == 1 and ids == awaited(await stored(system))
+    assert system.published("selection-1") == ["booking.TripActionRefused", PLAN_REQUESTED]
+
+
+async def test_an_answer_naming_no_request_is_answered_with_nothing_and_its_own_reason(
+    system, caplog
+):
+    """An answer with no `causationid` names no request: nothing is recorded, and the reason
+    says so."""
+    async with running(system):
+        await send(system, requested(PAIR), "request-1")
+        before = await system.journal.state_store.load(1)
+        request = PlanRequested.model_validate(system.broker.of_type(PLAN_REQUESTED)[0].data)
+        answer = PlanProposed(
+            trip_id=request.trip_id,
+            item=request.item,
+            request_id=request.request_id,
+            alternatives=FOUND[1],
+        )
+        with caplog.at_level("INFO", logger="Activator"):
+            await publish_fact(system.broker, PLANNER, answer, id="answer-of-nothing", subject="1")
+            await system.broker.settled()
+
+    assert system.published("answer-of-nothing") == []
+    assert await system.journal.state_store.load(1) != before  # the event handled is recorded
+    assert (await stored(system)).items == read_trip(before).items
+    assert system.journal.created_store.rows == {}
+    assert "answer-of-nothing names no request: it holds no causationid" in caplog.text
+    assert system.broker.failed == [] and system.broker.poisoned == []
+
+
+def read_trip(loaded) -> Trip:
+    document, _ = loaded
+    return eda.read_tolerantly(Trip, document)
 
 
 # --- every cell of the table of how a proposing turn ends, and its variants
@@ -629,7 +733,7 @@ async def test_every_cell_ends_in_exactly_one_event_of_the_turn_with_codes_cause
     system, row, variant
 ):
     cell = CELLS[row]
-    async with booking(system).running():
+    async with running(system):
         cause = await ended(system, cell, VARIANTS[variant](cell))
 
     (event,) = system.of_turn(cause)
@@ -654,7 +758,7 @@ async def test_a_model_answering_with_an_error_and_no_fallback_still_ends_in_cod
     system,
 ):
     scripted.script()  # no rule: every request is refused, as by a provider down
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (proposal,) = system.of_turn(last)
@@ -669,7 +773,7 @@ async def test_a_model_answering_with_an_error_is_answered_by_the_fallback_model
 ):
     monkeypatch.setenv("BOOKING_FALLBACK_MODEL", f"openai/{scripted.FALLBACK}")
     scripted.script(answers(present(CHEAPEST), model=scripted.FALLBACK))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (proposal,) = system.of_turn(last)
@@ -681,7 +785,7 @@ async def test_a_scoping_model_answering_with_an_error_records_the_whole_text_as
     system,
 ):
     scripted.script()
-    async with booking(system).running():
+    async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
 
     plans = requested_plans(system, "request-1")
@@ -702,7 +806,7 @@ async def test_combine_runs_off_the_event_loop_in_a_worker_thread(system, monkey
 
     monkeypatch.setattr(Trip, "combine", recorded)
     scripted.script(answers(present(CHEAPEST)))
-    async with booking(system).running():
+    async with running(system):
         await planned(system)
 
     (thread,) = threads
@@ -711,7 +815,7 @@ async def test_combine_runs_off_the_event_loop_in_a_worker_thread(system, monkey
 
 async def test_a_present_writing_the_codes_otherwise_names_the_same_combination(system):
     scripted.script(answers(present([" 2-01a", "1-01b "])))
-    async with booking(system).running():
+    async with running(system):
         last = await planned(system)
 
     (proposal,) = system.of_turn(last)
@@ -723,7 +827,7 @@ async def test_the_limit_of_model_calls_is_shared_by_the_two_turns_of_an_activat
     """With a limit of five, a merge turn and a proposing turn at their most fail at the sixth
     request, with nothing committed and nothing published, code's own events included."""
     activator = booking(system)
-    async with activator.running():
+    async with running(system, activator):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
         before = await system.journal.state_store.load(1)
         activator._adapter.max_llm_calls = 5
@@ -786,10 +890,7 @@ async def proposed(
         answers(scoped, contains=[SCOPING]), answers(present(fares), contains=[PROPOSING])
     )
     await send(system, requested(requirements, preferences=words), "request-1")
-    last = ""
-    for n, plan_request in enumerate(requested_plans(system, "request-1")):
-        last = f"answer-{n}"
-        await send(system, answered(plan_request, *found[plan_request.item]), last)
+    last = await answer_every(system, found)
     assert len(system.of_turn(last)) == 1
     assert scripted.unanswered() == []
 
@@ -826,7 +927,7 @@ def said_in(record: dict) -> str:
 async def test_a_change_stating_new_words_makes_one_merge_request_when_its_first_call_is_accepted(
     system,
 ):
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(answers(ADD_AISLE, contains=[MERGING]))
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
@@ -845,7 +946,7 @@ async def test_a_change_stating_new_words_makes_one_merge_request_when_its_first
 async def test_the_merge_request_holds_the_built_text_no_events_json_and_every_wish_in_force_by_id(
     system,
 ):
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(answers(ADD_AISLE, contains=[MERGING]))
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
@@ -868,7 +969,7 @@ async def test_the_merge_request_holds_the_built_text_no_events_json_and_every_w
 async def test_a_first_request_never_renders_the_merge_prompt_and_a_change_never_the_scoping_one(
     system,
 ):
-    async with booking(system).running():
+    async with running(system):
         scripted.script(
             answers(QUIET, contains=[SCOPING]), answers(present(CHEAPEST), contains=[PROPOSING])
         )
@@ -887,7 +988,7 @@ async def test_a_first_request_never_renders_the_merge_prompt_and_a_change_never
 async def test_a_refused_merge_returns_its_reason_to_the_model_and_the_corrected_call_is_accepted(
     system,
 ):
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(
             answers(merge(withdrawn=["w9"]), contains=[MERGING]),
@@ -905,7 +1006,7 @@ async def test_a_refused_merge_returns_its_reason_to_the_model_and_the_corrected
 async def test_a_third_refused_merge_ends_the_turn_in_codes_fallback(system):
     """The new words become one wish of every party, judged across the trip, and every item is
     planned again with it."""
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(REFUSED_MERGE)
         await send(system, changed(PAIR_WITH_WISHES, words=f"  {AISLE} "), "change-1")
@@ -924,7 +1025,7 @@ async def test_new_words_a_merge_turn_and_a_proposing_turn_at_their_most_stay_wi
     """New words stating no wish: two refused merges, then a third call naming nothing, so no
     item is planned again; then three refused presents, and code's proposal. Six requests, the
     limit given where the agent is attached, one event of the turn, and no failed activation."""
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(
             answers(merge(withdrawn=["w9"]), times=2, contains=[MERGING]),
@@ -947,7 +1048,7 @@ async def test_both_turns_at_their_most_end_by_codes_rule_within_the_limit_of_si
     new, and code's fallback leaves every brief as it was. Six requests, the limit given where
     the agent is attached, and still one event of the turn and no failed activation. A request
     added to either turn fails this test."""
-    async with booking(system).running():
+    async with running(system):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
         scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, contains=[PROPOSING]))
         await send(system, changed(SWAPPED), "change-1")
@@ -973,7 +1074,7 @@ async def test_a_merge_ending_unanswered_on_items_changed_warns_of_the_items_lef
 ):
     """The parties swap their tickets and the model never answers: each wish stays where it
     was, so the log names the items whose wishes were not placed again."""
-    async with booking(system).running():
+    async with running(system):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
         scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, contains=[PROPOSING]))
         with caplog.at_level(logging.WARNING, logger="BookingAgent"):
@@ -989,7 +1090,7 @@ async def test_a_merge_ending_unanswered_on_items_changed_warns_of_the_items_lef
 async def test_a_merge_ending_unanswered_with_no_item_new_or_changed_warns_of_nothing(
     system, caplog
 ):
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(REFUSED_MERGE)
         with caplog.at_level(logging.WARNING, logger="BookingAgent"):
@@ -1001,7 +1102,7 @@ async def test_a_merge_ending_unanswered_with_no_item_new_or_changed_warns_of_no
 
 async def test_a_party_leaving_with_no_new_words_asks_no_model_before_its_plan_requests(system):
     """Code removes Anna from the structure; no merge is due."""
-    async with booking(system).running():
+    async with running(system):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
         scripted.script()
         without_anna = trip_of(flights(2, [P(DAVID)], J(10), J(14)), stay(3, [P(DAVID)], 10, 14))
@@ -1020,7 +1121,7 @@ async def test_a_raised_limit_on_one_item_of_a_trip_with_wishes_asks_no_model_an
 ):
     """Act 2's change on the Trip: wishes on items in force, and the limit on the stay raised."""
     on_the_stay = PAIR.model_copy(update={"budgets": [budget([2], at_most=limit(900, False))]})
-    async with booking(system).running():
+    async with running(system):
         await proposed(system, on_the_stay)
         scripted.script()
         raised = on_the_stay.model_copy(
@@ -1044,7 +1145,7 @@ async def test_an_item_added_is_shown_to_the_merge_and_each_wish_on_items_says_w
         update={"items": [*PAIR_WITH_WISHES.items, flights(3, [P(ANNA)], J(20))]}
     )
     placed = merge(changed=[restated("w1", {1: False, 2: True, 3: False})])
-    async with booking(system).running():
+    async with running(system):
         await proposed(system)
         scripted.script(answers(placed, contains=[MERGING, "The items new or changed are item 3:"]))
         await send(system, changed(added), "change-1")

@@ -1,7 +1,7 @@
 """The Planner agent: a LangGraph graph, as its developer built it.
 
 Nothing here names an event or a broker. The events consumed and produced by the graph are
-declared where it is hosted, in `app.py`.
+declared in `wiring.py`, and attached where it is hosted, in `app.py`.
 """
 
 from agentic_eda.hydration import hydration
