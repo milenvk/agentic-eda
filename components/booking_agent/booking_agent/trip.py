@@ -39,7 +39,7 @@ from typing import Literal, get_args
 
 from agentic_eda.contracts import binding_of
 from agentic_eda.state import Refused
-from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr
+from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr, computed_field
 from travel_agency.events.booking import (
     ClarificationRequested,
     ItineraryApproved,
@@ -402,7 +402,6 @@ class Trip(BaseModel):
     customer_id: int | None = Field(
         default=None, description="Null on the blank trip of a refused request."
     )
-    status: Status = "new"
     revisions: list[RequirementsRevision] = []
     requirements_revision: int | None = Field(
         default=None, description="The number of the revision in force: a pointer."
@@ -489,8 +488,12 @@ class Trip(BaseModel):
                     found.append(said)
         return found
 
-    def status_due(self) -> Status:
-        """The status called for by what the Trip holds, in this order of precedence."""
+    @computed_field
+    @property
+    def status(self) -> Status:
+        """The status following from what the Trip holds, in this order of precedence. Written
+        into the Trip's document with its fields; a status stored in a document is ignored when
+        the document is loaded, and the status is computed again."""
         if self.accepted is not None:
             accepted = self.proposals[self.accepted.proposal - 1]
             if accepted.requirements_revision == self.requirements_revision:
@@ -724,7 +727,6 @@ class Trip(BaseModel):
                 )
             )
         self.replanned_for_lapse = self.replanned_for_lapse or lapse
-        self._settle()
         return made
 
     def record_answer(self, answer: PlanProposed) -> Plan | None:
@@ -739,7 +741,6 @@ class Trip(BaseModel):
         brief = record.awaited.brief
         record.plan = RecordedPlan(request_id=answer.request_id, brief=brief)
         record.awaited = None
-        self._settle()
         return Plan(
             trip_id=self.trip_id,
             item=answer.item,
@@ -846,7 +847,7 @@ class Trip(BaseModel):
         self._no_turn_of_the_wishes_open()
         if self.awaiting:
             raise RuntimeError("an answer is awaited: the trip waits for it before combining")
-        if self.status_due() == "approved":
+        if self.status == "approved":
             raise RuntimeError("the trip is approved: nothing is combined")
         at = now()
         again = self._planning(plans, None, None, at)
@@ -1037,7 +1038,6 @@ class Trip(BaseModel):
             proposal=request.proposal, rank=option.rank, picks=list(option.picks)
         )
         self.clarification = None
-        self._settle()
         return [
             ItineraryApproved(
                 trip_id=self.trip_id,
@@ -1265,7 +1265,7 @@ class Trip(BaseModel):
 
     def _earlier_picks(self) -> list[Pick]:
         """On a reopened trip, the picks of the earlier choice for the open items in force."""
-        if self.accepted is None or self.status_due() == "approved":
+        if self.accepted is None or self.status == "approved":
             return []
         open_items = self.open_items()
         return [pick for pick in self.accepted.picks if pick.item in open_items]
@@ -1344,7 +1344,6 @@ class Trip(BaseModel):
         )
         self.clarification = None
         self._proposing = None
-        self._settle()
         number = len(self.proposals)
         return ProposalReady(
             trip_id=self.trip_id,
@@ -1373,7 +1372,6 @@ class Trip(BaseModel):
             suggestions=named,
         )
         self._proposing = None
-        self._settle()
         return ClarificationRequested(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -1428,7 +1426,7 @@ class Trip(BaseModel):
     ) -> TripActionRefused | None:
         """The guard of a selection and of a rejection, after the refusal of another customer at
         their entry (`customers_request`): an approved trip."""
-        if self.status_due() == "approved":
+        if self.status == "approved":
             return self._refused(request, f"trip {self.reference} is approved")
         return None
 
@@ -1481,7 +1479,6 @@ class Trip(BaseModel):
         )
         self.revisions.append(revision)
         self.requirements_revision = revision.number
-        self._settle()
 
     def _read(self, wish: ReadWish) -> Wish:
         """A wish read by the model, under the next id never used in the trip."""
@@ -1597,9 +1594,6 @@ class Trip(BaseModel):
             reason=reason,
             request_type=binding_of(request).type,
         )
-
-    def _settle(self) -> None:
-        self.status = self.status_due()
 
 
 def lapsed(plan: Plan, at: datetime) -> bool:

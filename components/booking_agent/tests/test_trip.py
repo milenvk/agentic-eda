@@ -126,7 +126,6 @@ def approved(trip: Trip, plans: list[Plan]) -> Trip:
         )
     )
     trip.accepted = AcceptedOption(proposal=1, rank=1, picks=picks)
-    trip.status = trip.status_due()
     assert trip.status == "approved"
     return trip
 
@@ -179,6 +178,8 @@ def test_each_plan_request_is_numbered_by_the_trip():
 
 
 def test_the_trip_is_saved_and_loaded_as_one_document():
+    """The document holds the computed status for its readers; a load ignores the stored one
+    and computes it again from what the document holds."""
     trip, _ = opened(SHARED, [for_items("a quiet hotel", 3)])
     document = trip.model_dump(mode="json")
     assert set(document) == {
@@ -196,8 +197,10 @@ def test_the_trip_is_saved_and_loaded_as_one_document():
         "clarification",
         "accepted",
     }
-    assert document["schema_version"] == 1
-    assert Trip.model_validate(document) == trip
+    assert document["schema_version"] == 1 and document["status"] == trip.status == "planning"
+    document["status"] = "approved"
+    loaded = Trip.model_validate(document)
+    assert loaded == trip and loaded.status == "planning"
 
 
 def test_a_revision_holds_the_request_time_its_reason_and_its_wishes():
@@ -264,12 +267,13 @@ def test_planning_asks_the_one_function_which_items_are_open(monkeypatch):
 
 
 def test_the_status_is_one_function_of_what_the_trip_holds():
+    """The status follows from what the Trip holds as it changes, with no operation called."""
     trip = Trip(trip_id=1)
-    assert trip.status_due() == "new"
+    assert trip.status == "new"
     trip, requests = opened(PAIR)
-    assert trip.status_due() == "planning"
+    assert trip.status == "planning"
     plans = answer_all(trip, requests)
-    assert trip.status_due() == "new"  # nothing awaited, no outcome yet: combining follows
+    assert trip.status == "new"  # nothing awaited, no outcome yet: combining follows
     trip.clarification = Clarification(
         requirements_revision=1,
         cause="dates do not meet",
@@ -277,17 +281,23 @@ def test_the_status_is_one_function_of_what_the_trip_holds():
         question="Another day?",
         suggestions=[],
     )
-    assert trip.status_due() == "awaiting clarification"
+    assert trip.status == "awaiting clarification"
     trip.clarification = None
     approved(trip, plans)
     trip.accepted = None
-    assert trip.status_due() == "proposed"
+    assert trip.status == "proposed"
     trip.accepted = AcceptedOption(proposal=1, rank=1, picks=trip.proposals[0].options[0].picks)
-    assert trip.status_due() == "approved"
+    assert trip.status == "approved"
     trip.clarification = Clarification(
         requirements_revision=1, cause="dates do not meet", items=[1], question="?", suggestions=[]
     )
-    assert trip.status_due() == "approved"  # approved comes first
+    assert trip.status == "approved"  # approved comes first
+
+
+def test_the_status_is_computed_and_never_assigned():
+    assert "status" in Trip.model_computed_fields and "status" not in Trip.model_fields
+    trip, _ = opened(PAIR)
+    assert trip.status == "planning"
 
 
 def test_the_status_left_by_each_event_of_these_operations():
@@ -804,7 +814,7 @@ def test_a_change_and_a_change_back_on_an_approved_trip_leave_it_reopened():
     changing(trip, priced)
     assert trip.request_planning(plans) == []
     assert trip.requirements == priced and trip.requirements_revision == 3
-    assert trip.status_due() != "approved"
+    assert trip.status != "approved"
 
 
 def test_a_change_on_a_trip_never_opened_is_refused():

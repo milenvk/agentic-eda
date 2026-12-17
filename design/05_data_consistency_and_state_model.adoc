@@ -732,9 +732,9 @@ moving the system keeps the guarantee by construction.
   (flights of one or more journeys, bought as one ticket or as several, or a stay; an activity and a car are named here and added to
   the contract when something can plan them), each for some of the trip's parties. The same
   model serves a party of one and several parties who gather, travel together, and
-  disperse. The Trip holds the parts below and a status, set by its operations: through ch 3
-  `new`, `planning`, `proposed`, `awaiting clarification`, or `approved` (The Trip's status,
-  below); the trip reference is no stored field: it
+  disperse. The Trip holds the parts below, and its status is computed from them and set by
+  no operation: through ch 3 `new`, `planning`, `proposed`, `awaiting clarification`, or
+  `approved` (The Trip's status, below); the trip reference is no stored field: it
   is a function of the trip's id (`01_system_overview.adoc`, Identifiers). Later chapters add
   the Traveler entities, the Reservation entities (kept on the item's record, several over
   time and at most one active: Open items and reserved items, below), the statuses
@@ -1013,9 +1013,10 @@ Four rules hold for every activation:
 
 ==== The Trip's status
 
-The Trip's status is a stored field of the Trip, kept in its document like every other field
-(the store knows none of them, `04_implementation_design.adoc`), and read by `TripsView`, by
-the logs, and by later chapters.
+The Trip's status is computed from what the Trip holds and written into its document with
+the other fields (the store knows none of them, `04_implementation_design.adoc`), where
+`TripsView`, the logs, and later chapters read it. No operation assigns it, and a loaded
+Trip computes it again from the document's other fields.
 Through chapter 3 it takes five values.
 
 [cols="1,4", options="header"]
@@ -1046,8 +1047,8 @@ The status always equals this function of what the Trip holds, in this order of 
 number, never an equal content, so a change and a change back leave the trip reopened); else
 `planning` when any request is awaited; else
 `awaiting clarification` or `proposed` by the latest outcome for the requirements in force;
-else `new`. Every operation changing what the Trip holds sets the status accordingly, in the
-same commit (the column Status of the table below). The guards read what the Trip holds, and
+else `new`. The status follows from what an operation leaves, in the same commit (the column
+Status of the table below). The guards read what the Trip holds, and
 the status says the same more plainly: a selection or a rejection on an `approved` trip is
 refused, a change there is accepted and reopens the trip (Open items and reserved items,
 below), and a rejection is refused while the trip is `planning`. No status stands for a plan
@@ -1116,7 +1117,7 @@ it.
   read, plus one) and records the list on the requirements revision in force. It publishes
   nothing of its own: the activation's code composes `booking.TripCreated` with the list and
   goes on to `request_planning`.
-| Set by the calling operation.
+| As the calling operation leaves it.
 
 | `merge(added, changed, withdrawn)`
 | the model, on a change where the merge is due
@@ -1141,7 +1142,7 @@ it.
   no item is new or changed. Records the list on the requirements revision in force. It
   publishes nothing of its own: the activation's code composes `booking.TripChanged` with the
   list and goes on to `request_planning`.
-| Set by the calling operation.
+| As the calling operation leaves it.
 
 | `request_planning(plans, reason)`
 | `open`, `change`, `reject`, `approve` (a selection refused for expired offers), and

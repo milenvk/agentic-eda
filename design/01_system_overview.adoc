@@ -245,8 +245,9 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options and its suggestions; the open question, asked
   and followed by no proposal or approval since; the accepted option and a copy of its picks;
-  its status, stored and set by its operations (through ch 3 new, planning, proposed,
-  awaiting clarification, or approved; from later chapters also awaiting policy
+  its status, computed from what the Trip holds, written into its document, and set by no
+  operation (through ch 3 new, planning, proposed, awaiting clarification, or approved; from
+  later chapters also awaiting policy
   approval, reserving, reserved, confirmed, cancelled, and the two statuses open to the
   customer named in ch 7 and ch 9); from later chapters its Traveler entities, its Reservation entities (kept on the record of their item, several over time and at most one
   active: the alternative reserved, supplier reference, status pending, hold, confirmed, cancelled, or failed, hold
