@@ -442,7 +442,9 @@ def translated(hard=(), soft=(), order=(), does_not_matter=()) -> Translation:
 
 
 class FakeModel:
-    """Answers each prompt as arranged by a test, and records each prompt and its variables."""
+    """Answers each prompt as arranged by a test, and records each prompt and its variables.
+    A translation is read through the answer's class, as `ask` reads the model's answer, so
+    one arranged as the model's raw answer is refused where it does not fit."""
 
     def __init__(self) -> None:
         self.asked: list[tuple[str, dict]] = []
@@ -459,13 +461,13 @@ class FakeModel:
         if name in self.failing:
             raise Exception("litellm.InternalServerError: every model of the chain failed")
         if name == "translate_flights":
-            return self.translation
+            return answer.model_validate(self.translation)
         if name == "rank_flights":
             return Ranking(
                 order=[chosen(variables["lines"], pick) for pick in self.rank(variables["lines"])]
             )
         if name == "translate_stays":
-            return self.stays_translation
+            return answer.model_validate(self.stays_translation)
         if name == "rank_stays":
             return Ranking(
                 order=[

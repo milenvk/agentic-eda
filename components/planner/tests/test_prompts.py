@@ -9,6 +9,7 @@ from string import Formatter
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from planner import prompts
 from planner.ranking import Ranking
@@ -96,6 +97,24 @@ async def test_a_call_asks_for_a_typed_answer_and_reads_it(calls):
         {"role": "user", "content": prompts.render("translate_flights", **VARIABLES)}
     ]
     assert "nonstop only" in call["messages"][0]["content"]
+
+
+async def test_an_answer_not_fitting_its_class_raises_after_one_call(calls, monkeypatch):
+    """An importance outside high, normal, and low: the answer is refused as a whole, and the
+    model is not asked again (a retry is of a call that raises, not of an answer)."""
+    soft = '"soft": [{"text": "nonstop", "importance": "urgent", "predicate": null}]'
+    answer = ANSWER.replace('"soft": []', soft)
+
+    async def acompletion(**arguments):
+        calls.append(arguments)
+        message = SimpleNamespace(content=answer)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(prompts.litellm, "acompletion", acompletion)
+
+    with pytest.raises(ValidationError, match="importance"):
+        await ask("translate_flights", Translation, **VARIABLES)
+    assert len(calls) == 1
 
 
 async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unless_one_is_set(

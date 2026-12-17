@@ -1,9 +1,11 @@
 """The translation: the parties' wishes as four lists for code to run, and their reading.
 
 The model writes the hard predicates, the soft requirements, the parties' own ordering
-as order keys, and what they say does not matter. Every value is text; code parses it by the
-field's type and checks every predicate and key against the schema. One not fitting is
-dropped and counted, never repaired.
+as order keys, and what they say does not matter. A soft requirement's importance is one of
+high, normal, and low, held to them by the answer's class: an answer holding any other is
+refused as a whole. Every other value is text; code parses it by the field's type and checks
+every predicate and key against the schema. One not fitting is dropped and counted, never
+repaired.
 
 The price range placed on the item is not the model's to write: code writes one predicate on
 the item's total for each end of it, in the translation's form, a firm end among the hard
@@ -13,7 +15,7 @@ is special to it.
 
 from collections import Counter
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel
 from pydantic import Field as Described
@@ -22,7 +24,7 @@ from travel_agency.events.planning import PriceRange
 
 from .fields import OPS, Field, Schema, parse, show
 
-IMPORTANCE = ("high", "normal", "low")
+Importance = Literal["high", "normal", "low"]
 DIRECTIONS = ("lower", "higher")
 
 
@@ -50,7 +52,7 @@ class SoftText(BaseModel):
     """A requirement weighed later, as written by the model."""
 
     text: str = Described(description="The requirement, short, in the parties' sense.")
-    importance: str = Described(description="high, normal, or low.")
+    importance: Importance = Described(description="high, normal, or low.")
     predicate: PredicateText | None = Described(
         description="The requirement as a test of one field. Null when no field expresses it."
     )
@@ -104,9 +106,8 @@ INVALID = frozenset(
         "does_not_matter outside_the_vocabulary",
     }
 )
-# A soft requirement of unknown importance (kept, as normal), and an empty soft requirement
-# (nothing written to fit or not)
-NOT_INVALID = frozenset({"soft unknown_importance", "soft empty"})
+# An empty soft requirement (nothing written to fit or not)
+NOT_INVALID = frozenset({"soft empty"})
 
 
 @dataclass(frozen=True, eq=False)
@@ -161,7 +162,7 @@ class Predicate:
 @dataclass(frozen=True, eq=False)
 class Soft:
     text: str
-    importance: str  # high, normal, or low
+    importance: Importance
     predicate: Predicate | None
 
     def words(self) -> str:
@@ -317,7 +318,6 @@ def _predicate(
 
 
 def _soft(written: SoftText, schema: Schema, dropped: Counter) -> Soft | None:
-    importance = written.importance.strip().lower()
     predicate = None
     if written.predicate is not None:
         predicate = _predicate(written.predicate, schema, dropped, "soft")
@@ -325,10 +325,7 @@ def _soft(written: SoftText, schema: Schema, dropped: Counter) -> Soft | None:
     if not text and predicate is None:
         dropped["soft empty"] += 1
         return None
-    if importance not in IMPORTANCE:
-        dropped["soft unknown_importance"] += 1
-        importance = "normal"
-    return Soft(text, importance, predicate)
+    return Soft(text, written.importance, predicate)
 
 
 def _key(written: KeyText, schema: Schema, dropped: Counter) -> OrderKey | None:
