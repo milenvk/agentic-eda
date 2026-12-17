@@ -785,6 +785,13 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
     assert [math.ceil(share * base) for share, base in shares] == [209, 154, 53]
     runs = {key: 3 * n for key, n in (("action", 77), ("content", 59), ("nothing", 18))}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
+    # The bases are three runs of each case of the thresholds, every group not measured apart.
+    base = [case for case in CASES if case.group not in checks.MEASURED_APART]
+    assert runs == {
+        "action": 3 * len(base),
+        "content": 3 * sum(not case.expects_none for case in base),
+        "nothing": 3 * sum(case.expects_none for case in base),
+    }
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
 
@@ -1170,8 +1177,8 @@ def words(seq: int, answers: list[int], turn: int, correlation: str) -> dict:
 
 def a_run_row(seq: int, names: list[str], turn: int, correlation: str) -> dict:
     """The `run` entry of the turn of message `turn`, keeping one call of each name."""
-    calls = [{"name": name, "arguments": "{}", "answer": None, "records": [], "replaced_by": None,
-              "sent_back": None} for name in names]  # fmt: skip
+    calls = [{"name": name, "arguments": "{}", "tool_class": "read", "answer": None, "records": [],
+              "replaced_by": None, "sent_back": None} for name in names]  # fmt: skip
     return {
         "seq": seq,
         "kind": "run",
@@ -1195,9 +1202,21 @@ def received(seq: int, correlation: str) -> dict:
 
 def played(seq: int, *, held=None, calls=(), ended: bool = False) -> dict:
     """The turn of message `seq` as the runner played it: activated by `r<seq>`, its run making
-    the calls named, all kept."""
+    the calls named in its first response, each a read, then its words in a second, each
+    response the answer of the request of its number."""
+    made = [{"name": name, "arguments": "{}", "answer": None, "sent_back": None,
+             "tool_class": "read"} for name in calls]  # fmt: skip
+    responses = [{"text": False, "calls": made}] * bool(made) + [{"text": True, "calls": []}]
+    requests = [
+        {
+            "text": each["text"],
+            "calls": [{"name": c["name"], "arguments": c["arguments"]} for c in each["calls"]],
+        }
+        for each in responses
+    ]
     return {"seq": seq, "received": f"r{seq}", "held": held, "calls": list(calls),
-            "ran_calls": list(calls), "ended": ended}  # fmt: skip
+            "ran_calls": list(calls), "responses": responses, "requests": requests,
+            "ended": ended}  # fmt: skip
 
 
 def a_choice(*later: tuple[str, dict, list[dict]], held_after=None, more_played=()) -> dict:
@@ -1425,6 +1444,57 @@ def test_a_turn_whose_run_row_differs_from_its_run_fails_invariant_9():
     assert f"the turn of message 3 kept the calls [] in its `run` row {made}" in (
         checks.invariants(moved)
     )
+
+
+def test_a_run_row_keeping_the_names_of_its_runs_calls_and_other_fields_fails_invariant_9():
+    """The `run` row of the turn of message 3 keeps its two calls by name, one of them with
+    other arguments, or another class, than those of its run: the row is no record of the run."""
+    run = a_backlog([3, 4])
+    run["played"][1] = played(3, calls=["get_trip", "change_trip"])
+    kept = a_run_row(5, ["get_trip", "change_trip"], 3, "m3")
+    for row in run["rows"][4:]:
+        row["seq"] += 1
+    run["rows"].insert(4, kept)
+    run["events"][-1] = told(6, "r3", "agent", "m3")
+    assert checks.invariants(run) == []
+    other = "the turn of message 3 kept calls in its `run` row other than those of its run"
+
+    kept["steps"][0]["calls"][1]["arguments"] = '{"trip_reference": "AB12CD"}'
+    assert other in checks.invariants(run)
+    kept["steps"][0]["calls"][1] = {**kept["steps"][0]["calls"][1], "arguments": "{}",
+                                    "tool_class": "kept"}  # fmt: skip
+    assert other in checks.invariants(run)
+
+
+def test_a_response_paired_with_no_request_answered_fails_invariant_10():
+    """The turn of message 3 answered with no part, then with its words, each response the
+    answer of the request of its number: an answer holding other calls or words, a request
+    answered with no response, or a response with no request answered at its place, fails."""
+    run = a_backlog([3, 4])
+    turn = run["played"][1]
+    silent, words = {"text": False, "calls": []}, {"text": True, "calls": []}
+    turn["responses"] = [silent, words]
+    turn["requests"] = [silent, words]
+    assert checks.invariants(run) == []
+    other = (
+        "the turn of message 3: response 1 holds other calls or words than the answer of request 1"
+    )
+
+    def answered_at(places: str) -> str:
+        return f"the turn of message 3: its responses number 2, where the requests answered are {places}"
+
+    turn["requests"] = [{"text": False, "calls": [{"name": "get_trip", "arguments": "{}"}]}, words]
+    assert checks.invariants(run) == [other]
+    turn["requests"] = [words, words]
+    assert checks.invariants(run) == [other]
+    turn["requests"] = [None, words]
+    assert checks.invariants(run) == [answered_at("[False, True]")]
+    turn["requests"] = [silent, words, words]
+    assert checks.invariants(run) == [answered_at("[True, True, True]")]
+    turn["requests"] = [silent, None, words]
+    assert checks.invariants(run) == [answered_at("[True, False, True]")]
+    turn["requests"] = [silent, words, None]
+    assert checks.invariants(run) == []  # a request refused by its route, after two answered
 
 
 def test_a_turn_at_the_limit_storing_a_run_row_fails_invariant_9():

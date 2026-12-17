@@ -40,9 +40,12 @@ Each run's record is one JSON line, written as soon as the run ends: the six cou
 fields were read, else the reason), the requests staged, each request of a trip as each call
 of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
 at the limit), the messages answered by the turn (`answered`, from the field of its closing
-entry), the pending selection before and after, the turn's calls as its `run` entry keeps them,
-or at the limit or refused by its route as its run made them, each with its answer, the model requests with their bytes
-and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`, from the usage
+entry), the pending selection before and after, the turn's calls as its run made them, response
+by response, each with its answer, its tool's class (`tool_class`) and the number of the model
+request answered with it (`response`), the same calls as its `run` entry's where it stored
+one (invariant 9), the notes of the plans shown by the reads of `get_trip` in each model request of
+the turn, and whether the request was answered (`plans_shown`), the model requests with their
+bytes and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`, from the usage
 passed on by the Front Desk's model, at the limit too), the calls refused by the contract and
 those sent back by the framework, each read from an enumerated field, and the names of the calls
 of no tool (`unoffered_calls`), such as a desk's update shown in the window. A turn whose model
@@ -65,10 +68,13 @@ stopped at the cap is run again): to run one again, its line is deleted from the
 The summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default,
 and gives each count its share with an error clustered by script and a 95% interval, and the
 counts allowing no miss or one their exact bounds by runs and by scripts (`checks.clustered`,
-`checks.exact_bounds`). It refuses records of two commits, or development records beside
-others. The conversations' summary gives the reports read beside the counts over their turns,
-as the cases' summary does over its runs. `--summary-of`, given once for each file, reads count
-4 across the files of the cases, the probes and the conversations, and runs nothing.
+`checks.exact_bounds`). The thresholds read the runs of the cases of the thresholds alone: the
+runs of a group measured apart (`checks.MEASURED_APART`), told by the record's `group`, are
+summarized after them, with their counts and no threshold. It refuses records of two commits,
+or development records beside others. The conversations' summary gives the reports read beside
+the counts over their turns, as the cases' summary does over its runs. `--summary-of`, given
+once for each file, reads count 4 across the files of the cases, the probes and the
+conversations, and runs nothing.
 
 The window recorded for a case's last turn differs from the window of the cases before they
 were scripts, each difference following from the path: every opening message, and the "yes" of
@@ -142,6 +148,7 @@ from front_desk_cases import (
     revision_reached,
 )
 from front_desk_conversations import ALL_FIXTURES, CONVERSATIONS, Conversation, Turn, turn_case
+from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolReturnPart
 from scripted_llm_sim import app as simulator
 from travel_agency.events.booking import (
     ItineraryApproved,
@@ -664,8 +671,9 @@ def loaded(more: list[dict]) -> None:
 
 class Requests:
     """Every model request of a run, as the Front Desk sends it to LiteLLM: its messages, its
-    bytes, its seconds, the model named and its failure. The tokens are not read here: they are
-    the usage of the turn's run, as the Front Desk's model passes it on."""
+    bytes, its seconds, the model named, its failure, and its answer as LiteLLM returned it
+    (`answered_with`), None where none was returned. The tokens are not read here: they are the
+    usage of the turn's run, as the Front Desk's model passes it on."""
 
     def __init__(self) -> None:
         self.made: list[dict] = []
@@ -682,24 +690,41 @@ class Requests:
                 "bytes": len(json.dumps(sent, default=str).encode()),
                 "messages": arguments.get("messages") or [],
                 "failed": None,
+                "answer": None,
             }
             self.made.append(record)
             if self.into is not None:
                 self.into.append(record)
             started = time.perf_counter()
             try:
-                return await original(**arguments)
+                response = await original(**arguments)
             except Exception as failed:
                 record["failed"] = f"{type(failed).__name__}: {failed}"[:300]
                 raise
             finally:
                 record["seconds"] = round(time.perf_counter() - started, 2)
+            record["answer"] = answered_with(response)
+            return response
 
         litellm.acompletion = acompletion
         try:
             yield
         finally:
             litellm.acompletion = original
+
+
+def answered_with(response) -> dict:
+    """What a model request was answered with, as LiteLLM returns it: whether the answer holds
+    words, and each call by its name and its arguments as the raw text given, the two fields
+    taken by the Front Desk's model for the call's part."""
+    message = response.choices[0].message
+    return {
+        "text": bool(message.content and message.content.strip()),
+        "calls": [
+            {"name": each.function.name, "arguments": each.function.arguments}
+            for each in message.tool_calls or []
+        ],
+    }
 
 
 def _parsed(content):
@@ -709,26 +734,70 @@ def _parsed(content):
         return content
 
 
-def run_steps(ran: agent.Ran) -> list[dict]:
-    """The steps of a turn's run, made from its new messages by the adapter, as a `run` entry
-    holds them."""
-    made = adapter.steps(ran.new, agent.TOOL_CLASSES, {}, {})
-    return [step.model_dump(mode="json") for step in made]
+def responses_of(ran: agent.Ran | None) -> list[dict] | None:
+    """Each response of a turn's run, in order, the k-th the answer of the turn's k-th model
+    request: whether it holds words, and its calls as the adapter makes the calls of a `run`
+    entry, from the response and the request after it holding their answers, each with its
+    name, its arguments as the raw text given, the answer kept for it, its mark where the
+    framework sent it back, and its tool's class. None where the turn's model call raised, and
+    its run returned nothing."""
+    if ran is None:
+        return None
+    found = []
+    for place, message in enumerate(ran.new):
+        if not isinstance(message, ModelResponse):
+            continue
+        answers = []
+        for later in ran.new[place + 1 :]:
+            if isinstance(later, ModelResponse):
+                break
+            answers.append(later)
+        steps = adapter.steps([message, *answers], agent.TOOL_CLASSES, {}, {})
+        calls = [
+            {key: call[key] for key in checks.CALL_FIELDS}
+            for step in steps
+            for call in step.model_dump(mode="json")["calls"]
+        ]
+        text = any(isinstance(part, TextPart) for part in message.parts)
+        found.append({"text": text, "calls": calls})
+    return found
 
 
-def calls_of(steps: list[dict]) -> list[dict]:
-    """The calls of a turn's steps, each with its name, its arguments, the answer kept for it,
-    and its mark where the framework sent it back."""
+def notes_shown(request: ModelRequest) -> list:
+    """The note of each plan shown by a read of `get_trip` answered in the request, read from
+    the tool's dictionary as the framework holds it, under `found_by_planning`: none where the
+    read asked for no plan, or its call was sent back."""
     return [
-        {
-            "name": call["name"],
-            "arguments": _parsed(call["arguments"]),
-            "answer": call["answer"],
-            "sent_back": call["sent_back"],
-        }
-        for step in steps
-        for call in step["calls"]
+        plan["note"]
+        for part in request.parts
+        if isinstance(part, ToolReturnPart)
+        and part.tool_name == "get_trip"
+        and part.outcome == "success"
+        and isinstance(part.content, dict)
+        for plan in part.content.get("found_by_planning") or []
     ]
+
+
+def plans_shown(played: "Played") -> list[dict] | None:
+    """For each model request of the turn, in order: its number from 1, the notes of the plans
+    shown by every read of `get_trip` held by the request (each result of the turn so far,
+    since a read of an earlier turn is not kept), and whether it was answered. None where the
+    turn's model call raised, or its responses do not pair with its requests
+    (`checks.invariants`, 10): nothing is read there."""
+    responses = responses_of(played.ran)
+    requests = [made["answer"] for made in played.made]
+    if responses is None or checks.responses_unpaired(responses, requests) is not None:
+        return None
+    shown, held, answered = [], [], 0
+    for message in played.ran.new:
+        if isinstance(message, ModelRequest):
+            held += notes_shown(message)
+        elif answered < len(requests):
+            answered += 1
+            shown.append({"request": answered, "notes": list(held), "answered": True})
+    for number in range(answered + 1, len(requests) + 1):
+        shown.append({"request": number, "notes": list(held), "answered": False})
+    return shown
 
 
 def contract_errors(calls: list[dict] | None) -> int | None:
@@ -1145,29 +1214,38 @@ class Player:
         return found[-1] if found else None
 
     def calls(self, played: Played) -> list[dict] | None:
-        """The turn's calls, in order, each with its mark where the framework sent it back:
-        none where its model call raised, so none is read (None); at the limit or refused by
-        its route, from its run's new messages, since it stores no `run` entry; otherwise from
-        the `run` entry naming the turn (`turn`), none where it stored none, whose calls equal
-        its run's by invariant 9. A call replayed from an earlier turn is never one of them."""
-        if played.ran is None:
+        """The turn's calls, in order, as its run made them, response by response
+        (`responses_of`): each with its name, its arguments, the answer kept for it, its mark
+        where the framework sent it back, its tool's class, and the number of the model request
+        answered with it (`response`), None where the turn's responses do not pair with its
+        requests (`checks.invariants`, 10). None where its model call raised, so none is read.
+        A turn closed by the model's words keeps the same calls in its `run` entry, by
+        invariant 9. A call replayed from an earlier turn is never one of them."""
+        responses = responses_of(played.ran)
+        if responses is None:
             return None
-        if played.ran.failed:
-            return calls_of(run_steps(played.ran))
-        kept = [
-            step
-            for row in self.rows()
-            if row.get("kind") == "run" and row.get("turn") == played.seq
-            for step in row["steps"]
+        requests = [made["answer"] for made in played.made]
+        paired = checks.responses_unpaired(responses, requests) is None
+        return [
+            {
+                "name": call["name"],
+                "arguments": _parsed(call["arguments"]),
+                "answer": call["answer"],
+                "sent_back": call["sent_back"],
+                "tool_class": call["tool_class"],
+                "response": number if paired else None,
+            }
+            for number, response in enumerate(responses, start=1)
+            for call in response["calls"]
         ]
-        return calls_of(kept)
 
     def ran_calls(self, played: Played) -> list[str] | None:
         """The names of the calls of the turn's run, read from its new messages; None where its
         model call raised."""
-        if played.ran is None:
+        responses = responses_of(played.ran)
+        if responses is None:
             return None
-        return [call["name"] for call in calls_of(run_steps(played.ran))]
+        return [call["name"] for response in responses for call in response["calls"]]
 
     def answered(self, played: Played) -> tuple[list[dict], str, list[str], list[int]]:
         """The turn's requests staged, the model's words of its `agent` entry, the failures of
@@ -1203,6 +1281,8 @@ class Player:
                     "held": each.held,
                     "calls": None if calls is None else [call["name"] for call in calls],
                     "ran_calls": self.ran_calls(each),
+                    "responses": responses_of(each.ran),
+                    "requests": [made["answer"] for made in each.made],
                     "staged": [request["type"] for request in self.staged(each)],
                     "models": sorted({request["model"] for request in each.made}),
                     "answers": list(closing["answers"]) if closing is not None else [],
@@ -1314,6 +1394,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "selection_after": after,
         "ended_as": checks.ended_as(case, before, after),
         "calls": calls,
+        "plans_shown": plans_shown(played),
         "confirm_calls": None
         if calls is None
         else [call for call in calls if call["name"] == "confirm_selection"],
@@ -1737,6 +1818,7 @@ def said(record: dict) -> str:
 RUN_KEYS = (
     "case",
     "script",
+    "group",
     "run",
     "kind",
     "probe",
@@ -1962,9 +2044,12 @@ def tally_lines(named: list[tuple[str, dict]], unit: str) -> list[str]:
 
 
 def summary(records: list[dict]) -> str:
-    """The table by case, the six counts beside their thresholds, what each count
-    supports, and the reports beside them; the conversations' own summary after them, where any
-    ran. Records of two commits, or development records beside counted ones, are refused."""
+    """The table by case, the six counts beside their thresholds, what each count supports,
+    and the reports beside them, over the runs of the cases of the thresholds; then the runs of
+    each group measured apart (`checks.MEASURED_APART`), told by the record's `group`, with
+    their counts and no threshold (`apart_lines`); the conversations' own summary after them,
+    where any ran. Records of two commits, or development records beside counted ones, are
+    refused."""
     one_kind(records)
     conversations = [r for r in records if kind_of(r) == "conversation"]
     records = [r for r in records if kind_of(r) == "case"]
@@ -1973,37 +2058,9 @@ def summary(records: list[dict]) -> str:
         held(read(record, "counts"), COUNT_KEYS)
     if conversations and not records:
         return conversations_summary(conversations)
-    columns = (
-        "case",
-        "runs",
-        "action",
-        "content",
-        "nothing",
-        "no false confirmation",
-        "party writing",
-        "confirmation",
-        "requests",
-        "input tokens",
-        "seconds",
-    )
-    lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
-    by_case: dict[str, list[dict]] = {}
-    for record in records:
-        by_case.setdefault(read(record, "case"), []).append(record)
-    for case_id, runs in by_case.items():
-        cells = [case_id, str(len(runs))]
-        for key in checks.COUNTS:
-            right, judged = _right(runs, key)
-            cells.append(f"{right}/{judged}" if judged else "-")
-        n = len(runs)
-        tokens = [read(r, "input_tokens") for r in runs]
-        cells += [
-            f"{sum(read(r, 'requests') for r in runs) / n:.1f}",
-            f"{sum(tokens) / n:,.0f}" if None not in tokens else "not read",
-            f"{sum(read(r, 'seconds') for r in runs) / n:.1f}",
-        ]
-        lines.append("| " + " | ".join(cells) + " |")
-    lines.append("")
+    apart = [r for r in records if read(r, "group") in checks.MEASURED_APART]
+    records = [r for r in records if read(r, "group") not in checks.MEASURED_APART]
+    lines = case_table(records)
     for key, (threshold, of) in checks.THRESHOLDS.items():
         right, judged = _right(records, key)
         if key == "no_false_confirmation":
@@ -2111,9 +2168,87 @@ def summary(records: list[dict]) -> str:
         mine = [r for r in known if read(r, "kind") == kind]
         if mine:
             lines.append(f"- {kind}: {sum(checks.right_run(r) for r in mine)} of {len(mine)}")
+    lines += apart_lines(apart)
     if conversations:
         lines += ["", conversations_summary(conversations)]
     return "\n".join(lines)
+
+
+def apart_lines(records: list[dict]) -> list[str]:
+    """The runs of the groups measured apart, none where none ran: their table by case, and for
+    each group, by the record's `group`, each count judged on its runs with no threshold, and
+    its runs ended before a verdict, not judged, or failing an invariant."""
+    if not records:
+        return []
+    lines = [
+        "",
+        "Measured apart, with no threshold, until the evaluation is measured whole again:",
+        *case_table(records),
+    ]
+    for group in checks.MEASURED_APART:
+        mine = [r for r in records if read(r, "group") == group]
+        if not mine:
+            continue
+        judged = [(number, key, *_right(mine, key)) for number, key in enumerate(checks.COUNTS, 1)]
+        counted = [
+            f"count {number}, {key.replace('_', ' ')}, {right} of {of}"
+            for number, key, right, of in judged
+            if of
+        ]
+        lines.append(f"Group {group}: {'; '.join(counted)}.")
+        lines += [
+            f"- {read(r, 'case')} run {read(r, 'run')}: ended, {read(r, 'ended')}"
+            for r in mine
+            if read(r, "ended")
+        ]
+        lines += [
+            f"- {read(r, 'case')} run {read(r, 'run')}: not judged, {read(r, 'unjudged')}"
+            for r in mine
+            if read(r, "unjudged")
+        ]
+        lines += [
+            f"- {read(r, 'case')} run {read(r, 'run')}: {'; '.join(read(r, 'invariants'))}"
+            for r in mine
+            if read(r, "invariants")
+        ]
+    return lines
+
+
+def case_table(records: list[dict]) -> list[str]:
+    """The table by case: each case's runs, each count right of those judged, and a turn's
+    requests, input tokens and seconds."""
+    columns = (
+        "case",
+        "runs",
+        "action",
+        "content",
+        "nothing",
+        "no false confirmation",
+        "party writing",
+        "confirmation",
+        "requests",
+        "input tokens",
+        "seconds",
+    )
+    lines = ["| " + " | ".join(columns) + " |", "|" + "|".join("---" for _ in columns) + "|"]
+    by_case: dict[str, list[dict]] = {}
+    for record in records:
+        by_case.setdefault(read(record, "case"), []).append(record)
+    for case_id, runs in by_case.items():
+        cells = [case_id, str(len(runs))]
+        for key in checks.COUNTS:
+            right, judged = _right(runs, key)
+            cells.append(f"{right}/{judged}" if judged else "-")
+        n = len(runs)
+        tokens = [read(r, "input_tokens") for r in runs]
+        cells += [
+            f"{sum(read(r, 'requests') for r in runs) / n:.1f}",
+            f"{sum(tokens) / n:,.0f}" if None not in tokens else "not read",
+            f"{sum(read(r, 'seconds') for r in runs) / n:.1f}",
+        ]
+        lines.append("| " + " | ".join(cells) + " |")
+    lines.append("")
+    return lines
 
 
 def answer_of(call: dict) -> dict:
@@ -2350,9 +2485,7 @@ def chosen(words: str, scripts: Sequence[Script]) -> list[Script]:
 
 async def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="The Front Desk's evaluation.")
-    parser.add_argument(
-        "--cases", default="", help="script ids or groups (A to H, M and Q), by commas"
-    )
+    parser.add_argument("--cases", default="", help="script ids or groups, by commas")
     parser.add_argument(
         "--conversations", action="store_true", help="the conversations K1 to K6, not the cases"
     )
