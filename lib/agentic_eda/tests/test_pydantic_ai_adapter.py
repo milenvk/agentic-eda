@@ -99,3 +99,25 @@ async def test_a_model_that_answers_in_prose_fails_the_activation(broker):
 
     ((_, error),) = broker.failed
     assert "not JSON" in str(error) and not isinstance(error, NoAnswer)
+
+
+async def test_each_call_of_a_tool_hands_its_own_keywords_with_its_facts(broker):
+    def model(messages, info):
+        calls = sum(1 for message in messages if message.kind == "response")
+        if calls < 2:
+            subject = ("first", "second")[calls]
+            return ModelResponse(parts=[ToolCallPart(tool_name="mark", args={"urgent": calls == 0, "about": subject})])  # fmt: skip
+        return ModelResponse(parts=[TextPart(content="Marked twice.")])
+
+    agent = Agent(FunctionModel(model), output_type=str)
+
+    @agent.tool_plain
+    def mark(urgent: bool, about: str) -> str:
+        """Mark the review, saying what it is about."""
+        eda.activation().answer(ReviewTriaged(urgent=urgent), subject=about)
+        return "marked"
+
+    await triage(agent, broker)
+
+    triaged = broker.of_type(REVIEW_TRIAGED)
+    assert [(event.data["urgent"], event.subject) for event in triaged] == [(True, "first"), (False, "second")]  # fmt: skip

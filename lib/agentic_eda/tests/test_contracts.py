@@ -22,6 +22,8 @@ from agentic_eda.contracts import (
     event,
     key_of,
     meanings_of,
+    render_key,
+    stated,
 )
 
 
@@ -224,3 +226,56 @@ def test_the_only_default_a_contract_may_have_is_none():
 def test_nothing_is_an_answer_with_a_reason():
     assert Nothing(reason="no advisories affect a reserved destination").event_type == "nothing"
     assert binding_of(Nothing) is None  # it is never published
+
+
+# --- the order handed at publish
+
+
+@event("planning.ItemAsked", order_per=stated)
+class ItemAsked(EventContract):
+    """A class with its order handed by its publisher at the publish."""
+
+    words: str
+
+
+def test_a_class_may_declare_that_its_order_is_handed_at_publish():
+    assert binding_of(ItemAsked).order_per is stated
+
+
+def test_the_key_of_a_class_whose_order_is_handed_is_never_read_from_its_fields():
+    with pytest.raises(TypeError, match="ItemAsked"):
+        key_of(ItemAsked(words="a quiet hotel"))  # never None, which would read as no order
+
+
+def test_the_key_of_values_handed_is_the_key_of_the_same_values_held_in_fields():
+    @event("planning.Held", order_per=("first", "second"))
+    class Held(EventContract):
+        first: int | str
+        second: int | str
+
+    @event("planning.One", order_per="only")
+    class One(EventContract):
+        only: int | str
+
+    pairs = [(42, 1), ("a,b", "c:d"), ('say "hi"', 7), ("Å", "ß"), (0, "")]
+    for pair in pairs:
+        assert render_key(pair).encode() == key_of(Held(first=pair[0], second=pair[1])).encode()
+    for value in (42, "a lane", "a,b", 'q"', "Å"):
+        assert render_key((value,)).encode() == key_of(One(only=value)).encode()
+    assert render_key((42, 1)) == "[42,1]"
+
+
+def test_a_key_of_one_text_equal_to_the_key_of_several_values_is_one_lane():
+    """No reader takes a key apart, so the two share a lane, as two fields would."""
+    assert render_key(("[42,1]",)) == render_key((42, 1))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [[42, 1], 42, "42", (), (True, 1), (1, False), (None,), (1.5,), ((42, 1),), ("",)],
+    ids=["a list", "a bare int", "a bare text", "empty", "a bool", "a bool second",
+         "None", "a float", "a nested tuple", "an empty text alone"],
+)  # fmt: skip
+def test_values_with_no_key_are_refused(values):
+    with pytest.raises(TypeError, match="order_by"):
+        render_key(values)

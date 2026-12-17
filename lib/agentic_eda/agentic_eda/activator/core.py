@@ -21,6 +21,13 @@ after the commit. It may also stage new states of a second class, declared besid
 state, and the activator creates them in the transaction committing the state: both, or
 neither.
 
+Each fact leaves with a ``subject`` and a ``partitionkey`` resolved apart: the source named
+where it was handed (``answer(..., subject=, order_by=, echo=)``), else the one named at
+the component (``attach(..., subject=, order_by=, echo=)``), else the default, the state's
+id for the subject and the class's own fields for the key. The modifiers are checked by one
+table at both levels, and the attributes are resolved before anything is committed, onto a
+record travelling beside the fact.
+
 A commit the store refuses as stale means that another activation of the same state
 committed first. The activator then waits a short random time, loads the state again, and
 runs the activation again on the committed state, a bounded number of times before it hands
@@ -48,14 +55,14 @@ from pydantic import BaseModel, ValidationError
 
 from .. import connect
 from ..broker import PARTITION_KEY, EventBroker, PoisonPill, PortFailure, WireEvent
-from ..contracts import EventContract, Nothing, binding_of
+from ..contracts import EventContract, Nothing, binding_of, read_tolerantly, stated
 from ..delivery import delivering
 from ..envelope import IDENTITY_TOKEN, ContextAttributes, caused_by
 from ..journal import Journal
-from ..publishing import derived_id, publish_fact
+from ..publishing import Modifiers, derived_id, echoed_key, modifiers, resolved, send
 from ..state import StaleVersion, StateStore
 from .adapters import adapter_for
-from .declarations import Consumes, Created, State, produced_classes
+from .declarations import Consumes, Created, InField, State, produced_classes
 
 log = logging.getLogger("Activator")
 
@@ -79,7 +86,37 @@ class NoAnswer(RuntimeError):
 
 
 class RejectedAnswer(ValueError):
-    """What the agent answered with is not one of the classes it declared."""
+    """What the agent answered with cannot be published: a class not declared, or modifiers
+    refused by the table."""
+
+
+@dataclass(frozen=True)
+class Handed:
+    """The modifiers handed with one call of ``answer`` or ``publish``, as handed: checked
+    before the commit, by the same function as the component's."""
+
+    subject: object = None
+    order_by: object = None
+    echo: object = None
+
+    def named(self) -> list[str]:
+        return [name for name, value in vars(self).items() if value is not None]
+
+
+@dataclass(frozen=True)
+class Answered:
+    """A fact handed to ``answer``, with the modifiers of its call."""
+
+    fact: object
+    handed: Handed
+
+
+@dataclass(frozen=True)
+class Outbound:
+    """A fact as it leaves: validated, with every attribute of its envelope resolved."""
+
+    fact: EventContract
+    attributes: dict[str, str]
 
 
 @dataclass
@@ -103,14 +140,26 @@ class Activation:
     staged: list[BaseModel] = field(default_factory=list)
     state_id: int | None = None
     version: int | None = None
+    # Each fact of ``answered`` with the modifiers of its call, in the same order.
+    answers: list[Answered] = field(default_factory=list, repr=False)
 
-    def answer(self, *facts: EventContract) -> None:
+    def answer(self, *facts: EventContract, subject=None, order_by=None, echo=None) -> None:
         """Add facts to the activation's answer, to publish in the order handed over once the state is committed.
 
         Called any number of times, by code and by an operation's tool alike: nothing tells
-        a fact of code from the event of a model's call but its place in that order.
+        a fact of code from the event of a model's call but its place in that order. The
+        modifiers apply to the facts of this call, winning over the component's: ``subject``
+        a text, ``order_by`` the values of the key of a class whose order is stated at the
+        publish, and ``echo`` what ``eda.echo(...)`` returns. They are checked before the
+        commit, and a modifier handed with no fact is refused here, having nothing to apply to.
         """
+        handed = Handed(subject=subject, order_by=order_by, echo=echo)
+        if not facts:
+            if handed.named():
+                raise RejectedAnswer(f"{', '.join(handed.named())} handed with no fact to apply to")
+            return
         self.answered.extend(facts)
+        self.answers.extend(Answered(fact, handed) for fact in facts)
 
     def create(self, state: BaseModel) -> None:
         """Stage a new state of the class declared with ``eda.created``, to create at the commit.
@@ -169,17 +218,20 @@ def activation() -> Activation:
     return running
 
 
-async def publish(fact: EventContract) -> WireEvent:
+async def publish(fact: EventContract, *, subject=None, order_by=None, echo=None) -> WireEvent:
     """State a fact from inside an activation: the code twin of a publish tool.
 
     For an agent that must commit one fact before it goes on to the next. It is the
-    same path a returned answer takes, so the class is one the agent declared.
+    path of a returned answer, so the class is one declared by the agent, and the
+    modifiers are those of ``answer``, resolved and checked by the same functions, here in
+    the call: a refusal is raised in the agent's frame, and nothing is published.
     """
     running = _ACTIVATION.get()
     if running is None:
         raise RuntimeError("publish is only available inside an activation")
     activator = running.activator
-    return await activator._publish(activator._outbound(fact), running)
+    outbound = activator._outbound(fact, Handed(subject=subject, order_by=order_by, echo=echo), running)  # fmt: skip
+    return await activator._publish(outbound, running)
 
 
 class Activator:
@@ -193,6 +245,9 @@ class Activator:
         state: State | None = None,
         created: Created | None = None,
         adapter=None,
+        subject: str | None = None,
+        order_by: tuple | None = None,
+        echo=None,
     ):
         if not isinstance(consumes, Consumes):
             raise TypeError("pass what eda.consumes(...) returned as `consumes`")
@@ -214,6 +269,8 @@ class Activator:
         self._created = created
         if state is not None:
             _require_every_event_to_name_its_state(consumes, state)
+        self._modifiers = modifiers(subject=subject, order_by=order_by, echo=echo)
+        _require_something_to_modify(self._modifiers, self._produced)
         self._adapter = adapter or adapter_for(agent)
         self._adapter.check(agent, self._produced)
         self._broker: EventBroker | None = None
@@ -254,6 +311,8 @@ class Activator:
         request = self._validated(event)
         if request is None:
             raise PoisonPill(f"{event.type} {event.id} never validates")
+        if PARTITION_KEY in self._modifiers.echoed:
+            echoed_key(event)  # known before the agent runs, so a cause with no key is parked now
         for rerun in range(RERUNS_AFTER_A_REFUSED_COMMIT + 1):
             try:
                 return await self._activate_once(event, request)
@@ -289,7 +348,7 @@ class Activator:
         finally:
             _ACTIVATION.reset(token)
 
-    async def _commit_and_publish(self, facts: list[EventContract], activation: Activation) -> None:
+    async def _commit_and_publish(self, facts: list[Outbound | Nothing], activation: Activation) -> None:  # fmt: skip
         await self._commit(activation)
         for fact in facts:
             if isinstance(fact, Nothing):
@@ -297,17 +356,22 @@ class Activator:
             else:
                 await self._publish(fact, activation)
 
-    def _facts(self, result, activation: Activation) -> list[EventContract]:
+    def _facts(self, result, activation: Activation) -> list[Outbound | Nothing]:
         """What the activation answered, as it may leave: checked before anything is committed.
 
-        The facts handed to ``answer`` come first; only where none was handed over is the
-        answer read out of the agent's result.
+        The facts handed to ``answer`` come first, each with the modifiers of its call; only
+        where none was handed over is the answer read out of the agent's result, with none.
         """
-        answer = activation.answered or self._adapter.extract_answer(result, self._produced)
-        facts = [
-            fact if isinstance(fact, Nothing) else self._outbound(fact)
-            for fact in self._reduce(answer)
-        ]
+        answers = activation.answers or [Answered(self._adapter.extract_answer(result, self._produced), Handed())]  # fmt: skip
+        facts = []
+        for answered in answers:
+            for fact in self._reduce(answered.fact):
+                if not isinstance(fact, Nothing):
+                    facts.append(self._outbound(fact, answered.handed, activation))
+                elif answered.handed.named():
+                    raise RejectedAnswer(f"{', '.join(answered.handed.named())} handed with Nothing, which is never published")  # fmt: skip
+                else:
+                    facts.append(fact)
         if not facts and not activation.published:
             event = activation.event
             raise NoAnswer(
@@ -317,10 +381,11 @@ class Activator:
         return facts
 
     def _validated(self, event: WireEvent) -> EventContract | None:
+        """The event's data in its class, read tolerantly: a field unknown to the class is ignored."""
         cls = self._consumed[event.type]
         attributes = ContextAttributes(**event.model_dump(exclude={"data", IDENTITY_TOKEN}))
         try:
-            return cls.model_validate({**event.data, "attributes_": attributes})
+            return read_tolerantly(cls, {**event.data, "attributes_": attributes})
         except ValidationError as error:
             log.warning("%s rejected %s %s:\n%s", self.source, event.type, event.id, error)
             return None
@@ -333,23 +398,35 @@ class Activator:
             # redelivery of it finds the one it started.
             state_id = await _port("the state store", self._store.create(event.id))
         else:
-            named = getattr(activation.request, declared.key)
-            if named is None:
-                # No state is named, and none ever will be for this event.
-                raise PoisonPill(f"{event.type} {event.id} names no {declared.cls.__name__}: its {declared.key} is null")  # fmt: skip
-            state_id = int(named)
+            state_id = self._state_id_of(activation)
         if not declared.read_only and await _port("the state store", self._store.handled(state_id, event.id)):  # fmt: skip
-            log.info("%s already handled %s for %s %s", self.source, event.id, declared.key, state_id)
+            log.info(
+                "%s already handled %s for %s %s", self.source, event.id, declared.key, state_id
+            )
             return False
         loaded = await _port("the state store", self._store.load(state_id))
         if loaded is None:
             # Nothing creates it later, so the event would fail the same way every time.
             raise PoisonPill(f"{self.source} has no {declared.cls.__name__} {state_id} for {event.type} {event.id}")  # fmt: skip
         document, activation.version = loaded
-        # The row's id is the state's id, on a new state and a loaded one alike.
-        activation.state = declared.cls.model_validate({**document, declared.key: state_id})
+        # The row's id is the state's id, on a new state and a loaded one alike. A row written
+        # by a later build may hold a field unknown to this build: it is read tolerantly.
+        activation.state = read_tolerantly(declared.cls, {**document, declared.key: state_id})
         activation.state_id = state_id
         return True
+
+    def _state_id_of(self, activation: Activation) -> int:
+        """The state's id, read where the event's class locates it: no usable value is a poison pill."""
+        event, declared = activation.event, self._state
+        locator = declared.locator_for(self._consumed[event.type])
+        named = locator.read(activation.request)
+        # No state is named, and none ever will be for this event.
+        if named is None:
+            raise PoisonPill(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} is missing or null")  # fmt: skip
+        try:
+            return int(named)
+        except (TypeError, ValueError):
+            raise PoisonPill(f"{event.type} {event.id} names no {declared.cls.__name__}: its {locator} {named!r} is no id") from None  # fmt: skip
 
     async def _commit(self, activation: Activation) -> None:
         if self._state is None or self._state.read_only:
@@ -418,8 +495,10 @@ class Activator:
                 errors.append(f"{cls.__name__}: {error}")
         raise RejectedAnswer("the answer fits none of the declared classes:\n" + "\n".join(errors))
 
-    def _outbound(self, fact) -> EventContract:
-        """A fact as it may leave: one of the declared classes, validated again on the way out.
+    def _outbound(self, fact, handed: Handed, activation: Activation) -> Outbound:
+        """A fact as it may leave: one of the declared classes, validated again on the way out,
+        with its envelope resolved from the modifiers of its call, the component's, and the
+        defaults.
 
         A provider enforces a schema's shape and not its constraints, and an instance may
         have been built without validation.
@@ -428,9 +507,19 @@ class Activator:
             raise RejectedAnswer(
                 f"{type(fact).__name__} is not among what {self.source} declared it produces"
             )
-        return type(fact).model_validate(fact.model_dump(exclude={"attributes_"}))
+        checked = type(fact).model_validate(fact.model_dump(exclude={"attributes_"}))
+        try:
+            publish = modifiers(subject=handed.subject, order_by=handed.order_by, echo=handed.echo)  # fmt: skip
+            attributes = resolved(checked, publish, self._modifiers, activation.event, self._default_subject(activation))  # fmt: skip
+        except TypeError as refused:
+            raise RejectedAnswer(str(refused)) from refused
+        return Outbound(checked, {**caused_by(activation.event), **attributes})
 
-    async def _publish(self, fact: EventContract, activation: Activation) -> WireEvent:
+    def _default_subject(self, activation: Activation) -> str | None:
+        """The subject of a fact naming none: the state's id, for an agent with a state."""
+        return None if activation.state_id is None else str(activation.state_id)
+
+    async def _publish(self, outbound: Outbound, activation: Activation) -> WireEvent:
         """Publish one outbound fact with its envelope: the one path out of a component.
 
         The id is derived from the inbound event, the fact's type, and its place among the
@@ -438,10 +527,10 @@ class Activator:
         id: the rule of ``Activation.ids_of``, through the same function.
         """
         published_types = [earlier.type for earlier in activation.published]
-        (fact_id,) = activation._ids_after(published_types, [fact])
+        (fact_id,) = activation._ids_after(published_types, [outbound.fact])
         published = await _port(
             "the event broker",
-            publish_fact(self._broker, self.source, fact, caused_by(activation.event), id=fact_id),
+            send(self._broker, self.source, outbound.fact, outbound.attributes, fact_id),
         )
         activation.published.append(published)
         return published
@@ -457,13 +546,22 @@ def attach(
     created: Created | None = None,
     source: str | None = None,
     adapter=None,
+    subject: str | None = None,
+    order_by: tuple | None = None,
+    echo=None,
 ):
     """Attach the activator to the app that hosts the agent: the developer's one line.
 
     The activator starts and stops with the app's lifespan, so attach to the app that is
     run. A sub-application mounted inside another has no lifespan of its own. An app may
-    host two activators of one component: each has its own subscriptions, and both share
-    the component's name.
+    host two activators of one component: each has its own subscriptions and its own
+    modifiers, and both share the component's name.
+
+    ``subject``, ``order_by`` and ``echo`` apply to every fact of the attachment, as at the
+    publish, which wins over them: a ``subject`` here wins over the state's id on every
+    fact, and ``echo=eda.echo("subject", "partitionkey")`` copies both from each cause, a
+    cause with no key being parked before the agent runs. A key named here needs every
+    produced class to state its order at the publish (``order_per=eda.stated``).
     """
     activator = Activator(
         agent,
@@ -473,6 +571,9 @@ def attach(
         state=state,
         created=created,
         adapter=adapter,
+        subject=subject,
+        order_by=order_by,
+        echo=echo,
     )
     hosting = app.router.lifespan_context
 
@@ -508,14 +609,37 @@ async def _to_the_end(step) -> None:
 
 
 def _require_every_event_to_name_its_state(consumes: Consumes, state: State) -> None:
-    """Checked at import: an agent with state consumes only events about that state."""
+    """Checked at import: an agent with state consumes only events about that state, each
+    locating its id where the declaration says."""
+    unconsumed = [cls.__name__ for cls, _ in state.key_for if cls not in consumes.classes]
+    if unconsumed:
+        raise TypeError(f"key_for names {unconsumed}, not consumed by the agent")
+    located = dict(state.key_for)
+    for cls, locator in located.items():
+        if isinstance(locator, InField) and locator.name not in cls.model_fields:
+            raise TypeError(f"{cls.__name__} has no field {locator.name!r}, named by key_for")
     strangers = [
         cls.__name__
         for cls in consumes.classes
-        if cls not in state.created_by and state.key not in cls.model_fields
+        if cls not in state.created_by and cls not in located and state.key not in cls.model_fields
     ]
     if strangers:
         raise TypeError(
             f"{strangers} carry no {state.key!r} and do not create a {state.cls.__name__}: "
-            f"name them in `created_by`, or give them the field"
+            f"name them in `created_by`, give them the field, or locate it in `key_for`"
+        )
+
+
+def _require_something_to_modify(handed: Modifiers, produced: tuple[type[EventContract], ...]) -> None:  # fmt: skip
+    """Checked at import: the component's modifiers apply to every fact of its publishing."""
+    if not handed:
+        return
+    published = [cls for cls in produced if cls is not Nothing]
+    if not published:
+        raise TypeError("modifiers at the component of an agent producing no class have nothing to apply to")  # fmt: skip
+    ordered_otherwise = [cls.__name__ for cls in published if binding_of(cls).order_per is not stated]  # fmt: skip
+    if handed.names_a_key and ordered_otherwise:
+        raise TypeError(
+            f"{ordered_otherwise} keep their order by their own fields, or keep none, so a key "
+            f"named at the component would reach them: name the source at the publish"
         )
