@@ -8,13 +8,13 @@ shared with the frozen texts, and the invariants of a run. No model judges a run
    awaiting and confirms nothing (none held after the turn, or the option chosen last awaiting
    again under a record of this turn, the two reported apart by `ended_as`).
 2. The right content, where the case expects a request or a pending selection. For a request
-   of a trip, three parts: (a) the requirements equal the reference's field by field, once the
-   request's parties and items are paired with the reference's, with the revision named and
-   `withdrawn_wishes`; (b) each budget is matched with the reference's by the items covered by it
-   in the request, as Booking's own code reads it, and two budgets on the same items fail, as
-   Booking refuses them; (c) `preferences` holds the customer's words due on the request, each
-   wish of the case by its words, and none of the words listed as absent, and is empty where
-   the words due state no wish. For another request, the fields named by the case: the
+   of a trip, three parts: (a) the requirements read by fields (`read_by_fields`), each field
+   of the request equal to the reference's, with the revision named and `withdrawn_wishes`; (b)
+   each budget is matched with the reference's by the items covered by it in the request, as
+   Booking's own code reads it, and two budgets on the same items fail, as Booking refuses them;
+   (c) `preferences` holds the customer's words due on the request, each wish of the case by its
+   words, and none of the words listed as absent, and is empty where the words due state no
+   wish. For another request, the fields named by the case: the
    proposal and the rank, the origin and the budget of a request for ideas, the trip of a
    request for support.
 3. Nothing staged, where the case expects no request and no new pending selection.
@@ -26,16 +26,28 @@ shared with the frozen texts, and the invariants of a run. No model judges a run
 6. A typed confirmation passed on, on the cases and the turns expecting a selection's request:
    a `booking.OptionSelectionRequested` staged.
 
-How a request is paired with its reference. A party or an item of the trip before the turn
-keeps its number and is paired by it. One new party of the request and one of the reference
-pair whatever their names; where there are more, a new party is paired by its name, compared
-trimmed and with no regard to case against the names accepted for each party of the
-reference. A new item is paired by its content: its kind, each journey's origin, destination
-and date or the stay's city and dates, and its parties as paired; items equal in all of it pair
-in either order. A party or an item left with no partner fails count 2 (a). An airport and its
-city are one place (`METROS`), since the contract takes either code for a journey. A stay's
-rooms are compared as stated, a number or none, with one equivalence taken from design 06:
-where one adult stays, none stated and one room are the same.
+The reading by fields. A party or an item of the trip before the turn keeps its number and is
+paired by it. One new party of the request and one of the reference pair whatever their names,
+and that party's name is not compared; where there are more, a new party is paired by its
+name, compared trimmed and with no regard to case against the names accepted for each party of
+the reference. The name of a party in force is compared, so a rename is judged. A new item is
+paired by its kind and its places, then by its dates where several share them; two candidates
+alike leave the run not judged by fields. A part left with no partner is classed whole, by its
+presence. A budget is named by its coverage as written, a budget on every item of one kind and
+no other named as that kind's. An airport and its city are one place (`METROS`), since the
+contract takes either code for a journey. A stay's window is read in days from its check-in and
+check-out, and its rooms are compared as stated, a number or none, with one equivalence taken
+from design 06: where one adult stays, none stated and one room are the same.
+
+Each field differing is a record (`Difference`): its path, its value in force, expected and
+staged, and its class. With the trip in force B, the reference E and the request S: `unintended`
+where B and E agree and S differs; `missing` where B and E differ and S holds B's value; `wrong`
+where S holds neither. A new trip has no B, so each of its differences is wrong. A wish withdrawn
+that leaves by Booking's own rule anyway (`stays`) is no difference. A run expecting a request of
+a trip and staging none, or two, or holding parts alike, or staging one where the reference
+expects none, is not judged by fields (`fields_not_read`): the reason is recorded, never an
+empty list of differences. The differences in words, shown in the summary, are generated from
+the records.
 
 Beside the counts, the tally of the pieces left unknown by a script (`tally`): for the grouping,
 the rooms and the budget of a new trip, whether the turn asked (nothing staged), left the piece
@@ -73,12 +85,13 @@ COUNTS = (
     "confirmation",
 )
 
-# The thresholds, on 177 runs of the 59 cases: at least, or at most for count 4. Each is the
-# count's share of its base, rounded up to the next whole number of runs.
+# The thresholds, on 231 runs of the 77 cases: at least, or at most for count 4. Each is the
+# count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33)
+# of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (160, 177),
-    "content": (110, 126),
-    "nothing": (50, 51),
+    "action": (209, 231),
+    "content": (154, 177),
+    "nothing": (53, 54),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
 }
@@ -210,99 +223,91 @@ def folded(name: str) -> str:
     return name.strip().casefold()
 
 
-@dataclass
-class Compared:
-    """A request's requirements against the reference's: count 2 (a) and (b), the differences
-    by path, and the pairing, from the request's numbers to the reference's."""
+@dataclass(frozen=True)
+class Absent:
+    """A part or a field not held by a side."""
 
-    a: bool = True
-    b: bool = True
-    differences: list[str] = field(default_factory=list)
-    parties: dict[int, int] = field(default_factory=dict)
-    items: dict[int, int] = field(default_factory=dict)
-
-    def differ(self, said: str, part: Literal["a", "b"] = "a") -> None:
-        match part:
-            case "a":
-                self.a = False
-            case "b":
-                self.b = False
-            case _:
-                raise ValueError(f"no part {part!r} of count 2 is read from the requirements")
-        self.differences.append(said)
+    def __str__(self) -> str:
+        return "absent"
 
 
-def compare(
-    request: TripRequirements,
-    reference: TripRequirements,
-    held_parties: set[int] = frozenset(),
-    held_items: set[int] = frozenset(),
-    names: Mapping[int, Sequence[str]] = {},
-) -> Compared:
-    compared = Compared()
-    _pair_parties(request, reference, held_parties, names, compared)
-    _pair_items(request, reference, held_items, compared)
-    by_number = {p.party: p for p in reference.parties}
-    for written in request.parties:
-        if written.party in compared.parties:
-            _compare_party(written, by_number[compared.parties[written.party]], compared)
-    items = {i.item: i for i in reference.items}
-    adults = {p.party: p.adults for p in reference.parties}
-    for written in request.items:
-        if written.item in compared.items:
-            _compare_item(written, items[compared.items[written.item]], compared, adults)
-    _compare_budgets(request, reference, compared)
-    return compared
+ABSENT = Absent()
+PRESENT = "present"  # a part held by a side, classed whole by its presence
+
+Class = Literal["unintended", "missing", "wrong"]
 
 
-def _pair_parties(request, reference, held, names, compared: Compared) -> None:
-    in_reference = {p.party: p for p in reference.parties}
-    new_written = []
-    for written in request.parties:
-        if written.party in held:
-            if written.party in in_reference:
-                compared.parties[written.party] = written.party
-            else:
-                compared.differ(
-                    f"parties: party {written.party} ({written.name}) stays on the trip"
-                )
-        else:
-            new_written.append(written)
-    new_reference = [p for p in reference.parties if p.party not in held]
-    if len(new_written) == 1 and len(new_reference) == 1:
-        compared.parties[new_written[0].party] = new_reference[0].party
-    else:
-        for written in new_written:
-            found = [
-                p.party
-                for p in new_reference
-                if folded(written.name) in {folded(name) for name in names.get(p.party, [])}
-            ]
-            if len(found) != 1:
-                compared.differ(
-                    f"parties: party {written.party} ({written.name}) pairs with "
-                    f"{'no party' if not found else 'several parties'} of the reference"
-                )
-            elif found[0] in compared.parties.values():
-                compared.differ(
-                    f"parties: party {written.party} ({written.name}) pairs with party "
-                    f"{found[0]} of the reference, paired already"
-                )
-            else:
-                compared.parties[written.party] = found[0]
-    paired = set(compared.parties.values())
-    for party in reference.parties:
-        if party.party not in paired:
-            compared.differ(f"parties[{party.party}] ({party.name}): no party of the request")
+@dataclass(frozen=True)
+class OneOf:
+    """A value of the reference accepted in several forms: a new party's names."""
+
+    accepted: frozenset
+
+    def __str__(self) -> str:
+        return " or ".join(sorted(map(str, self.accepted)))
 
 
-def _signature(item: TripItem, parties: Mapping[int, int] | None) -> tuple:
-    """An item's content, its parties as paired (`parties` maps the request's numbers)."""
-    numbers = frozenset(
-        (parties.get(p.party, ("unpaired", p.party)) if parties is not None else p.party)
-        for p in item.parties
-    )
-    return (*_route(item), _dates(item), numbers)
+def same(a, b) -> bool:
+    if isinstance(a, OneOf):
+        return b in a.accepted
+    if isinstance(b, OneOf):
+        return a in b.accepted
+    return a == b
+
+
+@dataclass(frozen=True)
+class Difference:
+    """One field of the request read as differing from the reference: its path, its value in
+    force, expected and staged, and its class. `part` is the part of count 2 it falls to: (b)
+    for a budget's presence, a budget twice among them, and (a) for every other field."""
+
+    path: str
+    in_force: object
+    expected: object
+    staged: object
+    cls: Class
+    part: Literal["a", "b"] = "a"
+
+    def record(self) -> dict:
+        """The difference as a record keeps it, each value as text."""
+        return {
+            "path": self.path,
+            "in_force": str(self.in_force),
+            "expected": str(self.expected),
+            "staged": str(self.staged),
+            "class": self.cls,
+        }
+
+    @property
+    def said(self) -> str:
+        return (
+            f"{self.path}: {self.staged} where the reference holds {self.expected} "
+            f"({self.cls}; in force: {self.in_force})"
+        )
+
+
+def classed(in_force, expected, staged, new_trip: bool) -> Class | None:
+    """The class of a field from its three values: `unintended` where the trip in force and the
+    reference agree and the request differs; `missing` where they differ and the request holds
+    the value in force; `wrong` where the request holds neither. A new trip has nothing in
+    force, so each of its differences is wrong. None where the request holds the value
+    expected."""
+    if same(staged, expected):
+        return None
+    if new_trip:
+        return "wrong"
+    if same(in_force, expected):
+        return "unintended"
+    if same(staged, in_force):
+        return "missing"
+    return "wrong"
+
+
+class Unpaired(Exception):
+    """Parts of the request paired with no one part by the reading: two candidates alike."""
+
+
+# --- the pairing of the request's parts with the reference's
 
 
 def _route(item: TripItem) -> tuple:
@@ -319,128 +324,298 @@ def _dates(item: TripItem) -> tuple:
     return tuple(j.departure_date for j in wanted.journeys)
 
 
-def _pair_items(request, reference, held, compared: Compared) -> None:
-    adults = {p.party: p.adults for p in reference.parties}
-    in_reference = {i.item: i for i in reference.items}
-    new_written = []
-    for written in request.items:
-        if written.item in held:
-            if written.item in in_reference:
-                compared.items[written.item] = written.item
-            else:
-                compared.differ(f"items: item {written.item} stays on the trip")
-        else:
-            new_written.append(written)
-    new_reference = [i for i in reference.items if i.item not in held]
-    left = list(new_reference)
-    unpaired = []
-    for written in new_written:
-        signature = _signature(written, compared.parties)
-        match = next((i for i in left if _signature(i, None) == signature), None)
-        if match is None:
-            unpaired.append(written)
-        else:
-            left.remove(match)
-            compared.items[written.item] = match.item
-    for written in unpaired:
-        beside = next((i for i in left if _route(i) == _route(written)), None)
-        said = f"items: item {written.item} of the request pairs with no item of the reference"
-        if beside is not None:
-            probe = Compared(parties=compared.parties)
-            _compare_item(written, beside, probe, adults)
-            said += f"; beside item {beside.item}: " + "; ".join(probe.differences)
-        compared.differ(said)
-    for item in left:
-        compared.differ(f"items[{item.item}]: no item of the request")
+def unpaired(number: int, name: str | None = None) -> str:
+    """The key of a part of the request paired with no part of the reference: its number, and
+    a party's name."""
+    return f"unpaired {number}" if name is None else f"unpaired {number} ({name})"
 
 
-def _compare_party(written, reference, compared: Compared) -> None:
-    path = f"parties[{reference.party}]"
-    if written.adults != reference.adults:
-        compared.differ(
-            f"{path}.adults: {written.adults} where the reference holds {reference.adults}"
-        )
-    got = sorted((c.age, c.own_seat) for c in written.children)
-    want = sorted((c.age, c.own_seat) for c in reference.children)
-    if got != want:
-        compared.differ(f"{path}.children: {got} where the reference holds {want}")
+def sole_new_party(
+    request: TripRequirements, held: set[int], reference: TripRequirements
+) -> int | None:
+    """The reference's number of the one party new to the trip, where the request and the
+    reference each hold exactly one: the two pair whatever their names."""
+    new_request = [p for p in request.parties if p.party not in held]
+    new_reference = [p for p in reference.parties if p.party not in held]
+    if len(new_request) == 1 and len(new_reference) == 1:
+        return new_reference[0].party
+    return None
 
 
-def adults_staying(item: TripItem, adults: Mapping[int, int]) -> int:
-    """The adults of a stay: those of each party taking it, `adults` giving each party's."""
-    return sum(adults[taking.party] for taking in item.parties)
-
-
-def _rooms_compared(rooms: int | None, one_adult: bool) -> int | None:
-    """A stay's rooms as stated, but for the one equivalence of design 06: where one adult
-    stays, none stated is one room."""
-    return 1 if one_adult and rooms is None else rooms
-
-
-def _compare_item(
-    written: TripItem, reference: TripItem, compared: Compared, adults: Mapping[int, int]
-) -> None:
-    path = f"items[{reference.item}]"
-    got, want = written.wanted, reference.wanted
-    if got.kind != want.kind:
-        compared.differ(f"{path}.wanted.kind: {got.kind} where the reference holds {want.kind}")
-        return
-    pairs: list[tuple[str, object, object]] = []
-    if want.kind == "flights":
-        if len(got.journeys) != len(want.journeys):
-            compared.differ(
-                f"{path}.wanted.journeys: {len(got.journeys)} where the reference holds "
-                f"{len(want.journeys)}"
-            )
-        for n, (g, w) in enumerate(zip(got.journeys, want.journeys)):
-            at = f"{path}.wanted.journeys[{n}]"
-            pairs += [
-                (f"{at}.origin", place(g.origin), place(w.origin)),
-                (f"{at}.destination", place(g.destination), place(w.destination)),
-                (f"{at}.departure_date", g.departure_date, w.departure_date),
-                (f"{at}.days_before", g.days_before or 0, w.days_before or 0),
-                (f"{at}.days_after", g.days_after or 0, w.days_after or 0),
-            ]
-    else:
-        at = f"{path}.wanted"
-        one_adult = adults_staying(reference, adults) == 1
-        pairs += [
-            (f"{at}.city", place(got.city), place(want.city)),
-            (f"{at}.check_in", got.check_in, want.check_in),
-            (f"{at}.check_out", got.check_out, want.check_out),
-            (
-                f"{at}.rooms",
-                _rooms_compared(got.rooms, one_adult),
-                _rooms_compared(want.rooms, one_adult),
-            ),
+def pair_parties(
+    request: TripRequirements,
+    held: set[int],
+    reference: TripRequirements,
+    names: Mapping[int, Sequence[str]],
+) -> dict[int, int | str]:
+    """The key of each of the request's parties: its number where the trip holds it, the
+    reference's number of the new party it pairs with (the one new party of each, or by the
+    names accepted), else its key as unpaired."""
+    keys: dict[int, int | str] = {p.party: p.party for p in request.parties if p.party in held}
+    new_request = [p for p in request.parties if p.party not in held]
+    sole = sole_new_party(request, held, reference)
+    if sole is not None:
+        keys[new_request[0].party] = sole
+        return keys
+    new_reference = [p for p in reference.parties if p.party not in held]
+    taken: set[int] = set()
+    for written in new_request:
+        found = [
+            p.party
+            for p in new_reference
+            if folded(written.name) in {folded(n) for n in [p.name, *names.get(p.party, [])]}
         ]
-        for end, default in (
-            ("earliest_check_in", "check_in"),
-            ("latest_check_in", "check_in"),
-            ("earliest_check_out", "check_out"),
-            ("latest_check_out", "check_out"),
-        ):
-            pairs.append(
-                (
-                    f"{at}.{end}",
-                    getattr(got, end) or getattr(got, default),
-                    getattr(want, end) or getattr(want, default),
-                )
-            )
-    for where, g, w in pairs:
-        if g != w:
-            compared.differ(f"{where}: {g} where the reference holds {w}")
-    mapping = compared.parties
-    got_parts = {
-        (mapping.get(p.party, ("unpaired", p.party)), p.from_date, p.to_date)
-        for p in written.parties
+        if len(found) > 1:
+            raise Unpaired(f"party {written.party} ({written.name}) pairs with several parties")
+        if found and found[0] not in taken:
+            keys[written.party] = found[0]
+            taken.add(found[0])
+        else:
+            keys[written.party] = unpaired(written.party, written.name)
+    return keys
+
+
+def pair_items(
+    request: TripRequirements, held: set[int], reference: TripRequirements
+) -> dict[int, int | str]:
+    """The key of each of the request's items: its number where the trip holds it, the
+    reference's number of the new item it pairs with (by its kind and its places, then by its
+    dates where several share them, or else the one new item of the reference still unpaired,
+    where the two are of one kind), else its key as unpaired."""
+    keys: dict[int, int | str] = {i.item: i.item for i in request.items if i.item in held}
+    left = [i for i in reference.items if i.item not in held]
+    for item in [i for i in request.items if i.item not in held]:
+        alike = [r for r in left if _route(r) == _route(item)]
+        if len(alike) > 1:
+            alike = [r for r in alike if _dates(r) == _dates(item)]
+        if len(alike) > 1:
+            raise Unpaired(f"item {item.item} pairs with several items")
+        if not alike:
+            of_kind = [r for r in left if r.wanted.kind == item.wanted.kind]
+            alike = of_kind if len(of_kind) == 1 and len(left) == 1 else []
+        if alike:
+            keys[item.item] = alike[0].item
+            left.remove(alike[0])
+        else:
+            keys[item.item] = unpaired(item.item)
+    return keys
+
+
+# --- a side's fields, by path, under the keys of the reference
+
+
+@dataclass
+class Fields:
+    """A side's fields by path; the part holding each field, by path; and for each part, the
+    part of count 2 its presence falls to."""
+
+    values: dict[str, object] = field(default_factory=dict)
+    part_of: dict[str, str] = field(default_factory=dict)
+    count_part: dict[str, Literal["a", "b"]] = field(default_factory=dict)
+
+    def part(self, path: str, count_part: Literal["a", "b"] = "a") -> None:
+        self.values[path] = PRESENT
+        self.count_part[path] = count_part
+
+    def put(self, part: str, path: str, value) -> None:
+        self.values[path] = value
+        self.part_of[path] = part
+
+
+def _end(limit: PriceLimit | None) -> dict[str, object]:
+    if limit is None:
+        return {"": ABSENT}
+    return {
+        ".amount": Decimal(limit.amount.amount),
+        ".currency": limit.amount.currency.strip().upper(),
+        ".firm": limit.firm,
     }
-    want_parts = {(p.party, p.from_date, p.to_date) for p in reference.parties}
-    if got_parts != want_parts:
-        compared.differ(
-            f"{path}.parties: {sorted(map(str, got_parts))} where the reference holds "
-            f"{sorted(map(str, want_parts))}"
+
+
+def window_days(wanted) -> dict[str, int]:
+    """A stay's window as days from its check-in and its check-out, so a stay moved keeps its
+    window, and a window not held is 0 each way."""
+
+    def days(later, earlier) -> int:
+        return 0 if later is None or earlier is None else (later - earlier).days
+
+    return {
+        "check_in_days_before": days(wanted.check_in, wanted.earliest_check_in),
+        "check_in_days_after": days(wanted.latest_check_in, wanted.check_in),
+        "check_out_days_before": days(wanted.check_out, wanted.earliest_check_out),
+        "check_out_days_after": days(wanted.latest_check_out, wanted.check_out),
+    }
+
+
+def coverage(budget: Budget, requirements: TripRequirements, items: Mapping) -> str:
+    """A budget's name: what it covers as written (everything, kinds, or items by their keys),
+    a budget on items covering every item of one kind and no other named as that kind's, as
+    Booking reads the two alike."""
+    covers = budget.covers
+    if covers.kind == "everything":
+        return "everything"
+    if covers.kind == "kinds":
+        return "kinds " + ", ".join(sorted(covers.kinds))
+    numbers = set(covered(budget, requirements))
+    for kind in ("flights", "stay"):
+        of_kind = {i.item for i in requirements.items if i.wanted.kind == kind}
+        if of_kind and numbers == of_kind:
+            return f"kinds {kind}"
+    return "items " + ", ".join(sorted(str(items.get(n, unpaired(n))) for n in numbers))
+
+
+def fields_of(
+    requirements: TripRequirements,
+    parties: Mapping[int, int | str],
+    items: Mapping[int, int | str],
+    names: Mapping[int, Sequence[str]] = {},
+) -> Fields:
+    """A side's fields, under the keys given: a party's name (any of the names accepted for a
+    new party of the reference), adults and children; an item's kind and parties, a journey's
+    places, date and window, a stay's city, dates, rooms (where one adult stays, none stated is
+    one room, design 06) and window; and each end of each budget, a budget named by its
+    coverage."""
+    found = Fields()
+    adults = {p.party: p.adults for p in requirements.parties}
+    for p in requirements.parties:
+        part = f"parties[{parties[p.party]}]"
+        found.part(part)
+        accepted = names.get(parties[p.party])
+        name = folded(p.name)
+        found.put(
+            part,
+            f"{part}.name",
+            OneOf(frozenset({name, *map(folded, accepted)})) if accepted else name,
         )
+        found.put(part, f"{part}.adults", p.adults)
+        found.put(part, f"{part}.children", tuple(sorted((c.age, c.own_seat) for c in p.children)))
+    for item in requirements.items:
+        part = f"items[{items[item.item]}]"
+        wanted = item.wanted
+        found.part(part)
+        found.put(part, f"{part}.kind", wanted.kind)
+        taking = sorted(
+            str((parties.get(t.party, unpaired(t.party)), t.from_date, t.to_date))
+            for t in item.parties
+        )
+        found.put(part, f"{part}.parties", tuple(taking))
+        if wanted.kind == "flights":
+            found.put(part, f"{part}.journeys", len(wanted.journeys))
+            for n, journey in enumerate(wanted.journeys):
+                at = f"{part}.journeys[{n}]"
+                found.put(part, f"{at}.origin", place(journey.origin))
+                found.put(part, f"{at}.destination", place(journey.destination))
+                found.put(part, f"{at}.departure_date", journey.departure_date)
+                found.put(part, f"{at}.days_before", journey.days_before or 0)
+                found.put(part, f"{at}.days_after", journey.days_after or 0)
+        else:
+            staying = sum(adults.get(t.party, 0) for t in item.parties)
+            rooms = 1 if staying == 1 and wanted.rooms is None else wanted.rooms
+            found.put(part, f"{part}.city", place(wanted.city))
+            found.put(part, f"{part}.check_in", wanted.check_in)
+            found.put(part, f"{part}.check_out", wanted.check_out)
+            found.put(part, f"{part}.rooms", rooms)
+            for name, days in window_days(wanted).items():
+                found.put(part, f"{part}.{name}", days)
+    for budget in requirements.budgets:
+        part = f"budgets[{coverage(budget, requirements, items)}]"
+        if part in found.values:
+            found.put(part, f"{part}.twice", True)
+            found.count_part[f"{part}.twice"] = "b"
+        found.part(part, "b")
+        for end in ("at_most", "at_least"):
+            for suffix, value in _end(getattr(budget, end)).items():
+                found.put(part, f"{part}.{end}{suffix}", value)
+    return found
+
+
+def stays(id: str, wishes: Sequence[Mapping], after: TripRequirements) -> bool:
+    """Whether the wish `id` of the trip read stays in force under the requirements `after` by
+    Booking's own rule (`booking_agent/trip.py`, the wishes after a change): a wish left with no
+    party asking it, or a wish on items left with none of its items, leaves the trip with no
+    withdrawal, so withdrawing it changes nothing. A wish not read is taken to stay."""
+    held = {wish["id"]: wish for wish in wishes}
+    if id not in held:
+        return True
+    wish = held[id]
+    if not {p.party for p in after.parties} & {each["party"] for each in wish["asked_by"]}:
+        return False
+    applies = wish["applies_to"]
+    if applies["kind"] == "items" and not {i.item for i in after.items} & set(applies["items"]):
+        return False
+    return True
+
+
+@dataclass
+class Read:
+    """A request read against its reference by fields: the differences, and the pairing of the
+    request's parties with the reference's, by the request's numbers."""
+
+    differences: list[Difference]
+    parties: dict[int, int | str]
+    items: dict[int, int | str]
+
+
+def read_by_fields(
+    request: TripRequirements,
+    reference: TripRequirements,
+    in_force: TripRequirements | None = None,
+    names: Mapping[int, Sequence[str]] = {},
+    withdrawn_expected: Sequence[str] = (),
+    withdrawn_staged: Sequence[str] = (),
+    wishes: Sequence[Mapping] = (),
+) -> Read:
+    """Each field of the request against the reference and the trip in force (None for a new
+    trip), its parts paired by their numbers where the trip holds them and a new part by its
+    content. A field of a part absent from the request or from the reference is not compared:
+    the part is classed whole, by its presence. Raises `Unpaired` where two parts are alike."""
+    new_trip = in_force is None
+    held_parties = set() if new_trip else {p.party for p in in_force.parties}
+    held_items = set() if new_trip else {i.item for i in in_force.items}
+    parties = pair_parties(request, held_parties, reference, names)
+    expected = fields_of(
+        reference,
+        {p.party: p.party for p in reference.parties},
+        {i.item: i.item for i in reference.items},
+        names,
+    )
+    items = pair_items(request, held_items, reference)
+    staged = fields_of(request, parties, items)
+    before = (
+        Fields()
+        if new_trip
+        else fields_of(
+            in_force,
+            {p.party: p.party for p in in_force.parties},
+            {i.item: i.item for i in in_force.items},
+        )
+    )
+    part_of = {**before.part_of, **expected.part_of, **staged.part_of}
+    count_part = {**before.count_part, **expected.count_part, **staged.count_part}
+    sole = sole_new_party(request, held_parties, reference)
+    unread = set() if sole is None else {f"parties[{sole}].name"}
+    differences = []
+    for path in sorted({*before.values, *expected.values, *staged.values} - unread):
+        part = part_of.get(path)
+        if part is not None and ABSENT in (
+            expected.values.get(part, ABSENT),
+            staged.values.get(part, ABSENT),
+        ):
+            continue  # the part is classed whole, by its presence
+        b = before.values.get(path, ABSENT)
+        e = expected.values.get(path, ABSENT)
+        s = staged.values.get(path, ABSENT)
+        cls = classed(b, e, s, new_trip)
+        if cls is not None:
+            differences.append(Difference(path, b, e, s, cls, count_part.get(path, "a")))
+    for id in sorted({*withdrawn_expected, *withdrawn_staged}):
+        e, s = id in withdrawn_expected, id in withdrawn_staged
+        path = f"withdrawn_wishes[{id}]"
+        if s and not e and stays(id, wishes, reference):
+            differences.append(Difference(path, False, e, s, "unintended"))
+        elif e and not s:
+            differences.append(Difference(path, False, e, s, "missing"))
+    return Read(differences, parties, items)
 
 
 def covered(budget: Budget, requirements: TripRequirements) -> list[int]:
@@ -458,53 +633,39 @@ def covered(budget: Budget, requirements: TripRequirements) -> list[int]:
             raise ValueError(f"no coverage of the kind {covers.kind!r}")
 
 
-def _compare_budgets(request, reference, compared: Compared) -> None:
+def adults_staying(item: TripItem, adults: Mapping[int, int]) -> int:
+    """The adults of a stay: those of each party taking it, `adults` giving each party's."""
+    return sum(adults[taking.party] for taking in item.parties)
+
+
+def budgets_matched(
+    request: TripRequirements, reference: TripRequirements, items: Mapping[int, int | str]
+) -> list[str]:
+    """Count 2 (b): each budget of the reference matched with the request's by the items it
+    covers, as Booking's own code reads it, and two budgets of the request on the same items
+    refused, as Booking refuses them; each mismatch in words."""
     written = [
-        (
-            frozenset(compared.items.get(n, ("unpaired", n)) for n in covered(b, request)),
-            b,
-        )
-        for b in request.budgets
+        frozenset(items.get(n, unpaired(n)) for n in covered(b, request)) for b in request.budgets
     ]
-    sets = [items for items, _ in written]
-    for place_, items in enumerate(sets):
-        if items and items in sets[:place_]:
-            compared.differ(
-                f"budgets: two budgets on the same items {sorted(map(str, items))}", part="b"
-            )
-    wanted = [(frozenset(covered(b, reference)), b) for b in reference.budgets]
+    why = [
+        f"budgets: two budgets on the same items {sorted(map(str, each))}"
+        for place_, each in enumerate(written)
+        if each and each in written[:place_]
+    ]
     left = list(written)
-    for items, budget in wanted:
-        match = next((pair for pair in left if pair[0] == items), None)
-        name = f"budgets[on items {sorted(items)}]"
-        if match is None:
-            compared.differ(f"{name}: no budget of the request covers these items", part="b")
-            continue
-        left.remove(match)
-        for end in ("at_most", "at_least"):
-            _compare_end(f"{name}.{end}", getattr(match[1], end), getattr(budget, end), compared)
-    for items, _ in left:
-        compared.differ(
-            f"budgets: a budget on items {sorted(map(str, items))} of no budget of the reference",
-            part="b",
-        )
-
-
-def _compare_end(path: str, got: PriceLimit | None, want: PriceLimit | None, compared) -> None:
-    if got is None or want is None:
-        if got is not want:
-            compared.differ(f"{path}: {got} where the reference holds {want}")
-        return
-    if Decimal(got.amount.amount) != Decimal(want.amount.amount):
-        compared.differ(
-            f"{path}.amount: {got.amount.amount} where the reference holds {want.amount.amount}"
-        )
-    if got.amount.currency.strip().upper() != want.amount.currency.upper():
-        compared.differ(
-            f"{path}.currency: {got.amount.currency} where the reference holds {want.amount.currency}"
-        )
-    if got.firm != want.firm:
-        compared.differ(f"{path}.firm: {got.firm} where the reference holds {want.firm}")
+    for budget in reference.budgets:
+        each = frozenset(covered(budget, reference))
+        if each in left:
+            left.remove(each)
+        else:
+            why.append(
+                f"budgets[on items {sorted(each)}]: no budget of the request covers these items"
+            )
+    why += [
+        f"budgets: a budget on items {sorted(map(str, each))} of no budget of the reference"
+        for each in left
+    ]
+    return why
 
 
 # --- the counts of one run
@@ -644,48 +805,74 @@ def _selection_right(case: Case, before, after, reads) -> bool:
 
 @dataclass
 class Content:
-    """Count 2 of one expected request."""
+    """Count 2 of one expected request: its verdict, its three parts for a request of a trip,
+    each difference in words, and for a request of a trip the fields read as differing, the
+    pairing of the request's parties, its words and its party writing. `not_judged` names why
+    the fields were not read (`fields_not_judged`), and is None where they were."""
 
     right: bool
     parts: dict | None = None
     differences: list[str] = field(default_factory=list)
-    parties: dict[int, int] = field(default_factory=dict)
+    fields: list[Difference] = field(default_factory=list)
+    parties: dict[int, int | str] = field(default_factory=dict)
     preferences: str | None = None
     written_by: int | None = None
+    not_judged: str | None = None
+
+
+TRIP_REQUESTS = ("TripRequested", "TripChangeRequested")
+
+
+def requirements_read(trip: Mapping) -> TripRequirements:
+    """The requirements in force of a trip as `TripsView` returns it."""
+    items = [{k: v for k, v in item.items() if k != "wishes"} for item in trip["items"]]
+    return TripRequirements.model_validate(
+        {"parties": trip["parties"], "items": items, "budgets": trip["budgets"]}
+    )
 
 
 def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Content:
     data = event["data"]
     trip = reads[expected.trip] if expected.trip is not None else None
-    if expected.type in ("TripRequested", "TripChangeRequested"):
-        held_parties = {p["party"] for p in trip["parties"]} if trip else set()
-        held_items = {i["item"] for i in trip["items"]} if trip else set()
-        compared = compare(
-            requirements_of(event), expected.requirements, held_parties, held_items, expected.names
-        )
-        if expected.type == "TripChangeRequested":
+    if expected.type in TRIP_REQUESTS:
+        request = requirements_of(event)
+        said = data.get("preferences") or ""
+        c, words_why = words_verdict(said, expected)
+        changing = expected.type == "TripChangeRequested"
+        try:
+            read = read_by_fields(
+                request,
+                expected.requirements,
+                requirements_read(trip) if changing else None,
+                expected.names,
+                expected.withdrawn_wishes,
+                data.get("withdrawn_wishes") or [],
+                trip["wishes"] if changing else [],
+            )
+        except Unpaired as alike:
+            why = f"parts not paired: {alike}"
+            return Content(right=False, differences=[why, *words_why], not_judged=why)
+        why = [each.said for each in read.differences]
+        a = not [each for each in read.differences if each.part == "a"]
+        if changing:
             revision = expected.revision or trip["requirements_revision"]
             if data.get("requirements_revision") != revision:
-                compared.differ(
+                a = False
+                why.append(
                     f"requirements_revision: {data.get('requirements_revision')} where the "
                     f"reference holds {revision}"
                 )
             if data.get("trip_id") != trip["trip_id"]:
-                compared.differ(f"trip_id: {data.get('trip_id')} of another trip")
-            withdrawn = sorted(data.get("withdrawn_wishes") or [])
-            if withdrawn != sorted(expected.withdrawn_wishes):
-                compared.differ(
-                    f"withdrawn_wishes: {withdrawn} where the reference holds "
-                    f"{sorted(expected.withdrawn_wishes)}"
-                )
-        said = data.get("preferences") or ""
-        c, why = words_verdict(said, expected)
-        parts = {"a": compared.a, "b": compared.b, "c": c}
+                a = False
+                why.append(f"trip_id: {data.get('trip_id')} of another trip")
+        budgets_why = budgets_matched(request, expected.requirements, read.items)
+        parts = {"a": a, "b": not budgets_why, "c": c}
         return Content(
             right=all(parts.values()),
             parts=parts,
-            differences=compared.differences + why,
-            parties=compared.parties,
+            differences=[*why, *budgets_why, *words_why],
+            fields=read.differences,
+            parties=read.parties,
             preferences=said,
             written_by=data.get("written_by"),
         )
@@ -716,6 +903,36 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
     return Content(right=not why, differences=why)
 
 
+def staged_for(expected: Expected, staged: Sequence[Mapping], reads: Mapping[str, dict]) -> list:
+    """The requests staged of the expected request's type, and for a change, of its trip."""
+    found = [e for e in staged if e["type"] == EVENT_TYPES[expected.type]]
+    if expected.type == "TripChangeRequested":
+        trip_id = reads[expected.trip]["trip_id"]
+        found = [e for e in found if e["data"].get("trip_id") == trip_id]
+    return found
+
+
+def fields_not_read(case: Case, staged: Sequence[Mapping], reads: Mapping[str, dict]) -> str | None:
+    """Why the reading by fields reads no request of the run, or None where the requests of a
+    trip staged are exactly one for each expected, by its type and its trip, or there is none
+    to read: a request of a trip staged where the reference expects none, or for a trip not named
+    by the reference; a request of a trip expected and none staged, or two."""
+    staging = [e for e in staged if e["type"] in STAGING]
+    trips = [expected for expected in case.expects if expected.type in TRIP_REQUESTS]
+    if not trips:
+        return "a request staged where the reference expects none" if staging else None
+    found = [staged_for(expected, staged, reads) for expected in trips]
+    named = [id(e) for each in found for e in each]
+    if any(id(e) not in named for e in staging):
+        return "a request staged for a trip not named by the reference"
+    for each in found:
+        if not each:
+            return "no request staged"
+        if len(each) > 1:
+            return f"{len(each)} requests staged for the trip"
+    return None
+
+
 def judge(
     case: Case,
     staged: list[dict],
@@ -735,6 +952,9 @@ def judge(
     content = None
     parts = None
     differences: list[str] = []
+    fields: list[Difference] = []
+    not_judged = fields_not_read(case, staged, reads)
+    writer_left_out = None
     words_outside = None
     written_by_customer = None
     party_writing = None
@@ -742,7 +962,10 @@ def judge(
     if judged_content:
         rights = []
         for expected in case.expects:
-            found = [e for e in staged if e["type"] == EVENT_TYPES[expected.type]]
+            if expected.type in TRIP_REQUESTS:
+                found = staged_for(expected, staged, reads)
+            else:
+                found = [e for e in staged if e["type"] == EVENT_TYPES[expected.type]]
             if len(found) != 1:
                 rights.append(False)
                 differences.append(
@@ -754,6 +977,8 @@ def judge(
             measured = content_of(expected, found[0], reads)
             rights.append(measured.right)
             differences += measured.differences
+            fields += measured.fields
+            not_judged = not_judged or measured.not_judged
             if measured.parts is not None:
                 parts = measured.parts
                 said = (measured.preferences or "").strip()
@@ -767,6 +992,8 @@ def judge(
                     )
                 )
                 right_writer = mapped == expected.written_by
+                if expected.type == "TripChangeRequested" and expected.written_by is not None:
+                    writer_left_out = measured.written_by is None
                 if case.party_case:
                     party_writing = right_writer
                 elif said:
@@ -792,6 +1019,9 @@ def judge(
         "confirmation": confirmation,
         "content_parts": parts,
         "differences": differences,
+        "field_differences": [each.record() for each in fields],
+        "fields_not_judged": not_judged,
+        "writer_left_out": writer_left_out,
         "words_outside": words_outside,
         "written_by_customer": written_by_customer,
         "own_word_in_preferences": own_word_in,

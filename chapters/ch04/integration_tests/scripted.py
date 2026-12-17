@@ -5,9 +5,11 @@ matches the request of one component by texts of its own:
 
 - the Front Desk's turns by the customer's last message opening the turn's first request,
   followed there by nothing but a fact stored after it, at its place in the log, and by the tool's
-  answer, the last message of the request after a tool call. Every
-  rule of the Front Desk answers any number of requests (`times` null), so that a turn run again
-  is answered the same and leaves no request unanswered;
+  answer, the last message of the request after a tool call. A turn reading a trip before
+  changing it is matched by both: its change answers the read's answer in the turn opened by
+  the customer's message (`read_then_change`). Every rule of the Front Desk answers any number
+  of requests (`times` null), so that a turn run again is answered the same and leaves no
+  request unanswered;
 - the Planner's four prompts, each answered for every plan: no filter and no order, so code's
   own order stands;
 - the Booking agent's three prompts, the scoping and merge prompts by their first sentences and
@@ -56,10 +58,12 @@ def script(rules: list[dict]) -> None:
     scripted("PUT", "/rules", rules)
 
 
-def also(rules: list[dict]) -> None:
+def also(rules: list[dict], ahead: list[dict] = ()) -> None:
     """Add rules once their answers can be written, ahead of the ones loaded. The Front Desk's
-    reply rules are added again in front of them, so they stand first (`replies`)."""
-    scripted("POST", "/rules", replies() + rules)
+    reply rules are added again in front of them, so they stand first (`replies`), behind the
+    rules `ahead` alone: those of a turn reading a trip before changing it, each fitting that
+    turn alone (`read_then_change`)."""
+    scripted("POST", "/rules", [*ahead, *replies(), *rules])
 
 
 def record() -> dict:
@@ -146,6 +150,28 @@ def on_message(text: str, tool: str | None = None, reply: str | None = None, **a
     if tool is None:
         return says(FRONT_DESK, reply, **opening(text), times=None)
     return calls(FRONT_DESK, tool, arguments, **opening(text), times=None)
+
+
+def read_then_change(text: str, trip_reference: str, **arguments) -> list[dict]:
+    """The Front Desk's rules for a customer's message answered by a change replacing a part of
+    the trip. A `change_trip` call holding a `replace` needs a read of the trip in an earlier
+    model request of the turn, so the turn calls `get_trip` on the message, then `change_trip`
+    with the arguments given on the read's answer. The rule of the change fits the read's answer
+    by the turn's opening message too, so it fits this turn alone, and it must stand before the
+    general reply after a read (`replies`), which fits every read: load these rules `ahead`."""
+    read = {"opening": [text], "after_opening": [*LOG_CALLS, "get_trip"]}
+    changing = {"trip_reference": trip_reference, **arguments}
+    return [
+        calls(
+            FRONT_DESK,
+            "change_trip",
+            changing,
+            last_contains=['"requirements_revision"'],
+            **read,
+            times=None,
+        ),
+        on_message(text, "get_trip", trip_reference=trip_reference),
+    ]
 
 
 # --- the Planner

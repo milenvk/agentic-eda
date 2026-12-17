@@ -75,9 +75,9 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
             on_message(
                 CHANGE,
                 "change_trip",
-                trip=ref,
+                trip_reference=ref,
                 reason="Anna asks for a morning flight out",
-                wishes=CHANGE,
+                operations=[{"add": {"wish": CHANGE}}],
                 written_by="Anna",
             ),
             merging(CHANGE, added=[wish("A morning flight out", 1, by=[ANNA], items=2)]),

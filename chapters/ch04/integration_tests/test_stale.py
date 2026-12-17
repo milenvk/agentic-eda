@@ -21,12 +21,13 @@ from scripted import (
     option,
     planner,
     presenting,
+    read_then_change,
     replies,
     script,
     unanswered,
 )
 from trips import FIRST, Lisbon, opened
-from walks import budget
+from walks import budget, replaced
 
 from travel_agency import event_types as types
 from travel_agency.reference import trip_reference
@@ -56,18 +57,20 @@ def test_annas_trip_is_proposed_before_booking_stops(anna):
 def test_two_changes_are_composed_from_one_revision_while_booking_is_stopped(anna):
     trip = left()
     ref = trip["ref"]
+    # Each turn reads the trip, then replaces its budget: both reads show revision 1.
     script(
-        replies()
-        + [
-            on_message(
-                lowered(ref, amount),
-                "change_trip",
-                trip=ref,
-                reason=f"Anna lowers the budget to about {amount} USD",
-                set_budgets=[budget(amount)],
-            )
+        [
+            rule
             for amount in (FIRST_CHANGE, SECOND_CHANGE)
+            for rule in read_then_change(
+                lowered(ref, amount),
+                ref,
+                reason=f"Anna lowers the budget to about {amount} USD",
+                operations=[replaced(budget(amount))],
+                written_by="Anna",
+            )
         ]
+        + replies()
         + [presenting(option(FIRST, "first, within the lowered budget"))]
     )
     sent = [exchange(anna, lowered(ref, n)).posted for n in (FIRST_CHANGE, SECOND_CHANGE)]

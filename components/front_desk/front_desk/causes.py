@@ -3,13 +3,15 @@ tools (`ToolCause`) and for every call sent back by PydanticAI (`SentBack`), the
 the writer of each value is part of its type (design 06, Why a call passed nothing on).
 
 A tool refusing a call answers with `refusal`: a cause of a tool, set by the code path refusing
-and never read from a text, beside a sentence for the model. A call sent back by the framework
-before its tool ran is stored with its mark, read by the adapter from the framework's typed
-part, and no text of the framework's is kept. A value outside the tools' causes raises in a
-refusal, a mark of the framework's too.
+and never read from a text, beside a sentence for the model, filled from a template of
+`sentences.py`. A call sent back by the framework before its tool ran is stored with its mark,
+read by the adapter from the framework's typed part, and no text of the framework's is kept. A
+value outside the tools' causes raises in a refusal, a mark of the framework's too.
 """
 
 from typing import Literal, get_args
+
+from .sentences import Said
 
 # A call sent back by PydanticAI before its tool ran: its arguments broke the tool's schema, or
 # it named no tool of the agent's.
@@ -32,22 +34,33 @@ ToolCause = Literal[
     # the call's own fields
     "no_origin",  # `request_inspiration` holds no origin
     "budget_not_above_zero",  # `request_inspiration`'s budget is not above zero
-    "no_change",  # `change_trip` states no change and no words about wishes
+    "no_change",  # `change_trip`'s difference is empty, and no wish is added or removed
     "contract_error",  # the request composed breaks the booking contract
-    # the trip's structure, as composed by `requirements.py`
-    "name_taken",  # a party's name is another party's, in the call or on the trip
-    "party_named_twice",  # an item names one party twice
-    "item_named_twice",  # one list of edits, or one party joining, names an item twice
-    "no_such_party",  # a name of no party of the call or of the trip
-    "writer_not_a_party",  # `written_by` names no party
-    "no_such_item",  # a number of no item of the trip as read
-    "item_absent",  # an item gone with the removals of the same change
-    "count_below_zero",  # a count of infants held, or of a journey's days, below zero
-    "move_of_no_days",  # an item moved by 0 days
-    "window_below_one_day",  # an item's dates widened by less than one day
-    "rooms_on_flights",  # rooms set on a flights item
+    # the operations of a change
+    "operation_not_one",  # an operation with no verb or two, or under its verb no kind or two
+    "change_widened",  # a later call of the turn naming a part not named by the staged change
+    "trip_not_read",  # a replacement with no read of the trip in an earlier model request
+    "trip_changed_since_read",  # the revision read in the turn is no longer in force
+    "part_named_twice",  # two operations name one part
+    # the parts named by a change
+    "not_that_kind",  # an item's number naming an item of the other kind
+    "no_such_item",  # a number of no item in force
     "no_items_named",  # a budget on items naming no item
+    "budget_in_force",  # an addition of a budget for a coverage holding one
+    "no_such_budget",  # a replacement or a removal of a budget for a coverage holding none
+    "no_such_wish",  # an id of no wish in force
+    # the trip's structure, as composed by `requirements.py` and `operations.py`
+    "name_taken",  # two parties of one name, in the call or on the trip after the call
+    "count_below_zero",  # a count of infants held, or of a journey's or a stay's days, below zero
+    "date_before_today",  # a date written by the call before the turn's day
+    "no_such_party",  # a party named in an entry is no party of the call or of the trip
+    "party_named_twice",  # an entry names one party twice
     "limit_without_end",  # a limit stating neither end
+    "item_names_removed_party",  # an item not restated holds a party removed by the call
+    "party_on_no_item",  # a party of the result is on no item
+    "budget_names_absent_item",  # a budget on items names an item not in the result
+    "budget_covers_nothing",  # a budget for a kind with no item of that kind left
+    "writer_not_a_party",  # `written_by` names no party of the trip before the call or after it
 ]
 
 # Every cause a reader meets: a tool's, or a mark of the framework's.
@@ -66,9 +79,13 @@ def checked(cause: str) -> str:
     return cause
 
 
-def refusal(cause: ToolCause, sentence: str) -> dict:
-    """A tool's answer passing nothing on: the cause, and the sentence for the model."""
-    return {"cause": checked(cause), "error": sentence}
+def refusal(cause: ToolCause, said: Said) -> dict:
+    """A tool's answer passing nothing on: the cause, and the text of a sentence of the module
+    of sentences, filled. A plain string raises, so no refusal states a sentence composed where
+    the call is refused."""
+    if not isinstance(said, Said):
+        raise TypeError(f"a refusal takes a sentence filled, and was given {type(said)}")
+    return {"cause": checked(cause), "error": said.text}
 
 
 def marked(mark: SentBack, sentence: str) -> dict:

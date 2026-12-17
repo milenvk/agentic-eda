@@ -40,7 +40,7 @@ CLASSES = {"change_trip": "kept", "get_trip": "read"}
 
 
 def test_the_views_shape_becomes_pydantic_ais_messages_with_the_arguments_as_stored():
-    arguments = '{"trip": "QFREML",  "move_items": [{"item": 2, "days": 1}]}'
+    arguments = '{"trip_reference": "QFREML",  "operations": [{"remove": {"stay": 2}}]}'
     view = [
         Said("Move the hotel, please."),
         Response("Reading it.", (Call("fd_2_1", "change_trip", arguments),)),
@@ -96,7 +96,9 @@ def new_messages() -> list:
             parts=[
                 TextPart(content="Let me look."),
                 ToolCallPart("get_trip", '{"trip_reference": "QFREML"}', tool_call_id="p1"),
-                ToolCallPart("change_trip", '{"trip":"QFREML", "reason":"x"}', tool_call_id="p2"),
+                ToolCallPart(
+                    "change_trip", '{"trip_reference":"QFREML", "reason":"x"}', tool_call_id="p2"
+                ),
             ]
         ),
         ModelRequest(
@@ -107,7 +109,9 @@ def new_messages() -> list:
         ),
         ModelResponse(
             parts=[
-                ToolCallPart("change_trip", {"trip": "QFREML", "b": 2}, tool_call_id="p3"),
+                ToolCallPart(
+                    "change_trip", {"trip_reference": "QFREML", "b": 2}, tool_call_id="p3"
+                ),
                 ToolCallPart("no_such_tool", "not json", tool_call_id="p4"),
             ]
         ),
@@ -130,8 +134,8 @@ def test_a_runs_new_messages_become_steps_with_each_call_as_made():
     calls = [call for step in steps for call in step.calls]
     assert [(c.name, c.arguments) for c in calls] == [
         ("get_trip", '{"trip_reference": "QFREML"}'),
-        ("change_trip", '{"trip":"QFREML", "reason":"x"}'),
-        ("change_trip", '{"trip": "QFREML", "b": 2}'),
+        ("change_trip", '{"trip_reference":"QFREML", "reason":"x"}'),
+        ("change_trip", '{"trip_reference": "QFREML", "b": 2}'),
         ("no_such_tool", "not json"),
     ]
     assert calls[0].answer is None  # a read's answer is not kept

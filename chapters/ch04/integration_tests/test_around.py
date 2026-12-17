@@ -5,9 +5,10 @@ stored after the restating turn and confirms nothing, and its turn ends the choi
 message delivered twice is stored once, and a stored message delivered again runs no second turn; a
 trip opened by a script is told to nobody; a selection naming another customer's proposal, and the
 "yes" following it, send nothing; the answers of `DestinationInspirationAgent` and `SupportAdapter`
-are told; a change removing the only stay drops the budget for the stays and passes Booking's own
-checks; a suggestion leaving a wish out is taken; a party leaves a trip of two with no model request
-of Booking before its plans; and a reply reaches the socket as its row holds it.
+are told; a change removing the only stay removes the budget for the stays in the same call and
+passes Booking's own checks; a suggestion leaving a wish out is taken; a party leaves a trip of
+two, its flights removed and the stay replaced in the same call, with no model request of
+Booking before its plans; and a reply reaches the socket as its row holds it.
 
 The customers write through the chat channel's routes. The tests publish through the port only
 for a delivery repeated under one id, a trip opened by a script, and the answers of
@@ -16,6 +17,7 @@ for a delivery repeated under one id, a trip opened by a script, and the answers
 customer is answered; an absence of Booking's, once the workflow's last fact is told.
 """
 
+import json
 import time
 from datetime import UTC, datetime
 
@@ -48,6 +50,7 @@ from scripted import (
     option,
     planner,
     presenting,
+    read_then_change,
     replies,
     says,
     script,
@@ -315,7 +318,7 @@ def test_an_inspiration_and_a_support_request_are_answered_and_told(david):
     assert unanswered() == []
 
 
-def test_the_only_stay_removed_drops_the_budget_for_the_stays(anna):
+def test_the_only_stay_removed_with_the_budget_for_the_stays(anna):
     trip = Lisbon("Anna", week=4, budgets=(stays_budget(3000),))
     script(replies() + planner())
     opening = opened(anna, trip, presenting(option(FIRST, "first")))
@@ -324,14 +327,16 @@ def test_the_only_stay_removed_drops_the_budget_for_the_stays(anna):
     (kept,) = created["data"]["requirements"]["budgets"]
     assert kept["covers"] == {"kind": "kinds", "kinds": ["stay"]}
     removing = f"Please take the hotel off {ref}: I will stay with friends."
+    # A budget for the stays with no stay left would cover nothing, so the call removes it too.
     also(
         [
             on_message(
                 removing,
                 "change_trip",
-                trip=ref,
+                trip_reference=ref,
                 reason="Anna stays with friends",
-                remove_items=[2],
+                operations=[{"remove": {"stay": 2}}, {"remove": {"budget": "stays"}}],
+                written_by="Anna",
             ),
             presenting(option(["1-01a"], "the flights")),
         ]
@@ -348,8 +353,12 @@ def test_the_only_stay_removed_drops_the_budget_for_the_stays(anna):
     # told by now.
     assert of_trip(trip_id, types.TRIP_ACTION_REFUSED) == []
     assert trip_read(ANNA_ID, trip_id)["budgets"] == []
-    (passed,) = [r for r in answered(FRONT_DESK) if '"budgets_dropped"' in r["last_message"]]
-    assert '"budgets_dropped":["the stays"]' in passed["last_message"]
+    # The tool's answer names the stay and the budget among the parts removed, each part shown
+    # first by the key of its kind.
+    staged = [r["last_message"] for r in answered(FRONT_DESK) if '"sent_to"' in r["last_message"]]
+    (passed,) = [a for a in map(json.loads, staged) if a["request"] == "trip_change"]
+    named = [next(iter(part.items())) for part in passed["content"]["removed"]]
+    assert named == [("stay", 2), ("budget", "stays")]
     assert unanswered() == []
 
 
@@ -424,18 +433,21 @@ def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans
     created = opening.fact(types.TRIP_CREATED)
     trip_id, ref = created["data"]["trip_id"], created["data"]["trip_reference"]
     leaving = f"David cannot come after all, please take him off {ref}."
+    # David's flights are removed with him, and the stay is replaced with Anna alone in one room:
+    # the stay is stated whole, so the turn reads the trip first.
     also(
-        [
-            on_message(
-                leaving,
-                "change_trip",
-                trip=ref,
-                reason="David cannot come",
-                remove_parties=["David"],
-                set_rooms=[{"item": 3, "rooms": 1}],
-            ),
-            presenting(option(["1-01a", "3-01a"], "Anna alone")),
-        ]
+        [presenting(option(["1-01a", "3-01a"], "Anna alone"))],
+        ahead=read_then_change(
+            leaving,
+            ref,
+            reason="David cannot come",
+            operations=[
+                {"remove": {"party": DAVID}},
+                {"remove": {"flights": 2}},
+                {"replace": {"stay": {"number": 3, "with": trip.stay([ANNA], rooms=1)}}},
+            ],
+            written_by="Anna",
+        ),
     )
     turns = booking_turns()
     left = exchange(anna, leaving, types.PROPOSAL_READY)

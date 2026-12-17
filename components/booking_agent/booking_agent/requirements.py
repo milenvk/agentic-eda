@@ -6,7 +6,7 @@ journeys (`timeline.py`): a shift in days moves the item and every item reachabl
 through links, and a window a day wider widens one journey's window, so that a stay linked to
 it follows, or a stay's own range at an end with no link. It serves the suggestions listed by
 code and nothing else. A caller sending whole requirements composes them with code of its
-own, as literal edits, and may so break a link.
+own, each part as the call states it, and may so break a link.
 
 The list of suggestions is computed for every proposing turn, in a fixed order and at most
 twelve, each with the whole requirements computed for it and checked by the rules of a

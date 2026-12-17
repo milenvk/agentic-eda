@@ -181,6 +181,22 @@ class TwoToLisbon:
             "written_by": "Anna",
         }
 
+    def stay(self, parties: list[int], rooms: int) -> dict:
+        """The stay, item 3, as a replacement states it whole: its parties by their numbers and
+        its rooms as given, every other field as `request_trip` stated it."""
+        return {
+            "parties": parties,
+            "own_dates": [],
+            "city": "LIS",
+            "check_in": self.check_in.isoformat(),
+            "check_out": self.home.isoformat(),
+            "check_in_days_before": 0,
+            "check_in_days_after": 0,
+            "check_out_days_before": 0,
+            "check_out_days_after": 0,
+            "rooms": rooms,
+        }
+
 
 # The two options of a first proposal: the first fare of each item's first alternative, then of
 # its second.

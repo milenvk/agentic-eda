@@ -100,9 +100,8 @@ def test_every_reader_of_a_coverage_names_its_three_kinds_and_raises_on_any_othe
     readers = {
         "key": lambda: coverage.key(UNNAMED),
         "words": lambda: coverage.words(UNNAMED),
-        "written": lambda: requirements.written(UNNAMED),
-        "after_removal": lambda: requirements.after_removal([budget], []),
-        "kinds_left": lambda: requirements.kinds_left([budget], [], []),
+        "written": lambda: requirements.written(("region", ("Iberia",))),
+        "budget_key": lambda: requirements.budget_key(budget),
     }
     for read in readers.values():
         with pytest.raises(ValueError, match="region"):

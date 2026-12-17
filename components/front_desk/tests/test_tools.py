@@ -6,10 +6,11 @@ Conversational Tools 1 to 5, 9 and 12):
   another customer's trip, or a string that is no reference, is a tool message; a `TripsView`
   that does not answer in time, or answers with an error other than a trip not found, is a
   tool observation, and the turn goes on;
-- the trip shown to the model holds each budget and each limit passed with its coverage in
-  the form of its key, the budgets of every suggestion too, joins no limit to a budget in
-  force, and numbers no budget; it holds the wishes in force, each under its id; and a plan is
-  shown apart from every option;
+- the trip shown to the model holds its parts in the form taken by an operation, each budget
+  by its coverage and each limit passed with its coverage in the form of its key, joins no
+  limit to a budget in force, and numbers no budget; it shows each suggestion by its number,
+  label and summary, without its requirements; it holds the wishes in force, each under its
+  id with the numbers of the parties asking it; and a plan is shown apart from every option;
 - `lookup_agency_faq` answers the topic chosen by the model among its entries and none, with
   no model call of its own and no word of the customer's read, and states no fee and no term
   not shown by the agency's messages; `reject_proposal`,
@@ -38,7 +39,7 @@ from facts import (
     the_picks,
     wish,
 )
-from front_desk import agent
+from front_desk import agent, sentences
 from front_desk import trips as shown
 from scripted import call
 from travel_agency.reference import trip_reference
@@ -97,8 +98,14 @@ async def test_list_customer_trips_returns_each_trip_by_its_reference_and_status
     ]
     text = json.dumps(listed)
     assert "trip_id" not in text and str(TRIP_ID) not in text and "customer_id" not in text
-    assert listed["trips"][0]["parties"] == ["Anna", "David"]
-    assert [item["item"] for item in listed["trips"][0]["items"]] == [1, 2, 3]
+    first = listed["trips"][0]
+    assert first["parties"] == [{"party": ANNA, "name": "Anna"}, {"party": DAVID, "name": "David"}]
+    assert [each["flights"] for each in first["flights"]] == [1]
+    assert [(each["stay"], each["parties"]) for each in first["stays"]] == [
+        (2, [ANNA, DAVID]),
+        (3, [ANNA, DAVID]),
+    ]
+    assert set(first) == {"trip_reference", "status", "parties", "flights", "stays"}
     assert trips.calls == [("list_customer_trips", ANNA)]
 
 
@@ -114,7 +121,9 @@ async def test_get_trip_shows_the_trip_under_its_reference_with_no_id_and_no_nex
         assert absent not in trip
     (shown_proposal,) = trip["proposals"]
     assert shown_proposal["proposal_reference"] == f"{REFERENCE}-1"
-    assert [item["item"] for item in trip["items"]] == [1, 2, 3]
+    assert [each["flights"] for each in trip["flights"]] == [1]
+    assert [each["stay"] for each in trip["stays"]] == [2, 3]
+    assert [each["party"] for each in trip["parties"]] == [ANNA, DAVID]
     assert trips.calls == [("get_trip", ANNA, TRIP_ID, False)]
 
 
@@ -190,7 +199,8 @@ async def test_the_trip_shown_holds_a_limit_passed_by_its_coverage_and_numbers_n
     talking, trips
 ):
     """An earlier proposal passed the soft limit on the stays, a budget no longer in force; the
-    budgets in force are one for everything and one stored on items 5, 4, 5."""
+    budgets in force are one for everything and one stored on items 5, 4, 5, each shown under
+    its coverage, its key in an operation."""
     earlier = option(1, the_picks(), broken=[passed(kinds("stay", "stay"), 800, 70)])
     trips.add(
         ANNA,
@@ -203,15 +213,25 @@ async def test_the_trip_shown_holds_a_limit_passed_by_its_coverage_and_numbers_n
 
     (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
 
-    assert [b["covers"] for b in trip["budgets"]] == [
-        {"kind": "everything"},
-        {"kind": "items", "items": [4, 5]},
+    assert trip["budgets"] == [
+        {
+            "budget": "everything",
+            "currency": "USD",
+            "at_most": {"amount": "3000.00", "firm": False},
+            "at_least": None,
+        }
+    ]
+    assert trip["items_budgets"] == [
+        {
+            "items_budget": [4, 5],
+            "currency": "USD",
+            "at_most": {"amount": "900.00", "firm": False},
+            "at_least": None,
+        }
     ]
     (limit_passed,) = trip["proposals"][0]["options"][0]["broken_limits"]
     assert limit_passed["covers"] == {"kind": "kinds", "kinds": ["stay"]}
     assert (limit_passed["end"], limit_passed["limit"]["amount"]) == ("at_most", "800.00")
-    for budget_shown in trip["budgets"]:
-        assert set(budget_shown) == {"covers", "at_most", "at_least"}
     assert "budget" not in json.dumps(trip["proposals"])
 
 
@@ -220,9 +240,10 @@ def with_budgets(*budgets):
     return requirements().model_copy(update={"budgets": list(budgets)})
 
 
-async def test_the_budgets_of_every_suggestion_are_shown_in_the_form_of_their_key(talking, trips):
+async def test_every_suggestion_is_shown_without_its_requirements(talking, trips):
     """A proposal's suggestion and the open question's suggestion each carry whole
-    requirements, a budget among them stored on items 5, 4, 5."""
+    requirements, a budget among them stored on items 5, 4, 5: each is shown by its number, its
+    label, its summary and the wishes withdrawn by it, so no second trip is copied into a change."""
     stored_so = budget(items(5, 4, 5), limit(900))
     offered = suggestion("Cheaper stays", "Stays under 900 USD.", with_budgets(stored_so))
     question = {
@@ -246,9 +267,12 @@ async def test_the_budgets_of_every_suggestion_are_shown_in_the_form_of_their_ke
     (in_proposal,) = trip["proposals"][0]["suggestions"]
     (in_question,) = trip["clarification"]["suggestions"]
     for shown_suggestion in (in_proposal, in_question):
-        (shown_budget,) = shown_suggestion["requirements"]["budgets"]
-        assert shown_budget["covers"] == {"kind": "items", "items": [4, 5]}
-        assert shown_suggestion["label"] == "Cheaper stays"
+        assert shown_suggestion == {
+            "suggestion": 1,
+            "label": "Cheaper stays",
+            "summary": "Stays under 900 USD.",
+            "withdrawn_wishes": [],
+        }
     assert trip["clarification"]["question"] == "May the stays cost more?"
 
 
@@ -263,25 +287,21 @@ async def test_the_trip_shown_holds_the_wishes_in_force_each_under_its_id(talkin
 
     assert trip["wishes"] == [
         {
-            "id": "w1",
+            "wish": "w1",
             "words": "a quiet room",
-            "asked_by": ["Anna", "David"],
+            "asked_by": [ANNA, DAVID],
             "applies_to": {"kind": "items", "items": [2, 3]},
             "strength": "must",
         },
         {
-            "id": "w2",
+            "wish": "w2",
             "words": "no early starts",
-            "asked_by": ["David"],
+            "asked_by": [DAVID],
             "applies_to": {"kind": "trip"},
             "strength": "nice to have",
         },
     ]
-    assert [(item["item"], item["wishes"]) for item in trip["items"]] == [
-        (1, []),
-        (2, ["w1"]),
-        (3, ["w1"]),
-    ]
+    assert all("wishes" not in item for item in trip["flights"] + trip["stays"])
 
 
 async def test_plans_asked_for_are_shown_apart_from_every_option(talking, trips):
@@ -453,26 +473,21 @@ async def test_reject_proposal_stages_the_rejection_with_the_trip_the_proposal_a
 ANNAS = trip_reference(4818)  # a trip of Anna's, holding one proposal
 
 
-NO_PROPOSAL_REFERENCE = (
-    "is no proposal reference. A proposal reference is a trip reference, a dash and the "
-    "proposal's number, such as ABC234-2."
-)
-
-
 @pytest.mark.parametrize(
-    "reference,cause,error",
+    "reference,cause,refused",
     [
         (f"{REFERENCE}-1", "no_such_proposal",
-         f"No proposal of this customer has the reference {REFERENCE}-1."),
+         sentences.ALL["no_such_proposal"].of(reference=f"{REFERENCE}-1")),
         (f"{ANNAS}-2", "no_such_proposal",
-         f"No proposal of this customer has the reference {ANNAS}-2."),
-        (f"{ANNAS}-0", "not_a_proposal_reference", f"'{ANNAS}-0' {NO_PROPOSAL_REFERENCE}"),
+         sentences.ALL["no_such_proposal"].of(reference=f"{ANNAS}-2")),
+        (f"{ANNAS}-0", "not_a_proposal_reference",
+         sentences.ALL["not_a_proposal_reference"].of(text=f"{ANNAS}-0")),
         ("option 2 of the first one", "not_a_proposal_reference",
-         f"'option 2 of the first one' {NO_PROPOSAL_REFERENCE}"),
+         sentences.ALL["not_a_proposal_reference"].of(text="option 2 of the first one")),
     ],
 )  # fmt: skip
 async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_nothing(
-    talking, trips, reference, cause, error
+    talking, trips, reference, cause, refused
 ):
     """Proposal 1 of David's trip; proposal 2 of Anna's trip, which holds one; a number held by
     no proposal; and a string that is no reference."""
@@ -483,7 +498,7 @@ async def test_reject_proposal_of_another_customer_or_of_no_proposal_stages_noth
         talking, call("reject_proposal", proposal_reference=reference, reason="No.")
     )
 
-    assert answer == {"cause": cause, "error": error}
+    assert answer == {"cause": cause, "error": refused.text}
     assert staged(talking, "booking.ProposalRejectionRequested") == []
 
 
@@ -778,21 +793,6 @@ def test_the_selection_tools_describe_the_state_and_not_the_agencys_last_message
     assert "every message you answer came after its record" in confirming
     assert "written after that record" in proposing and "beside your words" in proposing
     assert "next message" not in proposing
-
-
-def test_change_trip_speaks_of_the_messages_the_turn_answers():
-    """A turn answers every message stored since the last reply together (design 06), so the
-    description of `change_trip`, its `wishes`, and its answer to a call stating no change speak
-    of those messages, never of one message."""
-    tool = agent.tools.tools["change_trip"].tool_def
-    wishes = " ".join(tool.parameters_json_schema["properties"]["wishes"]["description"].split())
-    told = " ".join(tool.description.split())
-
-    assert "every change of the trip asked in the messages you answer" in told
-    assert "the messages you answer" in wishes
-    assert "the messages you answer" in agent.NO_CHANGE
-    for text in (told, wishes, agent.NO_CHANGE):
-        assert "the customer's message" not in text and "this message" not in text
 
 
 def test_read_earlier_messages_describes_entries_with_their_kind():

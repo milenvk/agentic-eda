@@ -2,8 +2,9 @@
 causes, an allowlist.
 
 - every refusing path of every tool answers with exactly one cause of the enumeration, beside
-  its sentence, and every cause of a tool is answered by a path; a list told after the
-  messages answered adds what the call named and what was told after, as fields;
+  the text of a sentence of `sentences.py`, and every cause of a tool is answered by a path; a
+  list told after the messages answered adds what the call named and what was told after, as
+  fields;
 - the cause is set by the code path refusing, never read from a text: every cause written in
   the package is a value written there, and a sentence reworded leaves its cause;
 - no answer of the package holds an `error` outside a refusal;
@@ -14,25 +15,31 @@ causes, an allowlist.
 import ast
 import json
 import pathlib
+import re
+import string
+from datetime import date
 
 import pytest
 import scripted
 from conftest import ANNA, DAVID
-from facts import TRIP_ID, d, option, the_picks
-from front_desk import agent, causes, history, requirements
+from facts import TRIP_ID, d, items, kinds, option, the_picks
+from front_desk import causes, history, requirements, sentences
 from front_desk import trips as shown
 from scripted import call
-from trips_read import REFERENCE, proposal, trip_read
+from trips_read import REFERENCE, budget, limit, proposal, trip_read
 
 PACKAGE = pathlib.Path(causes.__file__).parent
 SAID = "Please see to my trips."
 PROPOSAL = f"{REFERENCE}-1"
 
 
-async def answer_of_one_call(talking, made: dict, id: str = "chat-1") -> dict:
-    """One message of Anna's: the scripted model makes the call, then answers with text. The
-    call's answer, as the model read it."""
-    scripted.script(scripted.answers(made, last_contains=[SAID]), scripted.says("Done."))
+async def answer_of_one_call(talking, made: dict | list, id: str = "chat-1") -> dict:
+    """One message of Anna's: the scripted model makes the call, or the calls of each response
+    given in turn, then answers with text. The last call's answer, as the model read it."""
+    responses = [[made]] if isinstance(made, dict) else made
+    rules = [scripted.answers(*responses[0], last_contains=[SAID])]
+    rules += [scripted.answers(*calls) for calls in responses[1:]]
+    scripted.script(*rules, scripted.says("Done."))
     await talking.say(ANNA, SAID, id)
     await talking.settled()
     assert talking.broker.failed == [] and talking.broker.poisoned == []
@@ -67,16 +74,38 @@ def nothing(trips, monkeypatch) -> None:
     pass
 
 
+def budgeted(*in_force):
+    """Anna's trip of `facts` holding the budgets given."""
+
+    def setup(trips, monkeypatch) -> None:
+        trips.add(ANNA, TRIP_ID, trip_read(budgets=list(in_force)))
+
+    return setup
+
+
+def changed_since_read(trips, monkeypatch) -> None:
+    """Anna's trip, read at revision 1 and at revision 2 at the next read."""
+    reads = iter([trip_read(revision=1), trip_read(revision=2)])
+
+    async def get_trip(customer_id, trip_id, include_plans=False):
+        return next(reads)
+
+    monkeypatch.setattr(trips, "get_trip", get_trip)
+
+
 def party(name: str, **more) -> dict:
     return {"name": name, "adults": 1, "children": [], **more}
 
 
-def stay(*parties: str) -> dict:
+def stay(*parties: str | int, check_in: date | None = None, **more) -> dict:
+    """A stay: its parties by name on a new trip, by number in a change, checking in on the
+    day given, 10 March by default."""
     return {
         "parties": list(parties),
         "city": "LIS",
-        "check_in": d(10).isoformat(),
+        "check_in": (check_in or d(10)).isoformat(),
         "check_out": d(14).isoformat(),
+        **more,
     }
 
 
@@ -94,15 +123,37 @@ def opened(**arguments) -> dict:
     return call("request_trip", **{"parties": [party("Anna")], **arguments})
 
 
-def change(**arguments) -> dict:
-    return call("change_trip", trip=REFERENCE, reason="As asked.", **arguments)
+def change(*operations: dict, trip: str = REFERENCE, written_by: str | None = None) -> dict:
+    return call(
+        "change_trip",
+        trip_reference=trip,
+        reason="As asked.",
+        operations=list(operations),
+        written_by=written_by,
+    )
+
+
+def add(kind: str, value) -> dict:
+    return {"add": {kind: value}}
+
+
+def remove(kind: str, value) -> dict:
+    return {"remove": {kind: value}}
+
+
+def stay_2_with(rooms: int) -> dict:
+    """Stay 2 replaced, as a read of the trip shows it, with the rooms given."""
+    (shown_stay,) = [each for each in shown.shown_trip(trip_read())["stays"] if each["stay"] == 2]
+    whole = {key: value for key, value in shown_stay.items() if key != "stay"}
+    return {"replace": {"stay": {"number": 2, "with": {**whole, "rooms": rooms}}}}
 
 
 USD = {"currency": "USD"}
 AT_MOST = {"currency": "USD", "at_most": {"amount": "900", "firm": False}}
+BEFORE = date(2027, 1, 20)  # a day before the turn's
 
-# Every refusing path of every tool: what the path reads, the call, and its one cause. A path
-# of `requirements.py` is named by the function raising.
+# Every refusing path of every tool: what the path reads, the call, or the calls of each
+# response in turn, and its one cause.
 PATHS = {
     # get_trip
     "get_trip, no reference": (nothing, call("get_trip", trip_reference="my trip"),
@@ -157,54 +208,75 @@ PATHS = {
     # request_trip
     "request_trip, contract": (nothing, opened(parties=[party("Anna", adults=0)],
                                                stays=[stay("Anna")]), "contract_error"),
-    "request_trip, opened: two of one name": (nothing, opened(
+    "request_trip, two of one name": (nothing, opened(
         parties=[party("Anna"), party(" anna ")], stays=[stay("Anna")]), "name_taken"),
-    "request_trip, party_of: infants below zero": (nothing, opened(
+    "request_trip, infants below zero": (nothing, opened(
         parties=[party("Anna", infants_held=-1)], stays=[stay("Anna")]), "count_below_zero"),
-    "request_trip, item_of: a party twice": (nothing, opened(stays=[stay("Anna", "anna")]),
+    "request_trip, a party twice": (nothing, opened(stays=[stay("Anna", "anna")]),
                                              "party_named_twice"),
-    "request_trip, journey_of: days below zero": (nothing, opened(flights=[flights(-1)]),
+    "request_trip, days below zero": (nothing, opened(flights=[flights(-1)]),
                                                   "count_below_zero"),
-    "request_trip, party_named": (nothing, opened(stays=[stay("Anna", "Zoe")]), "no_such_party"),
-    "request_trip, writer_of": (nothing, opened(stays=[stay("Anna")], written_by="Zoe"),
+    "request_trip, no party of the name": (nothing, opened(stays=[stay("Anna", "Zoe")]), "no_such_party"),
+    "request_trip, a writer of no party": (nothing, opened(stays=[stay("Anna")], written_by="Zoe"),
                                 "writer_not_a_party"),
-    "request_trip, met": (nothing, opened(stays=[stay("Anna")],
+    "request_trip, a limit with no end": (nothing, opened(stays=[stay("Anna")],
                                           budgets=[{"target": "everything", **USD}]),
                           "limit_without_end"),
+    "request_trip, a date before today": (nothing, opened(stays=[stay("Anna", check_in=BEFORE)]),
+                                          "date_before_today"),
+    "request_trip, a party on no item": (nothing, opened(parties=[party("Anna"), party("David")],
+                                                         stays=[stay("Anna")]), "party_on_no_item"),
+    "request_trip, a budget covering nothing": (nothing, opened(
+        stays=[stay("Anna")], budgets=[{"target": "flights", **AT_MOST}]), "budget_covers_nothing"),
     # change_trip
-    "change, no reference": (nothing, call("change_trip", trip="mine", reason="x",
-                                           wishes="Quiet."), "not_a_trip_reference"),
-    "change, no change": (annas_trip, change(), "no_change"),
-    "change, another's trip": (davids_trip, change(wishes="Quiet."), "no_such_trip"),
-    "change, timed out": (timed_out, change(wishes="Quiet."), "read_timed_out"),
-    "change, unread": (unread, change(wishes="Quiet."), "read_failed"),
-    "change, contract": (annas_trip, change(set_rooms=[{"item": 2, "rooms": 0}]),
-                         "contract_error"),
-    "change, party_named": (annas_trip, change(remove_parties=["Zoe"]), "no_such_party"),
-    "change, present: no item": (annas_trip, change(remove_items=[9]), "no_such_item"),
-    "change, present: absent": (annas_trip, change(remove_items=[2],
-                                                   move_items=[{"item": 2, "days": 1}]),
-                                "item_absent"),
-    "change, a party on the trip": (annas_trip, change(add_parties=[party("David", items=[2])]),
-                                    "name_taken"),
-    "change, a party joining twice": (annas_trip, change(add_parties=[party("Lea",
-                                                                            items=[2, 2])]),
-                                      "item_named_twice"),
-    "change, once": (annas_trip, change(move_items=[{"item": 2, "days": 1},
-                                                    {"item": 2, "days": 2}]),
-                     "item_named_twice"),
-    "change, a move of no day": (annas_trip, change(move_items=[{"item": 2, "days": 0}]),
-                                 "move_of_no_days"),
-    "change, a window below a day": (annas_trip, change(widen_dates=[{"item": 1, "days": 0}]),
-                                     "window_below_one_day"),
-    "change, rooms on flights": (annas_trip, change(set_rooms=[{"item": 1, "rooms": 1}]),
-                                 "rooms_on_flights"),
-    "change, a budget on no item": (annas_trip, change(set_item_budgets=[{"items": [],
-                                                                          **AT_MOST}]),
+    "change, no reference": (nothing, change(add("wish", "Quiet."), trip="mine"),
+                             "not_a_trip_reference"),
+    "change, no verb": (annas_trip, change({}), "operation_not_one"),
+    "change, a later call naming more": (annas_trip, [[change(remove("stay", 3))],
+                                                   [change(remove("stay", 3), remove("stay", 2))]],
+                                      "change_widened"),
+    "change, no read": (annas_trip, change(stay_2_with(rooms=2)), "trip_not_read"),
+    "change, another's trip": (davids_trip, change(add("wish", "Quiet.")), "no_such_trip"),
+    "change, timed out": (timed_out, change(add("wish", "Quiet.")), "read_timed_out"),
+    "change, unread": (unread, change(add("wish", "Quiet.")), "read_failed"),
+    "change, changed since read": (changed_since_read, [
+        [call("get_trip", trip_reference=REFERENCE)], [change(stay_2_with(rooms=2))]],
+                                   "trip_changed_since_read"),
+    "change, a part twice": (annas_trip, change(remove("stay", 2), remove("stay", 2)),
+                             "part_named_twice"),
+    "change, no party": (annas_trip, change(remove("party", 9)), "no_such_party"),
+    "change, another kind": (annas_trip, change(remove("flights", 2)), "not_that_kind"),
+    "change, no item": (annas_trip, change(remove("stay", 9)), "no_such_item"),
+    "change, a budget on no item": (annas_trip, change(add("items_budget", {"items": [],
+                                                                            **AT_MOST})),
                                     "no_items_named"),
-    "change, met": (annas_trip, change(set_budgets=[{"target": "stays", **USD}]),
+    "change, a budget held": (budgeted(budget(kinds("stay"), at_most=limit(900))),
+                              change(add("budget", {"target": "stays", **AT_MOST})),
+                              "budget_in_force"),
+    "change, no budget": (annas_trip, change(remove("budget", "flights")), "no_such_budget"),
+    "change, no wish": (annas_trip, change(remove("wish", "w9")), "no_such_wish"),
+    "change, infants below zero": (annas_trip, change(add("party", party("Lea", infants_held=-1))),
+                                   "count_below_zero"),
+    "change, a party on the trip": (annas_trip, change(add("party", party("david")),
+                                                       add("stay", stay(parties_added=["david"]))),
+                                    "name_taken"),
+    "change, a date before today": (annas_trip, change(add("stay", stay(1, check_in=BEFORE))),
+                                    "date_before_today"),
+    "change, a party twice": (annas_trip, change(add("stay", stay(1, 1))), "party_named_twice"),
+    "change, a limit with no end": (annas_trip, change(add("budget", {"target": "stays", **USD})),
                     "limit_without_end"),
-    "change, writer_of": (annas_trip, change(wishes="Quiet.", written_by="Zoe"),
+    "change, a party removed on an item": (annas_trip, change(remove("party", 2)),
+                                           "item_names_removed_party"),
+    "change, a party on no item": (annas_trip, change(add("party", party("Lea"))),
+                                   "party_on_no_item"),
+    "change, a budget naming an item gone": (budgeted(budget(items(2, 3), at_most=limit(900))),
+                                             change(remove("stay", 2)),
+                                             "budget_names_absent_item"),
+    "change, a budget covering nothing": (budgeted(budget(kinds("flights"), at_most=limit(900))),
+                                          change(remove("flights", 1)), "budget_covers_nothing"),
+    "change, contract": (annas_trip, change(add("stay", stay(1, rooms=0))), "contract_error"),
+    "change, no change": (annas_trip, change(), "no_change"),
+    "change, a writer of no party": (annas_trip, change(add("wish", "Quiet."), written_by="Zoe"),
                           "writer_not_a_party"),
     # take_suggestion
     "suggestion, no reference": (nothing, call("take_suggestion", trip_reference="mine",
@@ -220,6 +292,17 @@ PATHS = {
 }  # fmt: skip
 
 
+def filled_text(sentence: sentences.Sentence) -> re.Pattern:
+    """The text of a sentence filled, each slot standing for any value."""
+    held = string.Formatter().parse(sentence.text)
+    pattern = "".join(re.escape(literal) + ("" if field is None else ".+?")
+                      for literal, field, _, _ in held)  # fmt: skip
+    return re.compile(pattern + r"\Z", re.DOTALL)
+
+
+FILLED_TEXTS = [filled_text(each) for each in sentences.ALL.values()]
+
+
 @pytest.mark.parametrize("path", PATHS)
 async def test_every_refusing_path_answers_with_exactly_one_cause_beside_its_sentence(
     talking, trips, monkeypatch, path
@@ -231,8 +314,11 @@ async def test_every_refusing_path_answers_with_exactly_one_cause_beside_its_sen
 
     assert answer["cause"] == cause
     assert isinstance(answer["error"], str) and answer["error"]
+    assert any(text.match(answer["error"]) for text in FILLED_TEXTS), answer["error"]
     assert [key for key in answer if key == "cause"] == ["cause"]
-    assert set(answer) <= {"cause", "error", "left"}
+    assert set(answer) <= {"cause", "error", "left", "still_staged"}
+    # A later call of a change refused names the change still staged; no other refusal does.
+    assert ("still_staged" in answer) is (path == "change, a later call naming more")
 
 
 async def test_a_suggestion_of_no_such_number_answers_its_own_cause(talking, trips):
@@ -289,11 +375,26 @@ def test_the_enumeration_is_the_tools_causes_and_the_frameworks_marks_apart():
     assert not causes.TOOL_CAUSES & causes.SENT_BACK
 
 
+def test_the_causes_of_a_change_by_operations_stand_among_the_tools_causes():
+    """The count holds every earlier cause of a change absent, as the table of paths reaching
+    every cause does."""
+    added = {"trip_not_read", "trip_changed_since_read", "operation_not_one", "part_named_twice",
+             "not_that_kind", "no_such_budget", "budget_in_force", "no_such_wish",
+             "item_names_removed_party", "party_on_no_item", "budget_names_absent_item",
+             "budget_covers_nothing", "change_widened", "date_before_today"}  # fmt: skip
+
+    assert added <= causes.TOOL_CAUSES
+    assert len(causes.TOOL_CAUSES) == 36
+
+
+FILLED = sentences.ALL["no_change"].of()
+
+
 def test_a_value_outside_the_enumeration_raises():
     with pytest.raises(ValueError):
-        causes.refusal("no_such_thing", "A sentence.")
+        causes.refusal("no_such_thing", FILLED)
     with pytest.raises(ValueError):
-        requirements.Refused("no_such_thing", "A sentence.")
+        requirements.Refused("no_such_thing", FILLED)
 
 
 @pytest.mark.parametrize("mark", sorted(causes.SENT_BACK))
@@ -301,36 +402,47 @@ def test_a_tool_never_answers_with_a_mark_of_the_framework(mark):
     """A mark is set by the adapter alone, from the framework's typed part: a tool refusing a
     call with one would be counted as a call sent back by the framework."""
     with pytest.raises(ValueError):
-        causes.refusal(mark, "A sentence.")
+        causes.refusal(mark, FILLED)
     with pytest.raises(ValueError):
-        requirements.Refused(mark, "A sentence.")
+        requirements.Refused(mark, FILLED)
 
 
 # --- the cause is set by the path, never read from a text
 
 
-def calls_named(names: set[str]) -> list[tuple[str, ast.Call]]:
-    """Every call of the package to one of the functions named, with its module."""
+def calls_named(names: set[str]) -> list[tuple[str, str | None, ast.Call]]:
+    """Every call of the package to one of the functions named, with its module and the
+    function holding it."""
     found = []
     for path in sorted(PACKAGE.glob("*.py")):
-        for node in ast.walk(ast.parse(path.read_text())):
+        tree = ast.parse(path.read_text())
+        holder = {
+            id(inner): outer.name
+            for outer in ast.walk(tree)
+            if isinstance(outer, ast.FunctionDef | ast.AsyncFunctionDef)
+            for inner in ast.walk(outer)
+        }
+        for node in ast.walk(tree):
             if isinstance(node, ast.Call):
                 name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
                 if name in names:
-                    found.append((path.name, node))
+                    found.append((path.name, holder.get(id(node)), node))
     return found
 
 
 def test_every_cause_written_in_the_package_is_a_value_written_at_its_path():
-    """A refusal and a `Refused` take their cause as a value written where the path refuses,
-    or, for a `Refused` caught, as its own cause: never one computed from a text. A call sent
-    back is replayed from the mark stored in its field, and by no refusal."""
-    made = calls_named({"refusal", "Refused"})
-    assert len(made) > 25
-    for module, node in made:
+    """A refusal, a `Refused` and the `refused` building one take their cause as a value
+    written where the path refuses, or, for a `Refused` caught, as its own cause: never one
+    computed from a text. `refused` passes on the cause given to it, and nothing else does. A
+    call sent back is replayed from the mark stored in its field, and by no refusal."""
+    made = calls_named({"refusal", "Refused", "refused"})
+    assert len([node for _, _, node in made if ast.unparse(node.func) == "refused"]) > 30
+    for module, function, node in made:
         cause = node.args[0]
         if isinstance(cause, ast.Constant):
             assert cause.value in causes.TOOL_CAUSES, (module, cause.value)
+        elif isinstance(cause, ast.Name):
+            assert (module, function, cause.id) == ("requirements.py", "refused", "cause")
         else:
             assert isinstance(cause, ast.Attribute) and cause.attr == "cause", (
                 module,
@@ -350,17 +462,19 @@ def test_no_answer_of_the_package_holds_an_error_outside_a_refusal():
 
 
 async def test_a_sentence_reworded_leaves_its_cause(talking, trips, monkeypatch):
-    """The sentences of a refusal of the tool's own and of one of `requirements.py` reworded:
+    """The sentences of a refusal of the tool's own and of one of `operations.py` reworded:
     each cause stays as the path sets it."""
     annas_trip(trips, monkeypatch)
-    monkeypatch.setattr(agent, "NO_CHANGE", "Reworded.")
-    monkeypatch.setattr(requirements, "no_item", lambda number: "Reworded too.")
+    for name in ("trip_not_read", "no_such_item"):
+        monkeypatch.delitem(sentences.ALL, name)
+    sentences.Sentence("trip_not_read", ("reference",), "Reworded: {reference}.")
+    sentences.Sentence("no_such_item", ("kind", "number", "items"), "{kind} {number}, {items}?")
 
-    answer = await answer_of_one_call(talking, change())
-    assert answer == {"cause": "no_change", "error": "Reworded."}
+    answer = await answer_of_one_call(talking, change(stay_2_with(rooms=2)))
+    assert answer == {"cause": "trip_not_read", "error": f"Reworded: {REFERENCE}."}
 
-    answer = await answer_of_one_call(talking, change(remove_items=[9]), id="chat-2")
-    assert answer == {"cause": "no_such_item", "error": "Reworded too."}
+    answer = await answer_of_one_call(talking, change(remove("stay", 9)), id="chat-2")
+    assert answer["cause"] == "no_such_item" and answer["error"].startswith("stay 9, ")
 
 
 # --- a call sent back by the framework

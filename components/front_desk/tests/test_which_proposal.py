@@ -36,7 +36,7 @@ from facts import (
     suggestion,
     the_picks,
 )
-from front_desk import agent, history, records
+from front_desk import history, records, sentences
 from scripted import call
 from travel_agency.events.booking import ClarificationRequested, ProposalReady
 from travel_agency.reference import proposal_reference, trip_reference
@@ -53,23 +53,27 @@ REJECTION = "booking.ProposalRejectionRequested"
 CHANGE = "booking.TripChangeRequested"
 LATER = suggestion("Stay 3 a day later", "Item 3 a day later.", moved(1, 3))
 
+# The sentences of a list told after the messages answered.
+PROPOSALS = sentences.ALL["told_after_messages.proposals"].text
+SUGGESTIONS = sentences.ALL["told_after_messages.suggestions"].text
+
 # Each tool binding a list of Anna's trip: the call, whether its answer accepted it, and its
 # refusal where proposal 2 of the trip, the latest, was told after the messages.
 CALLS = {
     "propose_selection": (
         call("propose_selection", proposal_reference=FIRST, rank=1),
         lambda answer: answer.get("selection") == "set",
-        {"error": agent.TOLD_AFTER, "proposal": FIRST},
+        {"error": PROPOSALS, "proposal": FIRST},
     ),
     "reject_proposal": (
         call("reject_proposal", proposal_reference=FIRST, reason="Show me others."),
         lambda answer: answer.get("staged") == "new",
-        {"error": agent.TOLD_AFTER, "proposal": FIRST},
+        {"error": PROPOSALS, "proposal": FIRST},
     ),
     "take_suggestion": (
         call("take_suggestion", trip_reference=REFERENCE, suggestion=1),
         lambda answer: answer.get("staged") == "new",
-        {"error": agent.SUGGESTIONS_TOLD_AFTER, "trip": REFERENCE, "suggestion": 1},
+        {"error": SUGGESTIONS, "trip": REFERENCE, "suggestion": 1},
     ),
 }
 PROPOSAL_TOOLS = ["propose_selection", "reject_proposal"]
