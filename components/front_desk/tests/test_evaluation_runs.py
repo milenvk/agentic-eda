@@ -1130,9 +1130,9 @@ async def test_a_new_trip_stating_its_window_is_right_and_with_none_wrong(script
     (opened_trip,) = case.calls[0]
     arguments = json.loads(json.dumps(opened_trip["arguments"]))
     for entry in arguments["flights"]:
-        for stated in entry["journeys"]:
-            stated.pop("days_before", None)
-            stated.pop("days_after", None)
+        for stated_journey in entry["journeys"]:
+            stated_journey.pop("days_before", None)
+            stated_journey.pop("days_after", None)
 
     right = await a_run(case, case.calls[0])
     wrong = await a_run(case, [call("request_trip", **arguments)])
@@ -1496,13 +1496,13 @@ def test_the_runner_imports_none_of_the_names_removed():
 
     assert not [pair for pair in imported if pair[0] == "front_desk.messages"]
     assert not {name for _, name in imported} & {"Message", "CodePart", "PendingSelection"}
-    for removed in (
+    for gone in (
         ("turns", "line_part"),
         ("turns", "told_with"),
         ("selection", "restatement"),
         ("notifications", "part"),
     ):
-        assert removed not in attributes, removed
+        assert gone not in attributes, gone
 
 
 async def test_every_row_of_a_run_is_written_by_an_activation_of_the_front_desk(scripted_model):
