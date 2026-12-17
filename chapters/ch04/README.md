@@ -352,9 +352,9 @@ every combination, and the Booking agent asks a question in place of proposing.
 
 ## What it costs and how long it takes
 
-Measured on Claude Haiku 5.5 on 2026-12-14, in the Front Desk's evaluation (132 runs and 36
-probe runs, one turn a run): a turn of its 132 runs took 2.3 model requests, about 29,900
-input and 610 output tokens, 3.9 seconds, and 0.33 cents. Booking's turns and the Planner cost
+Measured on Claude Haiku 5.5 on 2026-12-17, in the Front Desk's evaluation (231 runs and 54
+probe runs, one turn a run): a turn of its 231 runs took 2.3 model requests, about 51,600
+input and 910 output tokens, 5.4 seconds, and 0.56 cents. Booking's turns and the Planner cost
 as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
 about a quarter of a cent an item. On <LIVE>, five runs of each conversational act on that
 model: Act 1 reached its end in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE> messages at the

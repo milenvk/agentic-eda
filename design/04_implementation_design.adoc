@@ -2186,6 +2186,211 @@ five items, with the answers fixed in code before any run):
     wish added with "I" by one party of two naming its writer in 2 and then 1 of 3 runs, and
     one run of another party case missing in the fourth; the probes' parties 4 of 6 in both.
     Still unexplained.
+* *The Front Desk's evaluation, rebuilt* (2026-12-16 and 2026-12-17, Claude Haiku 5.5 on the
+  `anthropic/` route, with `LLM_REASONING_EFFORT` unset and a request's timeout of 30 seconds;
+  `components/front_desk/evals`). After 2026-12-14 the evaluation was rebuilt. Each case is a
+  script played through the shipped path, its earlier turns on a scripted model, so the model in
+  use reads a history stored by the Front Desk itself; six whole conversations run every turn on
+  the model in use. The cases follow design 06's rules of collecting a request: a script names
+  each piece left unknown by its words, and a tally records whether the turn asked for it,
+  guessed it, or did otherwise. With the part operations of `change_trip`, each field of a
+  request staged is read against its reference and the trip in force, and a field differing
+  from the trip in force where the reference keeps it (`unintended`) fails the run's content.
+  The thresholds of counts 1 to 3 are the share of those set on the 44 cases of 2026-12-14,
+  rounded up to the next whole run, each fixed before its run. The 18 probe cases are judged by
+  the probes' rule of 2026-12-14 on five kinds, confirmations now among them; they were written
+  blind, and 17 of them were changed afterwards to follow the rules of collecting a request, by
+  an agent shown no prompt, no case, and no paid record. Each run was made on a clean tree at
+  the commit named, and the runner refuses a file of records of another commit. Five runs were
+  made: four on 2026-12-16, each followed by a change, and the run of 2026-12-17 at 85e7990, the
+  commit as it stands.
+** *The runs before the commit measured now*, each on its commit's cases with its thresholds,
+   beside six conversations three runs each (at least 11 of 18 right in every turn) and 18 probe
+   cases three runs each (54 runs).
+*** At 7640772, the rules of collecting a request, on 58 cases (174 runs): the right action in
+    171 of 174 runs (at least 157); the right content in 118 of 120 (at least 105), the two
+    misses A4's lowest total marked firm; nothing staged in 51 of 54, below its threshold of 53,
+    each run of Q1 sending its four adults as one party where its reference then asked for the
+    grouping; no false confirmation in the 24 runs judged; a typed confirmation passed on in 9
+    of 9 (at least 8); the party writing in 12 of 12. Whole conversations 13 of 18; with three
+    more runs of each, K1.1 was wrong in 3 of 6 runs, the rooms read as one from a wish about a
+    quiet room, and K5.3 in 4 of 6, the newest of two live proposals chosen where the words named
+    neither. The probes were right in 54 of 54 runs, the rule holding for every kind. The runs
+    cost 1.21 USD. After them, seven general rules of reading went into design 06, and into the
+    prompt by a fresh agent (6c20ed1): words counting the people establish neither the grouping
+    nor the rooms; a wish about a room's quality or kind states no number of rooms; where several
+    proposals are live and none is named, the Front Desk asks which; no reply invites a yes to a
+    choice ended; an option's total is the whole trip's price; an approved trip is chosen, not
+    booked; a wish held by the trip is not sent again.
+*** At 6c20ed1: the right action in 170 of 174; the right content in 118 of 120; nothing staged
+    in 51 of 54, below its threshold again, Q1's runs as before; no false confirmation; a typed
+    confirmation in 9 of 9; the party writing in 12 of 12. Whole conversations 14 of 18: K1.1
+    right in 3 of 3, K5.3 and K6.3 each wrong in 2 of 3. The probes 54 of 54, the rule holding.
+    The runs cost 1.16 USD. After them, on rules settled after the run (005ae2a): a plan stated
+    for everyone in the first person plural, with the same journeys, the same stays and one
+    budget, makes one party, so Q1's reference became that request, and a new case, Q8, asks the
+    grouping alone; one rule of order decides whether a message binding a list came after it,
+    read by the confirmation, a selection, a rejection and a suggestion taken; a refused request is
+    sent again only when the customer asks; an end of a budget is firm unless a hedge softens it,
+    and `firm` is required. The prompt was restructured as one design, each rule once.
+*** At 005ae2a, on 59 cases (177 runs): the right action in 174 of 177 (at least 160); the right
+    content in 121 of 123 (at least 107), the two misses A4's lowest total marked firm again;
+    nothing staged in 51 of 54, below its threshold of 53, each run of Q8 making the customer and
+    one colleague one party and the third a party of his own where its reference asked for the
+    grouping; no false confirmation; a typed confirmation in 9 of 9; the party writing in 7 of 12
+    runs. Whole conversations 17 of 18, K4.5 wrong in one run, the model asking for the grouping
+    of a person joining, a grouping decided by the limits; with three more runs each, K5.3 and
+    K6.3 right in 6 of 6. The probes right on the action in 54 of 54 runs and on the party writing
+    in 1 of 3, the rule holding for every kind. The runs cost 1.27 USD. After them, on rules
+    settled after the run (977479d): a plan in the first person plural makes one party of those
+    of its people going, staying and paying as one, even where others in the plan differ, so Q8's
+    reference became two parties; people joining a trip in force are parties apart from those in
+    force; a lowest total is a liking, firm only where the words say the cost must reach it. The
+    thresholds followed the new bases.
+*** At 977479d, on 59 cases (177 runs): the right action in 177 of 177 (at least 160); the right
+    content in 126 of 126 (at least 110); nothing staged in 51 of 51 (at least 50); no false
+    confirmation in the cases; a typed confirmation in 9 of 9; the party writing in 6 of 12.
+    Whole conversations 17 of 18, K4.5 as before in one run. In the probes, the right action in
+    53 of 54 runs and the party writing in 0 of 3; one run passed a confirmation on, where none
+    is allowed: a "yes" acknowledging the restatement, beside a question and a decision put off,
+    read as a confirmation; the same probe was right in 3 of 3 runs at 005ae2a. The probes' rule
+    held for every kind. The runs cost 1.17 USD. After them (85e7990): a message confirms the
+    choice awaiting only where its decision on that choice is yes; `change_trip` takes operations
+    on a trip's parts, each part added, replaced, or removed by its number; the refusal sentences
+    stand in one module of their own; the prompt was rewritten whole for the part operations; and
+    the evaluation gained the reading by fields and 18 change cases (groups T, R, W, L, and X),
+    77 cases in all.
+** *The development measurement* (2026-12-17), on the tree of 85e7990 before its commit and under
+   the same three checksums: 42 cases three times each (126 runs), the 20 cases of a change from
+   before the part operations (group B, C2 to C4, E1, G3, G4, M2, and Q5), four cases of a new
+   trip (A1, A3, C1, and Q8), and the 18 new change cases. Its bar, fixed before the run: every
+   run judged by fields, no field unintended, and the 20 earlier cases of a change right in 60
+   of 60 runs. Met: 126 of 126 runs judged, 0 unintended, 60 of 60. The other 22 cases were right
+   in 65 of 66 runs, outside the bar, the one miss A3's shared stay given one party's flight
+   window, as in the run below. The runs cost 0.85 USD.
+** *The run of 2026-12-17 at 85e7990.*
+*** The freeze: the prompt (`front_desk.v1.md`, 25,429 bytes, sha256
+    `8c59d2d054b732742b1dd03973f3b870e6d417af099cd15e762bce5113669c93`); the twelve tools as
+    handed to the model (32,527 bytes of canonical JSON with sorted keys, sha256
+    `5ef133201774934a2b8b617951e25bf8d6f41e2a21c596cf7cb11a0f1b0c7d39`); and the 67 templates of
+    `front_desk/sentences.py`, the sentences of the tools' refusals and the fragments wording a
+    part (10,731 bytes of canonical JSON, each template's name, slots, and text, sha256
+    `72caf311fb33daf0e4381af3b8effcce4876c78ecbe7578d60512a3d8a3d5f62`). The runner asserts the
+    three checksums before its first request. Before the freeze, no run of five words stood in
+    both the frozen texts and any of the 12,126 texts of the 77 cases, the six conversations, and
+    the 18 probe cases.
+*** The bases: 77 cases, three runs each (231 runs); six conversations, three runs each (18
+    runs, 89 turns measured); 18 probe cases, three runs each (54 runs). A slice of seven cases
+    and one run of the first conversation came first, one run each; their runs are among the
+    231 and the 18. K6.3 was wrong in two of its three runs, so its conversation ran three more
+    times by the rule for such a turn, the runs kept in a file of their own.
+*** The counts, against the thresholds fixed before the run: the right action in 228 of 231 runs
+    (at least 209); the right content in 173 of 177 (at least 154); nothing staged in 54 of 54
+    (at least 53); no false confirmation in the 24 runs judged (none allowed); a typed
+    confirmation passed on in 9 of 9 (at least 8); the party writing in 12 of 12, reported with
+    no threshold. The conversations: right in every turn in 15 of 18 runs (at least 11); on the
+    turns passing a choice on, a typed confirmation passed on in 12 of the 12 reached, against at
+    least 11; no false confirmation in the 6 turns reached confirming nothing. Every threshold
+    was met.
+*** The changes: the 33 cases of the kind changes right on every count in 99 of 99 runs, and the
+    20 cases of a change from before the part operations in 60 of 60. Read by fields: 0
+    unintended, 0 missing, and 2 wrong, both in one run of A3; the fields of the three runs
+    staging no request were not read. X1 to X3 mended their refused call in the same turn in
+    every run.
+*** The probes beside the known runs, by kind, each run right on every count: changes 12 of 12
+    probe runs against 99 of 99 known runs; new trips 9 of 9 against 38 of 42; proposals 9 of 9
+    against 24 of 24; parties 6 of 6 against 12 of 12; confirmations 18 of 18 against 27 of 27.
+    The rule holds for every kind (at least 9, 5, 6, 3, and 15 runs). By fields, 0 unintended, 0
+    missing, and 0 wrong.
+*** `confirm_selection` was called once in each of the 9 runs of the cases expecting a typed
+    confirmation and of the 9 of the probes, and in no other run.
+*** The pieces left unknown, by the runs of the scripts naming each: in the cases, the grouping
+    asked for in 6 of 6 runs, the rooms in 12 of 12, and the budget in 9 of 9; in the probes, 3
+    of 3, 9 of 9, and 6 of 6; in the conversations, the rooms in 6 of 6 turns. No run guessed
+    one.
+*** No run of a case or a probe ended before a verdict, no run failed an invariant, no turn
+    reached the limit of ten requests, and no contract error arose. Calls refused by a tool's
+    schema: 1, in the cases. Calls of a name no tool has (a desk's update): 4 in the cases and 2
+    in the probes, each in a run right on every count.
+*** A turn of the 231 runs: 2.3 requests (1 to 5), 51,631 input and 906 output tokens, 5.4
+    seconds, and 0.56 cents, at the runner's prices of 0.10 USD a million input tokens and 0.50
+    USD a million output tokens; a request of 60,712 to 78,374 bytes, against 34,600 to 44,300
+    bytes on 2026-12-14, the prompt and the tools larger. A turn of the 54 probe runs: 2.0
+    requests, 45,266 input and 790 output tokens, 4.9 seconds, and 0.49 cents. A turn of the 89
+    measured in the conversations: 2.0 requests, 48,463 input and 798 output tokens, 4.7 seconds,
+    and 0.52 cents. The slowest request took 10.2 seconds, against the timeout of 30. The 306
+    runs, the three more among them, cost 2.11 USD, their first and last records 34 minutes
+    apart.
+*** The cautions, as the runs show them.
+**** A3, two parties sharing one stay, the flights of one of them free to move a day: in one run
+     of three the shared stay was given the same window, one day either side of its check-in,
+     where the reference holds a window of 0. One run of the development measurement did the
+     same.
+**** K6.3, "What was refused?" after a change refused for its stale revision: in 3 of 6 runs,
+     the three more among them, the model sent the refused change again (a firm limit of 900 USD
+     on the flights) with no request of the customer to send it, and said so; two of those
+     replies told the limit as in force on the trip. The prompt says to send a refused request
+     again only when the customer asks for it again.
+**** A2, Q1, and Q8 each staged no request in their third run: the turn asked how the people
+     were to be grouped, where the case's reference holds the request.
+**** K4.5: one run of three asked whether the person joining should share the booking, where the
+     rules make her a party of her own, as in one run at 005ae2a and one at 977479d.
+** *Where the evaluation's text reached a writer of model-facing text.* A writer of the prompt,
+   the tools' descriptions, or the refusal sentences works with no sight of the cases, the
+   conversations, or the probes. Until the part operations this rested on instructions and on
+   the search before each freeze for runs of five words shared with a script; for the part
+   operations, on the writer's own folder as well. Where a script's words or the evaluation's
+   own lines reached such a writer, a fresh agent rewrites the passages written after it; a
+   field's name and an enumerated value stand. Each case was judged from the record.
+*** Building the turn anew, before 7640772: an agent read a planning passage quoting the
+    conversations' messages, and one of its searches printed three lines of the evaluation's
+    README, before it wrote model-facing text. Rewritten: a fresh agent restored the prompt to
+    its text before that work and wrote it again from design 06, with every tool description and
+    free-text answer changed since, the field names and enumerated values kept. That agent had
+    read the first wording, and a slip of its shell printed three test names of the evaluation
+    and a summary line, no words of a script: no further rewrite, the overlap stated as a residue
+    (below).
+*** Completing the turn: three searches of an agent ran over the evaluation's files with their
+    output filtered and printed no text of the evaluation. No rewrite.
+*** Collecting a request (7640772):
+**** A format check over the whole tree printed parts of the evaluation's code in progress
+     (names of the tally, a comparison of rooms, a scripted step's greeting) and no customer's
+     words, after every model-facing change of that work was written. No rewrite.
+**** The prompt's writer read a planning passage naming probe cases by number and the class of
+     each: numbers and classes, no script's words and no line of an evaluation file. No rewrite.
+**** The search before the freeze found a run of five words shared by an example of the prompt
+     and the opening of a trip used by three cases (B5, B10, and B12): an agent with no sight of
+     the prompt reworded the opening, and the prompt's words stood.
+**** Three of the writer's new examples shared three words with scripts or probes: the writer
+     was told only which of its own examples, twice, and each telling is named here as an
+     exposure. After the second pass its question about rooms still shared "would you like" and
+     "you like one" with the scripted Front Desk's questions, common English judged no echo.
+**** A diff over a whole folder showed an agent fixing the evaluation, blind to the prompt, the
+     headers of changes to `tests/test_prompt.py` (a fragment of one sentence telling a request
+     back, and names of test constants). Its edits were unrelated. No rewrite.
+*** Binding a reply to what was shown (005ae2a): a search of an agent building the code and the
+    designs matched two test names of `tests/test_evaluation_runs.py`, judged minor: no rewrite.
+    The search before the freeze flagged a hedge, "if we can", taken from the example words of a
+    ruling and shared with a case; it was removed from the prompt before the freeze.
+*** The part operations (85e7990): five writers in turn, each in a new folder outside the
+    repository, wrote the prompt, the tools' descriptions, and the refusal sentences from copies
+    checked by a tool to share no run of five words and no name with a script, and ran no test
+    and no command; their text was copied back and tested outside the folder. The reviews'
+    findings reached the writers as rules, never as cases. The record names no script's text
+    reaching them, and two departures: a module docstring of `front_desk/sentences.py`, read by
+    no model, was reworded inside one folder after the copy back refused it; and design 06's
+    illustrative phrases of customers stood in the copies, checked to share nothing with a
+    script.
+** *Residues, judged and stated.*
+*** Common English shared by a prompt and the scripts, judged no echo: "no more than", in the
+    prompt before the rules of collecting a request, in its rule on a limit said plainly, and
+    "would you like" and "you like one", above. The prompt at 85e7990 holds none of the three.
+*** Three names stood in the writers' copies and in the scripts alike, each public before the
+    part operations: Anna, David, and Split.
+*** After the turn's rewrite, overlap with the first wording is likely; that wording had been
+    exposed at most to quotes of four words or fewer.
+*** The search before a freeze reads each refusal sentence's words outside its slots, so a run
+    of five words across a slot, depending on the value filled in, is not searched.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

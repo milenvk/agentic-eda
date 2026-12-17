@@ -395,18 +395,17 @@ turn is recorded with `stopped: unmeasured`, its record written first.
 
 ## What a run costs
 
-Measured on 14 December 2026, before the cases became scripts, on the prompt and the tools then
-shipped, on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input
-tokens and 0.50 USD a million output tokens. A turn of the 45 cases took 2.2 requests (1 to 4),
-each of 34,600 to 44,300 bytes, the prompt and the twelve tool schemas among them: 28,822 input
-and 575 output tokens, 3.6 seconds, and about 0.32 cents. The 135 runs cost 0.43 USD; with the 36
-runs of the blind cases, 0.56 USD for 171 runs, in about 12 minutes, the builds of the test image
-among them. The cases now number 77: at that turn's cost their 231 runs come to about 0.74 USD,
-an estimate until they are measured.
+Measured on 17 December 2026, on the prompt, the tools, and the refusal sentences now shipped,
+on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and
+0.50 USD a million output tokens. A turn of the 77 cases took 2.3 requests (1 to 5), each of
+60,712 to 78,374 bytes, the prompt and the twelve tool schemas among them: 51,631 input and 906
+output tokens, 5.4 seconds, and about 0.56 cents. The 231 runs cost 1.30 USD; with the 54 runs of
+the blind cases and the 21 runs of the whole conversations, 2.11 USD for 306 runs, in about 34
+minutes.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
 then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of
-16,000 tokens a request. A measured turn used 1,611 output tokens at the most. The earlier turns of
+16,000 tokens a request. A measured turn used 2,891 output tokens at the most. The earlier turns of
 a script run on the scripted model and cost nothing. A turn's tokens are the usage of its run, as
 the Front Desk's model passes on the provider's count of each request. A request answered with no
 usage stops the evaluation, its record written, since its cost would read as zero. A turn at the
