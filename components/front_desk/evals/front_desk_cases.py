@@ -55,6 +55,7 @@ from typing import Annotated, Literal
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from travel_agency.events.booking import (
     Budget,
+    Child,
     Everything,
     Items,
     Kinds,
@@ -69,7 +70,6 @@ from travel_agency.events.booking import (
     Wish,
 )
 from travel_agency.events.planning import (
-    Child,
     FareTicket,
     Flights,
     FlightSegment,

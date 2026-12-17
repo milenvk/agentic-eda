@@ -205,6 +205,13 @@ def test_the_rule_on_held_infants_allows_one_infant_without_a_seat_for_each_adul
         planning.require_an_adult_for_each_held_infant(1, [held, held])
 
 
+def test_the_rule_on_seats_gives_a_seat_of_their_own_to_every_child_of_2_or_older():
+    planning.require_a_seat_for_a_child_of_2_or_older(age=1, own_seat=False)
+    planning.require_a_seat_for_a_child_of_2_or_older(age=2, own_seat=True)
+    with pytest.raises(ValueError, match="a child of 2 or older has a seat of their own"):
+        planning.require_a_seat_for_a_child_of_2_or_older(age=2, own_seat=False)
+
+
 def test_an_infant_has_a_seat_or_is_held_and_an_older_child_always_has_a_seat():
     def party(adults: int, *children: tuple[int, bool]) -> dict:
         ages = [{"age": age, "own_seat": own_seat} for age, own_seat in children]

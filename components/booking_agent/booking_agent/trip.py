@@ -538,7 +538,7 @@ class Trip(BaseModel):
         return Brief(
             wanted=_wanted(requirements, item),
             adults=sum(party.adults for party in taking),
-            children=[child for party in taking for child in party.children],
+            children=_children(taking),
             price=_price_range(requirements, number),
             preferences=item_preferences(applying, across),
         )
@@ -1665,6 +1665,23 @@ def _wanted(requirements: TripRequirements, item: TripItem) -> Wanted:
 
 def _unless(day: date, asked: date) -> date | None:
     return None if day == asked else day
+
+
+def _children(parties: list[Party]) -> list[Child]:
+    """A plan request's children, built from the children of the item's parties, field by
+    field and with the ages unchanged.
+
+    Booking holds each child's age at the end of the trip, and planning reads it as the age at
+    the end of the item. So a child with a birthday after an item's end and up to the trip's end
+    is planned on that item one year older than at the item's end. For an item ending on the
+    trip's last day the ages are exact, and a party with dates of its own in the item gives its
+    children with the same ages.
+    """
+    return [
+        Child(age=child.age, own_seat=child.own_seat)
+        for party in parties
+        for child in party.children
+    ]
 
 
 def _price_range(requirements: TripRequirements, item: int) -> PriceRange | None:

@@ -12,9 +12,10 @@ with an optional letter. A value in another form, such as a city's name, is refu
 event is composed.
 """
 
+from collections.abc import Sequence
 from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
 from pydantic import AfterValidator, AwareDatetime, BaseModel, Field, model_validator
 
@@ -117,12 +118,27 @@ class Child(BaseModel):
 
     @model_validator(mode="after")
     def _only_an_infant_is_held(self):
-        if not self.own_seat and self.age >= 2:
-            raise ValueError("a child of 2 or older has a seat of their own")
+        require_a_seat_for_a_child_of_2_or_older(self.age, self.own_seat)
         return self
 
 
-def require_an_adult_for_each_held_infant(adults: int, children: list[Child]) -> None:
+class Seated(Protocol):
+    """Anything stating whether it has a seat of its own: the one fact the rule on held infants
+    reads."""
+
+    own_seat: bool
+
+
+def require_a_seat_for_a_child_of_2_or_older(age: int, own_seat: bool) -> None:
+    """The rule on seats: only an infant under 2 may be held by an adult.
+
+    Raises ``ValueError`` where a child of 2 or older has no seat of their own.
+    """
+    if not own_seat and age >= 2:
+        raise ValueError("a child of 2 or older has a seat of their own")
+
+
+def require_an_adult_for_each_held_infant(adults: int, children: Sequence[Seated]) -> None:
     """The rule on held infants: an adult holds one infant at most.
 
     Raises ``ValueError`` where more children are held, with no seat of their own, than there

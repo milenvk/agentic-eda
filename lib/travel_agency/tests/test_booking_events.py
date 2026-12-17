@@ -5,7 +5,7 @@ from pydantic import BaseModel, ValidationError
 
 from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
 from travel_agency import event_types
-from travel_agency.events import booking
+from travel_agency.events import booking, planning
 from travel_agency.events.booking import (
     Budget,
     ClarificationRequested,
@@ -129,6 +129,7 @@ EVERY_EVENT = [
 
 # The classes of booking's module holding no event: the parts of its events.
 EVERY_PART = [
+    booking.Child,
     booking.Party,
     booking.Participation,
     booking.TripItem,
@@ -399,8 +400,50 @@ def test_a_request_breaking_a_rule_of_the_trip_is_a_valid_event(requirements):
 
 def test_a_party_keeps_the_rule_on_held_infants():
     held = {**PARTIES[0], "adults": 1, "children": [{"age": 1, "own_seat": False}] * 2}
-    with pytest.raises(ValidationError, match="one infant at most"):
+    with pytest.raises(ValidationError, match="an adult holds one infant at most"):
         TripRequirements.model_validate({**REQUIREMENTS, "parties": [held]})
+
+
+def test_a_child_of_a_party_has_a_seat_of_their_own_from_2():
+    booking.Child(age=1, own_seat=False)
+    with pytest.raises(ValidationError, match="a child of 2 or older has a seat of their own"):
+        booking.Child(age=2, own_seat=False)
+
+
+def test_a_child_of_a_party_is_described_as_before_the_two_classes():
+    assert booking.Child.model_json_schema() == {
+        "title": "Child",
+        "description": "One person under 18.",
+        "type": "object",
+        "properties": {
+            "age": {
+                "title": "Age",
+                "description": "In years at the end of the trip.",
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 17,
+            },
+            "own_seat": {
+                "title": "Own Seat",
+                "description": "False only for an infant under 2 held by an adult.",
+                "type": "boolean",
+            },
+        },
+        "required": ["age", "own_seat"],
+    }
+
+
+def test_a_party_refuses_a_child_of_a_plan_request():
+    """Booking's child is a class of its own: a child of a plan request, aged at the end of an
+    item, is refused in a party, since a party's children are aged at the end of the trip."""
+    child = planning.Child(age=7, own_seat=True)
+    with pytest.raises(ValidationError) as refused:
+        booking.Party(party=1, name="Anna", adults=1, children=[child])
+    assert [(e["type"], e["loc"]) for e in refused.value.errors()] == [
+        ("model_type", ("children", 0))
+    ]
+    seated = booking.Child(age=7, own_seat=True)
+    assert booking.Party(party=1, name="Anna", adults=1, children=[seated]).children == [seated]
 
 
 def test_an_option_picks_one_fare_of_one_alternative_for_each_item():

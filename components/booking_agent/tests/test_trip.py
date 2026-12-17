@@ -29,12 +29,15 @@ from booking_agent.trip import (
 from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, usd
 from conftest import trip as trip_of
 from travel_agency.event_types import TRIP_CHANGE_REQUESTED
+from travel_agency.events import booking, planning
 from travel_agency.events.booking import (
     Items,
+    Party,
     Pick,
     TripActionRefused,
     TripChanged,
     TripItinerary,
+    TripRequirements,
     WholeTrip,
     Wish,
 )
@@ -166,6 +169,46 @@ def test_a_plan_request_holds_its_items_brief():
         preferences=NONE_APPLIES,
         reason=None,
     )
+
+
+# Anna's party, with a seated child and a held infant, flies alone; David's, with a child of
+# his own, joins the stay from the 12th.
+FAMILY = TripRequirements(
+    parties=[
+        Party(
+            party=ANNA,
+            name="Anna",
+            adults=2,
+            children=[{"age": 7, "own_seat": True}, {"age": 1, "own_seat": False}],
+        ),
+        Party(party=DAVID, name="David", adults=1, children=[{"age": 10, "own_seat": True}]),
+    ],
+    items=[flights(1, [P(ANNA)], J(10), J(17)), stay(2, [P(ANNA), P(DAVID, 12)], 10, 17)],
+    budgets=[],
+)
+
+
+def seats(children) -> list[tuple[int, bool]]:
+    return [(child.age, child.own_seat) for child in children]
+
+
+def test_a_briefs_children_are_those_of_the_items_parties_built_as_planning_children():
+    """Booking holds a party's children and builds a plan request's children from them, age by
+    age and seat by seat. A party taking no part in the item gives no child, and a party with
+    dates of its own in the item gives its children with the same ages."""
+    trip, requests = opened(FAMILY)
+    flying, staying = trip.brief(1), trip.brief(2)
+    assert seats(flying.children) == [(7, True), (1, False)]
+    assert seats(staying.children) == [(7, True), (1, False), (10, True)]
+    for child in [*flying.children, *staying.children]:
+        assert type(child) is planning.Child
+    assert [by_item(requests)[n].children for n in (1, 2)] == [flying.children, staying.children]
+
+
+def test_a_child_of_a_party_and_a_child_of_a_plan_request_hold_the_same_fields():
+    """Booking builds the second from the first field by field: a field added to one class alone
+    fails here and is not dropped silently."""
+    assert list(booking.Child.model_fields) == list(planning.Child.model_fields)
 
 
 def test_each_plan_request_is_numbered_by_the_trip():

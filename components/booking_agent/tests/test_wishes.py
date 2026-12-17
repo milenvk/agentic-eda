@@ -16,6 +16,7 @@ from conftest import trip as trip_of
 from pydantic import ValidationError
 from travel_agency.event_types import TRIP_CHANGE_REQUESTED
 from travel_agency.events.booking import (
+    Child,
     ItineraryApproved,
     Items,
     Party,
@@ -29,7 +30,6 @@ from travel_agency.events.booking import (
     WholeTrip,
     Wish,
 )
-from travel_agency.events.planning import Child
 from trips import NOW, answer_all, answer_with, change_requested, requested, selected
 
 APPLYING = "The parties' wishes that apply to this item:"

@@ -81,6 +81,7 @@ from judge import Check, FareTest, ItemTest, SoftLimit, Wish
 from pydantic import Field, model_validator
 from travel_agency.events.booking import (
     Budget,
+    Child,
     Everything,
     Participation,
     Party,
@@ -90,7 +91,6 @@ from travel_agency.events.booking import (
 )
 from travel_agency.events.planning import (
     Alternative,
-    Child,
     FlightsWanted,
     Money,
     OriginDestination,
