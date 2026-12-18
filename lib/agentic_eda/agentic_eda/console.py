@@ -83,8 +83,8 @@ def quiet_client_logs() -> None:
 
     The Kafka client, LiteLLM, and its HTTP client all log routine chatter.
     What stays visible at ERROR includes Kafka's routine fresh-start reports
-    (an unknown topic before the first event is published to it, coordinator
-    election on first contact): the demos explain those rather than hide them.
+    (an unknown topic before its first use, a subscription or a publish,
+    coordinator election on first contact): the demos explain those rather than hide them.
     The ``log`` topic appears the same way, at the first report of a received event.
     """
     logging.getLogger("aiokafka").setLevel(logging.ERROR)
