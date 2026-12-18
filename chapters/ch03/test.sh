@@ -22,7 +22,7 @@ suites=(
 )
 
 # One suite starts a database; stop it however the run ends.
-trap 'docker compose -f compose.tests.yaml down --remove-orphans' EXIT
+trap 'docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
 
 for suite in "${suites[@]}"; do
     echo "== ${suite}"

@@ -29,7 +29,7 @@ suites=(
 
 # Four suites start the database, and one of them TripsView beside it; stop them however
 # the run ends.
-trap 'docker compose -f compose.tests.yaml down --remove-orphans' EXIT
+trap 'docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
 
 for suite in "${suites[@]}"; do
     echo "== ${suite}"

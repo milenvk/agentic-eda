@@ -1,7 +1,14 @@
-# The event broker: a single Kafka container in KRaft mode — no ZooKeeper.
+# The event broker: a single Kafka container in KRaft mode, with no ZooKeeper.
 services:
   kafka:
     image: apache/kafka:4.3.1
+    # Kafka keeps its events in its log under /tmp, inside the container, so `down` discards
+    # them. The image declares three volumes, none of them used by this broker: each one is
+    # a tmpfs here, so no unnamed volume is created and none is left behind by `down`.
+    tmpfs:
+      - /var/lib/kafka/data
+      - /etc/kafka/secrets
+      - /mnt/shared/config
     restart: on-failure  # a process that ends with a failure is started again
     environment:
       KAFKA_NODE_ID: 1
