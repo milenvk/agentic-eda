@@ -123,11 +123,11 @@ Work in this order, running `./test.sh` and the demo after each step.
    published by it, and its consumer group on the broker.
 2. **Replace the two events.** Write your own type constants and `@event` classes in
    `events.py`. A type is `<context>.<FactInPastTense>`, and the context before the dot
-   becomes the topic. No order is kept between events by default. Where one subject (an
-   order, a ticket, a patient) has several events and their order matters, name the field
-   holding the subject's id, as in `@event(ORDER_SHIPPED, order_per="order_id")`: one
-   subject's events are then handled in publish order, one at a time, while different
-   subjects never wait for each other. Name your context in the dashboard's
+   becomes the topic. No order is kept between events by default. Where several events are
+   about one thing (an order, a ticket, a patient) and their order matters, name the field
+   holding the thing's id, as in `@event(ORDER_SHIPPED, order_per="order_id")`: the events
+   about one thing are then handled in publish order, one at a time, while the events about
+   different things are handled side by side. Name your context in the dashboard's
    `DASHBOARD_CONTEXTS` in `compose.yaml` too, in place of `reviews`.
 3. **Replace the agent.** Keep its shape: one consumed class in, one produced class out.
    Let the model judge and let code carry the facts, as `triage` does with `review_id`:

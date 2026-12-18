@@ -181,7 +181,9 @@ Observe in the watch terminal. What every run shows:
    `booking.TripRequested`. The turn's calls are stored as they were made, in an entry hidden
    from the customer, and the model's words as the turn's entry, holding the fields of the
    request sent (its desk, the request, and its event's id). The words are then published as
-   `customer.ChatFrontDeskSent`, and the request after them. No line of code's tells the
+   `customer.ChatFrontDeskSent`, and the request after them. Each fact of the Front Desk,
+   the request among them, carries Anna's customer id as its `subject`, where the same
+   request published by chapter 3's script carries none. No line of code's tells the
    request. `demo-1` prints the request's card, then its parties, Anna's words as sent and the
    party writing them, and the model's words under `The front desk writes:`, every line of
    them indented. Under them, at the start of the line, stand the label `The requests sent:`
@@ -356,10 +358,10 @@ Measured on Claude Haiku 5.5 on 2026-12-17, in the Front Desk's evaluation (231 
 probe runs, one turn a run): a turn of its 231 runs took 2.3 model requests, about 51,600
 input and 910 output tokens, 5.4 seconds, and 0.56 cents. Booking's turns and the Planner cost
 as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
-about a quarter of a cent an item. On <LIVE>, five runs of each conversational act on that
-model: Act 1 reached its end in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE> messages at the
-median, about <LIVE> cents a run; Act 2 in <LIVE> of 5 runs, in <LIVE> seconds and <LIVE>
-messages at the median, about <LIVE> cents a run, the customer's own model calls among them.
+about a quarter of a cent an item. On 2026-12-17, five runs of each conversational act on that
+model: Act 1 reached its end in 5 of 5 runs, in 45 seconds and 5 messages at the median, about
+4.39 cents a run; Act 2 in 5 of 5 runs, in 58 seconds and 2 messages at the median, about 2.79
+cents a run, the customer's own model calls among them.
 The cents of a run are an estimate from the measured cost of each turn. The Front Desk's model
 hands the provider's token count of each request to PydanticAI, which sums them over the turn,
 and the evaluation reads that sum; the running stack stores and logs no token count. Chapter 11
@@ -446,6 +448,10 @@ weighs cost and time against each other.
   its items: the message of the new trip shows the reading, and one sentence of the customer
   corrects it.
 - **An infant held on a lap has no seat of its own:** it is a count on its party.
+- **A child's age is the age at the end of the trip, also for an item ending earlier:**
+  planning ages a child at the end of the item, and the Booking agent hands it the age held
+  for the trip, so a child with a birthday after an item's end and up to the trip's end is
+  planned on that item one year older than at the item's end.
 - **A limit said for each person or each night is not the request's quantity:** a budget holds
   a total for all the parties of its items together.
 - **Nothing refuses a request for more rooms than adults:** the stay is planned with the rooms
@@ -512,7 +518,10 @@ docker compose --profile demo --profile dashboard down
 
 After an update of the chapter, run the same command with `--volumes` before the next start:
 the conversations stored by an earlier build are not converted, and their calls of the tools
-would be replayed as they were made.
+would be replayed as they were made. On a stack rebuilt with `up` over an earlier build, never
+brought down, the earlier build's events not yet handled at the rebuild are refused, and the
+logs show it: the Planner rejects such a plan request as never valid, and the Booking agent logs
+that such a plan names no Trip, its `subject` missing.
 
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
 write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.

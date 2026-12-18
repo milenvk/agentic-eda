@@ -81,16 +81,30 @@ docker compose --profile demo --profile audit \
 On a fresh broker, the first start may log a few alarming-looking client
 reports before the stack settles, such as `Topic ... not found in cluster
 metadata` and `Group Coordinator Request failed`. They are routine: a topic
-exists only once the first event is published to it, and a brand-new Kafka
-elects its group coordinator on first contact. They resolve within seconds;
-a real failure would stop the demo, not precede it. A
+exists only from its first use, a subscription or a publish, and a brand-new
+Kafka elects its group coordinator on first contact. They resolve within
+seconds; a real failure would stop the demo, not precede it. The same
+`Topic ... not found` report appears later too, when a component uses a topic
+for the first time, as the audit consumer does in Act 3. A
 `Topic log not found in cluster metadata` line may also follow the first
 RECEIVED card, when the first report of a received event creates the `log`
 topic. It is routine, like the others.
 
+Once in a while, a script's exit adds two more lines after its SUCCESS line:
+`Error sending LeaveGroupRequest ... RequestTimedOutError` and
+`LeaveGroup request failed`. On its way out, the script's Kafka client sends
+the broker one request to leave its consumer group, and stops waiting for the
+answer after 40 seconds. The script then exits with code 0, its reply received
+and acknowledged to the broker, and Kafka drops the script from the group once
+its heartbeats stop. Nothing is lost; only the exit is late.
+
 ## Act 1: the decoupled fix
 
-In the second terminal, trigger the customer's script: it publishes one trip
+Wait for the watch terminal to show `PlannerAgent is subscribed and waiting for
+events`: a request sent before that line appears never reaches the planner, for
+the reason given in Act 3.
+
+In the second terminal, trigger the customer's script: it publishes one planning
 request in the background and waits for the reply. The `--force-recreate` flag
 makes rerunning this same command send a fresh request every time:
 
@@ -104,7 +118,7 @@ Observe in the watch terminal, in order:
    "waiting for the reply event...". The script is free the moment it has
    published.
 2. `planner-1` prints a RECEIVED card with the same event id, then
-   `planning trip ...`. Every request takes 45 seconds, the chapter's
+   `planning request ...` with that id. Every request takes 45 seconds, the chapter's
    inference time; a faster model is held to the same mark so the demo's pace
    never depends on your hardware or choice of model (`demo-1` prints a
    heartbeat meanwhile).
@@ -121,7 +135,7 @@ full.)
 ## Act 2: durability
 
 The request survives the death of its consumer. The 45-second hold is your
-window: from `planning trip ...` you have that long to strike.
+window: from `planning request ...` you have that long to strike.
 
 In the second terminal, send a fresh request:
 
@@ -129,7 +143,7 @@ In the second terminal, send a fresh request:
 docker compose --profile demo up -d --build --force-recreate demo
 ```
 
-When the watch terminal shows `planning trip ...`, kill the planner
+When the watch terminal shows `planning request ...`, kill the planner
 mid-inference, then bring it back:
 
 ```sh
@@ -181,7 +195,7 @@ past events is a deliberate operation, which is still available with an option o
 What matters here is the publisher's side. The script and planner published
 exactly as before; neither changed by a single line, and neither knows the
 audit consumer exists. (The extra envelope fields in the log, `specversion`,
-`time`, and friends, are chapter 2's subject.)
+`time`, and friends, are chapter 2's topic.)
 
 ## The event dashboard
 
@@ -227,8 +241,9 @@ setting and is not drawn. More about the dashboard is in
 ## Shutting down
 
 Stop and remove all of the chapter's containers, including the optional
-profile ones and the dashboard. Add `--volumes` to also discard Kafka's stored
-events and Ollama's downloaded models:
+profile ones and the dashboard. Kafka keeps its events inside its container, so
+a plain `down` already discards them. Add `--volumes` to also discard Ollama's
+downloaded models:
 
 ```sh
 docker compose --profile demo --profile audit --profile dashboard down

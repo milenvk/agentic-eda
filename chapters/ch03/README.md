@@ -36,9 +36,9 @@ Where to read the code, in the chapter's order:
   on the event's class, and the three `LlmAgent`s holding the model's part, `scope`, `merge`,
   and `propose`, each with operations of the Trip as its tools.
 - [requests.py](../../components/booking_agent/booking_agent/requests.py): how the Trip is
-  written for the model and for the Planner, and the four prompt files beside
+  written for the model and for the Planner, and the three prompt files beside
   [prompts/\_\_init\_\_.py](../../components/booking_agent/booking_agent/prompts/__init__.py):
-  `scope.v1.md`, `merge.v1.md`, `propose.v1.md`, and `item_wishes.v1.md`.
+  `scope.v1.md`, `merge.v1.md`, and `propose.v1.md`.
 - [events/booking.py](../../lib/travel_agency/travel_agency/events/booking.py): booking's
   contracts, the four requests and the Booking agent's facts.
 - [reference.py](../../lib/travel_agency/travel_agency/reference.py): the trip reference and
@@ -156,8 +156,10 @@ Observe in the watch terminal, in order:
    nonstop, a must, asked by Anna, on items 1 and 3, her own flights and the flight shared by
    both parties; `w2`, David's wish for the cheapest fare, on item 2; and `w3`, a quiet hotel
    on item 4, and `w4`, a hotel with a pool on item 5, each asked by both parties. Then
-   `demo-1` prints each plan request with its own wishes, a must followed by `(a must)`. The
-   budget covers every item, so it is no item's, and no plan request carries a price range.
+   `demo-1` prints each plan request under its lane, as in `The plan request in lane [1,5]:`,
+   with its own wishes, a must followed by `(a must)`. Booking orders each item's planning in
+   a lane of the trip and the item, so the lane `[1,5]` is trip 1's item 5. The budget covers
+   every item, so it is no item's, and no plan request carries a price range.
 4. `planner-1` plans the five items at once, and each plan arrives as `planning.PlanProposed`.
    `booking-agent-1` records each answer on the Trip, in an activation of its own, and stores
    the plan as a row of the `plans` table in the same transaction as the Trip. While other
@@ -192,9 +194,12 @@ Observe in the watch terminal, in order:
    green ✔ and two commands.
 
 Every event from the request on carries the same `correlationid`, and from
-`booking.TripCreated` on, each one's `partitionkey` is the trip's id, or the trip's id and the
-item for planning's events. The agent set none of them. Run the first printed command to count
-the workflow's events in the audit record:
+`booking.TripCreated` on, each one's `partitionkey` is the trip's id, or the lane of the trip
+and the item for planning's events. Each event of the Booking agent and the Planner carries
+the trip's id as its `subject`, and the script's requests carry none. The script sets its
+own requests' `correlationid` and key; on the agents' events, the Booking agent hands only
+each plan request's lane, and the activator sets the rest. Run the first printed
+command to count the workflow's events in the audit record:
 
 ```sh
 grep <correlationid> data/audit.log | wc -l
@@ -229,10 +234,10 @@ docker compose --profile demo up -d --build --force-recreate demo-change
 
 Observe in the watch terminal, after the request and the trip as in Act 1:
 
-1. `demo-change-1` prints the plan request of item 5 with a price range, `at most 1,000.00
-   USD, a liking`. A budget covering exactly one item is that item's price range
-   and goes to the Planner with the item's wishes, so the Planner marks every hotel above it as
-   breaking it. The other four plan requests are those of Act 1.
+1. `demo-change-1` prints the plan request of item 5, in a lane such as `[2,5]`, with a
+   price range, `at most 1,000.00 USD, a liking`. A budget covering exactly one item is that
+   item's price range and goes to the Planner with the item's wishes, so the Planner marks
+   every hotel above it as breaking it. The other four plan requests are those of Act 1.
 2. A soft limit decides nothing about validity: every combination is still valid, and the
    proposal holds tradeoffs, each saying what it breaks. An option with a hotel with a pool
    passes the soft limit on the stay in Lisbon, with the amount; an option within the limit
@@ -255,10 +260,10 @@ Observe in the watch terminal, after the request and the trip as in Act 1:
    words and adds or changes no item, so no model turn runs before the planning, and
    `demo-change-1` prints the list of wishes unchanged.
 5. The new plan of item 5 arrives, and the activation recording it combines with the four
-   plans kept and runs the proposing turn. `demo-change-1` prints `1 plan request(s) after the
-   change, for item(s) 5`, lists the options of the second proposal (a hotel with a pool now
-   within the raised limit, The Hidden Laranjeira within 1,500 USD on that run), and selects
-   one as in Act 1.
+   plans kept and runs the proposing turn. `demo-change-1` lists the options of the second
+   proposal (a hotel with a pool now within the raised limit, The Hidden Laranjeira within
+   1,500 USD on that run), prints a line such as `1 plan request(s) after the change, in
+   lane(s) [2,5]`, and selects one as in Act 1.
 
 The customer could have answered the first proposal otherwise. Approving a tradeoff as it is
 plans nothing: `booking.ItineraryApproved` follows at once, with the limit passed. Taking the
@@ -348,9 +353,10 @@ by your model:
    flights and the flight shared by both parties.
 3. `demo-wishes-1` prints the list after the change, what the change did to it by id
    (`w1 is no longer in force`), the seconds from the change to `booking.TripChanged`, the
-   plan requests, the second proposal, and `2 plan request(s) after the change, for item(s)
-   1, 3`. A model may also read the words as making `w1` nice to have, and change it under its
-   id: items 1 and 3 are planned again all the same, their briefs now saying `(nice to have)`.
+   plan requests, the second proposal, and a line such as `2 plan request(s) after the change,
+   in lane(s) [6,1], [6,3]`. A model may also read the words as making `w1` nice to have, and
+   change it under its id: items 1 and 3 are planned again all the same, their briefs now
+   saying `(nice to have)`.
 4. `demo-wishes-1` prints the list again, then a PUBLISHED card for the second
    `booking.TripChangeRequested`: one party, Anna, and four items, numbered 1, 3, 4, and 5 as
    before, with Anna alone on the flight to Lisbon and on both stays. Its `preferences` is
@@ -363,8 +369,9 @@ by your model:
    flights, keeps its plan.
 6. `demo-wishes-1` prints the list after the change, what the change did to it (`w2 is no
    longer in force`, `w3 is now asked by Anna`, `w4 is now asked by Anna`), `No model was
-   asked` with the seconds of both changes, the plan requests, the third proposal, and `3 plan
-   request(s) after the change, for item(s) 3, 4, 5`, then selects an option as in Act 1.
+   asked` with the seconds of both changes, the plan requests, the third proposal, and a line
+   such as `3 plan request(s) after the change, in lane(s) [6,3], [6,4], [6,5]`, then selects
+   an option as in Act 1.
 
 The two changes differ in kind, not in size. Words about wishes must be read, so they go to the
 model, and code checks its answer. Who takes part is structure, so code alone brings the list
@@ -512,8 +519,9 @@ about the dashboard is in [its README](../../components/event_dashboard/README.m
 
 ## Shutting down
 
-Stop and remove all of the chapter's containers, the dashboard's included. Add `--volumes` to
-also discard Kafka's stored events, the trips in PostgreSQL, and Ollama's downloaded models:
+Stop and remove all of the chapter's containers, the dashboard's included. Kafka keeps its
+events inside its container, so a plain `down` already discards them. Add `--volumes` to also
+discard the trips in PostgreSQL and Ollama's downloaded models:
 
 ```sh
 docker compose --profile demo --profile dashboard down
@@ -566,7 +574,11 @@ committed trip, finds the plan handled, and states nothing: one proposal is publ
 
 - **The Booking agent fails on a database from an earlier run.** A trip stored by an earlier
   version of the chapter has another shape, and the tables recording the handled events and
-  the plans may be missing or differ. Stop the stack, delete the volume of its database (every
+  the plans may be missing or differ. On a stack started on an earlier build and rebuilt
+  with `up`, never brought down, the earlier build's events not yet handled at the rebuild are
+  refused too: the Planner rejects such a plan request as never valid, and the Booking agent
+  logs that such a plan names no Trip, its `subject` missing. A stack holding the data of an
+  earlier build needs a fresh start. Stop the stack, delete the volume of its database (every
   trip in it is lost; Ollama's downloaded models stay in their own volume), and start the
   stack again:
 
