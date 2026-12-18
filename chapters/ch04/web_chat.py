@@ -279,7 +279,7 @@ class Heard:
         trip = self.trip()
         if trip is None:
             return []
-        return [e for e in self.of_run(*wanted) if e.data.get("trip_id") == trip.data["trip_id"]]
+        return [e for e in self.of_run(*wanted) if about(e, trip.data["trip_id"])]
 
     async def news(self) -> None:
         """Return once an event is heard, or a workflow started, after the last call."""
@@ -304,6 +304,21 @@ class Heard:
                     print("Still waiting...", flush=True)
                     tick += TICK
         return value
+
+
+# The types naming their trip by their `subject`: a subject is its publisher's, and Booking is
+# the one requester of planning here, so the subject of a planning event is a trip's id.
+PLANNING = {types.PLAN_REQUESTED, types.PLAN_PROPOSED}
+
+
+def about(event: WireEvent, trip_id: int) -> bool:
+    """Whether an event is about the trip: a planning event by its `subject`, a booking event by
+    the trip's id in its data, each read strictly. A planning event with no subject raises."""
+    if event.type in PLANNING:
+        if event.subject is None:
+            raise LookupError(f"{event.type} {event.id} names no trip: it holds no subject")
+        return event.subject == str(trip_id)
+    return event.data["trip_id"] == trip_id
 
 
 def workflow(event: WireEvent) -> str | None:

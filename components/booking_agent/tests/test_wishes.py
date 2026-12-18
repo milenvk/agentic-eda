@@ -3,6 +3,8 @@ in code (a party removed, an item removed, wishes withdrawn by id), when the mer
 is due, and the suggestion leaving a wish out. Every expected value is written by hand. Today is
 1 February 2027 on the Trip's clock; the trips travel in March 2027 (d(10) is 10 March)."""
 
+import dataclasses
+
 import pytest
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
@@ -14,6 +16,7 @@ from conftest import trip as trip_of
 from pydantic import ValidationError
 from travel_agency.event_types import TRIP_CHANGE_REQUESTED
 from travel_agency.events.booking import (
+    Child,
     ItineraryApproved,
     Items,
     Party,
@@ -27,12 +30,17 @@ from travel_agency.events.booking import (
     WholeTrip,
     Wish,
 )
-from travel_agency.events.planning import Child
-from trips import NOW, answer_all, answer_with, change_requested, requested, selected
-
-APPLYING = "The parties' wishes that apply to this item:"
-NONE_APPLIES = "No wish of the parties applies to this item."
-ACROSS = "The parties' wishes that are judged across the whole trip, not on one item alone:"
+from trips import (
+    NOW,
+    answer_all,
+    answer_with,
+    change_requested,
+    ids,
+    judged_across,
+    judged_on_item,
+    requested,
+    selected,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -188,10 +196,10 @@ def test_a_wish_read_with_blank_words_is_refused_and_no_id_is_used_up():
     assert trip.wishes_read == 1
 
 
-def test_a_scope_of_no_wish_is_accepted_and_every_brief_says_none_applies():
+def test_a_scope_of_no_wish_is_accepted_and_every_brief_holds_no_wish():
     trip = scoped(FIVE, words="We are easy.")
     assert trip.revision.wishes == [] and trip.wishes_read == 0
-    assert {r.preferences for r in trip.request_planning()} == {NONE_APPLIES}
+    assert [r.request.wishes for r in trip.request_planning(ids=ids)] == [[]] * len(FIVE.items)
 
 
 def test_the_fallback_reads_the_whole_text_as_one_wish_of_every_party_across_the_trip():
@@ -201,20 +209,36 @@ def test_the_fallback_reads_the_whole_text_as_one_wish_of_every_party_across_the
     trip.scope_unanswered()
     assert trip.revision.wishes == [across("w1", words, [ANNA, DAVID])]
     assert trip.wishes_read == 1
-    texts = {request.preferences for request in trip.request_planning()}
-    assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. {words}"}
+    wishes = [each.request.wishes for each in trip.request_planning(ids=ids)]
+    assert wishes == [[judged_across(words)]] * len(FIVE.items)
 
 
-def test_the_fallbacks_store_the_words_without_the_spaces_at_their_ends():
+def test_the_words_are_stored_without_the_spaces_at_their_ends_where_they_enter():
     trip = Trip(trip_id=1)
     trip.open(requested(FIVE, preferences="  a quiet hotel\n"))
+    assert trip.revision.said == ["a quiet hotel"]
     trip.scope_unanswered()
     accepted(trip, FIVE, preferences=" and a pool, please. \n")
+    assert trip.revision.said == ["a quiet hotel", "and a pool, please."]
+    assert trip.merging.words == "and a pool, please."
     trip.merge_unanswered()
     assert [w.words for w in trip.revision.wishes] == ["a quiet hotel", "and a pool, please."]
-    assert trip.revision.said == ["  a quiet hotel\n", " and a pool, please. \n"]
-    texts = {request.preferences for request in trip.request_planning()}
-    assert texts == {f"{NONE_APPLIES}\n\n{ACROSS}\n  1. a quiet hotel\n  2. and a pool, please."}
+    wishes = [each.request.wishes for each in trip.request_planning(ids=ids)]
+    both = [judged_across("a quiet hotel"), judged_across("and a pool, please.")]
+    assert wishes == [both] * len(FIVE.items)
+
+
+def test_the_fallbacks_read_the_stored_words_as_they_are():
+    """The words are stripped once, where they enter the Trip (`open` and `change`), so the
+    fallbacks strip nothing again: words stored with spaces at their ends keep them."""
+    trip = Trip(trip_id=1)
+    trip.open(requested(FIVE, preferences="a quiet hotel"))
+    trip.revision.said = [" a quiet hotel "]
+    trip.scope_unanswered()
+    accepted(trip, FIVE, preferences="a pool")
+    trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
+    trip.merge_unanswered()
+    assert [w.words for w in trip.revision.wishes] == [" a quiet hotel ", " a pool "]
 
 
 def test_the_fallbacks_list_the_parties_in_the_order_of_their_numbers():
@@ -352,10 +376,10 @@ def test_r8_a_removal_stating_no_words_leaves_the_merge_not_due_though_item_3_lo
 
 def test_r9_the_items_whose_people_changed_are_planned_again_and_an_item_unchanged_is_not():
     trip = scoped(FIVE, ANNA_NONSTOP, POOL, EARLY)
-    plans = answer_all(trip, trip.request_planning())
+    plans = answer_all(trip, trip.request_planning(ids=ids))
     accepted(trip, WITHOUT_ANNA, reason="Anna no longer travels")
-    again = trip.request_planning(plans, reason="Anna no longer travels")
-    assert [(request.item, request.adults) for request in again] == [(3, 1), (4, 1), (5, 1)]
+    again = trip.request_planning(plans, reason="Anna no longer travels", ids=ids)
+    assert [(each.item, each.request.adults) for each in again] == [(3, 1), (4, 1), (5, 1)]
 
 
 def test_r10_two_parties_of_three_removed_at_once_and_the_last_party_cannot_be_removed():
@@ -392,7 +416,7 @@ def test_r11_requirements_still_naming_the_removed_party_on_an_item_are_refused(
 
 def proposed_on_its_first_revision(trip: Trip) -> None:
     """Every item planned, and a proposal of one option on the revision in force, the first."""
-    plans = answer_all(trip, trip.request_planning())
+    plans = answer_all(trip, trip.request_planning(ids=ids))
     picks = [
         Pick(item=p.item, offered=p.alternatives[0].offered, fare=p.alternatives[0].fares[0])
         for p in plans
@@ -423,7 +447,7 @@ def test_r12_an_option_of_the_proposal_before_the_removal_puts_back_the_removed_
     proposed_on_its_first_revision(trip)
     first = list(trip.revision.wishes)
     accepted(trip, WITHOUT_ANNA)
-    (approval,) = trip.approve(selected(trip, 1))
+    (approval,) = trip.approve(selected(trip, 1), ids=ids)
     assert isinstance(approval, ItineraryApproved) and approval.requirements_revision == 1
     assert trip.revision.wishes == first
     assert [w.id for w in trip.revision.wishes] == ["w1", "w2"]
@@ -439,7 +463,7 @@ def test_r12_after_an_older_revision_is_approved_the_next_id_is_never_one_used_b
     accepted(trip, FIVE, preferences="a late flight")
     trip.merge_unanswered()
     assert [w.id for w in trip.revision.wishes] == ["w1", "w2", "w3"]
-    (approval,) = trip.approve(selected(trip, 1))
+    (approval,) = trip.approve(selected(trip, 1), ids=ids)
     assert isinstance(approval, ItineraryApproved) and trip.requirements_revision == 1
     accepted(trip, FIVE, preferences="an early flight")
     trip.merge_unanswered()
@@ -497,29 +521,29 @@ def test_on_a_trip_of_two_wishes_a_suggestion_leaving_out_each_is_listed():
 
 def test_the_proposing_turn_lists_both_suggestions():
     trip = scoped(THREE, NONSTOP, NOT_TOO_DEAR)
-    plans = answer_with(trip, trip.request_planning(), FOUND)
-    assert trip.combine(plans) == []
+    plans = answer_with(trip, trip.request_planning(ids=ids), FOUND)
+    assert trip.combine(plans, ids=ids) == []
     shown = trip.proposing.catalogue.suggestions
     assert [each.suggestion.withdrawn_wishes for each in shown][-2:] == [["w1"], ["w2"]]
 
 
 def test_a_wish_on_items_1_and_3_left_out_plans_items_1_and_3_and_no_other():
     trip = scoped(THREE, NONSTOP, NOT_TOO_DEAR)
-    plans = answer_with(trip, trip.request_planning(), FOUND)
+    plans = answer_with(trip, trip.request_planning(ids=ids), FOUND)
     taken, _ = without_the_wish(trip)
     accepted(trip, taken.requirements, withdrawn=taken.withdrawn_wishes)
     assert not trip.merge_due
     assert [w.id for w in trip.revision.wishes] == ["w2"]
-    assert [request.item for request in trip.request_planning(plans)] == [1, 3]
+    assert [request.item for request in trip.request_planning(plans, ids=ids)] == [1, 3]
 
 
 def test_a_trip_wide_wish_left_out_plans_every_open_item():
     trip = scoped(THREE, NONSTOP, NOT_TOO_DEAR)
-    plans = answer_with(trip, trip.request_planning(), FOUND)
+    plans = answer_with(trip, trip.request_planning(ids=ids), FOUND)
     _, taken = without_the_wish(trip)
     accepted(trip, taken.requirements, withdrawn=taken.withdrawn_wishes)
     assert not trip.merge_due
-    assert [request.item for request in trip.request_planning(plans)] == trip.open_items()
+    assert [request.item for request in trip.request_planning(plans, ids=ids)] == trip.open_items()
 
 
 def test_a_change_withdrawing_an_id_not_in_force_is_refused_with_the_reason_and_changes_nothing():
@@ -558,7 +582,7 @@ def test_d1_new_words_make_the_merge_due():
     assert trip.merge_due and trip.merging.items == ()
     assert trip.revision.said == ["the parties' words", "And a pool in Lisbon, please."]
     with pytest.raises(RuntimeError, match="the merge turn has not ended"):
-        trip.request_planning()
+        trip.request_planning(ids=ids)
     trip.merge_unanswered()
     assert trip.revision.wishes == [
         across("w1", "the two of us together", [ANNA, DAVID]),
@@ -580,13 +604,21 @@ def test_d2_an_item_new_with_a_wish_on_items_in_force_makes_the_merge_due():
     assert trip.merge_due and trip.merging.items == (6,)
 
 
+def test_d2_blank_new_words_of_a_change_due_for_an_item_are_none():
+    added = FIVE.model_copy(update={"items": [*FIVE.items, stay(6, [P(ANNA)], 17, 19)]})
+    for words in ("", " \n "):
+        trip = scoped(FIVE, QUIET)
+        accepted(trip, added, preferences=words)
+        assert trip.merge_due and trip.merging.words is None
+        assert trip.revision.said == ["the parties' words"]
+
+
 def test_d3_an_item_new_with_no_words_and_no_wish_on_items_is_not_due_and_the_trip_wide_one_covers_it():
     trip = scoped(FIVE, TOGETHER)
     added = FIVE.model_copy(update={"items": [*FIVE.items, stay(6, [P(ANNA)], 17, 19)]})
     accepted(trip, added)
     assert not trip.merge_due
-    brief = trip.brief(6).preferences
-    assert brief == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. the two of us together"
+    assert trip.brief(6).wishes == [judged_across("the two of us together")]
 
 
 def test_d2_d3_a_wish_on_items_gone_with_its_removed_party_calls_for_no_merge_on_a_new_item():
@@ -751,10 +783,8 @@ def test_the_merges_fallback_with_no_new_words_leaves_the_wishes_as_code_left_th
 
 def test_each_items_brief_holds_the_words_of_the_wishes_applying_to_it():
     trip = scoped(FIVE, ANNA_NONSTOP, QUIET, TOGETHER)
-    texts = {request.item: request.preferences for request in trip.request_planning()}
-    assert texts[1] == (
-        f"{APPLYING}\n  1. Anna only flies nonstop (a must)\n\n{ACROSS}\n"
-        "  1. the two of us together"
-    )
-    assert texts[2] == f"{NONE_APPLIES}\n\n{ACROSS}\n  1. the two of us together"
-    assert texts[4] == f"{APPLYING}\n  1. a quiet hotel\n\n{ACROSS}\n  1. the two of us together"
+    wishes = {each.item: each.request.wishes for each in trip.request_planning(ids=ids)}
+    together = judged_across("the two of us together")
+    assert wishes[1] == [judged_on_item("Anna only flies nonstop", "must"), together]
+    assert wishes[2] == [together]
+    assert wishes[4] == [judged_on_item("a quiet hotel"), together]

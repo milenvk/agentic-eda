@@ -4,10 +4,13 @@ import ast
 import asyncio
 import importlib
 import json
+import logging
 import sys
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
+from importlib import resources
 from pathlib import Path
+from string import Formatter
 
 import pytest
 from conftest import (
@@ -34,6 +37,7 @@ from conftest import (
 )
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.event_hooks import register_serde_event_listener
+from pydantic import ValidationError
 
 from agentic_eda import connect, console, eda
 from agentic_eda.activator import Activator
@@ -41,11 +45,11 @@ from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
 from planner import plan as planner_plan
-from planner import prompts
-from planner.graph import build_graph
+from planner import prompts, wiring
 from planner.plan import CAP
 from planner.prompts import render
 from planner.ranking import Ranking, ranking_for
+from planner.state import PlannerState
 from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 from travel_agency.events.planning import Alternative, PlanProposed, PlanRequested
@@ -75,11 +79,10 @@ async def test_a_flights_item_is_planned_by_the_flights_specialist_alone(model, 
 
 
 async def test_a_stay_is_planned_by_the_stays_specialist_alone(model, airline, hotels):
-    plan = await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
+    plan = await planned(graph(model, airline, hotels), request(stay()), "[1,2]")
 
     assert hotels.asked and not airline.searches
     assert model.prompts() == ["translate_stays", "rank_stays"]
-    assert (plan.trip_id, plan.item, plan.request_id) == (1, 2, "1-2")  # the request answered
     assert {alternative.offered.kind for alternative in plan.alternatives} == {"stay"}
 
 
@@ -107,9 +110,7 @@ async def test_a_window_of_four_days_is_a_plan_with_no_alternative_and_no_search
     assert airline.searches == [] and airline.return_searches == []
 
     eight_days_to_begin = stay(earliest_check_in="2026-09-27", latest_check_in="2026-10-04")
-    plan = await planned(
-        graph(model, airline, hotels), request(eight_days_to_begin, item=2), "[1,2]"
-    )
+    plan = await planned(graph(model, airline, hotels), request(eight_days_to_begin), "[1,2]")
 
     assert plan.alternatives == []
     assert "does not search a window of more than 3 days" in plan.unavailable_reason
@@ -154,7 +155,7 @@ async def test_a_window_of_three_days_either_way_is_searched(model, airline, hot
     later = stay(
         check_out="2026-10-08", earliest_check_in="2026-10-01", latest_check_in="2026-10-05"
     )
-    plan = await planned(graph(model, airline, hotels), request(later, item=2), "[1,2]")
+    plan = await planned(graph(model, airline, hotels), request(later), "[1,2]")
 
     assert {q.check_in for q in hotels.asked} == {
         date(2026, 10, 1) + timedelta(days=n) for n in range(5)
@@ -171,9 +172,7 @@ async def test_a_window_of_a_huge_number_of_days_raises_nothing(model, airline, 
     assert airline.searches == []
 
     from_the_first_day = stay(earliest_check_in="0001-01-01", latest_check_out="9999-12-31")
-    plan = await planned(
-        graph(model, airline, hotels), request(from_the_first_day, item=2), "[1,2]"
-    )
+    plan = await planned(graph(model, airline, hotels), request(from_the_first_day), "[1,2]")
 
     assert plan.alternatives == [] and plan.unavailable_reason
     assert hotels.asked == []
@@ -447,18 +446,24 @@ async def test_an_alternative_too_large_for_an_event_alone_is_no_alternative_wit
 
 async def test_every_prompt_renders_from_the_installed_package(model, airline, hotels):
     await planned(graph(model, airline, hotels), request(ROUND_TRIP))
-    await planned(graph(model, airline, hotels), request(stay(), item=2), "[1,2]")
+    await planned(graph(model, airline, hotels), request(stay()), "[1,2]")
 
     # A file left out of the package and a variable missing from a file both fail here.
     rendered = {name: render(name, **variables) for name, variables in model.asked}
     assert set(rendered) == {"translate_flights", "rank_flights", "translate_stays", "rank_stays"}
+    # And a variable handed for no slot of the file fails here too: the names handed by the
+    # graph equal the file's slots, read by Python's own reader of a format string.
+    for name, variables in model.asked:
+        written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
+        slots = {slot for _, slot, _, _ in Formatter().parse(written) if slot}
+        assert set(variables) == slots, name
 
 
 async def test_both_suppliers_are_asked_for_the_whole_party(model, airline, hotels):
     family = {"children": [{"age": 1, "own_seat": False}, {"age": 7, "own_seat": True}]}
 
     await planned(graph(model, airline, hotels), request(ROUND_TRIP, **family))
-    await planned(graph(model, airline, hotels), request(stay(), item=2, **family), "[1,2]")
+    await planned(graph(model, airline, hotels), request(stay(), **family), "[1,2]")
 
     for adults, children in (airline.parties[0], hotels.parties[0]):
         assert adults == 2
@@ -498,7 +503,7 @@ async def test_its_checkpointer_refuses_none_of_the_classes_held_by_its_state(
     async def each_item_twice(permissive: bool) -> list:
         plans = []
         for wanted, item in ((ROUND_TRIP, 1), (stay(), 2)):
-            compiled, asked = graph(model, airline, hotels), request(wanted, item=item)
+            compiled, asked = graph(model, airline, hotels), request(wanted)
             if permissive:
                 compiled.checkpointer = InMemorySaver()  # the same graph, on LangGraph's default
             await planned(compiled, asked, f"[1,{item}]")
@@ -518,31 +523,31 @@ async def test_its_checkpointer_refuses_none_of_the_classes_held_by_its_state(
     assert as_built == await each_item_twice(permissive=True)
 
 
-async def test_what_is_known_of_the_trip_reaches_the_translation_as_its_context(
+def test_the_graphs_state_refuses_a_name_it_does_not_declare():
+    """The state is built strictly, so a value handed under a name of no field fails where the
+    state is built, by that name, and is never dropped."""
+    with pytest.raises(ValidationError) as refused:
+        PlannerState(request=request(ROUND_TRIP), known_before="aisle seats")
+    (error,) = refused.value.errors()
+    assert (error["type"], error["loc"]) == ("extra_forbidden", ("known_before",))
+
+
+async def test_the_wishes_reach_both_prompts_as_the_planners_own_template_renders_them(
     model, airline, hotels
 ):
-    class Known:
-        def __init__(self) -> None:
-            self.asked: list[str] = []
+    must = {"words": "a window seat", "strength": "must", "judged": "item"}
+    await planned(graph(model, airline, hotels), request(ROUND_TRIP, wishes=[must]))
 
-        async def context_for(self, key: str) -> str:
-            self.asked.append(key)
-            return "prefers aisle seats"
-
-    known = Known()
-    compiled = build_graph(ask=model, airline=airline, hotels=hotels, hydration=known)
-
-    await planned(compiled, request(ROUND_TRIP))
-
-    assert known.asked == ["1"]  # by the trip's id
-    assert model.variables("translate_flights")["context"] == "prefers aisle seats"
+    rendered = prompts.item_wishes(request(ROUND_TRIP, wishes=[must]).wishes)
+    assert model.variables("translate_flights")["wishes"] == rendered
+    assert model.variables("rank_flights")["wishes"] == rendered
 
 
 def test_the_agent_module_knows_nothing_of_events():
     from planner import agent
 
     assert hasattr(agent.agent, "ainvoke")  # a compiled graph, as its developer built it
-    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in app.py
+    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in wiring.py
 
 
 def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(monkeypatch):
@@ -569,18 +574,22 @@ def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(mon
     from planner import agent
 
     assert attached["app"] is hosting.app and attached["agent"] is agent.agent
+    assert {name: attached[name] for name in wiring.declarations()} == wiring.declarations()
     assert attached["consumes"].classes == (PlanRequested,)
     assert attached["produces"] is PlanProposed
+    # every plan about its request's subject, and in its request's lane
+    assert attached["echo"] == eda.echo("subject", "partitionkey")
 
 
-async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
-    model, airline, hotels, monkeypatch
-):
-    published: list[WireEvent] = []
+def hosted(model, airline, hotels, monkeypatch, published: list | None = None):
+    """The Planner's graph on the fakes, behind an activator built with its own wiring on a stub
+    broker: the handlers subscribed, by type, and the activator."""
     handlers = {}
 
     class StubBroker:
         async def publish(self, event_type, source, data, id=None, attributes=None) -> WireEvent:
+            if published is None:
+                raise AssertionError("nothing is published")
             event = WireEvent(
                 id=id or "p-1", type=event_type, source=source, data=data, **attributes
             )
@@ -598,28 +607,83 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
         yield StubBroker()
 
     monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    activator = Activator(
-        graph(model, airline, hotels),
-        consumes=eda.consumes(PlanRequested),
-        produces=eda.produces(PlanProposed),
-        source="PlannerAgent",
+    activator = Activator(graph(model, airline, hotels), **wiring.declarations(), source="PlannerAgent")  # fmt: skip
+    return handlers, activator
+
+
+async def test_a_valid_request_published_with_no_key_is_parked_before_any_model_is_asked(
+    model, airline, hotels, monkeypatch
+):
+    """The Planner echoes the request's key on its plan: a request with none is a poison pill
+    at the start, naming the attribute, and nothing is searched, asked or published."""
+    handlers, activator = hosted(model, airline, hotels, monkeypatch)
+    asked = WireEvent(
+        id="req-9",
+        type=PLAN_REQUESTED,
+        source="RequestTripScript",
+        data=data_of(request(stay())),
+        subject="a subject of the requester's",
     )
+
+    async with activator.running():
+        with pytest.raises(PoisonPill, match="partitionkey") as parked:
+            await handlers[PLAN_REQUESTED](asked)
+    assert PLAN_REQUESTED in str(parked.value) and "req-9" in str(parked.value)
+    assert model.asked == [] and hotels.asked == []
+
+
+async def test_a_request_holding_a_field_unknown_to_its_class_is_planned_as_any_other(
+    model, airline, hotels, monkeypatch
+):
+    """The class refuses an undeclared field where a fact is built, and the activator reads an
+    inbound event tolerantly: a field of a later build is ignored, never refused."""
+    published: list[WireEvent] = []
+    handlers, activator = hosted(model, airline, hotels, monkeypatch, published)
     asked = WireEvent(
         id="req-1",
         type=PLAN_REQUESTED,
         source="RequestTripScript",
-        data=data_of(request(stay(), item=2)),
-        correlationid="req-1",
-        partitionkey="[1,2]",
+        data={**data_of(request(stay())), "seating": "together"},
+        partitionkey="a lane",
+        subject="a subject",
     )
 
     async with activator.running():
         await handlers[PLAN_REQUESTED](asked)
 
     (plan,) = published
+    assert (plan.type, plan.causationid) == (PLAN_PROPOSED, "req-1")
+    assert (plan.subject, plan.partitionkey) == ("a subject", "a lane")
+    assert PlanProposed.model_validate(plan.data).alternatives
+
+
+async def test_hosted_by_the_activator_it_copies_a_key_and_a_subject_it_cannot_read(
+    model, airline, hotels, monkeypatch, caplog
+):
+    published: list[WireEvent] = []
+    handlers, activator = hosted(model, airline, hotels, monkeypatch, published)
+    asked = WireEvent(
+        id="req-1",
+        type=PLAN_REQUESTED,
+        source="RequestTripScript",
+        data=data_of(request(stay())),
+        correlationid="req-1",
+        partitionkey='a lane, of no shape: ,:"é',
+        subject="a subject of the requester's",
+    )
+
+    with caplog.at_level(logging.INFO, logger="PlannerAgent"):
+        async with activator.running():
+            await handlers[PLAN_REQUESTED](asked)
+
+    (plan,) = published
     assert plan.type == PLAN_PROPOSED
     assert (plan.causationid, plan.correlationid) == ("req-1", "req-1")
-    assert plan.partitionkey == "[1,2]"  # the trip and the item, read from the plan itself
+    # Both copied byte for byte from the request, unread: the Planner reads no key.
+    assert plan.subject == "a subject of the requester's"
+    assert plan.partitionkey == 'a lane, of no shape: ,:"é'
+    # Its log lines name the request by its event id.
+    assert any("request req-1" in record.getMessage() for record in caplog.records)
     assert PlanProposed.model_validate(plan.data).alternatives  # a valid contract, on the wire
     # money as text
     assert isinstance(plan.data["alternatives"][0]["fares"][0]["total"]["amount"], str)
@@ -628,33 +692,15 @@ async def test_hosted_by_the_activator_it_answers_an_item_under_the_items_key(
 async def test_a_plan_request_with_an_amount_too_large_for_money_is_parked_as_never_valid(
     model, airline, hotels, monkeypatch
 ):
-    handlers = {}
-
-    class StubBroker:
-        async def publish(self, *args, **kwargs):
-            raise AssertionError("nothing is published")
-
-        async def subscribe(self, event_type, handler) -> None:
-            handlers[event_type] = handler
-
-        async def run(self) -> None:
-            await asyncio.Event().wait()
-
-    @asynccontextmanager
-    async def fake_event_broker(client_name, start="now"):
-        yield StubBroker()
-
-    monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    activator = Activator(
-        graph(model, airline, hotels),
-        consumes=eda.consumes(PlanRequested),
-        produces=eda.produces(PlanProposed),
-        source="PlannerAgent",
-    )
+    handlers, activator = hosted(model, airline, hotels, monkeypatch)
     too_large = {"at_most": {"amount": {"amount": "1e30", "currency": "USD"}, "firm": True}}
     data = {**data_of(request(ROUND_TRIP)), "price": too_large}
     asked = WireEvent(
-        id="req-1", type=PLAN_REQUESTED, source="RequestTripScript", data=data, partitionkey="[1,1]"
+        id="req-1",
+        type=PLAN_REQUESTED,
+        source="RequestTripScript",
+        data=data,
+        partitionkey="a lane",
     )
 
     async with activator.running():

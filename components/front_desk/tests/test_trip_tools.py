@@ -50,6 +50,7 @@ from front_desk.trips import shown_trip
 from pydantic import ValidationError
 from scripted import call
 from travel_agency.events.booking import (
+    Child,
     Participation,
     Party,
     TripChangeRequested,
@@ -57,7 +58,7 @@ from travel_agency.events.booking import (
     TripRequested,
     TripRequirements,
 )
-from travel_agency.events.planning import Child, FlightsWanted, OriginDestination, StayWanted
+from travel_agency.events.planning import FlightsWanted, OriginDestination, StayWanted
 from travel_agency.reference import trip_reference
 from trips_read import proposal, trip_read
 

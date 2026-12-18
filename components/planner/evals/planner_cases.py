@@ -36,6 +36,7 @@ from decimal import Decimal
 
 from planner.suppliers import FlightOffer, HotelOffer, Itinerary
 from planner.wishes import KeyText, PredicateText, SoftText, Translation
+from travel_agency.events.planning import Wish
 
 D07, D10, D13, D14, D17 = (date(2027, 5, d) for d in (7, 10, 13, 14, 17))
 SEVEN, EIGHT, NOON, HALF_PAST_EIGHT = 7 * 60, 8 * 60, 12 * 60, 20 * 60 + 30
@@ -412,10 +413,10 @@ def at_least(amount: int, firm: bool = False) -> dict:
     return {"at_least": {"amount": usd(amount), "firm": firm}}
 
 
-def preferences(words: str) -> str:
-    """The preferences text, as the Booking agent composes it from `item_wishes.v1.md` for one
-    wish applying to the item and none judged across the whole trip."""
-    return f"The parties' wishes that apply to this item:\n  1. {words}"
+def wishes(words: str) -> list[Wish]:
+    """The case's wishes, as fields: one wish of ordinary strength judged on the item, and none
+    judged across the whole."""
+    return [Wish(words=words, strength="important", judged="item")]
 
 
 # The judges, one a case

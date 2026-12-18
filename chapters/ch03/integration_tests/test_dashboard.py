@@ -36,7 +36,7 @@ QUIET_SECONDS = 5  # with nothing new for this long, the topics have been read t
 # The types consumed by each component, under its client name (`COMPONENT_NAME` in its
 # Dockerfile). The test's image holds no component package, so the lists are written out here.
 SUBSCRIBED = {
-    # components/planner/planner/app.py: eda.consumes(PlanRequested)
+    # components/planner/planner/wiring.py: eda.consumes(PlanRequested)
     "PlannerAgent": {event_types.PLAN_REQUESTED},
     # components/booking_agent/booking_agent/wiring.py: eda.consumes(TripRequested, ...)
     "BookingAgent": {

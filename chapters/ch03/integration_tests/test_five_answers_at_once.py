@@ -27,6 +27,7 @@ from conftest import (
     trip_row,
     unanswered,
 )
+from agentic_eda.contracts import render_key
 from customer_channel import the_trip
 from travel_agency import event_types
 
@@ -51,7 +52,11 @@ async def test_the_planner_answers_the_five_while_the_agent_is_paused(open_chann
     for _ in range(5):
         answer = await channel.hear(event_types.PLAN_PROPOSED, patience=PATIENCE)
     await recorded(answer)
-    assert len(of_trip(left["trip_id"], event_types.PLAN_PROPOSED)) == 5
+    answered = of_trip(left["trip_id"], event_types.PLAN_PROPOSED)
+    assert len(answered) == 5
+    # one answer in each item's lane, as each request was
+    lanes = sorted(render_key((left["trip_id"], item)) for item in range(1, 6))
+    assert sorted(e["partitionkey"] for e in answered) == lanes
     assert await plans_of(left["trip_id"]) == []  # nothing recorded yet: the agent is paused
 
 

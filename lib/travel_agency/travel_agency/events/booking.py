@@ -28,12 +28,13 @@ from ..event_types import (
     TRIP_REQUESTED,
 )
 from .planning import (
-    Child,
     Fare,
     Money,
     Offered,
     PriceLimit,
     Wanted,
+    require_a_fare_buying_what_is_offered,
+    require_a_seat_for_a_child_of_2_or_older,
     require_an_adult_for_each_held_infant,
 )
 
@@ -43,6 +44,18 @@ PROPOSAL = Field(description="The proposal's number within the trip, counted fro
 REQUIREMENTS_REVISION = Field(
     description="The number of the requirements revision in force: a pointer, not a counter."
 )
+
+
+class Child(BaseModel):
+    """One person under 18."""
+
+    age: int = Field(ge=0, le=17, description="In years at the end of the trip.")
+    own_seat: bool = Field(description="False only for an infant under 2 held by an adult.")
+
+    @model_validator(mode="after")
+    def _only_an_infant_is_held(self):
+        require_a_seat_for_a_child_of_2_or_older(self.age, self.own_seat)
+        return self
 
 
 class Party(BaseModel):
@@ -189,8 +202,7 @@ class Pick(BaseModel):
 
     @model_validator(mode="after")
     def _the_fare_buys_what_is_offered(self):
-        if self.fare.kind != self.offered.kind:
-            raise ValueError(f"the fare is of the kind of what is offered, {self.offered.kind}")
+        require_a_fare_buying_what_is_offered(self.offered, self.fare)
         return self
 
 

@@ -22,6 +22,7 @@ from travel_agency.events.booking import (
     Wish,
 )
 from trips import NOW, change_requested, requested, selected
+from trips import ids as request_ids
 
 SEQUENCES = 2000
 STRENGTHS = ["must", "important", "nice to have"]
@@ -287,7 +288,7 @@ def run(rng: random.Random, steps: list) -> None:
             steps.append(f"proposal {len(trip.proposals)} on revision {trip.requirements_revision}")
         elif step == "approve" and trip.proposals:
             number = rng.randint(1, len(trip.proposals))
-            answer = trip.approve(selected(trip, number))
+            answer = trip.approve(selected(trip, number), ids=request_ids)
             steps.append(f"approve {number}: {type(answer[0]).__name__}")
         check(trip, read_before, ids_before)
 

@@ -9,6 +9,7 @@ import asyncio
 import itertools
 from datetime import date, timedelta
 from decimal import Decimal
+from string import Formatter
 
 from conftest import (
     FakeModel,
@@ -23,8 +24,7 @@ from conftest import (
     translated,
 )
 
-from agentic_eda.hydration import NoHydration
-from planner import suppliers_clients
+from planner import notes, suppliers_clients
 from planner.candidates import label
 from planner.graph import build_graph
 from planner.suppliers import StayQuestion
@@ -83,7 +83,6 @@ def graph(model: FakeModel):
         ask=model,
         airline=suppliers_clients.airline(),
         hotels=suppliers_clients.hotels(),
-        hydration=NoHydration(),
     )
 
 
@@ -109,7 +108,7 @@ async def test_the_graph_plans_a_journey_across_its_window_on_the_airlines_offer
 
 async def test_the_graph_plans_a_stay_on_the_hotels_offers():
     state = await graph(FakeModel()).ainvoke(
-        {"request": request(stay("NBO", "2027-07-02", "2027-07-09"), item=2)},
+        {"request": request(stay("NBO", "2027-07-02", "2027-07-09"))},
         config={"configurable": {"thread_id": "[1,2]"}},
     )
 
@@ -277,10 +276,9 @@ async def test_the_plan_of_a_wide_window_shows_more_times_of_day_and_pairs_of_da
     assert len(departure_bands(plan.alternatives)) > len(departure_bands(ranked_rows))
     assert len(pairs_of_days(plan.alternatives)) > len(pairs_of_days(ranked_rows))
     assert len(pairs_of_days(plan.alternatives)) == 25
-    assert (
-        "Then, for Booking, up to the plan's 64 alternatives: "
-        "one choice for each departure time of day"
-    ) in plan.note
+    # the sentence's fixed opening, read from the Planner's own constant, then its places
+    opening = next(Formatter().parse(notes.FILLED))[0]
+    assert f"{opening}64 alternatives: one choice for each departure time of day" in plan.note
 
 
 async def test_two_one_way_tickets_of_two_airlines_cheaper_than_every_return_ticket_win():

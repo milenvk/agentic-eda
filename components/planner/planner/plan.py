@@ -32,6 +32,12 @@ EVENT_BYTES = 524_288 - 4_096  # an event's data at most: 512 KB, less room for 
 
 log = logging.getLogger("PlannerAgent")
 
+
+def request_named(request: PlanRequested) -> str:
+    """The request as the Planner's log lines name it: by its event id."""
+    return f"request {request.attributes_.id}"
+
+
 # A fare's offers: what is offered, and the fare buying it, marked with no basis and no liking
 Item = Callable[[list[Bought]], tuple]
 
@@ -97,9 +103,6 @@ def plan(
             was = "fare holding no basis was" if spare == 1 else "fares holding no basis were"
             cut.append(f"{spare} {was} left out, so that the plan fits in the size of an event.")
         return PlanProposed(
-            trip_id=request.trip_id,
-            item=request.item,
-            request_id=request.request_id,
             alternatives=alternatives,
             unavailable_reason=reason,
             note=" ".join(dict.fromkeys(said + cut)) or None,
@@ -122,10 +125,7 @@ def plan(
             else:
                 too_few = middle
         log.warning(
-            "item %s of trip %s: %d fares dropped, so the plan fits in an event",
-            request.item,
-            request.trip_id,
-            enough,
+            "%s: %d fares dropped, so the plan fits in an event", request_named(request), enough
         )
         return plan_of(whole, spare=enough)
     # Then the choices: a binary search, the plan of `fitting` choices fits, of `too_many` not.
@@ -137,9 +137,8 @@ def plan(
         else:
             too_many = middle
     log.warning(
-        "item %s of trip %s: %d choices dropped from the end, so the plan fits in an event",
-        request.item,
-        request.trip_id,
+        "%s: %d choices dropped from the end, so the plan fits in an event",
+        request_named(request),
         n - fitting,
     )
     if fitting == 0:

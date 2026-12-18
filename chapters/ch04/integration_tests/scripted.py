@@ -176,10 +176,10 @@ def read_then_change(text: str, trip_reference: str, **arguments) -> list[dict]:
 
 # --- the Planner
 
-TRANSLATE_FLIGHTS = "You prepare one item of a trip for a travel agency: flights"
-TRANSLATE_STAYS = "You prepare one item of a trip for a travel agency: a hotel stay"
-RANK_FLIGHTS = "You plan one item of a trip for a travel agency: flights"
-RANK_STAYS = "You plan one item of a trip for a travel agency: a hotel stay"
+TRANSLATE_FLIGHTS = "You prepare one item for a travel agency: flights"
+TRANSLATE_STAYS = "You prepare one item for a travel agency: a hotel stay"
+RANK_FLIGHTS = "You plan one item for a travel agency: flights"
+RANK_STAYS = "You plan one item for a travel agency: a hotel stay"
 # A translation naming no filter, no soft requirement and no order, and a ranking naming no row:
 # code's own order stands, and the plan says the rows were not ranked.
 NO_TRANSLATION = {"hard": [], "soft": [], "order": [], "does_not_matter": []}

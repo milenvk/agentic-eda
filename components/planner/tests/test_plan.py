@@ -5,6 +5,7 @@ scripted model (`conftest.py`).
 """
 
 import re
+from string import Formatter
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -41,6 +42,7 @@ from conftest import (
 )
 
 from planner import graph as graph_module
+from planner import notes
 from planner import plan as planner_plan
 from planner.notes import NOT_RANKED, NOT_TRANSLATED, RATIONALE
 from planner.ranking import GIVES_UP_AT_MOST, Ranked
@@ -246,7 +248,7 @@ async def test_every_alternatives_journeys_are_in_time_order_three_hours_apart_a
 
 
 FILLED = (
-    "Then, for Booking, up to the plan's {places} alternatives: "
+    "Then, up to the plan's {places} alternatives: "
     "one choice for each departure time of day (in three-hour bands, each journey), airline, "
     "airport and pair of days not yet among those above, these taking turns in that order{fit}, "
     "then the next choices that are not near-copies of one above (the same airlines and days, "
@@ -254,6 +256,11 @@ FILLED = (
     "each the most balanced of those left on price, convenience and the soft wishes together, "
     "every measure scaled and summed, with no weights."
 )
+
+
+# The fixed opening of the note's sentence on the variety, read from the Planner's own constant:
+# the text before its first placeholder.
+OPENING = next(Formatter().parse(notes.FILLED))[0]
 
 
 def numbers_on(line: str) -> tuple[str, ...]:
@@ -381,7 +388,8 @@ async def test_the_note_tells_the_fill_only_where_it_added_a_row_and_as_many_as_
         graph(model, airline, hotels, rank_rows=4), request(ROUND_TRIP, event_id="req-5"), "[1,5]"
     )
 
-    assert "for Booking" not in (every_row_shown.note or "")
+    assert OPENING not in (every_row_shown.note or "")
+    assert OPENING in filled.note  # where the sentence is due
     assert FILLED.format(places=64, fit="") in filled.note
     # The two rows shown fly at 08:00 and at 14:00 with WW. The fill has the place left by them
     # and by the best value's row, placed last: LC at 20:00 both ways, so no value is left out.
@@ -393,13 +401,14 @@ async def test_the_note_tells_the_fill_only_where_it_added_a_row_and_as_many_as_
     # Over a window, pairs of days are left out
     assert FILLED.format(places=4, fit=", as many as fit") in days_left_out.note
     assert len(days_left_out.alternatives) == 4
-    assert "for Booking" not in no_place.note  # the rows shown and the bases fill the plan
+    assert OPENING not in no_place.note  # the rows shown and the bases fill the plan
+    assert OPENING in days_left_out.note
     # After code's other sentences, and before the ranking's and the plan's
     cut, fill, ranking, size = (
         days_left_out.note.index(words)
         for words in (
             "Of ",
-            "Then, for Booking,",
+            OPENING,
             NOT_RANKED,
             "The plan holds 4 alternatives,",
         )
@@ -850,7 +859,7 @@ def test_past_the_size_of_an_event_the_fares_holding_no_basis_go_first_from_the_
         _placed(2, 0, "Another stay"),
         _placed(0, 3, "Cheapest", "cheapest"),
     ]
-    whole = planner_plan.plan(request(stay(), item=2), entries, [], rows=rows, item=_stay_of)
+    whole = planner_plan.plan(request(stay()), entries, [], rows=rows, item=_stay_of)
     assert [len(a.fares) for a in whole.alternatives] == [4, 4, 4]
     # room for all but four fares: alternative 3 loses its three spare fares, then alternative 2
     # its last one; the first fares, and the fare holding a basis, stay
@@ -858,7 +867,7 @@ def test_past_the_size_of_an_event_the_fares_holding_no_basis_go_first_from_the_
     probed = whole.model_copy(update={"alternatives": probe, "note": _spared(4)})
     monkeypatch.setattr(planner_plan, "EVENT_BYTES", planner_plan.size(probed))
 
-    cut = planner_plan.plan(request(stay(), item=2), entries, [], rows=rows, item=_stay_of)
+    cut = planner_plan.plan(request(stay()), entries, [], rows=rows, item=_stay_of)
 
     assert [[f.rate_plan for f in a.fares] for a in cut.alternatives] == [
         ["r0f0", "r0f3", "r0f1", "r0f2"],
@@ -895,7 +904,7 @@ def _spared(n: int) -> str:
 def _sized(rows: list[RowFares], entries: list, spare: int) -> int:
     """The size of the plan of every entry with its first `spare` spare fares dropped, and the
     note's sentence saying so."""
-    whole = planner_plan.plan(request(stay(), item=2), entries, [], rows=rows, item=_stay_of)
+    whole = planner_plan.plan(request(stay()), entries, [], rows=rows, item=_stay_of)
     dropped = planner_plan.joined(entries, rows, _stay_of, spare=spare)
     probed = whole.model_copy(update={"alternatives": dropped, "note": _spared(spare)})
     return planner_plan.size(probed)
@@ -907,7 +916,7 @@ def test_every_spare_fare_dropped_reaches_an_alternative_whose_basis_fare_follow
     rows, entries = _three_rows_of_four_fares()
     monkeypatch.setattr(planner_plan, "EVENT_BYTES", _sized(rows, entries, spare=8))
 
-    cut = planner_plan.plan(request(stay(), item=2), entries, [], rows=rows, item=_stay_of)
+    cut = planner_plan.plan(request(stay()), entries, [], rows=rows, item=_stay_of)
 
     assert [[f.rate_plan for f in a.fares] for a in cut.alternatives] == [
         ["r0f0", "r0f3"],
@@ -927,7 +936,7 @@ def test_choices_dropped_for_the_size_leave_alternatives_with_no_spare_fare_and_
     # every spare fare dropped is still one byte too many: a choice goes too
     monkeypatch.setattr(planner_plan, "EVENT_BYTES", _sized(rows, entries, spare=8) - 1)
 
-    cut = planner_plan.plan(request(stay(), item=2), entries, [], rows=rows, item=_stay_of)
+    cut = planner_plan.plan(request(stay()), entries, [], rows=rows, item=_stay_of)
 
     assert [[f.rate_plan for f in a.fares] for a in cut.alternatives] == [["r0f0", "r0f3"], ["r1f0"]]  # fmt: skip
     # three choices kept, the cheapest's joined with the first: the plan holds two alternatives

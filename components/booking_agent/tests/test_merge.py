@@ -12,7 +12,6 @@ from test_wishes import (
     ANNA_NONSTOP,
     FIVE,
     ITEMS,
-    NONE_APPLIES,
     POOL,
     QUIET,
     TOGETHER,
@@ -24,7 +23,7 @@ from test_wishes import (
     scoped,
 )
 from travel_agency.events.booking import Party
-from trips import NOW, answer_all, requested
+from trips import NOW, answer_all, ids, judged_on_item, requested
 
 
 @pytest.fixture(autouse=True)
@@ -241,14 +240,14 @@ def test_d8_a_wish_on_the_item_its_party_left_alone_is_withdrawn_and_the_item_pl
     alone. The merge withdrawing it is accepted, and item 3 alone is planned again, with no
     wish."""
     trip = scoped(FIVE, AISLE_ON_3, QUIET)
-    plans = answer_all(trip, trip.request_planning())
+    plans = answer_all(trip, trip.request_planning(ids=ids))
     accepted(trip, ANNA_LEAVES_3)
-    assert trip.merging.items == (3,) and trip.merging.words == ""
+    assert trip.merging.items == (3,) and trip.merging.words is None
     trip.merge([], [stated("w2", 4, 5)], ["w1"])
     assert trip.revision.wishes == [on_items("w2", "a quiet hotel", [4, 5], [ANNA, DAVID])]
     assert trip.wishes_read == 2
-    (again,) = trip.request_planning(plans)
-    assert again.item == 3 and again.preferences == NONE_APPLIES
+    (again,) = trip.request_planning(plans, ids=ids)
+    assert again.item == 3 and again.request.wishes == []
 
 
 # --- words given blank, refused with a reason and no id used up
@@ -360,14 +359,12 @@ def test_a_merge_is_refused_when_the_trip_is_not_waiting_for_one():
 
 def test_an_item_is_planned_again_when_a_wishs_strength_alone_changes():
     trip = scoped(FIVE, QUIET, TOGETHER)
-    plans = answer_all(trip, trip.request_planning())
+    plans = answer_all(trip, trip.request_planning(ids=ids))
     accepted(trip, FIVE, preferences="The quiet hotel matters most to us.")
     trip.merge([], [stated("w1", 4, 5, strength="must")], [])
-    again = trip.request_planning(plans)
+    again = trip.request_planning(plans, ids=ids)
     assert [request.item for request in again] == [4, 5]
-    assert again[0].preferences.startswith(
-        "The parties' wishes that apply to this item:\n  1. a quiet hotel (a must)\n"
-    )
+    assert again[0].request.wishes[0] == judged_on_item("a quiet hotel", "must")
 
 
 # --- the words of the tools, as the model reads them

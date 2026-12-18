@@ -43,7 +43,7 @@ ADDED = "Added so that the plan covers more departure times, airlines, airports 
 STAYS_ADDED = "Added so that the plan covers more hotels and dates."
 # The note's sentence on the plan's variety, with {places} and {fit} left open
 FILLED = (
-    "Then, for Booking, up to the plan's {places} alternatives: "
+    "Then, up to the plan's {places} alternatives: "
     "one choice for each departure time of day (in three-hour bands, each journey), airline, "
     "airport and pair of days not yet among those above, these taking turns in that order{fit}, "
     "then the next choices that are not near-copies of one above (the same airlines and days, "
@@ -52,7 +52,7 @@ FILLED = (
     "every measure scaled and summed, with no weights."
 )
 STAYS_FILLED = (
-    "Then, for Booking, up to the plan's {places} alternatives: "
+    "Then, up to the plan's {places} alternatives: "
     "one stay for each hotel and pair of dates not yet among those above, "
     "the two taking turns{fit}, then the next stays; "
     "each the most balanced of those left on price, stars, dates, nights, "

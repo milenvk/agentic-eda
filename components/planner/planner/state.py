@@ -65,9 +65,11 @@ class Shortlist(BaseModel):
         return self.request["open"]
 
 
-class PlannerState(BaseModel):
+class PlannerState(BaseModel, extra="forbid"):
+    """The graph's state, built strictly: a value handed under a name of no field is refused
+    by that name, never dropped."""
+
     request: PlanRequested
-    context: str = ""
     notes: list[str] = []  # sentences for the plan's note
     unavailable: str | None = None  # why the plan holds no alternative
     plan: PlanProposed | None = None

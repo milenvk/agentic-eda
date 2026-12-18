@@ -180,13 +180,15 @@ def show_differences(before: TripCreated | TripChanged, after: TripChanged) -> N
 
 async def replanned(conversation: Conversation) -> ProposalReady | None:
     """Follow the change to its proposal, then count the plan requests on the way, naming their
-    items in order: each request is keyed by its item, so they may arrive in any order."""
+    lanes in order: each request is in the lane of its item, so they may arrive in any order."""
     again = await proposed(conversation)
+    # Each lane whole, as its event holds it, sorted as text: the items' order for a trip of
+    # fewer than ten items; from ten, `[1,10]` sorts before `[1,3]`.
     asked = sorted(
-        e.data["item"] for e in conversation.passed if e.type == event_types.PLAN_REQUESTED
+        e.partitionkey for e in conversation.passed if e.type == event_types.PLAN_REQUESTED
     )
-    items = ", ".join(map(str, asked)) or "none"
-    console.success(f"{len(asked)} plan request(s) after the change, for item(s) {items}.")
+    lanes = ", ".join(asked) or "none"
+    console.success(f"{len(asked)} plan request(s) after the change, in lane(s) {lanes}.")
     return again
 
 

@@ -1,6 +1,6 @@
 """The plan's places after the rows shown to the ranking, filled for variety.
 
-The Booking agent composes a whole trip from the plans of its items, so a plan shows choice:
+A requester may compose a whole from the plans of several items, so a plan shows choice:
 a flight at 14:00 beside one at 10:00, another airline, another airport, another pair of
 days. The rows next in a single ordering are near copies of its best. So once the rows shown
 to the ranking hold the plan's first places, code fills the places left from the other open

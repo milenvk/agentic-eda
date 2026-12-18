@@ -38,6 +38,7 @@ from conftest import (
 )
 
 from planner import candidates
+from planner.notes import NOT_TRANSLATED
 from planner.prompts import render
 
 
@@ -146,16 +147,24 @@ async def test_a_term_said_not_to_matter_outside_the_vocabulary_is_counted_with_
     assert model.variables("rank_flights")["dismissed"] == "day"
 
 
-async def test_a_soft_requirement_of_an_unknown_importance_is_kept_as_normal_and_said_in_no_note(
+async def test_an_answer_with_a_soft_requirement_of_an_unknown_importance_is_no_translation(
     model, airline, hotels
 ):
-    model.translation = translated(soft=[liking("nonstop if we can", "urgent")])
+    model.translation = {  # the model's answer as written, read through the answer's class
+        "hard": [{"level": "journey", "journey": None, "field": "stops", "op": "==",
+                  "values": ["0"], "reading": "nonstop"}],
+        "soft": [{"text": "nonstop if we can", "importance": "urgent", "predicate": None}],
+        "order": [],
+        "does_not_matter": [],
+    }  # fmt: skip
     model.rank = lambda lines: [ranked("R01")]
 
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
-    assert model.variables("rank_flights")["soft"] == "- nonstop if we can (normal)"
-    assert plan.note is None  # no "were dropped": an importance is no filter of the schema
+    # Not read as normal, and the rest of the answer not kept: no filter, no liking.
+    assert len(plan.alternatives) == 16
+    assert model.variables("rank_flights")["soft"] == "- none stated"
+    assert NOT_TRANSLATED in plan.note
 
 
 # Every candidate lines up

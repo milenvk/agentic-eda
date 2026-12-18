@@ -18,13 +18,13 @@ every right answer first.
 import json
 from types import SimpleNamespace
 
+import plan_requests
 import planner_eval
 import pytest
 from conftest import HOTELS, ROUND_TRIP, FakeAirline, FakeHotels, request, translated
 from conftest import stay as stay_wanted
 from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
 
-from agentic_eda.hydration import NoHydration
 from planner import candidates, flights, prompts, suppliers_clients
 from planner.concerns import miss
 from planner.funnel import by_group
@@ -92,7 +92,7 @@ class RoomsByRatePlan(FakeHotels):
         ]
 
 
-async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
+async def lines_sent(wanted: dict, hotels=None) -> list[str]:
     """The lines sent to the ranking by the Planner's graph, on the Planner's own fakes."""
     sent = {}
 
@@ -104,12 +104,9 @@ async def lines_sent(wanted: dict, item: int = 1, hotels=None) -> list[str]:
         ask=model,
         airline=FakeAirline(),
         hotels=hotels or FakeHotels(),
-        hydration=NoHydration(),
         rank_rows=60,
     )
-    await graph.ainvoke(
-        {"request": request(wanted, item=item)}, config={"configurable": {"thread_id": "t"}}
-    )
+    await graph.ainvoke({"request": request(wanted)}, config={"configurable": {"thread_id": "t"}})
     (name,) = [name for name in sent if name.startswith("rank")]
     return sent[name]["lines"].splitlines()
 
@@ -136,7 +133,7 @@ async def test_each_fare_of_a_line_of_flights_is_read_as_a_signature():
     "hotels", [FakeHotels, RoomsByRatePlan], ids=["the same rooms", "rooms by rate plan"]
 )
 async def test_each_rate_plan_of_a_stays_line_is_read_as_a_signature(hotels):
-    lines = await lines_sent(stay_wanted(), 2, hotels())
+    lines = await lines_sent(stay_wanted(), hotels())
 
     read = [planner_eval.read_line("stays", line) for line in lines]
 
@@ -206,13 +203,35 @@ def test_a_cases_price_range_is_placed_on_the_request_of_its_item():
     assert planner_eval.request_of(CASES[0]).price is None  # a case with none places none
 
 
-def test_a_cases_wishes_are_composed_as_the_booking_agent_composes_them():
-    """The heading and the numbering of `item_wishes.v1.md`, as Booking's
-    `requests.item_preferences` renders one wish applying to the item, with no paragraph of
-    trip-wide wishes."""
-    assert planner_eval.request_of(CASES[0]).preferences == (
+def test_a_cases_wish_is_one_wish_judged_on_the_item_and_its_id_is_the_requests_event_id():
+    """One wish of ordinary strength judged on the item, as fields. The Planner's own renderer
+    (`prompts.item_wishes`) writes it under the heading of `item_wishes.v1.md`, with no
+    paragraph of wishes judged across the whole."""
+    from travel_agency.events.planning import Wish
+
+    request = planner_eval.request_of(CASES[0])
+    assert request.wishes == [Wish(words=CASES[0].wishes, strength="important", judged="item")]
+    assert prompts.item_wishes(request.wishes) == (
         f"The parties' wishes that apply to this item:\n  1. {CASES[0].wishes}"
     )
+    assert request.attributes_.id == CASES[0].id  # the Planner's logs name it so
+
+
+def test_every_name_left_out_of_what_a_request_asks_is_a_field_of_the_request():
+    """A name of no field would be skipped in silence by the dump excluding it."""
+    from travel_agency.events.planning import PlanRequested
+
+    assert plan_requests.NOT_ASKED <= set(PlanRequested.model_fields)
+
+
+def test_a_requests_line_of_the_earlier_shape_is_refused_naming_the_file(tmp_path):
+    """A line holding the request's data alone, and no event, was written before the request
+    lost its ids: no request of it is planned, nor resumed."""
+    earlier = tmp_path / "plan_requests.jsonl"
+    earlier.write_text(json.dumps({"case": "a", "revision": 1, "request": {}}) + "\n")
+
+    with pytest.raises(SystemExit, match=f"{earlier}.*predates"):
+        plan_requests.requests_in(earlier)
 
 
 def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():
@@ -253,7 +272,31 @@ async def test_a_wrong_hard_predicate_is_recorded_as_lost_at_the_hard_filter():
 
     record = await lost("W3-one-way-free-change", scripted(wrong))
 
-    assert (record["first"], record["in_plan"], record["lost_at"]) == (False, False, "hard filter")
+    assert (record["first"], record["in_plan"]) == (False, False)
+    assert record["lost_at"] is planner_eval.Step.HARD_FILTER
+
+
+async def test_a_plan_with_no_alternative_is_recorded_as_such_with_its_reason_in_a_field_of_its_own(
+    monkeypatch,
+):
+    """The hotels refuse the search: the plan holds no alternative, and its reason is kept as
+    the plan states it, beside the step."""
+    one = case("S1-price-four-stars")
+    fixed, _ = await planner_eval.fix([one])
+
+    class Refusing(FakeHotels):
+        async def availability(self, question, adults, children):
+            raise LookupError("closed for works")
+
+    monkeypatch.setattr(planner_eval.suppliers_clients, "hotels", Refusing)
+    record = await planner_eval.run_case(
+        one, fixed[one.id], scripted(translation()), 60, 1, "scripted"
+    )
+
+    city = planner_eval.request_of(one).wanted.city
+    assert (record["first"], record["in_plan"]) == (False, False)
+    assert record["lost_at"] is planner_eval.Step.NO_ALTERNATIVE
+    assert record["unavailable_reason"] == f"The hotels refused to search {city}: closed for works"
 
 
 async def test_a_wrong_soft_predicate_loses_no_right_answer_before_the_ranking():
@@ -279,7 +322,7 @@ async def test_a_right_answer_left_out_by_the_cut_is_recorded_as_lost_at_the_cut
     record = await lost("W1-one-way-cheapest-day-not-before-8", scripted(translation()), limit=2)
 
     assert record["rows_open"] > record["rows_shown"] == 2
-    assert record["lost_at"] == "cut"
+    assert record["lost_at"] is planner_eval.Step.CUT
 
 
 async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_test_passes():
@@ -296,7 +339,6 @@ async def test_the_miss_of_a_soft_predicate_is_0_exactly_where_the_planners_own_
             ask=perfect,
             airline=suppliers_clients.airline(),
             hotels=suppliers_clients.hotels(),
-            hydration=NoHydration(),
             rank_rows=60,
         )
         state = await graph.ainvoke(
@@ -331,7 +373,7 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
         perfect, lambda lines, answer: Ranking(order=[Ranked(code="R999a", gives_up="")])
     )
     record = await lost(gem, unknown)
-    assert record["lost_at"] == "ranking unusable"
+    assert record["lost_at"] is planner_eval.Step.RANKING_UNUSABLE
 
     def first_line(lines, answer):
         # the first line's first variant
@@ -339,8 +381,23 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
         return answer.model_validate({"order": [{"code": code, "gives_up": "it costs 9 more"}]})
 
     record = await lost(gem, scripted(perfect, first_line))
-    assert record["lost_at"] == "ranking order"
+    assert record["lost_at"] is planner_eval.Step.RANKING_ORDER
     assert (record["gives_up_said"], record["gives_up_with_a_figure"]) == (1, 1)
+
+
+def summed(lost_at) -> dict:
+    """A record of one run of the first case, its right answer lost at `lost_at`."""
+    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "invalid": 0, "gives_up_said": 0, "gives_up_with_a_figure": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
+
+
+def test_the_summary_counts_each_step_by_its_member_and_a_value_of_no_step_is_an_error():
+    """A value naming no step is never counted under another: the earlier record's string, the
+    step and the plan's reason in one, is an error."""
+    counted = planner_eval.summary([summed("no alternative"), summed("hard filter"), summed(None)])
+
+    assert "| hard filter 1, no alternative 1 |" in counted
+    with pytest.raises(ValueError, match="no alternative: The hotels refused"):
+        planner_eval.summary([summed("no alternative: The hotels refused to search LIS")])
 
 
 # The records: their default file, and a stopped evaluation continued
@@ -394,7 +451,7 @@ def _stay_plan(*alternatives: list[str]):
         return {"kind": "stay", "room": "double", "rate_plan": "FLEXIBLE", "cancellation": "none", "offer": offer, "backup": None, "total": {"amount": "300.00", "currency": "USD"}, "bases": [], "breaks": []}  # fmt: skip
 
     shaped = [{"label": "x", "rationale": "y", "offered": stay, "breaks": [], "fares": [fare(i) for i in ids]} for ids in alternatives]  # fmt: skip
-    return PlanProposed.model_validate({"trip_id": 1, "item": 1, "request_id": "1-1", "alternatives": shaped})  # fmt: skip
+    return PlanProposed.model_validate({"alternatives": shaped})
 
 
 def test_a_right_answers_place_is_its_alternative_and_its_fare_first_only_as_the_first_fare_of_the_first():  # fmt: skip
@@ -416,8 +473,19 @@ def test_a_records_file_of_the_reading_before_the_fares_is_refused_so_two_readin
     would count old places and new ones in one summary."""
     old, new = tmp_path / "old.jsonl", tmp_path / "new.jsonl"
     old.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
-    new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
+    new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False, "lost_at": "cut", "unavailable_reason": None}) + "\n", encoding="utf-8")  # fmt: skip
 
     with pytest.raises(SystemExit, match="written before a right answer's place named its fare"):
         planner_eval.records_in(old)
     assert [r["fare"] for r in planner_eval.records_in(new)] == [2]
+
+
+def test_a_records_file_of_the_reading_before_the_plans_reason_had_a_field_is_refused_naming_the_file(tmp_path):  # fmt: skip
+    """A record holding the step and the plan's reason in one string, and no
+    `unavailable_reason`, is of the earlier shape: no run of the file is continued."""
+    earlier = tmp_path / "earlier.jsonl"
+    written = {"case": "C1", "run": 1, "place": None, "fare": None, "first": False, "lost_at": "no alternative: The hotels refused to search LIS"}  # fmt: skip
+    earlier.write_text(json.dumps(written) + "\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match=f"{earlier}.*predates"):
+        planner_eval.records_in(earlier)

@@ -1,12 +1,13 @@
 """Builders for the Trip's tests: requests and answers as events, with the attributes given
-by an activator, and the trip at each step. Today is 1 February 2027 on the Trip's
-clock, and the trips of `conftest` travel in March 2027."""
+by an activator, the ids given by an activation, and the trip at each step. Today is 1 February
+2027 on the Trip's clock, and the trips of `conftest` travel in March 2027."""
 
+import itertools
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from agentic_eda.envelope import ContextAttributes
-from booking_agent.trip import Option, Plan, ReadWish, Trip
+from booking_agent.trip import Asked, Option, Plan, ReadWish, Trip
 from conftest import fare_of_stay, stayed, usd
 from travel_agency.events.booking import (
     OptionSelectionRequested,
@@ -19,8 +20,8 @@ from travel_agency.events.planning import (
     Alternative,
     Offer,
     PlanProposed,
-    PlanRequested,
 )
+from travel_agency.events.planning import Wish as PlanningWish
 
 CUSTOMER = 1
 STATED = datetime(2027, 2, 1, 9, 30, tzinfo=UTC)  # the time of a request, as its event states it
@@ -28,8 +29,46 @@ NOW = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)  # the Trip's clock in the tests
 LATER = NOW + timedelta(days=1)  # an offer's validity, well after the Trip's clock
 
 
+def judged_on_item(words: str, strength: str = "important") -> PlanningWish:
+    """A wish of a plan request, as planning reads it: judged on the item."""
+    return PlanningWish(words=words, strength=strength, judged="item")
+
+
+def judged_across(words: str, strength: str = "important") -> PlanningWish:
+    """A wish of a plan request, as planning reads it: judged across the whole."""
+    return PlanningWish(words=words, strength=strength, judged="whole")
+
+
 def attributes(event_type: str, id: str, at: datetime = STATED) -> ContextAttributes:
     return ContextAttributes(id=id, type=event_type, source="Script", time=at)
+
+
+class Ids:
+    """The test's stand-in for an activation's `ids_of`: an id for each fact handed, in order.
+
+    The ids are numbered across every instance, so two of them never give one id twice, and
+    each call is recorded with the facts handed to it."""
+
+    _numbers = itertools.count(1)
+
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.handed: list[list] = []
+
+    def __call__(self, facts) -> list[str]:
+        facts = list(facts)
+        given = [f"plan-request-{next(Ids._numbers)}" for _ in facts]
+        self.handed.append(facts)
+        self.calls.append(given)
+        return given
+
+    @property
+    def given(self) -> list[str]:
+        """Every id given, in order."""
+        return [id for call in self.calls for id in call]
+
+
+ids = Ids()  # the ids of the builders, and of a test with no ids of its own
 
 
 def requested(
@@ -80,16 +119,23 @@ def change_requested(
     )
 
 
-def answered(request: PlanRequested, *alternatives: Alternative) -> PlanProposed:
-    """The Planner's answer to a plan request, with an alternative of a stay when none is given."""
+def answering(asked: Asked) -> ContextAttributes:
+    """The attributes of the Planner's answer to a request asked: the request named by its
+    `causationid`, as the activator names the cause of every answer."""
+    return ContextAttributes(
+        id=f"answer-to-{asked.request_id}",
+        type="planning.PlanProposed",
+        source="PlannerAgent",
+        causationid=asked.request_id,
+    )
+
+
+def answered(asked: Asked, *alternatives: Alternative) -> PlanProposed:
+    """The Planner's answer to a plan request asked, with an alternative of a stay when none is
+    given."""
     if not alternatives:
         alternatives = (stayed(STATED.date(), STATED.date() + timedelta(days=1), [100]),)
-    return PlanProposed(
-        trip_id=request.trip_id,
-        item=request.item,
-        request_id=request.request_id,
-        alternatives=list(alternatives),
-    )
+    return PlanProposed(alternatives=list(alternatives), attributes_=answering(asked))
 
 
 def quoted_stay(valid_until: datetime) -> Alternative:
@@ -101,25 +147,30 @@ def quoted_stay(valid_until: datetime) -> Alternative:
 
 
 def opened(
-    requirements: TripRequirements, wishes: Sequence[ReadWish] | None = None, trip_id: int = 1
-) -> tuple[Trip, list[PlanRequested]]:
+    requirements: TripRequirements,
+    wishes: Sequence[ReadWish] | None = None,
+    trip_id: int = 1,
+    *,
+    given: Ids = ids,
+) -> tuple[Trip, list[Asked]]:
     """A trip opened on a request and planned: the request states the words of the wishes given,
-    in one text, and the scoping turn, where the words call for one, answers with those wishes."""
+    in one text, and the scoping turn, where the words call for one, answers with those wishes.
+    The requests asked, each with its item and its id, the id given by `given`."""
     words = "; ".join(wish.wish for wish in wishes or [])
     trip = Trip(trip_id=trip_id)
     trip.open(requested(requirements, preferences=words))
     if trip.scoping_due:
         trip.scope(list(wishes or []))
-    return trip, trip.request_planning()
+    return trip, trip.request_planning(ids=given)
 
 
-def answer_all(trip: Trip, requests: Sequence[PlanRequested]) -> list[Plan]:
+def answer_all(trip: Trip, asked: Sequence[Asked]) -> list[Plan]:
     """Every request answered and recorded: the plans recorded, in the order of the requests."""
-    return [trip.record_answer(answered(request)) for request in requests]
+    return [trip.record_answer(answered(each)) for each in asked]
 
 
-def by_item(requests: Sequence[PlanRequested]) -> dict[int, PlanRequested]:
-    return {request.item: request for request in requests}
+def by_item(asked: Sequence[Asked]) -> dict[int, Asked]:
+    return {each.item: each for each in asked}
 
 
 def quoted(alternative: Alternative, *ids: str, valid_until: datetime = LATER) -> Alternative:
@@ -136,31 +187,25 @@ def quoted(alternative: Alternative, *ids: str, valid_until: datetime = LATER) -
     return alternative.model_copy(update={"fares": fares})
 
 
-def nothing_found(request: PlanRequested, reason: str) -> PlanProposed:
-    """The Planner's answer of no alternative, with its reason."""
-    return PlanProposed(
-        trip_id=request.trip_id,
-        item=request.item,
-        request_id=request.request_id,
-        alternatives=[],
-        unavailable_reason=reason,
-    )
+def nothing_found(asked: Asked, reason: str) -> PlanProposed:
+    """The Planner's answer of no alternative to a request asked, with its reason."""
+    return PlanProposed(alternatives=[], unavailable_reason=reason, attributes_=answering(asked))
 
 
 def answer_with(
     trip: Trip,
-    requests: Sequence[PlanRequested],
+    asked: Sequence[Asked],
     alternatives: Mapping[int, Sequence[Alternative]],
 ) -> list[Plan]:
     """Every request answered with its item's alternatives, or with none found where the item
     has none; the plans recorded, in the order of the requests."""
     plans = []
-    for request in requests:
-        found = alternatives[request.item]
+    for each in asked:
+        found = alternatives[each.item]
         if found:
-            plans.append(trip.record_answer(answered(request, *found)))
+            plans.append(trip.record_answer(answered(each, *found)))
         else:
-            plans.append(trip.record_answer(nothing_found(request, "no offer on those dates")))
+            plans.append(trip.record_answer(nothing_found(each, "no offer on those dates")))
     return plans
 
 

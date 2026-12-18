@@ -58,11 +58,11 @@ def party(name: str) -> dict:
     return {"name": name, "adults": 1, "children": [], "infants_held": 0}
 
 
-def fares(plan: dict) -> list[tuple[str, Decimal, dict]]:
-    """Every fare of a plan: its code, as the proposing request names it, its total, and its
-    alternative."""
+def fares(item: int, plan: dict) -> list[tuple[str, Decimal, dict]]:
+    """Every fare of the plan of the item given: its code, as the proposing request names it,
+    its total, and its alternative. The item is the caller's, which found the plan by its key."""
     return [
-        (f"{plan['item']}-{place:02d}{letter}", Decimal(fare["total"]["amount"]), alternative)
+        (f"{item}-{place:02d}{letter}", Decimal(fare["total"]["amount"]), alternative)
         for place, alternative in enumerate(plan["alternatives"], 1)
         for letter, fare in zip(string.ascii_lowercase, alternative["fares"], strict=False)
     ]

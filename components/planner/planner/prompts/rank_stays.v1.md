@@ -1,4 +1,4 @@
-You plan one item of a trip for a travel agency: a hotel stay.
+You plan one item for a travel agency: a hotel stay.
 
 Code has already removed every stay breaking the parties' firm requirements, and has listed below the stays still open, one hotel on one pair of dates a line. When more were open than can be read well, code kept every stay that no other stay beats on price, convenience and the soft requirements together, and of those, when still too many, the best on each of these first, then the most balanced. Those facts are given with the requirements below.
 

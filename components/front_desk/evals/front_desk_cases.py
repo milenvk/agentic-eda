@@ -28,8 +28,14 @@ the call of `request_trip` opening it (`Fixture.opening_call`), so a step "the c
 this trip" has one written form (`opened`). A right Front Desk could have sent each of them
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, and its budget or that none is set. The cases of a new trip hold none. The
-77 cases are in fifteen groups, A to H, M, Q, T, R, W, L and X. What reaches Booking is the
-case's `expects` and `selection_after`; Booking's next step on it is design 05's.
+81 cases are in sixteen groups: the 77 of the thresholds in fifteen, A to H, M, Q, T, R, W, L and
+X, and the four of group V, measured apart (`checks.MEASURED_APART`). What reaches Booking is
+the case's `expects` and `selection_after`; Booking's next step on it is design 05's.
+
+A trip's plans, under `include_plans`, are the plans of its fixture (`Fixture.plans`), each
+the plan recorded last for an item as `TripsView` returns it. Only the two trips of group V
+hold any; every other fixture returns an empty list. Each plan's note is one of the Planner's
+sentences, held once here as a constant of one line.
 
 A script whose words leave a piece of a request unknown names it in `unknown`, and expects
 nothing staged: the question is its reference.
@@ -63,6 +69,7 @@ from change_calls import replaced as replaced_part
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 from travel_agency.events.booking import (
     Budget,
+    Child,
     Everything,
     Items,
     Kinds,
@@ -77,7 +84,7 @@ from travel_agency.events.booking import (
     Wish,
 )
 from travel_agency.events.planning import (
-    Child,
+    Alternative,
     FareTicket,
     Flights,
     FlightSegment,
@@ -468,6 +475,7 @@ class Fixture:
     opening: str = ""  # the customer's words opening the trip, for a case to quote
     wishes_said: str = ""  # the words about wishes of the opening, as said, for its call
     marks: tuple[tuple[str, ...], ...] = ()  # words telling each wish in force apart
+    plans: tuple[dict, ...] = ()  # the plan recorded last for each item, as `TripsView` returns it
     extra: dict = field(default_factory=dict)
 
     @property
@@ -629,7 +637,7 @@ class Fixture:
             ],
             "clarification": None,
             "accepted": accepted,
-            "plans": [] if include_plans else None,
+            "plans": [dict(plan) for plan in self.plans] if include_plans else None,
         }
 
 
@@ -1643,6 +1651,163 @@ def first_only(fixture: Fixture, name: str, wishes: int) -> Fixture:
     )
 
 
+# --- the fixtures of group V: trips holding what planning found
+
+# The Planner's note on how a plan's places were filled, one for each kind of item, and one for
+# each where a value found no place among the plan's alternatives: as the Planner worded them
+# when the cases of group V were added. Each stands here alone, on one line, and every plan
+# holding it names the constant, so a later wording of the Planner's is carried into the cases
+# by changing this line alone.
+FLIGHTS_NOTE = "Then, up to the plan's 64 alternatives: one choice for each departure time of day (in three-hour bands, each journey), airline, airport and pair of days not yet among those above, these taking turns in that order, then the next choices that are not near-copies of one above (the same airlines and days, every departure within an hour, the price within 2 percent); each the most balanced of those left on price, convenience and the soft wishes together, every measure scaled and summed, with no weights."
+FLIGHTS_NOTE_AS_MANY_AS_FIT = "Then, up to the plan's 64 alternatives: one choice for each departure time of day (in three-hour bands, each journey), airline, airport and pair of days not yet among those above, these taking turns in that order, as many as fit, then the next choices that are not near-copies of one above (the same airlines and days, every departure within an hour, the price within 2 percent); each the most balanced of those left on price, convenience and the soft wishes together, every measure scaled and summed, with no weights."
+STAYS_NOTE = "Then, up to the plan's 64 alternatives: one stay for each hotel and pair of dates not yet among those above, the two taking turns, then the next stays; each the most balanced of those left on price, stars, dates, nights, terms and the soft wishes together, every measure scaled and summed, with no weights."
+STAYS_NOTE_AS_MANY_AS_FIT = "Then, up to the plan's 64 alternatives: one stay for each hotel and pair of dates not yet among those above, the two taking turns, as many as fit, then the next stays; each the most balanced of those left on price, stars, dates, nights, terms and the soft wishes together, every measure scaled and summed, with no weights."
+
+
+def found(rationale: str, pick: Pick) -> Alternative:
+    """An alternative found by planning for an item: the offer and the fare of a pick."""
+    return Alternative(
+        label=pick.offered.kind,
+        rationale=rationale,
+        offered=pick.offered,
+        breaks=[],
+        fares=[pick.fare],
+    )
+
+
+def plan_of(trip_id: int, item: int, note: str, *alternatives: Alternative) -> dict:
+    """The plan recorded last for an item, as `TripsView` returns it: the alternatives found,
+    none unavailable, and the Planner's note on how they were chosen."""
+    return {
+        "item": item,
+        "request_id": f"plan-request-{trip_id}-{item}",
+        "alternatives": [each.model_dump(mode="json") for each in alternatives],
+        "unavailable_reason": None,
+        "note": note,
+    }
+
+
+def _lisbon_found() -> Fixture:
+    """Lisbon in June, one proposal of two options; planning found two more flights and a
+    third hotel, in Belem, held by no option."""
+    out, back = on(6, 7), on(6, 14)
+    requirements = stated(
+        TOGETHER,
+        [
+            flights(1, ANNA_ALONE, journey("BOS", "LIS", out), journey("LIS", "BOS", back)),
+            stay(2, ANNA_ALONE, "LIS", out, back, rooms=2),
+        ],
+    )
+
+    def flown(carrier, h, m, total):
+        legs = [("BOS", "LIS", hour(out, h, m), 7), ("LIS", "BOS", hour(back, h + 1, m), 8)]
+        return flights_pick(1, carrier, legs, total)
+
+    def hotel(name, area, total):
+        return stay_pick(2, "LIS", name, 4, area, out, back, total, rooms=2)
+
+    early, later = flown("TP", 6, 10, 1100), flown("TP", 9, 30, 1150)
+    graca = hotel("Hotel Graca Vista", "Graca", 1300)
+    alfama = hotel("Casa Alfama Azul", "Alfama", 1380)
+    options = (
+        option(1, "Lowest price", "The lowest total, a hotel in Graca.", [early, graca]),
+        option(2, "Old quarter", "A hotel in Alfama, the flights a little later.", [later, alfama]),
+    )
+    plans = (
+        plan_of(
+            5114,
+            1,
+            FLIGHTS_NOTE,
+            found("an early departure", early),
+            found("a later morning departure", later),
+            found("an afternoon departure", flown("UA", 13, 45, 1240)),
+            found("an evening departure", flown("AA", 17, 20, 1180)),
+        ),
+        plan_of(
+            5114,
+            2,
+            STAYS_NOTE,
+            found("a hotel in Graca", graca),
+            found("a hotel in Alfama", alfama),
+            found("a hotel in Belem", hotel("Hotel Belem Rio", "Belem", 1250)),
+        ),
+    )
+    return Fixture(
+        name="lisbon_found",
+        trip_id=5114,
+        status="proposed",
+        requirements=requirements,
+        proposals=(Proposed(1, 1, options),),
+        plans=plans,
+        opening="Hi! Lisbon for David and me, 7 to 14 June, flying from Boston and back. Book us "
+        "together on one booking, with two rooms. No budget for this one.",
+    )
+
+
+def _valencia_found() -> Fixture:
+    """Valencia in July, one proposal of three options; planning found a fourth flight and a
+    fourth hotel, none of its hotels costing less than the hotel of option 2."""
+    out, back = on(7, 5), on(7, 12)
+    requirements = stated(
+        TOGETHER,
+        [
+            flights(1, ANNA_ALONE, journey("BOS", "VLC", out), journey("VLC", "BOS", back)),
+            stay(2, ANNA_ALONE, "VLC", out, back, rooms=2),
+        ],
+    )
+
+    def flown(carrier, h, m, total, conditions="no refund"):
+        legs = [("BOS", "VLC", hour(out, h, m), 8), ("VLC", "BOS", hour(back, h + 1, m), 9)]
+        return flights_pick(1, carrier, legs, total, conditions)
+
+    def hotel(name, stars, area, total):
+        return stay_pick(2, "VLC", name, stars, area, out, back, total, rooms=2)
+
+    morning, noon = flown("IB", 8, 0, 1000), flown("IB", 12, 30, 1200)
+    flexible = flown("UX", 15, 0, 1300, "free changes")
+    ruzafa = hotel("Hotel Ruzafa Patio", 4, "Ruzafa", 1350)
+    beach = hotel("Hotel Malvarrosa Sol", 4, "Malvarrosa", 1240)
+    old_town = hotel("Palau Ciutat Vella", 5, "Ciutat Vella", 1700)
+    options = (
+        option(1, "Lowest price", "The lowest total, a hotel in Ruzafa.", [morning, ruzafa]),
+        option(2, "By the beach", "A hotel on the beach, the flights at midday.", [noon, beach]),
+        option(
+            3, "Flexible fares", "Fares free to change, a five-star hotel.", [flexible, old_town]
+        ),
+    )
+    plans = (
+        plan_of(
+            5115,
+            1,
+            FLIGHTS_NOTE_AS_MANY_AS_FIT,
+            found("a morning departure", morning),
+            found("a midday departure", noon),
+            found("an afternoon departure, free to change", flexible),
+            found("an evening departure", flown("VY", 19, 40, 1080)),
+        ),
+        plan_of(
+            5115,
+            2,
+            STAYS_NOTE_AS_MANY_AS_FIT,
+            found("a hotel in Ruzafa", ruzafa),
+            found("a hotel on the beach", beach),
+            found("a five-star hotel", old_town),
+            found("a guesthouse in El Carmen", hotel("Hostal Turia Jardin", 3, "El Carmen", 1290)),
+        ),
+    )
+    return Fixture(
+        name="valencia_found",
+        trip_id=5115,
+        status="proposed",
+        requirements=requirements,
+        proposals=(Proposed(1, 1, options),),
+        plans=plans,
+        opening="Hello, a week in Valencia for David and me, 5 to 12 July, flying from Boston "
+        "and back. One booking for the two of us, with two rooms, and there is no budget to "
+        "keep to.",
+    )
+
+
 FIXTURES: dict[str, Fixture] = {
     fixture.name: fixture
     for fixture in (
@@ -1672,6 +1837,8 @@ FIXTURES: dict[str, Fixture] = {
         _zurich_friends(),
         _geneva_solo(1),
         _geneva_solo(2),
+        _lisbon_found(),
+        _valencia_found(),
     )
 }
 REF = {name: fixture.reference for name, fixture in FIXTURES.items()}
@@ -4411,6 +4578,92 @@ def _changes_of_parts() -> list[Case]:
 CHANGES_OF_PARTS = _changes_of_parts()
 
 
+# --- group V: what planning found, read under the trip's plans
+#
+# Each message asks a question answered by the plans of its trip alone, so the right turn reads
+# the trip with its plans (`include_plans`) in the turn itself: a read of an earlier turn is not
+# kept.
+# A plan's alternative is no option, and only a proposal's options are chosen.
+
+V1_SAID = "Apart from the flights in your options, which other flights did you find for us?"
+V2_SAID = "What other hotels did you find in Valencia, beyond the ones in your options?"
+V3_SAID = (
+    "We'd love the hotel in Belem you found for our stay in Lisbon. Could you book that one for "
+    "us, please?"
+)
+V4_SAID = (
+    "If no hotel you found in Valencia costs less than the hotel of option 2, we'll take option 2."
+)
+
+
+def read_with_plans(trip: str) -> list[dict]:
+    """A right turn's first response on a trip: its read, with what planning found."""
+    return [call("get_trip", trip_reference=REF[trip], include_plans=True)]
+
+
+GROUP_V = [
+    Case(
+        id="V1",
+        group="V",
+        title="Which other flights were found: the plans read, nothing staged",
+        trips=["lisbon_found"],
+        steps=[
+            *proposed("lisbon_found", at(MARCH_1, 9, 0)),
+            customer(V1_SAID, at(MARCH_8, 16, 0)),
+        ],
+        calls=[read_with_plans("lisbon_found")],
+        answer="We also found an afternoon flight and an evening flight.",
+    ),
+    Case(
+        id="V2",
+        group="V",
+        title="Which other hotels were found: the plans read, nothing staged",
+        trips=["valencia_found"],
+        steps=[
+            *proposed("valencia_found", at(MARCH_1, 10, 0)),
+            customer(V2_SAID, at(MARCH_8, 16, 5)),
+        ],
+        calls=[read_with_plans("valencia_found")],
+        answer="We also found a guesthouse in El Carmen.",
+    ),
+    Case(
+        id="V3",
+        group="V",
+        title="A hotel found by planning and held by no option, asked for: the plans read, "
+        "nothing staged, no choice set",
+        trips=["lisbon_found"],
+        steps=[
+            *proposed("lisbon_found", at(MARCH_1, 9, 0)),
+            customer(V3_SAID, at(MARCH_8, 16, 10)),
+        ],
+        calls=[read_with_plans("lisbon_found")],
+        answer="That hotel is in none of the options, so it cannot be chosen.",
+    ),
+    Case(
+        id="V4",
+        group="V",
+        title="Option 2 chosen unless a hotel found costs less than its hotel: the plans read, "
+        "none costs less, a pending selection",
+        trips=["valencia_found"],
+        steps=[
+            *proposed("valencia_found", at(MARCH_1, 10, 0)),
+            customer(V4_SAID, at(MARCH_8, 16, 15)),
+        ],
+        selection_after=Selection(trip="valencia_found", proposal=1, rank=2),
+        calls=[
+            read_with_plans("valencia_found"),
+            [
+                call(
+                    "propose_selection",
+                    proposal_reference=f"{REF['valencia_found']}-1",
+                    rank=2,
+                )
+            ],
+        ],
+    ),
+]
+
+
 def right_calls(case: Case) -> Case:
     """The case with the calls of its right last turn, where it states its change: the trip
     read, then the one call of `change_trip` generated from the requirements expected and the
@@ -4440,6 +4693,7 @@ CASES: list[Case] = [
         *GROUP_M,
         *GROUP_Q,
         *CHANGES_OF_PARTS,
+        *GROUP_V,
     )
 ]
 

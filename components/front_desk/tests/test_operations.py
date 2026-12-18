@@ -29,6 +29,7 @@ from front_desk.requirements import Refused
 from pydantic import ValidationError
 from travel_agency.events.booking import (
     Budget,
+    Child,
     Everything,
     Items,
     Kinds,
@@ -39,7 +40,7 @@ from travel_agency.events.booking import (
     WholeTrip,
     Wish,
 )
-from travel_agency.events.planning import Child, FlightsWanted, OriginDestination, StayWanted
+from travel_agency.events.planning import FlightsWanted, OriginDestination, StayWanted
 from trips_read import budget, limit, proposal, trip_read
 
 TODAY = date(2027, 2, 1)

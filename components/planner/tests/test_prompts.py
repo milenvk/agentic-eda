@@ -5,9 +5,11 @@ import logging
 import threading
 from importlib import resources
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from string import Formatter
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 from planner import prompts
 from planner.ranking import Ranking
@@ -17,7 +19,6 @@ from planner.prompts import ask, check_route, fallback
 VARIABLES = {
     "vocabulary": "day",
     "currency": "USD",
-    "context": "",
     "item": "",
     "fares": "",
     "schema": "",
@@ -47,6 +48,19 @@ RANK_VARIABLES = (
     "listing",
     "lines",
 )
+
+
+def slots(name: str) -> set[str]:
+    """The slots of a prompt file, read by Python's own reader of a format string."""
+    written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
+    return {slot for _, slot, _, _ in Formatter().parse(written) if slot}
+
+
+def test_the_two_translations_hold_these_slots_and_no_other():
+    common = {"vocabulary", "currency", "item", "schema", "wishes"}
+    assert slots("translate_flights") == common | {"fares"}
+    assert slots("translate_stays") == common | {"rate_plans"}
+    assert set(VARIABLES) == slots("translate_flights")  # the list rendered by these tests
 
 
 @pytest.fixture
@@ -83,6 +97,24 @@ async def test_a_call_asks_for_a_typed_answer_and_reads_it(calls):
         {"role": "user", "content": prompts.render("translate_flights", **VARIABLES)}
     ]
     assert "nonstop only" in call["messages"][0]["content"]
+
+
+async def test_an_answer_not_fitting_its_class_raises_after_one_call(calls, monkeypatch):
+    """An importance outside high, normal, and low: the answer is refused as a whole, and the
+    model is not asked again (a retry is of a call that raises, not of an answer)."""
+    soft = '"soft": [{"text": "nonstop", "importance": "urgent", "predicate": null}]'
+    answer = ANSWER.replace('"soft": []', soft)
+
+    async def acompletion(**arguments):
+        calls.append(arguments)
+        message = SimpleNamespace(content=answer)
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+    monkeypatch.setattr(prompts.litellm, "acompletion", acompletion)
+
+    with pytest.raises(ValidationError, match="importance"):
+        await ask("translate_flights", Translation, **VARIABLES)
+    assert len(calls) == 1
 
 
 async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unless_one_is_set(

@@ -96,6 +96,11 @@ THRESHOLDS = {
     "confirmation": (8, 9),
 }
 
+# The groups added after the thresholds were fixed, each told by its cases' `group` and its
+# records' `group`: no threshold reads their runs, and their counts are stated on their own,
+# with no threshold, until the evaluation is measured whole again.
+MEASURED_APART: tuple[str, ...] = ("V",)
+
 # The whole conversations right in every turn of their path, at least, of 18 runs.
 WHOLE_CONVERSATIONS = (11, 18)
 
@@ -1201,6 +1206,32 @@ TOLD = (
 )
 
 
+# The fields of a call compared between a turn's `run` entry and its run (invariant 9).
+CALL_FIELDS = ("name", "arguments", "answer", "sent_back", "tool_class")
+
+
+def responses_unpaired(
+    responses: Sequence[Mapping], requests: Sequence[Mapping | None]
+) -> str | None:
+    """Why a turn's responses do not pair with its model requests, or None where they do: the
+    k-th response is the answer of the k-th request, so the requests answered are the first ones,
+    one for each response, and each answer holds the words and the calls of its response, each
+    call by its name and its arguments as given. `responses` are the run's, each with whether it
+    holds words and its calls; `requests` each request's answer as recorded by the runner,
+    None for a request answered with nothing."""
+    answered = [answer is not None for answer in requests]
+    if answered != [True] * len(responses) + [False] * (len(requests) - len(responses)):
+        return f"its responses number {len(responses)}, where the requests answered are {answered}"
+    for number, (response, answer) in enumerate(zip(responses, requests), start=1):
+        made = [(call["name"], call["arguments"]) for call in response["calls"]]
+        returned = [(call["name"], call["arguments"]) for call in answer["calls"]]
+        if made != returned or response["text"] != answer["text"]:
+            return (
+                f"response {number} holds other calls or words than the answer of request {number}"
+            )
+    return None
+
+
 def ended_by_a_later_entry(entry: Mapping) -> bool:
     """Whether an entry is the record of a choice ended by the entry after it, which comes
     first in the activation of a later customer-facing entry."""
@@ -1216,9 +1247,11 @@ def invariants(run: Mapping) -> list[str]:
     (`rows`), the published events (`events`), the turns played (`played`), each by the `seq` of
     the message whose event activated it, with the id of that event as the runner saw it
     activate the turn (`received`), the selection held before it, the names of its calls as
-    recorded and as its run made them (`calls`, `ran_calls`), and whether it was recorded as
-    ended; the selection held after the run (`held_after`), and the requests sent to a model
-    (`sent`, each its list of messages). A run lacking one of these keys raises. A failure is a
+    recorded and as its run made them (`calls`, `ran_calls`), each response of its run with its
+    words and its calls (`responses`, None where its model call raised), the answer recorded
+    for each of its model requests (`requests`), and whether it was recorded as ended; the
+    selection held after the run (`held_after`), and the requests sent to a model (`sent`, each
+    its list of messages). A run lacking one of these keys raises. A failure is a
     defect of code. A turn is found by its closing entry, its model's words or the record of the
     turn failed, the one row naming the messages answered (`answers`); its activation is the
     one recorded by the runner for the turn named by that entry (`turn`), and its rows are those
@@ -1251,9 +1284,13 @@ def invariants(run: Mapping) -> list[str]:
        event.
     8. Every request to a model opens with the customer's words, pairs each call with its
        result, and ends with a message of the customer or a result.
-    9. The calls kept in the `run` row of a turn closed by the model's words are, by name and in
-       order, the calls of the turn's run; a turn with no call keeps no `run` row, and a turn
-       at the limit or refused by its route stores none.
+    9. The calls kept in the `run` row of a turn closed by the model's words are, in order, the
+       calls of the turn's run, each in its name, its arguments, its answer, its mark and its
+       tool's class (`CALL_FIELDS`); a turn with no call keeps no `run` row, and a turn at the
+       limit or refused by its route stores none.
+    10. A turn's responses pair with its model requests (`responses_unpaired`): the k-th
+       response is the answer recorded for the k-th request, and every request answered is
+       answered by one response.
     """
     rows = {row["seq"]: row for row in run["rows"]}
     events = run["events"]
@@ -1418,8 +1455,30 @@ def invariants(run: Mapping) -> list[str]:
                     f"the turn of message {seq} kept the calls {names} in its `run` row where its "
                     f"run made {turn['ran_calls']}"
                 )
+            elif [
+                [call[key] for key in CALL_FIELDS]
+                for row in kept
+                for step in row["steps"]
+                for call in step["calls"]
+            ] != [
+                [call[key] for key in CALL_FIELDS]
+                for response in turn["responses"]
+                for call in response["calls"]
+            ]:
+                failed.append(
+                    f"the turn of message {seq} kept calls in its `run` row other than those of "
+                    "its run"
+                )
         elif kept:
             failed.append(f"the turn of message {seq} stored a `run` row and no words of the model")
+
+    # 10. Each response of a turn the answer of the request of its number.
+    for seq, turn in sorted(played.items()):
+        if turn["responses"] is None:
+            continue
+        unpaired_by = responses_unpaired(turn["responses"], turn["requests"])
+        if unpaired_by is not None:
+            failed.append(f"the turn of message {seq}: {unpaired_by}")
 
     # 3. Every fact told by its one record.
     for fact in [event for event in events if event["type"] in TOLD]:

@@ -1,6 +1,6 @@
 """The StateStore port: where an agent's business state is kept between activations.
 
-A state is one document per subject, such as a trip, written by one component. The port is
+A state is one document per business entity, such as a trip, written by one component. The port is
 four calls and nothing else: no update, because ``commit`` is the only write after creation
 and it insists on the version and the cause; no delete, because nothing in the business
 deletes a trip; no query, because finding states by anything but their id is the job of a

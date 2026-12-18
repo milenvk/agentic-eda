@@ -82,7 +82,9 @@ services:
       LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
       AIRLINE_URL: http://airline-reservation-system:8000
       HOTEL_INVENTORY_URL: http://hotel-reservation-system:8000/mcp
-      PYTHONPATH: /app/component/tests:/app/component/evals  # the Planner's own fakes and evaluation, reused here
+      # The Planner's own fakes and evaluation, reused here; then, last, the chapter's scripts,
+      # imported there too (Act 2's request is tested at the Planner's own wiring).
+      PYTHONPATH: /app/component/tests:/app/component/evals:/chapter
     volumes:
       - .:/chapter
     command: ["pytest", "/chapter/supplier_tests", "-q"]

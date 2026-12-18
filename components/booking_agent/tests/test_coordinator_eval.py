@@ -11,6 +11,7 @@ the Trip, which then holds it.
 """
 
 import dataclasses
+import json
 import re
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -18,6 +19,8 @@ from types import SimpleNamespace
 import coordinator_eval as evaluation
 import pytest
 import scripted
+from agentic_eda.broker import WireEvent
+from agentic_eda.contracts import render_key
 from booking_agent.pricing import choice_of
 from booking_agent.prompts import text
 from booking_agent.requirements import coverage
@@ -48,7 +51,8 @@ from coordinator_cases import (
 from coordinator_cases import budget as case_budget
 from judge import ItemTest, Judged, SoftLimit, Wish
 from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
-from travel_agency.events.planning import FlightSegment, PlanProposed
+from travel_agency.event_types import PLAN_REQUESTED
+from travel_agency.events.planning import FlightSegment, PlanProposed, PlanRequested
 from trips import change_requested, quoted, requested
 
 MADE = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)  # when the hand-written plans were made
@@ -128,7 +132,7 @@ CASE = Case(
 def recorded(case_id: str, revision: int, plans: dict) -> dict:
     return {
         (case_id, revision, item): evaluation.Recorded(
-            PlanProposed(trip_id=1, item=item, request_id=f"{revision}-{item}", alternatives=found),
+            PlanProposed(alternatives=found),
             MADE,
         )
         for item, found in plans.items()
@@ -411,7 +415,7 @@ def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
     second = {}
     for line in lines:
         if line["revision"] == 2:
-            second.setdefault(line["case"], []).append(line["request"]["item"])
+            second.setdefault(line["case"], []).append(line["item"])
     assert second == {
         "reopened-1": [5],
         "reopened-2": [1],
@@ -430,6 +434,31 @@ def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
     }
     older = [line for line in lines if by_id(line["case"]).group not in ("after",)]
     assert (len(older), len(lines) - len(older)) == (179, 15)
+
+
+def test_each_line_written_holds_its_item_and_the_request_as_booking_publishes_it():
+    """The item is the evaluation's own key, written beside the event and never read from it;
+    the event holds the request's id, its subject and its key, as on the wire."""
+    lines = evaluation.requests_of(CASE)
+    assert [line["item"] for line in lines] == [1, 2]
+    for line in lines:
+        event = WireEvent.model_validate(line["event"])
+        assert (event.type, event.subject) == (PLAN_REQUESTED, "1")
+        assert event.partitionkey == render_key((1, line["item"]))
+        PlanRequested.model_validate(event.data)  # the request's data alone, read as built
+    assert [line["event"]["id"] for line in lines] == ["1-1", "1-2"]
+
+
+def test_a_plan_recorded_in_the_earlier_shape_stops_the_run_naming_the_file(tmp_path):
+    """A plan holding the fields removed from planning's answer is of an earlier build: the
+    class refuses it, and the run names the file to write again."""
+    earlier = tmp_path / "plans.jsonl"
+    plan = {"trip_id": 1, "item": 1, "request_id": "1-1", "alternatives": [], "unavailable_reason": "none"}  # fmt: skip
+    line = {"case": "proof", "revision": 1, "item": 1, "made_at": MADE.isoformat(), "plan": plan}
+    earlier.write_text(json.dumps(line) + "\n")
+
+    with pytest.raises(SystemExit, match=f"{earlier}.*earlier shape"):
+        evaluation.read_plans(earlier)
 
 
 # --- the counts on options written by hand, each count's edges

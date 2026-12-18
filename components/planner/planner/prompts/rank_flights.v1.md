@@ -1,4 +1,4 @@
-You plan one item of a trip for a travel agency: flights of one or more journeys.
+You plan one item for a travel agency: flights of one or more journeys.
 
 Code has already removed everything breaking the parties' firm requirements, and has listed below the choices of flights still open, each on one line. When more were open than can be read well, code kept every choice of flights that no other choice beats on price, convenience and the soft requirements together, and of those, when still too many, the best on each of these first, then the most balanced. Those facts are given with the requirements below.
 

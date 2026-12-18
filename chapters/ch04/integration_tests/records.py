@@ -16,8 +16,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import psycopg
+from agentic_eda.contracts import render_key
 from agentic_eda.journal import handled_label
-
 from travel_agency import event_types
 
 from chat import Chat
@@ -96,9 +96,26 @@ def receipts(sent_id: str) -> list[dict]:
     ]
 
 
+# The types naming their trip by their `subject`: a subject is its publisher's, and Booking is
+# the one requester of planning here, so the subject of a planning event is a trip's id.
+PLANNING = {event_types.PLAN_REQUESTED, event_types.PLAN_PROPOSED}
+
+
+def lanes(trip_id: int, *items: int) -> list[str]:
+    """The keys of a trip's plan requests for the items given, as the library renders them from
+    the trip and the item, sorted: a test compares the keys of the events read with these,
+    whole."""
+    return sorted(render_key((trip_id, item)) for item in items)
+
+
 def of_trip(trip_id: int, event_type: str, caused_by: dict | None = None) -> list[dict]:
-    """The events of a type about one trip, or only those caused by the event given."""
-    found = events(event_type, data={"trip_id": trip_id})
+    """The events of a type about one trip, or only those caused by the event given: a planning
+    event by its `subject`, a booking event by the trip's id in its data, each read strictly, so
+    an event of the type with no such attribute or field raises."""
+    if event_type in PLANNING:
+        found = [e for e in events(event_type) if e["subject"] == str(trip_id)]
+    else:
+        found = [e for e in events(event_type) if e["data"]["trip_id"] == trip_id]
     return found if caused_by is None else [e for e in found if e["causationid"] == caused_by["id"]]
 
 

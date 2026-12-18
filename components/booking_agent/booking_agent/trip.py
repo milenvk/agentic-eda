@@ -8,7 +8,8 @@ a model as tools. An operation called by the model (`scope` and `merge` on the w
 `present` and `request_clarification` on a proposal) raises `Refused`, which returns to the
 model; an operation called on a request (`approve`, `reject`, `change`) answers every refusal of
 its own with `TripActionRefused`; `open` answers a request breaking a rule with
-`TripRequestRejected`; and `record_answer` ignores an answer to no awaited request. `open` and
+`TripRequestRejected`; and `record_answer` ignores an answer to no awaited request, the request
+named by the answer's `causationid`. `open` and
 `change` return nothing when they accept: the fact of the request or of the change is composed
 once its turn on the wishes, the scoping turn or the merge turn, has ended (`created`,
 `changed`), while `approve`, `reject` and the operations on a proposal return their events.
@@ -28,6 +29,16 @@ Once no answer is awaited, `combine` either plans items again, by the rule of
 `present` or `request_clarification`, or code's own proposal or question (`propose_unanswered`)
 when the model's turn ends without one. The turn reads the clock once, in `combine`: every
 check of the turn judges a lapsed offer at that reading.
+
+A plan request leaves the Trip as an `Asked`: the request, its item, and its id. The request
+names nothing of the Trip's: the item and the id are the Trip's own record of it. The id is the
+request's event id on publication, given by the activation's `ids` before anything is
+published, so the Trip records the request awaited under the id named by its answer. The three
+operations making plan requests (`request_planning`, `combine`, `approve`) take `ids` for it.
+
+The Trip and its brief are built strictly: a value handed under a name of no field is refused
+by that name, never dropped. A stored Trip, and a stored plan, are loaded tolerantly by the
+library's one reading (`eda.read_tolerantly`), so a row of a later build loads.
 """
 
 import functools
@@ -39,7 +50,7 @@ from typing import Literal, get_args
 
 from agentic_eda.contracts import binding_of
 from agentic_eda.state import Refused
-from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr
+from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr, computed_field
 from travel_agency.events.booking import (
     ClarificationRequested,
     ItineraryApproved,
@@ -73,6 +84,7 @@ from travel_agency.events.planning import (
     PriceRange,
     Wanted,
 )
+from travel_agency.events.planning import Wish as PlanningWish  # booking holds a Wish of its own
 from travel_agency.reference import trip_reference
 
 from .catalogue import (
@@ -101,7 +113,7 @@ from .pricing import (
     offer_ids,
     price,
 )
-from .requests import item_preferences
+from .requests import planning_wish
 from .requirements import (
     budget_on,
     covered,
@@ -184,7 +196,8 @@ class RequirementsRevision(BaseModel):
     requirements: TripRequirements
     said: list[str] = Field(
         description="The parties' words about their wishes stated up to this revision, in the "
-        "order said: the first request's, then each change's new words."
+        "order said: the first request's, then each change's new words, each without the spaces "
+        "at its ends. Words of nothing but spaces are no words, and are not kept."
     )
     wishes: list[Wish] = Field(description="The wishes in force with this revision, in order.")
     rejected: list[RejectedOption] = Field(
@@ -192,23 +205,34 @@ class RequirementsRevision(BaseModel):
     )
 
 
-class Brief(BaseModel):
+class Brief(BaseModel, extra="forbid"):
     """What a plan request asks for one item: everything that makes its plan right or wrong.
 
     What is wanted, a stay always with its rooms and a linked stay with the days usable by a
     combination lining up; the people counted over its parties; the price range of the one
-    budget covering this item and no other; and its preferences text, composed by code.
+    budget covering this item and no other; and the wishes judged on the item, then those
+    judged across the trip, as planning's fields.
     """
 
     wanted: Wanted
     adults: int
     children: list[Child]
     price: PriceRange | None
-    preferences: str
+    wishes: list[PlanningWish]
+
+
+@dataclass(frozen=True)
+class Asked:
+    """A plan request made by the Trip, as it leaves an operation: the request, the number of
+    its item, and its event id on publication, also held by its awaited record."""
+
+    item: int
+    request_id: str
+    request: PlanRequested
 
 
 class AwaitedRequest(BaseModel):
-    """A plan request with its answer still awaited."""
+    """A plan request with its answer still awaited, by its event id on publication."""
 
     request_id: str
     brief: Brief
@@ -356,11 +380,11 @@ class ScopingTurn:
 
 @dataclass(frozen=True)
 class MergeTurn:
-    """A merge due on a change: the change's new words, the items new or changed by it, and the
-    party writing it, where the change names one. Never stored, since the turn ends in the
-    activation of the change."""
+    """A merge due on a change: the change's new words as the revision keeps them, or None for
+    none, the items new or changed by it, and the party writing it, where the change names one.
+    Never stored, since the turn ends in the activation of the change."""
 
-    words: str
+    words: str | None
     items: tuple[int, ...]
     writer: int | None = None
 
@@ -377,13 +401,13 @@ def customers_request(*, listed: bool) -> Callable:
 
     def entry(operation: Callable) -> Callable:
         @functools.wraps(operation)
-        def guarded(self: "Trip", request: CustomersRequest):
+        def guarded(self: "Trip", request: CustomersRequest, **handed):
             if request.customer_id != self.customer_id:
                 refusal = self._refused(
                     request, f"customer {request.customer_id} has no trip {self.reference}"
                 )
                 return [refusal] if listed else refusal
-            answer = operation(self, request)
+            answer = operation(self, request, **handed)
             answers = answer if listed else [answer]
             if not any(isinstance(each, TripActionRefused) for each in answers):
                 self.replanned_for_lapse = False
@@ -394,15 +418,16 @@ def customers_request(*, listed: bool) -> Callable:
     return entry
 
 
-class Trip(BaseModel):
-    """One trip: its state, and its operations, each guarded by the Trip's rules."""
+class Trip(BaseModel, extra="forbid"):
+    """One trip: its state, and its operations, each guarded by the Trip's rules. Built strictly,
+    so a name of no field is refused where a Trip is built, and loaded tolerantly by the
+    library."""
 
     schema_version: int = 1
     trip_id: int
     customer_id: int | None = Field(
         default=None, description="Null on the blank trip of a refused request."
     )
-    status: Status = "new"
     revisions: list[RequirementsRevision] = []
     requirements_revision: int | None = Field(
         default=None, description="The number of the revision in force: a pointer."
@@ -413,7 +438,6 @@ class Trip(BaseModel):
         description="Whether the Trip has planned again for lapsed offers since it last "
         "accepted a request of the customer.",
     )
-    plan_requests: int = Field(default=0, description="How many plan requests were made.")
     wishes_read: int = Field(
         default=0, description="How many wishes were read: a wish's id is w and its count."
     )
@@ -489,8 +513,12 @@ class Trip(BaseModel):
                     found.append(said)
         return found
 
-    def status_due(self) -> Status:
-        """The status called for by what the Trip holds, in this order of precedence."""
+    @computed_field
+    @property
+    def status(self) -> Status:
+        """The status following from what the Trip holds, in this order of precedence. Written
+        into the Trip's document with its fields; a status stored in a document is ignored when
+        the document is loaded, and the status is computed again."""
         if self.accepted is not None:
             accepted = self.proposals[self.accepted.proposal - 1]
             if accepted.requirements_revision == self.requirements_revision:
@@ -534,9 +562,9 @@ class Trip(BaseModel):
         return Brief(
             wanted=_wanted(requirements, item),
             adults=sum(party.adults for party in taking),
-            children=[child for party in taking for child in party.children],
+            children=_children(taking),
             price=_price_range(requirements, number),
-            preferences=item_preferences(applying, across),
+            wishes=[planning_wish(wish) for wish in [*applying, *across]],
         )
 
     # --- the operations
@@ -561,7 +589,8 @@ class Trip(BaseModel):
                 reason="; ".join(reasons),
             )
         self.customer_id = request.customer_id
-        said = _said_words([], request.preferences)
+        words = _entered(request.preferences)
+        said = [] if words is None else [words]
         self._put_in_force(requirements, _stated_at(request), reason=None, said=said, wishes=[])
         self._scoping = ScopingTurn(writer=writer) if said else None
         return None
@@ -598,12 +627,12 @@ class Trip(BaseModel):
         self._scoping = None
 
     def scope_unanswered(self) -> None:
-        """End a scoping turn with no accepted call: the whole free text, without the spaces at
-        its ends, is recorded as one wish asked by every party, judged across the trip, of
-        ordinary strength, so that every plan request and the proposing turn read it all."""
+        """End a scoping turn with no accepted call: the whole free text, as the revision keeps
+        it, is recorded as one wish asked by every party, judged across the trip, of ordinary
+        strength, so that every plan request and the proposing turn read it all."""
         if self._scoping is None:
             raise RuntimeError("the trip is not waiting for a scope")
-        self.revision.wishes = [self._whole(self.revision.said[0].strip())]
+        self.revision.wishes = [self._whole(self.revision.said[0])]
         self._scoping = None
 
     def merge(
@@ -653,13 +682,13 @@ class Trip(BaseModel):
 
     def merge_unanswered(self) -> None:
         """End a merge with no accepted call: the wishes stand as the change's steps left them,
-        and the change's new words, if any, are recorded without the spaces at their ends as one
-        wish asked by every party, judged across the trip, of ordinary strength."""
+        and the change's new words, if any, are recorded as one wish asked by every party, judged
+        across the trip, of ordinary strength."""
         turn = self._merging
         if turn is None:
             raise RuntimeError("the trip is not waiting for a merge")
-        if turn.words.strip():
-            self.revision.wishes = [*self.revision.wishes, self._whole(turn.words.strip())]
+        if turn.words is not None:
+            self.revision.wishes = [*self.revision.wishes, self._whole(turn.words)]
         self._merging = None
 
     def request_planning(
@@ -668,8 +697,10 @@ class Trip(BaseModel):
         reason: str | None = None,
         *,
         items: Collection[int] | None = None,
-    ) -> list[PlanRequested]:
-        """A plan request for every open item in need of planning, in the order of the items.
+        ids: Callable[[Sequence[PlanRequested]], list[str]],
+    ) -> list[Asked]:
+        """A plan request for every open item in need of planning, in the order of the items,
+        each asked under the id given for it by `ids`, the activation's `ids_of`.
 
         An item with a request awaited needs one when its brief in force differs from that
         request's. An item with none awaited needs one when it has no plan, when its brief in
@@ -677,14 +708,15 @@ class Trip(BaseModel):
         offer, which is planned again once for one customer request. `plans` holds the plans
         recorded, read for the lapse of their offers. The request of an item planned again for
         its brief carries `reason`, given by the calling operation; the request of an item
-        planned again for a lapsed offer says so.
+        planned again for a lapsed offer says so. `ids` is called once, on the whole list, since
+        it numbers the facts of one activation in the order handed.
 
         `items`, given by `approve` alone, names the items to plan with `reason`, and no other:
         those of a selection refused for expired offers, the customer request's one re-plan
         for lapsed offers. The Trip's mark of that re-plan is set by the planning for a lapsed
         offer, never read from a reason's words.
         """
-        return self._planning(plans, reason, items, now())
+        return self._planning(plans, reason, items, now(), ids)
 
     def _planning(
         self,
@@ -692,58 +724,69 @@ class Trip(BaseModel):
         reason: str | None,
         items: Collection[int] | None,
         at: datetime,
-    ) -> list[PlanRequested]:
-        """`request_planning`, reading the lapse of an offer at the time given."""
+        ids: Callable[[Sequence[PlanRequested]], list[str]],
+    ) -> list[Asked]:
+        """`request_planning`, reading the lapse of an offer at the time given.
+
+        Each request is built once, and the whole list is handed to `ids` in one call."""
         self._no_turn_of_the_wishes_open()
         by_request = {plan.request_id: plan for plan in plans}
-        made, lapse = [], items is not None
+        due, lapse = [], items is not None
         for number in self.open_items():
             brief, record = self.brief(number), self._record_of(number)
             if items is None:
-                due = self._due(record, brief, by_request, at, reason)
+                why = self._due(record, brief, by_request, at, reason)
             else:
-                due = (reason or "", True) if number in items else None
-            if due is None:
+                why = (reason or "", True) if number in items else None
+            if why is None:
                 continue
-            said, for_lapse = due
+            said, for_lapse = why
             lapse = lapse or for_lapse
-            self.plan_requests += 1
-            request_id = f"{self.trip_id}-{self.plan_requests}"
-            record.awaited = AwaitedRequest(request_id=request_id, brief=brief)
-            made.append(
-                PlanRequested(
-                    trip_id=self.trip_id,
-                    item=number,
-                    request_id=request_id,
-                    wanted=brief.wanted,
-                    adults=brief.adults,
-                    children=brief.children,
-                    price=brief.price,
-                    preferences=brief.preferences,
-                    reason=said or None,
-                )
+            due.append((number, record, brief, said or None))
+
+        requests = [
+            PlanRequested(
+                wanted=brief.wanted,
+                adults=brief.adults,
+                children=brief.children,
+                price=brief.price,
+                wishes=brief.wishes,
+                reason=said,
             )
+            for _, _, brief, said in due
+        ]
+        given = ids(requests)
+        made = []
+        for (number, record, brief, _), request, request_id in zip(due, requests, given, strict=True):  # fmt: skip
+            record.awaited = AwaitedRequest(request_id=request_id, brief=brief)
+            made.append(Asked(number, request_id, request))
         self.replanned_for_lapse = self.replanned_for_lapse or lapse
-        self._settle()
         return made
 
     def record_answer(self, answer: PlanProposed) -> Plan | None:
         """Note the Planner's answer to an awaited request as its item's plan, answering the
-        brief asked for, and return the Plan to create beside the Trip. An answer to no
+        brief asked for, and return the Plan to create beside the Trip. The request answered
+        is the one named by the answer's `causationid`, and the item is the one awaiting it:
+        nothing else of the answer's envelope or of its data names them. An answer to no
         awaited request is ignored: None, and the Trip is unchanged."""
-        record = self.record(answer.item)
-        if answer.trip_id != self.trip_id or record is None or record.awaited is None:
-            return None
-        if record.awaited.request_id != answer.request_id:
+        answering = answer.attributes_.causationid
+        record = next(
+            (
+                record
+                for record in self.items
+                if record.awaited is not None and record.awaited.request_id == answering
+            ),
+            None,
+        )
+        if record is None:
             return None
         brief = record.awaited.brief
-        record.plan = RecordedPlan(request_id=answer.request_id, brief=brief)
+        record.plan = RecordedPlan(request_id=answering, brief=brief)
         record.awaited = None
-        self._settle()
         return Plan(
             trip_id=self.trip_id,
-            item=answer.item,
-            request_id=answer.request_id,
+            item=record.item,
+            request_id=answering,
             brief=brief,
             alternatives=answer.alternatives,
             unavailable_reason=answer.unavailable_reason,
@@ -761,14 +804,14 @@ class Trip(BaseModel):
         stated by it, and for an id withdrawn naming no wish in force; a refusal changes
         nothing. Accepted on an approved trip, and the trip is then reopened. A number once
         given to a party or an item is never given to another. Requests awaited for items still
-        in force are kept; those of dropped items are no longer awaited. The new words are added
-        after the words said before. Then the wishes in force, in this order: a party removed
-        leaves every wish, and a wish left with no party is dropped; an item removed leaves
-        every wish on items, and a wish left with no item is dropped, while a wish judged
-        across the trip stays; the ids withdrawn are dropped. Where the merge is due (new words,
-        or an item new or changed with a wish on items in force), the Trip waits for it, and the
-        fact is composed once it has ended (`changed`). An accepted change clears the mark of a
-        re-plan for lapsed offers.
+        in force are kept; those of dropped items are no longer awaited. The new words, if any,
+        are added after the words said before. Then the wishes in force, in this order: a party
+        removed leaves every wish, and a wish left with no party is dropped; an item removed
+        leaves every wish on items, and a wish left with no item is dropped, while a wish
+        judged across the trip stays; the ids withdrawn are dropped. Where the merge is due
+        (new words, or an item new or changed with a wish on items in force), the Trip waits for
+        it, and the fact is composed once it has ended (`changed`). An accepted change clears the
+        mark of a re-plan for lapsed offers.
         """
         if request.requirements_revision != self.requirements_revision:
             reason = (
@@ -799,15 +842,14 @@ class Trip(BaseModel):
         for record in self.items:
             if record.item not in numbers:
                 record.awaited = None
-        said = _said_words(before.said, request.preferences)
+        words = _entered(request.preferences)
+        said = [*before.said] if words is None else [*before.said, words]
         stated_at, reason = _stated_at(request), request.reason
         self._put_in_force(requirements, stated_at, reason=reason, said=said, wishes=wishes)
         new = _new_or_changed(before.requirements, requirements)
         on_items = any(wish.applies_to.kind == "items" for wish in wishes)
-        if request.preferences.strip() or (new and on_items):
-            self._merging = MergeTurn(
-                words=request.preferences, items=tuple(new), writer=request.written_by
-            )
+        if words is not None or (new and on_items):
+            self._merging = MergeTurn(words=words, items=tuple(new), writer=request.written_by)
         return None
 
     def changed(self) -> TripChanged:
@@ -825,16 +867,20 @@ class Trip(BaseModel):
         )
 
     def combine(
-        self, plans: Sequence[Plan], *, cap: int = CAP, limits: Limits = LIMITS
-    ) -> list[PlanRequested | ProposalReady | ClarificationRequested]:
+        self,
+        plans: Sequence[Plan],
+        *,
+        ids: Callable[[Sequence[PlanRequested]], list[str]],
+        cap: int = CAP,
+        limits: Limits = LIMITS,
+    ) -> list[Asked | ProposalReady | ClarificationRequested]:
         """Go on from the plans of the open items, once no answer is awaited: plan items
-        again, or propose.
+        again, each request asked under the id given by `ids`, or propose.
 
         First the rule of `request_planning`: an item whose brief in force differs from the
-        brief answered by its plan (a new version of `item_wishes` changes every brief with no
-        request), and, where the Trip has not planned again for lapsed offers since it last
-        accepted a request of the customer, an item whose plan holds a lapsed offer, is
-        planned again, and nothing is combined. Otherwise every plan answers its brief in
+        brief answered by its plan, and, where the Trip has not planned again for lapsed offers
+        since it last accepted a request of the customer, an item whose plan holds a lapsed
+        offer, is planned again, and nothing is combined. Otherwise every plan answers its brief in
         force, and a fare with a lapsed offer is left out where its item has a fare with none,
         and used as it is where the item has no other. The clock is read once, here: the turn
         judges a lapsed offer at this reading. When every item has one alternative of one fare
@@ -846,10 +892,10 @@ class Trip(BaseModel):
         self._no_turn_of_the_wishes_open()
         if self.awaiting:
             raise RuntimeError("an answer is awaited: the trip waits for it before combining")
-        if self.status_due() == "approved":
+        if self.status == "approved":
             raise RuntimeError("the trip is approved: nothing is combined")
         at = now()
-        again = self._planning(plans, None, None, at)
+        again = self._planning(plans, None, None, at, ids)
         if again:
             return again
         drawn = self._drawn(plans)
@@ -1000,8 +1046,11 @@ class Trip(BaseModel):
 
     @customers_request(listed=True)
     def approve(
-        self, request: OptionSelectionRequested
-    ) -> list[ItineraryApproved | TripActionRefused | PlanRequested]:
+        self,
+        request: OptionSelectionRequested,
+        *,
+        ids: Callable[[Sequence[PlanRequested]], list[str]],
+    ) -> list[ItineraryApproved | TripActionRefused | Asked]:
         """Accept an option of a proposal, current or past, or refuse with the reason.
 
         Refused for another customer (first), on an approved trip, for a proposal or a rank
@@ -1010,7 +1059,8 @@ class Trip(BaseModel):
         the same activation, and no other, as the request's one re-plan for lapsed offers.
         Any other refusal changes nothing. An option accepted puts its proposal's requirements
         in force, copies its picks, stops awaiting every request, and closes the open question.
-        The list holds the answer first, then any plan requests.
+        The list holds the answer first, then any plan requests, asked under the ids given by
+        `ids`.
         """
         refusal = self._guarded(request)
         if refusal is not None:
@@ -1029,7 +1079,7 @@ class Trip(BaseModel):
             if not current or self.awaiting:
                 return [self._refused(request, reason)]
             refusal = self._refused(request, f"{reason}, now planned again")
-            return [refusal, *self.request_planning(reason=EXPIRED, items=expired)]
+            return [refusal, *self.request_planning(reason=EXPIRED, items=expired, ids=ids)]
         self.requirements_revision = proposal.requirements_revision
         for record in self.items:
             record.awaited = None
@@ -1037,7 +1087,6 @@ class Trip(BaseModel):
             proposal=request.proposal, rank=option.rank, picks=list(option.picks)
         )
         self.clarification = None
-        self._settle()
         return [
             ItineraryApproved(
                 trip_id=self.trip_id,
@@ -1265,7 +1314,7 @@ class Trip(BaseModel):
 
     def _earlier_picks(self) -> list[Pick]:
         """On a reopened trip, the picks of the earlier choice for the open items in force."""
-        if self.accepted is None or self.status_due() == "approved":
+        if self.accepted is None or self.status == "approved":
             return []
         open_items = self.open_items()
         return [pick for pick in self.accepted.picks if pick.item in open_items]
@@ -1344,7 +1393,6 @@ class Trip(BaseModel):
         )
         self.clarification = None
         self._proposing = None
-        self._settle()
         number = len(self.proposals)
         return ProposalReady(
             trip_id=self.trip_id,
@@ -1373,7 +1421,6 @@ class Trip(BaseModel):
             suggestions=named,
         )
         self._proposing = None
-        self._settle()
         return ClarificationRequested(
             trip_id=self.trip_id,
             customer_id=self.customer_id,
@@ -1428,7 +1475,7 @@ class Trip(BaseModel):
     ) -> TripActionRefused | None:
         """The guard of a selection and of a rejection, after the refusal of another customer at
         their entry (`customers_request`): an approved trip."""
-        if self.status_due() == "approved":
+        if self.status == "approved":
             return self._refused(request, f"trip {self.reference} is approved")
         return None
 
@@ -1481,7 +1528,6 @@ class Trip(BaseModel):
         )
         self.revisions.append(revision)
         self.requirements_revision = revision.number
-        self._settle()
 
     def _read(self, wish: ReadWish) -> Wish:
         """A wish read by the model, under the next id never used in the trip."""
@@ -1598,9 +1644,6 @@ class Trip(BaseModel):
             request_type=binding_of(request).type,
         )
 
-    def _settle(self) -> None:
-        self.status = self.status_due()
-
 
 def lapsed(plan: Plan, at: datetime) -> bool:
     """Whether a plan holds an offer expired, or expiring within five minutes, at a time."""
@@ -1670,6 +1713,23 @@ def _wanted(requirements: TripRequirements, item: TripItem) -> Wanted:
 
 def _unless(day: date, asked: date) -> date | None:
     return None if day == asked else day
+
+
+def _children(parties: list[Party]) -> list[Child]:
+    """A plan request's children, built from the children of the item's parties, field by
+    field and with the ages unchanged.
+
+    Booking holds each child's age at the end of the trip, and planning reads it as the age at
+    the end of the item. So a child with a birthday after an item's end and up to the trip's end
+    is planned on that item one year older than at the item's end. For an item ending on the
+    trip's last day the ages are exact, and a party with dates of its own in the item gives its
+    children with the same ages.
+    """
+    return [
+        Child(age=child.age, own_seat=child.own_seat)
+        for party in parties
+        for child in party.children
+    ]
 
 
 def _price_range(requirements: TripRequirements, item: int) -> PriceRange | None:
@@ -1775,10 +1835,10 @@ def _asking_problems(wish: ReadWish | ChangedWish, parties: list[int]) -> Iterat
             yield f"{said} names party {party} twice"
 
 
-def _said_words(said: list[str], words: str) -> list[str]:
-    """The words said up to a revision: those said before, then the words given, unless they
-    hold nothing but spaces."""
-    return [*said, words] if words.strip() else list(said)
+def _entered(text: str) -> str | None:
+    """The parties' words of a request or a change as the Trip keeps them, the one place of the
+    rule: the text without the spaces at its ends, or None for a text of nothing but spaces."""
+    return text.strip() or None
 
 
 def _kept(

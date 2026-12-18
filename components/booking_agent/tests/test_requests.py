@@ -5,26 +5,30 @@ the trips travel in March 2027."""
 import dataclasses
 import logging
 import re
+import typing
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from booking_agent import trip as trip_module
 from booking_agent.prompts import render, text
 from booking_agent.requests import (
-    item_preferences,
     merge_request,
+    planning_wish,
     propose_request,
     scope_request,
 )
 from booking_agent.trip import ItemAnswer, ReadWish, Trip
 from conftest import ANNA, BEA, CARL, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
-from travel_agency.events.booking import Items, Party, WholeTrip, Wish
+from travel_agency.events import planning
+from travel_agency.events.booking import Items, Party, Strength, WholeTrip, Wish
 from trips import (
     NOW,
     answer_with,
     answered,
     change_requested,
+    ids,
     option,
     planned,
     quoted,
@@ -67,7 +71,7 @@ WORDS = {2: "an early flight out", 6: "a hotel near the river; a direct flight f
 
 def proposing_turn(requirements, found):
     trip, plans = planned(requirements, found, wishes=_wishes(requirements))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     return trip
 
 
@@ -123,10 +127,7 @@ def test_every_prompt_renders_from_the_installed_package_with_the_agents_variabl
     merged = merge_request(merging(NAMED, NAMED_WISHES, preferences="a pool"))
     assert merged.startswith(text("merge").splitlines()[0]) and "{" not in merged
     assert propose_request(trip).startswith(text("propose").splitlines()[0])
-    brief = trip.brief(6).preferences
-    assert brief.startswith(text("item_wishes").splitlines()[0]) and "{" not in brief
-    labels = text("item_wishes").strip().split("\n\n")[3:]
-    assert labels == ["{wish} (a must)", "{wish} (nice to have)"]  # each after a wish's words
+    assert all(isinstance(wish, planning.Wish) for wish in trip.brief(6).wishes)  # fields
     with pytest.raises(KeyError):
         render("propose")  # a variable missing from the caller fails, never renders empty
     with pytest.raises(ValueError, match="written nowhere in scope: rooms"):
@@ -209,7 +210,7 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
     ]
     trip, plans = planned(requirements, {1: out, 2: stays})
     with caplog.at_level(logging.INFO):
-        assert trip.combine(plans, cap=80) == []
+        assert trip.combine(plans, cap=80, ids=ids) == []
 
     said = propose_request(trip)
     counts = "item 1, 40 of 64 shown; item 2, 40 of 64 shown"
@@ -253,18 +254,18 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         ],
     }
     trip, plans = planned(requirements, found)
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01a", "2-01a"), option("1-02a", "2-02a")])
     trip.reject(rejected(trip, 1, "the hotel is too far out"))
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01b", "2-01b")])
-    trip.approve(selected(trip, 2))
+    trip.approve(selected(trip, 2), ids=ids)
     later = requirements.model_copy(update={"budgets": [budget([2], at_most=limit(395))]})
     trip.change(change_requested(trip, later, reason="the hotel must cost less"))
-    (again,) = trip.request_planning(plans, reason="the hotel must cost less")
+    (again,) = trip.request_planning(plans, reason="the hotel must cost less", ids=ids)
     gone = quoted(stayed(d(10), d(14), [390]), "h-9")  # the earlier hotel's rate is gone
     plans.append(trip.record_answer(answered(again, gone)))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
 
     said = propose_request(trip)
     earlier = said.split("The option the parties approved earlier, item by item:")[1]
@@ -307,13 +308,13 @@ def rejected_then_planned_again(monkeypatch, found_again):
         2: [quoted(stayed(d(10), d(14), [400, 380], best=0), "h-1", "h-2", valid_until=soon)],
     }
     trip, plans = planned(requirements, found)
-    trip.combine(plans)
+    trip.combine(plans, ids=ids)
     trip.present([option("1-01a", "2-01a")])
     trip.reject(rejected(trip, 1, "the hotel is too far out"))
     monkeypatch.setattr(trip_module, "now", lambda: NOW + timedelta(hours=2))
-    (again,) = trip.combine(plans)
+    (again,) = trip.combine(plans, ids=ids)
     plans.append(trip.record_answer(answered(again, *found_again)))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     return propose_request(trip)
 
 
@@ -381,7 +382,7 @@ def test_the_scoping_request_shows_the_words_without_the_spaces_at_their_ends():
     assert scope_request(trip).endswith("The parties' wishes:\na hotel near the river\n")
 
 
-# --- an item's text for the Planner
+# --- a wish as planning reads it
 
 
 def on(words: str, strength: str = "important", *items: int) -> Wish:
@@ -390,271 +391,27 @@ def on(words: str, strength: str = "important", *items: int) -> Wish:
     return Wish(id="w1", words=words, asked_by=[ANNA], applies_to=where, strength=strength)
 
 
-# Twenty texts of plan requests recorded by the evaluation (`evals/runs/plan_requests.jsonl`),
-# by case, revision and item: the words of the wishes applying, those of the wishes judged
-# across the trip, and the text composed for them by the tree at commit 06aff02.
-ORDINARY = [
-    (  # base-1, revision 1, item 4
-        [],
-        [],
-        "No wish of the parties applies to this item.",
-    ),
-    (  # base-12, revision 1, item 1
-        [],
-        ["Keep the total as low as possible."],
-        (
-            "No wish of the parties applies to this item.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. Keep the total as low as possible."
-        ),
-    ),
-    (  # hard-23, revision 1, item 4
-        [],
-        [
-            "A five-star hotel in one city, not both: whichever city works out cheaper.",
-            "In the other city something simple and walkable.",
-            "Please do not go over 5,500 all in.",
-        ],
-        (
-            "No wish of the parties applies to this item.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. A five-star hotel in one city, not both: whichever city works out cheaper.\n"
-            "  2. In the other city something simple and walkable.\n"
-            "  3. Please do not go over 5,500 all in."
-        ),
-    ),
-    (  # base-1, revision 1, item 1
-        ["Anna flies nonstop only, on every flight she takes, the shared one included."],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. Anna flies nonstop only, on every flight she takes, the shared one included."
-        ),
-    ),
-    (  # base-12, revision 1, item 4
-        ["The Madrid hotel must be cancellable without penalty."],
-        ["Keep the total as low as possible."],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. The Madrid hotel must be cancellable without penalty.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. Keep the total as low as possible."
-        ),
-    ),
-    (  # hard-23, revision 1, item 1
-        ["No flights for Anna that land in the middle of the night."],
-        [
-            "A five-star hotel in one city, not both: whichever city works out cheaper.",
-            "In the other city something simple and walkable.",
-            "Please do not go over 5,500 all in.",
-        ],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. No flights for Anna that land in the middle of the night.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. A five-star hotel in one city, not both: whichever city works out cheaper.\n"
-            "  2. In the other city something simple and walkable.\n"
-            "  3. Please do not go over 5,500 all in."
-        ),
-    ),
-    (  # base-13, revision 1, item 4
-        [
-            "We are light sleepers and want a quiet hotel in Madrid.",
-            "Both hotels must be cancellable without penalty and every flight changeable without a fee.",
-        ],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. We are light sleepers and want a quiet hotel in Madrid.\n"
-            "  2. Both hotels must be cancellable without penalty and every flight changeable without a fee."
-        ),
-    ),
-    (  # hard-21, revision 1, item 3
-        ["No flight before 10 in the morning for David.", "Nonstop flights for Anna."],
-        ["Otherwise keep it as cheap as you can."],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. No flight before 10 in the morning for David.\n"
-            "  2. Nonstop flights for Anna.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. Otherwise keep it as cheap as you can."
-        ),
-    ),
-    (  # hard-23, revision 1, item 3
-        [
-            "No flights for Anna that land in the middle of the night.",
-            "Not the early flight to Lisbon on the 13th.",
-        ],
-        [
-            "A five-star hotel in one city, not both: whichever city works out cheaper.",
-            "In the other city something simple and walkable.",
-            "Please do not go over 5,500 all in.",
-        ],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. No flights for Anna that land in the middle of the night.\n"
-            "  2. Not the early flight to Lisbon on the 13th.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. A five-star hotel in one city, not both: whichever city works out cheaper.\n"
-            "  2. In the other city something simple and walkable.\n"
-            "  3. Please do not go over 5,500 all in."
-        ),
-    ),
-    (  # hard-21, revision 1, item 1
-        [
-            "Anna has to fly back into the same airport she leaves from.",
-            "Both of us need to have landed in Madrid by 6 pm on the 10th.",
-            "Nonstop flights for Anna.",
-        ],
-        ["Otherwise keep it as cheap as you can."],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. Anna has to fly back into the same airport she leaves from.\n"
-            "  2. Both of us need to have landed in Madrid by 6 pm on the 10th.\n"
-            "  3. Nonstop flights for Anna.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. Otherwise keep it as cheap as you can."
-        ),
-    ),
-    (  # base-6, revision 1, item 1
-        [],
-        [
-            "What matters most to us is the shortest total time spent travelling. Price comes second."
-        ],
-        (
-            "No wish of the parties applies to this item.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. What matters most to us is the shortest total time spent travelling. Price comes second."
-        ),
-    ),
-    (  # hard-24, revision 1, item 5
-        [],
-        ["We will not pay more than 2,800 dollars in total."],
-        (
-            "No wish of the parties applies to this item.\n"
-            "\n"
-            "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-            "  1. We will not pay more than 2,800 dollars in total."
-        ),
-    ),
-    (  # base-1, revision 1, item 2
-        ["David wants the cheapest option for his own ticket."],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. David wants the cheapest option for his own ticket."
-        ),
-    ),
-    (  # base-10, revision 1, item 4
-        ["In Madrid we want to be in the middle of things, close to tapas bars."],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. In Madrid we want to be in the middle of things, close to tapas bars."
-        ),
-    ),
-    (  # base-10, revision 1, item 5
-        ["We want a quiet hotel in Lisbon."],
-        [],
-        ("The parties' wishes that apply to this item:\n  1. We want a quiet hotel in Lisbon."),
-    ),
-    (  # base-11, revision 1, item 2
-        ["David wants to fly home nonstop at the end of the trip."],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. David wants to fly home nonstop at the end of the trip."
-        ),
-    ),
-    (  # base-13, revision 1, item 1
-        [
-            "Both hotels must be cancellable without penalty and every flight changeable without a fee."
-        ],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. Both hotels must be cancellable without penalty and every flight changeable without a fee."
-        ),
-    ),
-    (  # base-2, revision 1, item 1
-        [
-            "Anna and David want to meet in Madrid: both should land there on 10 May between 6 am and noon."
-        ],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. Anna and David want to meet in Madrid: both should land there on 10 May between 6 am and noon."
-        ),
-    ),
-    (  # base-3, revision 1, item 4
-        ["In Madrid we want a hotel in a quiet area, away from bars and nightlife."],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. In Madrid we want a hotel in a quiet area, away from bars and nightlife."
-        ),
-    ),
-    (  # base-4, revision 1, item 1
-        [
-            "Our plans may change. We want to be able to cancel both hotels without any penalty, and to change every flight without a change fee."
-        ],
-        [],
-        (
-            "The parties' wishes that apply to this item:\n"
-            "  1. Our plans may change. We want to be able to cancel both hotels without any penalty, and to change every flight without a change fee."
-        ),
-    ),
-]
-
-
-@pytest.mark.parametrize("applying, across, composed", ORDINARY)
-def test_the_text_of_wishes_of_ordinary_strength_is_byte_equal_to_the_text_of_06aff02(
-    applying, across, composed
-):
-    assert (
-        item_preferences(
-            [on(words, "important", 1) for words in applying], [on(words) for words in across]
-        )
-        == composed
+def test_a_wish_reaches_planning_as_its_words_its_strength_and_where_it_is_judged():
+    """Booking's own wish mapped to planning's by an exhaustive match: a wish on items is judged
+    on the item, a wish on the trip across the whole, and planning declares its own strengths,
+    so a member added on either side fails where the two meet."""
+    assert planning_wish(on("a nonstop flight", "must", 1)) == planning.Wish(
+        words="a nonstop flight", strength="must", judged="item"
     )
-
-
-def test_a_must_and_a_nice_to_have_carry_their_labels_after_their_words():
-    composed = item_preferences(
-        [on("a nonstop flight", "must", 1), on("an aisle seat", "important", 1)],
-        [on("under 2,000 overall", "must"), on("landing together", "nice to have")],
+    assert planning_wish(on("land together", "nice to have")) == planning.Wish(
+        words="land together", strength="nice to have", judged="whole"
     )
-    assert composed == (
-        "The parties' wishes that apply to this item:\n"
-        "  1. a nonstop flight (a must)\n"
-        "  2. an aisle seat\n\n"
-        "The parties' wishes that are judged across the whole trip, not on one item alone:\n"
-        "  1. under 2,000 overall (a must)\n"
-        "  2. landing together (nice to have)"
-    )
-    assert item_preferences([on("a view", "nice to have", 1)], []) == (
-        "The parties' wishes that apply to this item:\n  1. a view (nice to have)"
-    )
-
-
-def test_a_wish_of_a_strength_with_no_label_raises():
-    unknown = Wish.model_construct(
+    strengths = typing.get_args(planning.Wish.model_fields["strength"].annotation)
+    assert set(typing.get_args(Strength)) == set(strengths)
+    nowhere = Wish.model_construct(
         id="w1",
         words="a view",
         asked_by=[ANNA],
-        applies_to=WholeTrip(kind="trip"),
-        strength="essential",
+        applies_to=SimpleNamespace(kind="party"),
+        strength="important",
     )
-    with pytest.raises(KeyError, match="essential"):
-        item_preferences([], [unknown])
+    with pytest.raises(ValueError, match="party"):
+        planning_wish(nowhere)
 
 
 # --- the proposing request: the words said, and the wishes in force
@@ -680,8 +437,8 @@ def test_the_proposing_request_shows_each_text_said_on_a_numbered_line_in_the_or
     for words in ("a window seat", "  and a late checkout\n"):
         assert trip.change(change_requested(trip, TWO, preferences=words)) is None
         trip.merge_unanswered()
-    plans += answer_with(trip, trip.request_planning(plans), found_for(TWO))
-    assert trip.combine(plans) == []
+    plans += answer_with(trip, trip.request_planning(plans, ids=ids), found_for(TWO))
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, IN_FORCE) == (
         "\n  1. an early flight out\n  2. a window seat\n  3. and a late checkout\n\n"
@@ -692,7 +449,7 @@ def test_the_proposing_request_shows_one_text_said_as_it_is_and_none_as_none():
     said = propose_request(proposing_turn(TWO, found_for(TWO)))
     assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
     trip, plans = planned(TWO, found_for(TWO))
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, "\n\n") == "\nnone"
     assert IN_FORCE not in said  # no wish in force, so the heading's line is left out
@@ -702,8 +459,8 @@ def test_the_proposing_request_shows_the_one_text_said_without_the_spaces_at_its
     trip = Trip(trip_id=1)
     trip.open(requested(TWO, preferences="  an early flight out \n"))
     trip.scope(_wishes(TWO))
-    plans = answer_with(trip, trip.request_planning(), found_for(TWO))
-    assert trip.combine(plans) == []
+    plans = answer_with(trip, trip.request_planning(ids=ids), found_for(TWO))
+    assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
     assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
 
@@ -725,7 +482,7 @@ def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_streng
         wish("landing together", [DAVID, ANNA], "important"),
     ]
     trip, plans = planned(NAMED, found_for(NAMED), wishes=wishes)
-    assert trip.combine(plans) == []
+    assert trip.combine(plans, ids=ids) == []
     shown = between(propose_request(trip), IN_FORCE, "\n\n")
     assert shown.splitlines()[1:] == [
         "  w1 (must; asked by Anna): Anna only flies nonstop: items 1 and 4",
@@ -902,3 +659,24 @@ def test_a_merge_request_is_written_only_while_a_merge_is_due():
     trip.merge_unanswered()
     with pytest.raises(RuntimeError, match="not waiting for a merge"):
         merge_request(trip)
+
+
+# --- the words said, as stored
+
+
+def test_every_request_shows_the_stored_words_as_they_are():
+    """The words are stripped once, where they enter the Trip (`open` and `change`), so no
+    request strips them again: words stored with spaces at their ends keep them."""
+    trip = scoping(SIX)
+    trip.revision.said = [" a hotel near the river "]
+    assert scope_request(trip).endswith("The parties' wishes:\n a hotel near the river \n")
+    trip = merging(NAMED, NAMED_WISHES, preferences="a pool")
+    trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
+    assert merge_request(trip).endswith("The parties' new words about their wishes:\n a pool \n")
+    trip = proposing_turn(TWO, found_for(TWO))
+    trip.revision.said = [" an early flight out "]
+    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == "\n an early flight out \n\n"
+    trip.revision.said = [" an early flight out ", " a window seat "]
+    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == (
+        "\n  1.  an early flight out \n  2.  a window seat \n\n"
+    )

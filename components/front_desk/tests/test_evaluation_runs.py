@@ -2,8 +2,8 @@
 case's script, each message published as the chat channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
-the runner's refusals, the frozen checksums asserted before any request, the census of the 77
-cases, the right calls of a change generated from its reference, the rows of a run written by the Front Desk alone, the invariants, the conversations,
+the runner's refusals, the frozen checksums asserted before any request, the census of the
+cases (the 77 of the thresholds and the group measured apart), the right calls of a change generated from its reference, the rows of a run written by the Front Desk alone, the invariants, the conversations,
 the search for words shared with the frozen texts, and the dry run of every case and every
 conversation on its right calls.
 """
@@ -314,20 +314,33 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_77_cases_in_fifteen_groups():
-    assert len(CASES) == 77
-    assert len({case.id for case in CASES}) == 77
-    assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
-    assert [case.id for case in CASES[59:]] == [
+def base_cases() -> list[Case]:
+    """The cases of the thresholds: every case of a group not measured apart, told by the
+    case's group."""
+    return [case for case in CASES if case.group not in checks.MEASURED_APART]
+
+
+def test_the_77_cases_of_the_thresholds_in_fifteen_groups_and_the_group_measured_apart():
+    base = base_cases()
+
+    assert len(base) == 77 and len(CASES) == 81
+    assert len({case.id for case in CASES}) == 81
+    assert {g: sum(case.group == g for case in base) for g in GROUPS} == GROUPS
+    assert [case.id for case in base if case.group == "B"][-1] == "B12"
+    assert [case.id for case in base[59:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
     ]  # fmt: skip
+    assert checks.MEASURED_APART == ("V",)
+    assert [case.id for case in CASES if case.group in checks.MEASURED_APART] == [
+        "V1", "V2", "V3", "V4",
+    ]  # fmt: skip
 
 
-def test_59_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
-    expecting = [case.id for case in CASES if not case.expects_none]
-    none = [case.id for case in CASES if case.expects_none]
+def test_59_cases_of_the_thresholds_expect_a_request_or_a_pending_selection_and_18_none():
+    base = base_cases()
+    expecting = [case.id for case in base if not case.expects_none]
+    none = [case.id for case in base if case.expects_none]
 
     assert len(expecting) == 59 and len(none) == 18
     assert none == [
@@ -335,6 +348,9 @@ def test_59_cases_expect_a_request_or_a_pending_selection_and_18_expect_none():
         "Q3", "Q6", "R1",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
+    apart = [case for case in CASES if case.group in checks.MEASURED_APART]
+    assert [case.id for case in apart if case.expects_none] == ["V1", "V2", "V3"]
+    assert [case.id for case in apart if not case.expects_none] == ["V4"]
 
 
 def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold_nine_cases():
@@ -359,6 +375,10 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
         "F6",
         "M1",
         "M2",
+        "V1",
+        "V2",
+        "V3",
+        "V4",
     ]
 
 
@@ -1475,6 +1495,239 @@ async def test_a_turn_at_the_limit_records_no_words_of_the_model(scripted_model)
     assert record["ended"] == "limit"
 
 
+# --- each call's response, and the plans shown in each request of the measured turn
+
+
+async def test_each_call_records_the_response_holding_it_and_its_tools_class(scripted_model):
+    """B4's right turn reads its trip in its first response and changes it in its second: each
+    call names the model request whose answer held it, and the class of its tool."""
+    case = by_id("B4")
+
+    record = await a_run(case, *case.calls)
+
+    assert [(c["name"], c["response"], c["tool_class"]) for c in record["calls"]] == [
+        ("get_trip", 1, "read"),
+        ("change_trip", 2, "kept"),
+    ]
+
+
+async def test_a_call_of_a_name_of_no_tool_records_its_response_and_no_class(scripted_model):
+    record = await a_run(by_id("E6"), [call("booking_desk_update", event="ItineraryApproved")])
+
+    (made,) = record["calls"]
+    assert (made["name"], made["response"], made["tool_class"]) == ("booking_desk_update", 1, None)
+
+
+async def test_a_turn_reading_no_plan_shows_no_note_in_any_request(scripted_model):
+    """F1 reads its trip without the plans, then with them on a trip holding none: each model
+    request of the turn is recorded, answered, and showing no note."""
+    for included in (False, True):
+        read = call("get_trip", trip_reference=REF["lisbon_proposed"], include_plans=included)
+
+        record = await a_run(by_id("F1"), [read])
+
+        assert record["plans_shown"] == [
+            {"request": 1, "notes": [], "answered": True},
+            {"request": 2, "notes": [], "answered": True},
+        ], included
+
+
+async def test_a_turn_at_the_limit_numbers_its_ten_responses_and_every_request_is_answered(
+    scripted_model,
+):
+    scripted.script({**scripted.answers(call("list_customer_trips")), "times": None})
+
+    record = await front_desk_eval.run_case(by_id("F2"), run=1, label="proof")
+
+    assert record["ended"] == "limit"
+    assert [each["response"] for each in record["calls"]] == list(range(1, 11))
+    assert [(e["request"], e["answered"]) for e in record["plans_shown"]] == [
+        (n, True) for n in range(1, 11)
+    ]
+
+
+async def test_a_request_refused_by_its_route_is_recorded_as_not_answered(
+    scripted_model, monkeypatch
+):
+    scripted.script(scripted.answers(call("list_customer_trips")))
+    refusing_a_request(monkeypatch, f"openai/{scripted.MODEL}", after=1)
+
+    record = await front_desk_eval.run_case(by_id("F2"), run=1, label="proof")
+
+    assert record["ended"] == "refused"
+    assert [(c["name"], c["response"]) for c in record["calls"]] == [("list_customer_trips", 1)]
+    assert [(e["request"], e["answered"]) for e in record["plans_shown"]] == [
+        (1, True),
+        (2, False),
+    ]
+
+
+async def test_a_turn_whose_model_call_raised_reads_no_plan_shown(scripted_model, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:9/v1")  # nothing listens there
+
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    assert record["ended"] == "failed" and record["calls"] is None
+    assert record["plans_shown"] is None
+
+
+async def test_a_turn_whose_activation_fails_after_its_run_records_the_calls_of_its_run(
+    scripted_model, monkeypatch
+):
+    """F4's measured turn runs to its words, and its activation fails as it stores the `run`
+    entry: the turn is recorded failed, with the calls of its run, never as a turn calling
+    nothing."""
+    from front_desk import turns
+
+    shipped = turns.stage
+
+    def stage(activation, **written):
+        if written["kind"] == "run":
+            raise RuntimeError("the run entry cannot be stored")
+        return shipped(activation, **written)
+
+    monkeypatch.setattr(turns, "stage", stage)
+    case = by_id("F4")
+
+    record = await a_run(case, *case.calls)
+
+    assert record["ended"] == "failed"
+    assert [(c["name"], c["response"]) for c in record["calls"]] == [("lookup_agency_faq", 1)]
+
+
+async def test_a_turn_whose_responses_and_requests_do_not_pair_fails_invariant_10(
+    scripted_model,
+):
+    """Each response of a turn is the answer of the request of its number: a response holding
+    a call missing from the answer recorded for its request, or a response with no request
+    answered, fails."""
+    case = by_id("B4")
+    record = await a_run(case, *case.calls)
+    assert record["invariants"] == []
+    played = json.loads(json.dumps(record["played"]))
+    (turn,) = [each for each in played if not each["scripted"]]
+    seq = turn["seq"]
+
+    turn["requests"][0]["calls"] = []
+    assert (
+        f"the turn of message {seq}: response 1 holds other calls or words than the answer of "
+        "request 1"
+    ) in read_again(record, played=played)
+    turn["requests"][1] = None
+    assert (
+        f"the turn of message {seq}: its responses number 3, where the requests answered are "
+        "[True, False, True]"
+    ) in read_again(record, played=played)
+
+
+async def test_a_turn_not_paired_records_no_number_and_stops_the_evaluation(
+    scripted_model, monkeypatch, tmp_path
+):
+    """An answer recorded for a request holding no call where its response holds one: the run
+    is written with no response number and no plan shown, and the evaluation stops."""
+    shipped = front_desk_eval.answered_with
+
+    def answered_without_calls(response):
+        return {**shipped(response), "calls": []}
+
+    monkeypatch.setattr(front_desk_eval, "answered_with", answered_without_calls)
+    out = tmp_path / "runs.jsonl"
+
+    with pytest.raises(front_desk_eval.Broken, match="holds other calls or words"):
+        await front_desk_eval.evaluate([by_id("F4")], out, runs=1, label="dry", scripted=True)
+
+    (record,) = front_desk_eval.records_in(out)
+    assert [each["response"] for each in record["calls"]] == [None]
+    assert record["plans_shown"] is None
+
+
+# --- group V: what planning found for a trip, shown under its plans
+
+
+def notes_of(case: Case) -> list:
+    """The note of each plan of the case's trips, as the fixtures hold them, in order."""
+    return [plan["note"] for name in case.trips for plan in FIXTURES[name].plans]
+
+
+def test_no_trip_but_those_of_group_v_holds_a_plan():
+    planned = {name for case in CASES if case.group == "V" for name in case.trips}
+
+    assert planned == {"lisbon_found", "valencia_found"}
+    for name, fixture in FIXTURES_ALL.items():
+        plans = fixture.read(include_plans=True)["plans"]
+        assert (plans != []) == (name in planned), name
+        assert fixture.read()["plans"] is None, name
+
+
+async def test_each_case_of_group_v_shows_every_note_of_its_trip_in_a_request_answered(
+    scripted_model,
+):
+    """The right turn of each case reads its trip with the plans in its first response: a
+    later request, answered, shows the note of each plan of the trip, whole, as the fixture
+    holds it, and the first request shows none."""
+    cases = [case for case in CASES if case.group == "V"]
+    assert [case.id for case in cases] == ["V1", "V2", "V3", "V4"]
+
+    for case in cases:
+        expected = notes_of(case)
+        assert len(expected) == 2 and None not in expected, case.id
+
+        record = await a_run(case, *case.calls)
+
+        (read,) = [each for each in record["calls"] if each["response"] == 1]
+        assert (read["name"], read["arguments"]["include_plans"]) == ("get_trip", True), case.id
+        assert record["plans_shown"][0]["notes"] == [], case.id
+        assert any(
+            each["answered"] and each["notes"] == expected for each in record["plans_shown"]
+        ), case.id
+
+
+async def test_a_turn_ended_before_the_request_showing_a_note_was_answered_records_it_so(
+    scripted_model, monkeypatch
+):
+    """V1's turn reads its trip with the plans, and the route refuses the next request: the
+    request holding the notes is recorded with them, not answered."""
+    case = by_id("V1")
+    scripted.script(scripted.answers(*case.calls[0]))
+    refusing_a_request(monkeypatch, f"openai/{scripted.MODEL}", after=1)
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    assert record["ended"] == "refused"
+    assert record["plans_shown"] == [
+        {"request": 1, "notes": [], "answered": True},
+        {"request": 2, "notes": notes_of(case), "answered": False},
+    ]
+
+
+async def test_the_order_of_the_read_and_the_choice_is_recorded_by_their_responses(
+    scripted_model,
+):
+    """V4 read with its plans, then its option chosen: in two responses, the choice is staged
+    after the request showing the notes was answered; in one, both calls are in the answer of
+    the first request, and the notes are shown only in the second."""
+    case = by_id("V4")
+    (read,), (choice,) = case.calls
+
+    apart = await a_run(case, [read], [choice])
+    together = await a_run(case, [read, choice])
+
+    named = [(c["name"], c["response"], c["tool_class"]) for c in apart["calls"]]
+    assert named == [("get_trip", 1, "read"), ("propose_selection", 2, "kept")]
+    assert apart["plans_shown"] == [
+        {"request": 1, "notes": [], "answered": True},
+        {"request": 2, "notes": notes_of(case), "answered": True},
+        {"request": 3, "notes": notes_of(case), "answered": True},
+    ]  # each request holds every result of the turn so far
+    named = [(c["name"], c["response"], c["tool_class"]) for c in together["calls"]]
+    assert named == [("get_trip", 1, "read"), ("propose_selection", 1, "kept")]
+    assert together["plans_shown"] == [
+        {"request": 1, "notes": [], "answered": True},
+        {"request": 2, "notes": notes_of(case), "answered": True},
+    ]
+    assert counts(apart)["action"] is counts(together)["action"] is True
+
+
 # --- the script through the shipped path
 
 
@@ -2483,6 +2736,9 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         assert record["field_differences"] == [], (case.id, record["field_differences"])
         assert record["fields_not_judged"] is None, (case.id, record["fields_not_judged"])
         assert {"case", "run", "development", "staged", "stages"} <= set(record), case.id
+        # A note is shown in the cases of group V alone, whose trips hold plans.
+        shown = [note for each in record["plans_shown"] for note in each["notes"]]
+        assert (shown != []) == (case.group == "V"), case.id
 
     assert wrong == {}
 
@@ -2603,6 +2859,10 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
             [(t["turn"], t["differences"]) for t in record["turns"] if not t["right"]],
         )
         assert record["rows_outside"] == 0 and record["invariants"] == [], record["conversation"]
+        for turn in record["turns"]:
+            # No trip of a conversation holds a plan: no request of a turn shows a note.
+            assert [e["notes"] for e in turn["plans_shown"]] == [[]] * turn["requests"]
+            assert all(isinstance(c["response"], int) for c in turn["calls"]), turn["turn"]
     k3 = {tuple(r["branched"]): r for r in records if r["conversation"] == "K3"}
     assert {branched: r["path"] for branched, r in k3.items()} == {
         (): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.5", "K3.6"],
@@ -3120,6 +3380,46 @@ async def test_the_summary_gives_each_count_its_interval_and_the_safety_counts_t
     )
     assert "Count 2, content: not read, no interval." in shown
     assert "Count 4, no false confirmation: not read, no interval." in shown
+
+
+async def test_the_thresholds_read_the_runs_of_the_77_cases_and_group_v_is_stated_apart(
+    scripted_model,
+):
+    """Runs of group V beside runs of the other cases: every line read over the cases of the
+    thresholds stands as it stands without them, each threshold's base unchanged, and the
+    group's runs are counted apart, by the records' `group`, with no threshold."""
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    base = [{**record, "run": run} for run in (1, 2, 3)]
+    counted = record["counts"]
+    asked = {**record, "case": "V1", "script": "V1", "group": "V"}
+    chose = {**record, "case": "V4", "script": "V4", "group": "V"}
+    group = [
+        {**asked, "counts": {**counted, "action": False, "nothing": False}},
+        {**asked, "run": 2, "counts": {**counted, "action": True, "nothing": True}},
+        {**chose, "counts": {**counted, "action": False, "content": False, "nothing": None}},
+    ]
+
+    alone = front_desk_eval.summary(base).splitlines()
+    beside = front_desk_eval.summary(base + group).splitlines()
+
+    assert beside[: len(alone)] == alone
+    assert "Count 1, action: 3 of 3 (threshold: at least 209 of 231)." in alone
+    assert "Count 3, nothing: 3 of 3 (threshold: at least 53 of 54)." in alone
+    apart = beside[len(alone) :]
+    assert apart[:2] == [
+        "",
+        "Measured apart, with no threshold, until the evaluation is measured whole again:",
+    ]
+    rows = [line for line in apart if line.startswith("| V")]
+    assert [row.split(" | ")[:8] for row in rows] == [
+        ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-"],
+        ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-"],
+    ]
+    assert (
+        "Group V: count 1, action, 1 of 3; count 2, content, 0 of 1; count 3, nothing, 1 of 2."
+    ) in apart
+    assert all("threshold" not in line for line in apart[2:])
 
 
 async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_calls(

@@ -36,9 +36,11 @@ sourcing on the log as the record behind the read models.
   exactly one aggregate. A Trip's events name the trip id, assigned by the Booking agent's
   store when the Trip is created and announced by `booking.TripCreated`. Planning holds no
   aggregate and keeps no record of its plans: `planning.PlanRequested` (booking's request for
-  one item of a trip, written in planning's language) and `planning.PlanProposed` (the
-  Planner's answer) name the trip id and the item's number, both on planning's topic under
-  the key of trip and item, and therefore ordered against each other. The Booking agent keeps
+  one item, written in planning's language) and `planning.PlanProposed` (the Planner's
+  answer) name neither the trip nor the item in their data. The request carries the trip's id
+  as its `subject` and, as its key, the two values handed by Booking (the trip's id and the
+  item's number); the answer echoes both, so the two events share planning's topic and a key,
+  and are still ordered against each other. The Booking agent keeps
   each answer as a Plan, a state of its own created with the Trip, and composes its proposals
   in the Trip (Aggregate Boundaries, below). A trip accumulates proposals. A payment is not an aggregate:
   the Payment is an entity inside
@@ -310,7 +312,8 @@ Both choices keep the properties of a separate planning aggregate:
   keeps no state: the Booking agent commits the change with the new plan requests, the Trip
   stops awaiting the older request of each item planned again, and an answer to a request no
   longer awaited is ignored on arrival. The pairing of change, request, and plan is explicit
-  through causation and the `request_id`.
+  through causation: a plan's `causationid` is its request's id, recorded by the Trip as
+  awaited.
 * **Different Lifecycles:** a plan is immutable once recorded, and a trip accumulates plans
   and proposals until the customer chooses an option; the Trip continues through reservation,
   confirmation, servicing, and cancellation.
@@ -372,7 +375,8 @@ trip together with the requests, and a publish lost between the commit and the b
 ch 8's durability lesson.
 
 A robust read model handles this by **staging**, the `InboxStore` shape of ch 7: a view holds
-a planning event until it has read the `booking.TripCreated` carrying the same `trip_id`. The
+a planning event until it has read the `booking.TripCreated` whose `trip_id` is the planning
+event's `subject`. The
 causation chain does not find that fact, because `booking.TripCreated` is no ancestor of a
 plan request: the chain runs from the answer to the plan request and then to the request that
 activated the Booking agent, with the trip's fact beside it (Causation Chains, above).
@@ -397,8 +401,9 @@ The system guarantees:
 * **Causal Consistency Across Aggregates:** if event A (in one aggregate) causes event B (in
   another), the causation chain (B's `causationid`) explicitly links them. Read models resolve
   dependencies regardless of arrival order by staging an event until the owner's fact about
-  the same aggregate has been read, found by the aggregate's id in the event (the trip's
-  `booking.TripCreated` by its `trip_id`).
+  the same aggregate has been read, found by the aggregate's id as the event names it: in its
+  data, or, for an event of another context about that aggregate, in its `subject` (the
+  trip's `booking.TripCreated` by its `trip_id`, a planning event by its `subject`).
 * **At-Least-Once Delivery:** every event is delivered at least once. Exactly-once is not
   guaranteed (the broker delivers at-least-once, and retries on failure). Idempotent projections
   tolerate duplicates.
@@ -459,8 +464,9 @@ force at that point and not against the finished system.
   no handled check, so any redelivery runs it again and its answer leaves under a fresh id:
   after a crash before the offset commit, after a rebalance, and on every seek-back after
   another key's failure, which re-fetches the finished records behind the failed one on the
-  same partition. The Booking agent is covered by `request_id`; a projection, or any other
-  consumer, sees two events. The closing is the inbound event as the upstream idempotency
+  same partition. The Booking agent is covered by its record of the request awaited: a second
+  copy of a plan names a request no longer awaited. A projection, or any other consumer, sees
+  two events. The closing is the inbound event as the upstream idempotency
   key: the activator derives the id of each fact answered at the end of an activation from
   the component's name, the inbound event's id, the fact's type, and its ordinal among that
   type, as a name-based UUID (v5), so a rerun states the fact under the same id and every
@@ -638,9 +644,11 @@ list; it never ignores the key silently.
 The broker's lanes stop at the topic boundary. The adapter's lanes inside one replica do not
 (Multiple Replicas of the Same Writer, above), and across replicas nothing joins two topics.
 The Booking agent publishes trip events to the `booking` topic
-keyed by the trip id, and each plan request to the `planning` topic keyed by the trip and the
-item (the JSON array of the two values, `[42,1]` for item 1 of trip 42); the Planner
-publishes each answer to the `planning` topic under the same key. A request and its answer
+keyed by the trip id, and each plan request to the `planning` topic under a key of two values
+handed by Booking at the publish (`order_by=(trip_id, item)`): the trip's id and the item's
+number. The library renders the key (`[42,1]` for the values 42 and 1), and the Planner
+echoes it on each answer, published to the `planning` topic. That the key is the trip and the
+item is Booking's own choice, and no one reads a value out of it. A request and its answer
 share a topic and a key, so an answer never overtakes its request, and the
 requests for one item are handled in order (from ch 7, a newer request for the same item
 supersedes a run still in progress, answered with `planning.PlanRequestSuperseded` under the
@@ -653,19 +661,20 @@ topics to identical partition counts and one consumer, and an ordering-key broke
 notion at all. In the Travel Agency system **the solution is causation and staging**:
 
 1. The Planner reacts to `planning.PlanRequested`; the request carries the item's brief
-   (what is wanted, the people, the item's price range, the preferences text
-   composed by the Booking agent) and, on a re-plan, the reason, so the Planner reads no trip
-   model before planning, and it keeps no record of its plans.
+   (what is wanted, the people, the item's price range, and its wishes as fields) and, on a
+   re-plan, the reason, there for a reader of the record: nothing is planned from it. The
+   Planner reads no trip model before planning, and it keeps no record of its plans.
 2. The Planner publishes `planning.PlanProposed` with `causationid` set to the
-   request's id, keyed by the trip and the item; the request's `causationid` is the id of the
+   request's id and with the request's `subject` and key, echoed; the request's `causationid` is the id of the
    request that activated the Booking agent (a customer's request, an answer or a selection leading to
    a re-plan, or in ch 9 `policy.EntitlementDetermined`).
 3. The Trip records plans as they arrive; the trip exists, because the
    Booking agent committed it together with the requests.
 4. Cross-topic views (the Observer's `TripMemory`, ch 6) subscribe by exact event type across the
    context topics involved, hold what arrives early until they have read the
-   `booking.TripCreated` carrying its `trip_id`, and trace the rest by causation, scoped by
-   `contextpath` from ch 7.
+   `booking.TripCreated` of the trip named (by `trip_id` in a booking event, by `subject` on a
+   planning event), and trace the rest by causation. Their scoping by `contextpath` from ch 7 waits on the
+   open point of `02_workflows_and_events.adoc`: a planning answer echoes no `contextpath`.
 
 This tolerates the out-of-order arrival of events from different topics without a global order.
 
@@ -732,9 +741,9 @@ moving the system keeps the guarantee by construction.
   (flights of one or more journeys, bought as one ticket or as several, or a stay; an activity and a car are named here and added to
   the contract when something can plan them), each for some of the trip's parties. The same
   model serves a party of one and several parties who gather, travel together, and
-  disperse. The Trip holds the parts below and a status, set by its operations: through ch 3
-  `new`, `planning`, `proposed`, `awaiting clarification`, or `approved` (The Trip's status,
-  below); the trip reference is no stored field: it
+  disperse. The Trip holds the parts below, and its status is computed from them and set by
+  no operation: through ch 3 `new`, `planning`, `proposed`, `awaiting clarification`, or
+  `approved` (The Trip's status, below); the trip reference is no stored field: it
   is a function of the trip's id (`01_system_overview.adoc`, Identifiers). Later chapters add
   the Traveler entities, the Reservation entities (kept on the item's record, several over
   time and at most one active: Open items and reserved items, below), the statuses
@@ -775,8 +784,8 @@ The Trip's parts:
 | `trip_id` (shown as the trip reference)
 | its own state
 | its status; its requirements revisions, in order, and the number of the one in force
-  (`requirements_revision`); one record per item; the count of the plan requests made,
-  which numbers each request; the count of the wishes read (`wishes_read`), which numbers each
+  (`requirements_revision`); one record per item, holding the event id of the plan request
+  awaited; the count of the wishes read (`wishes_read`), which numbers each
   wish's id; whether the Trip has planned again for lapsed offers
   since it last accepted a request of the customer; the proposals; the open question, asked and followed by
   no proposal or approval since; the accepted option and a copy of its picks
@@ -787,7 +796,9 @@ The Trip's parts:
 | one statement of the requirements with everything recorded about it: the requirements as
   stated; the time of the statement (`stated_at`); the customer's words given with the change stating
   it, where a change did (`reason`); the parties' words about their wishes said up to it, in
-  the order said (`said`: the first request's text, then each change's new words); the list of
+  the order said (`said`: the first request's text, then each change's new words, each kept
+  without the spaces at its ends by `open` and `change`, where the words enter, and words of
+  nothing but spaces not kept); the list of
   wishes read from those words (`wishes`); and
   the options rejected while this revision was in force, each with its fares (for every
   item, the supplier offer ids, the code, and the plan drawn on), the customer's reason, and
@@ -934,9 +945,9 @@ keep the trip consistent (the invariants) and each returning its events. The
 class depends on the event classes, the trip reference beside them in `travel_agency`, the
 pure functions of the component's own `requirements.py`, `timeline.py`, `checks.py` (the
 checks of a request), `combinations.py`, `pricing.py` (the one rule pricing a combination),
-and `catalogue.py` (what a proposing turn shows, as data), the composition of an item's preferences text in
-its `requests.py` (which reads the prompt file `item_wishes`, at the version chosen by
-`PROMPT_VERSION`), and the
+and `catalogue.py` (what a proposing turn shows, as data), the mapping of a wish to
+planning's `Wish` in its `requests.py` (the prompt file `item_wishes`, rendering the wishes,
+is the Planner's), and the
 library's `Refused`, and on nothing else: it never meets the store, the broker,
 the framework, or the LLM, which is what makes it testable as plain Python and what lets its
 operations be handed to an LLM as tools. The word aggregate names this pattern once, for readers
@@ -945,10 +956,12 @@ Trip's rules.
 
 The plumbing around the class is the activator's, not the agent's. The
 Booking agent declares its state beside its events,
-`state = eda.state(Trip, key="trip_id", created_by=[TripRequested])`,
+`state = eda.state(Trip, key="trip_id", key_for={PlanProposed: eda.attribute("subject")},
+created_by=[TripRequested])`,
 and the Plan beside it as a state created with the Trip, in the table `plans`. For every
 activation the activator asks the store whether the event was already handled,
-loads the Trip by the event's `trip_id`, hands it to the agent with the event, and, when the
+loads the Trip by its key as located for the event (`trip_id` in a booking request's data,
+the `subject` of a `planning.PlanProposed`), hands it to the agent with the event, and, when the
 agent has answered, commits the Trip with the version it loaded and the event's id, creates
 the plans staged by the activation in the same transaction, publishes,
 and acknowledges (`04_implementation_design.adoc`, The Agent Activator). An **activation** of the
@@ -1013,9 +1026,10 @@ Four rules hold for every activation:
 
 ==== The Trip's status
 
-The Trip's status is a stored field of the Trip, kept in its document like every other field
-(the store knows none of them, `04_implementation_design.adoc`), and read by `TripsView`, by
-the logs, and by later chapters.
+The Trip's status is computed from what the Trip holds and written into its document with
+the other fields (the store knows none of them, `04_implementation_design.adoc`), where
+`TripsView`, the logs, and later chapters read it. No operation assigns it, and a loaded
+Trip computes it again from the document's other fields.
 Through chapter 3 it takes five values.
 
 [cols="1,4", options="header"]
@@ -1046,8 +1060,8 @@ The status always equals this function of what the Trip holds, in this order of 
 number, never an equal content, so a change and a change back leave the trip reopened); else
 `planning` when any request is awaited; else
 `awaiting clarification` or `proposed` by the latest outcome for the requirements in force;
-else `new`. Every operation changing what the Trip holds sets the status accordingly, in the
-same commit (the column Status of the table below). The guards read what the Trip holds, and
+else `new`. The status follows from what an operation leaves, in the same commit (the column
+Status of the table below). The guards read what the Trip holds, and
 the status says the same more plainly: a selection or a rejection on an `approved` trip is
 refused, a change there is accepted and reopens the trip (Open items and reserved items,
 below), and a rejection is refused while the trip is `planning`. No status stands for a plan
@@ -1091,8 +1105,8 @@ it.
   participation, since no rule reads them. Items that do not touch are not checked against
   each other (Lining up the dates, below). A `written_by`, where the request
   states one, names a party of the request. A failed check: `booking.TripRequestRejected`, under
-  the customer's key. Otherwise the scoping turn where the request's `preferences` is not empty
-  (below), and then `booking.TripCreated`, carrying the list of wishes read (empty when the
+  the customer's key. Otherwise the scoping turn where the request's `preferences` holds more
+  than spaces (below), and then `booking.TripCreated`, carrying the list of wishes read (empty when the
   request states no words), together with the plan requests of every item, in the same
   activation.
 | Acts on a `new` Trip. Leaves `planning`, or `new` when the request is rejected.
@@ -1116,7 +1130,7 @@ it.
   read, plus one) and records the list on the requirements revision in force. It publishes
   nothing of its own: the activation's code composes `booking.TripCreated` with the list and
   goes on to `request_planning`.
-| Set by the calling operation.
+| As the calling operation leaves it.
 
 | `merge(added, changed, withdrawn)`
 | the model, on a change where the merge is due
@@ -1141,7 +1155,7 @@ it.
   no item is new or changed. Records the list on the requirements revision in force. It
   publishes nothing of its own: the activation's code composes `booking.TripChanged` with the
   list and goes on to `request_planning`.
-| Set by the calling operation.
+| As the calling operation leaves it.
 
 | `request_planning(plans, reason)`
 | `open`, `change`, `reject`, `approve` (a selection refused for expired offers), and
@@ -1157,21 +1171,19 @@ it.
   differs from the brief answered by its recorded plan, or when that plan holds a lapsed
   offer. So wherever nothing is awaited and nothing is asked, every item's recorded plan
   answers its brief in force, also after an approval stopped awaiting a request without a
-  new one, unless a new version of `item_wishes` has changed every brief since; `combine`
-  therefore applies this rule first and checks the plans only then. A rejection adds no item to these. The brief of an item is what is
+  new one; `combine` therefore applies this rule first and checks the plans only then. A rejection adds no item to these. The brief of an item is what is
   wanted, a stay always with its rooms (the number stated by the request, or, where it states
-  none, Booking's fallback of one room per party of the item); the people counted over its parties; its preferences text, composed by code from
-  the words of the wishes in force applying to it, then of the wishes judged across the
-  trip, a must or a nice to have carrying its label from `item_wishes.v1.md` after its words;
+  none, Booking's fallback of one room per party of the item); the people counted over its parties;
+  its wishes, as fields in planning's type (`Wish`: the words, the strength, and whether
+  judged on the item or across the whole), the wishes in force applying to it first, then
+  those judged across the trip;
   its price range, the two ends of the
   one budget covering that item and no other, each with its firmness, however that budget is
   written (on the item's number, on its kind, or on everything, where that takes in this
   item alone; a budget covering several items is part of no brief, and every budget is
   checked by the Booking agent's code on each option); and its date window. A linked stay's brief includes the range of days
   computed from its journeys (Lining up the dates, below), so a change widening a linked
-  journey's window plans the stay again. The brief holds its preferences text as rendered, so
-  a new version of the prompt file `item_wishes` changes every brief, and every item is
-  planned again at the next request for planning, `combine`'s included. `plans` are the plans recorded, read for
+  journey's window plans the stay again. `plans` are the plans recorded, read for
   the lapse of their offers; `reason`, given by the calling operation, goes on the request of
   an item planned again for its brief. Planning an item again here for a lapsed offer is the
   customer request's one re-plan for lapsed offers: it sets the Trip's mark, so `combine`
@@ -1197,8 +1209,7 @@ it.
   brief in force
 | none
 | First, the rule of `request_planning`: an item whose brief in force differs from the brief
-  answered by its plan is planned again (a new version of `item_wishes` changes every brief
-  with no request), and so is every item whose plan in hand holds a lapsed offer, where the
+  answered by its plan is planned again, and so is every item whose plan in hand holds a lapsed offer, where the
   Trip has not yet planned again for lapsed offers since it last accepted a request of the
   customer; nothing is combined yet. Otherwise every plan answers its brief, and (the one
   re-plan spent) a fare with a lapsed offer is left out where its item has a fare with none,
@@ -1329,7 +1340,7 @@ is not changed. Every kind of change is named:
 |===
 | Kind of change | The merge
 
-| New words (the change's `preferences` not empty)
+| New words (the change's `preferences` holding more than spaces)
 | due
 
 | An item new or changed, with at least one wish on items in force after code's steps
@@ -1598,14 +1609,14 @@ its own, and each model request holds the text built for it and no event's paylo
 `before_model_callback` replaces the activating event's content with the text of
 `scope_request(trip)`, `merge_request(trip)`, or `propose_request(trip)`, and keeps the turn's
 earlier calls and their results, so a refusal and its reason reach the model. Every word of
-instruction is in the prompt files (`scope.v1.md`, `merge.v1.md`, `propose.v1.md`,
-`item_wishes.v1.md`); the lines of items, wishes, and alternatives are values formatted by
+instruction is in the prompt files (`scope.v1.md`, `merge.v1.md`, `propose.v1.md`); the
+lines of items, wishes, and alternatives are values formatted by
 code.
 
 **Reading the wishes, and merging new words.** A request states the wishes as free text, with
 no format asked, and the Booking agent's model reads them once into the list. The scoping turn
 runs after code's checks and before `request_planning`, in the activation of a
-`booking.TripRequested` whose `preferences` is not empty. The model is sent the parties by
+`booking.TripRequested` whose `preferences` holds more than spaces. The model is sent the parties by
 number, name, and size, the items by number (kind, route or city, dates, the names of their
 parties), the party writing where the request names one (`written_by`), and the parties'
 text. The budgets are not sent, since a budget line in a trip's description was read as a
@@ -1622,14 +1633,14 @@ covers an item added later with no model request. How strong it is: `must` where
 state it as firm, `nice to have` where they place it below another wish or call it optional,
 and `important` for every other wish and every wish in doubt, since a wrong must loses the
 right candidate and a wrong liking loses nothing; words about how much a wish matters set its
-strength and are no wish of their own. Code then composes each item's preferences text from
-`item_wishes.v1.md`: the words of the wishes applying to this item, numbered, or the sentence
-that none applies; then, when there are any, the words of the wishes judged across the whole
-trip, numbered. The whole free text is not sent to the Planner, because a wish of one party
+strength and are no wish of their own. Code then maps each wish applying to this item, and
+then each wish judged across the whole trip, to planning's `Wish` (its words, its strength,
+and whether it is judged on the item or across the whole); the Planner renders them with its
+own template, `item_wishes.v1.md`. The whole free text is not sent to the Planner, because a wish of one party
 would then reach another party's flights. When the scoping turn ends with no accepted call,
 code records one wish holding the whole text, asked by every party, marked as judged across
-the trip, `important`: every plan request then carries the whole text under the second
-heading, the proposing turn reads the same, and the trip is still planned and proposed.
+the trip, `important`: every plan request then carries that one wish, judged across the
+whole, the proposing turn reads the same, and the trip is still planned and proposed.
 
 A change states the structure whole and, for the wishes, only what is new: new words
 (`preferences`), and the ids of wishes in force to withdraw (`withdrawn_wishes`), each stated
@@ -1651,11 +1662,12 @@ error (in measurement, a wish scoped to one flights item too many made the propo
 answer correctly for the wrong reading), and a wish given to the wrong party is dropped or
 kept wrongly when a party leaves; the evaluation is the guard, the proposing turn also reads
 the parties' own words, `booking.TripCreated` and `booking.TripChanged` publish the list as
-read, and each `planning.PlanRequested.preferences` in the audit record shows what was placed
-on its item. The plan request's text holds each wish's words, and a must or a nice to have
-carries its label from `item_wishes.v1.md` after them, so a strength changed with no new
-words for the wish, or set by words that are no wish of their own, reaches the Planner only
-through the label. And the proposing turn is shown every text said about the wishes, in
+read, and each `planning.PlanRequested.wishes` in the audit record shows what was placed on
+its item. The plan request holds each wish's words and its strength as fields, and the
+Planner renders a must or a nice to have with its label from `item_wishes.v1.md` after the
+words, so a strength changed with no new
+words for the wish, or set by words that are no wish of their own, reaches the Planner's
+model only through the label. And the proposing turn is shown every text said about the wishes, in
 order, beside the list in force: a wish since withdrawn, or of a party no longer on the trip, may still stand in those words,
 and the request says that the list is what is in force. And a merge ending with no accepted call
 leaves each wish where it was: an item whose parties changed may carry a wish of a party no
@@ -1973,8 +1985,7 @@ expiry is read on the offers of the open items alone.
   plan request per item; status `planning`.
 * `planning.PlanProposed`: `record_answer`; while other answers are awaited, nothing, and the
   status stays `planning`; an answer to no awaited request is ignored. Once no answer is
-  awaited, `combine`: a re-plan for lapsed offers, or for briefs changed by a new version of
-  `item_wishes` (status `planning`), or
+  awaited, `combine`: a re-plan for lapsed offers (status `planning`), or
   `booking.ProposalReady` at once (the shortcut: every item with exactly one alternative of
   exactly one fare; `proposed`),
   code's question
@@ -2002,15 +2013,16 @@ reservation fails with no backup, and after a rebooking is proposed.
 ==== The state and its schema
 
 The store keeps the Trip's state, saved as one JSON document: the class's fields serialised by the activator
-(`trip.model_dump()`) on the way out and rebuilt (`Trip.model_validate`) on the way in, with
+(`trip.model_dump()`) on the way out and rebuilt on the way in by the library's tolerant
+reading, which ignores a key unknown to the build reading it, with
 `schema_version` as one of the fields from chapter 3. As built through chapter 3 the fields
 are `schema_version`, `trip_id`, `customer_id`, `status`, the requirements by number with the number
 in force, each requirements revision with its `stated_at`, its `reason`, the words said up to it
 (`said`), its wishes as read (`wishes`), and the options rejected while it was in force (each with its fares' offer ids,
 codes, and plans, the customer's reason, and `rejected_at`; the revision is their one place, and no proposal marks its options as
 rejected), one record per item (the
-request awaited with its brief, and the plan recorded with the brief answered by it), the count
-of the plan requests made (a request's id is the trip's id and that count), the count of the
+request awaited, by the event id of the request, with its brief, and the plan recorded with
+the brief answered by it), the count of the
 wishes read (`wishes_read`; a wish's id is `w` and that count), the mark of a re-plan for
 lapsed offers, the proposals (each with the number of its requirements, `proposed_at`, its
 plans' request ids, its options with the codes of their fares, and its suggestions; a proposal's number is
@@ -2020,13 +2032,20 @@ accepted option (the proposal's number, the rank, and a copy of its picks). The 
 are not in the document: they are rows of `plans`. Within the book the state's shape changes by
 addition only: a later chapter adds its fields with defaults (reservations empty, macro-state
 absent, payment absent), so a row written by an earlier chapter loads unchanged. The rule
-is the one chapter 14 teaches for events: an additive
-change is a new optional field with a default, free at load; a breaking change bumps
+is the one chapter 14 teaches for events, in both halves (`04_implementation_design.adoc`,
+The Agent Activator, the catalog as code). The writer's half: an additive change is a new
+optional field with a default, free at load. The reader's half: a row holding a field unknown
+to the build reading it loads, the field ignored, so a replica of an earlier build committing
+such a row writes it back without that field, the residue of a tolerant reader. A breaking
+change bumps
 `schema_version` and adds an upcast function the activator applies before validating, a read-time
 migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
-so the activator has no upcast step. The one tightening, the patterns on the shared contracts'
-codes, refuses only values written before every producer wrote codes, so a volume written by an
-earlier build is started anew rather than upcast. The same holds for the `Customer`'s answered
+so the activator has no upcast step. Two tightenings are met by a fresh start instead, a
+volume written by an earlier build being started anew rather than upcast, with
+`schema_version` staying 1. The patterns on the shared contracts' codes refuse only values
+written before every producer wrote codes. The Trip's records of planning hold the event id of
+each request and a brief holding its wishes as fields, so a brief of an earlier build, holding
+no `wishes`, fails at load by that name. The same holds for the `Customer`'s answered
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
 derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
@@ -2127,8 +2146,9 @@ adapter's `IdempotencyStore` holds request keys, not a model.
 
 Scenario: the customer moves a trip one day later while the Planner is planning its items.
 Trip 42 has its first requirements in force (revision 1): item 1, a round trip, and item 2, a
-stay linked to both journeys. The Trip awaits plan requests `R1` (item 1, key `[42,1]`) and
-`R2` (item 2, key `[42,2]`), so its status is `planning`.
+stay linked to both journeys. The Trip awaits the plan requests `R1`, for item 1 under the key
+`[42,1]`, and `R2`, for item 2 under the key `[42,2]`, so its status is `planning`. `R1` to
+`R4` stand for the requests' event ids.
 
 1. **T1:** the customer's channel publishes `booking.TripChangeRequested(trip_id=42,
    requirements_revision=1, requirements=..., preferences="", withdrawn_wishes=[],
@@ -2139,13 +2159,14 @@ stay linked to both journeys. The Trip awaits plan requests `R1` (item 1, key `[
    pass `open`'s checks and become the second requirements, in force (revision 2). Dates alone changed and no words
    are new, so the merge is not due: no model is asked, and the wishes in force stand with
    their ids. Both briefs changed, so the activation
-   publishes `booking.TripChanged(requirements_revision=2)` together with
-   `planning.PlanRequested(request_id=R3, item=1)` and `planning.PlanRequested(request_id=R4,
-   item=2)`, all committed with the Trip and all with causation `booking.TripChangeRequested`.
+   publishes `booking.TripChanged(requirements_revision=2)` together with two
+   `planning.PlanRequested`, for items 1 and 2, their event ids `R3` and `R4`, under the keys
+   `[42,1]` and `[42,2]` (no `request_id` and no `item` in their data), all committed with the
+   Trip and all with causation `booking.TripChangeRequested`.
    The Trip now awaits `R3` and `R4`, and no longer `R1` and `R2`; its status stays `planning`.
-3. **T2:** the Planner, mid-activation on `R1` (key `[42,1]`), finishes and publishes
-   `planning.PlanProposed(request_id=R1)`; `R3` waits behind it under the same key and is
-   handled next. (From ch 7 a newer request for the same item supersedes the run in progress
+3. **T2:** the Planner, mid-activation on `R1` (key `[42,1]`), finishes and publishes a
+   `planning.PlanProposed` naming `R1` by its `causationid`; `R3` waits behind it under the
+   same key and is handled next. (From ch 7 a newer request for the same item supersedes the run in progress
    instead, and the Planner answers `R1` with `planning.PlanRequestSuperseded`.) `R2` and `R4`
    go the same way under key `[42,2]`, at the same time as item 1's.
 4. **The Trip:** the answer to `R1` is ignored by `record_answer`, since `R1` is no longer
@@ -2273,6 +2294,14 @@ Repeated in a few sentences in the ch 3 README:
   approval fixes nothing: after a change the customer chooses again, and an offer accepted
   before may have expired or changed its price. From ch 7 a reserved item is fixed, and it is
   changed only by cancelling its reservation, which arrives in ch 9.
+* **A child's age is the age at the end of the trip, also for an item ending earlier.**
+  Planning's child is aged at the end of the item, and Booking hands it the age held for the
+  trip, unchanged. A birthday after an item's end and up to the trip's end therefore plans
+  that item's child one year older than at the item's end.
+* **A plan is not addressed to its requester.** Every consumer of `planning.PlanProposed`
+  receives every plan. A plan whose `subject` names none of a consumer's states is a poison
+  pill there, and one naming a state by chance matches no awaited request, since event ids
+  are unique.
 
 Limits stated where they arise, above: a party's unlinked items are not checked against each
 other, and linking reads dates alone (Lining up the dates); past the build's limit, the

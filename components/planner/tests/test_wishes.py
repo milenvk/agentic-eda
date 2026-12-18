@@ -5,11 +5,13 @@ predicate and each order key against the schema. One not fitting is dropped and 
 never repaired.
 """
 
+import json
 from collections import Counter
 from dataclasses import replace
 from datetime import date
 
 import pytest
+from pydantic import ValidationError
 
 from planner.fields import EQUALITY, KINDS, OPS, Field, Schema, parse, show
 from planner.narrowing import band_words
@@ -193,10 +195,10 @@ def test_a_soft_requirement_keeps_its_text_and_importance_and_its_predicate_wher
                         "shortest_layover_minutes", ">=", ["60"], reading="an hour to change"
                     ),
                 ),
-                SoftText(text="a cheap ticket", importance="Normal", predicate=None),
+                SoftText(text="a cheap ticket", importance="normal", predicate=None),
                 SoftText(
                     text="not too late",
-                    importance="urgent",
+                    importance="low",
                     predicate=predicate("arrival", "<=", ["22:00"]),
                 ),
                 SoftText(text="", importance="low", predicate=None),
@@ -213,16 +215,28 @@ def test_a_soft_requirement_keeps_its_text_and_importance_and_its_predicate_wher
         60,
     )
     assert (cheap.importance, cheap.predicate) == ("normal", None)
-    # An importance not among high, normal, and low is read as normal; an invalid predicate
-    # leaves the requirement as text alone; an empty requirement is dropped. Each is counted.
-    assert (late.importance, late.predicate) == ("normal", None)
-    assert wishes.dropped == {
-        "soft unknown_importance": 1,
-        "soft unknown_field": 1,
-        "soft empty": 1,
-    }
-    # Of the three, only the predicate not fitting the schema is invalid.
+    # An invalid predicate leaves the requirement as text alone; an empty requirement is
+    # dropped. Each is counted.
+    assert (late.importance, late.predicate) == ("low", None)
+    assert wishes.dropped == {"soft unknown_field": 1, "soft empty": 1}
+    # Of the two, only the predicate not fitting the schema is invalid.
     assert wishes.invalid == 1
+
+
+@pytest.mark.parametrize("importance", ["urgent", "Normal", ""])
+def test_an_answer_with_an_importance_outside_high_normal_and_low_is_no_translation(importance):
+    answer = {
+        "hard": [],
+        "soft": [{"text": "nonstop if we can", "importance": importance, "predicate": None}],
+        "order": [],
+        "does_not_matter": [],
+    }
+
+    with pytest.raises(ValidationError, match="importance"):
+        Translation.model_validate_json(json.dumps(answer))
+    # The model is handed the set itself, so its typed answer can hold no other value.
+    soft = Translation.model_json_schema()["$defs"]["SoftText"]
+    assert soft["properties"]["importance"]["enum"] == ["high", "normal", "low"]
 
 
 def test_a_soft_requirement_with_no_text_takes_its_predicates_reading():
