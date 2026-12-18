@@ -657,9 +657,12 @@ name one. The mapping is the same from ch 1 to the end of the book, and the port
   activations in flight `stop_timeout` (30 seconds by default) to finish, commits the
   watermark, and only then leaves the group, so finished work is not replayed on restart; the
   compose files give the component `stop_grace_period: 45s` so Docker's own 10-second kill
-  does not cut the drain short. Independently of the drain, the activator runs an
-  activation's commit and publish to their end once the commit has started, holding the
-  cancellation until the publish is out (The Agent Activator, below).
+  does not cut the drain short. The web server's shutdown cancels the loop of a component
+  hosted in a web app (`delivering`, below), and a plain entry point runs its main coroutine
+  through `agentic_eda.delivery.run`, which turns SIGTERM into the cancellation and ends the
+  process with exit code 0 once the drain is done. Independently of the drain, the activator
+  runs an activation's commit and publish to their end once the commit has started, holding
+  the cancellation until the publish is out (The Agent Activator, below).
 * The delivery loop never stops silently. Two rules give that. First, a
   commit refused because the group has rebalanced (`CommitFailedError` or `IllegalStateError`
   from the client, in the loop's own commit and in the revocation callback) is a rebalance

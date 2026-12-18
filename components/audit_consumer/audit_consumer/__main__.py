@@ -1,10 +1,9 @@
 """Runs the Audit Consumer against the configured broker."""
 
-import asyncio
 import functools
 import os
 
-from agentic_eda import console
+from agentic_eda import console, delivery
 from agentic_eda.connect import event_broker
 from travel_agency import event_types
 
@@ -65,4 +64,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    delivery.run(main())

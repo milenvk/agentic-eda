@@ -1,9 +1,8 @@
 """Runs the Planner agent against the configured broker."""
 
-import asyncio
 import functools
 
-from agentic_eda import console
+from agentic_eda import console, delivery
 from agentic_eda.connect import event_broker
 from travel_agency.event_types import PLAN_REQUESTED
 
@@ -18,4 +17,4 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    delivery.run(main())
