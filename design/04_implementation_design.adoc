@@ -2504,6 +2504,88 @@ five items, with the answers fixed in code before any run):
     exposed at most to quotes of four words or fewer.
 *** The search before a freeze reads each refusal sentence's words outside its slots, so a run
     of five words across a slot, depending on the value filled in, is not searched.
+* *Planning by its envelope* (2026-12-17, Claude Haiku 5.5, with `LLM_REASONING_EFFORT` unset).
+  Three commits, measured on one day. 45fb62d is the Planner before the change. At b1fee5c a
+  plan request and its plan name no trip, no item, and no request id in their data: a planning
+  event's trip is its `subject`, the request answered by a plan its `causationid`, and its order
+  a `partitionkey` stated by the requester and echoed by the Planner; each planning event
+  refuses an undeclared field where built; and the Planner renders a request's wishes from its
+  own template. For the model, the first lines of the four prompts name one item in place of one
+  item of a trip, the translation prompts lose their lines on what was known of the trip, and
+  the wishes judged on more than one item are said to be judged across several items together,
+  not across the whole trip. At 2446901 the evaluation records the step losing a right answer as
+  a member of a closed set (ff8bb25), and the translation's answer holds a soft requirement's
+  importance to high, normal, or low: the schema handed to the model names the three values, and
+  an answer holding another is refused whole and takes the path of any unreadable translation,
+  the plan's note saying that the wishes were not weighed.
+** *The Planner's evaluation* (`components/planner/evals`, the 37 cases and the six, three runs
+   a case, 129 runs a commit; 2446901 run twice). The limit fixed before the runs is that of
+   2026-12-11: first place on the 37 cases at most 3 of 111 runs lower, and the six in the first
+   ten at most 2 of 18 lower; b1fee5c read against 45fb62d, 2446901 against b1fee5c, and 2446901
+   against 45fb62d reported. The right answer first, in the first ten, and in the plan, on the
+   37 cases and on the six, and the cost of the 129 runs:
+*** 45fb62d: 99, 111, and 111 of 111; 4, 17, and 18 of 18; 0.34 USD.
+*** b1fee5c: 103, 111, and 111; 4, 16, and 18; 0.34 USD.
+*** 2446901, the first run: 98, 110, and 111; 3, 17, and 18; 0.34 USD. The second run: 99, 111,
+    and 111; 3, 17, and 18; 0.33 USD.
+*** In all four runs of the evaluation: no model call failed, no translation failed, no answer
+    was invalid, and every first place lost was lost in the ranking's order; two model calls an
+    item, a median of 19 rows ranked on the 37 cases, and about 13,600 input and 2,400 to 2,500
+    output tokens and 12.6 to 14.2 seconds an item.
+*** The verdict. b1fee5c holds against 45fb62d: 4 runs more first on the 37 cases, and the six
+    in the first ten 1 lower. 2446901 is 5 and 4 runs below b1fee5c's one run on the 37 cases,
+    past the limit, and 1 below 45fb62d and equal to it over its two runs, the six in the first
+    ten 17 of 18 in both, as at 45fb62d. So 45fb62d's 99 and 2446901's 98 and 99 lie within one
+    run of each other, and b1fee5c's 103 lies above all three. The change of 2446901 reaches the
+    model through the three values named in the answer's schema, the only values in the answers
+    of every commit, and its refusal of any other value refused no answer: no plan's note said
+    the wishes were not weighed, in the 258 runs of 2446901 or in the 81 plans of Booking's
+    evaluation below. Read as one high sample of b1fee5c, the change holds.
+** *Booking's plans, made again by the changed Planner* (fa55397, where the Planner and Booking
+   are equal to 2446901 but for one line of a docstring): 194 plan requests, 81 planned and 113
+   reusing a plan, none failed, each plan from two model calls; 931,143 input and 205,679 output
+   tokens, 1,046 seconds, and 0.20 USD (182 requests, 74 planned, and about 0.18 USD on
+   2026-12-12).
+** *Booking's evaluation at fa55397 on those plans*, read against the limits of 2026-12-13/14 as
+   one arm's (no more than 2 fewer than 36 and 25, the arm as changed): the first option right
+   in 36 of 36 runs of the base and hard cases (at least 34); who asks a wish and its strength
+   right in 20 of 20 base runs judged (at least five in six), 4 of 24 not judged; the first
+   readings right by all three verdicts in 16 of 18 runs (at least 15), who asks right in all
+   18, the two misses a strength in owners-6; the merges 27 of 27 (at least 22); after a party
+   leaving or a wish withdrawn, 6 of 6 runs right and none with an option naming a wish no
+   longer in force (at most 1). Reported with no limit: the scope right by the strict judge in
+   20 of 24; no first option giving up a must kept by some valid combination, in 87 runs with a
+   proposal. The reopened and lapsed cases: the first option right in 20 of 30 runs, below the
+   limit of 23 (reopened-4 and reopened-5 0 of 3, lapsed-1 1 of 3, lapsed-2 and lapsed-3 2 of 3,
+   the others 3 of 3). The evaluation cost 0.79 USD.
+** *Booking at fa55397 on the earlier plans.* The entries of 2026-12-12 and 2026-12-13/14 judged
+   Booking on one sample of plans, made on 2026-12-12 and kept, with the plans of the new cases
+   added for the entry of 2026-12-13/14; the plans above are another sample, since the Planner's
+   ranking varies from run to run. The 197 earlier plans, converted to the commit's shape of a
+   plan and read by its own code with their content equal, were given to Booking at fa55397 for
+   the reopened and lapsed cases, three runs each: the first option right in 24 of 30, within
+   the limit (reopened-4 and lapsed-1 2 of 3, lapsed-2 and lapsed-3 1 of 3, the others 3 of 3),
+   for 0.26 USD. Booking's proposing prompt is equal byte for byte at 5ddb76c and at fa55397. So
+   the 20 of 30 is the new plans', and the 24 of 30 is Booking's at the commit.
+*** The cause, in reopened-4 (the earlier choice over a budget of 3,800 USD). A case's earlier
+    pick is the first alternative in its plan's order to meet the case's description. In the
+    Lisbon hotel's new plan a cheaper hotel comes first, so the earlier trip totals 4,276.07 USD
+    in place of 4,799.37, and the cut to the budget falls from 999 to 476. An option keeping
+    both hotels, with the Lisbon hotel at a lower rate and one party's ticket at a cheaper fare
+    on the same flights, now fits (3,771.85), and the model took it in all three runs over the
+    right first option, one hotel replaced and everything else kept: two runs met 6 of the
+    case's 8 checks and the third 5. The proposing prompt's two rules for an earlier choice,
+    each pick replaced by the alternative closest to it, and only the picks that must be
+    replaced replaced, were never in conflict on the earlier plans and pull against each other
+    on the new one. It is an open finding of the proposing prompt, not fixed by this change; and
+    a reopened case depends on its plans, so plans made again change the case.
+** *Chapter 1's minimal Planner* (b1fee5c, its prompt's first sentence planning one item with no
+   trip named; `components/planner_minimal` and `chapters/ch01` equal at fa55397). One live run
+   of the demo on Claude Haiku 5.5: the Planner's model answered in 11.6 seconds, the Planner
+   published a plan of one alternative naming the request, and the demo received the reply,
+   printed its success line, and exited 0. The Planner's log held Kafka's reports of a fresh
+   start (a topic not yet in the cluster's metadata, a group coordinator not yet available) and
+   no other error.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
