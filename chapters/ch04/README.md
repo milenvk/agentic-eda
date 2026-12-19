@@ -178,8 +178,13 @@ docker compose --profile demo up -d --build --force-recreate demo
 
 Observe in the watch terminal. What every run shows:
 
-1. `demo-1` prints `the customer's model is ...` with the model's name, then `Anna writes:` and
-   her request, in words written by her model from the goal.
+1. `demo-1` prints `the customer's model is ...` with the model's name, the act's line naming
+   its end and its limits, then `Anna writes:` and her request, in words written by her model
+   from the goal. Each time her model calls `wait`, `demo-1` prints `Anna waits.`, and after
+   each 30 seconds with nothing new, `Still waiting...`. Where an answer calls neither tool alone,
+   the model is asked once more, under the line `The customer's model gave no single call of
+   send or wait: asked once more.`, and a second such answer is taken as waiting. The line is
+   routine, printed in some runs on the book's default model too.
 2. `front-desk-1` receives `customer.ChatCustomerSent`, keyed by Anna's customer id, and its
    first activation stores the message with no model and publishes
    `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
@@ -195,11 +200,31 @@ Observe in the watch terminal. What every run shows:
    the record of what was sent: the parties, each item with its places, dates and rooms, and the
    budgets, each value filled by code marked as arranged by the agency, and each party's name
    quoted.
-   `demo-1` prints the request's card, then its parties, Anna's words as sent and the
-   party writing them, and the model's words under `The front desk writes:`, every line of
-   them indented. Under them, at the start of the line, stand the label `The requests sent:`
-   and the marker `[Sent to the booking desk: a request for a new trip]`, then the record of
-   what was sent under `The agency's record:`. The script writes the
+   `demo-1` prints the request's card with its parties, Anna's words as sent and the party
+   writing them under it (`The request holds 1 party: Anna.` and `The customer's words, written
+   by Anna: ...`), and the model's words under `The front desk writes:`, every line of them
+   indented, the card and the words in either order. Under the words, at the start of the line,
+   stand the label `The requests sent:` and the marker `[Sent to the booking desk: a request
+   for a new trip]`, then the record of what was sent under `The agency's record:`. In one run
+   the record read as follows; the airports follow Anna's words (`JFK` where she names one),
+   and the dates the day of the run:
+
+   ```text
+   The agency's record:
+     The new trip, as sent to the booking desk:
+     Party 1. Adults: 1; children: none; infants held on a lap: none
+     As named in the request: Anna
+     For party 1: item 1 (flights from NYC to LIS on 16 May 2027, then from LIS to NYC on 23 May 2027)
+     For party 1: item 2 (a stay in LIS from 17 May 2027 to 23 May 2027)
+     Rooms: 1
+     Budget covering the whole trip
+     Highest total: 2,500.00 USD (a guide)
+     Your wishes: passed on in your own words
+   ```
+
+   Each party's name stands after `As named in the request:`, and Anna's hedge ("about",
+   "roughly") makes her limit a liking, shown as `(a guide)`. Anna's message states her one
+   room, so no value of this record is marked as arranged by the agency. The script writes the
    marker from the entry's fields, as the chat page does, and hands the entry to the customer's
    model in the same form. Only the script writes at the start of a line, so words of the model
    copying a marker stand indented, as words. Of the model's words and a record's text, the
@@ -215,16 +240,24 @@ Observe in the watch terminal. What every run shows:
    after `From the booking desk:`, while an item's city and airports, held by the contract to
    their codes, stand in code's own line. `demo-1` prints the record under
    `The agency's record:`, chosen by the entry's kind and never by its words, and the list of
-   wishes under the card of `booking.TripCreated`.
+   wishes under the card of `booking.TripCreated`, after `The wishes as booking read them:`.
 4. `planner-1` plans the items, `booking-agent-1` proposes, and the Front Desk tells
    `booking.ProposalReady`: each option with its picks under their items' numbers, its total,
-   the wishes not met, and any soft limit passed, under the proposal's reference. The codes
+   the wishes not met, and any soft limit passed, under the proposal's reference, and the
+   Booking agent's suggestions under `Suggestions:`, where it makes any. The codes
    and the values of a supplier's offer (a hotel, a city, an airport, a flight, a room, a rate
    plan and its terms, each amount's currency) stand in code's own lines; an option's label and
    rationale stand on lines of their own, after `From the booking desk:`. The answers of the
    two items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
-   state`: chapter 3's version check, taught in chapter 5.
+   state`: chapter 3's version check, taught in chapter 5. `front-desk-1` logs the same for
+   `customer.ChatCustomerReceived` where a fact of booking (a new trip, an approval) is told
+   while a turn of Anna's runs, and the turn runs again on the committed state.
+   `booking-agent-1` may also log `agentic_eda.adk: the LLM's call of present was refused:
+   option 1: the dates do not line up: stay 3 checks in on ...`: the Booking agent's model
+   proposed an option whose stay does not begin on the night of its flight's arrival, the
+   agent's code refused it with the reason, and the model proposes again in the same turn. The
+   proposal the Front Desk tells is the one the code accepted.
 5. Anna names an option of the proposal. The model calls `propose_selection`, and code stores a
    record of the choice awaiting, restating the option, with the sentence `Answer yes in your
    next message to pass this choice on to the booking desk`, before the model's words, and
@@ -234,18 +267,33 @@ Observe in the watch terminal. What every run shows:
 6. Anna answers yes in a message of its own. The model calls `confirm_selection`, and the
    tool's code finds the pending selection's record stored before Anna's message and stages
    `booking.OptionSelectionRequested`, told in a record (`Passed on to the booking desk: your
-   choice of option ...`) before the model's words.
-   `booking-agent-1`
-   answers `booking.ItineraryApproved`, the Front Desk tells it (`Your selection is recorded`),
-   and `demo-1` prints a green ✔ with the seconds and the messages of the run.
+   choice of option ...`) before the model's words. `booking-agent-1` answers
+   `booking.ItineraryApproved`, and the Front Desk tells it in a record (`Your selection is
+   recorded: option 1 of proposal SGS8YK-1. Nothing is reserved yet.`), its card printed where
+   it arrives before the act ends. `demo-1` prints a green ✔ and the counts of the run, here
+   from one run:
+
+   ```text
+   ✔ booking.ItineraryApproved arrived for SGS8YK-1: the act ends here, decided by code.
+     4 messages sent in 45 seconds; for the trip of this run, 2 plan requests and 1 proposal.
+     the customer's model: 7 calls, 20,316 input and 743 output tokens, about 0.24 cents.
+   ```
+
+   The record of the choice awaiting and the front desk's words both ask for a yes, and the
+   script may hand Anna's model the record before the words arrive, so Anna may write `Yes`
+   twice, as in each of the five runs measured: the second is answered by a turn finding the
+   choice passed on already.
 
 What differs from run to run: Anna's wording; whether the Front Desk asks a question before
 the request, such as the budget, where Anna's first message leaves it out (a room for one adult
-is never asked about); the wishes as the Booking agent read them, shown in
-the message of the new trip, since a different model may give a wish another strength or
-another place; the options and their prices; and the option chosen. The message of the new
-trip shows the customer the reading of the wishes, and one sentence of the customer corrects
-it.
+is never asked about), or, on a later run of the act, whether a request matching a trip of an
+earlier run is meant as a new trip (`I can see that this request matches trips you already
+have, so I haven't sent it yet:`), answered by one more message of Anna's; the wishes as the
+Booking agent read them, shown in the message of the new trip, since a model may give a wish
+another strength from one run to the next (`w1 (important)` in place of `w1 (nice to have)`)
+or another place; the options and their prices; the option chosen; and the seconds, the
+messages and the customer's tokens in the counts. The message of the new trip shows the
+customer the reading of the wishes, and one sentence of the customer corrects it.
 
 ## Act 2: two parties and a journey that may move a day
 
@@ -261,19 +309,35 @@ docker compose --profile demo up -d --build --force-recreate demo-parties
 
 Observe in the watch terminal, after the request as in Act 1:
 
-1. `demo-parties-1` prints the request's parties: two parties, Anna and David. The Front Desk's
-   tools state who comes in the request's own terms, whatever the customer's word for them,
-   while Anna's words about the wishes go to the Booking agent as she wrote them, and
-   `written_by` names her party.
+1. `demo-parties-1` prints the request's parties: `The request holds 2 parties: Anna, David
+   Chen.` The Front Desk's tools state who comes in the request's own terms, whatever the
+   customer's word for them, while Anna's words about the wishes go to the Booking agent as she
+   wrote them, and `written_by` names her party (`The customer's words, written by Anna: ...`).
 2. The request holds David's flights with a window of one day each way on his journey to
-   Lisbon. The Booking agent asks the Planner for the stay over the range of check-in days
-   allowed by the window, and the proposal may hold an option flying David on another day of
-   his window, the stay checking in with the earliest first night of its parties.
+   Lisbon, shown in the record of what was sent under his item, `For party 2: item 2`, as
+   `Journey 1 may leave up to 1 day earlier and up to 1 day later`. The Booking agent asks the
+   Planner for the stay over the range of check-in days allowed by the window, and the
+   proposal may hold an option flying David on another day of his window, the stay checking
+   in with the earliest first night of its parties.
 3. The message of the new trip lists the wishes as read. On a careful reading, the aisle seat
-   is asked by Anna on her own flights, and the view of the river by both on the stay.
-   `demo-parties-1` prints a green ✔ at the first proposal.
+   is asked by Anna on her own flights, and the view of the river by both on the stay, as in
+   one run:
 
-What differs from run to run is as in Act 1, and the days of the proposal's options.
+   ```text
+     The wishes as booking read them:
+       w1 (important), asked by Anna, for item 1: I'd like an aisle seat on my flights.
+       w2 (must), asked by Anna and David Chen, for item 3: Hotel with a view of the river.
+   ```
+
+   Where Anna asks the aisle seat for both (`An aisle seat on our own flights, please.`), it is
+   read on both flights items, as asked by both. `demo-parties-1` prints a green ✔ at the first
+   proposal (`✔ booking.ProposalReady arrived for LEFJQ6-1: the act ends here, decided by
+   code.`) and the counts of the run.
+
+What differs from run to run is as in Act 1, and the days of the proposal's options. Anna's
+model may also write once more after the record of what was sent, to check that the window is
+David's alone (`Thanks. One check: the one-day flexibility is for David's flight only. ...`),
+and the Front Desk answers that the trip already holds it so: one message more.
 
 ## Act 3: a message delivered twice
 
@@ -368,13 +432,14 @@ every combination, and the Booking agent asks a question in place of proposing.
 
 ## What it costs and how long it takes
 
-Measured on Claude Haiku 5.5 on 2026-12-17, in the Front Desk's evaluation (231 runs and 54
-probe runs, one turn a run): a turn of its 231 runs took 2.3 model requests, about 51,600
-input and 910 output tokens, 5.4 seconds, and 0.56 cents. Booking's turns and the Planner cost
+Measured on Claude Haiku 5.5 on 2026-12-19, in the Front Desk's evaluation (309 runs and 66
+probe runs, one turn a run, or two where the first asked and the customer answered): a run of
+its 309 took 2.4 model requests, about 63,400 input and 1,300 output tokens, 6.2 seconds, and
+0.70 cents. Booking's turns and the Planner cost
 as in chapter 3: a trip's scoping and proposing turns together about 0.8 cents, and the Planner
-about a quarter of a cent an item. On 2026-12-17, five runs of each conversational act on that
-model: Act 1 reached its end in 5 of 5 runs, in 45 seconds and 5 messages at the median, about
-4.39 cents a run; Act 2 in 5 of 5 runs, in 58 seconds and 2 messages at the median, about 2.79
+about a quarter of a cent an item. On 2026-12-19, five runs of each conversational act on that
+model: Act 1 reached its end in 5 of 5 runs, in 49 seconds and 4 messages at the median, about
+4.43 cents a run; Act 2 in 5 of 5 runs, in 65 seconds and 2 messages at the median, about 3.12
 cents a run, the customer's own model calls among them.
 The cents of a run are an estimate from the measured cost of each turn. The Front Desk's model
 hands the provider's token count of each request to PydanticAI, which sums them over the turn,

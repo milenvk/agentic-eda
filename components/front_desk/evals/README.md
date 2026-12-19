@@ -546,20 +546,21 @@ first.
 
 ## What a run costs
 
-These figures are of the 77 cases, measured before groups V and J were added. Measured on 17
-December 2026,
-on the prompt, the tools, and the refusal sentences shipped that day,
-on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and
-0.50 USD a million output tokens. A turn of the 77 cases took 2.3 requests (1 to 5), each of
-60,712 to 78,374 bytes, the prompt and the twelve tool schemas among them: 51,631 input and 906
-output tokens, 5.4 seconds, and about 0.56 cents. The 231 runs cost 1.30 USD; with the 54 runs of
-the blind cases and the 21 runs of the whole conversations, 2.11 USD for 306 runs, in about 34
-minutes.
+These figures are of the 103 cases, measured on 19 December 2026 on the prompt, the tools, and
+the refusal sentences shipped that day, on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at
+0.10 USD a million input tokens and 0.50 USD a million output tokens. A run of the 103 cases (one
+turn, or two where the first asked and the customer's answer was played) took 2.4 requests (1 to
+7), each holding the prompt and the twelve tool schemas: 63,436 input and 1,304 output tokens, 6.2
+seconds, and about 0.70 cents. The 309 runs cost 2.16 USD; with the 66 runs of the blind cases
+(0.40 USD) and the 18 runs of the whole conversations (0.51 USD), 3.07 USD for 393 runs. A run of
+the blind cases took 2.3 requests, 54,630 input and 1,054 output tokens, and about 0.60 cents; a
+turn of the whole conversations 2.2 requests, 57,069 input and 967 output tokens, and about 0.62
+cents. The slowest request took 11.8 seconds.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
 then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of
-16,000 tokens a request. A measured turn used 2,891 output tokens at the most. The earlier turns of
-a script run on the scripted model and cost nothing. A turn's tokens are the usage of its run, as
+16,000 tokens a request. The earlier turns of a script run on the scripted model and cost
+nothing. A turn's tokens are the usage of its run, as
 the Front Desk's model passes on the provider's count of each request. A request answered with no
 usage stops the evaluation, its record written, since its cost would read as zero. A turn at the
 limit of ten requests is priced from the usage of its ten requests, as any turn is, and a turn

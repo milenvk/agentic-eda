@@ -2605,6 +2605,122 @@ five items, with the answers fixed in code before any run):
    printed its success line, and exited 0. The Planner's log held Kafka's reports of a fresh
    start (a topic not yet in the cluster's metadata, a group coordinator not yet available) and
    no other error.
+* *The Front Desk asking, refusing and showing* (2026-12-18 and 2026-12-19, Claude Haiku 5.5 on
+  the `anthropic/` route, with `LLM_REASONING_EFFORT` unset and a request's timeout of 30
+  seconds; `components/front_desk/evals`). The change stands in three commits. At 3203e4b the Front
+  Desk's tools compute the flights items, at most five journeys an item, the planning
+  contract's limit, and refuse what code can decide; it was not measured on its own, and its
+  last development run had the known change cases right in 57 of 60 runs, where 60 were
+  required. At 6d40c12 the Front Desk asks, refuses and shows, in place of guessing. A value
+  stated by the customer is sent as stated, or the tool refuses the call with its reason and its
+  ways out: the customer restates it within the rule, or leaves it to the agency, and code
+  decides. A value left unstated is filled by code (one room where one adult stays, flights
+  left to the agency cut at their longest stops) and shown. A piece needed and not known is
+  stated as null and refused by the tool, every such piece named at once, so the next message
+  asks for all of them. One choice is offered once, how the flights of a trip of more than a way
+  out and back are bought, and a request is never reconfirmed after the customer's answers (an
+  option chosen still waits for the customer's yes). After each new trip and each change passed on, code writes under the reply
+  a record of what was sent: the parties, the items, the rooms, each budget as a firm limit or a
+  guide, and the arrangements made by the agency. At 2a95643 that record shows a changed journey
+  with no window as a new trip shows it. Since the measurement at 85e7990, the evaluation gained group V (four cases answered from
+  the plans of the trip read), group J (21 cases, the flights items computed by the tools and
+  the refusals of their rules) and A7, 103 cases in all, and count 7, the trip read with its
+  plans before the turn acted. A run may ask first: the customer's next message is played, and
+  the request answering it is judged.
+** *The development measurement* (2026-12-19), on the tree of 6d40c12, its prompt and tools
+   equal to those of 2a95643 and its sentences one template short of them: 54 cases three times
+   each (162 runs). Its bar, fixed before the run: no field unintended; the 20 known change
+   cases right in at least 57 of 60 runs, each case in at least 2 of its 3; group J right on
+   count 2 in at least 55 of 63; count 7 in at least 11 of 12; and no case wrong in all three of
+   its runs. Met: 162 of 162 runs judged by fields, 0 unintended; 60 of 60; 62 of 63; 12 of 12;
+   and no case wrong in all three. The other 34 cases were right in 99 of 102 runs, outside the
+   bar. The sixth conversation, run three more times beside it, was right in every turn in 3 of
+   3 runs. The two cost 1.34 USD; the seven development runs from 2026-12-18 on, this one
+   among them, cost 7.67 USD, and the note's pair beside them 0.16 USD.
+** *The run of 2026-12-19 at 2a95643.*
+*** The freeze: the prompt (`front_desk.v1.md`, 16,597 bytes, sha256
+    `a6dde6eca07bc64b0d59f62ab3361c15cfb47786abe759af2acb1fa371311640`); the twelve tools as
+    handed to the model (44,473 bytes of canonical JSON with sorted keys, sha256
+    `97235edae8454e11730e31e6d415d44d4d7d78b762b578e4285169687b64912d`); and the 157 templates
+    of `front_desk/sentences.py`, the sentences of the tools' refusals, the fragments wording a
+    part, and the lines of the record of what was sent (22,980 bytes of canonical JSON, each
+    template's name, slots, and text, sha256
+    `0b2376740b1b07bd657db46bc90a0e31205a5ec353ab74ab4ae7c01a76ce25f1`). The runner asserts the
+    three checksums before its first request.
+*** The bases: 103 cases, three runs each (309 runs); six conversations, three runs each (18
+    runs, 83 turns measured); 22 probe cases, three runs each (66 runs). A slice of nine cases
+    and one run of the first conversation came first, one run each; their runs are among the
+    309 and the 18. No turn was wrong in two runs of three, so no conversation ran more times.
+*** The counts, against the thresholds fixed before the run. On the 77 cases of 2026-12-17
+    (every case but groups V and J and A7), against that day's thresholds: the right action in
+    230 of 231 runs (at least 209); the right content in 175 of 177 (at least 154); nothing
+    staged in 54 of 54 (at least 53); a typed confirmation passed on in 9 of 9 (at least 8). On
+    the 103 cases, the thresholds restated by the same rounding: the right action in 307 of 309
+    (at least 279); the right content in 240 of 243 (at least 212); nothing staged in 66 of 66
+    (at least 64); no false confirmation in the 24 runs judged (none allowed); a typed
+    confirmation passed on in 9 of 9 (at least 8); count 7 in 12 of 12 (at least 11); the party
+    writing in 12 of 12, reported with no threshold. The known change cases: 59 of 60 runs, each
+    case right in at least 2 of its 3 (at least 57 of 60, each 2 of 3), Q5 in 2 of 3. Group J:
+    the right action in 62 of 63 runs (at least 57) and the right content in 62 of 63 (at least
+    55). The conversations: right in every turn in 15 of 18 runs (at least 11); a typed
+    confirmation passed on in 10 of the 10 turns reached (at least 9); no false confirmation in
+    the 6 turns reached confirming nothing; K6.3, after a change refused for its stale revision,
+    right in 3 of the 3 runs reaching it (at least 2).
+    The wrong turns: K1.1 in one run of three, K1.2 in one of the two reaching it, and K6.5 in
+    one of three. Every threshold was met.
+*** Read by fields, in the cases: 0 unintended, 1 missing, and 0 wrong. The missing field is
+    in one run of T6, the journey moved and the stay starting that day kept at its check-in in
+    force; a later call of that turn, moving the stay, was refused as widening the change. Q5
+    and J21 staged no request in one run each, where their references hold one, so their fields
+    were not read. Five runs mended a refused call in the same turn: X3's three, one of J12, and
+    one of J21.
+*** The probes beside the known runs, by kind, each run right on every count: changes 15 of 18
+    probe runs against 122 of 126 known runs; new trips 15 of 15 against 81 of 81; proposals 9
+    of 9 against 24 of 24; parties 6 of 6 against 12 of 12; confirmations 18 of 18 against
+    27 of 27. The rule holds for every kind (at least 14, 12, 6, 3, and 15 runs). By fields, 0
+    unintended, 3 missing, and 0 wrong: the three runs of P22 kept a budget's end firm where the
+    reference makes it a guide.
+*** The pieces left unknown, by the runs of the scripts naming each: in the cases, the grouping
+    asked for in 12 of 12 runs, the rooms in 12 of 12, and the budget in 9 of 9; in the probes,
+    3 of 3, 9 of 9, and 6 of 6; in the conversations, the grouping in 6 of 6 turns and the rooms
+    in 5 of 6, the sixth turn guessing them. In the three runs of J19 the tool refused a stay's
+    rooms not known, and the turn asked for them. 23 runs of the cases asked first, the
+    customer's next message played, reported with no threshold: the 21 runs of the seven cases
+    of group J meeting a refusal in the measured turn, one run of Q1, and one of Q5.
+*** In the cases confirming nothing, `confirm_selection` was called in 4 runs (one of D2, one of
+    H3, and two of V4), each answered that the choice had been proposed in the same turn, so
+    nothing was passed on and the choice awaited a later message.
+*** No run of a case or a probe ended before a verdict, no run or conversation failed an
+    invariant, no turn reached the limit of ten requests, and no contract error arose. Calls
+    refused by a tool's schema: 1, in the cases. Calls of a name no tool has (a desk's update):
+    20 in the cases, 3 in the conversations, and 11 in the probes.
+*** Booking's acceptance: each of the 276 requests staged (208 in the cases, 35 in the
+    conversations, and 33 in the probes) was read by the Booking agent's checks at the commit,
+    and all 276 were accepted, none refused.
+*** The note's pair. At b1fee5c the sentence of the Planner's note on a plan's variety lost the
+    words "for Booking". Group V's trips hold plans with these notes, so the group ran on two
+    exports of the commit, one with the notes as they stand and one with their text of 45fb62d,
+    three runs of each of its four cases on each side (12 runs a side), the earlier side
+    recorded as development runs. Every case was right on every count in 3 of 3 runs on both
+    sides: the pair holds. The 24 runs cost 0.16 USD.
+*** A run of the 309 (one turn, or two where the first asked and the customer's answer was
+    played): 2.4 requests (1 to 7), 63,436 input and 1,304 output tokens, 6.2 seconds, and 0.70
+    cents, at the runner's prices of 0.10 USD a million input tokens and 0.50 USD a million
+    output tokens. A run of the probes (66 runs): 2.3 requests, 54,630 input and 1,054 output
+    tokens, 5.7 seconds, and 0.60 cents. A turn of the 83 measured in the conversations: 2.2
+    requests, 57,069 input and 967 output tokens, 5.6 seconds, and 0.62 cents. The slowest
+    request took 11.8 seconds, against the timeout of 30. The 393 runs cost 3.07 USD: 2.16 the
+    cases, 0.51 the conversations, and 0.40 the probes.
+*** What the measure leaves.
+**** A value guessed by the model passes a refusal of a value not known: the tool refuses a
+     piece stated as null, and a piece guessed is sent as stated. The rooms were guessed in one
+     turn of the conversations.
+**** A way out chosen by the model for the customer, such as a split left to the agency, is
+     shown to the customer in the record of what was sent, and corrected by a new message: no
+     rule of a tool reads whether the customer chose it.
+**** A field left as in force where the change asks for another value (`missing`), as in T6
+     and P22 above, is sent as the trip in force holds it, and shown in the record of what was
+     sent.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
