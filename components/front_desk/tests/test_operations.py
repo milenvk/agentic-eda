@@ -84,12 +84,12 @@ def with_of(part: dict) -> dict:
 
 def stay_entry(**more) -> dict:
     return {"parties": [1, 2], "city": "LIS", "check_in": d(20).isoformat(),
-            "check_out": d(22).isoformat(), **more}  # fmt: skip
+            "check_out": d(22).isoformat(), "rooms": 2, **more}  # fmt: skip
 
 
 def flights_entry(**more) -> dict:
     journey = {"origin": "LIS", "destination": "OPO", "departure_date": d(20).isoformat()}
-    return {"parties": [1, 2], "journeys": [journey], **more}
+    return {"parties": [1, 2], "journeys": [journey], "one_booking": False, **more}
 
 
 def usd(at_most=None, at_least=None) -> dict:
@@ -152,7 +152,7 @@ def test_each_whole_twin_requires_every_property_but_parties_added():
         schema = twin.model_json_schema()
         properties = set(schema["properties"])
         assert set(schema["required"]) == properties - {"parties_added"}, twin
-        assert "budget" not in properties
+        assert "budget" not in properties and "one_booking" not in properties
 
 
 def test_the_twins_of_an_item_hold_parties_added_and_no_budget():
@@ -316,7 +316,8 @@ def generated_trips() -> list[TripRequirements]:
     """Trips over each choice below: a party holding a held infant of age 1 and a child, or
     none; journeys with a window of zero days stated, or none stated; a stay with a window of
     zero days and a party's own dates, or neither, its ends tied to no journey, beside a second
-    stay; budgets with a coverage out of order, each on items of its own, or none."""
+    stay; budgets with a coverage out of order, each on items of its own, or none. Each stay
+    holds its rooms, since a stay written by a call holds them (`test_pieces.py`)."""
     made = []
     for infant, window, own, budgets in itertools.product([False, True], repeat=4):
         children = [Child(age=1, own_seat=False), Child(age=7, own_seat=True)] if infant else []
@@ -338,7 +339,7 @@ def generated_trips() -> list[TripRequirements]:
                      parties=[Participation(party=1), Participation(party=3)]),
             TripItem(item=4, wanted=stay, parties=[Participation(party=1), lea]),
             TripItem(item=5, wanted=StayWanted(kind="stay", city="OPO", check_in=d(15),
-                                               check_out=d(16)),
+                                               check_out=d(16), rooms=1),
                      parties=[Participation(party=1)]),
         ]  # fmt: skip
         held = []
@@ -357,7 +358,7 @@ def every_part_fed_back(shown: dict) -> list[dict]:
         {"replace": {"party": {"number": p["party"], "with": with_of(p)}}} for p in shown["parties"]
     ]
     fed += [
-        {"replace": {"flights": {"number": f["flights"], "with": with_of(f)}}}
+        {"replace": {"flights": {"number": f["flights"], "one_booking": False, "with": with_of(f)}}}
         for f in shown["flights"]
     ]
     fed += [
@@ -386,12 +387,19 @@ def test_every_part_shown_and_fed_back_is_sent_unchanged(stated):
 
 
 def test_a_part_fed_back_beside_a_change_is_named_as_stated_exactly_as_it_stands():
-    shown = shown_now()
+    """Stay 3 holds its rooms: a stay of two adults fed back with none is refused."""
+    stated = requirements()
+    stay = stated.items[2]
+    roomed = stay.wanted.model_copy(update={"rooms": 2})
+    stated.items[2] = stay.model_copy(update={"wanted": roomed})
+    read = trip_read(stated=stated)
+    shown = shown_now(read)
 
     made = change(
         {"replace": {"party": {"number": 2, "with": with_of(shown["parties"][1])}}},
         {"replace": {"stay": {"number": 3, "with": with_of(shown["stays"][1])}}},
         {"remove": {"stay": 2}},
+        read=read,
     )
 
     assert made.content["no_difference"] == [{"party": 2}, {"stay": 3}]
@@ -405,6 +413,7 @@ def test_a_party_added_takes_the_next_number_and_joins_items_by_its_name():
     shown = shown_now()
     stay = with_of(shown["stays"][1])
     stay["parties_added"] = ["Lea"]
+    stay["rooms"] = 3  # who stays changes, so the rooms are stated anew
 
     made = change(
         {"add": {"party": {"name": "Lea", "adults": 1}}},
@@ -420,8 +429,9 @@ def test_a_party_added_takes_the_next_number_and_joins_items_by_its_name():
     }  # fmt: skip
     assert made.content["added"][1]["stay"] == 4
     assert made.content["replaced"] == [
-        {"stay": 3, "city": "LIS", "was": {"parties": [1, 2]}, "now": {"parties": [1, 2, 3]}}
-    ]
+        {"stay": 3, "city": "LIS", "was": {"parties": [1, 2], "rooms": None},
+         "now": {"parties": [1, 2, 3], "rooms": 3}}
+    ]  # fmt: skip
     assert made.content["party_names"] == [
         {"party": 1, "name": "Anna"}, {"party": 2, "name": "David"}, {"party": 3, "name": "Lea"}
     ]  # fmt: skip
@@ -491,7 +501,7 @@ def test_a_party_removed_with_its_items_restated_and_its_alone_item_removed():
 
     made = change(
         {"remove": {"party": 1}},
-        {"replace": {"flights": {"number": 1, "with": flights}}},
+        {"replace": {"flights": {"number": 1, "one_booking": False, "with": flights}}},
         {"replace": {"stay": {"number": 2, "with": stay}}},
         {"remove": {"stay": 3}},
         writer="Anna",
@@ -510,7 +520,7 @@ def test_a_flights_item_with_one_journey_changed_shows_that_journey_alone():
     flights["journeys"][1]["departure_date"] = d(18).isoformat()
     flights["journeys"][1]["days_after"] = 1
 
-    made = change({"replace": {"flights": {"number": 1, "with": flights}}})
+    made = change({"replace": {"flights": {"number": 1, "one_booking": False, "with": flights}}})
 
     assert made.content["replaced"] == [{
         "flights": 1, "route": [["NYC", "LIS"], ["LIS", "NYC"]],
@@ -527,7 +537,7 @@ def test_a_flights_item_with_another_count_of_journeys_shows_both_lists_whole():
     was = list(flights["journeys"])
     flights["journeys"] = was[:1]
 
-    made = change({"replace": {"flights": {"number": 1, "with": flights}}})
+    made = change({"replace": {"flights": {"number": 1, "one_booking": False, "with": flights}}})
 
     (replaced,) = made.content["replaced"]
     assert replaced["was"] == {"journeys": was} and replaced["now"] == {"journeys": was[:1]}
@@ -602,6 +612,7 @@ def test_a_budget_added_replaced_and_removed_by_its_coverage():
     ]  # fmt: skip
     assert made.content["replaced"] == [{
         "budget": "flights_and_stays",
+        "currency": "USD",
         "was": {"at_most": {"amount": "5000.00", "firm": True}},
         "now": {"at_most": {"amount": "4500.00", "firm": True}},
     }]  # fmt: skip
@@ -661,7 +672,7 @@ def test_a_wish_added_and_one_removed_reach_the_request_and_the_answer():
         "added": [], "replaced": [], "removed": [], "no_difference": [],
         "party_names": [{"party": 1, "name": "Anna"}, {"party": 2, "name": "David"}],
         "wishes_added": True, "wishes_removed": ["w1"], "reopens_approved_trip": False,
-        "split_at_limit": [],
+        "split_at_limit": [], "rooms_filled": [], "coverage_followed": [],
     }  # fmt: skip
     assert "A sea view" not in json.dumps(made.content)
 
@@ -800,7 +811,7 @@ def test_a_count_below_zero_is_refused():
     party = with_of(shown_now()["parties"][0]) | {"infants_held": -1}
     journey = {"origin": "LIS", "destination": "OPO", "departure_date": d(20).isoformat(),
                "days_before": -1}  # fmt: skip
-    stay = with_of(shown_now()["stays"][0]) | {"check_out_days_after": -2}
+    stay = with_of(shown_now()["stays"][0]) | {"check_out_days_after": -2, "rooms": 2}
 
     assert refusal_of(lambda: change({"replace": {"party": {"number": 1, "with": party}}})) == (
         "count_below_zero", said("count_below_zero.infants", name="Anna")
@@ -830,7 +841,8 @@ def test_two_parties_of_one_name_after_the_call_are_refused():
     swapped = change(
         {"remove": {"party": 2}},
         {"add": {"party": {"name": "David", "adults": 2}}},
-        {"replace": {"flights": {"number": 1, "with": with_of(shown_now()["flights"][0])
+        {"replace": {"flights": {"number": 1, "one_booking": False,
+                                 "with": with_of(shown_now()["flights"][0])
                                  | {"parties": [1], "parties_added": ["David"]}}}},
         {"replace": {"stay": {"number": 2, "with": with_of(shown_now()["stays"][0])
                               | {"parties": [1]}}}},
@@ -863,7 +875,7 @@ def test_a_date_of_a_part_added_before_the_day_is_refused():
 
 
 def test_a_date_of_a_replacement_differing_from_the_part_in_force_before_the_day_is_refused():
-    stay = with_of(shown_now()["stays"][0]) | {"check_out": d(11).isoformat()}
+    stay = with_of(shown_now()["stays"][0]) | {"check_out": d(11).isoformat(), "rooms": 2}
 
     assert refusal_of(lambda: change({"replace": {"stay": {"number": 2, "with": stay}}},
                                      today=LATER)) == (
@@ -878,7 +890,7 @@ def test_a_date_copied_from_the_part_in_force_is_accepted_on_a_trip_under_way():
 
     made = change(
         {"replace": {"stay": {"number": 2, "with": stay}}},
-        {"replace": {"flights": {"number": 1, "with": flights}}},
+        {"replace": {"flights": {"number": 1, "one_booking": False, "with": flights}}},
         today=LATER,
     )
 
@@ -891,8 +903,8 @@ def test_a_journey_added_on_a_date_of_a_journey_in_force_before_the_day_is_refus
     flights = with_of(shown_now()["flights"][0])
     flights["journeys"].append({**flights["journeys"][0], "origin": "LIS", "destination": "OPO"})
 
-    assert refusal_of(lambda: change({"replace": {"flights": {"number": 1, "with": flights}}},
-                                     today=LATER)) == (
+    replacing = {"replace": {"flights": {"number": 1, "one_booking": False, "with": flights}}}
+    assert refusal_of(lambda: change(replacing, today=LATER)) == (
         "date_before_today",
         said("date_before_today", field="departure_date", date=d(10), today=LATER),
     )  # fmt: skip
@@ -906,7 +918,7 @@ def test_a_date_on_the_turns_day_itself_is_accepted():
 
 def test_a_partys_own_date_before_the_day_is_refused():
     stay = with_of(shown_now()["stays"][0]) | {
-        "own_dates": [{"party": 2, "from_date": d(11).isoformat(), "to_date": None}]
+        "own_dates": [{"party": 2, "from_date": d(11).isoformat(), "to_date": None}], "rooms": 2
     }
 
     assert refusal_of(lambda: change({"replace": {"stay": {"number": 2, "with": stay}}},
@@ -976,7 +988,7 @@ def test_own_dates_name_a_party_in_force_on_the_stay():
 
 
 def test_own_dates_naming_one_party_twice_are_refused():
-    stay = with_of(shown_now()["stays"][0])
+    stay = with_of(shown_now()["stays"][0]) | {"rooms": 2}
     stay["own_dates"] = [
         {"party": 2, "from_date": d(11).isoformat(), "to_date": None},
         {"party": 2, "from_date": d(12).isoformat(), "to_date": None},
@@ -1079,7 +1091,7 @@ def opened(parties=None, journeys=(), stays=(), budgets=(), writer=None, today=T
 
 def new_stay(**more) -> dict:
     return {"parties": ["Anna"], "city": "LIS", "check_in": d(10).isoformat(),
-            "check_out": d(14).isoformat(), **more}  # fmt: skip
+            "check_out": d(14).isoformat(), "rooms": 1, **more}  # fmt: skip
 
 
 def test_a_new_stay_states_its_windows_and_own_dates_by_name():

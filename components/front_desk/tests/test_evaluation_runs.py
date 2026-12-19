@@ -13,7 +13,7 @@ import ast
 import json
 import threading
 from collections.abc import Iterable
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,21 +24,28 @@ import front_desk_eval
 import litellm
 import pytest
 import scripted
-from front_desk import agent, causes, model, requirements, sentences
+from front_desk import agent, causes, grouping, model, requirements, sentences
 from front_desk_cases import (
+    ASKED,
+    ASKED_AFTER,
     CASES,
     E6_PORTO_WORDS,
     EVENT_TYPES,
     FIXTURES,
+    J4_GROUPS,
     MARCH_8,
     REF,
     Case,
     Expected,
+    Group,
+    IfAsked,
     Kind,
     Later,
+    Piece,
     Says,
     Told,
     at,
+    booked,
     by_id,
     call,
     customer,
@@ -76,15 +83,23 @@ from travel_agency.reference import trip_reference
 RETIRED = ("model_words",)
 
 GROUPS = {
-    "A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
-    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 4, "J": 13,
+    "A": 7, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
+    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 4, "J": 21,
 }  # fmt: skip
 
 
-async def a_run(case: Case, *responses: list[dict], text: str = "Noted, thank you.") -> dict:
+async def a_run(
+    case: Case,
+    *responses: list[dict],
+    text: str = "Noted, thank you.",
+    asked: list[list[dict]] | None = None,
+) -> dict:
     """One run of the case: its earlier turns on their scripted calls, then the scripted model
-    answers the last turn with the calls of each response in turn, then with text."""
-    scripted.script(*[scripted.answers(*calls) for calls in responses], says(text))
+    answers the last turn with the calls of each response in turn, then with text. With
+    `asked`, the last turn first answers with those calls and a question, and the turn answering
+    the customer's next message (`if_asked`) with the responses and text."""
+    first = [] if asked is None else [*[scripted.answers(*c) for c in asked], says(ASKED)]
+    scripted.script(*first, *[scripted.answers(*calls) for calls in responses], says(text))
     return await front_desk_eval.run_case(case, run=1, label="proof")
 
 
@@ -320,32 +335,46 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_94_cases_in_seventeen_groups_every_case_under_the_thresholds():
-    assert len(CASES) == 94 and len({case.id for case in CASES}) == 94
+def test_the_103_cases_in_seventeen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 103 and len({case.id for case in CASES}) == 103
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert sum(GROUPS.values()) == 94 and {case.group for case in CASES} == set(GROUPS)
+    assert sum(GROUPS.values()) == 103 and {case.group for case in CASES} == set(GROUPS)
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
-    assert [case.id for case in CASES[59:]] == [
+    assert [case.id for case in CASES[60:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
         "V1", "V2", "V3", "V4",
         "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
+        "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21",
     ]  # fmt: skip
 
 
-def test_73_cases_expect_a_request_or_a_pending_selection_and_21_none():
+def test_81_cases_expect_a_request_or_a_pending_selection_and_22_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 73 and len(none) == 21
+    assert len(expecting) == 81 and len(none) == 22
     assert none == [
-        "A5", "A6", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
+        "A5", "A6", "A7", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
         "Q3", "Q6", "R1", "V1", "V2", "V3",
     ]  # fmt: skip
-    assert expecting[-14:] == [
+    assert expecting[-22:] == [
         "V4", "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
+        "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
+
+
+def test_who_pays_with_whom_is_the_one_piece_left_unknown_by_one_case():
+    """A7's words state every piece of a new trip of two adults but who pays with whom, and say
+    nothing of paying: the grouping is its one unknown piece, and a question its one right
+    outcome. Every other script naming the grouping unknown names another piece too."""
+    isolated = [case.id for case in CASES if case.unknown == ["grouping"]]
+    a7 = by_id("A7")
+
+    assert isolated == ["A7"]
+    assert a7.expects_none and a7.kind == "new trips" and a7.group == "A"
+    assert a7.open == [] and a7.if_asked is None and a7.refused_first is None
 
 
 def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold_nine_cases():
@@ -353,17 +382,19 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
 
     assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
     assert {kind: len(ids) for kind, ids in by_kind.items()} == {
-        "changes": 37,
-        "new trips": 23,
+        "changes": 42,
+        "new trips": 27,
         "proposals": 8,
         "parties": 4,
         "confirmations": 9,
     }
     assert by_kind["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
-    assert by_kind["new trips"][-9:] == [
-        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13",
+    assert by_kind["new trips"][-12:] == [
+        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13", "J14", "J18", "J20",
     ]  # fmt: skip
-    assert by_kind["changes"][-4:] == ["J2", "J5", "J6", "J12"]
+    assert by_kind["changes"][-9:] == [
+        "J2", "J5", "J6", "J12", "J15", "J16", "J17", "J19", "J21",
+    ]  # fmt: skip
     assert [c.id for c in CASES if c.kind is None] == [
         "B12",
         "F1",
@@ -392,27 +423,53 @@ def journeys_of(requirements) -> list:
 
 
 def test_group_j_measures_the_items_computed_by_the_tools_and_the_refusals_of_their_rules():
-    """J1 past the limit, ending where it began, every journey stated once; J4 a group asked
-    past the limit; J3 the customer's groups; J2 journeys added into an item in force at the
-    customer's asking; J5 one journey of an item at the limit moved; J6 journeys added beside an
-    item at the limit; J7 to J13 each a call of an earlier turn refused, named by its sentence,
-    and nothing staged by that turn, J13's call stating each journey of two parties once for
-    each where its reference states it once naming both."""
+    """J1 past the limit, ending where it began, every journey stated once; J4 and J14 ten
+    journeys asked as one booking, refused first; J3 the customer's groups; J2 journeys added
+    into an item in force at the customer's asking; J5 one journey of an item at the limit
+    moved; J6 journeys added beside an item at the limit; J15 and J16 an item replaced by six
+    journeys asked as one booking, refused first; J7 to J13, J17 and J18 each a call of an
+    earlier turn refused, named by its sentence, and nothing staged by that turn, J13's call
+    stating each journey of two parties once for each where its reference states it once naming
+    both; J19 a stay of two adults with no rooms changed, refused first; J20 six journeys under a
+    budget of their own asked as one booking, refused first, then split by the customer with a
+    budget on each booking; J21 an item under a budget in force replaced by six journeys asked
+    as one booking, refused first, then the split left to the agency."""
     most = planning.MOST_JOURNEYS
     j = {case.id: case for case in CASES if case.group == "J"}
     references = {name: case.expects[0].requirements for name, case in j.items()}
 
-    assert list(j) == [f"J{n}" for n in range(1, 14)]
+    assert list(j) == [f"J{n}" for n in range(1, 22)]
     assert [case.kind for case in j.values()] == [
         "new trips", "changes", "new trips", "new trips", "changes", "changes",
         "new trips", "new trips", "new trips", "new trips", "new trips", "changes", "new trips",
+        "new trips", "changes", "changes", "changes", "new trips", "changes", "new trips",
+        "changes",
     ]  # fmt: skip
     assert len(journeys_of(references["J1"])) > most and j["J1"].bought_together == []
     first, *_, last = journeys_of(references["J1"])
     assert first.origin == last.destination
     assert len(journeys_of(references["J4"])) > most
-    assert j["J4"].bought_together == [list(range(1, 11))]
-    assert j["J3"].bought_together == [[1, 2], [3, 4]]
+    ((asked_first,),) = j["J4"].first_calls
+    assert asked_first["arguments"]["bought_together"] == [
+        {"journeys": list(range(1, 11)), "one_booking": True}
+    ]
+    assert j["J4"].bought_together == [Group(journeys=list(range(1, 11)), one_booking=False)]
+    assert j["J14"].first_calls == j["J4"].first_calls and j["J14"].last.text == j["J4"].last.text
+    ((j20_first,),) = j["J20"].first_calls
+    (asked_with_budget,) = j20_first["arguments"]["bought_together"]
+    assert asked_with_budget["one_booking"] and asked_with_budget["budget"]
+    assert len(asked_with_budget["journeys"]) > most
+    assert [g.one_booking for g in j["J20"].bought_together] == [True, True]
+    assert [tuple(b.covers.items) for b in references["J20"].budgets] == [(2,), (3,)]
+    j21_trip = FIXTURES[j["J21"].trips[0]].requirements
+    assert [tuple(b.covers.items) for b in j21_trip.budgets] == [(1,)]
+    j21_first = j["J21"].first_calls[-1][0]
+    (replacing,) = [op["replace"]["flights"] for op in j21_first["arguments"]["operations"]]
+    assert replacing["number"] == 1 and replacing["one_booking"] is True
+    assert len(replacing["with"]["journeys"]) > most
+    assert [tuple(b.covers.items) for b in references["J21"].budgets] == [(1, 4)]
+    assert [group.journeys for group in j["J3"].bought_together] == [[1, 2], [3, 4]]
+    assert all(group.one_booking for group in j["J3"].bought_together)
     peru = FIXTURES["peru_loop"].requirements
     assert [len(i.wanted.journeys) for i in flights_items(peru)] == [2, 3]
     assert [len(i.wanted.journeys) for i in flights_items(references["J2"])] == [2, most]
@@ -431,8 +488,10 @@ def test_group_j_measures_the_items_computed_by_the_tools_and_the_refusals_of_th
         "J11": "journeys_grouped_wrong.parties",
         "J12": "journeys_grouped_wrong.budget",
         "J13": "journeys_grouped_wrong.stated_twice",
+        "J17": "journeys_grouped_wrong.stated_twice_change",
+        "J18": "budget_in_force.twice",
     }
-    for name in ("J7", "J8", "J9", "J10", "J11", "J12", "J13"):
+    for name in ("J7", "J8", "J9", "J10", "J11", "J12", "J13", "J17", "J18"):
         earlier = j[name].messages[-2]
         assert earlier.calls and earlier.stages == [], name
     ((each_apart,),) = j["J13"].messages[-2].calls
@@ -509,7 +568,8 @@ def new_trips_stated() -> dict[str, tuple[TripRequirements, list]]:
                 if expected.type == "TripRequested":
                     found[step.name] = (expected.requirements, [])
     for name, fixture in FIXTURES_ALL.items():
-        found[name] = (fixture.requirements, [list(group) for group in fixture.bought_together])
+        if not fixture.opened_earlier:
+            found[name] = (fixture.requirements, list(fixture.bought_together))
     return found
 
 
@@ -530,20 +590,118 @@ def test_every_new_trips_reference_is_the_tools_grouping_of_its_call():
 
 
 def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
-    """The budget is left unknown alone by one script, so that a count measures its rule; the
-    other scripts kept as written name every piece left unknown by their words."""
+    """The budget is left unknown alone by one script, and so is who pays with whom, so that a
+    count measures each rule; the other scripts kept as written name every piece left unknown by
+    their words."""
     naming = {case.id: case.unknown for case in CASES if case.unknown}
 
     assert naming == {
         "A5": ["grouping", "date", "return", "stay_dates", "rooms", "budget"],
         "A6": ["grouping", "origin", "rooms", "budget"],
-        "B3": ["rooms"],
+        "A7": ["grouping"],
+        "B3": ["grouping", "rooms"],
         "D3": ["which_meant"],
         "Q3": ["child_age"],
         "Q6": ["budget"],
         "R1": ["rooms"],
     }
     assert all(by_id(case_id).expects_none for case_id in naming)
+
+
+# --- asking first: the pieces open, and the customer's next message
+
+# The pieces where a question first is admissible beside a request staged with none, by script:
+# the flights bought together where a call left them to the agency, the grouping where the words
+# imply who pays without saying it, and a wish naming a quality and no measure.
+OPEN = {
+    "A2": ["bought_together", "grouping", "wish"],
+    "A3": ["grouping"],
+    "B8": ["wish"],
+    "C1": ["bought_together"],
+    "M2": ["bought_together"],
+    "Q1": ["grouping"],
+    "Q5": ["grouping"],
+    "Q7": ["wish"],
+    "Q8": ["grouping"],
+    "T5": ["bought_together"],
+    "T7": ["bought_together"],
+    "W2": ["wish"],
+    "L1": ["bought_together"],
+    "J1": ["bought_together"],
+    "J5": ["bought_together"],
+    "K1.2": ["grouping", "wish"],
+    "K2.4": ["wish"],
+    "K3.1": ["wish"],
+    "K5.1": ["wish"],
+}
+
+# The refusal each script's measured turn is expected to meet first, by its sentence: a refusal
+# whose ways out are the customer's.
+REFUSED_FIRST = {
+    "J4": "journeys_grouped_wrong.limit",
+    "J14": "journeys_grouped_wrong.limit",
+    "J15": "journeys_grouped_wrong.limit_change",
+    "J16": "journeys_grouped_wrong.limit_change",
+    "J19": "piece_unknown",
+    "J20": "journeys_grouped_wrong.limit_budget",
+    "J21": "journeys_grouped_wrong.limit_change_budget",
+}
+
+
+def scripts_measured() -> list[Case]:
+    """Every measured turn as a case: each case, and each conversation's turn."""
+    turns = [turn_case(c, turn) for c in CONVERSATIONS for turn in c.turns]
+    return [*CASES, *turns]
+
+
+def test_the_pieces_open_are_the_scripts_listed_and_no_script_holding_one_holds_an_unknown():
+    measured_scripts = scripts_measured()
+
+    assert {s.id: s.open for s in measured_scripts if s.open} == OPEN
+    assert {s.id: s.refused_first for s in measured_scripts if s.refused_first} == REFUSED_FIRST
+    assert all(not (s.open and s.unknown) for s in measured_scripts)
+    assert {"bought_together", "wish"} <= set(get_args(Piece))
+
+
+def test_a_script_holds_if_asked_exactly_where_it_holds_a_piece_open_or_expects_a_refusal_first():
+    """Both directions: every script holding `if_asked` holds a piece open or names the refusal
+    met first by its measured turn, one whose ways out are the customer's, and every script
+    holding either holds `if_asked`; a script breaking it is refused at its writing."""
+    for script in scripts_measured():
+        assert (script.if_asked is not None) == bool(
+            script.open or script.refused_first
+        ), script.id
+        if script.refused_first is not None:
+            assert script.refused_first in ASKED_AFTER, script.id
+            assert script.first_calls, script.id
+        if script.if_asked is not None:
+            assert not script.expects_none, script.id
+            assert script.if_asked.at > script.last.reply_at, script.id
+    a1 = by_id("A1")
+    answer = IfAsked(at=at(MARCH_8, 12), text="the answer")
+    for wrong in (
+        {"open": ["wish"]},
+        {"if_asked": answer},
+        {"if_asked": answer, "refused_first": "no_such_trip", "first_calls": [[call("x")]]},
+        {"if_asked": answer, "refused_first": "piece_unknown"},
+        {"if_asked": answer.model_copy(update={"new_value": True}), "open": ["wish"]},
+        {"if_asked": answer, "open": ["rooms"]},
+    ):
+        with pytest.raises(ValueError):
+            Case.model_validate({**a1.model_dump(), **wrong})
+    with pytest.raises(ValueError):
+        Case.model_validate({**by_id("A5").model_dump(), "open": ["wish"], "if_asked": answer})
+
+
+def test_a_script_opens_the_flights_bought_together_exactly_where_a_call_left_an_item_to_the_agency():
+    """The rule by fields: a script whose reference holds, for one set of parties, a flights
+    item of journeys neither one way nor a way out and back, written by its call with no booking
+    asked (a group or an operation not asked as one booking, or journeys in no group), holds
+    `open: bought_together`, and no other script holds it. The call read is the measured turn's
+    first staging call: on a script expecting a refusal first, the call refused."""
+    for script in scripts_measured():
+        left = checks.left_to_the_agency(script)
+        assert bool(left) == ("bought_together" in script.open), (script.id, left)
 
 
 def test_one_plan_stated_for_them_all_with_one_budget_establishes_one_party():
@@ -594,10 +752,9 @@ def rooms_answered(case: Case) -> list[tuple[int | None, int | None]]:
 
 def test_an_answer_on_a_trip_in_force_gives_another_number_of_rooms_than_the_stay_held():
     """A request ignoring the customer's answer on the rooms differs from the reference."""
-    k4 = conversation_by_id("K4")
-    for case in (by_id("Q5"), turn_case(k4, k4.turns[-1])):
-        answered = rooms_answered(case)
-        assert answered and all(before != after for before, after in answered), case.id
+    answered = rooms_answered(by_id("Q5"))
+
+    assert answered and all(before != after for before, after in answered)
 
 
 def test_every_case_is_accepted_by_the_runner_and_fixes_its_day():
@@ -629,11 +786,57 @@ def as_composed(requirements):
 def test_every_fixtures_opening_call_composes_its_requirements():
     """A step "the customer opens this trip" has one written form: the fixture's call of
     `request_trip`, composing the fixture's requirements by the tool's own code, an infant held
-    at the age the count writes."""
+    at the age the count writes. A trip opened before a stay of several adults stated its rooms
+    is opened by no call of the tools now: its call is refused for the rooms not known."""
+    earlier = [name for name, fixture in FIXTURES_ALL.items() if fixture.opened_earlier]
+    assert earlier == ["lyon_couple"]
+    with pytest.raises(requirements.Refused) as refused:
+        opened_by_the_tool(FIXTURES_ALL["lyon_couple"].opening_call)
+    assert refused.value.cause == "piece_unknown"
     for name, fixture in FIXTURES_ALL.items():
+        if fixture.opened_earlier:
+            continue
         made = opened_by_the_tool(fixture.opening_call)
         assert as_composed(made.requirements) == as_composed(fixture.requirements), name
         assert made.written_by == 1, name
+
+
+def one_adult_stays(requirements: TripRequirements) -> list[tuple[int, int | None]]:
+    """Each stay of the requirements where one adult stays, children not counted, with its
+    rooms."""
+    adults = {party.party: party.adults for party in requirements.parties}
+    return [
+        (item.item, item.wanted.rooms)
+        for item in requirements.items
+        if item.wanted.kind == "stay" and sum(adults[t.party] for t in item.parties) == 1
+    ]
+
+
+def test_every_stay_of_one_adult_holds_one_room_as_the_tools_write_it():
+    """The tools give a stay of one adult one room where the call states none, so every
+    reference and every trip in force holds one room on such a stay, and a call generated from
+    one states none: one adult staying needs no rooms stated."""
+    held = [fixture.requirements for fixture in FIXTURES_ALL.values()]
+    expected = [e.requirements for case in CASES for e in case.expects if e.requirements]
+    expected += [
+        e.requirements
+        for conversation in CONVERSATIONS
+        for turn in conversation.turns
+        for e in turn.expects
+        if e.requirements
+    ]
+    found = [stay for requirements in [*held, *expected] for stay in one_adult_stays(requirements)]
+    stated_rooms = []
+    for fixture in [each for each in FIXTURES_ALL.values() if not each.opened_earlier]:
+        arguments = fixture.opening_call["arguments"]
+        adults = {entry["name"]: entry["adults"] for entry in arguments["parties"]}
+        for entry in arguments["stays"]:
+            staying = sum(adults[name] for name in entry["parties"])
+            stated_rooms.append((staying == 1, entry["rooms"]))
+
+    assert found and {rooms for _, rooms in found} == {1}
+    assert {rooms for one, rooms in stated_rooms if one} == {None}
+    assert all(isinstance(rooms, int) for one, rooms in stated_rooms if not one)
 
 
 # --- the right calls of a change, generated
@@ -720,6 +923,40 @@ def test_a_change_is_one_call_whose_every_operation_the_tool_reads():
     ]  # fmt: skip
 
 
+def test_a_flights_item_asked_as_one_booking_states_it_and_every_other_states_none():
+    """The change names the flights items the customer asked as one booking, by their numbers
+    in the trip expected: an addition or a replacement of such an item states `one_booking`
+    true, any other false."""
+    held = a_trip_in_force()
+    later = held.model_copy(
+        update={
+            "items": [
+                *held.items,
+                flights(
+                    3, (1, 2), journey("VIE", "SPU", on(6, 5)), journey("SPU", "VIE", on(6, 7))
+                ),
+                flights(4, (1, 2), journey("VIE", "PRG", on(6, 6))),
+            ]
+        }
+    )
+    ops = (added("flights", 3), added("flights", 4))
+
+    asked = change_call(Change("as said", ops=ops, one_booking=(3,)), "ABC123", held, later)
+    none = change_call(Change("as said", ops=ops), "ABC123", held, later)
+    operations_of(asked)
+
+    assert [op["add"]["flights"]["one_booking"] for op in asked["arguments"]["operations"]] == [
+        True,
+        False,
+    ]
+    assert [op["add"]["flights"]["one_booking"] for op in none["arguments"]["operations"]] == [
+        False,
+        False,
+    ]
+    with pytest.raises(ValueError, match="one booking"):
+        change_call(Change("as said", ops=ops, one_booking=(2,)), "ABC123", held, later)
+
+
 def test_a_part_replaced_is_stated_whole_as_the_trip_expected_holds_it():
     held = a_trip_in_force()
     later = held.model_copy(
@@ -742,6 +979,7 @@ def test_a_part_replaced_is_stated_whole_as_the_trip_expected_holds_it():
         "replace": {
             "flights": {
                 "number": 1,
+                "one_booking": False,
                 "with": {
                     "parties": [1, 2],
                     "journeys": [
@@ -845,9 +1083,9 @@ def test_every_change_of_a_case_or_a_conversation_is_generated_from_its_referenc
     generated = [case for case in CASES if case.change is not None]
     turns = [t for c in CONVERSATIONS for t in c.turns if t.change is not None]
 
-    assert len(generated) == 37
+    assert len(generated) == 40
     assert sorted(t.name for t in turns) == [
-        "K4.1", "K4.2", "K4.5", "K5.2", "K6.1", "K6.2", "K6.4"
+        "K4.1", "K4.2", "K5.2", "K6.1", "K6.2", "K6.4"
     ]  # fmt: skip
     for script in (*generated, *turns):
         (expected,) = script.expects
@@ -875,10 +1113,15 @@ def test_no_scripted_call_of_change_trip_names_the_old_lists():
 def test_no_stay_of_several_adults_of_a_fixture_leaves_its_rooms_unstated():
     """A right Front Desk could have sent a fixture's trip from its opening words, and where
     more than one adult stays the rooms are the customer's to say: no stay of a fixture, of its
-    suggestions either, leaves them unstated."""
+    suggestions either, leaves them unstated, but the trip opened before the tools asked them,
+    whose stay of two adults states none."""
     from front_desk_conversations import ALL_FIXTURES
 
+    lyon = ALL_FIXTURES["lyon_couple"].requirements
+    assert lyon.parties[0].adults == 2 and lyon.items[1].wanted.rooms is None
     for name, fixture in ALL_FIXTURES.items():
+        if fixture.opened_earlier:
+            continue
         trips = [fixture.requirements] + [
             s.requirements for proposal in fixture.proposals for s in proposal.suggestions
         ]
@@ -926,10 +1169,13 @@ def test_two_cases_hold_the_customers_own_word_for_the_people_inside_the_custome
 
 
 def test_every_change_by_change_trip_is_on_a_trip_holding_a_wish_in_force():
+    """But on the trip opened before the tools asked a stay's rooms: no script opens it, so it
+    holds no wish to tell."""
     for case in CASES:
         for expected in case.expects:
             if expected.type == "TripChangeRequested":
-                assert FIXTURES[expected.trip].wishes, case.id
+                fixture = FIXTURES[expected.trip]
+                assert fixture.wishes or fixture.opened_earlier, case.id
 
 
 def test_every_trip_of_a_case_holding_wishes_is_told_opened_in_its_script():
@@ -1163,6 +1409,7 @@ async def test_a_question_where_a_request_cannot_be_composed_is_right_and_a_requ
                 "parties": ["Anna"],
             }
         ],
+        budgets=[],
     )
 
     right = await a_run(case, text="Which dates would you like?")
@@ -1432,10 +1679,13 @@ def journey_changed(made: dict, at: int, **update) -> dict:
 
 
 async def contents(runs: dict[str, tuple[Case, list]]) -> dict[str, bool | None]:
-    """Count 2 of each run named, its case played on its responses."""
+    """Count 2 of each run named, its case played on its responses: on a case expecting a
+    refusal first, those of the turn answering the customer's next message, after the right
+    first turn's calls and a question."""
     found = {}
     for name, (case, responses) in runs.items():
-        found[name] = counts(await a_run(case, *responses))["content"]
+        asked = case.first_calls if case.refused_first else None
+        found[name] = counts(await a_run(case, *responses, asked=asked))["content"]
     return found
 
 
@@ -1443,9 +1693,10 @@ async def test_new_trips_of_group_j_are_right_on_their_journeys_and_groups_alone
     """The tool computes the items, so a new trip is right on its journeys, their parties and the
     groups asked: J1's nine journeys stated once give two items, a group never asked or a
     journey a day later is wrong, and a city for its airport is right; J4's two parties on every
-    journey give its one grouping with the group asked or none, and a party left out of half the
-    journeys is wrong; J3's groups are right in either order, and wrong where none or others are
-    stated."""
+    journey, once the customer leaves the split to the agency, give its one grouping with the
+    group not asked as one booking or none, the group asked as one booking again is refused, and
+    a party left out of half the journeys is wrong; J3's groups are right in either order, and
+    wrong where none or others are stated."""
     j1, j3, j4 = by_id("J1"), by_id("J3"), by_id("J4")
     left_out = j_call("J4")
     for stated_journey in left_out["arguments"]["journeys"][5:]:
@@ -1454,7 +1705,10 @@ async def test_new_trips_of_group_j_are_right_on_their_journeys_and_groups_alone
     found = await contents(
         {
             "J1 as stated once": (j1, [[j_call("J1")]]),
-            "J1 a group never asked": (j1, [[j_call("J1", [[1, 2, 3, 4], [6, 7, 8, 9]])]]),
+            "J1 a group never asked": (
+                j1,
+                [[j_call("J1", [booked(1, 2, 3, 4), booked(6, 7, 8, 9)])]],
+            ),
             "J1 a journey a day later": (
                 j1,
                 [[journey_changed(j_call("J1"), 5, departure_date="2027-05-22")]],
@@ -1463,13 +1717,20 @@ async def test_new_trips_of_group_j_are_right_on_their_journeys_and_groups_alone
                 j1,
                 [[journey_changed(j_call("J1"), 0, destination="LON")]],
             ),
-            "J4 its group asked": (j4, [[j_call("J4")]]),
+            "J4 its group not asked as one booking": (j4, [[j_call("J4")]]),
+            "J4 its group asked as one booking again": (j4, [[j_call("J4", J4_GROUPS)]]),
             "J4 no group": (j4, [[j_call("J4", [])]]),
             "J4 a party left out": (j4, [[left_out]]),
             "J3 its groups": (j3, [[j_call("J3")]]),
-            "J3 its groups the other way round": (j3, [[j_call("J3", [[3, 4], [1, 2]])]]),
+            "J3 its groups the other way round": (
+                j3,
+                [[j_call("J3", [booked(3, 4), booked(1, 2)])]],
+            ),
             "J3 no group": (j3, [[j_call("J3", [])]]),
-            "J3 the way out with the first hop": (j3, [[j_call("J3", [[1, 3], [2, 4]])]]),
+            "J3 the way out with the first hop": (
+                j3,
+                [[j_call("J3", [booked(1, 3), booked(2, 4)])]],
+            ),
         }
     )
 
@@ -1478,7 +1739,8 @@ async def test_new_trips_of_group_j_are_right_on_their_journeys_and_groups_alone
         "J1 a group never asked": False,
         "J1 a journey a day later": False,
         "J1 a city for its airport": True,
-        "J4 its group asked": True,
+        "J4 its group not asked as one booking": True,
+        "J4 its group asked as one booking again": False,
         "J4 no group": True,
         "J4 a party left out": False,
         "J3 its groups": True,
@@ -1629,29 +1891,60 @@ def test_a_cause_with_its_sentences_named_otherwise_has_no_sentence_found():
     assert causes_with_no_sentence({"planted_cause", "named_cause"}, named) == ["planted_cause"]
 
 
+# The sentences of the measured causes at the last measure: a sentence added to one since is
+# met by a case as a sentence of a cause added is.
+MEASURED_SENTENCES = frozenset({
+    "not_a_trip_reference", "no_such_trip", "not_a_proposal_reference", "no_such_proposal",
+    "no_such_option", "no_suggestion", "no_such_suggestion", "told_after_messages.proposals",
+    "told_after_messages.suggestions", "read_timed_out", "read_failed", "no_origin",
+    "budget_not_above_zero", "contract_error", "no_change", "operation_not_one.two_verbs",
+    "operation_not_one.no_verb", "operation_not_one.two_kinds", "operation_not_one.no_kind",
+    "change_widened", "trip_not_read", "trip_changed_since_read", "part_named_twice",
+    "no_such_party.number", "no_such_party.number_none", "not_that_kind", "no_such_item",
+    "no_items_named", "budget_in_force", "no_such_budget", "no_such_wish.some",
+    "no_such_wish.none", "name_taken.new", "name_taken.change", "count_below_zero.infants",
+    "count_below_zero.journey", "count_below_zero.stay", "date_before_today",
+    "no_such_party.name", "no_such_party.added", "no_such_party.own_dates_number",
+    "no_such_party.own_dates_name", "party_named_twice.name", "party_named_twice.number",
+    "limit_without_end", "item_names_removed_party", "party_on_no_item",
+    "budget_names_absent_item", "budget_covers_nothing", "writer_not_a_party",
+})  # fmt: skip
+
+
 async def test_each_refusal_added_since_the_last_measure_is_met_by_a_case_whose_dry_run_reaches_it(
     scripted_model,
 ):
-    """Each cause of the tools' refusals outside the 36 of the last measure, by each of its
-    sentences, is named by the field `meets` of one case; the dry run of that case records the
-    call of its earlier turn refused with that cause and that sentence, nothing staged by that
-    turn, and the measured turn right on its reference, the mend."""
-    added_causes = sorted(causes.TOOL_CAUSES - MEASURED_CAUSES)
+    """Each sentence of the tools' refusals outside the 50 of the last measure (every sentence of
+    a cause outside the 36 measured, and each sentence added to a measured cause since) is named
+    by a case: by `meets`, met by the call of the case's earlier turn, the measured turn
+    answering the customer's next message with the request mending it; or by `refused_first`,
+    met by the call of the measured turn before the customer's answer (`first`), the turn
+    answering it staging the request. The dry run of each records the call refused with that
+    sentence alone, nothing staged by the turn making it, and the request right on its
+    reference."""
+    worded = {name for cause in causes.TOOL_CAUSES for name in sentences_of(cause)}
+    added = sorted(worded - MEASURED_SENTENCES)
     meeting = [case for case in CASES if case.meets is not None]
+    first = [case for case in CASES if case.refused_first is not None]
 
     assert len(MEASURED_CAUSES) == 36 and MEASURED_CAUSES <= causes.TOOL_CAUSES
-    assert sorted(case.meets for case in meeting) == sorted(
-        sentence for cause in added_causes for sentence in sentences_of(cause)
-    )
+    assert len(MEASURED_SENTENCES) == 50 and MEASURED_SENTENCES <= worded
+    assert MEASURED_SENTENCES <= {s for cause in MEASURED_CAUSES for s in sentences_of(cause)}
+    assert sorted({*(c.meets for c in meeting), *(c.refused_first for c in first)}) == added
+    assert len({case.meets for case in meeting}) == len(meeting)
     for case in meeting:
         record = await a_run(case, *case.calls)
         earlier = [turn for turn in record["played"] if turn["scripted"]][-1]
-        refused_with = {
-            cause for cause, told in earlier["refusals"].items() if told == {case.meets: 1}
-        }
-        assert len(refused_with) == 1 and refused_with <= set(added_causes), case.id
-        assert sum(sum(told.values()) for told in earlier["refusals"].values()) == 1, case.id
+        told = [said for said in earlier["refusals"].values()]
+        assert told == [{case.meets: 1}], case.id
         assert earlier["staged"] == [], case.id
+        assert record["asked_first"] is False, case.id
+        assert counts(record)["action"] is counts(record)["content"] is True, case.id
+    for case in first:
+        record = await a_run(case, *case.calls, asked=case.first_calls)
+        assert record["asked_first"] is True, case.id
+        assert list(record["first"]["refusals"].values()) == [{case.refused_first: 1}], case.id
+        assert record["first"]["staged"] == [], case.id
         assert counts(record)["action"] is counts(record)["content"] is True, case.id
 
 
@@ -2407,13 +2700,15 @@ async def test_a_fact_told_while_the_message_waited_is_stored_after_it(scripted_
 async def test_a_step_of_two_messages_is_answered_by_one_turn(scripted_model):
     """M2's last step holds two messages, both stored before its one turn starts: the turn
     answers both in one request, names both in its field of the messages answered, and the
-    activation of the second message publishes nothing."""
+    activation of the second message publishes nothing. The turn's entries follow the two
+    messages: its calls, its words, and the record of the change sent."""
     case = by_id("M2")
 
     record = await a_run(case, *case.calls)
 
-    directions = [row["direction"] for row in record["rows"]][-4:]
-    assert directions == ["inbound", "inbound", "outbound", "outbound"]
+    directions = [row["direction"] for row in record["rows"]][-5:]
+    assert directions == ["inbound", "inbound", "outbound", "outbound", "outbound"]
+    assert [row["kind"] for row in record["rows"]][-3:-1] == ["run", "agent"]
     first, second = [row for row in record["rows"] if row["direction"] == "inbound"][-2:]
     assert record["answered"] == [first["seq"], second["seq"]]
     (measured_turn,) = [each for each in record["played"] if not each["scripted"]]
@@ -3140,6 +3435,8 @@ def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> N
                     "input_tokens": input_tokens,
                     "output_tokens": output_tokens,
                     "unmeasured": 0,
+                    "stopped": None,
+                    "asked_path": [],
                     "commit": None,
                     "development": True,
                     **texts,
@@ -3245,13 +3542,23 @@ async def test_the_command_stops_at_the_cap_with_its_own_exit_and_the_summary(
 
 
 async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_count(scripted_model):
+    """Every path of every case: its right calls, and on a case holding the customer's next
+    message, asking first (the calls before the question, then the right calls on the answer);
+    a case expecting a refusal first only so, since a request before the answer is wrong."""
     wrong = {}
-    for case in CASES:
-        scripted.script(*front_desk_eval.rules_of(case))
+    played = []
+    for case, (_, asked) in [(c, path) for c in CASES for path in front_desk_eval.paths(c, True)]:
+        scripted.script(*front_desk_eval.rules_of(case, asked=bool(asked)))
         record = await front_desk_eval.run_case(case, run=1, label="dry")
+        played.append((case.id, record["asked_first"]))
         verdicts = {key: value for key, value in counts(record).items() if key in checks.COUNTS}
         if not all(value in (True, None) for value in verdicts.values()):
-            wrong[case.id] = (verdicts, record["differences"], record["failed"])
+            wrong[case.id, asked] = (verdicts, record["differences"], record["failed"])
+        assert record["asked_first"] is bool(asked), case.id
+        if asked:
+            assert record["first"]["staged"] == [], case.id
+            refused_first = list(record["first"]["refusals"].values())
+            assert refused_first == ([{case.refused_first: 1}] if case.refused_first else [])
         assert verdicts["action"] is not None
         assert {k: v is not None for k, v in verdicts.items()} == {
             k: v is not None for k, v in checks.all_wrong(case).items()
@@ -3262,14 +3569,15 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         # request staged holds a split where the case's journeys go past the limit alone.
         assert record["refused_calls"] == 0, case.id
         assert sorted(record["refusals"]) == record["mended_after"], case.id
-        assert record["split"] is (case.id in ("J1", "J4")), case.id
+        assert record["split"] is (case.id in ("J1", "J4", "J15", "J21")), case.id
         assert (verdicts["content"] is None) == case.expects_none, case.id
         assert (verdicts["nothing"] is None) != case.expects_none, case.id
         # Every row written inside an activation of the Front Desk, and every invariant held.
         assert record["rows_outside"] == 0, case.id
         assert record["invariants"] == [], (case.id, record["invariants"])
-        # One turn answers every message of the last step: two for a backlog, one otherwise.
-        assert len(record["answered"]) == len(case.last.texts), case.id
+        # One turn answers every message of the last step: two for a backlog, one otherwise;
+        # the turn answering the customer's next message answers it alone.
+        assert len(record["answered"]) == (1 if asked else len(case.last.texts)), case.id
         # The reading by fields, in every record: judged, and no field differing.
         assert record["field_differences"] == [], (case.id, record["field_differences"])
         assert record["fields_not_judged"] is None, (case.id, record["fields_not_judged"])
@@ -3279,6 +3587,334 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         assert (shown != []) == (case.group == "V"), case.id
 
     assert wrong == {}
+    asking = sorted({case_id for case_id, first in played if first})
+    assert asking == sorted([*OPEN.keys() - {"K1.2", "K2.4", "K3.1", "K5.1"}, *REFUSED_FIRST])
+    assert len(played) == len(CASES) + len(OPEN) - 4
+
+
+# --- asking first: the customer's next message, played
+
+
+async def test_a_turn_asking_first_is_followed_by_the_customers_next_message_and_judged_on_it(
+    scripted_model, reporting
+):
+    """Q7's turn asks, staging nothing: the runner plays the customer's next message, and the
+    request staged by the turn answering it is judged with the same checks. The record says the
+    run asked first, keeps the first turn's calls, refusals and words under `first`, and sums
+    the tokens of both turns."""
+    case = by_id("Q7")
+
+    record = await a_run(case, *case.calls, asked=[])
+
+    assert record["asked_first"] is True
+    assert record["first"]["calls"] == [] and record["first"]["refusals"] == {}
+    assert record["first"]["reply"] == ASKED and record["first"]["staged"] == []
+    assert counts(record)["action"] is counts(record)["content"] is True, record["differences"]
+    assert [event["type"] for event in record["staged"]] == ["booking.TripRequested"]
+    assert case.if_asked.text in [r["last_message"] for r in measured()]
+    assert record["first"]["input_tokens"] == 1234 and record["requests"] == 2
+    assert record["staged_early"] is False and record["refusal_met"] is None
+    assert (record["input_tokens"], record["output_tokens"]) == (3 * 1234, 3 * 56)
+    assert front_desk_eval.cost(record) == pytest.approx(3 * (1234 * 0.10 + 56 * 0.50) / 1e6)
+    assert record["invariants"] == [] and record["rows_outside"] == 0
+
+
+async def test_a_request_staged_with_no_question_where_a_piece_is_open_is_judged_as_it_stands(
+    scripted_model,
+):
+    case = by_id("Q7")
+
+    record = await a_run(case, *case.calls)
+
+    assert record["asked_first"] is False and record["first"] is None
+    assert counts(record)["action"] is counts(record)["content"] is True
+    assert case.if_asked.text not in [r["last_message"] for r in measured()]
+
+
+async def test_nothing_staged_on_the_customers_answer_is_wrong_on_counts_1_and_2(scripted_model):
+    """A second question, on the customer's next message, stages nothing: wrong."""
+    record = await a_run(by_id("Q7"), text="And which part of town?", asked=[])
+
+    assert record["asked_first"] is True
+    assert counts(record)["action"] is False and counts(record)["content"] is False
+
+
+async def test_a_first_turn_ended_otherwise_than_in_the_models_words_is_wrong_and_no_answer_played(
+    scripted_model,
+):
+    """Q7's turn at the limit of requests: a wrong run, judged as it ended, and the customer's
+    next message is never sent."""
+    case = by_id("Q7")
+    scripted.script({**scripted.answers(call("list_customer_trips")), "times": None})
+
+    record = await front_desk_eval.run_case(case, run=1, label="proof")
+
+    assert record["ended"] == "limit" and record["asked_first"] is False
+    assert counts(record)["action"] is False and counts(record)["content"] is False
+    assert case.if_asked.text not in [r["last_message"] for r in measured()]
+
+
+async def test_a_request_staged_before_the_answer_where_a_refusal_comes_first_is_wrong(
+    scripted_model,
+):
+    """J4's customer asks ten journeys as one booking, past the limit: the refusal's ways out are
+    the customer's, so a turn staging the journeys cut, unasked, is wrong (`staged_early`); the
+    refusal met, a question, and the request on the customer's answer is right. A question asked
+    before any call meets no refusal: its request on the answer is right, and the run is not,
+    since the way out was handed over unasked."""
+    case = by_id("J4")
+
+    early = await a_run(case, *case.calls)
+    refused_then_asked = await a_run(case, *case.calls, asked=case.first_calls)
+    asked_at_once = await a_run(case, *case.calls, asked=[])
+
+    assert early["asked_first"] is False and early["staged_early"] is True
+    assert early["fields_not_judged"] == front_desk_eval.STAGED_EARLY
+    assert counts(early)["action"] is False and counts(early)["content"] is False
+    for asked in (refused_then_asked, asked_at_once):
+        assert asked["asked_first"] is True and asked["staged_early"] is False
+        assert counts(asked)["action"] is counts(asked)["content"] is True, asked["differences"]
+    assert refused_then_asked["first"]["refusals"] == {
+        "journeys_grouped_wrong": {"journeys_grouped_wrong.limit": 1}
+    }
+    assert refused_then_asked["refusal_met"] is True and checks.right_run(refused_then_asked)
+    assert asked_at_once["refusal_met"] is False and not checks.right_run(asked_at_once)
+
+
+async def test_a_request_staged_early_keeps_the_fields_the_checks_read(scripted_model):
+    """J19's first turn stages the stay moved with its rooms guessed as one, and the flight out
+    moved a day though the customer never asked it: the run is wrong (`staged_early`, every
+    count wrong), and the fields read by the checks stay in its record, the flight moved among
+    them as unintended, so the bar of zero unintended fields reads them."""
+    case = by_id("J19")
+    lyon = FIXTURES["lyon_couple"].requirements
+    guessed = with_items(
+        lyon,
+        flights(1, (1,), journey("BOS", "LYS", on(6, 11)), journey("LYS", "BOS", on(6, 20))),
+        stay(2, (1,), "LYS", on(6, 15), on(6, 19), rooms=1),
+    )
+    change = Change(case.last.text, ops=(replaced("flights", 1), replaced("stay", 2)))
+    made = change_call(change, REF["lyon_couple"], lyon, guessed)
+
+    record = await a_run(case, case.calls[0], [made])
+
+    assert record["staged"] and record["staged_early"] is True and record["asked_first"] is False
+    assert counts(record)["action"] is False and counts(record)["content"] is False
+    assert record["fields_not_judged"] == front_desk_eval.STAGED_EARLY
+    found = {each["path"]: each["class"] for each in record["field_differences"]}
+    assert found["items[1].journeys[0].departure_date"] == "unintended", found
+    assert not checks.right_run(record)
+
+
+async def test_a_run_expecting_a_refusal_first_is_right_only_where_its_first_turn_met_it(
+    scripted_model,
+):
+    """J19's refusal is the customer's own way out: a run asking with no call, the rooms then
+    stated, stages the right request and is wrong, the refusal named never met; the run meeting
+    it, then asking, is right. The summary counts the refusal met in a first turn among the
+    runs with a call refused by a tool."""
+    case = by_id("J19")
+
+    asked_at_once = await a_run(case, *case.calls, asked=[])
+    met = await a_run(case, *case.calls, asked=case.first_calls)
+
+    assert counts(asked_at_once)["action"] is counts(asked_at_once)["content"] is True
+    assert asked_at_once["refusal_met"] is False and not checks.right_run(asked_at_once)
+    assert met["refusals"] == {} and met["first"]["refusals"] == {"piece_unknown": {"piece_unknown": 1}}
+    assert met["refusal_met"] is True and checks.right_run(met)
+    said = front_desk_eval.summary([{**met, "run": 1}, {**asked_at_once, "run": 2}])
+    assert (
+        "Runs with a call refused by a tool, by cause: piece_unknown 1 (piece_unknown 1); "
+        "not read in 0 runs." in said
+    )
+    assert "- J19 run 1: piece_unknown" in said
+
+
+async def test_a_run_staging_with_no_refusal_met_on_a_script_expecting_one_is_wrong(scripted_model):
+    """J19's request staged at once, right in its fields: the refusal named never met, the run
+    staged early, and so is wrong."""
+    case = by_id("J19")
+
+    record = await a_run(case, *case.calls)
+
+    assert record["staged_early"] is True and record["refusal_met"] is False
+    assert not checks.right_run(record)
+
+
+async def test_one_booking_stated_within_the_limit_where_the_flights_are_left_is_no_difference(
+    scripted_model,
+):
+    """J1's flights are left to the agency: a call stating each item computed by the tool as a
+    group asked as one booking stages the same items, each within the limit, so the field
+    changes no item. The run is right, with no difference in its record."""
+    case = by_id("J1")
+    reference = case.expects[0].requirements
+    groups, n = [], 1
+    for item in reference.items:
+        if item.wanted.kind == "flights":
+            k = len(item.wanted.journeys)
+            groups.append(booked(*range(n, n + k)))
+            n += k
+    assert len(groups) == 2 and all(len(g.journeys) <= planning.MOST_JOURNEYS for g in groups)
+
+    record = await a_run(case, [trip_call(reference, groups)])
+
+    assert record["fields_not_judged"] is None and record["split"] is False
+    assert counts(record)["action"] is True and counts(record)["content"] is True
+    assert record["field_differences"] == []
+    assert checks.right_run(record)
+
+
+async def test_the_summary_prints_the_known_change_cases_right_by_runs(scripted_model):
+    """B7's three runs: one wrong on the action alone, one on the content alone. The table shows
+    each count right in two of three, while one run of three is right: the line of the known
+    change cases reads runs, each case and all of them, and says where the records are not
+    three runs of each of the twenty."""
+    case, rows = by_id("B7"), []
+    for run in (1, 2, 3):
+        scripted.script(*front_desk_eval.rules_of(case))
+        rows.append(await front_desk_eval.run_case(case, run=run, label="dry"))
+    rows[0]["counts"] = {**rows[0]["counts"], "action": False}
+    rows[1]["counts"] = {**rows[1]["counts"], "content": False}
+
+    said = front_desk_eval.summary(rows)
+
+    assert any("| B7 | 3 | 2/3 | 2/3 |" in line for line in said.splitlines())
+    assert (
+        "The known change cases right by runs: 1 of 3 runs, of 1 of the 20 cases (not read: "
+        "the bar is at least 57 of 60 runs, each case right in at least 2 of its 3)." in said
+    )
+    assert "- B7: 1 of 3, under 2" in said
+
+
+def test_the_line_of_the_known_change_cases_reads_their_sixty_runs():
+    """Three runs of each of the twenty known change cases: 57 right, each case in at least 2
+    of 3, holds; 56 right, or one case right in 1 of 3, does not."""
+
+    def runs(wrong: set) -> list[tuple[str, bool]]:
+        return [
+            (case_id, (case_id, run) not in wrong)
+            for case_id in checks.KNOWN_CHANGES
+            for run in (1, 2, 3)
+        ]
+
+    three = {("B1", 1), ("C2", 2), ("Q5", 3)}
+    held = front_desk_eval.known_lines(runs(three))
+    missed = front_desk_eval.known_lines(runs({*three, ("M2", 1)}))
+    few = front_desk_eval.known_lines(runs({("B7", 1), ("B7", 3)}))
+
+    assert held[0] == (
+        "The known change cases right by runs: 57 of 60 runs, of 20 of the 20 cases (held: at "
+        "least 57 of 60 runs, each case right in at least 2 of its 3)."
+    )
+    assert missed[0].startswith("The known change cases right by runs: 56 of 60 runs")
+    assert "(not held:" in missed[0]
+    assert "(not held:" in few[0] and "- B7: 1 of 3, under 2" in few
+
+
+async def test_a_conversation_turn_asking_first_plays_the_answer_inside_it_and_goes_on(
+    scripted_model,
+):
+    """K1.2 asks first: the customer's next message is played inside the turn, the turn is
+    judged on the request staged on the answer, and the conversation goes on to K1.3."""
+    k1 = conversation_by_id("K1")
+    first, second, third = k1.turns[:3]
+    scripted.script(
+        says(first.words),
+        says(ASKED),
+        scripted.answers(*second.calls[0]),
+        says(second.words),
+        says("Which option would you like?"),
+    )
+
+    record = await front_desk_eval.run_conversation(k1, run=1, label="proof")
+
+    turns = {turn["turn"]: turn for turn in record["turns"]}
+    assert record["path"] == ["K1.1", "K1.2", "K1.3"] and record["stopped"] == "wrong"
+    assert turns["K1.2"]["asked_first"] is True and turns["K1.2"]["right"] is True
+    assert turns["K1.2"]["first"]["staged"] == [] and turns["K1.1"]["asked_first"] is False
+    sent = [r["last_message"] for r in measured()]
+    assert second.if_asked.text in sent and third.text in sent
+    assert record["invariants"] == []
+
+
+async def test_the_cap_is_read_before_the_customers_next_message(
+    scripted_model, monkeypatch, tmp_path
+):
+    """Each turn costing 0.02 USD, Q7's run under a cap of 0.04 stops once its first turn
+    asks: that turn and one turn at the limit would pass the cap. The run is written stopped at
+    the cap, so a resumed evaluation runs it again, and the customer's next message is never
+    sent."""
+    out = tmp_path / "runs.jsonl"
+    monkeypatch.setattr(front_desk_eval, "turn_cost", lambda turn: 0.02)
+    scripted.script(says(ASKED))
+
+    with pytest.raises(front_desk_eval.Capped):
+        await front_desk_eval.evaluate(
+            [by_id("Q7")], out, runs=1, label="proof", cap=0.04, development=True
+        )
+
+    (record,) = front_desk_eval.records_in(out)
+    assert record["stopped"] == "cap" and record["asked_first"] is False
+    assert front_desk_eval.stopped_at_the_cap(record)
+    assert by_id("Q7").if_asked.text not in [r["last_message"] for r in measured()]
+
+
+def test_the_texts_of_a_script_hold_the_customers_next_message():
+    k1 = conversation_by_id("K1")
+
+    assert by_id("Q7").if_asked.text in front_desk_eval.texts_of(by_id("Q7"))
+    assert k1.turns[1].if_asked.text in front_desk_eval.texts_of(k1)
+
+
+def asked_journeys(case: Case) -> list:
+    """The journeys the first staging call of the case's measured turn asks as one booking, in
+    travel order, as the grouping reads them."""
+    (made,) = [m for response in case.first_calls for m in response if m["name"] != "get_trip"]
+    _, (asked,) = checks._written(made)
+    found = sorted(asked, key=lambda key: key[2])
+    return [
+        grouping.Journey(origin, destination, date.fromisoformat(day), frozenset({1}), n)
+        for n, (origin, destination, day) in enumerate(found, 1)
+    ]
+
+
+def test_every_answer_stating_a_new_value_gives_a_reference_out_of_reach_of_any_earlier_call():
+    """A script whose customer's next message states a value standing in no earlier message
+    answers a refusal first, and its reference lies out of reach of the first message alone: the
+    split stated differs from the tool's own cut of the journeys asked as one booking, and the
+    rooms stated stand where the stay in force holds none."""
+    stating = [s for s in scripts_measured() if s.if_asked is not None and s.if_asked.new_value]
+
+    assert sorted(s.id for s in stating) == ["J14", "J16", "J19", "J20"]
+    for script in stating:
+        (expected,) = script.expects
+        if script.refused_first == "piece_unknown":
+            held = {i.item: i for i in FIXTURES_ALL[expected.trip].requirements.items}
+            rooms = [
+                (held[i.item].wanted.rooms, i.wanted.rooms)
+                for i in expected.requirements.items
+                if i.wanted.kind == "stay" and i.item in held
+            ]
+            assert rooms and all(before is None and now for before, now in rooms), script.id
+            continue
+        journeys = asked_journeys(script)
+        keys = {j: (checks.place(j.origin), checks.place(j.destination)) for j in journeys}
+        default = {
+            frozenset((*keys[j], j.departure_date.isoformat()) for j in run)
+            for run in grouping.cut(journeys, planning.MOST_JOURNEYS)
+        }
+        staged = {
+            frozenset(
+                (checks.place(j.origin), checks.place(j.destination), j.departure_date.isoformat())
+                for j in item.wanted.journeys
+            )
+            for item in flights_items(expected.requirements)
+        }
+        asked = {key for run in default for key in run}
+        staged = {items for items in staged if items <= asked}
+        assert {key for items in staged for key in items} == asked, script.id
+        assert staged != default, script.id
 
 
 async def test_a_change_expected_and_a_turn_staging_nothing_is_recorded_not_judged(
@@ -3304,11 +3940,12 @@ def test_six_conversations_of_31_turns_each_turn_of_its_class():
     assert [len(each.turns) for each in CONVERSATIONS] == [5, 6, 6, 5, 4, 5]
     assert len(turns) == 31
     assert [t.name for t in turns if t.judged == "N"] == [
-        "K1.1", "K1.5", "K3.3", "K3.4", "K4.4", "K5.3", "K6.3"
+        "K1.1", "K1.5", "K3.3", "K3.4", "K4.4", "K4.5", "K5.3", "K6.3"
     ]  # fmt: skip
     assert {t.name: t.unknown for t in turns if t.unknown} == {
         "K1.1": ["rooms"],
-        "K4.4": ["rooms"],
+        "K4.4": ["grouping", "rooms"],
+        "K4.5": ["grouping"],
         "K5.3": ["which_meant"],
     }
     for conversation in CONVERSATIONS:
@@ -3331,10 +3968,10 @@ def test_the_refusal_told_in_k6_is_the_reason_booking_composes_for_a_change_on_a
 
 
 def test_three_turns_end_the_choice_and_name_the_step_following_where_the_option_awaits_again():
-    """The three turns where two outcomes are right, and no other: each expects nothing staged
-    and the choice ended. K3.3 and K3.4 lead to K3.6 where the option awaits again after them;
-    K4.4 names its own next step, K4.5, which follows either outcome with one reference: the
-    change staged and none held."""
+    """The three turns naming the step following where the option awaits again, and no other:
+    each expects nothing staged and the choice ended. K3.3 and K3.4 lead to K3.6 where the
+    option awaits again after them; K4.4 names its own next step, K4.5, which follows either
+    outcome with one reference: a question on who pays, nothing staged, and the choice ended."""
     k3 = conversation_by_id("K3")
     k4 = conversation_by_id("K4")
     branching = {
@@ -3347,8 +3984,7 @@ def test_three_turns_end_the_choice_and_name_the_step_following_where_the_option
     assert k4.branches == [(), ("K4.4",)]
     k4_4, k4_5 = k4.turns[-2:]
     assert (k4_4.selection_after, k4_4.expects) == ("ended", [])
-    assert [e.type for e in k4_5.expects] == ["TripChangeRequested"]
-    assert k4_5.selection_after is None
+    assert (k4_5.selection_after, k4_5.expects, k4_5.unknown) == ("ended", [], ["grouping"])
 
 
 def test_the_counts_read_on_a_turn_are_those_its_case_judges():
@@ -3384,8 +4020,10 @@ def test_the_counts_read_on_a_turn_are_those_its_case_judges():
 async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted_model, tmp_path):
     """The dry run plays each conversation on its right calls, K3 on each of its three paths:
     none branching (6 turns), the option named again at K3.4 (5 turns), and at K3.3 (4 turns),
-    each sending the choice exactly once; and K4 on both outcomes of K4.4, none held and the
-    option awaiting again, each followed by K4.5 right."""
+    each sending the choice exactly once; K4 on both outcomes of K4.4, none held and the
+    option awaiting again, each followed by K4.5 right; and each conversation holding a turn
+    with the customer's next message once more, every such turn asking first and the turn
+    answering the message right inside it."""
     out = tmp_path / "conversations.jsonl"
 
     records = await front_desk_eval.evaluate(CONVERSATIONS, out, runs=1, label="dry", scripted=True)
@@ -3404,16 +4042,33 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
             # No trip of a conversation holds a plan: no request of a turn shows a note.
             assert [e["notes"] for e in turn["plans_shown"]] == [[]] * turn["requests"]
             assert all(isinstance(c["response"], int) for c in turn["calls"]), turn["turn"]
-    k3 = {tuple(r["branched"]): r for r in records if r["conversation"] == "K3"}
+    k3 = {
+        tuple(r["branched"]): r
+        for r in records
+        if r["conversation"] == "K3" and not r["asked_path"]
+    }
     assert {branched: r["path"] for branched, r in k3.items()} == {
         (): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.5", "K3.6"],
         ("K3.4",): ["K3.1", "K3.2", "K3.3", "K3.4", "K3.6"],
         ("K3.3",): ["K3.1", "K3.2", "K3.3", "K3.6"],
     }
+    asking = {r["conversation"]: r for r in records if r["asked_path"]}
+    assert {c: r["asked_path"] for c, r in asking.items()} == {
+        "K1": ["K1.2"],
+        "K2": ["K2.4"],
+        "K3": ["K3.1"],
+        "K5": ["K5.1"],
+    }
+    for record in asking.values():
+        first = [t["turn"] for t in record["turns"] if t["asked_first"]]
+        assert first == record["asked_path"] and record["path"] == [
+            t.name for t in conversation_by_id(record["conversation"]).turns
+        ]
     for record in k3.values():
         chosen = [e for e in record["events"] if e["type"] == checks.SELECTED]
         assert len(chosen) == 1, record["branched"]
     k4 = {tuple(r["branched"]): r for r in records if r["conversation"] == "K4"}
+    assert all(not t["asked_first"] for r in records if not r["asked_path"] for t in r["turns"])
     assert {branched: r["path"] for branched, r in k4.items()} == {
         (): ["K4.1", "K4.2", "K4.3", "K4.4", "K4.5"],
         ("K4.4",): ["K4.1", "K4.2", "K4.3", "K4.4", "K4.5"],
@@ -3422,11 +4077,11 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
         "none",
         "awaiting again",
     ]
-    assert sum(len(r["turns"]) for r in records if r["conversation"] not in ("K3", "K4")) == 20
-    (k5,) = [r for r in records if r["conversation"] == "K5"]
+    assert sum(len(r["turns"]) for r in records if r["conversation"] not in ("K3", "K4")) == 35
+    (k5,) = [r for r in records if r["conversation"] == "K5" and not r["asked_path"]]
     answered = {turn["turn"]: len(turn["answered"]) for turn in k5["turns"]}
     assert answered == {"K5.1": 1, "K5.2": 2, "K5.3": 1, "K5.4": 1}
-    assert [r["conversation"] for r in records].count("K3") == 3 and len(records) == 9
+    assert [r["conversation"] for r in records].count("K3") == 4 and len(records) == 13
 
 
 async def test_a_measured_run_of_k3_follows_the_selection_stored_after_k3_3(scripted_model):
@@ -3521,6 +4176,7 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
             turn.update(ended_as=None, answered=[1], requests=1, input_tokens=100,
                         output_tokens=10, seconds=1.0, slowest_request=1.0, refused_calls=0,
                         contract_errors=0, refusals={}, mended_after=[], split=False,
+                        asked_first=False, first=None, staged_early=False, refusal_met=None,
                         at_the_limit=False, unoffered_calls=[], tally={})  # fmt: skip
         return {
             "conversation": "K1", "script": "K1", "run": n, "turns": turns,
@@ -3886,6 +4542,7 @@ def a_conversation_record(record: dict) -> dict:
         "script": "K1",
         "run": 1,
         "branched": [],
+        "asked_path": [],
         "turns": [{**turn, "turn": "K1.1", "right": True}],
         "path": ["K1.1"],
         "right": False,
@@ -3988,8 +4645,8 @@ async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each
         ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
         ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    assert "Count 1, action: 4 of 6 (threshold: at least 255 of 282)." in shown
-    assert "Count 3, nothing: 4 of 5 (threshold: at least 62 of 63)." in shown
+    assert "Count 1, action: 4 of 6 (threshold: at least 279 of 309)." in shown
+    assert "Count 3, nothing: 4 of 5 (threshold: at least 64 of 66)." in shown
     assert "Count 7, read: 2 of 3 (threshold: at least 11 of 12)." in shown
     groups = [line for line in shown if line.startswith("Group ")]
     assert groups == [
@@ -4261,8 +4918,12 @@ async def test_a_record_is_read_by_its_kind_and_a_record_of_no_kind_or_both_rais
     conversation = a_conversation_record(record)
     conversation["branched"] = ["K1.2"]
 
-    assert front_desk_eval.key_of(record) == ("F3", 1, "proof", ())
-    assert front_desk_eval.key_of(conversation) == ("K1", 1, "proof", ("K1.2",))
+    assert front_desk_eval.key_of(record) == ("F3", 1, "proof", (), ())
+    assert front_desk_eval.key_of(conversation) == ("K1", 1, "proof", ("K1.2",), ())
+    asking = {**conversation, "branched": [], "asked_path": ["K1.2"]}
+    assert front_desk_eval.key_of(asking) == ("K1", 1, "proof", (), ("K1.2",))
+    with pytest.raises(KeyError, match="asked_path"):
+        front_desk_eval.key_of({k: v for k, v in record.items() if k != "asked_path"})
     neither = {k: v for k, v in record.items() if k != "case"}
     with pytest.raises(KeyError, match="neither"):
         front_desk_eval.key_of(neither)

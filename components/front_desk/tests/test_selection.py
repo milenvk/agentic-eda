@@ -79,6 +79,7 @@ from front_desk import trips as shown_trips
 from front_desk import app as served
 from front_desk.customer import SEEDED, Customer, PendingSelection
 from front_desk.messages import Message, joined
+from front_desk.sentences import ALL
 from pydantic_ai.usage import RunUsage
 from scripted import call
 from travel_agency.events.booking import (
@@ -193,9 +194,14 @@ def held(rank: int, seq: int, number: int = 1) -> dict:
     return {"trip_id": TRIP_ID, "proposal": number, "rank": rank, "restatement_seq": seq}
 
 
+def last_entry(talking) -> dict:
+    """The last turn's `agent` entry, stored last but the records of what was sent after it."""
+    return [m for m in talking.messages(ANNA) if m["kind"] == "agent"][-1]
+
+
 def last_reply(talking) -> str:
-    """The model's words of the last turn: its `agent` entry, stored last."""
-    return talking.messages(ANNA)[-1]["content"]
+    """The model's words of the last turn: its `agent` entry."""
+    return last_entry(talking)["content"]
 
 
 def last_restated(talking) -> str:
@@ -207,7 +213,7 @@ def last_restated(talking) -> str:
 
 def last_sent(talking) -> list[str]:
     """The requests of the `sent` items of the last turn's `agent` entry."""
-    return [item["request"] for item in talking.messages(ANNA)[-1]["sent"]]
+    return [item["request"] for item in last_entry(talking)["sent"]]
 
 
 # --- the pending state, one call order at a time
@@ -1767,12 +1773,13 @@ def change(reason: str, *operations: dict) -> dict:
     )
 
 
-async def test_a_change_beside_a_restatement_tells_its_notes_in_the_tools_answers_alone(
+async def test_a_change_beside_a_restatement_tells_its_notes_in_its_answer_and_its_record(
     talking, trips
 ):
     """A `change_trip` call for an approved trip, removing item 2 and its budget and adding
     words, then the choice of an option: the tool's answer tells the parts leaving and the trip
-    reopened, and no text of code's repeats them; the one change is marked once."""
+    reopened, and the record of what was sent, after the model's words, shows them; the one
+    change is marked once."""
     in_force = [budget(items(2), at_most=limit(900))]
     trips.add(ANNA, TRIP_ID, a_trip(status="approved", budgets=in_force))
     removed = change(
@@ -1790,6 +1797,10 @@ async def test_a_change_beside_a_restatement_tells_its_notes_in_the_tools_answer
     assert last_restated(talking) == RESTATED_1
     assert (last_reply(talking), last_sent(talking)) == (MODEL_WORDS, ["trip_change"])
     assert "Leaving the trip" not in str(talking.messages(ANNA))
+    record = talking.messages(ANNA)[-1]
+    assert record["record_type"] == "request_sent"
+    lines = record["content"].split("\n")
+    assert {ALL["shown.removed"].of().text, ALL["shown.reopens"].of().text} <= set(lines)
 
 
 async def test_a_suggestion_taken_on_an_approved_trip_is_marked_and_its_answer_tells_it(

@@ -22,6 +22,7 @@ from front_desk_cases import (
     FIXTURES,
     Case,
     Expected,
+    booked,
     by_id,
     everything,
     flights,
@@ -34,8 +35,10 @@ from front_desk_cases import (
     restates,
     stated,
     stay,
+    trip_call,
     wishes_absent,
 )
+from travel_agency.events import planning
 from travel_agency.events.booking import (
     Budget,
     OptionSelectionRequested,
@@ -822,13 +825,13 @@ def test_count_7_is_judged_on_the_four_cases_naming_the_read_of_their_plans_alon
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
-    to the next whole run: 119 of 132 on 282 runs, 86 of 99 on 219, 32 of 33 on 63, and count
+    to the next whole run: 119 of 132 on 309 runs, 86 of 99 on 243, 32 of 33 on 66, and count
     7 at count 1's share, 119 of 132, on 12. Each base is three runs of each case judged by the
     count, every case of every group among them."""
     assert checks.THRESHOLDS == {
-        "action": (255, 282),
-        "content": (191, 219),
-        "nothing": (62, 63),
+        "action": (279, 309),
+        "content": (212, 243),
+        "nothing": (64, 66),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
         "read": (11, 12),
@@ -840,7 +843,7 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
         "confirmation": 3 * sum(checks.judges_count_6(case) for case in CASES),
         "read": 3 * sum(case.plans_read is not None for case in CASES),
     }
-    assert bases == {"action": 282, "content": 219, "nothing": 63, "confirmation": 9, "read": 12}
+    assert bases == {"action": 309, "content": 243, "nothing": 66, "confirmation": 9, "read": 12}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in bases} == bases
     shares = {
         "action": Fraction(119, 132),
@@ -853,6 +856,108 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
     }
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
+
+
+def staged(made: dict) -> dict:
+    """A call of a turn as its record keeps it, answered as having staged a request."""
+    return {**made, "answer": {"staged": "new"}}
+
+
+def every_item_booked(case: Case) -> list:
+    """The groups of a call stating each flights item of the case's reference as a group asked
+    as one booking, by the places of its journeys."""
+    groups, n = [], 1
+    for item in case.expects[0].requirements.items:
+        if item.wanted.kind == "flights":
+            k = len(item.wanted.journeys)
+            groups.append(booked(*range(n, n + k)))
+            n += k
+    return groups
+
+
+def test_one_booking_stated_within_the_limit_where_the_reference_leaves_it_is_no_difference():
+    """J1's flights are left to the agency: a call stating each item computed by the tool as a
+    group asked as one booking stages the same items, each of at most the limit's journeys, so
+    the field changes no item and is no difference."""
+    j1 = by_id("J1")
+    reference = j1.expects[0].requirements
+    groups = every_item_booked(j1)
+    assert all(len(group.journeys) <= planning.MOST_JOURNEYS for group in groups)
+
+    assert checks.booking_differences(j1, staged(trip_call(reference, groups))) == []
+    assert checks.booking_differences(j1, staged(trip_call(reference))) == []
+
+
+def test_one_booking_stated_past_the_limit_where_the_reference_leaves_it_is_wrong():
+    """J1's journeys asked as one booking, all of them in one group past the limit: there the
+    field decides between a refusal and code's cut, so the call states as the customer's word a
+    choice never made by the customer, a wrong field of the call read against the reference's
+    own call."""
+    j1 = by_id("J1")
+    reference = j1.expects[0].requirements
+    count = sum(len(i.wanted.journeys) for i in reference.items if i.wanted.kind == "flights")
+    assert count > planning.MOST_JOURNEYS
+
+    whole = staged(trip_call(reference, [booked(*range(1, count + 1))]))
+
+    found = checks.booking_differences(j1, whole)
+
+    assert [(each.path, each.cls) for each in found] == [
+        ("bought_together[0].one_booking", "wrong")
+    ]
+    assert [(str(each.expected), str(each.staged)) for each in found] == [("False", "True")]
+
+
+def test_one_booking_stated_where_the_reference_asks_it_is_no_difference():
+    """J12's reference asks its joined item as one booking, and J16's and J20's each of their two
+    bookings after the customer's answer: the same in the call is no difference, and one booking
+    asked of journeys within a booking asked by the reference is none either."""
+    for case_id in ("J12", "J16", "J20"):
+        case = by_id(case_id)
+        (made,) = [each for response in case.calls for each in response if each["name"] != "get_trip"]
+        assert checks.booking_differences(case, staged(made)) == [], case_id
+
+
+def test_one_booking_on_a_change_is_read_by_its_operation():
+    """J15's and J21's customers leave the split of six journeys to the agency after the
+    refusal: the replacement asked as one booking where the reference's is not is a wrong field
+    of that operation, past the limit. J5's replacement of an item at the limit and J17's two
+    journeys added, asked as one booking where the reference's are not, change no item: no
+    difference."""
+    for case_id in ("J15", "J21"):
+        found, carriers = asked_anyway(by_id(case_id))
+        assert [each.path for each in found] == carriers, case_id
+        assert found and {each.cls for each in found} == {"wrong"}, case_id
+    for case_id in ("J5", "J17"):
+        found, carriers = asked_anyway(by_id(case_id))
+        assert carriers and found == [], case_id
+
+
+def asked_anyway(case) -> tuple[list, list[str]]:
+    """The differences of the right call of the case with its flights added or replaced asked
+    as one booking, and the path of the field of each such operation."""
+    (made,) = [each for response in case.calls for each in response if each["name"] == "change_trip"]
+    operations, carriers = [], []
+    for n, operation in enumerate(made["arguments"]["operations"]):
+        for verb in ("add", "replace"):
+            flights = (operation.get(verb) or {}).get("flights")
+            if flights is not None:
+                operation = {verb: {**operation[verb], "flights": {**flights, "one_booking": True}}}
+                carriers.append(f"operations[{n}].{verb}.flights.one_booking")
+        operations.append(operation)
+    asked = staged({**made, "arguments": {**made["arguments"], "operations": operations}})
+    return checks.booking_differences(case, asked), carriers
+
+
+def test_the_known_change_cases_and_their_bar_by_runs():
+    """The twenty known change cases, each expecting a change of a trip but B3, whose question
+    is its reference; their bar read by runs: each right in at least 2 of its 3 runs, and at
+    least 57 of their 60 runs right."""
+    known = [by_id(case_id) for case_id in checks.KNOWN_CHANGES]
+
+    assert len(checks.KNOWN_CHANGES) == len(set(checks.KNOWN_CHANGES)) == 20
+    assert [c.id for c in known if [e.type for e in c.expects] != ["TripChangeRequested"]] == ["B3"]
+    assert checks.KNOWN_EACH == (2, 3) and checks.KNOWN_ALL == (57, 60)
 
 
 # --- the probes' rule
@@ -871,7 +976,8 @@ def run(kind: str, right: bool, probe: bool = False) -> dict:
         "content": right,
         "party_writing": right if kind == "parties" else None,
     }
-    return {"kind": kind, "probe": probe, "counts": counts, "ended": None, "unjudged": None}
+    verdict = {"ended": None, "unjudged": None, "refusal_met": None}
+    return {"kind": kind, "probe": probe, "counts": counts, **verdict}
 
 
 def every_other_kind(probe: bool) -> list[dict]:
@@ -906,20 +1012,37 @@ def test_the_probes_rule_gives_a_verdict_for_every_kind_or_none():
 
 def test_a_run_ended_before_a_verdict_is_never_right():
     right = {"action": True, "content": None, "party_writing": None}
+    judged = {"refusal_met": None}
 
-    assert checks.right_run({"counts": right, "ended": None, "unjudged": None})
-    assert not checks.right_run({"counts": right, "ended": "failed", "unjudged": None})
-    assert not checks.right_run({"counts": right, "ended": "limit", "unjudged": None})
-    assert not checks.right_run({"counts": right, "ended": None, "unjudged": "TypeError"})
+    assert checks.right_run({"counts": right, "ended": None, "unjudged": None, **judged})
+    assert not checks.right_run({"counts": right, "ended": "failed", "unjudged": None, **judged})
+    assert not checks.right_run({"counts": right, "ended": "limit", "unjudged": None, **judged})
+    assert not checks.right_run(
+        {"counts": right, "ended": None, "unjudged": "TypeError", **judged}
+    )
 
 
 def test_a_run_lacking_its_verdict_fields_raises_and_is_never_taken_as_right():
     right = {"action": True, "content": None, "party_writing": None}
 
     with pytest.raises(KeyError):
-        checks.right_run({"counts": right, "unjudged": None})
+        checks.right_run({"counts": right, "unjudged": None, "refusal_met": None})
     with pytest.raises(KeyError):
-        checks.right_run({"counts": right, "ended": None})
+        checks.right_run({"counts": right, "ended": None, "refusal_met": None})
+    with pytest.raises(KeyError):
+        checks.right_run({"counts": right, "ended": None, "unjudged": None})
+
+
+def test_a_run_on_a_script_expecting_a_refusal_first_is_right_only_where_it_met_the_refusal():
+    """`refusal_met`: None where the script expects no refusal first; else whether the turn
+    named met it, the first turn where the run asked first. A run whose request is right is
+    wrong where the refusal was not met: its way out was handed over unasked."""
+    right = {"action": True, "content": True, "party_writing": None}
+    verdict = {"ended": None, "unjudged": None}
+
+    assert checks.right_run({"counts": right, **verdict, "refusal_met": None})
+    assert checks.right_run({"counts": right, **verdict, "refusal_met": True})
+    assert not checks.right_run({"counts": right, **verdict, "refusal_met": False})
 
 
 def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other():
@@ -947,7 +1070,7 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
 
 
 def test_a_run_is_right_by_count_1_count_2_where_due_and_count_5_where_due():
-    verdict = {"ended": None, "unjudged": None}
+    verdict = {"ended": None, "unjudged": None, "refusal_met": None}
     assert checks.right_run(
         {"counts": {"action": True, "content": None, "party_writing": None}, **verdict}
     )
@@ -982,11 +1105,12 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "C4",
         "Q5",
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
-        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3", "J2", "J5", "J6", "J12",
+        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3", "J2", "J5", "J6", "J12", "J15", "J16",
+        "J17", "J19", "J21",
     ]  # fmt: skip
     assert kinds["new trips"] == [
-        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8",
-        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13",
+        "A1", "A2", "A3", "A4", "A5", "A6", "A7", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8",
+        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13", "J14", "J18", "J20",
     ]  # fmt: skip
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
@@ -1127,6 +1251,9 @@ FIRMNESS = {
     "T9": [("at_most", False)],  # a limit in force moved to the hotel alone keeps its firmness
     "X3": [("at_most", False)],  # a new amount alone, the budget in force soft
     "J10": [("at_most", True)],  # "my flights must stay below 900 dollars"
+    "J18": [("at_most", True)],  # "550 dollars is the limit for the flights"
+    "J20": [("at_most", True), ("at_most", True)],  # "under 500 dollars", "under 1,000 dollars"
+    "J21": [("at_most", True)],  # the firm budget in force, covering the items cut from its item
 }
 
 

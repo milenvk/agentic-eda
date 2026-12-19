@@ -24,7 +24,11 @@ path and each outcome, a turn answered there by the calls leaving the option awa
 
 A turn whose words, with the conversation before it, leave a piece of the request unknown names
 it in `unknown`, as a case does, and expects nothing staged: the question is its reference, and
-the next turn gives the answer.
+the next turn gives the answer. A turn naming a piece open (`open`) holds the customer's next
+message (`if_asked`), as a case does: where the turn asks first, the message is played inside
+the turn, the request staged on it judged, and the conversation goes on. K4.5 answers K4.4's
+question on the rooms alone, so who pays for the person joining stays unknown: its reference is
+a question too.
 """
 
 from dataclasses import replace
@@ -39,6 +43,7 @@ from front_desk_cases import (
     Case,
     Expected,
     Fixture,
+    IfAsked,
     Later,
     Piece,
     Proposed,
@@ -46,6 +51,7 @@ from front_desk_cases import (
     Selection,
     Told,
     accepted,
+    asked_rules,
     at,
     call,
     customer,
@@ -60,7 +66,6 @@ from front_desk_cases import (
     moved,
     on,
     option,
-    party,
     refused_unknown,
     stated,
     stay,
@@ -107,11 +112,39 @@ class Turn(Says):
         description="The pieces of a request left unknown by the conversation's words up to the "
         "turn: a turn naming any expects nothing staged.",
     )
+    open: list[Piece] = Field(
+        default=[],
+        description="The pieces where a question first is admissible beside a request staged "
+        "with none, as a case's: a turn naming any holds `if_asked`.",
+    )
+    if_asked: IfAsked | None = Field(
+        default=None,
+        description="The customer's next message, played inside the turn where it ended in the "
+        "model's words having staged nothing, before the next step.",
+    )
+    refused_first: str | None = Field(
+        default=None,
+        description="The refusal expected to be met by the turn before `if_asked`, as a case's.",
+    )
+    first_calls: list[list[dict]] = Field(
+        default=[], description="A right turn's calls before its question, as a case's."
+    )
 
     @model_validator(mode="after")
     def _its_class(self):
         expecting = bool(self.expects) or isinstance(self.selection_after, Selection)
         refused_unknown(f"turn {self.name}", self.unknown, not expecting)
+        asked_rules(
+            f"turn {self.name}",
+            self.open,
+            self.unknown,
+            self.if_asked,
+            self.refused_first,
+            self.first_calls,
+            not expecting,
+        )
+        if self.if_asked is not None and not self.if_asked.at > self.reply_at:
+            raise ValueError(f"the customer's next message of turn {self.name} comes too early")
         if expecting != (self.judged == "R"):
             raise ValueError(f"turn {self.name} is of class {self.judged} by its reference")
         if (self.awaiting_again is None) != (not self.awaiting_again_calls):
@@ -143,6 +176,10 @@ class Conversation(BaseModel):
         for step in self.steps:
             if isinstance(step, Told) and step.answers is not None and step.answers not in names:
                 raise ValueError(f"a fact of {self.id} answers {step.answers}, no step of it")
+        for step, following in zip(self.steps, self.steps[1:]):
+            asked = getattr(step, "if_asked", None)
+            if asked is not None and not asked.reply_at < following.at:
+                raise ValueError(f"the answer to turn {step.name} comes after the next step")
         for place, step in enumerate(self.steps):
             if isinstance(step, Turn) and step.awaiting_again is not None:
                 later = [s.name for s in self.steps[place + 1 :] if isinstance(s, Turn)]
@@ -203,6 +240,10 @@ def turn_case(conversation: Conversation, turn: Turn, skipped: tuple[str, ...] =
         expects=turn.expects,
         selection_after=turn.selection_after,
         unknown=turn.unknown,
+        open=turn.open,
+        if_asked=turn.if_asked,
+        refused_first=turn.refused_first,
+        first_calls=turn.first_calls,
         calls=turn.calls,
         answer=turn.words,
     )
@@ -684,6 +725,12 @@ K1 = Conversation(
             ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
             words="Thank you: your request for the Lisbon trip is with the booking desk.",
+            open=["grouping", "wish"],
+            if_asked=IfAsked(
+                at=at(DAY, 9, 6),
+                text="David and I pay together, on one booking. As for the old town, whatever "
+                "you'd call near it is fine.",
+            ),
         ),
         told("trip opened", "lisbon_proposed", at(DAY, 9, 7)),
         told("proposal", "lisbon_proposed", at(DAY, 10, 0), proposal=1),
@@ -779,6 +826,10 @@ K2 = Conversation(
                 )
             ],
             calls=[[FIXTURES["madrid_suggestions"].opening_call]],
+            open=["wish"],
+            if_asked=IfAsked(
+                at=at(DAY, 10, 1), text="I'll leave it to you what counts as a quiet street."
+            ),
         ),
         told("trip opened", "madrid_suggestions", at(DAY, 10, 2)),
         told("proposal", "madrid_suggestions", at(DAY, 11, 0), proposal=1),
@@ -825,6 +876,10 @@ K3 = Conversation(
                 asked(FIXTURES["lisbon_proposed"], TOGETHER_NAMED, [["quiet"], ["old", "town"]])
             ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
+            open=["wish"],
+            if_asked=IfAsked(
+                at=at(DAY, 12, 1), text="Whatever you'd call quiet and near the old town will do."
+            ),
         ),
         told("trip opened", "lisbon_proposed", at(DAY, 12, 2)),
         told("proposal", "lisbon_proposed", at(DAY, 13, 0), proposal=1),
@@ -887,29 +942,14 @@ K4_PARTS = (
 )
 K4_PARTY = "Before I confirm: my sister Elena is coming too, on the flights and at the hotel."
 K4_ROOMS = "Elena would like a room of her own, so three rooms in all."
-K4_JOINED = K4_THIRD.requirements.model_copy(
-    update={
-        "parties": [*K4_THIRD.requirements.parties, party(2, "Elena")],
-        "items": [
-            item.model_copy(
-                update={
-                    "parties": [*item.parties, item.parties[0].model_copy(update={"party": 2})],
-                    "wanted": item.wanted.model_copy(update={"rooms": 3})
-                    if item.wanted.kind == "stay"
-                    else item.wanted,
-                }
-            )
-            for item in K4_THIRD.requirements.items
-        ],
-    }
-)
 K4 = Conversation(
     id="K4",
     title='A lasting "no" as a change, a second change of parts, a choice, then a person joining '
-    "while the choice awaits its yes: a question on the rooms, and the change on the answer",
+    "while the choice awaits its yes: a question on the rooms and on who pays, and on an answer "
+    "giving the rooms alone, the question on who pays again",
     reaches="The model's own real calls and results as precedent for the next call's parts; a "
-    "stay's rooms asked again when its people change, and a change composed on the model's own "
-    "question",
+    "stay's rooms asked again when its people change, and who pays for a person joining asked "
+    "until the customer says it",
     steps=[
         *opening(K4_OPENED, at(DAY, 8, 0)),
         turn(
@@ -961,32 +1001,22 @@ K4 = Conversation(
             K4_PARTY,
             at(DAY, 14, 10),
             selection_after="ended",
-            unknown=["rooms"],
+            unknown=["grouping", "rooms"],
             awaiting_again="K4.5",
             calls=[read_of("k4_third")],
             awaiting_again_calls=[[option_of("k4_third", 3, 1)]],
-            words="Gladly. With Elena joining, how many rooms would you like at the hotel?",
+            words="Gladly. With Elena joining, how many rooms would you like at the hotel, and "
+            "does she pay for herself or share your booking?",
         ),
         turn(
             "K4.5",
-            "R",
+            "N",
             K4_ROOMS,
             at(DAY, 14, 20),
-            expects=[
-                Expected(
-                    type="TripChangeRequested",
-                    trip="k4_third",
-                    requirements=K4_JOINED,
-                    names={2: ["Elena", "Sister"]},
-                    absent=[["balcony"], ["nine"], ["sister"], ["rooms"]],
-                    written_by=1,
-                )
-            ],
-            selection_after=None,
-            change=Change(
-                f"{K4_PARTY} {K4_ROOMS}",
-                ops=(added("party", 2), replaced_part("flights", 1), replaced_part("stay", 2)),
-            ),
+            selection_after="ended",
+            unknown=["grouping"],
+            calls=[read_of("k4_third")],
+            words="Thank you. Does Elena pay for herself, or share your booking?",
         ),
     ],
 )
@@ -1018,6 +1048,10 @@ K5 = Conversation(
                 )
             ],
             calls=[[FIXTURES["lisbon_two_proposals"].opening_call]],
+            open=["wish"],
+            if_asked=IfAsked(
+                at=at(DAY, 15, 1), text="I'll leave it to you how quiet and how near."
+            ),
         ),
         told("trip opened", "lisbon_first_proposal", at(DAY, 15, 2)),
         told("proposal", "lisbon_first_proposal", at(DAY, 16, 0), proposal=1),

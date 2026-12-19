@@ -119,3 +119,10 @@ def test_each_request_sent_has_one_desk_named_by_the_shared_values():
         "help": "support_desk",
     }
     assert customer.__annotations__["SENT_TO"] == dict[customer.RequestSent, customer.Desk]
+
+
+def test_a_quoted_part_names_a_desk_or_the_request_as_its_source():
+    """The source of a quoted part is one of the desks, for a text of a desk's fact, or the
+    request, for a party's name in the record of what was sent: no desk is named `request`."""
+    assert set(get_args(customer.Source)) == {*get_args(customer.Desk), "request"}
+    assert "request" not in get_args(customer.Desk)

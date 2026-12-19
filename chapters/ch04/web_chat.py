@@ -9,8 +9,9 @@ correlation id of the workflow started by the message, so every fact of that wor
 The Front Desk's entries reach the customer on the socket, each as a frame of the stored row's
 fields: `{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items. `shown`
 writes an entry as the page shows it, by those fields alone: the front desk's words or a record
-under a label chosen by `kind`, a record's quoted part after the label of its source, and one
-marker for each request sent, from the page's words. A terminal has no element, so `shown`
+under a label chosen by `kind`, a record's quoted part after the label of its source (a desk, or
+the request, for a party's name in the record of what was sent), and one marker for each request
+sent, from the page's words. A terminal has no element, so `shown`
 gives the script's own text a place of its own: every line of an entry's text is indented, and
 column 0 holds the script's labels and markers alone. The markers stand there, under a label of
 their own, so words of the model copying a marker stand indented as words. Of an entry's text,
@@ -92,6 +93,7 @@ SOURCES = {
     "booking_desk": "From the booking desk",
     "destination_desk": "From the destination desk",
     "support_desk": "From the support desk",
+    "request": "As named in the request",
 }
 MARKERS = {
     ("booking_desk", "new_trip"): ("Sent to the booking desk: a request for a new trip", " "),

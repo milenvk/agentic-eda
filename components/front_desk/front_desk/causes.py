@@ -47,8 +47,9 @@ ToolCause = Literal[
     "not_that_kind",  # an item's number naming an item of the other kind
     "no_such_item",  # a number of no item in force
     "no_items_named",  # a budget on items naming no item
-    # an addition of a budget for a coverage holding one, or two budgets of the trip composed
-    # covering the same items, whatever the form of each coverage
+    # an addition of a budget for a coverage holding one, two budgets of the trip composed
+    # covering the same items, whatever the form of each coverage, or two entries of a new trip
+    # for one target stating one end, or two currencies
     "budget_in_force",
     "no_such_budget",  # a replacement or a removal of a budget for a coverage holding none
     "no_such_wish",  # an id of no wish in force
@@ -59,14 +60,19 @@ ToolCause = Literal[
     "no_such_party",  # a party named in an entry is no party of the call or of the trip
     "party_named_twice",  # an entry names one party twice
     "limit_without_end",  # a limit stating neither end
+    # a piece stated as null, as not known, in a part written by the call: a stay's rooms where
+    # more than one adult stays, a child's age, a limit's currency, or a new trip's budgets where
+    # the call states no budget anywhere
+    "piece_unknown",
     "item_names_removed_party",  # an item not restated holds a party removed by the call
     "party_on_no_item",  # a party of the result is on no item
     "budget_names_absent_item",  # a budget on items names an item not in the result
     "budget_covers_nothing",  # a budget for a kind with no item of that kind left
     "writer_not_a_party",  # `written_by` names no party of the trip before the call or after it
-    # a group asked naming no journey, a journey twice, or journeys of two sets of parties; a new
-    # trip stating one journey twice; or a split or a join leaving the items of a budget not
-    # whole (`grouping.py`)
+    # a group asked naming no journey, a journey twice, or journeys of two sets of parties;
+    # journeys asked as one booking past the limit; a new trip stating one journey twice, or a
+    # change writing one twice or one of an item left in force by it; or a split or a join leaving
+    # the items of a budget not whole (`grouping.py`)
     "journeys_grouped_wrong",
     "stay_window_at_tied_end",  # a stay stating a window of its own at an end tied to a journey
 ]

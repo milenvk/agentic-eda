@@ -18,7 +18,7 @@ from chat_channel.memory_live_relay import InMemoryLiveRelay
 from pydantic import ValidationError
 from sockets import Socket, frames_of, settle
 from travel_agency.event_types import CHAT_CUSTOMER_SENT, CHAT_FRONT_DESK_SENT
-from travel_agency.events.customer import SENT_TO, ChatFrontDeskSent, Desk
+from travel_agency.events.customer import SENT_TO, ChatFrontDeskSent, Source
 
 WORDS = "Two nights in Lisbon in May, please."
 
@@ -334,7 +334,7 @@ def test_a_row_naming_a_desk_a_request_a_pair_or_a_source_unknown_to_the_contrac
 
 def test_a_row_holding_each_pair_set_by_the_front_desk_and_each_source_is_an_entry():
     sent = [{"desk": desk, "request": request} for request, desk in SENT_TO.items()]
-    parts = [{"text": "A quiet hotel", "quoted_from": desk} for desk in get_args(Desk)]
+    parts = [{"text": "A quiet hotel", "quoted_from": source} for source in get_args(Source)]
 
     assert served.entry({"seq": 1, "kind": "agent", "content": "Done.", "sent": sent}).sent
     assert served.entry({"seq": 2, "kind": "record", "content": "", "parts": parts}).parts

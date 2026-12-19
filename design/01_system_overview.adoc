@@ -1662,11 +1662,13 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `confirm_selection`, `request_support`, and the inspiration tool); the tools' Python fills
   the customer, converts references, reads the revision, and composes whole requirements from
   the parts stated by the call; the turn's entries each have one author: a record written by code from the
-  real object, for the pending choice, a fact of another desk, or the turn at the limit, its
-  free texts quoted in parts of their own; and the model's words, holding the fields of each
-  request sent by a staging tool, for the channel's marker. No record exists for
-  a request passed on by a staging tool, later turns see records as results of calls and never
-  as the model's own words, and no code reads the model's words; and from ch 7 it publishes
+  real object, for the pending choice, a fact of another desk, the turn at the limit, or a new
+  trip or a change sent (the record of what was sent, after the model's words), its free texts
+  quoted in parts of their own; and the model's words, holding the fields of each request sent
+  by a staging tool, for the channel's marker. The tools send a value stated as stated or
+  refuse it, fill a value left open and show it, and refuse a call missing a needed piece
+  (`06_customer_relations.adoc`, Asking, refusing and showing); later turns see records as
+  results of calls and never as the model's own words, and no code reads the model's words; and from ch 7 it publishes
   `customer.PreferencesUpdated`. `booking.OptionSelectionRequested` is sent
   only after a restatement of the selection, written by code in a record of the choice
   awaiting, and the customer's confirmation in a later message, read by the model through
@@ -1833,8 +1835,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays
   each entry announced by `customer.ChatFrontDeskSent` across replicas over `LiveRelay`, as a
   frame of the stored row's fields with no event type and no event id. Its page places each
-  entry by `kind`, each quoted part of a record in an element of its own, and a marker for each
-  request sent, worded from the page's table by the item's fields (`06_customer_relations.adoc`).
+  entry by `kind`, each quoted part of a record in an element of its own (a party's name in
+  the record of what was sent among them), and a marker for each request sent, worded from the
+  page's table by the item's fields (`06_customer_relations.adoc`).
 
 | TripsView
 | 4

@@ -301,13 +301,14 @@ class Walk6:
     @property
     def day_trip_flights(self) -> dict:
         """The day trip's flights as a change adds them, naming the parties in force by their
-        numbers."""
+        numbers, with no word of the customer's asking for one booking."""
         return {
             "parties": [ANNA, DAVID],
             "journeys": [
                 journey("BCN", "MAD", self.day_trip),
                 journey("MAD", "BCN", self.day_trip),
             ],
+            "one_booking": False,
         }
 
     def flights(self) -> list[tuple[str, str, date]]:

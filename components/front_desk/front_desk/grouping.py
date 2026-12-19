@@ -12,7 +12,19 @@ journeys of one flights operation are one group: an addition's, or a replacement
 stated whole. A group asked naming a place of no journey, a journey named twice, an empty group,
 and a group of journeys made by two sets of parties are refused, since an item's parties make
 all of it; and so is a new trip stating one journey twice (one route on one day, whatever the
-parties of each), since a journey states every party making it.
+parties of each), since a journey states every party making it. A change writing one journey
+twice, or a journey equal to one of a flights item left in force by it, is refused too
+(`written_once`): the journey is stated once, by its item's replacement.
+
+One booking. A group asked, a flights addition and a flights replacement each say whether the
+customer asked that their journeys be one booking (`Asked.one_booking`, and the operation's own
+field). Journeys asked as one booking are one item: past the limit, the call is refused, since a
+value stated is sent as stated or refused, never changed. Where a budget covers those journeys
+alone (a group's own, an addition's own, or a budget on items naming the item replaced), the
+refusal has a sentence of its own, since one budget covers no bookings of the customer's apart:
+its ways out are the agency's arrangement, the budget covering the items cut together, or the
+customer's split with a budget stated on each booking. A group not asked as one booking is
+stated for its budget alone, or left to the agency, and is cut by code as below.
 
 The items of a group (`packed`). A group of at most the limit, the planning contract's
 `MOST_JOURNEYS` read at each call (`limit`), is one item, in travel order: by departure date, two
@@ -32,11 +44,15 @@ the counts are equal; an item taking no number is added, and a number taken by n
 removed.
 
 The budgets (`budgeted`). A budget stated on a group covers every item written from it, together.
-A budget in force follows its journeys: it names, after the call, the items descending from its
-own (the item taking a number, and the items written from the same operation). A call splitting
-or joining an item under a budget on items is refused unless it leaves that budget's items whole:
-no item written coming from them is left out of it, and none named by it holds a journey of an
-item outside it. The mend is given by the refusal's sentence, `journeys_grouped_wrong.budget`.
+A budget in force and named by no operation of the call is carried: it follows its journeys,
+naming, after the call, the items descending from its own (the item taking a number, and the
+items written from the same operation). A call splitting or joining an item under a budget
+carried is refused unless it leaves that budget's items whole: no item written coming from them
+is left out of it, and none named by it holds a journey of an item outside it. A budget stated by
+the call (added, replaced, or an addition's own) covers the items named by it, since a value stated
+is sent as stated; it is refused only where code's cut leaves its items not whole, an item cut
+from one group beside an item named by it left out of it. The mend is given by the refusal's
+sentence, `journeys_grouped_wrong.budget`.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -50,6 +66,7 @@ from travel_agency.events.booking import Items
 
 from . import coverage
 from .causes import Refused, refused
+from .sentences import ALL, Said
 
 
 def limit() -> int:
@@ -80,6 +97,16 @@ class Journey:
 
 
 @dataclass(frozen=True)
+class Asked:
+    """A group asked of a new trip: the places of its journeys in the call, from 1, whether the
+    customer asked that they be one booking, and whether a budget of its own covers them."""
+
+    places: tuple[int, ...]
+    one_booking: bool
+    budget: bool = False
+
+
+@dataclass(frozen=True)
 class Item:
     """A flights item written: its journeys in travel order, the place of the group split into
     it (None where the group is one item), and the place of the group or the operation writing
@@ -102,14 +129,26 @@ class Item:
 # --- the groups of a new trip
 
 
-def grouped(journeys: Sequence[Journey], asked: Sequence[Sequence[int]], most: int) -> list[Item]:
+def grouped(journeys: Sequence[Journey], asked: Sequence[Asked], most: int) -> list[Item]:
     """The flights items of a new trip, in the order of their numbers. Each group asked is
-    written from its place, from 1, and the groups of the journeys left from the places after."""
+    written from its place, from 1, and the groups of the journeys left from the places after.
+    A group asked as one booking past the limit is refused, naming its count and the limit, by a
+    sentence of its own where its budget covers it."""
     stated_once(journeys)
     by_place = {journey.place: journey for journey in journeys}
-    checked(by_place, asked)
-    groups = [[by_place[place] for place in places] for places in asked]
-    taken = {place for places in asked for place in places}
+    checked(by_place, [each.places for each in asked])
+    for group, each in enumerate(asked, 1):
+        if each.one_booking and len(each.places) > most:
+            sentence = "limit_budget" if each.budget else "limit"
+            raise refused(
+                "journeys_grouped_wrong",
+                f"journeys_grouped_wrong.{sentence}",
+                group=group,
+                count=len(each.places),
+                most=most,
+            )
+    groups = [[by_place[place] for place in each.places] for each in asked]
+    taken = {place for each in asked for place in each.places}
     rest: dict[frozenset[int], list[Journey]] = {}
     for journey in journeys:
         if journey.place not in taken:
@@ -133,6 +172,31 @@ def stated_once(journeys: Sequence[Journey]) -> None:
                 second=journey.place,
             )
         seen[route] = journey.place
+
+
+def written_once(
+    written: Mapping[int, Sequence[Journey]], kept: Mapping[int, Sequence[Journey]]
+) -> None:
+    """Each journey written by a change, by the place of its operation (`written`), equal to no
+    other written by it and to none of a flights item left in force by it (`kept`, by number):
+    the first found again refused, naming where the other stands."""
+    seen: dict[tuple, Said] = {}
+    for number, journeys in kept.items():
+        for journey in journeys:
+            seen.setdefault(journey.same, ALL["part.flights"].of(number=number))
+    for place, journeys in written.items():
+        for journey in journeys:
+            if journey.same in seen:
+                raise refused(
+                    "journeys_grouped_wrong",
+                    "journeys_grouped_wrong.stated_twice_change",
+                    origin=journey.origin,
+                    destination=journey.destination,
+                    date=journey.departure_date,
+                    place=place,
+                    other=seen[journey.same],
+                )
+            seen[journey.same] = ALL["listed.operation"].of(place=place)
 
 
 def checked(by_place: Mapping[int, Journey], asked: Sequence[Sequence[int]]) -> None:
@@ -366,9 +430,16 @@ class Written:
         joined = any(self.comes_from(at, number) for at in range(len(self.items)))
         return [] if joined else [number]
 
+    def cut_from(self, at: int, number: int) -> bool:
+        """Whether an item written stands beside the item taking a number, both cut by code from
+        one group."""
+        taker = self.taker(number)
+        return taker is not None and self.items[at].written_from == self.items[taker].written_from
+
     def whole(self, before: tuple[int, ...], after: tuple[int, ...]) -> None:
-        """A budget's items left whole by the call: no item written coming from them holds a
-        journey of an item in force outside them, and each is named by the budget after."""
+        """A budget carried, its items left whole by the call: no item written coming from them
+        holds a journey of an item in force outside them, and each is named by the budget
+        after."""
         coming = [(at, number) for at in range(len(self.items)) for number in before
                   if self.comes_from(at, number)]  # fmt: skip
         for at, _ in coming:
@@ -379,17 +450,28 @@ class Written:
             if self.numbers.items[at] not in after:
                 raise split_or_joined(before, number)
 
+    def uncut(self, items: tuple[int, ...]) -> None:
+        """A budget stated by the call, its items left whole by code's cut: each item cut from
+        one group beside an item named by it is named by it too."""
+        for number in items:
+            for at in range(len(self.items)):
+                if self.cut_from(at, number) and self.numbers.items[at] not in items:
+                    raise split_or_joined(items, number)
+
 
 def budgeted(written: Written, budgets: Sequence[OnItems]) -> list[tuple[int, ...]]:
     """The numbers named by each budget on items after the call, in the order given: a budget
-    carried names the items descending from its own, and any other names those stated. The
-    first budget with its items left not whole by a split or a join is refused."""
+    carried names the items descending from its own, and any other names those stated. A
+    budget carried is refused where the call leaves its items not whole by a split or a join,
+    and a budget stated where code's cut does; the first refused names its items."""
     after = []
     for each in budgets:
-        now = each.items
         if each.carried:
             now = tuple(sorted({n for number in each.items for n in written.descending(number)}))
-        written.whole(each.items, now)
+            written.whole(each.items, now)
+        else:
+            now = each.items
+            written.uncut(now)
         after.append(now)
     return after
 

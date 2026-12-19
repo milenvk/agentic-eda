@@ -57,6 +57,17 @@ expects none, is not judged by fields (`fields_not_read`): the reason is recorde
 empty list of differences. The differences in words, shown in the summary, are generated from
 the records.
 
+A script holds the flights bought together open (`Case.open`) exactly where its reference holds
+a flights item of journeys neither one way nor a way out and back, written by the measured
+turn's first staging call with no booking asked (`left_to_the_agency`), read from the fields of
+the call and of the reference. Beside the request staged, the call staging it is read: a group
+of `bought_together`, or a flights operation of a change, asking its journeys as one booking
+where the reference's call asks no booking holding them, and holding more journeys than the
+limit, is a wrong field under the path of the call's own field (`booking_differences`), and
+count 2's part (a) is wrong: past the limit the field decides between a refusal and code's cut,
+and the call states as the customer's word a choice left to the agency by the customer. Within
+the limit the items are the same either way, and the field is no difference.
+
 Beside the counts, the tally of the pieces left unknown by a script (`tally`): for the grouping,
 the rooms and the budget of a new trip, whether the turn asked (nothing staged), left the piece
 as it stood (`lapse`), gave it a value (`guess`), or staged a request holding no such piece
@@ -84,6 +95,7 @@ from front_desk_cases import (
     restates,
 )
 from pydantic import ValidationError
+from travel_agency.events import planning
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
 from travel_agency.reference import proposal_of, trip_id_of
 
@@ -101,9 +113,9 @@ COUNTS = (
 # count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33;
 # count 7 at count 1's share) of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (255, 282),
-    "content": (191, 219),
-    "nothing": (62, 63),
+    "action": (279, 309),
+    "content": (212, 243),
+    "nothing": (64, 66),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
     "read": (11, 12),
@@ -111,6 +123,16 @@ THRESHOLDS = {
 
 # The whole conversations right in every turn of their path, at least, of 18 runs.
 WHOLE_CONVERSATIONS = (11, 18)
+
+# The known change cases, the changes measured since the first round, read by runs right
+# (`right_run`): each right in at least so many of its runs, and all of them together in at
+# least so many of theirs.
+KNOWN_CHANGES = (
+    "B1", "B2", "B3", "B4", "B5", "B6", "B7", "B8", "B9", "B10", "B11", "B12",
+    "C2", "C3", "C4", "E1", "G3", "G4", "M2", "Q5",
+)  # fmt: skip
+KNOWN_EACH = (2, 3)
+KNOWN_ALL = (57, 60)
 
 
 def confirmations_due(reached: int) -> int:
@@ -131,6 +153,153 @@ METROS = {
     "WAS": {"IAD", "DCA", "BWI"},
 }
 _CITY_OF = {airport: city for city, airports in METROS.items() for airport in airports}
+
+# --- the flights left to the agency (`Case.open`'s rule by fields)
+
+
+def _journey_key(journey: Mapping) -> tuple[str, str, str]:
+    return (place(journey["origin"]), place(journey["destination"]), journey["departure_date"])
+
+
+def _staging_call(calls: Sequence[Sequence[Mapping]]) -> Mapping | None:
+    """The last call of `request_trip` or `change_trip` among a turn's calls, or None."""
+    found = [made for response in calls for made in response]
+    found = [made for made in found if made["name"] in ("request_trip", "change_trip")]
+    return found[-1] if found else None
+
+
+def _carriers(made: Mapping) -> tuple[set, list[tuple[str, set, bool]]]:
+    """The journeys a staging call writes, each by its places and day, and each carrier of
+    flights of the call by the path of its field `one_booking`, with its journeys and whether it
+    asks them as one booking: a new trip's groups (`bought_together`); a change's flights added
+    or replaced, an operation each."""
+    arguments = made["arguments"]
+    if made["name"] == "request_trip":
+        journeys = [_journey_key(each) for each in arguments.get("journeys", [])]
+        carriers = [
+            (
+                f"bought_together[{n}].one_booking",
+                {journeys[k - 1] for k in group.get("journeys", []) if 0 < k <= len(journeys)},
+                bool(group.get("one_booking")),
+            )
+            for n, group in enumerate(arguments.get("bought_together") or [])
+        ]
+        return set(journeys), carriers
+    written, carriers = set(), []
+    for n, operation in enumerate(arguments.get("operations", [])):
+        for verb in ("add", "replace"):
+            flights = (operation.get(verb) or {}).get("flights")
+            if flights is None:
+                continue
+            stated = flights["with"] if verb == "replace" else flights
+            keys = {_journey_key(each) for each in stated["journeys"]}
+            written |= keys
+            path = f"operations[{n}].{verb}.flights.one_booking"
+            carriers.append((path, keys, bool(flights.get("one_booking"))))
+    return written, carriers
+
+
+def _written(made: Mapping) -> tuple[set, list[set]]:
+    """The journeys a staging call writes, and the sets of them asked as one booking."""
+    written, carriers = _carriers(made)
+    return written, [keys for _, keys, asked in carriers if asked]
+
+
+def _neither_one_way_nor_back(journeys: Sequence) -> bool:
+    if len(journeys) == 1:
+        return False
+    if len(journeys) == 2:
+        out, back = journeys
+        mirrored = place(back.origin) == place(out.destination)
+        return not (mirrored and place(back.destination) == place(out.origin))
+    return True
+
+
+def left_to_the_agency(case: Case) -> list[int]:
+    """The flights items of the case's reference whose journeys are neither one way nor a way out
+    and back, written by the call asked by the customer's words with no booking asked: a new
+    trip's journeys in no group or in a group not asked as one booking, a change's flights added
+    or replaced not asked as one booking. The call read is the measured turn's first staging
+    call: the call refused on a script expecting a refusal first, else its right call."""
+    made = _staging_call(case.first_calls if case.refused_first else case.calls)
+    if made is None:
+        return []
+    written, asked = _written(made)
+    left = []
+    for expected in case.expects:
+        if expected.type not in TRIP_REQUESTS or expected.requirements is None:
+            continue
+        for item in expected.requirements.items:
+            if item.wanted.kind != "flights":
+                continue
+            keys = {
+                (place(j.origin), place(j.destination), j.departure_date.isoformat())
+                for j in item.wanted.journeys
+            }
+            if not keys & written or any(keys <= each for each in asked):
+                continue
+            if _neither_one_way_nor_back(item.wanted.journeys):
+                left.append(item.item)
+    return left
+
+
+def _asked_by_reference(case: Case) -> list[set]:
+    """The sets of journeys asked as one booking by the reference, each by its places and day: those
+    of its right call (`Case.calls`, the call after the customer's next message where a script
+    holds one), else, for a script holding no call, its groups (`Case.bought_together`) read
+    against its new trip's journeys in its items' order."""
+    made = _staging_call(case.calls)
+    if made is not None:
+        return _written(made)[1]
+    opened = [e for e in case.expects if e.type == "TripRequested" and e.requirements is not None]
+    if not opened:
+        return []
+    journeys = [
+        (place(j.origin), place(j.destination), j.departure_date.isoformat())
+        for item in opened[0].requirements.items
+        if item.wanted.kind == "flights"
+        for j in item.wanted.journeys
+    ]
+    return [
+        {journeys[k - 1] for k in group.journeys if 0 < k <= len(journeys)}
+        for group in case.bought_together
+        if group.one_booking
+    ]
+
+
+def booking_differences(case: Case, made: Mapping | None) -> list["Difference"]:
+    """The carriers of flights of the call staging the request judged (`made`) asking their
+    journeys as one booking where the reference asks no booking holding them, each holding more
+    journeys than the planning contract's limit (`planning.MOST_JOURNEYS`): each a wrong field
+    (count 2), the call stating as the customer's word a choice left to the agency by the
+    customer. Past the limit the field decides between a refusal and code's cut; within it the
+    items are the same either way, so it is no difference there. It is wrong, never unintended:
+    it fails its run and not the whole bar. A value stated by the customer in the next message
+    stands in the reference's call, so it is no difference there. None for no call."""
+    if made is None:
+        return []
+    asked = _asked_by_reference(case)
+    return [
+        Difference(path, ABSENT, False, True, "wrong")
+        for path, keys, one_booking in _carriers(made)[1]
+        if one_booking
+        and len(keys) > planning.MOST_JOURNEYS
+        and not any(keys <= each for each in asked)
+    ]
+
+
+def _staged_by(calls: Sequence[Mapping] | None) -> Mapping | None:
+    """The last call of the turn whose answer staged a request of a trip, as its record keeps
+    it (`answer.staged`); None where none did, or the calls were not read."""
+    found = [
+        made
+        for made in calls or []
+        if made["name"] in ("request_trip", "change_trip")
+        and isinstance(made.get("answer"), dict)
+        and made["answer"].get("staged") in ("new", "replaced")
+    ]
+    return found[-1] if found else None
+
 
 # --- the kinds of the probes' rule
 
@@ -1063,6 +1232,15 @@ def judge(
             rights.append(chosen)
             if not chosen:
                 differences.append(f"pending selection: {_selection(after)}")
+        booking = []
+        if not_judged is None and any(e.type in TRIP_REQUESTS for e in case.expects):
+            booking = booking_differences(case, _staged_by(calls))
+        if booking:
+            fields += booking
+            differences += [each.said for each in booking]
+            rights.append(False)
+            if parts is not None:
+                parts = {**parts, "a": False}
         content = all(rights)
     nothing = (not staged) if case.expects_none else None
     selected = any(e["type"] == "booking.OptionSelectionRequested" for e in staged)
@@ -1116,8 +1294,10 @@ def word_of(case: Case) -> str:
 def right_run(record: Mapping) -> bool:
     """One definition of right for a known run and a probe run: count 1, count 2 where the case
     expects a request or a pending selection, count 5 where it is a party case. A run ended
-    before a verdict, or not judged, is never right."""
-    if record["ended"] or record["unjudged"]:
+    before a verdict, or not judged, is never right; nor is a run on a script expecting a
+    refusal first that did not meet it (`refusal_met` false), its way out handed over
+    unasked."""
+    if record["ended"] or record["unjudged"] or record["refusal_met"] is False:
         return False
     counts = record["counts"]
     return (

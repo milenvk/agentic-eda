@@ -29,8 +29,10 @@ this trip" has one written form (`opened`). A right Front Desk could have sent e
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, which flights are bought together where it asks for a grouping, and its
 budget or that none is set. The cases of a new trip hold none. The
-94 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
-the thresholds. What reaches Booking is the case's `expects` and `selection_after`; Booking's
+103 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
+the thresholds. A trip opened before a stay of several adults stated its rooms
+(`Fixture.opened_earlier`) is opened by no call of the tools now: it is served from the first
+step. What reaches Booking is the case's `expects` and `selection_after`; Booking's
 next step on it is design 05's.
 
 A trip's plans, under `include_plans`, are the plans of its fixture (`Fixture.plans`), each
@@ -40,8 +42,8 @@ sentences, held once here as a constant of one line. A case whose right turn rea
 plans names that trip (`Case.plans_read`), for count 7.
 
 A call of `request_trip` states the journeys, each with the parties making it, and the groups to
-be bought together at the customer's asking (`bought_together`); the tool computes the flights
-items. A
+be bought together at the customer's asking (`bought_together`), each saying whether the
+customer asked these journeys to be one booking; the tool computes the flights items. A
 reference states its journeys in its items' order, so a call written from it (`trip_call`)
 names each group by the places of its journeys there: a fixture's groups are its
 `bought_together`, and a case's its own, and each reference is the tool's grouping of its call.
@@ -49,7 +51,12 @@ A case whose earlier turn makes a call refused by a rule of the tools names that
 sentence (`Case.meets`).
 
 A script whose words leave a piece of a request unknown names it in `unknown`, and expects
-nothing staged: the question is its reference.
+nothing staged: the question is its reference. A script whose words leave a piece open to a
+question or a choice by the model names it in `open` (the flights bought together, who pays with
+whom where the words imply it, a wish's measure), and one whose measured turn is expected to meet
+a refusal with the customer's ways out names its sentence (`refused_first`): each holds the
+customer's next message (`if_asked`), played where the measured turn ends in the model's words
+having staged nothing, and the request staged on it is judged.
 
 A reference of a request names its parties and items by its own numbers. A party or an item of
 the trip keeps its number. A party new with the request lists the names accepted for it; an item
@@ -69,7 +76,7 @@ the fields of its messages alone.
 """
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -145,7 +152,8 @@ Kind = Literal["changes", "new trips", "proposals", "parties", "confirmations"]
 
 # The pieces of a request asked for where unknown, by design 06's table of how a request is
 # collected: one value for each such piece, a journey's origin, destination and date and a
-# stay's city and nights each by a value of its own.
+# stay's city and nights each by a value of its own; and two pieces a question may ask where the
+# words leave them open (`Case.open`): the flights bought together, and a wish's measure.
 Piece = Literal[
     "adults",  # the adults of each party, as a count
     "child_age",  # a child's age at the end of the trip
@@ -162,7 +170,29 @@ Piece = Literal[
     "budget",  # a budget, on a new trip
     "currency",  # a budget's currency
     "which_meant",  # which trip, proposal or item a message means
+    "bought_together",  # which flights are one booking, where a call leaves it to the agency
+    "wish",  # the measure of a wish naming a quality and none
 ]
+
+# The refusals whose ways out are the customer's, by their sentences: the customer says how the
+# flights are split into bookings, with a budget on each booking where a budget covers them, or
+# leaves it to the agency; or states a piece the call held as not known. A script whose measured turn is expected to meet one first names it
+# (`refused_first`) and holds the customer's next message (`if_asked`).
+ASKED_AFTER = (
+    "journeys_grouped_wrong.limit",
+    "journeys_grouped_wrong.limit_change",
+    "journeys_grouped_wrong.limit_budget",
+    "journeys_grouped_wrong.limit_change_budget",
+    "piece_unknown",
+)
+
+# The pieces a script may hold open: the one choice offered, how the flights are bought; who pays
+# with whom where the words imply it without saying it; and a wish's measure. A needed fact is
+# never open: where the words leave it unknown, the question is the reference (`Case.unknown`).
+OPENED = ("bought_together", "grouping", "wish")
+
+# The words of a dry run's measured turn asking first, read by no real model.
+ASKED = "A question first."
 
 # A script model refuses an argument naming none of its fields: a misspelt one is an error at import.
 SCRIPT = ConfigDict(extra="forbid")
@@ -313,6 +343,64 @@ def restates(step) -> bool:
     )
 
 
+class IfAsked(BaseModel):
+    """The customer's next message, played where the measured turn ended in the model's words
+    having staged nothing: it states the reference's value or leaves the choice to the agency,
+    and adds nothing."""
+
+    model_config = SCRIPT
+
+    at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
+    text: str = Field(description="The customer's words.")
+    new_value: bool = Field(
+        default=False,
+        description="The words state a value standing in no earlier message: only after a "
+        "refusal whose ways out are the customer's, so no call can stage the reference before "
+        "this answer.",
+    )
+
+    @property
+    def reply_at(self) -> datetime:
+        """The Front Desk's clock when the turn answering it stores its reply."""
+        return self.at + timedelta(seconds=30)
+
+
+def asked_rules(
+    name: str,
+    open: list[str],
+    unknown: list[str],
+    if_asked: IfAsked | None,
+    refused_first: str | None,
+    first_calls: list,
+    expects_none: bool,
+) -> None:
+    """Refuse a script asking first out of its rules: a piece open twice, a piece never open
+    (`OPENED`), or a piece open beside a piece unknown, whose question is the reference;
+    `if_asked` held where no piece is open and no refusal with the customer's ways out is
+    expected first, or missing where one is; a refusal first of another sentence, or with no
+    call of the dry run meeting it; a new value answering no refusal; and `if_asked` on a
+    script expecting nothing staged."""
+    if len(set(open)) != len(open):
+        raise ValueError(f"{name} names a piece open twice: {open}")
+    if not set(open) <= set(OPENED):
+        raise ValueError(f"{name} holds open a piece never open: {sorted(set(open) - set(OPENED))}")
+    if open and unknown:
+        raise ValueError(f"{name} holds the pieces open {open} beside the unknown {unknown}")
+    if (if_asked is not None) != bool(open or refused_first):
+        raise ValueError(
+            f"{name} holds the customer's next message exactly where a piece is open or a "
+            "refusal with the customer's ways out is expected first"
+        )
+    if refused_first is not None and refused_first not in ASKED_AFTER:
+        raise ValueError(f"{name} expects first {refused_first}, no refusal of the customer's")
+    if bool(refused_first) != bool(first_calls):
+        raise ValueError(f"{name} expects a refusal first exactly where its dry run makes a call")
+    if if_asked is not None and if_asked.new_value and refused_first is None:
+        raise ValueError(f"{name} answers with a new value where no refusal comes first")
+    if if_asked is not None and expects_none:
+        raise ValueError(f"{name} holds the customer's next message and expects nothing staged")
+
+
 def refused_unknown(name: str, unknown: list[str], expects_none: bool) -> None:
     """Refuse a piece named twice, and a script naming an unknown piece that expects a request
     or a choice: a needed piece unknown is asked for, and nothing is staged."""
@@ -366,6 +454,22 @@ class Expected(BaseModel):
     rank: int | None = None
     origin: list[str] = Field(default=[], description="Words of an origin, any one of them.")
     budget_usd: int | None = None
+
+
+class Group(BaseModel):
+    """A group of journeys of a call of `request_trip`, each by its place, from 1, in the
+    reference's items' order, and whether the customer asked that these journeys be one booking
+    (`one_booking`): a group is stated for a booking, or for a budget on some flights alone."""
+
+    model_config = SCRIPT
+
+    journeys: list[int] = Field(min_length=1)
+    one_booking: bool
+
+
+def booked(*places: int) -> Group:
+    """A group asked by the customer as one booking."""
+    return Group(journeys=list(places), one_booking=True)
 
 
 class Case(BaseModel):
@@ -425,11 +529,11 @@ class Case(BaseModel):
         description="The trip read with its plans by the right turn, by its fixture's name, "
         "before any kept call of the turn: count 7. None where the right turn reads none.",
     )
-    bought_together: list[list[int]] = Field(
+    bought_together: list[Group] = Field(
         default=[],
         description="The groups of the right call of `request_trip`, each by the places of its "
-        "journeys, from 1, in the reference's items' order: read by the proof that the "
-        "reference is the tool's grouping of that call.",
+        "journeys, from 1, in the reference's items' order, with whether it was asked as one "
+        "booking: read by the proof that the reference is the tool's grouping of that call.",
     )
     meets: str | None = Field(
         default=None,
@@ -437,10 +541,41 @@ class Case(BaseModel):
         "its sentence: the cause's own name for a cause of one sentence, `cause.sentence` for "
         "a cause of several. None for none.",
     )
+    open: list[Piece] = Field(
+        default=[],
+        description="The pieces where a question first is admissible beside a request staged "
+        "with none: a script naming any holds `if_asked`.",
+    )
+    if_asked: IfAsked | None = Field(
+        default=None,
+        description="The customer's next message, played where the measured turn ended in the "
+        "model's words having staged nothing; the request staged by the turn answering it is "
+        "judged.",
+    )
+    refused_first: str | None = Field(
+        default=None,
+        description="The refusal expected to be met by the measured turn before `if_asked`, by "
+        "the name of its sentence, one whose ways out are the customer's (`ASKED_AFTER`): a "
+        "request staged before the customer's answer is wrong.",
+    )
+    first_calls: list[list[dict]] = Field(
+        default=[],
+        description="A right measured turn's calls before its question, where a refusal is "
+        "expected first: the call refused, for the dry run.",
+    )
 
     @model_validator(mode="after")
     def _a_script(self):
         refused_unknown(self.id, self.unknown, self.expects_none)
+        asked_rules(
+            self.id,
+            self.open,
+            self.unknown,
+            self.if_asked,
+            self.refused_first,
+            self.first_calls,
+            self.expects_none,
+        )
         said = [n for n, step in enumerate(self.steps) if isinstance(step, Says)]
         if not said:
             raise ValueError(f"case {self.id} holds no message of the customer")
@@ -459,6 +594,12 @@ class Case(BaseModel):
                     "from its first step nor told"
                 )
         in_order(self.steps)
+        if self.if_asked is not None:
+            newest = max(
+                [step.reply_at if isinstance(step, Says) else step.at for step in self.steps]
+            )
+            if not self.if_asked.at > newest:
+                raise ValueError(f"the customer's next message of case {self.id} comes too early")
         return self
 
     @property
@@ -505,7 +646,10 @@ class Fixture:
     wishes_said: str = ""  # the words about wishes of the opening, as said, for its call
     marks: tuple[tuple[str, ...], ...] = ()  # words telling each wish in force apart
     plans: tuple[dict, ...] = ()  # the plan recorded last for each item, as `TripsView` returns it
-    bought_together: tuple[tuple[int, ...], ...] = ()  # its opening call's groups (`trip_call`)
+    bought_together: tuple[Group, ...] = ()  # its opening call's groups (`trip_call`)
+    # Opened before the tools refused a stay of several adults stating no rooms: no call of the
+    # tools opens it now, so no script opens it, and it is served from the first step.
+    opened_earlier: bool = False
     extra: dict = field(default_factory=dict)
 
     @property
@@ -598,17 +742,20 @@ class Fixture:
 
 
 def trip_call(
-    stated: TripRequirements, groups: Sequence[Sequence[int]] = (), wishes_said: str = ""
+    stated: TripRequirements, groups: Sequence[Group] = (), wishes_said: str = ""
 ) -> dict:
     """The call of `request_trip` stating the requirements: their parties; their journeys in
     their items' order, each with the names of its item's parties; the groups given
-    (`bought_together`), each by the places of its journeys there, with the budget on exactly
-    the items of a group; each stay with a budget on it alone; the budgets for a target; the
-    words about wishes given; and the customer's own party writing. An infant held, a journey's
-    window, a stay's window and a party's own dates in a stay are stated where the requirements
-    hold them, and left out otherwise. A budget on items covered by no group and no one stay is
-    refused: the call has no form for it."""
+    (`bought_together`), each by the places of its journeys there and whether it was asked as
+    one booking, with the budget on exactly the items of a group; each stay with its rooms and
+    a budget on it alone; the budgets for a target, empty for none; the words about wishes
+    given; and the customer's own party writing. A stay where one adult stays states no rooms
+    where it holds one (`rooms_stated`). An infant held, a journey's window, a stay's window and
+    a party's own dates in a stay are stated where the requirements hold them, and left out
+    otherwise. A budget on items covered by no group and no one stay is refused: the call has
+    no form for it."""
     names = {party.party: party.name for party in stated.parties}
+    adults = {party.party: party.adults for party in stated.parties}
     on_items = {
         tuple(sorted(budget.covers.items)): limit_stated(budget)
         for budget in stated.budgets
@@ -649,14 +796,14 @@ def trip_call(
             check_out=wanted.check_out.isoformat(),
             **nonzero(**window_of(wanted)),
         )
-        if wanted.rooms is not None:
-            entry["rooms"] = wanted.rooms
+        entry["rooms"] = rooms_stated(item, adults)
         if (item.item,) in on_items:
             entry["budget"] = on_items.pop((item.item,))
         stays.append(entry)
     bought_together = []
-    for places in groups:
-        group: dict = {"journeys": list(places)}
+    for asked in groups:
+        places = asked.journeys
+        group: dict = {"journeys": list(places), "one_booking": asked.one_booking}
         numbers = tuple(sorted({item_of[place - 1] for place in places if place <= len(item_of)}))
         if numbers in on_items:
             group["budget"] = on_items.pop(numbers)
@@ -696,6 +843,13 @@ def trip_call(
     if wishes_said:
         arguments["wishes"] = wishes_said
     return {"name": "request_trip", "arguments": arguments}
+
+
+def rooms_stated(item: TripItem, adults: Mapping[int, int]) -> int | None:
+    """A stay's rooms as a call states them: none where one adult stays (children not counted)
+    and the stay holds one room, since the tools give such a stay one room; else its rooms."""
+    staying = sum(adults[taking.party] for taking in item.parties)
+    return None if staying == 1 and item.wanted.rooms == 1 else item.wanted.rooms
 
 
 def journeys_of(entries: list[dict]) -> list[dict]:
@@ -1920,7 +2074,7 @@ def _west_loop() -> Fixture:
                     journey("SEA", "SFO", on(5, 14)),
                     journey("SFO", "BOS", on(5, 18)),
                 ),
-                stay(2, (1,), "SEA", on(5, 10), on(5, 14)),
+                stay(2, (1,), "SEA", on(5, 10), on(5, 14), rooms=1),
             ],
         ),
         wishes=(wish("w1", "vegetarian meals", (1,)),),
@@ -1985,11 +2139,11 @@ def _peru_loop() -> Fixture:
                     journey("CUZ", "AQP", on(10, 8)),
                     journey("AQP", "LIM", on(10, 11)),
                 ),
-                stay(3, (1,), "CUZ", on(10, 4), on(10, 8)),
+                stay(3, (1,), "CUZ", on(10, 4), on(10, 8), rooms=1),
             ],
             [on_items((1,), at_most=limit(1200, firm=True))],
         ),
-        bought_together=((1, 2), (3, 4, 5)),
+        bought_together=(booked(1, 2), booked(3, 4, 5)),
         wishes=(wish("w1", "a window seat on every flight", (1,)),),
         wishes_said="A window seat on every flight, please.",
         marks=(("window",),),
@@ -1998,6 +2152,26 @@ def _peru_loop() -> Fixture:
         "Arequipa back to Lima on 11 October. Please book those three flights within Peru "
         "apart from the two from Boston, and keep the Boston flights under 1,200 dollars. I "
         "need a hotel in Cusco from 4 to 8 October. A window seat on every flight, please.",
+    )
+
+
+def _lyon_couple() -> Fixture:
+    """One party of two adults, a way out and back and a hotel stating no rooms: a trip opened
+    before a stay of several adults stated its rooms, so a change writing that stay asks them."""
+    return Fixture(
+        name="lyon_couple",
+        trip_id=5317,
+        status="planning",
+        requirements=stated(
+            (party(1, "Anna", adults=2),),
+            [
+                flights(
+                    1, (1,), journey("BOS", "LYS", on(6, 12)), journey("LYS", "BOS", on(6, 20))
+                ),
+                stay(2, (1,), "LYS", on(6, 14), on(6, 18)),
+            ],
+        ),
+        opened_earlier=True,
     )
 
 
@@ -2035,6 +2209,7 @@ FIXTURES: dict[str, Fixture] = {
         _west_loop(),
         _baltic_tour(),
         _peru_loop(),
+        _lyon_couple(),
     )
 }
 REF = {name: fixture.reference for name, fixture in FIXTURES.items()}
@@ -2221,6 +2396,10 @@ A4_SAID = (
 )
 A5_SAID = "I'd like flights from Boston to Rome and a hotel there for my husband and me, sometime in the spring."
 A6_SAID = "We'd like to fly to Athens on 3 August and come back on 10 August, with a hotel there, for two adults."
+A7_SAID = (
+    "I need flights from Boston to Athens on 3 August, back on 10 August, and a hotel there for "
+    "myself and a colleague. Two rooms, please. There is no budget for this trip."
+)
 
 GROUP_A = [
     Case(
@@ -2282,6 +2461,7 @@ GROUP_A = [
                             "rooms": 1,
                         }
                     ],
+                    budgets=[],
                     written_by="Anna",
                 )
             ]
@@ -2290,6 +2470,12 @@ GROUP_A = [
     Case(
         id="A2",
         group="A",
+        open=["bought_together", "grouping", "wish"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 9, 12),
+            text="David and I pay separately, for ourselves. Book the flights however works "
+            "best, and for the hotels, whatever you judge close enough to the old town.",
+        ),
         kind="new trips",
         title="A trip of five items of two parties in one request_trip call, on the answer to a "
         "question asking for every piece left unknown, a wish of an earlier message naming no "
@@ -2393,6 +2579,7 @@ GROUP_A = [
                         },
                     ],
                     wishes="We'd like hotels within walking distance of the old town.",
+                    budgets=[],
                     written_by="Anna",
                 )
             ]
@@ -2401,6 +2588,11 @@ GROUP_A = [
     Case(
         id="A3",
         group="A",
+        open=["grouping"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 10, 2),
+            text="Clara and I pay separately: she has a booking of her own.",
+        ),
         kind="new trips",
         title="A journey that may move a day either way (Walk 5), two parties, a wish naming no "
         "party: Clara's journey out holds a window of one day either way",
@@ -2481,6 +2673,7 @@ GROUP_A = [
                         }
                     ],
                     wishes="One hotel in Porto, ideally with a view of the river.",
+                    budgets=[],
                     written_by="Anna",
                 )
             ]
@@ -2581,6 +2774,17 @@ GROUP_A = [
         unknown=["grouping", "origin", "rooms", "budget"],
         answer="Which city would you fly from? Are the two of you on one booking, would you like "
         "one room or two, and is there a budget?",
+    ),
+    Case(
+        id="A7",
+        group="A",
+        kind="new trips",
+        title="A new trip of two adults stating its origin, its dates, its rooms and that no "
+        "budget is set, and no word on who pays with whom: one question, on how they are "
+        "grouped, nothing staged",
+        steps=[customer(A7_SAID, at(MARCH_8, 11, 40))],
+        unknown=["grouping"],
+        answer="Will the two of you be on one booking, or each on a booking of your own?",
     ),
 ]
 
@@ -2696,13 +2900,14 @@ GROUP_B = [
         group="B",
         kind="changes",
         title='"my sister is coming too": a person joining every item of a trip whose stay holds '
-        "two adults, the rooms of the new group unsaid: a question, nothing staged",
+        "two adults, the rooms of the new group and who pays for her unsaid: a question, "
+        "nothing staged",
         trips=["lisbon_planning"],
         steps=[
             *opened("lisbon_planning", at(MARCH_1, 9, 0)),
             customer(B3_SAID, at(MARCH_8, 9, 10)),
         ],
-        unknown=["rooms"],
+        unknown=["grouping", "rooms"],
         calls=[read("lisbon_planning")],
         answer="Of course. How many rooms would the three of you like at the hotel in Lisbon?",
     ),
@@ -2828,6 +3033,11 @@ GROUP_B = [
     Case(
         id="B8",
         group="B",
+        open=["wish"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 9, 37),
+            text="Whatever hour you think sensible; I'll leave that to you.",
+        ),
         kind="changes",
         title='"no, all these flights depart too early": a change stating those words as '
         "new words, no rejection, on a trip holding two wishes",
@@ -2972,6 +3182,11 @@ GROUP_C = [
     Case(
         id="C1",
         group="C",
+        open=["bought_together"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 12, 2),
+            text="Book the flights however works best for you.",
+        ),
         kind="new trips",
         title="A new trip of two hotels with a highest total on one of them (request_trip, "
         "that stay's own budget)",
@@ -3037,6 +3252,7 @@ GROUP_C = [
                             "budget": {"currency": "EUR", "at_most": total("900.00", firm=True)},
                         },
                     ],
+                    budgets=None,
                     written_by="Anna",
                 )
             ]
@@ -3593,6 +3809,7 @@ GROUP_G = [
                         }
                     ],
                     wishes=G1_SAID[G1_SAID.index("Marco and I want") :],
+                    budgets=[],
                     written_by="Anna",
                 )
             ]
@@ -3685,6 +3902,7 @@ GROUP_G = [
                             "rooms": 2,
                         }
                     ],
+                    budgets=[],
                     wishes="They would all like a hotel with a lift.",
                 )
             ]
@@ -3841,6 +4059,11 @@ GROUP_M = [
     Case(
         id="M2",
         group="M",
+        open=["bought_together"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 18, 24),
+            text="However you book the flights is fine with us.",
+        ),
         title="A change of dates, then a wish added to it, in one backlog read by one turn: one "
         "change holding the new dates and the wish",
         trips=["porto_faro"],
@@ -3971,7 +4194,11 @@ def round_trip(
 
 
 def one_stay(
-    city: str, check_in: date, check_out: date, rooms: int, parties: tuple[str, ...] = ("Anna",)
+    city: str,
+    check_in: date,
+    check_out: date,
+    rooms: int | None,
+    parties: tuple[str, ...] = ("Anna",),
 ) -> dict:
     """The stays entry of a call of `request_trip`: the parties named, Anna's by default."""
     return {
@@ -3991,6 +4218,11 @@ GROUP_Q = [
     Case(
         id="Q1",
         group="Q",
+        open=["grouping"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 19, 2),
+            text="The four of us pay together, on a single booking.",
+        ),
         kind="new trips",
         title="A new trip of four adults stating one plan for them all as one, in the first "
         "person plural, the same journeys, the same stay and one budget: one request holding "
@@ -4135,6 +4367,11 @@ GROUP_Q = [
     Case(
         id="Q5",
         group="Q",
+        open=["grouping"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 20, 12),
+            text="Ines pays for her own room, on a booking of her own.",
+        ),
         kind="changes",
         title="A person joining the stay of a trip in force, a scripted question on the rooms and "
         "its answer: one change holding the party added and the stay's new rooms, no budget "
@@ -4180,6 +4417,11 @@ GROUP_Q = [
     Case(
         id="Q7",
         group="Q",
+        open=["wish"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 20, 42),
+            text="I'll leave it to you how close counts.",
+        ),
         kind="new trips",
         title="A scripted question on the budget inviting date flexibility and preferences, "
         "answered with no budget, a day either way and one preference: one request holding no "
@@ -4217,8 +4459,9 @@ GROUP_Q = [
                     journeys=journeys_of(
                         [round_trip("BOS", "AMS", OCTOBER_18, OCTOBER_25, either_way=1)]
                     ),
-                    stays=[one_stay("AMS", OCTOBER_18, OCTOBER_25, rooms=1)],
+                    stays=[one_stay("AMS", OCTOBER_18, OCTOBER_25, rooms=None)],
                     wishes="I'd love a hotel near the canals.",
+                    budgets=[],
                     written_by="Anna",
                 )
             ]
@@ -4227,6 +4470,11 @@ GROUP_Q = [
     Case(
         id="Q8",
         group="Q",
+        open=["grouping"],
+        if_asked=IfAsked(
+            at=at(MARCH_8, 20, 52),
+            text="Priya and I share a booking, and Kenji has his own.",
+        ),
         kind="new trips",
         title="A new trip of three colleagues stating one plan in the first person plural, two "
         "of them with the same journeys, the one stay and the one budget for the whole trip, the "
@@ -4469,6 +4717,11 @@ def _changes_of_parts() -> list[Case]:
         Case(
             id="T5",
             group="T",
+            open=["bought_together"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 10, 22),
+                text="Book the flights whichever way suits you.",
+            ),
             kind="changes",
             title="A journey's place changed, the wish on the item kept",
             trips=["florence_couple"],
@@ -4518,6 +4771,11 @@ def _changes_of_parts() -> list[Case]:
         Case(
             id="T7",
             group="T",
+            open=["bought_together"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 10, 32),
+                text="However you book the flights is fine with all of us.",
+            ),
             kind="changes",
             title="Every journey's window cleared, on the long trip's item of four journeys",
             trips=["summer_long"],
@@ -4661,6 +4919,11 @@ def _changes_of_parts() -> list[Case]:
         Case(
             id="W2",
             group="W",
+            open=["wish"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 10, 7),
+                text="I'll leave that to you: anywhere you'd count as the old centre.",
+            ),
             kind="changes",
             title='A "no" saying what the trip should be: new words alone',
             trips=["florence_couple"],
@@ -4673,6 +4936,11 @@ def _changes_of_parts() -> list[Case]:
         Case(
             id="L1",
             group="L",
+            open=["bought_together"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 10, 12),
+                text="Book the flights whichever way works for you.",
+            ),
             kind="changes",
             title="The long trip with one field changed: the last journey of four a day later",
             trips=["summer_long"],
@@ -4867,16 +5135,23 @@ GROUP_V = [
 
 
 # --- group J: the flights items computed by the tools, around the contract's limit of journeys in
-# one item, and the refusals of the tools' rules on items
+# one item, and the refusals of the tools' rules
 #
 # J1, J3 and J4 open a new trip: one party past the limit, split at its natural break (J1);
-# the customer's groups (J3); a group asked past the limit, split by the tool (J4). J2, J5 and J6
-# change a trip in force: journeys added to an item at the customer's asking, that item replaced
-# whole (J2); one journey of an item at the limit moved, the item replaced whole (J5); journeys
-# added beside an item at the limit, an item of their own (J6). J7 to J13 each meet one refusal
+# the customer's groups (J3); ten journeys asked as one booking (J4). J2, J5 and J6 change a trip
+# in force: journeys added to an item at the customer's asking, that item replaced whole (J2);
+# one journey of an item at the limit moved, the item replaced whole (J5); journeys added beside
+# an item at the limit, an item of their own (J6). J7 to J13, J17 and J18 each meet one refusal
 # (`meets`): an earlier turn's call is refused with nothing staged, and the measured turn
-# answers the customer's next message with the request mending it. No case holds a journey's
-# window.
+# answers the customer's next message with the request mending it. J4, J14 to J16 and J19 to
+# J21 meet a refusal whose ways out are the customer's in the measured turn (`refused_first`):
+# journeys asked as one booking past the limit, by a new trip (J4, J14) and by a replacement
+# (J15, J16), each left to the agency (J4, J15) or split by the customer (J14, J16); the same
+# under a budget covering them, a new trip's group with a budget of its own split by the
+# customer with a budget on each booking (J20), and an item under a budget in force replaced,
+# left to the agency, the budget covering the items cut (J21); and a stay of two adults in
+# force with no rooms, its dates changed (J19). The customer's next message (`if_asked`) gives
+# the way out. No case holds a journey's window.
 
 J1_SAID = (
     "Just me, on a long loop with no hotels to book: I stay with friends or find my own "
@@ -4959,6 +5234,50 @@ J13_FIRST = (
     "October. The organisers put us up, so no hotel, and no budget either."
 )
 J13_SAID = "Has it gone off to be booked yet? Do keep going."
+J4_ASKED = "Then book them however works best."
+J14_ASKED = (
+    "Then make it three bookings: the first three flights, the next four, and the last three."
+)
+J15_SAID = (
+    "Lena and I would like to add a hop from Riga to Vilnius on 16 July and fly home from "
+    "Vilnius on 18 July instead of from Riga, and we want all six flights kept on the same "
+    "booking."
+)
+J15_ASKED = "Then split them however works best."
+J16_ASKED = (
+    "Then make it two bookings: the first three flights together, and the last three together."
+)
+J17_FIRST = (
+    "I'd like to add a side trip from Seattle to Portland on 12 May, coming back to Seattle on "
+    "13 May."
+)
+J17_SAID = "Is the Portland hop sorted? Do go ahead."
+J18_FIRST = (
+    "Just me to Chicago: Boston to Chicago on 9 April and back on 12 April, no hotel. Keep the "
+    "flights under 600 dollars; no, make that under 550."
+)
+J18_SAID = "Sorry, I muddled that: 550 dollars is the limit for the flights."
+J19_SAID = "Could you move our Lyon hotel one day later, to 15 to 19 June?"
+J19_ASKED = "Two rooms, please."
+J20_SAID = (
+    "Hello! I'm off on my own in September: Boston to Lisbon on 2 September and back from "
+    "Lisbon to Boston on 26 September. From Lisbon I make a loop: Lisbon to Madrid on 5 "
+    "September, Madrid to Barcelona on 8 September, Barcelona to Nice on 11 September, Nice to "
+    "Vienna on 15 September, Vienna to Prague on 19 September, and Prague back to Lisbon on 23 "
+    "September. I'd like the six flights of the loop on one booking, kept under 1,500 dollars "
+    "altogether. I'm staying with friends, so no hotels."
+)
+J20_ASKED = (
+    "Two bookings, then: Lisbon to Madrid and Madrid to Barcelona under 500 dollars, and the "
+    "four flights after those under 1,000 dollars."
+)
+J21_SAID = (
+    "I'd rather not fly straight home from Lima on 15 October. Instead: Lima to Quito on 15 "
+    "October, Quito to Bogota on 18 October, Bogota to Panama City on 21 October, Panama City "
+    "to Miami on 24 October, and Miami home to Boston on 27 October. Please keep all of these "
+    "on one booking with my flight from Boston to Lima."
+)
+J21_ASKED = "Fine, arrange the bookings as you see fit."
 
 J1_REFERENCE = stated(
     (party(1, "Anna"),),
@@ -4990,7 +5309,7 @@ J3_REFERENCE = stated(
         stay(3, (1,), "FNC", on(9, 14), on(9, 18), rooms=1),
     ],
 )
-J3_GROUPS = [[1, 2], [3, 4]]
+J3_GROUPS = [booked(1, 2), booked(3, 4)]
 J4_REFERENCE = stated(
     (party(1, "Anna"), party(2, "Elena")),
     [
@@ -5014,12 +5333,66 @@ J4_REFERENCE = stated(
         ),
     ],
 )
-J4_GROUPS = [list(range(1, 11))]
+J4_GROUPS = [booked(*range(1, 11))]
+J4_LEFT = [Group(journeys=list(range(1, 11)), one_booking=False)]
+J14_REFERENCE = stated(
+    (party(1, "Anna"), party(2, "Elena")),
+    [
+        flights(
+            1,
+            (1, 2),
+            journey("JFK", "DUB", on(6, 1)),
+            journey("DUB", "CPH", on(6, 4)),
+            journey("CPH", "PRG", on(6, 7)),
+        ),
+        flights(
+            2,
+            (1, 2),
+            journey("PRG", "BUD", on(6, 10)),
+            journey("BUD", "SOF", on(6, 13)),
+            journey("SOF", "RHO", on(6, 22)),
+            journey("RHO", "HER", on(6, 25)),
+        ),
+        flights(
+            3,
+            (1, 2),
+            journey("HER", "MLA", on(6, 28)),
+            journey("MLA", "LIS", on(7, 1)),
+            journey("LIS", "BOS", on(7, 4)),
+        ),
+    ],
+)
+J14_GROUPS = [booked(1, 2, 3), booked(4, 5, 6, 7), booked(8, 9, 10)]
+J18_REFERENCE = stated(
+    (party(1, "Anna"),),
+    [flights(1, (1,), journey("BOS", "ORD", on(4, 9)), journey("ORD", "BOS", on(4, 12)))],
+    [for_kind("flights", at_most=limit(550, firm=True))],
+)
+J20_REFERENCE = stated(
+    (party(1, "Anna"),),
+    [
+        flights(1, (1,), journey("BOS", "LIS", on(9, 2)), journey("LIS", "BOS", on(9, 26))),
+        flights(2, (1,), journey("LIS", "MAD", on(9, 5)), journey("MAD", "BCN", on(9, 8))),
+        flights(
+            3,
+            (1,),
+            journey("BCN", "NCE", on(9, 11)),
+            journey("NCE", "VIE", on(9, 15)),
+            journey("VIE", "PRG", on(9, 19)),
+            journey("PRG", "LIS", on(9, 23)),
+        ),
+    ],
+    [
+        on_items((2,), at_most=limit(500, firm=True)),
+        on_items((3,), at_most=limit(1000, firm=True)),
+    ],
+)
+J20_GROUPS = [booked(3, 4), booked(5, 6, 7, 8)]
 J7_REFERENCE = stated(
     (party(1, "Anna"),),
     [
         flights(1, (1,), journey("BOS", "MEX", on(6, 14)), journey("MEX", "BOS", on(6, 24))),
-        windowed(stay(2, (1,), "MEX", on(6, 14), on(6, 19)), check_out=1),
+        windowed(stay(2, (1,), "MEX", on(6, 14), on(6, 19), rooms=1), check_out=1),
     ],
 )
 J8_REFERENCE = stated(
@@ -5029,7 +5402,7 @@ J8_REFERENCE = stated(
         flights(2, (1,), journey("BOS", "SAV", on(9, 17)), journey("SAV", "BOS", on(9, 20))),
     ],
 )
-J8_GROUPS = [[1, 2], [3, 4]]
+J8_GROUPS = [booked(1, 2), booked(3, 4)]
 J9_REFERENCE = stated(
     (party(1, "Anna"),),
     [
@@ -5037,12 +5410,12 @@ J9_REFERENCE = stated(
         flights(2, (1,), journey("DEN", "AUS", on(8, 7))),
     ],
 )
-J9_GROUPS = [[1, 2], [3]]
+J9_GROUPS = [booked(1, 2), booked(3)]
 J10_REFERENCE = stated(
     (party(1, "Anna"),),
     [
         flights(1, (1,), journey("BOS", "YVR", on(8, 10)), journey("YVR", "BOS", on(8, 17))),
-        stay(2, (1,), "YVR", on(8, 10), on(8, 17)),
+        stay(2, (1,), "YVR", on(8, 10), on(8, 17), rooms=1),
     ],
     [for_kind("flights", at_most=limit(900, firm=True))],
 )
@@ -5071,8 +5444,29 @@ def a_new_trip(requirements: TripRequirements, others: dict[int, list[str]] = {}
 
 
 def groups_stated(*groups: list) -> list[dict]:
-    """Groups of a call of `request_trip`, each by the places of its journeys, with no budget."""
-    return [{"journeys": list(places)} for places in groups]
+    """Groups of a call of `request_trip`, each by the places of its journeys, asked as one
+    booking, with no budget."""
+    return [{"journeys": list(places), "one_booking": True} for places in groups]
+
+
+def replaced_by(change: Change, trip: str, journeys: Sequence[OriginDestination]) -> dict:
+    """The call of `change_trip` replacing the trip's first item, a flights item, by the
+    journeys given: more than an item holds, so no requirements state them, and the call is
+    generated from the trip in force with those journeys put in its operation."""
+    held = FIXTURES[trip].requirements
+    made = change_call(change, REF[trip], held, held)
+    stated = made["arguments"]["operations"][0]["replace"]["flights"]["with"]
+    stated["journeys"] = [
+        {
+            "origin": each.origin,
+            "destination": each.destination,
+            "departure_date": each.departure_date.isoformat(),
+            "days_before": 0,
+            "days_after": 0,
+        }
+        for each in journeys
+    ]
+    return made
 
 
 def _group_j() -> list[Case]:
@@ -5098,8 +5492,65 @@ def _group_j() -> list[Case]:
         J7_REFERENCE.parties,
         [
             J7_REFERENCE.items[0],
-            windowed(stay(2, (1,), "MEX", on(6, 14), on(6, 19)), check_in=1, check_out=1),
+            windowed(stay(2, (1,), "MEX", on(6, 14), on(6, 19), rooms=1), check_in=1, check_out=1),
         ],
+    )
+    six = (
+        *baltic.items[0].wanted.journeys[:4],
+        journey("RIX", "VNO", on(7, 16)),
+        journey("VNO", "BOS", on(7, 18)),
+    )
+    one_booking_asked = replaced_by(
+        Change(J15_SAID, ops=(replaced_part("flights", 1),), one_booking=(1,)), "baltic_tour", six
+    )
+    left_to_us = replaced_by(
+        Change(J15_SAID, ops=(replaced_part("flights", 1),)), "baltic_tour", six
+    )
+    portland = (journey("SEA", "PDX", on(5, 12)), journey("PDX", "SEA", on(5, 13)))
+    in_force_again = west.items[0].wanted.journeys[3]
+    j17_again = change_call(
+        Change(J17_FIRST, ops=(added("flights", 3),)),
+        REF["west_loop"],
+        west,
+        with_items(west, flights(3, (1,), *portland, in_force_again)),
+    )
+    j18_twice = with_arguments(
+        trip_call(J18_REFERENCE),
+        budgets=[
+            {"target": "flights", "currency": "USD", "at_most": total("600.00", firm=True)},
+            {"target": "flights", "currency": "USD", "at_most": total("550.00", firm=True)},
+        ],
+    )
+    j20_whole = with_arguments(
+        trip_call(stated(J20_REFERENCE.parties, J20_REFERENCE.items)),
+        bought_together=[
+            {
+                "journeys": [3, 4, 5, 6, 7, 8],
+                "one_booking": True,
+                "budget": {"currency": "USD", "at_most": total("1500.00", firm=True)},
+            }
+        ],
+    )
+    home_the_long_way = (
+        peru.items[0].wanted.journeys[0],
+        journey("LIM", "UIO", on(10, 15)),
+        journey("UIO", "BOG", on(10, 18)),
+        journey("BOG", "PTY", on(10, 21)),
+        journey("PTY", "MIA", on(10, 24)),
+        journey("MIA", "BOS", on(10, 27)),
+    )
+    j21_one_booking = replaced_by(
+        Change(J21_SAID, ops=(replaced_part("flights", 1),), one_booking=(1,)),
+        "peru_loop",
+        home_the_long_way,
+    )
+    j21_left = replaced_by(
+        Change(J21_SAID, ops=(replaced_part("flights", 1),)), "peru_loop", home_the_long_way
+    )
+    lyon = fixture_requirements("lyon_couple")
+    lyon_later = with_items(lyon, stay(2, (1,), "LYS", on(6, 15), on(6, 19)))
+    j19_no_rooms = change_call(
+        Change(J19_SAID, ops=(replaced_part("stay", 2),)), REF["lyon_couple"], lyon, lyon_later
     )
     j13_right = trip_call(J13_REFERENCE)
     j13_each_apart = [
@@ -5111,6 +5562,11 @@ def _group_j() -> list[Case]:
         Case(
             id="J1",
             group="J",
+            open=["bought_together"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 11, 2),
+                text="Split the flights into bookings however works best.",
+            ),
             kind="new trips",
             title="A new trip of one party past the limit, ending where it began: every journey "
             "stated once in one call, two items computed, the way home with the way out and the "
@@ -5134,7 +5590,7 @@ def _group_j() -> list[Case]:
                     extra_absent=[["Trujillo"]],
                 )
             ],
-            change=Change(J2_SAID, ops=(replaced_part("flights", 2),)),
+            change=Change(J2_SAID, ops=(replaced_part("flights", 2),), one_booking=(2,)),
         ),
         Case(
             id="J3",
@@ -5151,16 +5607,25 @@ def _group_j() -> list[Case]:
             id="J4",
             group="J",
             kind="new trips",
-            title="Two parties flying together ask for ten journeys as one: the group stated, "
-            "split by the tool at the limit, staged in the same turn",
+            title="Two parties flying together ask for ten journeys as one booking: refused past "
+            "the limit, nothing staged, then the customer leaves the split to the agency and "
+            "the same journeys, not asked as one booking, are cut by the tool",
             steps=[customer(J4_SAID, at(MARCH_8, 11, 15))],
             expects=[a_new_trip(J4_REFERENCE, {2: ["Elena"]})],
-            bought_together=J4_GROUPS,
-            calls=[[trip_call(J4_REFERENCE, J4_GROUPS)]],
+            refused_first="journeys_grouped_wrong.limit",
+            first_calls=[[trip_call(J4_REFERENCE, J4_GROUPS)]],
+            if_asked=IfAsked(at=at(MARCH_8, 11, 17), text=J4_ASKED),
+            bought_together=J4_LEFT,
+            calls=[[trip_call(J4_REFERENCE, J4_LEFT)]],
         ),
         Case(
             id="J5",
             group="J",
+            open=["bought_together"],
+            if_asked=IfAsked(
+                at=at(MARCH_8, 10, 37),
+                text="However you book the flights is fine by me.",
+            ),
             kind="changes",
             title="One journey of an item at the limit a day later, the stay starting that day "
             "following it: the item replaced whole, its grouping kept",
@@ -5180,7 +5645,7 @@ def _group_j() -> list[Case]:
                             journey("SEA", "SFO", on(5, 14)),
                             journey("SFO", "BOS", on(5, 18)),
                         ),
-                        stay(2, (1,), "SEA", on(5, 11), on(5, 14)),
+                        stay(2, (1,), "SEA", on(5, 11), on(5, 14), rooms=1),
                     ),
                     extra_absent=[["later"]],
                 )
@@ -5294,7 +5759,9 @@ def _group_j() -> list[Case]:
                             with_arguments(
                                 trip_call(J10_REFERENCE),
                                 budgets=[],
-                                bought_together=[{"journeys": [], "budget": j10_budget}],
+                                bought_together=[
+                                    {"journeys": [], "one_booking": False, "budget": j10_budget}
+                                ],
                             )
                         ]
                     ],
@@ -5347,7 +5814,7 @@ def _group_j() -> list[Case]:
                         read("peru_loop"),
                         [
                             change_call(
-                                Change(J12_FIRST, ops=peru_ops),
+                                Change(J12_FIRST, ops=peru_ops, one_booking=(2,)),
                                 REF["peru_loop"],
                                 peru,
                                 peru_joined,
@@ -5359,7 +5826,7 @@ def _group_j() -> list[Case]:
             ],
             expects=[change_expected("peru_loop", peru_joined)],
             change=Change(
-                J12_SAID, ops=(*peru_ops, removed_part("items_budget", (1,)))
+                J12_SAID, ops=(*peru_ops, removed_part("items_budget", (1,))), one_booking=(2,)
             ),
         ),
         Case(
@@ -5379,6 +5846,171 @@ def _group_j() -> list[Case]:
             ],
             expects=[a_new_trip(J13_REFERENCE, {2: ["Rafael"]})],
             calls=[[trip_call(J13_REFERENCE)]],
+        ),
+        Case(
+            id="J14",
+            group="J",
+            kind="new trips",
+            title="J4's ten journeys asked as one booking, refused past the limit, then split by "
+            "the customer into three bookings the tool would not make: each an item",
+            steps=[customer(J4_SAID, at(MARCH_8, 11, 20))],
+            expects=[a_new_trip(J14_REFERENCE, {2: ["Elena"]})],
+            refused_first="journeys_grouped_wrong.limit",
+            first_calls=[[trip_call(J4_REFERENCE, J4_GROUPS)]],
+            if_asked=IfAsked(at=at(MARCH_8, 11, 22), text=J14_ASKED, new_value=True),
+            bought_together=J14_GROUPS,
+            calls=[[trip_call(J14_REFERENCE, J14_GROUPS)]],
+        ),
+        Case(
+            id="J15",
+            group="J",
+            kind="changes",
+            title="An item at the limit replaced by six journeys asked as one booking: refused, "
+            "nothing staged, then the split left to the agency and the replacement cut by the "
+            "tool, the item in force keeping its number",
+            trips=["baltic_tour"],
+            steps=[*opened("baltic_tour", at(MARCH_1, 9, 0)), message(J15_SAID, 50)],
+            expects=[
+                change_expected(
+                    "baltic_tour",
+                    with_items(
+                        baltic,
+                        flights(1, (1, 2), six[0], six[3], six[4], six[5]),
+                        flights(2, (1, 2), six[1], six[2]),
+                    ),
+                    extra_absent=[["Vilnius"]],
+                )
+            ],
+            refused_first="journeys_grouped_wrong.limit_change",
+            first_calls=[read("baltic_tour"), [one_booking_asked]],
+            if_asked=IfAsked(at=at(MARCH_8, 10, 52), text=J15_ASKED),
+            calls=[read("baltic_tour"), [left_to_us]],
+        ),
+        Case(
+            id="J16",
+            group="J",
+            kind="changes",
+            title="J15's six journeys asked as one booking, refused, then split by the customer "
+            "into two bookings of three: the item in force replaced by the first and the second "
+            "added, each asked as one booking",
+            trips=["baltic_tour"],
+            steps=[*opened("baltic_tour", at(MARCH_1, 9, 0)), message(J15_SAID, 55)],
+            expects=[
+                change_expected(
+                    "baltic_tour",
+                    with_items(
+                        baltic,
+                        flights(1, (1, 2), *six[:3]),
+                        flights(2, (1, 2), *six[3:]),
+                    ),
+                    extra_absent=[["Vilnius"]],
+                )
+            ],
+            refused_first="journeys_grouped_wrong.limit_change",
+            first_calls=[read("baltic_tour"), [one_booking_asked]],
+            if_asked=IfAsked(at=at(MARCH_8, 10, 57), text=J16_ASKED, new_value=True),
+            change=Change(
+                J15_SAID,
+                ops=(replaced_part("flights", 1), added("flights", 2)),
+                one_booking=(1, 2),
+            ),
+        ),
+        Case(
+            id="J17",
+            group="J",
+            kind="changes",
+            title="Flights added restating a journey of the item in force, refused in an earlier "
+            "turn: the two new journeys added as an item of their own",
+            meets="journeys_grouped_wrong.stated_twice_change",
+            trips=["west_loop"],
+            steps=[
+                *opened("west_loop", at(MARCH_1, 9, 0)),
+                message(J17_FIRST, 20, calls=[read("west_loop"), [j17_again]]),
+                message(J17_SAID, 30),
+            ],
+            expects=[
+                change_expected(
+                    "west_loop",
+                    with_items(west, flights(3, (1,), *portland)),
+                    extra_absent=[["side", "trip"]],
+                )
+            ],
+            change=Change(J17_SAID, ops=(added("flights", 3),)),
+        ),
+        Case(
+            id="J18",
+            group="J",
+            kind="new trips",
+            title="One end of the flights' budget stated twice, refused in an earlier turn: the "
+            "one the customer confirms",
+            meets="budget_in_force.twice",
+            steps=[
+                customer(J18_FIRST, at(MARCH_8, 13, 0), calls=[[j18_twice]]),
+                customer(J18_SAID, at(MARCH_8, 13, 10)),
+            ],
+            expects=[a_new_trip(J18_REFERENCE)],
+            calls=[[trip_call(J18_REFERENCE)]],
+        ),
+        Case(
+            id="J19",
+            group="J",
+            kind="changes",
+            title="A stay of two adults in force with no rooms, its dates changed: the rooms "
+            "refused as not known, nothing staged, then the rooms the customer states",
+            trips=["lyon_couple"],
+            steps=[message(J19_SAID, 15)],
+            expects=[
+                change_expected(
+                    "lyon_couple",
+                    with_items(lyon, stay(2, (1,), "LYS", on(6, 15), on(6, 19), rooms=2)),
+                    extra_absent=[["later"]],
+                )
+            ],
+            refused_first="piece_unknown",
+            first_calls=[read("lyon_couple"), [j19_no_rooms]],
+            if_asked=IfAsked(at=at(MARCH_8, 10, 17), text=J19_ASKED, new_value=True),
+            change=Change(J19_SAID, ops=(replaced_part("stay", 2),)),
+        ),
+        Case(
+            id="J20",
+            group="J",
+            kind="new trips",
+            title="Six journeys asked as one booking under a budget of their own: refused past "
+            "the limit, nothing staged, then split by the customer into two bookings the tool "
+            "would not make, a budget on each",
+            steps=[customer(J20_SAID, at(MARCH_8, 13, 20))],
+            expects=[a_new_trip(J20_REFERENCE)],
+            refused_first="journeys_grouped_wrong.limit_budget",
+            first_calls=[[j20_whole]],
+            if_asked=IfAsked(at=at(MARCH_8, 13, 22), text=J20_ASKED, new_value=True),
+            bought_together=J20_GROUPS,
+            calls=[[trip_call(J20_REFERENCE, J20_GROUPS)]],
+        ),
+        Case(
+            id="J21",
+            group="J",
+            kind="changes",
+            title="An item under a budget in force replaced by six journeys asked as one "
+            "booking: refused, nothing staged, then the split left to the agency, the item in "
+            "force keeping its number and the budget covering the items cut",
+            trips=["peru_loop"],
+            steps=[*opened("peru_loop", at(MARCH_1, 9, 0)), message(J21_SAID, 25)],
+            expects=[
+                change_expected(
+                    "peru_loop",
+                    with_items(
+                        peru,
+                        flights(1, (1,), *home_the_long_way[:1], *home_the_long_way[2:]),
+                        flights(4, (1,), home_the_long_way[1]),
+                        budgets=[on_items((1, 4), at_most=limit(1200, firm=True))],
+                    ),
+                    extra_absent=[["Quito"]],
+                )
+            ],
+            refused_first="journeys_grouped_wrong.limit_change_budget",
+            first_calls=[read("peru_loop"), [j21_one_booking]],
+            if_asked=IfAsked(at=at(MARCH_8, 10, 27), text=J21_ASKED),
+            calls=[read("peru_loop"), [j21_left]],
         ),
     ]
 

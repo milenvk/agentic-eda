@@ -22,9 +22,9 @@
   city, check-in or check-out, among them, in either tool) is sent back before the tool runs,
   with nothing staged;
 - `request_trip` states its journeys, each with its parties, and a group of them where the
-  customer asks; the tools compute the flights items, split a group past the limit and say so
-  (`split_at_limit`, naming the limit read at the call), and the tool definitions as sent are
-  the same whatever the limit;
+  customer asks; the tools compute the flights items, split a group past the limit not asked as
+  one booking and say so (`split_at_limit`, naming the limit read at the call), and the tool
+  definitions as sent are the same whatever the limit;
 - a stay stating a window of its own at an end tied to a journey stages nothing, and an end tied
   to either of two journeys is left to the Booking agent;
 - every refusal answers with its cause and the text of a sentence of `sentences.py`.
@@ -135,11 +135,11 @@ def journey(origin: str, destination: str, day: int) -> dict:
     return {"origin": origin, "destination": destination, "departure_date": d(day).isoformat()}
 
 
-def flights(*parties: str | int, journeys=None, added=None) -> dict:
-    """A flights item: its parties by name on a new trip, by number in a change, with the names
-    of the parties added by the same change (`added`)."""
+def flights(*parties: str | int, journeys=None, added=None, one_booking: bool = False) -> dict:
+    """A flights addition of a change: its parties by number, with the names of the parties
+    added by the same change (`added`), and whether its journeys are asked as one booking."""
     journeys = journeys or [journey("NYC", "LIS", 10), journey("LIS", "NYC", 17)]
-    stated = {"parties": list(parties), "journeys": journeys}
+    stated = {"parties": list(parties), "journeys": journeys, "one_booking": one_booking}
     if added is not None:
         stated["parties_added"] = list(added)
     return stated
@@ -153,18 +153,18 @@ def journeys_made(*parties: str, journeys=None) -> list[dict]:
 
 
 def stay(
-    *parties: str | int, city="LIS", check_in=10, check_out=14, rooms=None, added=None
+    *parties: str | int, city="LIS", check_in=10, check_out=14, rooms: int | None = 1, added=None
 ) -> dict:
-    """A stay: its parties by name on a new trip, by number in a change, with the names of the
-    parties added by the same change (`added`)."""
+    """A stay: its parties by name on a new trip, by number in a change, its rooms, one unless
+    given (None states them not known), with the names of the parties added by the same change
+    (`added`)."""
     stated = {
         "parties": list(parties),
         "city": city,
         "check_in": d(check_in).isoformat(),
         "check_out": d(check_out).isoformat(),
+        "rooms": rooms,
     }
-    if rooms is not None:
-        stated["rooms"] = rooms
     if added is not None:
         stated["parties_added"] = list(added)
     return stated
@@ -198,9 +198,11 @@ def remove(kind: str, value) -> dict:
     return {"remove": {kind: value}}
 
 
-def replace(kind: str, number: int, whole: dict) -> dict:
-    """A party or an item replaced by its number, stated whole."""
-    return {"replace": {kind: {"number": number, "with": whole}}}
+def replace(kind: str, number: int, whole: dict, one_booking: bool = False) -> dict:
+    """A party or an item replaced by its number, stated whole; a flights item's journeys asked
+    as one booking or not."""
+    asked = {"one_booking": one_booking} if kind == "flights" else {}
+    return {"replace": {kind: {"number": number, **asked, "with": whole}}}
 
 
 def shown_part(section: str, number: int, read: dict | None = None) -> dict:
@@ -273,6 +275,7 @@ async def test_request_trip_numbers_parties_and_items_from_1_the_flights_first(t
     """The stays are written before the flights in the call: the flights are numbered first."""
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna", adults=2, children=[7]), party("David")],
         stays=[stay("Anna", "David"), stay("Anna", check_in=14, check_out=17, rooms=2)],
         journeys=[
@@ -300,7 +303,7 @@ async def test_request_trip_numbers_parties_and_items_from_1_the_flights_first(t
         items=[
             flights_item(1, both()),
             one_way,
-            stay_item(3, 10, 14, both()),
+            stay_item(3, 10, 14, both(), rooms=1),
             stay_item(4, 14, 17, both(ANNA), rooms=2),
         ],
         budgets=[],
@@ -314,7 +317,9 @@ async def test_request_trip_numbers_parties_and_items_from_1_the_flights_first(t
 
 async def test_a_contract_error_returns_to_the_model_with_nothing_staged(talking):
     """Scenario 7: a party of no adult."""
-    opened = call("request_trip", parties=[party("Anna", adults=0)], stays=[stay("Anna")])
+    opened = call(
+        "request_trip", budgets=[], parties=[party("Anna", adults=0)], stays=[stay("Anna")]
+    )
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -325,7 +330,7 @@ async def test_a_contract_error_returns_to_the_model_with_nothing_staged(talking
 
 
 async def test_an_item_naming_no_party_of_the_call_stages_nothing_and_says_so(talking):
-    opened = call("request_trip", parties=[party("Anna")], stays=[stay("Anna", "Zoe")])
+    opened = call("request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna", "Zoe")])
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -334,7 +339,9 @@ async def test_an_item_naming_no_party_of_the_call_stages_nothing_and_says_so(ta
 
 
 async def test_two_parties_of_one_name_stage_nothing_and_say_so(talking):
-    opened = call("request_trip", parties=[party("Anna"), party(" anna ")], stays=[stay("Anna")])
+    opened = call(
+        "request_trip", budgets=[], parties=[party("Anna"), party(" anna ")], stays=[stay("Anna")]
+    )
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -347,6 +354,7 @@ async def test_a_held_infant_is_a_child_of_age_0_with_no_seat_of_its_own(talking
     the Booking agent's checks."""
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna", adults=2, children=[7, 0], infants_held=1)],
         stays=[stay("Anna")],
     )
@@ -363,7 +371,9 @@ async def test_a_held_infant_is_a_child_of_age_0_with_no_seat_of_its_own(talking
 
 
 async def test_more_held_infants_than_adults_return_the_contract_error(talking):
-    opened = call("request_trip", parties=[party("Anna", infants_held=2)], stays=[stay("Anna")])
+    opened = call(
+        "request_trip", budgets=[], parties=[party("Anna", infants_held=2)], stays=[stay("Anna")]
+    )
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -405,7 +415,7 @@ async def test_a_wrong_code_fails_when_the_request_is_composed_and_returns_the_c
     """The contract holds each code to its pattern, so a value written by the model in another
     form is refused where its tool composes the request: the tool answers with the contract's
     error in its usual words, naming the place, and stages nothing."""
-    opened = call("request_trip", parties=[party("Anna")], **entries)
+    opened = call("request_trip", **{"parties": [party("Anna")], "budgets": [], **entries})
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -426,7 +436,9 @@ async def test_a_change_adding_a_stay_in_a_city_by_its_name_returns_the_contract
 
 
 async def test_a_count_of_held_infants_below_0_stages_nothing(talking):
-    opened = call("request_trip", parties=[party("Anna", infants_held=-1)], stays=[stay("Anna")])
+    opened = call(
+        "request_trip", budgets=[], parties=[party("Anna", infants_held=-1)], stays=[stay("Anna")]
+    )
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -461,7 +473,7 @@ async def test_one_message_opening_three_trips_stages_three_requests_and_convers
     """Scenario 2: three trips opened by one message, each with a conversation id of its own."""
     cities = ("LIS", "OPO", "MAD")
     opened = [
-        call("request_trip", parties=[party("Anna")], stays=[stay("Anna", city=city)])
+        call("request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna", city=city)])
         for city in cities
     ]
 
@@ -478,7 +490,7 @@ async def test_one_message_opening_three_trips_stages_three_requests_and_convers
 
 async def test_a_redelivered_message_sends_its_trip_request_once(talking):
     """The `ChatCustomerReceived` of a message delivered again."""
-    opened = call("request_trip", parties=[party("Anna")], stays=[stay("Anna")])
+    opened = call("request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna")])
     await a_turn(talking, [opened])
     (event,) = talking.broker.of_type(RECEIVED)
     attributes = event.model_dump(exclude={"id", "type", "source", "data"}, exclude_none=True)
@@ -511,7 +523,7 @@ async def test_a_redelivered_message_sends_its_trip_request_once(talking):
 )
 async def test_request_trip_passes_the_words_about_wishes_as_given(talking, said, sent):
     """The words as given, the spaces at their ends cut; empty where left out or blank."""
-    arguments = {"parties": [party("Anna")], "stays": [stay("Anna")]}
+    arguments = {"parties": [party("Anna")], "stays": [stay("Anna")], "budgets": []}
     if said is not None:
         arguments["wishes"] = said
 
@@ -529,7 +541,11 @@ async def test_request_trip_numbers_the_party_writing_as_python_numbered_it(
     talking, writer, number
 ):
     """A party of the call's `parties`, named in another case or with spaces around."""
-    arguments = {"parties": [party("Anna"), party("David")], "stays": [stay("Anna", "David")]}
+    arguments = {
+        "parties": [party("Anna"), party("David")],
+        "stays": [stay("Anna", "David")],
+        "budgets": [],
+    }
     if writer is not None:
         arguments["written_by"] = writer
 
@@ -540,7 +556,9 @@ async def test_request_trip_numbers_the_party_writing_as_python_numbered_it(
 
 
 async def test_request_trip_naming_no_party_as_writing_stages_nothing(talking):
-    opened = call("request_trip", parties=[party("Anna")], stays=[stay("Anna")], written_by="Zoe")
+    opened = call(
+        "request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna")], written_by="Zoe"
+    )
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -563,6 +581,7 @@ async def test_a_window_stated_at_opening_reaches_the_trip_request(talking):
     back = windowed("LIS", "NYC", 17, days_before=0, days_after=2)
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna")],
         journeys=journeys_made("Anna", journeys=[out, back]),
         stays=[stay("Anna")],
@@ -598,7 +617,10 @@ async def test_the_front_desk_checks_no_largest_window(talking):
     """The largest window is the Booking agent's rule, answered with the reason."""
     out = windowed("NYC", "LIS", 10, days_before=4, days_after=5)
     opened = call(
-        "request_trip", parties=[party("Anna")], journeys=journeys_made("Anna", journeys=[out])
+        "request_trip",
+        budgets=[],
+        parties=[party("Anna")],
+        journeys=journeys_made("Anna", journeys=[out]),
     )
 
     await a_turn(talking, [opened])
@@ -616,6 +638,7 @@ async def test_a_window_below_0_stages_nothing_and_says_so(talking, trips, tool,
     if tool == "request_trip":
         called = call(
             "request_trip",
+            budgets=[],
             parties=[party("Anna")],
             journeys=journeys_made("Anna", journeys=journeys),
         )
@@ -677,7 +700,7 @@ async def test_a_part_replaced_exactly_as_it_stands_is_no_change(talking, trips)
     trips.add(ANNA, TRIP_ID, trip_read(status="approved"))
 
     _, answer = await a_turn(
-        talking, [read_trip()], [change(replace("stay", 2, shown_part("stays", 2)))]
+        talking, [read_trip()], [change(replace("party", DAVID, shown_part("parties", DAVID)))]
     )
 
     assert answer == refused("no_change", "no_change")
@@ -696,7 +719,7 @@ async def test_a_part_replaced_exactly_as_it_stands_is_no_change(talking, trips)
             refused("party_named_twice", "party_named_twice.name", name="lea"),
         ),
         (
-            call("request_trip", parties=[party("Anna")], stays=[stay("Anna", "Anna")]),
+            call("request_trip", budgets=[], parties=[party("Anna")], stays=[stay("Anna", "Anna")]),
             refused("party_named_twice", "party_named_twice.name", name="Anna"),
         ),
     ],
@@ -759,7 +782,7 @@ async def test_an_item_removed_is_shown_whole_in_the_tools_answer(talking, trips
 
 async def test_a_party_added_takes_the_next_party_number_never_used(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read(next_party=7))
-    joined = {**shown_part("stays", 2), "parties_added": ["Lea"]}
+    joined = {**shown_part("stays", 2), "parties_added": ["Lea"], "rooms": 2}
 
     _, answer = await a_turn(
         talking, [read_trip()], [change(add("party", party("Lea")), replace("stay", 2, joined))]
@@ -1144,7 +1167,7 @@ def a_read_timing_out_after(trips, monkeypatch, count: int) -> None:
     [
         (rooms_of_stay_2(0), "contract_error"),
         (rooms_of_stay_2(1), "read_timed_out"),
-        (replace("stay", 2, shown_part("stays", 2)), "no_change"),
+        (add("wish", "   "), "no_change"),
         (remove("stay", 3), "change_widened"),
     ],
 )
@@ -1364,7 +1387,10 @@ async def test_a_journey_of_a_new_trip_missing_a_piece_is_sent_back_before_the_t
 ):
     left_out = {key: value for key, value in journey("LIS", "OPO", 13).items() if key != piece}
     opened = call(
-        "request_trip", parties=[party("Anna")], journeys=journeys_made("Anna", journeys=[left_out])
+        "request_trip",
+        budgets=[],
+        parties=[party("Anna")],
+        journeys=journeys_made("Anna", journeys=[left_out]),
     )
 
     await a_turn(talking, [opened])
@@ -1384,7 +1410,9 @@ async def test_a_stay_of_a_new_trip_missing_a_piece_is_sent_back_before_the_tool
 ):
     left_out = {key: value for key, value in stay("Anna").items() if key != piece}
 
-    await a_turn(talking, [call("request_trip", parties=[party("Anna")], stays=[left_out])])
+    await a_turn(talking, [call(
+        "request_trip", budgets=[], parties=[party("Anna")], stays=[left_out])]
+    )
 
     assert staged(talking, REQUESTED) == []
     (stored,) = calls_of(talking, "request_trip")
@@ -1438,7 +1466,7 @@ PAST = planning.MOST_JOURNEYS + 1  # the first count of journeys past the limit
 
 async def test_request_trip_splits_journeys_over_the_limit_and_says_so(talking):
     every = journeys_made("Anna", journeys=chained(PAST))
-    opened = call("request_trip", parties=[party("Anna")], journeys=every)
+    opened = call("request_trip", budgets=[], parties=[party("Anna")], journeys=every)
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -1455,7 +1483,7 @@ async def test_the_answer_says_the_limit_read_at_the_call(talking, monkeypatch, 
     answer's split names the limit patched."""
     monkeypatch.setattr(planning, "MOST_JOURNEYS", most)
     every = journeys_made("Anna", journeys=chained(most + 1))
-    opened = call("request_trip", parties=[party("Anna")], journeys=every)
+    opened = call("request_trip", budgets=[], parties=[party("Anna")], journeys=every)
 
     (answer,) = await a_turn(talking, [opened])
 
@@ -1469,9 +1497,11 @@ async def test_request_trip_buys_the_journeys_together_as_the_groups_asked(talki
     usd = {"currency": "USD", "at_most": {"amount": "400", "firm": True}}
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna")],
         journeys=journeys_made("Anna"),
-        bought_together=[{"journeys": [1]}, {"journeys": [2], "budget": usd}],
+        bought_together=[{"journeys": [1], "one_booking": True},
+                         {"journeys": [2], "one_booking": True, "budget": usd}],
     )
 
     (answer,) = await a_turn(talking, [opened])
@@ -1546,6 +1576,7 @@ async def test_a_new_trip_stating_a_window_at_a_tied_end_stages_nothing(talking,
     0 days states none."""
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna")],
         journeys=journeys_made("Anna"),
         stays=[windowed_stay("Anna", check_in_days_before=window)],
@@ -1580,7 +1611,9 @@ async def test_a_change_stating_a_window_at_a_tied_end_stages_nothing(talking, t
 
 async def test_a_stay_in_force_stating_a_window_at_a_tied_end_is_named_by_number(talking, trips):
     trips.add(ANNA, TRIP_ID, trip_read())
-    windowed = replace("stay", 3, {**shown_part("stays", 3), "check_out_days_before": 1})
+    windowed = replace(
+        "stay", 3, {**shown_part("stays", 3), "check_out_days_before": 1, "rooms": 2}
+    )
 
     _, answer = await a_turn(talking, [read_trip()], [change(windowed)])
 
@@ -1615,6 +1648,7 @@ async def test_a_stays_end_tied_to_either_of_two_journeys_is_left_to_the_booking
     both_ways = [journey("NYC", "LIS", 10), journey("NYC", "OPO", 10)]
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna")],
         journeys=journeys_made("Anna", journeys=both_ways),
         stays=[windowed_stay("Anna", check_in_days_before=1)],
@@ -1645,12 +1679,14 @@ async def test_a_changes_answer_holds_the_difference_and_no_key_of_the_lists(tal
         "wishes_removed",
         "reopens_approved_trip",
         "split_at_limit",
+        "rooms_filled",
+        "coverage_followed",
     }
     assert answer["content"]["split_at_limit"] == []
 
 
 # --- the content of a request: every stay states its rooms (design 06, What a staging tool
-# answers)
+# answers), and a stay written by a call holds them: as stated, or one room for one adult
 
 
 def stay_shown(number: int, check_in: int, check_out: int, rooms, *parties: int) -> dict:
@@ -1670,40 +1706,43 @@ def stay_shown(number: int, check_in: int, check_out: int, rooms, *parties: int)
     }
 
 
-async def test_a_new_trips_content_states_each_stays_rooms_the_number_or_null(talking):
+async def test_a_new_trips_content_states_each_stays_rooms_stated_or_one_for_one_adult(talking):
     opened = call(
         "request_trip",
+        budgets=[],
         parties=[party("Anna"), party("David")],
         journeys=journeys_made("Anna", "David"),
-        stays=[stay("Anna", "David"), stay("Anna", check_in=14, check_out=17, rooms=2)],
+        stays=[stay("Anna", "David", rooms=2), stay("Anna", check_in=14, check_out=17, rooms=None)],
     )
 
     (answer,) = await a_turn(talking, [opened])
 
     assert answer["content"]["stays"] == [
-        stay_shown(2, 10, 14, None, ANNA, DAVID),
-        stay_shown(3, 14, 17, 2, ANNA),
+        stay_shown(2, 10, 14, 2, ANNA, DAVID),
+        stay_shown(3, 14, 17, 1, ANNA),
     ]
     (flown,) = answer["content"]["flights"]
     assert "rooms" not in flown
 
 
-async def test_the_stays_added_by_a_change_state_their_rooms_the_number_or_null(talking, trips):
+async def test_the_stays_added_by_a_change_state_their_rooms_stated_or_one_for_one_adult(
+    talking, trips
+):
     trips.add(ANNA, TRIP_ID, trip_read())
 
     (answer,) = await a_turn(
         talking,
         [
             change(
-                add("stay", stay(ANNA, check_in=17, check_out=19)),
-                add("stay", stay(DAVID, check_in=17, check_out=18, rooms=1)),
+                add("stay", stay(ANNA, check_in=17, check_out=19, rooms=None)),
+                add("stay", stay(DAVID, check_in=17, check_out=18, rooms=2)),
             )
         ],
     )
 
     assert answer["content"]["added"] == [
-        stay_shown(4, 17, 19, None, ANNA),
-        stay_shown(5, 17, 18, 1, DAVID),
+        stay_shown(4, 17, 19, 1, ANNA),
+        stay_shown(5, 17, 18, 2, DAVID),
     ]
 
 
@@ -1896,7 +1935,7 @@ EACH_OPERATION_ALONE = {
     "flights replaced": [replace("flights", 1, {**shown_part("flights", 1), "parties": [DAVID]})],
     "flights removed": [remove("flights", 1)],
     "a stay added": [add("stay", stay(ANNA, city="OPO", check_in=17, check_out=18))],
-    "a stay replaced": [replace("stay", 3, {**shown_part("stays", 3), "check_in_days_after": 1})],
+    "a stay replaced": [replace("stay", 3, {**shown_part("stays", 3), "check_in_days_after": 1, "rooms": 2})],
     "a stay removed": [remove("stay", 3)],
     "a budget added": [add("budget", {"target": "stays", "currency": "USD", "at_most": {"amount": "900", "firm": True}})],
     "a budget on items added": [add("items_budget", {"items": [2], "currency": "USD", "at_least": {"amount": "100", "firm": False}})],
@@ -2326,15 +2365,28 @@ def test_a_change_staged_after_a_change_of_its_trip_takes_its_place():
         SimpleNamespace(trip_id=7),
     )
     narrower = operations.Scope(parts={}, added={})
-    turn.stage(support, "help")
+    turn.stage(support, "help", content={"trip": None})
     turn.stage(first, "trip_change", call="c1", content={"a": 1}, scope=SCOPE)
     assert turn.claim(7, "trip_change") == "replaced"
 
     turn.stage(second, "trip_change", call="c2", content={"a": 2}, scope=narrower)
 
     assert [each.request for each in turn.staged] == [support, second]
+    assert [each.content for each in turn.staged] == [{"trip": None}, {"a": 2}]
     assert turn.replaced == {"c1": "c2"}
     assert (turn.for_trip[7].content, turn.for_trip[7].scope) == ({"a": 2}, narrower)
+
+
+@pytest.mark.parametrize("kind", ["new_trip", "ideas", "help", "choice"])
+def test_a_staging_tool_s_request_is_staged_with_its_content_and_the_selection_s_with_none(kind):
+    """The record of what was sent is written from the content a staging tool staged."""
+    turn = a_turn_of_its_own()
+    wrong = {} if kind == "choice" else None
+
+    with pytest.raises(TypeError):
+        turn.stage(SimpleNamespace(trip_id=None), kind, content=wrong)
+
+    assert turn.staged == []
 
 
 @pytest.mark.parametrize("kind", PER_TRIP)
@@ -2374,8 +2426,8 @@ def test_the_largest_trip_calls_stay_far_below_the_output_limit():
         "parties": [party(n, adults=2, children=[4, 9]) for n in names],
         "journeys": journeys_made(*names, journeys=many_journeys) * 2,
         "bought_together": [
-            {"journeys": [1, 2, 3, 4], "budget": limit_stated},
-            {"journeys": [5, 6, 7, 8], "budget": limit_stated},
+            {"journeys": [1, 2, 3, 4], "one_booking": True, "budget": limit_stated},
+            {"journeys": [5, 6, 7, 8], "one_booking": True, "budget": limit_stated},
         ],
         "stays": [{**stay(*names, rooms=3), "budget": limit_stated} for _ in range(4)],
         "budgets": [{"target": t, **limit_stated} for t in ("everything", "flights", "stays")],

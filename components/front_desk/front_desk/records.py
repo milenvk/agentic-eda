@@ -1,24 +1,27 @@
 """The records written by code, and the fields of each request sent (design 06, `FrontDesk` Tool
 Contracts, Records, and the Fields of a Request Sent).
 
-A record is written for three things alone, each from the real object and never from words: a
+A record is written for four things alone, each from the real object and never from words: a
 fact of another desk told when no turn runs (`fact_received`), the pending choice (a choice
-awaiting, sent, or ended, each staged by the selection's state, `selection.py`), and a turn at
-the limit of model requests or refused by the model's route as a request (`turn_failed`). Each writer returns the fields of the record's
-`Message`, its `content` the parts as joined by code. A request passed on by a staging tool has
-no record: the turn's `agent` entry holds one `SentRequest` for it, from the request's class and
-typed fields.
+awaiting, sent, or ended, each staged by the selection's state, `selection.py`), a turn at the
+limit of model requests or refused by the model's route as a request (`turn_failed`), and a new
+trip or a change sent by a turn, or a suggestion taken reopening an approved trip
+(`request_sent`, its parts written by `shown.py` from the staging tool's answer). Each writer
+returns the fields of the record's `Message`, its `content` the parts as joined by code. A
+request passed on by a staging tool is marked by the turn's `agent` entry, which holds one
+`SentRequest` for it, from the request's class and typed fields.
 
-`SHOWN` classifies each `str` field of the eight facts, and of the option restated, in one of
-four classes. A typed value is constrained by its schema (an enumeration, a `Literal`, a
-pattern): the contracts hold every code to its pattern (a city, an airport, a currency, a
-carrier, a flight number), and a test reads each typed field's schema. A supplier's value is
-copied by code from a supplier's system and written by no model and no customer (a hotel, a
-room, a rate plan and its terms): it stands in code's own text on one line, each of its line
-breaks replaced by a space, and a test holds the reviewed list of them. A quoted value is a
-text of a model or a customer, shown only in a part of its own naming its desk. A field not
-shown stands in no record: a reference is written from the fact's trip id and proposal number,
-never from the fact's text of it, and a record holds the two beside it (`subject`), for a
+`SHOWN` classifies each `str` field of the eight facts, of the option restated, and of the six
+classes of request a turn publishes, in one of four classes. A typed value is constrained by its
+schema (an enumeration, a `Literal`, a pattern): the contracts hold every code to its pattern (a
+city, an airport, a currency, a carrier, a flight number), and a test reads each typed field's
+schema. A supplier's value is copied by code from a supplier's system and written by no model and no
+customer (a hotel, a room, a rate plan and its terms): it stands in code's own text on one line,
+each of its line breaks replaced by a space, and a test holds the reviewed list of them. A quoted
+value is a text of a model or a customer, shown only in a part of its own naming its source: the
+desk of the fact holding it, or the request, for a party's name in the record of what was sent. A
+field not shown stands in no record: a reference is written from the fact's trip id and proposal
+number, never from the fact's text of it, and a record holds the two beside it (`subject`), for a
 reader to take them from the fields. A test reads every `str` field of the classes against the
 table.
 """
@@ -70,7 +73,10 @@ from .notifications import Told
 TYPED, SUPPLIER, QUOTED, NOT_SHOWN = "typed", "supplier value", "quoted", "not shown"
 DESKS = notifications.DESKS  # the desk sending each fact, set from its class
 
-# Each `str` field of the eight facts and of the option restated, by its class and its name.
+# Each `str` field of the eight facts, of the option restated and of the six requests, by its
+# class and its name. A request's own text (its words about wishes, its reason, the matter of
+# help) stands in no record: the record of what was sent shows a request's typed content and
+# its parties' names alone.
 SHOWN: dict[tuple[type, str], str] = {
     (TripCreated, "trip_reference"): NOT_SHOWN,
     (TripCreated, "conversation_id"): NOT_SHOWN,
@@ -115,6 +121,18 @@ SHOWN: dict[tuple[type, str], str] = {
     (DestinationTheme, "highlights"): QUOTED,
     (SupportTicketResolved, "ticket_id"): NOT_SHOWN,
     (SupportTicketResolved, "resolution"): QUOTED,
+    (TripRequested, "conversation_id"): NOT_SHOWN,
+    (TripRequested, "preferences"): NOT_SHOWN,
+    (TripChangeRequested, "preferences"): NOT_SHOWN,
+    (TripChangeRequested, "withdrawn_wishes"): NOT_SHOWN,
+    (TripChangeRequested, "reason"): NOT_SHOWN,
+    (ProposalRejectionRequested, "reason"): NOT_SHOWN,
+    (InspirationRequested, "conversation_id"): NOT_SHOWN,
+    (InspirationRequested, "origin"): NOT_SHOWN,
+    (InspirationRequested, "preferences"): NOT_SHOWN,
+    (SupportRequested, "ticket_id"): NOT_SHOWN,
+    (SupportRequested, "summary"): NOT_SHOWN,
+    (SupportRequested, "details"): NOT_SHOWN,
 }
 
 # A turn failed, at the limit of ten model requests or refused by the model's route as a request:
@@ -271,6 +289,14 @@ def choice_ended(
     ]
     of = subject(choice.trip_id, choice.proposal)
     return written("choice_ended", parts, awaiting_seq=awaiting_seq, cause=cause, **of)
+
+
+def request_sent(parts: list[Part], trip_id: int | None) -> dict:
+    """The record of what was sent: a new trip, a change, or a suggestion taken reopening an
+    approved trip, its parts written by `shown` from the staging tool's answer, naming its trip
+    by the request's trip id, and none for a new trip. No event: the `sent` item of the turn's
+    `agent` entry names it."""
+    return written("request_sent", parts, **subject(trip_id))
 
 
 def turn_failed(answers: list[int]) -> dict:

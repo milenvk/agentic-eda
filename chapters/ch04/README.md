@@ -29,8 +29,8 @@ Where to read the code, in the chapter's order:
   the event published for a customer's message, the socket, and the frame of an entry, built
   from the stored row's fields with no event in it;
   [page.py](../../components/chat_channel/chat_channel/page.py), the chat page, placing each
-  entry by its kind, a record's quoted parts apart, and a marker for each request sent, from a
-  table of its own; and
+  entry by its kind, a record's quoted parts apart (a party's name in the record of what was
+  sent among them), and a marker for each request sent, from a table of its own; and
   [live_relay.py](../../components/chat_channel/chat_channel/live_relay.py), the port carrying
   a message's `seq` to the replica holding the customer's socket.
 - [front_desk/app.py](../../components/front_desk/front_desk/app.py): the one activator, its
@@ -45,7 +45,8 @@ Where to read the code, in the chapter's order:
   [stay_links.py](../../lib/travel_agency/travel_agency/stay_links.py), shared with the
   Booking agent;
   [grouping.py](../../components/front_desk/front_desk/grouping.py), the flights items
-  computed from the journeys: the groups, the split at the limit, the numbers kept by a
+  computed from the journeys: the groups, the refusal of a group asked as one booking past
+  the limit, the split at the limit of a group left to the agency, the numbers kept by a
   change, and the budgets carried;
   [operations.py](../../components/front_desk/front_desk/operations.py), a change as
   operations over whole parts, its requirements composed by code from the trip read;
@@ -190,11 +191,15 @@ Observe in the watch terminal. What every run shows:
    request sent (its desk, the request, and its event's id). The words are then published as
    `customer.ChatFrontDeskSent`, and the request after them. Each fact of the Front Desk,
    the request among them, carries Anna's customer id as its `subject`, where the same
-   request published by chapter 3's script carries none. No line of code's tells the
-   request. `demo-1` prints the request's card, then its parties, Anna's words as sent and the
+   request published by chapter 3's script carries none. After the model's words, code stores
+   the record of what was sent: the parties, each item with its places, dates and rooms, and the
+   budgets, each value filled by code marked as arranged by the agency, and each party's name
+   quoted.
+   `demo-1` prints the request's card, then its parties, Anna's words as sent and the
    party writing them, and the model's words under `The front desk writes:`, every line of
    them indented. Under them, at the start of the line, stand the label `The requests sent:`
-   and the marker `[Sent to the booking desk: a request for a new trip]`. The script writes the
+   and the marker `[Sent to the booking desk: a request for a new trip]`, then the record of
+   what was sent under `The agency's record:`. The script writes the
    marker from the entry's fields, as the chat page does, and hands the entry to the customer's
    model in the same form. Only the script writes at the start of a line, so words of the model
    copying a marker stand indented, as words. Of the model's words and a record's text, the
@@ -330,7 +335,9 @@ stored row: the customer's words, the front desk's words, or a record written by
 record's text from another desk (an option's label, a wish's words) stands in a quoted block of
 its own under `From the booking desk`, and under the front desk's words a green line marks each
 request sent by the turn, such as `Sent to the booking desk: a change of trip QFREML`, written
-by the page from the request's fields. The model writes none of these: words of the model
+by the page from the request's fields. After them, a new trip or a change sent has its record
+of what was sent, written by code, each party's name in a quoted block of its own under the
+page's label for the request. The model writes none of these: words of the model
 reading like a record or a marker stand in the front desk's element on the page, and indented
 under `The front desk writes:` in the watch terminal, with no marker under them in either. A
 record and a marker each tell of a request staged or a fact received by code, and neither says
@@ -404,8 +411,8 @@ weighs cost and time against each other.
   8's outbox closes the wait.
 - **A request lost after its marker or its record is stored** still shows as passed on. A
   turn's entries are stored, then its requests published, so a request lost between the two
-  leaves its marker, or the record of a choice sent, standing for a request never received by
-  its desk, until Chapter 8's outbox.
+  leaves its marker and its record of what was sent, or the record of a choice sent, standing
+  for a request never received by its desk, until Chapter 8's outbox.
 - **A model call that fails holds the Front Desk's new work.** After its retries and its
   fallback model, the activation fails and the event is delivered again, and the customers'
   messages behind it wait until it succeeds. The message is stored first, so none is lost.
@@ -430,25 +437,32 @@ weighs cost and time against each other.
   journeys of two items never share one. Which journeys make an item is a rule, so the Front
   Desk's code computes it. `request_trip` takes the journeys, each with the parties making it,
   and the model's part is language: who flies what, and a group in `bought_together` only
-  where the customer's words say which flights are bought together or apart. Each group asked
-  is bought as items of its own; a group naming no journey of the call, a journey twice, or
-  journeys of two sets of parties is refused with the cause `journeys_grouped_wrong`. The
-  journeys in no group asked and made by the same parties are one group. A group of at most
-  five journeys is one item, and past five the tool splits it into the fewest items, at its
+  where the customer's words say which flights are bought together or apart, each group
+  saying whether the customer asked for one booking. Each group asked is bought as items of
+  its own; a group naming no journey of the call, a journey twice, or journeys of two sets of
+  parties is refused with the cause `journeys_grouped_wrong`. The journeys in no group asked
+  and made by the same parties are one group. A group of at most five journeys is one item. A
+  group of more asked as one booking is refused, since a value stated by the customer is sent
+  as stated or not at all, and the refusal names the ways out: the customer says how the flights
+  are split into bookings of at most five, or leaves it to the agency. Where a budget covers
+  those flights alone, the refusal says that one budget covers no separate bookings together,
+  and its ways out keep the budget: the agency's arrangement, the budget covering the items cut
+  together, or the customer's split with a budget stated on each booking. Past five and not asked
+  as one booking, the tool splits a group into the fewest items, at its
   natural break: where the whole group's last journey arrives where its first left, the way
   out and the way back stay in one item, so that they can be sold on one ticket; otherwise,
-  and inside a group, the break falls at the longest stops. A change splits the same way: an addition of flights, or a
-  replacement of a flights item, is one group, and the item holding most journeys of an item
-  in force keeps its number. A budget follows its journeys; a split or a join leaving a
-  budget's items not whole is refused, and the mend is one call regrouping with that budget
+  and inside a group, the break falls at the longest stops. A change refuses and splits the
+  same way: an addition of flights, or a replacement of a flights item, is one group, and the
+  item holding most journeys of an item in force keeps its number. A budget in force and named
+  by no operation follows its journeys; a split or a join leaving its items not whole is
+  refused, and the mend is one call regrouping with that budget
   removed, the customer told that the budget is removed and can be stated again on the item to
   be covered, as the messages answered say; or the flights kept apart; where the messages do
-  not say which, the agent asks. A new trip or a change
+  not say which, the agent asks. A budget stated by the call covers the items named by it, so a
+  split stating a budget on each part stands. A new trip or a change
   leaving two budgets on the same items is refused with the cause `budget_in_force`. The
-  tool's answer
-  tells each split (`split_at_limit`), and the reply says that the agency buys at most five
-  journeys as one, which flights are bought together, and that the customer may have them
-  grouped otherwise.
+  tool's answer tells each split (`split_at_limit`), and the record of what was sent shows
+  each item, a split marked as arranged by the agency.
 - **A flights item within five journeys can still be past the Planner's search bound.** The
   Planner makes no search for a flights item needing more than 600 searches of the airline,
   counted over its journeys and their windows together: with a window of one day either way,

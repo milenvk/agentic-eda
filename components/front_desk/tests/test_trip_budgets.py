@@ -7,7 +7,8 @@ the running Front Desk:
   flights or the stays is named by its target;
 - a change adds a budget for a coverage holding none, and replaces or removes a budget by its
   coverage: a replacement writes each end differing, and the budget keeps its coverage as
-  stored; two entries of a new trip for one target are one budget;
+  stored; two entries of a new trip for one target, stating its two ends in one currency, are
+  one budget, and two stating one end, or two currencies, stage nothing;
 - a removal leaving a budget covering nothing, or naming an item gone, stages nothing: code
   drops no budget, and the call removing the budget too passes;
 - two budgets covering the same items, whatever the form of each coverage, stage nothing on a
@@ -110,6 +111,7 @@ async def test_request_trip_writes_a_budget_on_one_stay_under_the_number_python_
     the call's arguments hold no item number."""
     arguments = {
         "parties": [party("Anna")],
+        "budgets": [],
         "stays": [
             stay("Anna", check_in=10, check_out=14),
             {
@@ -286,6 +288,7 @@ async def test_a_budget_replaced_by_its_target_and_one_removed_by_its_items(talk
     (replaced,) = answer["content"]["replaced"]
     assert replaced == {
         "budget": "stays",
+        "currency": "USD",
         "was": {"at_least": None},
         "now": {"at_least": {"amount": "300.00", "firm": True}},
     }
@@ -419,7 +422,7 @@ USD_900 = {"currency": "USD", "at_most": usd("900")}
     [
         (
             {
-                "bought_together": [{"journeys": [1, 2], "budget": USD_900}],
+                "bought_together": [{"journeys": [1, 2], "one_booking": False, "budget": USD_900}],
                 "budgets": [{"target": "flights", **USD_900}],
             },
             "item 1",
@@ -439,7 +442,10 @@ async def test_a_new_trip_with_two_budgets_on_the_same_items_stages_nothing(
 ):
     """A budget on an item, and a budget for its kind covering that item alone."""
     opened = call(
-        "request_trip", parties=[party("Anna")], journeys=journeys_made("Anna"), **stated
+        "request_trip",
+        parties=[party("Anna")],
+        journeys=journeys_made("Anna"),
+        **{"budgets": [], **stated},
     )
 
     (answer,) = await a_turn(talking, [opened])
@@ -477,7 +483,7 @@ async def test_budgets_on_different_items_are_staged_on_a_new_trip_and_by_a_chan
         "request_trip",
         parties=[party("Anna")],
         journeys=journeys_made("Anna"),
-        bought_together=[{"journeys": [1, 2], "budget": USD_900}],
+        bought_together=[{"journeys": [1, 2], "one_booking": False, "budget": USD_900}],
         stays=[{**stay("Anna"), "budget": USD_900}],
         budgets=[{"target": "everything", **USD_900}],
     )
@@ -702,6 +708,39 @@ async def test_a_second_entry_of_a_new_trip_meets_the_budget_composed_by_the_fir
     assert stated_of(request).budgets == [
         budget(kinds("stay"), at_most=held(900), at_least=held(300))
     ]
+
+
+@pytest.mark.parametrize(
+    "twice",
+    [
+        [{"target": "stays", "currency": "USD", "at_most": usd("900")},
+         {"target": "stays", "currency": "USD", "at_most": usd("800", firm=True)}],
+        [{"target": "stays", "currency": "USD", "at_least": usd("300")},
+         {"target": "stays", "currency": "USD", "at_least": usd("300")}],
+        [{"target": "stays", "currency": "USD", "at_most": usd("900"), "at_least": usd("300")},
+         {"target": "stays", "currency": "USD", "at_least": usd("400")}],
+        [{"target": "stays", "currency": "USD", "at_most": usd("900")},
+         {"target": "stays", "currency": "EUR", "at_least": usd("300")}],
+    ],
+    ids=["the highest twice", "the lowest twice, equal", "an end of both ends again",
+         "two currencies"],
+)  # fmt: skip
+async def test_two_entries_of_a_new_trip_stating_one_end_or_two_currencies_stage_nothing(
+    talking, twice
+):
+    """No end stated is overwritten by another, and a budget holds one currency."""
+    opened = call(
+        "request_trip",
+        parties=[party("Anna")],
+        journeys=journeys_made("Anna"),
+        stays=[stay("Anna")],
+        budgets=twice,
+    )
+
+    (answer,) = await a_turn(talking, [opened])
+
+    assert answer == refused("budget_in_force", "budget_in_force.twice", coverage="the stays")
+    assert staged(talking, REQUESTED) == []
 
 
 async def test_two_budgets_of_one_coverage_added_by_a_change_stage_nothing(talking, trips):

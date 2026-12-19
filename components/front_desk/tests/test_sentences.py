@@ -8,10 +8,12 @@ template of one module, `sentences.py`, declaring its slots.
 - a refusal takes a filled sentence, and a plain string given to one raises;
 - every sentence standing before the operations of a change keeps its words (the golden table
   below), but the nine written anew, each for a rule of the business or of the tools; every
-  sentence waiting for its words holds its placeholder (the set below), none waiting now; and
-  every other sentence and fragment holds its words; each uses each of its declared slots;
-- every new or changed description of the operations' and entries' fields holds its words, and
-  every description waiting for its words holds its placeholder, none waiting now;
+  sentence waiting for its words holds its placeholder (the set below); and every other
+  sentence and fragment holds its words; each uses each of its declared slots;
+- every new or changed description of the operations' and entries' fields holds its words, but
+  those waiting for their words, and every description waiting for its words holds its
+  placeholder (the set below); the field saying whether the customer asked that some journeys
+  be one booking has one description on its three entries;
 - the descriptions of `list_customer_trips`, `get_trip` and `change_trip`, and of each parameter
   of `change_trip`, hold their words;
 - each rule held by a tool's description stands, by its anchor, exactly once in that tool's
@@ -63,12 +65,83 @@ GOLDEN = {
     "counts days, 0 for none.",
 }
 
-# The sentences waiting for their words, each holding its placeholder: none, since every sentence
-# holds its words.
+# The lines of the record of what was sent (`shown.py`).
+SHOWN_LINES = (
+    "shown.new_trip",
+    "shown.change",
+    "shown.party",
+    "shown.children",
+    "shown.children.none",
+    "shown.infants_held",
+    "shown.infants_held.none",
+    "shown.item",
+    "shown.days.one",
+    "shown.days.many",
+    "shown.journey_window",
+    "shown.check_in_window",
+    "shown.check_out_window",
+    "shown.own_dates",
+    "shown.own_dates.none",
+    "shown.at_check_in",
+    "shown.at_check_out",
+    "shown.rooms",
+    "shown.rooms.none",
+    "shown.rooms.arranged",
+    "shown.budget",
+    "shown.at_most",
+    "shown.at_least",
+    "shown.end",
+    "shown.end.none",
+    "shown.firm",
+    "shown.not_firm",
+    "shown.cut_at_limit",
+    "shown.coverage_followed",
+    "shown.wishes_passed_on",
+    "shown.wishes_withdrawn",
+    "shown.reopens",
+    "shown.planned_again",
+    "shown.added",
+    "shown.replaced",
+    "shown.removed",
+    "shown.parties",
+    "shown.party_named",
+    "shown.replaced.party",
+    "shown.replaced.flights",
+    "shown.replaced.stay",
+    "shown.replaced.budget",
+    "shown.leg",
+    "shown.journey",
+    "shown.changed",
+    "shown.journey_changed",
+    "shown.name_was",
+    "shown.field.adults",
+    "shown.field.children",
+    "shown.field.infants_held",
+    "shown.field.parties",
+    "shown.field.journeys",
+    "shown.field.own_dates",
+    "shown.field.city",
+    "shown.field.check_in",
+    "shown.field.check_out",
+    "shown.field.check_in_days_before",
+    "shown.field.check_in_days_after",
+    "shown.field.check_out_days_before",
+    "shown.field.check_out_days_after",
+    "shown.field.rooms",
+    "shown.field.currency",
+    "shown.field.at_most",
+    "shown.field.at_least",
+    "shown.field.origin",
+    "shown.field.destination",
+    "shown.field.departure_date",
+    "shown.field.days_before",
+    "shown.field.days_after",
+)
+
+# The sentences waiting for their words, each holding its placeholder: none.
 WAITING: set[str] = set()
 
-# The descriptions waiting for their words, each by the path in its placeholder (a tool, a tool's
-# parameter, an entry, or an entry's field): none, since every description holds its words.
+# The descriptions waiting for their words, each by the path in its placeholder: none.
 WAITING_DESCRIPTIONS: set[str] = set()
 
 # Every sentence and fragment named by the tables of the refusals and of the fragments.
@@ -132,6 +205,28 @@ NAMED = {
     ),
     "listed.party",
     "listed.item",
+    "listed.operation",
+    "journeys_grouped_wrong.limit",
+    "journeys_grouped_wrong.limit_change",
+    "journeys_grouped_wrong.stated_twice_change",
+    "budget_in_force.twice",
+    "piece_unknown",
+    "piece.rooms",
+    "piece.child_age",
+    "piece.currency",
+    "piece.budget",
+    "journeys_grouped_wrong.limit_budget",
+    "journeys_grouped_wrong.limit_change_budget",
+    "piece.rooms",
+    "listed.stay",
+    "shown.item",
+    "shown.days.one",
+    "shown.days.many",
+    "shown.journey_window",
+    "shown.check_in_window",
+    "shown.check_out_window",
+    "shown.journey",
+    *SHOWN_LINES,
 }
 
 
@@ -342,7 +437,19 @@ OPERATIONS = [
 def test_each_description_of_an_operation_holds_its_words(model):
     for path, description in descriptions_of(model).items():
         assert description and description.strip(), path
-        assert not waiting(description), path
+        assert not waiting(unwaited(description)), path
+
+
+def test_the_one_booking_field_has_one_description_on_its_three_entries():
+    """A group of `bought_together`, a flights addition and a flights replacement each state
+    whether the customer asked that their journeys be one booking: one field, one meaning."""
+    entries = (requirements.FlightsGroup, requirements.FlightsAdded, operations.FlightsReplaced)
+    fields = [entry.model_fields["one_booking"] for entry in entries]
+
+    assert {field.annotation for field in fields} == {bool}
+    assert all(field.is_required() for field in fields)
+    assert {field.description for field in fields} == {requirements.ONE_BOOKING}
+    assert "one_booking" not in requirements.FlightsWhole.model_fields
 
 
 @pytest.mark.parametrize(
@@ -461,13 +568,26 @@ GROUPING = [
 def descriptions_by_path(paths) -> dict[str, str]:
     """The description of each path given, as the model reads it."""
     entries = {}
-    models = (requirements.JourneyStated, requirements.FlightsGroup, requirements.FlightsStated)
+    models = (
+        requirements.JourneyStated,
+        requirements.FlightsGroup,
+        requirements.FlightsStated,
+        requirements.StayStated,
+        requirements.PartyStated,
+        requirements.Limit,
+    )
     for model in models:
         entries.update(descriptions_of(model))
     found = {
+        "request_trip": " ".join(tool_of("request_trip").description.split()),
+        "request_trip.answer": " ".join(tool_of("request_trip").description.split()),
+        "change_trip.answer": " ".join(tool_of("change_trip").description.split()),
         "request_trip.journeys": described("request_trip", "journeys"),
         "request_trip.bought_together": described("request_trip", "bought_together"),
+        "request_trip.stays": described("request_trip", "stays"),
+        "request_trip.budgets": described("request_trip", "budgets"),
         "change_trip": " ".join(tool_of("change_trip").description.split()),
+        "one_booking": requirements.ONE_BOOKING,
     }
     return {path: found.get(path, entries.get(path)) for path in paths}
 
@@ -500,6 +620,11 @@ def test_change_trip_and_its_no_change_sentence_speak_of_the_messages_the_turn_a
 # clause, standing once in the tool's definition as sent. A rewording changes an anchor only where
 # it changes the deciding clause.
 DESCRIBED = [
+    (
+        "choice_after_plans_read",
+        "propose_selection",
+        "A choice resting on what planning found for the trip is set only after get_trip with",
+    ),
     (
         "highest_firm",
         "change_trip",
@@ -535,7 +660,7 @@ DESCRIBED = [
     (
         "new_trip_pieces",
         "request_trip",
-        "desk plans the trip from these pieces alone, so each is known before the call",
+        "plans the trip from these pieces alone, so each is known before the trip is passed on",
     ),
     (
         "one_request_trip",

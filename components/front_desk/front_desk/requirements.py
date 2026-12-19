@@ -5,14 +5,18 @@ check of a whole trip, shared with a change (`operations.py`).
 The entries. Each entry refuses an unknown key, so a misspelt key is sent back by the framework
 and never dropped in silence. A new trip names every party by its name, since the call states
 them all. It states its journeys, each with its parties, and a group of them only where the
-customer asks (`FlightsGroup`): its flights items are computed from them (`grouping.py`). The
+customer asks (`FlightsGroup`): its flights items are computed from them (`grouping.py`). A
+group, a flights addition and a flights replacement each state whether the customer asked that
+their journeys be one booking (`one_booking`, one field and one description on the three). The
 entry of an item of a change is generated from the entry of an item, `FlightsStated` or
 `StayStated` (`numbered`): it names a party in force by its number (`parties`, `own_dates`) and a
 party added by the same call by its name (`parties_added`). A whole entry is generated from its
-entry (`whole`), every field required but `parties_added`, which names no party in force, and no
-`budget`: a replacement states its part whole, and a field left out is sent back, never read as
-a default. A stay states the window of each of its ends as two counts of days, in the form of a
-journey's window, converted here to the contract's range dates and back.
+entry (`whole`), every field required but `parties_added`, which names no party in force, and
+none of the fields standing beside the part, never in it (`ASKED_BESIDE`: an item's own budget
+and `one_booking`): a replacement states its part whole, and a field left out is sent
+back, never read as a default. A stay states the window of each of its ends as two counts of
+days, in the form of a journey's window, converted here to the contract's range dates and
+back.
 
 The form shown. A trip is shown as its parts, each holding the key of its kind with its number or
 its coverage, then the fields of its whole entry: its parties, its flights items, its stays, its
@@ -32,22 +36,34 @@ a budget for its kind holding that item alone are two budgets on one item (`budg
 `checked_whole`). Two journeys able to be one end's journey are not refused here: the Booking
 agent answers them, and a request breaking any other rule of the Trip, with the reason. What is
 refused here is a call naming something absent or twice, a count below zero, a limit stating
-neither end, a new trip stating one journey twice, a group asked of no journey or of two sets of
-parties and a split or a join leaving a budget's items not whole (`grouping.py`), and two
-exceptions, each for
-a reason of its own. Nothing dangling: a party on no item, an item naming a party removed, and a
-budget naming an item leaving or covering nothing are refused, since code mends no request by
+neither end, a new trip stating one journey twice, a change writing one journey twice or one of
+a flights item left in force by it, a group asked of no journey or of two sets of parties,
+journeys asked as one booking past the limit, and a split or a join leaving a budget's items not
+whole (`grouping.py`), and two exceptions, each for a reason of its own. Nothing dangling: a
+party on no item, an item naming a party removed, and a budget naming an item leaving or
+covering nothing are refused, since code mends no request by
 dropping a part not named by the call. An impossible date: a date written by the call before the
 turn's day is refused (`date_before_today`), since no trip is booked for a day gone, and two
 typed dates tell it with no word read; a date on that day passes, and "after today" stays the
 Booking agent's rule, by its own clock. The contract refuses the rest. The tool returns each to
-the model, with nothing staged. Rooms, dates out of order and a window past three days are the
-contract's and the Booking agent's.
+the model, with nothing staged. Rooms below one, dates out of order and a window past three days
+are the contract's and the Booking agent's.
+
+The pieces not known. A stay's rooms, a child's age, a limit's currency and a new trip's `budgets`
+each take null for "not known", and none has a default: `budgets` empty is the word that there is
+none. Before anything of a call is composed, the nulls of the parts written by it are collected and
+refused once (`piece_unknown`), naming each piece: rooms where more than one adult stays, children
+not counted; and `budgets` null only where the call states no budget anywhere, since a budget on a
+stay or a group answers the question. A stay written stating no rooms where one adult stays is given
+one room (`roomed`), and the tool's answer names it (`rooms_filled`), so the record of what was sent
+marks it as arranged by the agency.
 
 The numbers. On a new trip the parties are numbered from 1, the flights items from 1 in the
 order computed (`grouping.py`), and the stays after them in the call's order. A group's budget
-covers every item written from the group, together. Two budgets of a new trip for one target are
-one budget, each end stated by the later one replacing.
+covers every item written from the group, together. Two entries of a new trip's budgets for one
+target are one budget where they state its two ends apart, in one currency; two stating one end,
+or two currencies, are refused (`budget_in_force.twice`), since a value stated is never written
+over.
 
 Nothing of the Booking agent is imported: the two components share the contract, and the link
 rule through the library (`travel_agency.stay_links`).
@@ -71,7 +87,7 @@ from travel_agency.events.booking import (
     TripRequirements,
 )
 
-from . import coverage, grouping
+from . import coverage, grouping, notifications
 from .causes import Refused, refused  # noqa: F401 (the tools catch `requirements.Refused`)
 from .sentences import ALL, Said
 
@@ -106,7 +122,11 @@ class Total(Entry):
 class Limit(Entry):
     """A price range: a currency, and a highest total, a lowest total, or both."""
 
-    currency: str = Field(description="ISO 4217 code, such as USD.")
+    currency: str | None = Field(
+        description="An ISO 4217 code, such as USD. A currency the customer did not name is "
+        "that of the trip's budgets in force, where they hold one currency; otherwise it is not "
+        "known, and null."
+    )
     at_most: Total | None = Field(default=None, description="The highest total. Null for none.")
     at_least: Total | None = Field(default=None, description="The lowest total. Null for none.")
 
@@ -139,10 +159,10 @@ class PartyStated(Entry):
 
     name: str = Field(description="The party's name, such as the first name of one of them.")
     adults: int = Field(description="People of 18 or older.")
-    children: list[int] = Field(
+    children: list[int | None] = Field(
         default=[],
         description="Each child's age in years at the end of the trip, each child with a seat "
-        "of its own. Empty when there is none.",
+        "of its own; null for a child whose age is not known. Empty for none.",
     )
     infants_held: int = Field(
         default=0,
@@ -172,10 +192,20 @@ class JourneyStated(Journey):
                                "named in parties.")
 
 
+# The description of `one_booking`, one field of one meaning on a group of `bought_together`, a
+# flights addition and a flights replacement.
+ONE_BOOKING = (
+    "Whether the customer asked that these journeys be bought on one booking: true only where "
+    "their words ask for it; false where they did not say, or left it to the agency, which "
+    "then arranges them."
+)
+
+
 class FlightsGroup(Entry):
     """Flights bought together, as the customer's words group them."""
 
     journeys: list[int] = Field(description="The places of its journeys in journeys, from 1.")
+    one_booking: bool = Field(description=ONE_BOOKING)
     budget: Limit | None = Field(default=None, description="The price range of exactly these "
                                  "flights, all together. Null for none.")
 
@@ -187,6 +217,7 @@ class FlightsStated(Entry):
                                "every journey of the item.")
     journeys: list[Journey] = Field(description="The journeys of this operation, in any order: "
                                     "the tool orders them by date and writes them as items.")
+    one_booking: bool = Field(description=ONE_BOOKING)
     budget: Limit | None = Field(
         default=None, description="The price range of these flights, all together. Null for none."
     )
@@ -227,7 +258,8 @@ class StayStated(Entry):
         default=0, description="How many days later the check-out may be. 0 for none."
     )
     rooms: int | None = Field(
-        default=None, description="The number of rooms for the stay; null states none."
+        description="The number of rooms for the stay; null where it is not known. Where one "
+        "adult stays, with or without children, a null gives the stay one room."
     )
     budget: Limit | None = Field(
         default=None, description="The price range of this item alone. Null for none."
@@ -288,19 +320,24 @@ def twinned(annotation, twins: dict) -> object:
     return annotation
 
 
+# The fields of an entry standing beside its part, never fields of the part as it stands: an
+# item's own budget, and whether its journeys are asked as one booking.
+ASKED_BESIDE = ("budget", "one_booking")
+
+
 def whole(
     entry: type[Entry], name: str, twins: dict | None = None, optional: tuple[str, ...] = ()
 ) -> type[Entry]:
     """The twin of an entry with every field required but those `optional`, which keep their
-    default, its descriptions kept and no `budget`: a part stated whole, which loses no field by
-    omission. Generated, so that no second copy of an entry is written by hand."""
+    default, its descriptions kept and none of `ASKED_BESIDE`: a part stated whole, which loses
+    no field by omission. Generated, so that no second copy of an entry is written by hand."""
     fields = {
         field: (
             twinned(info.annotation, twins or {}),
             kept(info) if field in optional else Field(description=info.description),
         )
         for field, info in entry.model_fields.items()
-        if field != "budget"
+        if field not in ASKED_BESIDE
     }
     return create_model(name, __base__=Entry, __doc__=entry.__doc__, **fields)
 
@@ -493,6 +530,46 @@ def stay_dated(stay, today: date) -> None:
 
 def is_flights(entry) -> bool:
     return "journeys" in type(entry).model_fields
+
+
+# --- the pieces of a call not known
+
+
+def age_unknown(party) -> list[Said]:
+    """A party written by the call holding a child's age not known, named once by its name."""
+    return [ALL["piece.child_age"].of(name=party.name.strip())] if None in party.children else []
+
+
+def rooms_unknown(stay, adults: int, named: Said) -> list[Said]:
+    """A stay written by the call stating no rooms where more than one adult stays; `named`
+    names the stay, in force by its number, of the call by its city and dates (`new_stay`)."""
+    return [ALL["piece.rooms"].of(stay=named)] if stay.rooms is None and adults > 1 else []
+
+
+def new_stay(stay) -> Said:
+    """A stay of the call, not yet numbered, as a refusal names it: by its city and dates, so two
+    stays in one city read apart."""
+    return ALL["listed.stay"].of(city=stay.city, check_in=stay.check_in, check_out=stay.check_out)
+
+
+def currency_unknown(limits: Sequence[Limit]) -> list[Said]:
+    """The currency, named once, where a limit written by the call states none."""
+    return [ALL["piece.currency"].of()] if any(each.currency is None for each in limits) else []
+
+
+def known(pieces: list[Said]) -> None:
+    """No piece of the call not known: the pieces found, refused in one refusal naming each."""
+    if pieces:
+        named = notifications.joined([each.text for each in pieces])
+        raise refused("piece_unknown", "piece_unknown", pieces=named)
+
+
+def roomed(stay, adults: int):
+    """A stay written by the call with its rooms: as stated, or one room where one adult stays,
+    children not counted."""
+    if stay.rooms is None and adults == 1:
+        return stay.model_copy(update={"rooms": 1})
+    return stay
 
 
 # --- the contract's data of an entry
@@ -709,12 +786,14 @@ def writer_of(writer: str | None, numbered: dict[str, int]) -> int | None:
 
 @dataclass(frozen=True)
 class Opened:
-    """A new trip composed: its requirements, the number of the party writing, and each group
-    split at the limit, as the answer tells it (`grouping.split_at_limit`)."""
+    """A new trip composed: its requirements, the number of the party writing, each group split
+    at the limit, as the answer tells it (`grouping.split_at_limit`), and the number of each stay
+    given one room by code (`roomed`)."""
 
     requirements: TripRequirements
     written_by: int | None
     split_at_limit: list[dict]
+    rooms_filled: list[int]
 
 
 def opened(
@@ -722,13 +801,16 @@ def opened(
     journeys: list[JourneyStated],
     groups: list[FlightsGroup],
     stays: list[StayStated],
-    budgets: list[BudgetStated],
+    budgets: list[BudgetStated] | None,
     writer: str | None,
     today: date,
 ) -> Opened:
-    """A new trip, checked in this order: the names, the counts, the dates, the parties of each
-    journey and stay, the groups asked, the limits, the whole trip, the contract, the stays' ends
-    tied to journeys, and the party writing."""
+    """A new trip, checked in this order: the pieces not known, the names, the counts, the
+    dates, the parties of each journey and stay, the groups asked, the limits, the whole trip,
+    the contract, the stays' ends tied to journeys, and the party writing. `budgets` is None
+    where the words have not said whether there is a budget, and empty for none."""
+    stated_stays = stays
+    stays, budgets = opened_known(parties, groups, stays, budgets)
     numbered: dict[str, int] = {}
     for number, entry in enumerate(parties, 1):
         if folded(entry.name) in numbered:
@@ -754,7 +836,11 @@ def opened(
     ]
     staying = [item_parties(entry, numbered) for entry in stays]
     most = grouping.limit()
-    flights = grouping.grouped(flown, [group.journeys for group in groups], most)
+    asked = [
+        grouping.Asked(tuple(group.journeys), group.one_booking, group.budget is not None)
+        for group in groups
+    ]
+    flights = grouping.grouped(flown, asked, most)
     items = [flights_item(number, item, journeys) for number, item in enumerate(flights, 1)]
     first_stay = len(flights) + 1
     items += [
@@ -775,7 +861,7 @@ def opened(
         key = coverage.key(TARGETS[target.target])
         ends = ends_of(target, covers_words(key))
         if key in limits:
-            limits[key].update({end: value for end, value in ends.items() if value is not None})
+            limits[key].update(apart(limits[key], ends, key))
         else:
             limits[key] = {"covers": written(key), **ends}
     stated = [party_of(number, entry) for number, entry in enumerate(parties, 1)]
@@ -784,7 +870,51 @@ def opened(
     cities = {number: entry.city for number, entry in enumerate(stays, first_stay)}
     tied(requirements, cities.__getitem__)
     split = grouping.split_at_limit(flights, range(1, first_stay), most)
-    return Opened(requirements, writer_of(writer, numbered), split)
+    filled = [
+        number
+        for number, (entry, now) in enumerate(zip(stated_stays, stays), first_stay)
+        if now is not entry
+    ]
+    return Opened(requirements, writer_of(writer, numbered), split, filled)
+
+
+def opened_known(
+    parties: list[PartyStated],
+    groups: list[FlightsGroup],
+    stays: list[StayStated],
+    budgets: list[BudgetStated] | None,
+) -> tuple[list[StayStated], list[BudgetStated]]:
+    """The stays and the budgets of a new trip, every piece of it known: each child's age, the
+    rooms of each stay where more than one adult stays, the currency of each limit, and whether
+    there is a budget, which a budget on a stay or a group answers too. A stay of one adult
+    stating no rooms is given one room."""
+    adults = {folded(entry.name): entry.adults for entry in parties}
+
+    def staying(entry: StayStated) -> int:
+        return sum(adults.get(name, 0) for name in {folded(name) for name in entry.parties})
+
+    own = [each.budget for each in [*groups, *stays] if each.budget is not None]
+    pieces = [piece for entry in parties for piece in age_unknown(entry)]
+    pieces += [
+        piece for each in stays for piece in rooms_unknown(each, staying(each), new_stay(each))
+    ]
+    pieces += currency_unknown([*own, *(budgets or [])])
+    if budgets is None and not own:
+        pieces.append(ALL["piece.budget"].of())
+    known(pieces)
+    return [roomed(each, staying(each)) for each in stays], budgets or []
+
+
+def apart(held: dict, ends: dict, key: coverage.Key) -> dict:
+    """The ends of a second entry for one target, stated apart from those of the first, in its
+    currency: an end stated by both, or two currencies, refused, since a value stated is never
+    written over and a budget holds one currency."""
+    stated = {end: value for end, value in ends.items() if value is not None}
+    both = [held[end] for end in ("at_most", "at_least") if held[end] is not None]
+    currencies = {value["amount"]["currency"] for value in [*both, *stated.values()]}
+    if any(held[end] is not None for end in stated) or len(currencies) > 1:
+        raise refused("budget_in_force", "budget_in_force.twice", coverage=covers_words(key))
+    return stated
 
 
 def flights_item(number: int, item: grouping.Item, journeys: Sequence[Journey]) -> dict:

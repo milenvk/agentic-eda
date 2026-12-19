@@ -2,10 +2,12 @@
 requirements expected after the change, the trip in force, and the parts operated on.
 
 A change is written once, as a `Change`: its reason, the parts operated on (`Op`, a verb, a kind
-and the part), the customer's new words about wishes, the ids of the wishes withdrawn, and the
-party writing by its name. Every part added or replaced is stated as the requirements expected
-hold it, so a script states the requirements once, in its reference, and the dry run proves
-the change expected statable in the tool's form.
+and the part), the flights items the customer asked to be one booking, the customer's new words
+about wishes, the ids of the wishes withdrawn, and the party writing by its name. Every part
+added or replaced is stated as the requirements expected hold it, so a script states the
+requirements once, in its reference, and the dry run proves the change expected statable in the
+tool's form. A flights item added or replaced states whether it was asked as one booking; a stay
+where one adult stays states no rooms where it holds one, since the tools give it one room.
 
 The form is the tool's, written here from its contract and not taken from the Front Desk: no
 function of the Front Desk is used, so a form read otherwise by the Front Desk fails the dry
@@ -52,12 +54,14 @@ def removed(kind: Kind, part: int | Target | tuple[int, ...]) -> Op:
 
 @dataclass(frozen=True)
 class Change:
-    """A change asked by the customer: its reason, the parts operated on, the new words about
-    wishes, the ids of the wishes withdrawn, and the party writing by its name (None where the
-    change names none)."""
+    """A change asked by the customer: its reason, the parts operated on, the flights items
+    added or replaced and asked by the customer as one booking (by their numbers in the
+    requirements expected), the new words about wishes, the ids of the wishes withdrawn, and the
+    party writing by its name (None where the change names none)."""
 
     reason: str
     ops: tuple[Op, ...] = ()
+    one_booking: tuple[int, ...] = ()
     wishes: str | None = None
     withdrawn: tuple[str, ...] = ()
     written_by: str | None = "Anna"
@@ -143,8 +147,11 @@ def flights_stated(item: TripItem, names: dict[int, str], in_force: set[int]) ->
     }
 
 
-def stay_stated(item: TripItem, names: dict[int, str], in_force: set[int]) -> dict:
+def stay_stated(
+    item: TripItem, names: dict[int, str], in_force: set[int], adults: dict[int, int]
+) -> dict:
     wanted = item.wanted
+    staying = sum(adults[taking.party] for taking in item.parties)
     return {
         **item_parties(item, names, in_force),
         "own_dates": [
@@ -163,7 +170,7 @@ def stay_stated(item: TripItem, names: dict[int, str], in_force: set[int]) -> di
         "check_in_days_after": days(wanted.latest_check_in, wanted.check_in),
         "check_out_days_before": days(wanted.check_out, wanted.earliest_check_out),
         "check_out_days_after": days(wanted.latest_check_out, wanted.check_out),
-        "rooms": wanted.rooms,
+        "rooms": None if staying == 1 and wanted.rooms == 1 else wanted.rooms,
     }
 
 
@@ -210,12 +217,16 @@ def named(op: Op) -> dict:
             raise ValueError(f"no part of the kind {op.kind!r}")
 
 
-def operation(op: Op, in_force: TripRequirements, expected: TripRequirements) -> dict:
-    """One operation, its part stated as the requirements expected hold it."""
+def operation(
+    op: Op, in_force: TripRequirements, expected: TripRequirements, one_booking: bool
+) -> dict:
+    """One operation, its part stated as the requirements expected hold it, a flights item with
+    whether it was asked as one booking."""
     if op.verb == "remove":
         (part,) = named(op).values()
         return {"remove": {op.kind: part}}
     names = {party.party: party.name for party in expected.parties}
+    adults = {party.party: party.adults for party in expected.parties}
     held = {party.party for party in in_force.parties}
     match op.kind:
         case "party":
@@ -223,13 +234,15 @@ def operation(op: Op, in_force: TripRequirements, expected: TripRequirements) ->
         case "flights":
             stated = flights_stated(the_item(expected, op.part, "flights"), names, held)
         case "stay":
-            stated = stay_stated(the_item(expected, op.part, "stay"), names, held)
+            stated = stay_stated(the_item(expected, op.part, "stay"), names, held, adults)
         case "budget" | "items_budget":
             stated = limit_of(the_budget(expected, op))
         case _:
             raise ValueError(f"no part of the kind {op.kind!r}")
+    asked = {"one_booking": one_booking} if op.kind == "flights" else {}
     if op.verb == "replace":
-        return {"replace": {op.kind: {**named(op), "with": stated}}}
+        return {"replace": {op.kind: {**named(op), **asked, "with": stated}}}
+    stated.update(asked)
     if op.kind in ("flights", "stay"):
         own = [budget for budget in expected.budgets if items_of(budget) == (op.part,)]
         if own:
@@ -244,8 +257,17 @@ def change_call(
 ) -> dict:
     """The call of `change_trip` making the change on the trip `reference`, from its
     requirements in force to those expected: each part operated on, then the new words about
-    wishes, then each wish withdrawn by its id."""
-    operations = [operation(op, in_force, expected) for op in change.ops]
+    wishes, then each wish withdrawn by its id. A flights item named as asked as one booking,
+    neither added nor replaced by the change, is refused."""
+    flown = {op.part for op in change.ops if op.kind == "flights" and op.verb != "remove"}
+    if not set(change.one_booking) <= flown:
+        raise ValueError(
+            f"the change {change.reason!r} names as one booking the flights items "
+            f"{sorted(set(change.one_booking) - flown)}, neither added nor replaced by it"
+        )
+    operations = [
+        operation(op, in_force, expected, op.part in change.one_booking) for op in change.ops
+    ]
     if change.wishes:
         operations.append({"add": {"wish": change.wishes}})
     operations += [{"remove": {"wish": id}} for id in change.withdrawn]

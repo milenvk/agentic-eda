@@ -1,9 +1,11 @@
 """The fields of a request sent (design 06, `FrontDesk` Tool Contracts, Records, and the Fields
-of a Request Sent): a request passed on by a staging tool has no record and no line of code's;
-the turn's `agent` entry holds the model's words as received, and one `sent` item for each
+of a Request Sent): a request passed on by a staging tool adds no line of code's to the model's
+words; the turn's `agent` entry holds the model's words as received, and one `sent` item for each
 request staged by a staging tool of the turn, in the order of the calls, each naming the desk,
-the request, the trip or proposal reference, and the published event's type and id. The
-selection's request has its record and no item. A turn staging nothing holds an empty `sent`.
+the request, the trip or proposal reference, and the published event's type and id. A new trip
+and a change are followed by the record of what was sent, after the `agent` entry
+(`test_shown.py`). The selection's request has its record and no item. A turn staging nothing
+holds an empty `sent`.
 
 A staging tool answers in fields (design 06, What a staging tool answers): the desk, the
 request, the reference, the request's typed content, what this call staged, each part not sent,
@@ -23,7 +25,7 @@ import pytest
 import scripted
 from conftest import ANNA
 from facts import TRIP_ID, items, moved, option, suggestion, the_picks
-from front_desk import agent, history
+from front_desk import agent, history, sentences
 from scripted import call
 from trips_read import REFERENCE, budget, limit, proposal, trip_read
 
@@ -41,15 +43,18 @@ def a_trip(**read) -> dict:
 
 async def entry_of(talking, said: str, *calls: dict, id: str = "chat-1") -> dict:
     """One message of Anna's: the scripted model calls the tools given in one response, then
-    answers with `WORDS`. Returns the turn's `agent` entry, checked to be the last row stored
-    and announced by its own event."""
+    answers with `WORDS`. Returns the turn's `agent` entry, checked to be the last row stored but
+    the records of what was sent after it, and announced by its own event."""
     rules = [scripted.answers(*calls, last_contains=[said])] if calls else []
     scripted.script(*rules, scripted.says(WORDS, times=None))
     await talking.say(ANNA, said, id)
     await talking.settled()
     assert talking.broker.failed == [] and talking.broker.poisoned == []
-    entry = talking.messages(ANNA)[-1]
-    sent = talking.broker.of_type(SENT)[-1]
+    rows = talking.messages(ANNA)
+    at = max(place for place, row in enumerate(rows) if row["kind"] == "agent")
+    entry = rows[at]
+    assert {row.get("record_type") for row in rows[at + 1 :]} <= {"request_sent"}
+    (sent,) = [each for each in talking.broker.of_type(SENT) if each.data["seq"] == entry["seq"]]
     assert sent.data == {"customer_id": ANNA, "seq": entry["seq"], "text": entry["content"],
                          "kind": "agent"}  # fmt: skip
     return entry
@@ -62,10 +67,12 @@ TRIP_SUPPORT = call(
 IDEAS = call("request_inspiration", origin="Boston", preferences="Sun.", budget_usd=3000)
 NEW_TRIP = call(
     "request_trip",
+    budgets=[],
     parties=[{"name": "Anna", "adults": 1, "children": []}],
     stays=[
-        {"parties": ["Anna"], "city": "LIS", "check_in": "2027-03-10", "check_out": "2027-03-14"}
-    ],
+        {"parties": ["Anna"], "city": "LIS", "check_in": "2027-03-10", "check_out": "2027-03-14",
+         "rooms": 1}
+    ],  # fmt: skip
 )
 REJECTION = call("reject_proposal", proposal_reference=FIRST, reason="Too early.")
 
@@ -120,7 +127,9 @@ async def test_each_request_staged_by_a_tool_has_one_sent_item_naming_its_publis
             "event_id": published.id,
         }
     ]
-    assert [row["kind"] for row in talking.messages(ANNA)] == ["customer", "run", "agent"]
+    recorded = ["record"] if fields[1] in ("new_trip", "trip_change") else []
+    assert [row["kind"] for row in talking.messages(ANNA)] == ["customer", "run", "agent",
+                                                               *recorded]  # fmt: skip
 
 
 class Answered(BaseModel):
@@ -173,6 +182,7 @@ WITH_SENTINELS = [
     call("request_inspiration", origin="BOS", preferences=f"{SENTINEL} sun.", budget_usd=3000),
     call(
         "request_trip",
+        budgets=[],
         parties=[{"name": "Anna", "adults": 1, "children": []}],
         stays=[
             {
@@ -180,6 +190,7 @@ WITH_SENTINELS = [
                 "city": "LIS",
                 "check_in": "2027-03-10",
                 "check_out": "2027-03-14",
+                "rooms": 1,
             }
         ],  # fmt: skip
         wishes=f"A {SENTINEL} view.",
@@ -321,7 +332,9 @@ async def test_a_second_call_not_sent_leaves_one_item(talking, trips):
     ]
 
 
-async def test_a_change_of_an_approved_trip_has_its_item_and_no_line(talking, trips):
+async def test_a_change_of_an_approved_trip_has_its_item_and_its_record_says_it_reopens(
+    talking, trips
+):
     in_force = [budget(items(2), at_most=limit(900))]
     trips.add(ANNA, TRIP_ID, a_trip(status="approved", budgets=in_force))
     removed = change("No first stay.", {"remove": {"stay": 2}}, {"remove": {"items_budget": [2]}})
@@ -335,6 +348,9 @@ async def test_a_change_of_an_approved_trip_has_its_item_and_no_line(talking, tr
     assert content["reopens_approved_trip"] is True
     stay_2, its_budget = content["removed"]
     assert (stay_2["stay"], its_budget["items_budget"]) == (2, [2])
+    record = talking.messages(ANNA)[-1]
+    assert record["record_type"] == "request_sent"
+    assert sentences.ALL["shown.reopens"].of().text in record["content"].split("\n")
 
 
 async def test_the_selections_request_has_its_record_and_no_item(talking, trips):

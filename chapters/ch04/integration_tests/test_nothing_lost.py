@@ -62,18 +62,23 @@ BESIDE_ONE = "m1: the record of the turn failed beside 1 other entries"
         ([("record", "choice_ended", "replaced"), ("record", "turn_failed")], [BESIDE_ONE]),
         ([("record", "choice_ended", "later_entry"), ("record", "turn_failed"), ("agent", None)],
          [BESIDE_ONE]),
+        ([("agent", None), ("record", "request_sent"), ("record", "request_sent")], []),
+        ([("record", "request_sent")],
+         ["m1: its turn answers [], not its own message", "m1: 0 entries of words",
+          "customer 1: message 1 is answered by no turn"]),
     ],
     ids=["words", "a record and words", "failed alone", "failed beside words",
          "failed beside a record", "no words", "words twice", "an ending and words",
          "failed beside an ending", "failed beside a choice replaced",
-         "failed beside an ending and words"],
+         "failed beside an ending and words", "words and what was sent",
+         "what was sent and no words"],
 )  # fmt: skip
 def test_a_turns_entries_are_its_words_or_the_record_of_the_turn_failed_alone(
     monkeypatch, entries, breaches
 ):
     """The check itself, on an audit record and a store made here: one entry of the model's
-    words, or the record of the turn failed beside nothing but the record of a choice it ended,
-    and never that record beside another."""
+    words, followed by the records of what was sent, or the record of the turn failed beside
+    nothing but the record of a choice it ended, and never that record beside another."""
     events, rows = one_turn(*entries)
     read_from(monkeypatch, events, rows)
 

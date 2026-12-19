@@ -34,6 +34,12 @@ SENT_TO: dict[RequestSent, Desk] = {
     "help": "support_desk",
 }
 
+# The source of a quoted part of a record of the Front Desk, written beside the part by code:
+# the desk of the fact holding the text, or the request, for a party's name in the record of
+# what was sent. Read by the Front Desk for its records and by the chat channel for its page's
+# labels.
+Source = Literal[Desk, "request"]
+
 
 @event(CHAT_CUSTOMER_SENT, order_per="customer_id")
 class ChatCustomerSent(EventContract):

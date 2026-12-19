@@ -99,12 +99,13 @@ def party(name: str, **more) -> dict:
 
 def stay(*parties: str | int, check_in: date | None = None, **more) -> dict:
     """A stay: its parties by name on a new trip, by number in a change, checking in on the
-    day given, 10 March by default."""
+    day given, 10 March by default, in one room unless given."""
     return {
         "parties": list(parties),
         "city": "LIS",
         "check_in": (check_in or d(10)).isoformat(),
         "check_out": d(14).isoformat(),
+        "rooms": 1,
         **more,
     }
 
@@ -121,7 +122,8 @@ def journey(days_before: int = 0) -> dict:
 
 
 def opened(**arguments) -> dict:
-    return call("request_trip", **{"parties": [party("Anna")], **arguments})
+    """A call of `request_trip` by Anna, stating no budget unless given."""
+    return call("request_trip", **{"parties": [party("Anna")], "budgets": [], **arguments})
 
 
 def change(*operations: dict, trip: str = REFERENCE, written_by: str | None = None) -> dict:
@@ -157,9 +159,27 @@ def flights_1_split() -> list[list[dict]]:
     kept = {"parties": shown_flights["parties"], "journeys": [out]}
     return [
         [call("get_trip", trip_reference=REFERENCE)],
-        [change({"replace": {"flights": {"number": 1, "with": kept}}},
-                add("flights", {"parties": shown_flights["parties"], "journeys": [back]}))],
+        [change({"replace": {"flights": {"number": 1, "one_booking": False, "with": kept}}},
+                add("flights", {"parties": shown_flights["parties"], "journeys": [back],
+                                "one_booking": False}))],
     ]  # fmt: skip
+
+
+def flights_1_again() -> dict:
+    """The journeys of flights 1 added again, for its own parties, by a change leaving flights 1
+    in force."""
+    (shown_flights,) = shown.shown_trip(trip_read())["flights"]
+    again = {"parties": shown_flights["parties"], "journeys": shown_flights["journeys"],
+             "one_booking": False}  # fmt: skip
+    return change(add("flights", again))
+
+
+def six_journeys(**more) -> list[dict]:
+    """Six journeys of Anna's, from 1 April, a day apart, by city codes."""
+    codes = ["AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "GGG"]
+    return [{"origin": codes[n], "destination": codes[n + 1],
+             "departure_date": date(2027, 4, 1 + n).isoformat(), **more}
+            for n in range(6)]  # fmt: skip
 
 USD = {"currency": "USD"}
 AT_MOST = {"currency": "USD", "at_most": {"amount": "900", "firm": False}}
@@ -231,7 +251,14 @@ PATHS = {
                                                   "count_below_zero"),
     "request_trip, no party of the name": (nothing, opened(stays=[stay("Anna", "Zoe")]), "no_such_party"),
     "request_trip, a group of no journey": (nothing, opened(
-        journeys=[journey()], bought_together=[{"journeys": [2]}]), "journeys_grouped_wrong"),
+        journeys=[journey()], bought_together=[{"journeys": [2], "one_booking": False}]),
+                                            "journeys_grouped_wrong"),
+    "request_trip, one booking past the limit": (nothing, opened(
+        journeys=six_journeys(parties=["Anna"]),
+        bought_together=[{"journeys": [1, 2, 3, 4, 5, 6], "one_booking": True}]),
+                                                 "journeys_grouped_wrong"),
+    "request_trip, one end of a target twice": (nothing, opened(
+        stays=[stay("Anna")], budgets=[{"target": "stays", **AT_MOST}] * 2), "budget_in_force"),
     "request_trip, a window at a tied end": (nothing, opened(
         journeys=[journey()], stays=[stay("Anna", check_in_days_before=1)]),
                                              "stay_window_at_tied_end"),
@@ -246,6 +273,8 @@ PATHS = {
                                                          stays=[stay("Anna")]), "party_on_no_item"),
     "request_trip, a budget covering nothing": (nothing, opened(
         stays=[stay("Anna")], budgets=[{"target": "flights", **AT_MOST}]), "budget_covers_nothing"),
+    "request_trip, a piece not known": (nothing, opened(stays=[stay("Anna")], budgets=None),
+                                        "piece_unknown"),
     # change_trip
     "change, no reference": (nothing, change(add("wish", "Quiet."), trip="mine"),
                              "not_a_trip_reference"),
@@ -283,6 +312,8 @@ PATHS = {
     "change, a party twice": (annas_trip, change(add("stay", stay(1, 1))), "party_named_twice"),
     "change, a limit with no end": (annas_trip, change(add("budget", {"target": "stays", **USD})),
                     "limit_without_end"),
+    "change, a piece not known": (annas_trip, change(add("budget", {
+        "target": "stays", **AT_MOST, "currency": None})), "piece_unknown"),
     "change, a party removed on an item": (annas_trip, change(remove("party", 2)),
                                            "item_names_removed_party"),
     "change, a party on no item": (annas_trip, change(add("party", party("Lea"))),
@@ -295,6 +326,10 @@ PATHS = {
     "change, contract": (annas_trip, change(add("stay", stay(1, rooms=0))), "contract_error"),
     "change, a split under a budget": (budgeted(budget(items(1), at_most=limit(900))),
                                        flights_1_split(), "journeys_grouped_wrong"),
+    "change, one booking past the limit": (annas_trip, change(add("flights", {
+        "parties": [1], "journeys": six_journeys(days_before=0, days_after=0),
+        "one_booking": True})), "journeys_grouped_wrong"),
+    "change, a journey stated twice": (annas_trip, flights_1_again(), "journeys_grouped_wrong"),
     "change, a window at a tied end": (annas_trip, change(add("stay", stay(
         1, check_in_days_before=1))), "stay_window_at_tied_end"),
     "change, no change": (annas_trip, change(), "no_change"),
@@ -406,7 +441,7 @@ def test_the_causes_of_a_change_by_operations_stand_among_the_tools_causes():
              "budget_covers_nothing", "change_widened", "date_before_today"}  # fmt: skip
 
     assert added <= causes.TOOL_CAUSES
-    assert len(causes.TOOL_CAUSES) == 38
+    assert len(causes.TOOL_CAUSES) == 39
 
 
 FILLED = sentences.ALL["no_change"].of()

@@ -96,10 +96,10 @@ class Tour:
 
     @property
     def request_trip(self) -> dict:
-        """The `request_trip` call stating the tour's journeys, each made by Anna, and no group:
-        the tool computes the items."""
+        """The `request_trip` call stating the tour's journeys, each made by Anna, no group,
+        and no budget, as Anna says: the tool computes the items."""
         flown = [{**each, "parties": ["Anna"]} for each in self.journeys()]
-        return {"parties": [party("Anna")], "journeys": flown, "written_by": "Anna"}
+        return {"parties": [party("Anna")], "journeys": flown, "budgets": [], "written_by": "Anna"}
 
 
 def turn_of(text: str) -> dict:

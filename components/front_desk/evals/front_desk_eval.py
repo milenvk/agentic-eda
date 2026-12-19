@@ -23,7 +23,14 @@ its step and answer the messages of its step alone: a turn doing otherwise refus
 The measured turn runs on the model of `FRONT_DESK_MODEL` (else `LLM_MODEL`). In a case, the
 measured turn is the last. In a conversation, every turn holding a reference is measured, the
 run stops at its first wrong turn, and a fact is published only where a turn staged a request
-answered by it.
+answered by it. Where a measured turn ends in the model's words having staged nothing and its
+case or its turn holds the customer's next message (`if_asked`), the runner publishes it, and the
+turn answering it, measured too, is judged in its place: in a conversation inside the turn, the
+conversation going on. A first turn ending any other way is judged as it ended, the message
+unplayed; on a script expecting a refusal first (`refused_first`), a request staged before the
+customer's answer is a wrong run (`staged_early`), the fields read by the checks kept in its
+record, and a run is right only where the refusal named was met (`refusal_met`), by the first
+turn where the run asked first.
 
 Before any request the runner refuses a script it cannot play, a run on a model in use naming
 neither the commit measured (`--commit`) nor that it is a development run (`--development`), or
@@ -37,8 +44,11 @@ evaluation: the runner, inside the image, sees no working tree, so it cannot tel
 tree was clean.
 
 Each run's record is one JSON line, written as soon as the run ends: the seven counts of
-`checks.py`, the reading by fields (`field_differences`, and `fields_not_judged`: null where the
-fields were read, else the reason), the requests staged, each request of a trip as each call
+`checks.py`, the reading by fields (`field_differences`, the fields read as differing, kept
+whatever the verdict, and `fields_not_judged`: null where the run is judged by its fields, else
+the reason), whether a request was staged before the customer's answer on a script expecting a
+refusal first (`staged_early`), and whether that refusal was met (`refusal_met`, None on any
+other script), the requests staged, each request of a trip as each call
 of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
 at the limit), the messages answered by the turn (`answered`, from the field of its closing
 entry), the pending selection before and after, the turn's calls as its run made them, response
@@ -52,7 +62,12 @@ calls refused by a tool, by cause and by the name of the sentence told (`refusal
 the tool words its refusal), the causes of the calls refused before a later call of the turn
 staged a request (`mended_after`), whether a request staged holds journeys split at the limit
 (`split`), and the calls sent back by the framework, each read from an enumerated field, and the
-names of the calls of no tool (`unoffered_calls`), such as a desk's update shown in the window. A turn whose model
+names of the calls of no tool (`unoffered_calls`), such as a desk's update shown in the window,
+and whether the run asked first (`asked_first`): where it did, the record's fields are the turn
+answering the customer's next message, its tokens those of both turns summed, the first turn's
+calls, refusals, words and usage under `first`, and the selection before the first turn;
+`stopped` is `cap` where the cap stopped the run before that message. A dry run names the
+measured turns answered on their path asking first (`asked_path`). A turn whose model
 call raised returned no run: its calls, its counts of calls and its tokens are recorded as not
 read (None), never as zero. Beside them, the commit measured or `development: true`, the log's
 rows as stored, the events published, each turn played, with the activation recorded for it and
@@ -73,7 +88,9 @@ stopped at the cap is run again): to run one again, its line is deleted from the
 The summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default, and
 gives each count its share with an error clustered by script and a 95% interval, and the counts
 allowing no miss or one their exact bounds by runs and by scripts (`checks.clustered`,
-`checks.exact_bounds`). The thresholds read every run of the cases, and a line for each group of
+`checks.exact_bounds`). The known change cases are read by runs right (`known_lines`), each case
+and all of them, against their bar. A call refused by a tool is counted in the turn judged and
+in the first turn of a run asking first. The thresholds read every run of the cases, and a line for each group of
 the run, told by the record's `group`, gives each count judged on its runs. It refuses records
 of two commits, or development records beside others. The conversations' summary gives the
 reports read beside the counts over their turns, as the cases' summary does over its runs.
@@ -92,8 +109,8 @@ a case of two trips lists them in the order they were opened.
 With `--cap`, the runner sums the cost of the runs recorded in the file and in each file of
 `--spent-in`, their tokens at the prices of Claude Haiku 5.5 (a turn failed, whose run returned
 no usage, at the most one turn may cost, `TURN_AT_THE_LIMIT`), and stops before a measured turn
-when that sum and one turn at the limit would pass the cap. After each run it prints the sum so
-far.
+when that sum and one turn at the limit would pass the cap, the turn answering the customer's
+next message among them. After each run it prints the sum so far.
 
 Run inside the Front Desk's image, from its folder:
 
@@ -104,7 +121,10 @@ Run inside the Front Desk's image, from its folder:
     python evals/front_desk_eval.py --summary-of evals/runs/a.jsonl --summary-of evals/runs/b.jsonl
 
 `--scripted` answers each measured turn with its right calls on the scripted model, with no key
-and no network: a dry run of the harness, naming no commit. A count is comparable only with
+and no network: a dry run of the harness, naming no commit. A script holding the customer's next
+message runs on each of its paths (`paths`): with its right calls where a piece is open, and
+asking first, its first turn answered by its calls before a question (`first_calls`) and the
+question, the turn answering the message by the right calls. A count is comparable only with
 another count of the same commit.
 """
 
@@ -140,12 +160,14 @@ from front_desk import adapter, agent, causes, model, prepare, prompts, sentence
 from front_desk import app as served
 from front_desk_cases import (
     ANSWERED_BY,
+    ASKED,
     CASES,
     CUSTOMER,
     EVENT_TYPES,
     NOTED,
     Case,
     Fixture,
+    IfAsked,
     Says,
     Told,
     call,
@@ -173,9 +195,9 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # refusals (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The
 # three are set anew at each freeze of the prompt, the tools and the sentences, and the
 # evaluation measures that text alone.
-PROMPT_SHA256 = "e0d68808dce5cf7ac1f35db0ab47be5740c70a63029040a64844f77d4d74c2f4"
-TOOLS_SHA256 = "ffff33f68e0872fa0124b846b547520e2efebc510238e09114143cf87302f87e"
-SENTENCES_SHA256 = "38e7730e84a6abfcbff32f094cc56362cd93f9d108b7dd1d4f6b412075f1f617"
+PROMPT_SHA256 = "a6dde6eca07bc64b0d59f62ab3361c15cfb47786abe759af2acb1fa371311640"
+TOOLS_SHA256 = "97235edae8454e11730e31e6d415d44d4d7d78b762b578e4285169687b64912d"
+SENTENCES_SHA256 = "8f426fe558e2ca1b2ba4efc6910e212f00f804d5753da210f682290a2f4aa1d7"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
@@ -251,12 +273,14 @@ def turns_cost(turns: list[dict]) -> float | None:
 def turn_cost(turn: dict) -> float | None:
     """A measured turn's cost in USD, from the tokens of its run's usage: the cost guard's
     reading of a turn. A turn failed, whose run returned no usage, is taken at the most one turn
-    may cost, never at zero; a turn with a request answered with no usage has no cost read
+    may cost, never at zero, with the cost of the turn before the customer's next message where
+    it answered one (`first`); a turn with a request answered with no usage has no cost read
     (None)."""
     if turn["unmeasured"]:
         return None
     if turn["input_tokens"] is None:
-        return TURN_AT_THE_LIMIT
+        first = turn.get("first")  # the first turn of a run asking first, its tokens read
+        return TURN_AT_THE_LIMIT + (0.0 if first is None else turn_cost(first))
     return (turn["input_tokens"] * INPUT_USD + turn["output_tokens"] * OUTPUT_USD) / 1e6
 
 
@@ -385,16 +409,19 @@ def _free_texts(value) -> list[str]:
 
 def texts_of(script: Script) -> list[str]:
     """Every text written by the evaluation and read by a real model in the script: the
-    customer's words of every step, the words and the arguments of every scripted turn, the
-    reason of every refusal told, and every text of each trip served or told, as `get_trip`
-    returns it (its wishes' words, its options, its suggestions). The calls and words of a
-    measured turn are the dry run's, and no real model reads them."""
-    texts = []
+    customer's words of every step and of each next message played after a turn asking first
+    (`if_asked`), the words and the arguments of every scripted turn, the reason of every
+    refusal told, and every text of each trip served or told, as `get_trip` returns it (its
+    wishes' words, its options, its suggestions). The calls and words of a measured turn are
+    the dry run's, and no real model reads them."""
+    texts = [script.if_asked.text] if isinstance(script, Case) and script.if_asked else []
     for step in script.steps:
         if isinstance(step, Told):
             texts.append(step.reason)
             continue
         texts += step.texts
+        if isinstance(step, Turn) and step.if_asked is not None:
+            texts.append(step.if_asked.text)
         if measured_in(script, step):
             continue
         texts.append(step.words)
@@ -659,10 +686,13 @@ def rules(calls: list[list[dict]], words: str, name: str) -> list[dict]:
     return [*called, {"model": name, "answer": {"content": words}, "times": 1}]
 
 
-def rules_of(case: Case) -> list[dict]:
+def rules_of(case: Case, asked: bool = False) -> list[dict]:
     """The scripted model's answers for the case's last turn: its right calls, then its
-    answer in words."""
-    return rules(case.calls, case.answer, SCRIPTED)
+    answer in words; asking first, the calls before its question (`first_calls`) and the
+    question, then the right calls and the answer of the turn answering the customer's next
+    message."""
+    first = rules(case.first_calls, ASKED, SCRIPTED) if asked else []
+    return [*first, *rules(case.calls, case.answer, SCRIPTED)]
 
 
 def loaded(more: list[dict]) -> None:
@@ -914,12 +944,22 @@ class Player:
     counted."""
 
     def __init__(
-        self, script: Script, run: int, *, dry: bool = False, branched: tuple[str, ...] = ()
+        self,
+        script: Script,
+        run: int,
+        *,
+        dry: bool = False,
+        branched: tuple[str, ...] = (),
+        asked: tuple[str, ...] = (),
     ) -> None:
         self.script = script
         self.prefix = f"evaluation-{script.id}-run-{run}"
         self.dry = dry
         self.branched = branched  # the turns answered by their `awaiting_again_calls`, dry
+        self.asked = asked  # the measured turns answered by their calls before a question, dry
+        # The customer's next message played after a turn asking first, by its place after the
+        # script's steps: the case or the conversation's turn holding it.
+        self.owners: dict[int, Case | Turn] = {}
         self.broker = InMemoryBroker()
         self.journal = InMemoryJournal(SOURCE, "customers", created_table="messages")
         self.trips = TripsStandIn(untold(script), served_later(script))
@@ -1041,7 +1081,7 @@ class Player:
             activating = eda.activation().event
             place, step = self.steps[activating.correlationid]
             seq = activating.data["seq"]
-            measured = measured_in(self.script, step)
+            measured = place in self.owners or measured_in(self.script, step)
             if measured and any(each.place == place for each in self.played.values()):
                 raise Repeated(
                     f"step {place + 1} of {self.script.id} has had its measured turn: the "
@@ -1064,7 +1104,7 @@ class Player:
                     ran = await original(turn, shown)
                 else:
                     name = SCRIPTED if played.measured else EARLIER
-                    calls, said = self.answers(step)
+                    calls, said = self.answers(place, step)
                     loaded(rules(calls, said, name))
                     with routed(name):
                         ran = await original(turn, shown)
@@ -1077,11 +1117,20 @@ class Player:
 
         return conversing
 
-    def answers(self, step: Says) -> tuple[list[list[dict]], str]:
+    def answers(self, place: int, step: Says) -> tuple[list[list[dict]], str]:
         """A scripted turn's calls and words: the step's, or the case's right last turn's; on
-        a dry run's path branching at a turn, the calls leaving the option awaiting again."""
+        a dry run's path branching at a turn, the calls leaving the option awaiting again; on a
+        dry run's path asking first at a measured turn, its calls before its question and the
+        question, and the right calls on the customer's next message."""
+        if place in self.owners:
+            owner = self.owners[place]
+            return owner.calls, (owner.answer if isinstance(owner, Case) else owner.words)
         if isinstance(self.script, Case) and step is self.script.last:
+            if self.script.id in self.asked:
+                return self.script.first_calls, ASKED
             return self.script.calls, self.script.answer
+        if isinstance(step, Turn) and step.name in self.asked:
+            return step.first_calls, ASKED
         if isinstance(step, Turn) and step.name in self.branched:
             return step.awaiting_again_calls, step.words
         return step.calls, step.words
@@ -1250,6 +1299,17 @@ class Player:
                     f"{staged}, where its step declares {sorted(played.step.stages)}"
                 )
         return new
+
+    async def ask(self, owner: Case | Turn) -> Played:
+        """The customer's next message held by the case or the turn (`if_asked`), published
+        after the script's steps as the chat channel publishes a message, and the turn
+        answering it, measured."""
+        place = len(self.script.steps) + len(self.owners)
+        self.owners[place] = owner
+        await self.say(place, Says(at=owner.if_asked.at, text=owner.if_asked.text))
+        await self.broker.settled()
+        (played,) = [each for each in self.ended() if each.place == place]
+        return played
 
     async def step(self, place: int, step) -> bool:
         """One step published, and the broker settled unless the step's turn waits; False
@@ -1421,8 +1481,13 @@ def usage(played: Played) -> dict:
     return {"input_tokens": used.input_tokens, "output_tokens": used.output_tokens, "unmeasured": 0}
 
 
-def turn_record(player: Player, played: Played, case: Case, before, after, reads) -> dict:
-    """The counts of a measured turn, and what it did."""
+def turn_record(
+    player: Player, played: Played, case: Case, before, after, reads, answering: bool = False
+) -> dict:
+    """The counts of a measured turn, and what it did; `answering` where the turn answers the
+    customer's next message. On a script expecting a refusal first, a request staged before
+    the customer's answer is a wrong run (`staged_early`), every count wrong and the run not
+    judged by its fields, the fields read by the checks kept in its record."""
     staged, reply, failed, answers = player.answered(played)
     calls = player.calls(played)
     unjudged = None
@@ -1443,13 +1508,16 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             "tally": checks.tally_not_read(case.unknown),
         }
     ended = ended_of(played.ran, failed)
-    if ended is not None:
+    early = case.refused_first is not None and not answering and bool(staged)
+    if ended is not None or early:
+        # The run is wrong and not judged by its fields, and the fields read by the checks stay
+        # in the record: an unintended field is never dropped from it.
+        why = f"the turn ended: {ended}" if ended is not None else STAGED_EARLY
         verdict = {
             **verdict,
             **checks.all_wrong(case),
-            "differences": [f"the turn ended: {ended}", *verdict["differences"]],
-            "field_differences": [],
-            "fields_not_judged": f"the turn ended: {ended}",
+            "differences": [why, *verdict["differences"]],
+            "fields_not_judged": why,
             "tally": checks.tally_not_read(case.unknown),
         }
     made = played.made
@@ -1457,6 +1525,7 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         "counts": {key: verdict[key] for key in (*checks.COUNTS, "content_parts")},
         "ended": ended,
         "unjudged": unjudged,
+        "staged_early": early,
         "differences": verdict["differences"],
         "field_differences": verdict["field_differences"],
         "fields_not_judged": verdict["fields_not_judged"],
@@ -1497,6 +1566,82 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
     }
 
 
+# Why a run expecting a refusal first is not judged by fields where its first turn staged a
+# request: the refusal's ways out are the customer's, so a request before the answer is wrong.
+STAGED_EARLY = "a request staged before the customer's answer"
+
+
+def asks_first(player: Player, played: Played, owner: Case | Turn) -> bool:
+    """Whether the customer's next message follows the measured turn: its case or its turn
+    holds one (`if_asked`), and the turn ended in the model's words, its usage read, having
+    staged nothing. A turn ended any other way is judged as it stands, a wrong run."""
+    if owner.if_asked is None:
+        return False
+    staged, _, failed, _ = player.answered(played)
+    return ended_of(played.ran, failed) is None and not staged and not usage(played)["unmeasured"]
+
+
+def first_of(player: Player, played: Played) -> dict:
+    """The first turn of a run asking first, as its record keeps it: its calls, its refusals,
+    its words, the requests it staged (none), and its usage."""
+    staged, reply, _, _ = player.answered(played)
+    calls = player.calls(played)
+    return {
+        "calls": calls,
+        "refusals": refusals_of(played, calls),
+        "reply": reply,
+        "staged": [request["type"] for request in staged],
+        "requests": len(played.made),
+        **usage(played),
+    }
+
+
+def exchange_record(
+    player: Player,
+    first: Played,
+    second: Played | None,
+    case: Case,
+    after,
+    reads,
+    stopped: str | None = None,
+) -> dict:
+    """The record of a measured turn: where the customer's next message was played, the turn
+    answering it judged, with the selection before the first turn, the first turn under `first`
+    (`asked_first`), and the tokens of both turns summed (None where either was not read);
+    otherwise the turn judged as it stands. `stopped` is `cap` where the cap stopped the run
+    before the customer's next message. On a script expecting a refusal first, `refusal_met`
+    says whether the refusal named was met: by the first turn where the run asked first, else by
+    the turn judged; None on any other script."""
+    if second is None:
+        record = turn_record(player, first, case, first.held, after, reads)
+        met = refusal_met(case, record["refusals"])
+        return {**record, "asked_first": False, "first": None, "stopped": stopped, **met}
+    record = turn_record(player, second, case, first.held, after, reads, answering=True)
+    earlier = first_of(player, first)
+    both = [earlier, record]
+    read = all(each["input_tokens"] is not None for each in both)
+    return {
+        **record,
+        "input_tokens": sum(each["input_tokens"] for each in both) if read else None,
+        "output_tokens": sum(each["output_tokens"] for each in both) if read else None,
+        "unmeasured": sum(each["unmeasured"] for each in both),
+        "asked_first": True,
+        "first": earlier,
+        "stopped": stopped,
+        **refusal_met(case, earlier["refusals"]),
+    }
+
+
+def refusal_met(case: Case, refusals: dict | None) -> dict:
+    """Whether the turn's refusals hold the refusal the script expects first, by its sentence
+    (`refused_first`), read from the record's `refusals`: None where the script expects none;
+    false where the turn's calls were not read."""
+    if case.refused_first is None:
+        return {"refusal_met": None}
+    told = (refusals or {}).values()
+    return {"refusal_met": any(case.refused_first in by_sentence for by_sentence in told)}
+
+
 def stamped(label: str, run: int, commit: str | None, development: bool) -> dict:
     """What every record names beside its counts: its run, its label, the model and its
     settings, the checksums of the prompt and the tools, and the commit measured, or that it is
@@ -1524,15 +1669,23 @@ async def run_case(
     label: str,
     probe: bool = False,
     dry: bool = False,
+    asked: tuple[str, ...] = (),
+    cap: float | None = None,
+    spent: float = 0.0,
     commit: str | None = None,
     development: bool = False,
 ) -> dict:
     """One run of one case: its earlier turns on the scripted model, its last turn on the model
-    in use, judged by `checks.py`."""
+    in use, judged by `checks.py`. Where that turn ended in the model's words having staged
+    nothing and the case holds the customer's next message (`if_asked`), the message is played
+    and the turn answering it is judged; with a cap, the run stops before it where the turns so
+    far and one turn at the limit would pass the cap (`stopped`). On a dry run, a case named in
+    `asked` answers its last turn with its calls before a question, and the question."""
     reason = refused(case)
     if reason is not None:
         raise Refused(reason)
-    player = Player(case, run, dry=dry)
+    player = Player(case, run, dry=dry, asked=asked)
+    second, stopped = None, None
     with player.ports():
         await player.start()
         async with served.activator.running():
@@ -1543,10 +1696,16 @@ async def run_case(
                         "request staged before it"
                     )
                 player.ended()
+            (last,) = [each for each in player.done if each.measured]
+            if asks_first(player, last, case):
+                so_far = spent + turns_cost([first_of(player, last)])
+                if cap is not None and so_far + TURN_AT_THE_LIMIT > cap:
+                    stopped = "cap"
+                else:
+                    second = await player.ask(case)
         after = await player.selection()
-    (last,) = [each for each in player.done if each.measured]
     reads = {name: in_force(case, name).read() for name in case.trips}
-    turn = turn_record(player, last, case, last.held, after, reads)
+    turn = exchange_record(player, last, second, case, after, reads, stopped)
     return {
         "case": case.id,
         "script": case.id,
@@ -1556,8 +1715,9 @@ async def run_case(
         "party_case": case.party_case,
         **stamped(label, run, commit, development),
         "day": case.last.newest_at.date().isoformat(),
+        "asked_path": list(asked),
         **turn,
-        **player.kept(player.done, after, [last.seq] if turn["ended"] else []),
+        **player.kept(player.done, after, [(second or last).seq] if turn["ended"] else []),
     }
 
 
@@ -1606,18 +1766,22 @@ async def run_conversation(
     cap: float | None = None,
     spent: float = 0.0,
     branched: tuple[str, ...] = (),
+    asked: tuple[str, ...] = (),
     commit: str | None = None,
     development: bool = False,
 ) -> dict:
     """One run of one conversation: every turn holding a reference on the model in use, each
     judged as a case's last turn is, the run stopped at its first wrong turn, and, with a cap,
-    before a turn whose cost could pass it. After a turn naming `awaiting_again`, the run goes
-    on at that step where the option awaits again after it, the turns between skipped. On a
-    dry run, the turns `branched` are answered by their `awaiting_again_calls`."""
+    before a turn whose cost could pass it. A turn ended in the model's words having staged
+    nothing, holding the customer's next message (`if_asked`), plays it inside the turn: the
+    turn answering it is judged, and the conversation goes on. After a turn naming
+    `awaiting_again`, the run goes on at that step where the option awaits again after it, the
+    turns between skipped. On a dry run, the turns `branched` are answered by their
+    `awaiting_again_calls`, and the turns `asked` by their calls before a question."""
     reason = refused(conversation)
     if reason is not None:
         raise Refused(reason)
-    player = Player(conversation, run, dry=dry, branched=branched)
+    player = Player(conversation, run, dry=dry, branched=branched, asked=asked)
     turns_kept: list[dict] = []
     ended: list[int] = []
     skipped: list[str] = []
@@ -1644,16 +1808,25 @@ async def run_conversation(
                     if not played.measured:
                         continue
                     turn = played.step
+                    second = None
+                    if asks_first(player, played, turn):
+                        so_far = spent + turns_cost([*turns_kept, first_of(player, played)])
+                        if cap is not None and so_far + TURN_AT_THE_LIMIT > cap:
+                            stopped = "cap"
+                        else:
+                            second = await player.ask(turn)
                     after = await player.selection()
                     case = turn_case(conversation, turn, tuple(skipped))
-                    kept = turn_record(
-                        player, played, case, played.held, after, player.trips.reads()
+                    kept = exchange_record(
+                        player, played, second, case, after, player.trips.reads(), stopped
                     )
                     right = checks.right_run(kept)
                     day = turn.newest_at.date().isoformat()
                     turns_kept.append({"turn": turn.name, "right": right, "day": day, **kept})
                     if kept["ended"]:
-                        ended.append(played.seq)
+                        ended.append((second or played).seq)
+                    if stopped is not None:
+                        break
                     if kept["unmeasured"]:
                         stopped = "unmeasured"
                         break
@@ -1675,6 +1848,7 @@ async def run_conversation(
         "conversation": conversation.id,
         "script": conversation.id,
         "branched": list(branched),
+        "asked_path": list(asked),
         **stamped(label, run, commit, development),
         "turns": turns_kept,
         "path": [turn["turn"] for turn in turns_kept],
@@ -1698,28 +1872,46 @@ def records_in(path: Path) -> list[dict]:
 
 
 def key_of(record: dict) -> tuple:
-    """A run's key: its script, its run, its label, and the turns branched on a dry run, none
-    for a case's run."""
+    """A run's key: its script, its run, its label, the turns branched on a dry run (none for a
+    case's run), and the measured turns answered on their path asking first on a dry run."""
     match kind_of(record):
         case "case":
-            return (record["case"], record["run"], record["label"], ())
+            return (record["case"], record["run"], record["label"], (), tuple(record["asked_path"]))
         case "conversation":
             return (
                 record["conversation"],
                 record["run"],
                 record["label"],
                 tuple(record["branched"]),
+                tuple(record["asked_path"]),
             )
 
 
 def stopped_at_the_cap(record: dict) -> bool:
-    """Whether a run stopped at the cap: a conversation's, stopped before a turn; a case's run
-    is never stopped."""
-    match kind_of(record):
-        case "case":
-            return False
-        case "conversation":
-            return record["stopped"] == "cap"
+    """Whether a run stopped at the cap: a conversation's, stopped before a turn or before the
+    customer's next message inside one; a case's, before its customer's next message."""
+    return record["stopped"] == "cap"
+
+
+def paths(script: Script, scripted: bool) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """The runs of a script, each by its path: the turns branched and the measured turns asking
+    first. On a run of the model in use, one run, the model taking its own path. On a dry run,
+    each branch of a conversation, every turn expecting a refusal first asking first in each;
+    and, where a turn holds a piece open, one more run on which every turn holding the
+    customer's next message asks first, so each path of each script is played."""
+    if not scripted:
+        return [((), ())]
+    match script:
+        case Case():
+            branches, owners = [()], [(script.id, script)]
+        case Conversation():
+            branches, owners = script.branches, [(t.name, t) for t in script.turns]
+    always = tuple(name for name, owner in owners if owner.refused_first is not None)
+    asking = tuple(name for name, owner in owners if owner.if_asked is not None)
+    found = [(branch, always) for branch in branches]
+    if asking != always:
+        found.append(((), asking))
+    return found
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
@@ -1820,11 +2012,11 @@ async def evaluate(
             await rehearse(script)
     done = {key_of(r) for r in records if not stopped_at_the_cap(r)}
     jobs = [
-        (script, n, branched)
+        (script, n, branched, asked)
         for script in scripts
         for n in range(1, runs + 1)
-        for branched in (script.branches if scripted and isinstance(script, Conversation) else [()])
-        if (script.id, n, label, branched) not in done
+        for branched, asked in paths(script, scripted)
+        if (script.id, n, label, branched, asked) not in done
     ]
     chosen = {script.id for script in scripts}
 
@@ -1837,7 +2029,7 @@ async def evaluate(
 
     spent += spent_on(records, str(out))
     with routed(SCRIPTED) if scripted else _as_set(), out.open("a", encoding="utf-8") as written:
-        for script, n, branched in jobs:
+        for script, n, branched, asked in jobs:
             if cap is not None and spent + TURN_AT_THE_LIMIT > cap:
                 raise Capped(
                     f"stopped before {script.id} run {n}: {spent:.4f} USD spent, and a turn at "
@@ -1854,11 +2046,20 @@ async def evaluate(
                     cap=cap,
                     spent=spent,
                     branched=branched,
+                    asked=asked,
                     **named,
                 )
             else:
                 record = await run_case(
-                    script, run=n, label=label, probe=probe, dry=scripted, **named
+                    script,
+                    run=n,
+                    label=label,
+                    probe=probe,
+                    dry=scripted,
+                    asked=asked,
+                    cap=cap,
+                    spent=spent,
+                    **named,
                 )
             written.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             written.flush()
@@ -1870,6 +2071,7 @@ async def evaluate(
                 )
             spent += cost(record)
             path = f" branched at {', '.join(branched)}" if branched else ""
+            path += f" asking first at {', '.join(asked)}" if asked else ""
             print(
                 f"  {script.id}{path} run {n}: {said(record)}; {spent:.4f} USD spent so far",
                 flush=True,
@@ -1943,6 +2145,10 @@ RUN_KEYS = (
     "refusals",
     "mended_after",
     "split",
+    "asked_first",
+    "first",
+    "staged_early",
+    "refusal_met",
     "at_the_limit",
     "unoffered_calls",
     "words_outside",
@@ -1980,6 +2186,10 @@ TURN_KEYS = (
     "refusals",
     "mended_after",
     "split",
+    "asked_first",
+    "first",
+    "staged_early",
+    "refusal_met",
     "at_the_limit",
     "unoffered_calls",
     "tally",
@@ -2077,6 +2287,23 @@ def outcome_of(call: dict) -> str:
             )
 
 
+def refusals_of_run(record: dict) -> dict | None:
+    """The calls refused by a tool in a run, by cause and sentence: the turn judged's and, where
+    the run asked first, its first turn's, summed; None where neither turn's calls were read."""
+    first = read(record, "first")
+    turns = [read(record, "refusals"), *([] if first is None else [first["refusals"]])]
+    read_turns = [each for each in turns if each is not None]
+    if not read_turns:
+        return None
+    summed: dict[str, dict[str, int]] = {}
+    for each in read_turns:
+        for cause, told in each.items():
+            mine = summed.setdefault(cause, {})
+            for sentence, calls in told.items():
+                mine[sentence] = mine.get(sentence, 0) + calls
+    return summed
+
+
 def by_cause(refusals: list[dict | None]) -> str:
     """The runs with a call refused, by cause, each with the sentences told and their calls, from
     the records' `refusals`; met by no run where none was refused."""
@@ -2100,14 +2327,15 @@ def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]
     conversation reached (`named`, each with the words listing it): the calls sent back by the
     framework and the contract errors, each not read where the turn's calls were not (a turn
     failed); the runs with a call refused by a tool, by cause, each cause with the sentences
-    told, the runs mended in the turn after a refusal, by cause, and the runs staging a request
-    split at the limit, a count of none said as met by no run; the turns at the limit; the calls
-    of no tool; and a turn's requests, tokens and seconds, with the slowest request beside the
-    model's timeout (`timeouts`)."""
+    told, in the turn judged or in the first turn of a run asking first, the runs mended in the turn after a refusal, by cause, and the runs staging a request
+    split at the limit, a count of none said as met by no run; the runs asking first, the
+    customer's next message played (`asked_first`), reported with no threshold; the turns at the
+    limit; the calls of no tool; and a turn's requests, tokens and seconds, with the slowest
+    request beside the model's timeout (`timeouts`)."""
     refused = [read(r, "refused_calls") for _, r in named]
     errors = [read(r, "contract_errors") for _, r in named]
     unoffered = [(name, read(r, "unoffered_calls")) for name, r in named]
-    refusals = [read(r, "refusals") for _, r in named]
+    refusals = [refusals_of_run(r) for _, r in named]
     mended = [read(r, "mended_after") or [] for _, r in named]
     splits = sum(bool(read(r, "split")) for _, r in named)
     lines = [
@@ -2136,6 +2364,9 @@ def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]
         + ".",
         f"{unit.capitalize()} staging a request split at the limit: "
         + (f"{splits}." if splits else "met by no run."),
+        f"{unit.capitalize()} asking first, the customer's next message played: "
+        f"{sum(bool(read(r, 'asked_first')) for _, r in named)}, reported with no threshold.",
+        *[f"- {name}" for name, r in named if read(r, "asked_first")],
         f"Turns at the limit of ten requests: {sum(read(r, 'at_the_limit') for _, r in named)}.",
         f"Calls of a name no tool has, such as a desk's update: "
         f"{sum(len(calls) for _, calls in unoffered if calls is not None)}.",
@@ -2209,6 +2440,7 @@ def summary(records: list[dict]) -> str:
         else:
             stated = f"{right} of {judged} (threshold: at least {threshold} of {of})"
         lines.append(f"Count {checks.COUNTS.index(key) + 1}, {key.replace('_', ' ')}: {stated}.")
+    lines += known_lines([(read(r, "case"), checks.right_run(r)) for r in records])
     right, judged = _right(records, "party_writing")
     lines.append(f"Count 5, the party writing: {right} of {judged}, reported with no threshold.")
     unread = [r for r in records if count(r, "read") is False and read(r, "calls") is None]
@@ -2316,6 +2548,41 @@ def summary(records: list[dict]) -> str:
     if conversations:
         lines += ["", conversations_summary(conversations)]
     return "\n".join(lines)
+
+
+def known_lines(runs: list[tuple[str, bool]]) -> list[str]:
+    """The bar of the known change cases, read by runs: of the runs given (each its case and
+    whether it is right, `checks.right_run`), those of the known change cases right, of how many
+    cases, and whether the bar holds: three runs of each case, each case right in at least
+    `KNOWN_EACH` of its runs and all of them in at least `KNOWN_ALL`. Records not holding three
+    runs of each are not read against it. A line for each case follows, its runs right."""
+    each_least, each_of = checks.KNOWN_EACH
+    all_least, all_of = checks.KNOWN_ALL
+    known = [(case_id, right) for case_id, right in runs if case_id in checks.KNOWN_CHANGES]
+    by_case = {
+        case_id: [right for each, right in known if each == case_id]
+        for case_id in checks.KNOWN_CHANGES
+        if any(each == case_id for each, _ in known)
+    }
+    right = sum(right for _, right in known)
+    whole = len(by_case) == len(checks.KNOWN_CHANGES) and all(
+        len(found) == each_of for found in by_case.values()
+    )
+    few = [case_id for case_id, found in by_case.items() if sum(found) < each_least]
+    verdict = "not read" if not whole else "held" if right >= all_least and not few else "not held"
+    lines = [
+        f"The known change cases right by runs: {right} of {len(known)} runs, of {len(by_case)} "
+        f"of the {len(checks.KNOWN_CHANGES)} cases ({verdict}: "
+        + ("the bar is " if verdict == "not read" else "")
+        + f"at least {all_least} of {all_of} runs, each case right in at least {each_least} of "
+        f"its {each_of})."
+    ]
+    lines += [
+        f"- {case_id}: {sum(found)} of {len(found)}"
+        + (f", under {each_least}" if case_id in few else "")
+        for case_id, found in by_case.items()
+    ]
+    return lines
 
 
 def group_lines(records: list[dict]) -> list[str]:

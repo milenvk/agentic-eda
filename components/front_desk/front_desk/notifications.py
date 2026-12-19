@@ -50,7 +50,7 @@ from travel_agency.events.support import SupportTicketResolved
 from travel_agency.reference import proposal_reference, trip_reference
 
 from . import coverage
-from .messages import Desk, Part
+from .messages import Desk, Part, Source
 
 STRENGTHS = {"must": ", a must", "important": "", "nice to have": ", nice to have"}
 # A limit passed, by its end: the side of the limit the option stands on, and the limit's words.
@@ -80,9 +80,10 @@ REFUSED = {
 
 class Told:
     """A record's text, built in order: code's lines, joined into one part where they follow
-    each other, and each free text quoted from `desk` as a part of its own, on one line."""
+    each other, and each free text quoted from `desk` as a part of its own, on one line. The
+    record of what was sent quotes its parties' names from the request (`shown.py`)."""
 
-    def __init__(self, desk: Desk) -> None:
+    def __init__(self, desk: Source) -> None:
         self.desk = desk
         self.parts: list[Part] = []
 

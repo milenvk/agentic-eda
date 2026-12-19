@@ -1,12 +1,14 @@
 """The records written by code (design 06, `FrontDesk` Tool Contracts, Records, and the Fields of
 a Request Sent): a record is written from the real object and never from words, for a fact of
-another desk, the pending choice and the turn at the limit alone; it names the event it tells,
-under the id published; its own parts are written from typed values and a supplier's values,
-and every free text shown by it is a part of its own, on one line, naming the desk of the fact
-holding it.
+another desk, the pending choice, the turn at the limit, and what was sent alone; it names the
+event it tells, under the id published; its own parts are written from typed values and a
+supplier's values, and every free text shown by it is a part of its own, on one line, naming its
+source: the desk of the fact holding it, or the request, for a party's name in the record of what
+was sent.
 
-The table of `str` fields (`records.SHOWN`) classifies each field of the eight facts, and of the
-option restated, as typed, a supplier's value, quoted or not shown. A field classed typed is
+The table of `str` fields (`records.SHOWN`) classifies each field of the eight facts, of the
+option restated, and of the six requests a turn publishes, as typed, a supplier's value, quoted or
+not shown. A field classed typed is
 constrained by its schema, read from the class's JSON schema, and never by who usually writes
 it; a field classed a supplier's value is on the reviewed list below. A sentinel put in each
 field shows where the records put it, and a hostile text put in every field adds no line to
@@ -42,7 +44,8 @@ from facts import (
     wish,
     everything,
 )
-from front_desk import agent, notifications, records, selection
+from front_desk import agent, notifications, operations, records, selection, shown
+from front_desk import requirements as composing
 from front_desk.customer import PendingSelection
 from front_desk.messages import Message, Part, SentRequest
 from pydantic import BaseModel, TypeAdapter, ValidationError
@@ -61,6 +64,7 @@ from travel_agency.events.booking import (
     ProposalReady,
     ProposalRejectionRequested,
     TripActionRefused,
+    OptionSelectionRequested,
     TripChangeRequested,
     TripCreated,
     TripItinerary,
@@ -112,6 +116,69 @@ def every_fact() -> list:
     ]
 
 
+# The six requests a turn publishes: one for each staging tool's class, and the selection's.
+REQUESTS = [
+    TripRequested,
+    TripChangeRequested,
+    ProposalRejectionRequested,
+    OptionSelectionRequested,
+    InspirationRequested,
+    SupportRequested,
+]
+
+
+def rich_requirements():
+    """A trip of two parties, one with a child and an infant held, a flights item of two
+    journeys, a stay with a party's own dates and a budget of its own, and a budget for the
+    flights, composed as `request_trip` composes it."""
+    on = lambda *names: list(names)  # noqa: E731
+    made = composing.opened(
+        [composing.PartyStated(name="Lea", adults=2, children=[5], infants_held=1),
+         composing.PartyStated(name="Noah", adults=1)],
+        [composing.JourneyStated(origin="NYC", destination="LIS", departure_date="2027-04-10",
+                                 parties=on("Lea", "Noah")),
+         composing.JourneyStated(origin="LIS", destination="NYC", departure_date="2027-04-17",
+                                 parties=on("Lea", "Noah"))],
+        [],
+        [composing.StayStated(
+            parties=on("Lea", "Noah"), city="LIS", check_in="2027-04-12",
+            check_out="2027-04-16", rooms=2,
+            own_dates=[composing.OwnDates(party="Noah", from_date="2027-04-13", to_date=None)],
+            budget=composing.Limit(currency="EUR",
+                                   at_most=composing.Total(amount="800", firm=True)))],
+        [composing.BudgetStated(target="flights", currency="USD",
+                                at_least=composing.Total(amount="500", firm=False))],
+        None,
+        datetime(2027, 2, 1).date(),
+    )  # fmt: skip
+    return made.requirements
+
+
+def every_request() -> list:
+    """The two requests with a record of what was sent, each with every field of its class
+    shown: a new trip, and a change of the trip of `facts` into another of other parties."""
+    stated = rich_requirements()
+    return [
+        TripRequested(**stated.model_dump(), conversation_id="conversation-1", customer_id=ANNA,
+                      preferences="A quiet room.", written_by=1),
+        TripChangeRequested(trip_id=TRIP_ID, customer_id=ANNA, requirements=stated,
+                            requirements_revision=1, preferences="A quiet room.",
+                            withdrawn_wishes=["w1"], written_by=1, reason="Later."),
+    ]  # fmt: skip
+
+
+def request_record(request) -> dict:
+    """The record of what was sent for a request, from the content computed from it as its tool
+    computes it: a new trip's from the request, a change's from the trip of `facts` in force."""
+    if isinstance(request, TripRequested):
+        opened = composing.Opened(request, request.written_by, [], [])
+        return shown.record(request, "new_trip", agent.new_trip_content(request, opened))
+    begun = operations.start(trip_read())
+    made = operations.Composed(request.requirements, [], [], [])
+    content = operations.told(begun, made, set(), request.preferences, request.withdrawn_wishes)
+    return shown.record(request, "trip_change", content)
+
+
 def str_fields(cls: type[BaseModel], found: set | None = None) -> set[tuple[type, str]]:
     """Every `(class, field)` of type `str` or `list[str]` reachable from `cls`."""
     found = set() if found is None else found
@@ -146,14 +213,14 @@ def leaves_of(annotation) -> list:
 def every_str_field() -> set[tuple[type, str]]:
     seen.clear()
     found: set = set()
-    for fact in [*every_fact(), TripItinerary]:
+    for fact in [*every_fact(), TripItinerary, *REQUESTS]:
         cls = fact if isinstance(fact, type) else type(fact)
         seen.add(cls)
         str_fields(cls, found)
     return found
 
 
-def test_the_table_classifies_every_str_field_of_the_facts_and_of_the_option_restated():
+def test_the_table_classifies_every_str_field_of_the_facts_the_option_and_the_requests():
     """A `str` field left out of the table fails here, and so does a row of no such field."""
     fields = every_str_field()
     assert set(records.SHOWN) == fields
@@ -342,6 +409,9 @@ def cases():
             found.append(("fact", fact, cls, name, path))
     for cls, name, path in paths(rich, fields):
         found.append(("option", rich, cls, name, path))
+    for request in every_request():
+        for cls, name, path in paths(request, fields):
+            found.append(("request", request, cls, name, path))
     return found
 
 
@@ -381,6 +451,9 @@ def record_holding_sentinel(where, model, cls, name, path):
     if where == "fact":
         record = records.fact_received(changed, "event-1")
         return record, record["parts"], records.DESKS[type(model)], value
+    if where == "request":
+        record = request_record(changed)
+        return record, record["parts"], "request", value
     restated = selection.Restated(
         TRIP_ID, 1, changed.rank, changed, datetime(2027, 2, 1, tzinfo=UTC), call="call-1"
     )
@@ -444,17 +517,26 @@ def a_rich_option() -> TripItinerary:
     )
 
 
+WRITE = {
+    "fact": lambda each: records.fact_received(each, "event-1"),
+    "option": awaiting,
+    "request": request_record,
+}
+
+
 @pytest.mark.parametrize(
     "where, model",
-    [*[("fact", fact) for fact in every_fact()], ("option", a_rich_option())],
-    ids=[*[type(fact).__name__ for fact in every_fact()], "option"],
-)
+    [*[("fact", fact) for fact in every_fact()], ("option", a_rich_option()),
+     *[("request", request) for request in every_request()]],
+    ids=[*[type(fact).__name__ for fact in every_fact()], "option",
+         *[type(request).__name__ for request in every_request()]],
+)  # fmt: skip
 def test_hostile_text_in_every_str_field_adds_no_line_to_codes_own(where, model):
     """Code's own lines keep their count and their places whatever text stands in each `str`
-    field of the fact or the option: no line is forged in them and none moves. A line differs
-    only where a supplier's value stands in it, on one line; every other line is the same, and
-    each quoted part holds one line."""
-    write = (lambda each: records.fact_received(each, "event-1")) if where == "fact" else awaiting
+    field of the fact, the option or the request: no line is forged in them and none moves. A
+    line differs only where a supplier's value stands in it, on one line; every other line is the
+    same, and each quoted part holds one line."""
+    write = WRITE[where]
     plain, forged = write(model), write(hostile(model))
     assert len(code_lines(forged["parts"])) == len(code_lines(plain["parts"]))
     for before, after in zip(code_lines(plain["parts"]), code_lines(forged["parts"])):
@@ -611,6 +693,7 @@ WRITERS = {
         "by": selection.Restated | None, "return": dict
     },
     "turn_failed": {"answers": list[int], "return": dict},
+    "request_sent": {"parts": list[Part], "trip_id": int | None, "return": dict},
     "subject": {"trip_id": int | None, "proposal": int | None, "return": dict},
     "subject_of": {"fact": EventContract, "return": dict},
     "sent_item": {

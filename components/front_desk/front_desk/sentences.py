@@ -1,6 +1,6 @@
-"""Every sentence of a tool's refusal, and every fragment wording a part inside one: each a named
-template, declaring its slots, registered by its name in `ALL` (design 06, Why a call passed
-nothing on).
+"""Every sentence of a tool's refusal, every fragment wording a part inside one, and every line of
+the record of what was sent (`shown.*`): each a named template, declaring its slots, registered by
+its name in `ALL` (design 06, Why a call passed nothing on, and Records).
 
 A refusal takes a filled sentence (`Said`) and raises on a plain string (`causes.refusal`,
 `causes.Refused`), so no refusal states a sentence composed where the call is refused, and
@@ -248,6 +248,11 @@ Sentence(
     "The trip already holds a budget covering {coverage}: replace that budget in place of "
     "adding one.",
 )
+# Two entries of a new trip's budgets for one target stating one of its ends each, or its ends in
+# two currencies: the target by its coverage in words.
+Sentence("budget_in_force.twice", ("coverage",), "Two entries of budgets state the budget "
+         "covering {coverage}, the same end in both or its ends in two currencies, so nothing of "
+         "this call was passed on: state each end of that budget once, in one currency.")
 Sentence(
     "no_such_budget",
     ("coverage",),
@@ -334,6 +339,11 @@ Sentence(
     "Party {number} is named twice in one list: name it once in an item's parties, and at most "
     "once in a stay's own_dates.",
 )
+# A call stating as null a piece of a part written by it: each piece named by its fragment
+# (`piece.*`), joined as a list is read.
+Sentence("piece_unknown", ("pieces",), "The call needs {pieces}, each stated as not known, so "
+         "nothing of this call was passed on: ask the customer for every piece named, together "
+         "in one message, and state each as their answer gives it.")
 Sentence(
     "limit_without_end",
     ("coverage",),
@@ -408,19 +418,88 @@ Sentence(
     "state that journey once, naming every party making it, since parties booked apart or "
     "together share a journey made by them all.",
 )
-# A split or a join leaving the items of a budget not whole: the budget by its items, and the item
-# in force split from them or joined to them. The mend follows the messages answered: one call again,
-# the regrouping with that budget removed, the customer told it can be stated again on the item to be
-# covered; or the flights kept apart; or, where they do not say which, a question.
+# Journeys asked as one booking past the limit, no budget covering them alone: a group by its
+# place in bought_together, or an operation of a change by its place, with the count of its
+# journeys and the limit read for the call. The ways out differ by tool, so each tool has its own
+# sentence.
+Sentence(
+    "journeys_grouped_wrong.limit",
+    ("group", "count", "most"),
+    "Group {group} of bought_together is asked as one booking and holds {count} journeys, and "
+    "one booking holds at most {most}, so nothing of this call was passed on. Ask the customer "
+    "how to split these flights into bookings of at most {most} journeys each, and state each "
+    "booking as a group asked as one booking; or, where the customer leaves it to the agency, "
+    "state the same journeys in a group with one_booking false, and the tool arranges them.",
+)
+Sentence(
+    "journeys_grouped_wrong.limit_change",
+    ("place", "count", "most"),
+    "Operation {place} asks its {count} journeys as one booking, and one booking holds at most "
+    "{most}, so nothing of this call was passed on. Ask the customer how to split these flights "
+    "into bookings of at most {most} journeys each, and state each booking as a flights "
+    "operation of the change asked as one booking; or, where the customer leaves it to the "
+    "agency, state the same journeys with one_booking false, and the tool arranges them.",
+)
+# The same refusals where a budget covers the journeys asked, a group's own budget, an addition's
+# own, or a budget on an item in force replaced (`budget`, a fragment naming each): one budget
+# covers no bookings of the customer's apart, so the ways out are the agency's arrangement, the
+# budget covering the items cut together, or the customer's split with a budget stated on each
+# booking.
+Sentence(
+    "journeys_grouped_wrong.limit_budget",
+    ("group", "count", "most"),
+    "Group {group} of bought_together is asked as one booking and holds {count} journeys, and "
+    "one booking holds at most {most}, so nothing of this call was passed on. The group's budget "
+    "covers these flights together, and one budget cannot cover separate bookings split by the "
+    "customer. Ask the customer how to split these flights into bookings of at most {most} "
+    "journeys each, and the budget of each, telling them plainly that the one budget becomes a "
+    "budget for each booking, and state each booking as a group asked as one booking, with its "
+    "own budget; or, where the customer leaves it to the agency, state the same journeys in a "
+    "group with one_booking false, keeping its budget: the tool arranges them, and the budget "
+    "covers the bookings it makes together.",
+)
+Sentence(
+    "journeys_grouped_wrong.limit_change_budget",
+    ("place", "count", "most", "budget"),
+    "Operation {place} asks its {count} journeys as one booking, and one booking holds at most "
+    "{most}, so nothing of this call was passed on. These flights are covered together by "
+    "{budget}, and one budget cannot cover separate bookings split by the customer. Ask the "
+    "customer how to split these flights into bookings of at most {most} journeys each, and the "
+    "budget of each, telling them plainly that the one budget becomes a budget for each "
+    "booking, and state each booking as a flights operation of the change asked as one "
+    "booking, each with a budget of its own: an addition's own budget; for the booking "
+    "replacing the item in force, that item's budget replaced; or that item and its budget "
+    "removed, and each booking added with its own. Where the customer leaves it to the agency "
+    "instead, state the same journeys with one_booking false, keeping the budget: the tool "
+    "arranges them, and the budget covers the bookings it makes together.",
+)
+# A journey written by a change equal to another written by it, or to one of a flights item left
+# in force by it: its route and day, the place of the operation writing it again, and where the
+# other stands, an operation of the call (`listed.operation`) or an item in force
+# (`part.flights`).
+Sentence(
+    "journeys_grouped_wrong.stated_twice_change",
+    ("origin", "destination", "date", "place", "other"),
+    "Operation {place} writes the journey {origin} to {destination} on {date}, and {other} "
+    "holds it too, so nothing of this call was passed on: state that journey once, naming every "
+    "party making it, since parties booked apart or together share a journey made by them all.",
+)
+# A split or a join leaving the items of a budget in force and named by no operation not whole, or
+# code's cut leaving those of a budget stated by the call not whole (`grouping.budgeted`): the
+# budget by its items, and the item in force split from them or joined to them. The mend follows
+# the messages answered: one call again, the regrouping with that budget removed (the customer
+# told it can be stated again on the item to be covered) or restated in the same call on the items
+# it should now cover; or the flights kept apart; or, where they do not say which, a question.
 Sentence(
     "journeys_grouped_wrong.budget",
     ("coverage", "item"),
     "This call joins item {item} to the items of the budget covering {coverage}, or splits it "
     "from them, and a budget's items stay whole, so nothing of this call was passed on. Where the "
     "messages answered ask for the regrouping over that budget, call again with the regrouping "
-    "and, in the same call, that budget removed, and tell the customer that the budget is removed "
-    "and can be stated again on the item it should cover. Where they keep the budget, keep those "
-    "flights apart; where they do not say which, ask.",
+    "and, in the same call, that budget either removed, telling the customer that it is removed "
+    "and can be stated again on the item it should cover, or removed and stated again, its ends "
+    "as they stand, on the items it should now cover. Where they keep the budget as it stands, "
+    "keep those flights apart; where they do not say which, ask.",
 )
 # A stay stating a window of its own at an end tied to a journey: the stay by its number, or by
 # its city where the call adds it, and the end by its field.
@@ -447,5 +526,130 @@ Sentence("added.budget.one", (), "an added item's own budget")
 Sentence("added.budget.many", ("count",), "{count} added items' own budgets")
 Sentence("added.wish.one", (), "a wish added")
 Sentence("added.wish.many", ("count",), "{count} wishes added")
+# A piece not known: a child's age by the name of its party; a stay's rooms by the stay, a
+# fragment naming a stay in force by its number (`part.stay`) and a stay of the call by its city
+# and dates (`listed.stay`); a currency, named once for every limit stating none; and whether a
+# new trip has a budget.
+Sentence("piece.child_age", ("name",), "the age of each child of the party {name}")
+Sentence("piece.rooms", ("stay",), "the number of rooms of {stay}")
+Sentence("piece.currency", (), "the currency of each budget stating none")
+Sentence("piece.budget", (), "whether the trip has a budget")
 Sentence("listed.party", ("name", "number"), "{name} (party {number})")
 Sentence("listed.item", ("kind", "number"), "{kind} {number}")
+Sentence("listed.operation", ("place",), "operation {place}")
+Sentence(
+    "listed.stay", ("city", "check_in", "check_out"), "the stay in {city} from {check_in} "
+    "to {check_out}"
+)
+
+# --- the record of what was sent (`shown.py`): its lines, each a fragment filled by code, and
+# each field of a part replaced, by its name in the form shown
+Sentence("shown.new_trip", (), "The new trip, as sent to the booking desk:")
+Sentence("shown.change", ("reference",), "The change to trip {reference}, as sent to the "
+         "booking desk:")
+Sentence(
+    "shown.party",
+    ("number", "adults", "children", "infants_held"),
+    "Party {number}. Adults: {adults}; children: {children}; infants held on a lap: "
+    "{infants_held}",
+)
+Sentence("shown.children", ("ages",), "aged {ages}")
+Sentence("shown.children.none", (), "none")
+Sentence("shown.infants_held", ("count",), "{count}")
+Sentence("shown.infants_held.none", (), "none")
+# An item in words (`notifications.an_item`, which begins in lower case) and its parties: a line
+# of its own, so its words begin it as a sentence.
+Sentence("shown.item", ("item", "parties"), "For {parties}: {item}")
+# A count of days, the fragment chosen by code from the number: one day, or any other count.
+Sentence("shown.days.one", (), "1 day")
+Sentence("shown.days.many", ("count",), "{count} days")
+# A window, each count of days a fragment of `shown.days`.
+Sentence(
+    "shown.journey_window",
+    ("journey", "days_before", "days_after"),
+    "Journey {journey} may leave up to {days_before} earlier and up to {days_after} later",
+)
+Sentence(
+    "shown.check_in_window",
+    ("days_before", "days_after"),
+    "The check-in may be up to {days_before} earlier and up to {days_after} later",
+)
+Sentence(
+    "shown.check_out_window",
+    ("days_before", "days_after"),
+    "The check-out may be up to {days_before} earlier and up to {days_after} later",
+)
+Sentence(
+    "shown.own_dates",
+    ("party", "from_date", "to_date"),
+    "Party {party} stays from {from_date} to {to_date}",
+)
+Sentence("shown.own_dates.none", (), "none")
+Sentence("shown.at_check_in", (), "the check-in")
+Sentence("shown.at_check_out", (), "the check-out")
+Sentence("shown.rooms", ("count",), "Rooms: {count}")
+Sentence("shown.rooms.none", (), "rooms not stated")
+Sentence("shown.rooms.arranged", (), "Rooms: 1, arranged by the agency, since one adult stays")
+Sentence("shown.budget", ("coverage",), "Budget covering {coverage}")
+Sentence("shown.at_most", ("end",), "Highest total: {end}")
+Sentence("shown.at_least", ("end",), "Lowest total: {end}")
+Sentence("shown.end", ("amount", "firmness"), "{amount} ({firmness})")
+Sentence("shown.end.none", (), "none")
+Sentence("shown.firm", (), "a firm limit")
+Sentence("shown.not_firm", (), "a guide")
+Sentence("shown.cut_at_limit", ("items", "most"), "Flights {items}: arranged by the agency as "
+         "separate bookings, each of at most {most} journeys")
+Sentence("shown.coverage_followed", ("was", "now"), "The budget covering {was} now covers {now}, "
+         "following its flights, as arranged by the agency")
+Sentence("shown.wishes_passed_on", (), "Your wishes: passed on in your own words")
+Sentence("shown.wishes_withdrawn", ("count",), "Wishes taken back: {count}")
+Sentence("shown.reopens", (), "The approved trip is opened again")
+Sentence("shown.planned_again", ("item",), "Every journey of flights {item} is planned again, "
+         "those not changed too")
+Sentence("shown.added", (), "Added:")
+Sentence("shown.replaced", (), "Updated:")
+Sentence("shown.removed", (), "Removed:")
+Sentence("shown.parties", (), "The trip's parties after this change:")
+Sentence("shown.party_named", ("number",), "Party {number}:")
+Sentence("shown.replaced.party", ("number",), "Party {number}:")
+Sentence("shown.replaced.flights", ("item", "route"), "Flights {item}, {route}:")
+Sentence("shown.replaced.stay", ("item", "city"), "Stay {item} in {city}:")
+Sentence("shown.replaced.budget", ("coverage",), "Budget covering {coverage}:")
+Sentence("shown.leg", ("origin", "destination"), "{origin} to {destination}")
+# A journey of a flights item written whole, its window's counts of days fragments of
+# `shown.days`.
+Sentence(
+    "shown.journey",
+    ("origin", "destination", "date", "days_before", "days_after"),
+    "{origin} to {destination} on {date} (leaving up to {days_before} earlier and up to "
+    "{days_after} later)",
+)
+Sentence("shown.changed", ("field", "was", "now"), "Changed {field}: was {was}, now {now}")
+Sentence(
+    "shown.journey_changed",
+    ("journey", "field", "was", "now"),
+    "Changed journey {journey}, {field}: was {was}, now {now}",
+)
+Sentence("shown.name_was", (), "Before this change:")
+Sentence("shown.field.adults", (), "adults")
+Sentence("shown.field.children", (), "children")
+Sentence("shown.field.infants_held", (), "infants held on a lap")
+Sentence("shown.field.parties", (), "parties")
+Sentence("shown.field.journeys", (), "journeys")
+Sentence("shown.field.own_dates", (), "own dates")
+Sentence("shown.field.city", (), "city")
+Sentence("shown.field.check_in", (), "check-in")
+Sentence("shown.field.check_out", (), "check-out")
+Sentence("shown.field.check_in_days_before", (), "days the check-in may be earlier")
+Sentence("shown.field.check_in_days_after", (), "days the check-in may be later")
+Sentence("shown.field.check_out_days_before", (), "days the check-out may be earlier")
+Sentence("shown.field.check_out_days_after", (), "days the check-out may be later")
+Sentence("shown.field.rooms", (), "rooms")
+Sentence("shown.field.currency", (), "currency")
+Sentence("shown.field.at_most", (), "highest total")
+Sentence("shown.field.at_least", (), "lowest total")
+Sentence("shown.field.origin", (), "origin")
+Sentence("shown.field.destination", (), "destination")
+Sentence("shown.field.departure_date", (), "departure date")
+Sentence("shown.field.days_before", (), "days it may leave earlier")
+Sentence("shown.field.days_after", (), "days it may leave later")

@@ -55,12 +55,14 @@ ch 5 (`06_customer_relations.adoc`).
    preferences in the parties' words) alongside the turn's entries, each customer-facing
    entry announced by its own `ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`:
    the model's words, holding the fields of each request sent (the desk, the request, the
-   reference, and the event's type and id), and any record of the turn. No record is written
-   for a request passed on by a tool. The turn states the journeys, each with its parties, and
-   a grouping only where the customer asks for one; the tool's code computes the flights items
+   reference, and the event's type and id), and any record of the turn, the record of what was
+   sent among them: code shows the customer each new trip and each change sent, after the
+   model's words (`06_customer_relations.adoc`, Asking, refusing and showing). The turn states
+   the journeys, each with its parties, and a grouping only where the customer asks for one,
+   saying whether the customer asked for one booking; the tool's code computes the flights items
    from them (`06_customer_relations.adoc`, Collecting a Request, The flights items) and builds
    the request with booking's classes, which refuse a flights item of more than five journeys
-   (`MOST_JOURNEYS`). Every other requester (the demo script, `WebPortal`, and the partner
+   (`MOST_JOURNEYS`); the tool refuses a group asked as one booking past that limit. Every other requester (the demo script, `WebPortal`, and the partner
    adapter of ch 14) writes the items of its own requests and meets the same check. The request's causation id is the event that activated
    the turn, and its partition key is `customer_id`: no trip exists yet, so the customer is the subject, and
    one customer's requests reach the Booking agent one at a time, in order. When

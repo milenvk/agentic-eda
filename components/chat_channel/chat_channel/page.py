@@ -10,7 +10,8 @@ Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each k
 the channel): the customer's words, the front desk's words, or a record. An entry of any other
 kind is logged to the browser's console, by its kind, and not shown. Each part of a record is
 an element of its own, and a quoted part stands in a `blockquote` marked by its `quoted_from`,
-under the page's label for its source (`SOURCES`). Under the front desk's words, each `sent`
+under the page's label for its source (`SOURCES`): a desk, or the request, for a party's name in
+the record of what was sent, shown as every record is. Under the front desk's words, each `sent`
 item gets one marker, worded from the page's table by the item's `desk` and `request`, with its
 `reference` (`MARKERS`). The channel refuses a frame holding a desk, a request or a source of
 no row in these tables, so the page holds no default. The script reads fields and tests no
@@ -30,6 +31,7 @@ SOURCES = {
     "booking_desk": "From the booking desk",
     "destination_desk": "From the destination desk",
     "support_desk": "From the support desk",
+    "request": "As named in the request",
 }
 
 # The marker of each request sent, by its desk and its request: its words, and the words joining

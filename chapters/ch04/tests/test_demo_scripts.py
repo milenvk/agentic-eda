@@ -49,7 +49,7 @@ from agentic_eda.broker import WireEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
-from travel_agency.events.customer import SENT_TO, Desk
+from travel_agency.events.customer import SENT_TO, Source
 
 GOALS = Path(__file__).parent.parent / "goals"
 ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
@@ -602,6 +602,22 @@ def test_a_records_quoted_part_stands_under_the_label_of_its_source():
     )
 
 
+def test_a_record_of_what_was_sent_prints_each_partys_name_under_the_requests_label():
+    """The record of what was sent is printed as every record is: each party's name, a quoted
+    part, after the terminal's label for the request."""
+    entry = {
+        "seq": 4,
+        "kind": "record",
+        "text": "",
+        "parts": [{"text": "A new trip:\nParty 1:"}, {"text": "Anna", "quoted_from": "request"}],
+    }
+
+    assert web_chat.shown(entry) == (
+        "The agency's record:\n  A new trip:\n  Party 1:\n"
+        f"  {web_chat.SOURCES['request']}: Anna"
+    )
+
+
 def test_the_front_desks_words_carry_one_marker_for_each_sent_item_from_its_fields():
     entry = {
         "seq": 2,
@@ -749,7 +765,7 @@ def test_a_part_quoted_from_a_source_of_no_label_raises():
 
 def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert set(web_chat.MARKERS) == {(desk, request) for request, desk in SENT_TO.items()}
-    assert set(web_chat.SOURCES) == set(get_args(Desk))
+    assert set(web_chat.SOURCES) == set(get_args(Source))
 
 
 # --- the fixed acts: Act 3

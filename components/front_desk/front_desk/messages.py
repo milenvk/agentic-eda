@@ -11,7 +11,8 @@ one class for a table, so the kinds cannot be classes of their own: a validator 
 entry the fields of its kind alone, a constraint of the schema and no guard over behaviour. An
 `agent` entry holds the fields of each request sent by its turn (`sent`); a record holds its
 type, the event it tells, its reference, and its text in parts, each free text a part of its
-own naming the desk of the fact holding it (`quoted_from`). A record speaking of a trip holds
+own naming its source (`quoted_from`): the desk of the fact holding it, or the request, for a
+party's name in the record of what was sent (`request_sent`). A record speaking of a trip holds
 the trip's id (`trip_id`), and of a proposal the proposal's number (`proposal`), beside the
 reference written from them: a reader takes the trip and the proposal from the two fields,
 never from the reference's text. A turn's closing entry, its
@@ -42,13 +43,14 @@ from pydantic import (
     model_validator,
 )
 
-from travel_agency.events.customer import Desk, RequestSent
+from travel_agency.events.customer import Desk, RequestSent, Source
 from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import SentBack
 
 RecordType = Literal[
-    "fact_received", "choice_awaiting", "choice_sent", "choice_ended", "turn_failed"
+    "fact_received", "choice_awaiting", "choice_sent", "choice_ended", "turn_failed",
+    "request_sent",
 ]
 
 Kind = Literal["customer", "agent", "record", "run"]
@@ -86,21 +88,25 @@ def placed(row: dict) -> Placement:
 # own and ends a pending selection held over (`turns.stage`).
 CUSTOMER_FACING = frozenset(kind for kind in Kind.__args__ if PLACEMENTS[kind].faces_customer)
 
-# Code's label for each source of a quoted part, in a record's whole text.
+# Code's label for each source of a quoted part, in a record's whole text, read by the model in
+# the history.
 LABELS = {
     "booking_desk": "From the booking desk",
     "destination_desk": "From the destination desk",
     "support_desk": "From the support desk",
+    "request": "Name",
 }
 
 
 class Part(BaseModel):
-    """One part of a record's text: code's own text, or one free text of a desk's fact, on one
-    line, with the desk named by the record's writer from the fact's class and field."""
+    """One part of a record's text: code's own text, or one free text, on one line, with its
+    source named by the record's writer: the desk of a fact, from the fact's class and field, or
+    the request, for a party's name in the record of what was sent."""
 
     text: str
-    quoted_from: Desk | None = Field(
-        default=None, description="The desk of the fact holding the text; None for code's own."
+    quoted_from: Source | None = Field(
+        default=None,
+        description="The desk of the fact holding the text, or the request; None for code's own.",
     )
 
     @model_validator(mode="after")
@@ -197,6 +203,7 @@ BY_A_TURN: dict[str, Literal["always", "never", "by_its_writer"]] = {
     "choice_sent": "always",
     "choice_ended": "by_its_writer",
     "turn_failed": "always",
+    "request_sent": "always",
 }
 
 # The fields of a record, each held by the record types named.

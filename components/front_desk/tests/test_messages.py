@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from front_desk.messages import (
     BY_A_TURN,
+    LABELS,
     Called,
     Message,
     Part,
@@ -115,9 +116,19 @@ FAILED = {**FAILED, "parts": [PARTS[0]], "content": PARTS[0]["text"]}
 OF_A_TRIP = {**FACT, "event_type": "booking.TripCreated", "reference": "79K4LU", "proposal": None}
 FAILED = {**FAILED, "answers": [2, 3], "turn": 2}
 
+# The record of what was sent for a change: its trip, a party's name quoted from the request, its
+# turn, and no event.
+NAMED = [{"text": "shown.change: 79K4LU"},
+         {"text": "Anna", "quoted_from": "request"}]  # fmt: skip
+WHAT_WAS_SENT = {**FACT, "record_type": "request_sent", "event_type": None, "event_id": None}
+WHAT_WAS_SENT = {**WHAT_WAS_SENT, "desk": None, "proposal": None, "reference": "79K4LU"}
+WHAT_WAS_SENT = {**WHAT_WAS_SENT, "parts": NAMED, "turn": 2}
+WHAT_WAS_SENT["content"] = joined([Part.model_validate(part) for part in NAMED])
+
 
 @pytest.mark.parametrize(
-    "row", [STORED, AGENT, FACT, OF_A_TRIP, AWAITING, CHOICE_SENT, ENDED, FAILED, RUN]
+    "row",
+    [STORED, AGENT, FACT, OF_A_TRIP, AWAITING, CHOICE_SENT, ENDED, FAILED, RUN, WHAT_WAS_SENT],
 )
 def test_each_kind_holds_its_own_fields(row):
     held = Message.model_validate(row).model_dump(exclude_none=True)
@@ -130,6 +141,26 @@ def test_the_content_of_a_record_is_its_parts_one_under_the_other_each_quoted_pa
         "From the booking desk: Riverside comfort\n"
         "  Prices held until 3 February 2027 at 12:00 UTC."
     )
+
+
+def test_a_name_quoted_from_the_request_stands_under_the_requests_label():
+    assert WHAT_WAS_SENT["content"] == f"shown.change: 79K4LU\n{LABELS['request']}: Anna"
+
+
+@pytest.mark.parametrize(
+    "named, row",
+    [
+        ("naming no turn", {**WHAT_WAS_SENT, "turn": None}),
+        ("naming an event", {**WHAT_WAS_SENT, "event_type": "booking.TripChangeRequested",
+                             "event_id": "event-1"}),
+        ("quoting a source of no record", {**WHAT_WAS_SENT, "parts": [
+            {"text": "Anna", "quoted_from": "the_model"}]}),
+    ],
+    ids=lambda each: each if isinstance(each, str) else "",
+)  # fmt: skip
+def test_a_record_of_what_was_sent_names_its_turn_and_no_event(named, row):
+    with pytest.raises(ValidationError):
+        Message.model_validate(row)
 
 
 def test_a_row_with_no_kind_is_refused():

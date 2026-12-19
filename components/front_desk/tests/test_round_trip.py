@@ -18,6 +18,7 @@ tool's name or one of the view's own; and the window opens on a message of the c
 import json
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
+from typing import get_args
 
 import scripted
 from agentic_eda.memory_state_view import InMemoryStateView
@@ -25,6 +26,7 @@ from conftest import ANNA
 from facts import TRIP_ID, option, proposal_ready, suggestion, moved, the_picks, trip_created
 from front_desk import adapter, agent, history, model
 from front_desk.customer import SEEDED
+from front_desk.messages import RecordType
 from litellm.litellm_core_utils.prompt_templates.factory import anthropic_messages_pt
 from litellm.llms.ollama.chat.transformation import OllamaChatConfig
 from scripted import call
@@ -93,6 +95,7 @@ async def generated_log(talking, trips) -> None:
         responding(
             call(
                 "request_trip",
+                budgets=[],
                 parties=[{"name": "Anna", "adults": 1, "children": []}],
                 stays=[
                     {
@@ -100,6 +103,7 @@ async def generated_log(talking, trips) -> None:
                         "city": "LIS",
                         "check_in": "2027-03-10",
                         "check_out": "2027-03-14",
+                        "rooms": 1,
                     }
                 ],  # fmt: skip
             ),
@@ -242,8 +246,7 @@ async def test_every_turns_history_is_valid_on_the_three_routes(talking, trips, 
                 for step in each["steps"] for made in step["calls"]
                 if made.get("replaced_by") is not None]  # fmt: skip
     assert [made["name"] for made in replaced] == ["change_trip", "propose_selection"]
-    assert types == {"fact_received", "choice_awaiting", "choice_sent", "choice_ended",
-                     "turn_failed"}  # fmt: skip
+    assert types == set(get_args(RecordType))
     for said, view in await every_turns_view(talking):
         assert_valid_on_three_routes(await sent_for(view, monkeypatch), said)
 

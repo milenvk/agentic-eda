@@ -152,14 +152,15 @@ def told(fact: dict) -> dict:
 
 def words(received: dict, what: str) -> dict:
     """The `ChatFrontDeskSent` of a turn's `agent` entry, the model's words, waited for. A turn
-    publishes its records before it, so they are published by then."""
+    publishes its records of a choice before it, so they are published by then, and its records
+    of what was sent after it."""
     sent = event_types.CHAT_FRONT_DESK_SENT
     return one(sent, what, causationid=received["id"], data={"kind": "agent"})
 
 
 def entries(received: dict) -> list[dict]:
-    """Every `ChatFrontDeskSent` of a turn, in the order published: its records, then its
-    words."""
+    """Every `ChatFrontDeskSent` of a turn, in the order published: its records of a choice, its
+    words, then its records of what was sent."""
     return events(event_types.CHAT_FRONT_DESK_SENT, causationid=received["id"])
 
 

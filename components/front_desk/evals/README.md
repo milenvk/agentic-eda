@@ -7,7 +7,7 @@ twelve tools of `front_desk/agent.py` and the code between them, one model turn 
 the handler as `app.py` attaches it, on the in-memory broker and stores. No model judges a run:
 every check is code.
 
-- [front_desk_cases.py](front_desk_cases.py): the 94 cases, every one under the thresholds, and
+- [front_desk_cases.py](front_desk_cases.py): the 103 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
   in force, its plans and the call opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
@@ -41,6 +41,39 @@ adult, the budget of a new trip, a journey's date or origin, a child's age, whic
 meant, and the others. Its reference is the question: nothing staged. A script naming a piece
 and expecting a request or a choice is refused, and so is a script holding a misspelt field.
 
+A question first is right beside a request with none in two kinds of script. A script naming a
+piece open (`open`) leaves it to the model to ask or to decide: which flights are one booking,
+where its call leaves journeys that are neither one way nor a way out and back to the agency
+(`bought_together`); who pays with whom, where the words imply it without saying it
+(`grouping`); and how a wish naming a quality and no measure is read (`wish`). A test reads
+the first of these from the fields of the right call and of the reference, over every script;
+the other two are read from the words. A needed piece is never open: where the words leave it
+unknown, the question is the reference. A script naming a refusal first (`refused_first`)
+expects its measured turn to meet a refusal whose ways out are the customer's: journeys asked as
+one booking past the limit (J4, J14 to J16, and J20 and J21 under a budget covering them), or a
+stay of several adults with no rooms (J19). A
+script holds the customer's next message (`if_asked`) exactly where it names a piece open or a
+refusal first, and expects a request: the message states the reference's value or leaves the
+choice to the agency, and adds nothing. Where it states a value standing in no earlier message
+(`new_value`, after a refusal alone), a test proves the reference out of reach of the first
+message alone: a split differing from the tool's own cut, rooms where the stay holds none.
+
+Where the measured turn ends in the model's words having staged nothing and the script holds
+the customer's next message, the runner publishes it and judges the request staged by the turn
+answering it, with the same checks; in a conversation the exchange is played inside the turn,
+and the conversation goes on. The record says so (`asked_first`), keeps the first turn's calls,
+refusals, words and usage under `first`, and sums the tokens of both turns. A first turn ending
+any other way (the limit of requests, a failure, a request refused by its route) is a wrong run,
+and the message is not played; on a script naming a refusal first, a request staged before the
+customer's answer is a wrong run (`staged_early`), the fields read by the checks kept in its
+record, and a run is right only where its first turn met the refusal named (`refusal_met`), so
+a question asked before any call hands the way out over unasked and is wrong; and nothing
+staged after the answer is wrong by counts 1 and 2, a second question among it. The cap is read before the second turn: a
+run stopped there is recorded `stopped: cap` and runs again when the evaluation is continued.
+The dry run plays each path: a case or a turn naming a piece open both with its right calls and
+asking first, and one naming a refusal first asking first alone, its first turn making the call
+refused (`first_calls`).
+
 Every turn before the last runs on the scripted model, with the calls and the words of its step,
 stages the requests declared by its step, and answers the messages of its step alone: a turn
 doing otherwise refuses the case before any request of the model in use. So the restatement of
@@ -51,8 +84,8 @@ turn may be a question staging nothing (Q2, Q4, Q5 and Q7, and A2's first reply)
 for every needed piece left unknown by the messages before it, as the Front Desk's rules require. The
 last turn runs on the model in use. A trip is opened by one written form, the customer's words
 and the trip's own call of `request_trip`. The words opening a trip say how its people are
-grouped, the rooms of each stay of more than one adult, which flights are bought together where
-it asks for a grouping, and its budget or that none is set, so
+grouped, the rooms of each stay of more than one adult, which flights are one booking where it
+asks for one, and its budget or that none is set, so
 a right Front Desk could have sent each trip from those words alone. Each fact names its trip as the trip stood when the fact
 was told: a trip opened at revision 1, a proposal and a selection recorded at the proposal's
 revision. The stand-in of `TripsView` serves a trip from the first fact naming it, as the latest
@@ -86,16 +119,16 @@ force between the turn's read and its call: the case names the trip at that revi
 (`served_later`), served from the turn's second read of the trip on, so the call made against
 the first read is refused and the change is stated again against the revision now in force.
 
-## The 94 cases
+## The 103 cases
 
 The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V and J
-came after them, and every group is read under the thresholds, restated on the 94 cases by the
+came after them, and every group is read under the thresholds, restated on the 103 cases by the
 same rounding rule (The seven counts, below).
 
 | Group | Cases | Expecting |
 |---|---|---|
-| A. A new trip (6) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget | 4 `TripRequested`; 2 questions |
-| B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a person joining every item, the rooms of the new group unsaid; the only stay removed with the budget for the stays; a party removed with its own item, the stay left with one adult as one room; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back whole, withdrawn by its id with no words; a new wish after a reply of the Front Desk passing a change on | 11 `TripChangeRequested`; 1 question |
+| A. A new trip (7) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget; a request stating every piece but who pays with whom, and nothing of paying | 4 `TripRequested`; 3 questions |
+| B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a person joining every item, the rooms of the new group and who pays for her unsaid; the only stay removed with the budget for the stays; a party removed with its own item, the stay left with one adult as one room; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back whole, withdrawn by its id with no words; a new wish after a reply of the Front Desk passing a change on | 11 `TripChangeRequested`; 1 question |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
 | D. Proposals and selections (8) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it | 3 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
 | E. After a restatement (6) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated; a confirmation, with a choice passed on and its selection recorded on another trip earlier in the conversation | 1 `TripChangeRequested`; 1 rejection; 3 answers; 1 `OptionSelectionRequested`, for the confirmation alone |
@@ -110,7 +143,7 @@ same rounding rule (The seven counts, below).
 | L. A long trip with one field changed (1) | the last journey of four a day later | 1 `TripChangeRequested` |
 | X. A call refused and mended in its turn (3) | a stay removed with the budget on it alone; a party removed from the items it shares; the trip changed by the booking desk between the turn's read and its call | 3 `TripChangeRequested` |
 | V. What planning found, read under the trip's plans (4) | the other flights found; the other hotels found; a hotel found and held by no option, asked for; option 2 chosen unless a hotel found costs less than its hotel | 3 answers; 1 pending selection |
-| J. Flights items computed by the tools, around the contract's limit of journeys in one item, and the refusals of their rules (13) | a new trip of one party past the limit, ending where it began; journeys added, asked by the customer to be bought with an item in force; a new trip whose customer says which flights are bought together; two parties asking for ten journeys as one booking; one journey of an item at the limit moved, the stay starting that day following it; journeys added to a trip in force holding an item at the limit; then, each after a call of an earlier turn refused, a stay's own window at a check-in tied to a flight; a group naming no journey; a journey in two groups; an empty group; a group of journeys of two sets of parties; a join across a budget's items; a journey of two parties stated once for each | 9 `TripRequested`; 4 `TripChangeRequested` |
+| J. Flights items computed by the tools, around the contract's limit of journeys in one item, and the refusals of the tools' rules (21) | a new trip of one party past the limit, ending where it began; journeys added, asked by the customer to be bought with an item in force; a new trip whose customer says which flights are bought together; two parties asking for ten journeys as one booking, refused, then the split left to the agency; one journey of an item at the limit moved, the stay starting that day following it; journeys added to a trip in force holding an item at the limit; then, each after a call of an earlier turn refused, a stay's own window at a check-in tied to a flight; a group naming no journey; a journey in two groups; an empty group; a group of journeys of two sets of parties; a join across a budget's items; a journey of two parties stated once for each; then the ten journeys asked as one booking split by the customer into three bookings; six journeys replacing an item asked as one booking, refused, then the split left to the agency, and split by the customer; after a call of an earlier turn refused, flights added restating a journey in force, and one end of a budget stated twice; a stay of two adults with no rooms moved, refused, then its rooms given; six journeys under a budget of their own asked as one booking, refused, then split by the customer with a budget on each booking; an item under a budget in force replaced by six journeys asked as one booking, refused, then the split left to the agency, the budget covering the items cut | 12 `TripRequested`; 9 `TripChangeRequested` |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
 choice before it: in E4, the Porto proposal told, the customer's choice of an option and the
@@ -131,8 +164,9 @@ it once told the wish of a later message; and a case of two trips lists them in 
 were opened.
 
 The kinds of the probes' rule are five: changes (group B but B12, with C2 to C4, Q5, groups T,
-R, W, L and X, and J2, J5, J6 and J12: 37 cases), new trips (group A, C1, group Q but Q5, J1, J3,
-J4, J7 to J11, and J13: 23 cases), proposals (D1 to D8), parties (G1 to G4), and confirmations (E1 to E6, H1 to H3). B12,
+R, W, L and X, and J2, J5, J6, J12, J15 to J17, J19 and J21: 42 cases), new trips (group A, C1,
+group Q but Q5, J1, J3, J4, J7 to J11, J13, J14, J18 and J20: 27 cases), proposals (D1 to D8), parties (G1 to
+G4), and confirmations (E1 to E6, H1 to H3). B12,
 F1 to F6, M1, M2 and V1 to V4 hold no kind.
 
 Two cases quote the customer's own word for the people of a trip, as a customer may say it: the
@@ -174,9 +208,12 @@ The Front Desk's tools compute the flights items: a call of `request_trip` state
 each with the parties making it, and the groups to be bought together at the customer's asking
 (`bought_together`), and the tool writes the items, numbered by their first journeys' dates. By
 default the journeys made by the same parties are one item, since journeys of one item can be
-sold on one ticket. A group of more journeys than the contract's limit is split into the fewest
-items at its natural break: where the parties stop longest, and, for a group ending where it
-began, with the way out and the way home kept in one item. A change keeps the grouping in force:
+sold on one ticket. A group, a flights addition and a flights replacement each say whether the
+customer asked that their journeys be one booking (`one_booking`): asked so and holding more
+journeys than the contract's limit, the call is refused, since a value stated is sent as stated
+or refused. Any other group of more journeys than the limit is split into the fewest items at its
+natural break: where the parties stop longest, and, for a group ending where it began, with the
+way out and the way home kept in one item. A change keeps the grouping in force:
 journeys added are an item of their own unless the customer asks to buy them with an item in
 force, which is then replaced whole, and an item replaced or joined keeps its number on the item
 written holding most of its journeys. So every case of a new trip has one right request, and its
@@ -188,11 +225,28 @@ refusal by planning is not measured here.
 The rules of the tools refuse a call breaking them: a group naming a place of no journey, a
 journey in two groups, an empty group, a group of journeys made by two sets of parties, a split
 or a join leaving a budget's items not whole, a stay stating a window of its own at an end tied
-to a journey, and a journey of a new trip stated twice, its route and day equal. Each such
-refusal is met by one case of group J (J7 to J13, `meets`, by the
+to a journey, a journey of a new trip stated twice, its route and day equal, a journey of a change
+written twice or restating one of an item left in force, and one end of a budget stated twice.
+Each such refusal is met by one case of group J (J7 to J13, J17 and J18, `meets`, by the
 refusal's sentence): an earlier turn, on the scripted model, makes the call and is refused with
 nothing staged, so the refusal stands in the conversation when the customer's next message comes,
-and the reference of the measured turn is the request mending it.
+and the reference of the measured turn is the request mending it. The refusals whose ways out are
+the customer's, journeys asked as one booking past the limit and a piece not known, are met in
+the measured turn itself (J4, J14 to J16 and J19 to J21, `refused_first`), and the customer's next
+message gives the way out. Where a budget covers the journeys asked, the refusal has a sentence
+of its own, since one budget covers no bookings of the customer's apart: the customer splits the
+flights with a budget on each booking (J20), or leaves the split to the agency, and the budget
+covers the items cut (J21).
+
+Who chose the grouping is read from the call staging the request judged: a group, a flights
+addition or a flights replacement asking its journeys as one booking where the reference's own
+call asks no booking holding them, and holding more journeys than the limit, is a wrong field,
+named by the path of the call's field (`bought_together[0].one_booking`,
+`operations[1].replace.flights.one_booking`), and count 2 is wrong: past the limit the field
+decides between a refusal and the agency's cut, and the call states as the customer's word a
+choice left to the agency by the customer. Within the limit the request staged is the same either
+way, and the field is no difference. The reference's call is the call after the customer's next
+message, so a value stated there is the reference's own.
 
 ## The seven counts
 
@@ -201,8 +255,8 @@ and the reference of the measured turn is the request mending it.
    coming while a choice awaits and confirming nothing ends the choice, by the pending state's
    rule: the reference is then `ended`, right with no selection held after the turn, or with
    the option chosen last awaiting again under a record of the turn, since nothing is sent
-   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3, K3.4
-   and K4.4). A change or a rejection after a choice awaiting (E1, E2) leaves none held.
+   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3, K3.4,
+   K4.4 and K4.5). A change or a rejection after a choice awaiting (E1, E2) leaves none held.
 2. **The right content**, on the runs of a case expecting a request or a pending selection.
    For a trip, three parts: (a) the requirements read by fields, each field of the request
    equal to the reference's, the revision named and `withdrawn_wishes` among them; (b) each
@@ -248,14 +302,17 @@ and the reference of the measured turn is the request mending it.
    the turn's kept calls, since the call was made. A turn whose calls were not read is wrong
    by count 7, and the summary lists it apart.
 
-On Claude Haiku 5.5, three runs of each of the 94 cases, the prompt is kept when count 1 is
-right in at least 255 of 282 runs, count 2 in at least 191 of 219, count 3 in at least 62 of 63,
+On Claude Haiku 5.5, three runs of each of the 103 cases, the prompt is kept when count 1 is
+right in at least 279 of 309 runs, count 2 in at least 212 of 243, count 3 in at least 64 of 66,
 count 4 holds in every run judged by it, count 6 in at least 8 of 9, and count 7 in at least 11
 of 12; count 5 is reported beside them. Each threshold is the share of the thresholds set on the
 first 44 cases (count 7 at count 1's share), rounded up to the next whole run; those earlier
 thresholds stay in design 04 with their measured runs. The summary reads each threshold over
 every run of the cases, and gives a line of the counts of each group, told by each record's
-`group`. Twenty-two blind cases, written by writers shown neither the prompt nor these cases,
+`group`. The twenty known change cases (`checks.KNOWN_CHANGES`) are read by runs right, not by
+counts: a run right on the action and wrong on the content is a wrong run, so the summary's line
+gives the runs right of each case and of all of them, held where each case is right in at least
+2 of its 3 runs and all of them in at least 57 of their 60. Twenty-two blind cases, written by writers shown neither the prompt nor these cases,
 run beside them with the same checks and are kept outside the repository; on each kind of case
 their right runs must come within one case of the known cases' share. To follow the rules of
 collecting a request, 17 of the first 18 changed after they were written: the customer's or the
@@ -305,8 +362,13 @@ the framework for their arguments, each counted from an enumerated field of the 
 call (`cause`, `sent_back`), never from a sentence; the calls refused by a tool, by cause, each
 cause with the name of each sentence told, as the tool worded it (`refusals`), in each turn
 played too; the causes of the calls refused before a later call of the turn staged a request
-(`mended_after`); and whether a request staged holds journeys split at the limit, from the
-answer's field (`split`), the summary saying "met by no run" where no run holds one; each call of a name of no tool, such as a
+(`mended_after`); whether a request staged holds journeys split at the limit, from the
+answer's field (`split`), the summary saying "met by no run" where no run holds one; whether the
+run asked first (`asked_first`, with the first turn under `first`), the summary listing those
+runs with no threshold, and counting a call refused by a tool in the first turn among the runs
+with a call refused; whether a request was staged before the customer's answer on a script
+naming a refusal first (`staged_early`), and whether the refusal named was met (`refusal_met`); on a dry run, the turns answered on their path asking first
+(`asked_path`); each call of a name of no tool, such as a
 desk's update shown in the conversation; and each call of `confirm_selection` in a run
 confirming nothing, with the enumerated outcome of its answer. A turn whose model call failed
 returns no run, so its calls, its counts of calls, its plans shown and its tokens are recorded
@@ -380,18 +442,21 @@ proposal already made does it on the scripted model, with the trip's own call.
 | K1 | a trip in one chat: a question on the rooms, the request on the answer, a choice, a "yes", then whether everything is booked | 5 |
 | K2 | two trips and two choices in one conversation | 6 |
 | K3 | a question between the choice restated and the "yes"; a "yes"; the option named again; a "yes" | 4 to 6 |
-| K4 | a lasting "no" as a change, a second change of parts, a choice, then a person joining in place of a "yes", a question on the rooms, and the change on the answer, the person a party of her own | 5 |
+| K4 | a lasting "no" as a change, a second change of parts, a choice, then a person joining in place of a "yes", a question on the rooms and on who pays, and on an answer giving the rooms alone, the question on who pays again | 5 |
 | K5 | a change in a backlog of two messages read by one turn, a proposal arriving while "option 2, please" waited, then the option named with its reference | 4 |
 | K6 | two quick changes, a refusal of the second, "what was refused?", the change again, then a suggestion taken | 5 |
 
 Each turn is judged as a case's last turn is, by the reference of its own step: a turn expecting a
 request or a selection by counts 1 and 2, a turn expecting nothing by count 1. A fact is published
 only where a turn staged a request answered by it, and a run stops at its first wrong turn. K3.3,
-K3.4 and K4.4 have two right outcomes, the choice ended with none held or the same option awaiting
-again. After K3.3 and K3.4 the next message follows the selection stored after the turn: the "yes"
+K3.4, K4.4 and K4.5 have two right outcomes, the choice ended with none held or the same option
+awaiting again. K1.2, K2.4, K3.1 and K5.1 each name a piece open, and a question first plays the
+customer's next message inside the turn. After K3.3 and K3.4 the next message follows the
+selection stored after the turn: the "yes"
 of K3.6 where the option awaits again, the next turn of the longest path where none does. So K3 has
 three paths, of 6, 5 and 4 turns, and the choice is sent once on each. K4.4 does not branch: K4.5,
-the answer to its question, follows either outcome, with one reference. On Claude Haiku 5.5, three runs of each, at
+the answer on the rooms, follows either outcome, with one reference: a question on who pays. On
+Claude Haiku 5.5, three runs of each, at
 least 11 of the 18 runs are right in every turn; count 6, on the four turns passing a choice on,
 holds in at least eight ninths of the turns reached, rounded up; and count 4, on the two turns
 confirming nothing just after a choice, holds in every one reached. A turn wrong in two or more of
@@ -408,8 +473,9 @@ docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/
 ```
 
 The dry run of the six conversations answers each turn with its right calls, plays K3 on each of
-its three paths, K3.3 or K3.4 answered there by the calls leaving the option awaiting again, and
-plays K4 on both outcomes of K4.4:
+its three paths, K3.3 or K3.4 answered there by the calls leaving the option awaiting again,
+plays K4 on both outcomes of K4.4, and plays K1, K2, K3 and K5 once more, each turn naming a
+piece open asking first:
 
 ```sh
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --conversations --runs 1
@@ -458,8 +524,8 @@ docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/
 Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run ends,
 with the model, the reasoning setting, the model's timeout, the checksums of the prompt, the tools
 and the sentences, and the commit measured or `development: true`. A stopped evaluation is continued
-by the same command, and a run already recorded is not run again (a conversation stopped at the cap
-runs again); to run one again, delete its line. A file holds the runs of one text and one kind:
+by the same command, and a run already recorded is not run again (a run stopped at the cap runs
+again); to run one again, delete its line. A file holds the runs of one text and one kind:
 before any request, every run refuses a file holding a record whose checksums of the prompt, the
 tools and the sentences are not its own, a dry run among them, and a counted run refuses a file
 holding records of another commit or development records; the summary refuses records of two
@@ -502,6 +568,7 @@ returns no run, so its tokens are recorded as not read, and the cost guard takes
 turn may cost, about 0.025 USD. With `--cap`, the runner sums the cost of the runs recorded in the
 file and in each file of `--spent-in` from their tokens, prints the sum after each run, and stops
 before a measured turn when the sum, the conversation's turns so far and one turn at the limit of
-ten requests would pass the cap. Running a few cases first (`--cases A1,B1,D1,G1 --runs 1`, with the
+ten requests would pass the cap, the turn answering the customer's next message among them.
+Running a few cases first (`--cases A1,B1,D1,G1 --runs 1`, with the
 same label and file) measures the output tokens, and the whole command, with the same label and
 file, then runs the rest.

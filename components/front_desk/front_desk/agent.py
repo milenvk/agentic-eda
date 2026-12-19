@@ -72,12 +72,15 @@ A turn makes at most ten model requests. A tool's retries are allowed up to the 
 so the limit of requests ends a turn gone wrong, and the turn's code answers it.
 
 No code reads the model's words: a tool takes the model's words as fields, passes them on or
-quotes them as given, and decides nothing from them. Code writes no line for a request: the
-turn's `agent` entry holds the fields of each request staged by a staging tool, and the channel
-marks it from them. A staging tool answers in fields (`answered`): the desk, the request, the
-reference, the request's typed content, what this call staged, each part of the call not sent,
-and what the desk answers with; never the call's reason, the customer's words about wishes, a
-summary written by the model, or a suggestion's label. The model tells the customer from them.
+quotes them as given, and decides nothing from them. The turn's `agent` entry holds the fields of
+each request staged by a staging tool, and the channel marks it from them. A staging tool answers
+in fields (`answered`): the desk, the request, the reference, the request's typed content, what
+this call staged, each part of the call not sent, and what the desk answers with; never the
+call's reason, the customer's words about wishes, a summary written by the model, or a
+suggestion's label. The content names each value code filled (a stay given one room, flights cut
+at the limit, a budget's coverage following its journeys), so it reads apart from a value stated.
+Each staging tool stages its request with that content, and the turn's code writes from it the
+record of what was sent for a new trip and a change (`shown.py`), after the model's words.
 """
 
 import logging
@@ -213,19 +216,22 @@ class Turn:
         content: dict | None = None,
         scope: parts.Scope | None = None,
     ) -> None:
-        """A request staged by a tool, with its kind as the tool states it. A request for a trip
-        (`TripRequest`) is staged with the call staging it and its content, a change with its
-        scope too, and no other request with a scope. It is staged by the rule of one request a
-        trip, held here alone: as the trip's first, it is added; after a change, a change takes
-        its place, and the earlier change's call is replaced by its own; and where `AFTER` says
-        nothing is staged, it raises."""
+        """A request staged by a tool, with its kind as the tool states it. A request of a
+        staging tool is staged with its content, as the tool answers it, and the selection's
+        request with none. A request for a trip (`TripRequest`) is staged with the call staging
+        it too, a change with its scope, and no other request with a scope. It is staged by the
+        rule of one request a trip, held here alone: as the trip's first, it is added; after a
+        change, a change takes its place, and the earlier change's call is replaced by its own;
+        and where `AFTER` says nothing is staged, it raises."""
         if (scope is None) == (kind == "trip_change"):
             raise TypeError(f"a trip_change is staged with its scope, and a {kind} with none")
+        if (content is None) != (kind == "choice"):
+            raise TypeError(f"a request of a staging tool is staged with its content: {kind}")
         if kind not in typing.get_args(TripRequest):
-            self.staged.append(Staged(request, kind))
+            self.staged.append(Staged(request, kind, content))
             return
-        if call is None or content is None:
-            raise TypeError(f"a {kind} is staged with the call staging it and its content")
+        if call is None:
+            raise TypeError(f"a {kind} is staged with the call staging it")
         claimed = self.claim(request.trip_id, kind)
         if claimed == "nothing":
             earlier = self.for_trip[request.trip_id].kind
@@ -233,10 +239,10 @@ class Turn:
         if claimed == "replaced":
             earlier = self.for_trip[request.trip_id]
             (place,) = [n for n, each in enumerate(self.staged) if each.request is earlier.request]
-            self.staged[place] = Staged(request, kind)
+            self.staged[place] = Staged(request, kind, content)
             self.replaced[earlier.call] = call
         else:
-            self.staged.append(Staged(request, kind))
+            self.staged.append(Staged(request, kind, content))
         self.for_trip[request.trip_id] = ForTrip(request, kind, call, content, scope)
 
     def generated(self, name: str) -> str:
@@ -251,10 +257,12 @@ class Turn:
 class Staged:
     """A request staged by a tool, with its kind as the staging tool states it: the kind of
     the `sent` item and of the tool's answer, or `choice` for the selection's request, told by
-    its record."""
+    its record; and the content of a staging tool's answer, read by the record of what was sent
+    (`shown.py`), none for the selection's request."""
 
     request: EventContract
     kind: "RequestSent | Literal['choice']"
+    content: dict | None = None
 
 
 @dataclass
@@ -454,8 +462,8 @@ async def get_trip(ctx: RunContext[Turn], trip_reference: str, include_plans: bo
     with its name and its people; each flights item and each stay under its number, naming its
     parties by their numbers; each budget under what it covers; and each wish under its id, with
     the numbers of the parties asking it and where it applies. A party's name stands on the
-    party alone. A part shown, less its first key, is the `with` of its replacement. The answer
-    also holds the proposals with their options, and the open question; a suggestion is shown
+    party alone. A part shown, less its first key, is the `with` of its replacement; a flights
+    replacement states one_booking beside `with`, never in it. The answer also holds the proposals with their options, and the open question; a suggestion is shown
     by its number, its label and its summary, and is taken by its number.
 
     Args:
@@ -568,8 +576,9 @@ async def request_inspiration(
         preferences=preferences,
         budget_usd=budget_usd,
     )
-    turn.stage(request, "ideas")
-    return answered(request, {"origin": request.origin, "budget_usd": budget_usd}, "ideas")
+    content = {"origin": request.origin, "budget_usd": budget_usd}
+    turn.stage(request, "ideas", content=content)
+    return answered(request, content, "ideas")
 
 
 @tools.tool(sequential=True)
@@ -603,9 +612,9 @@ async def request_support(
         summary=summary,
         details=details,
     )
-    turn.stage(request, "help")
-    trip = None if trip_id is None else reference.trip_reference(trip_id)
-    return answered(request, {"trip": trip}, "help")
+    content = {"trip": None if trip_id is None else reference.trip_reference(trip_id)}
+    turn.stage(request, "help", content=content)
+    return answered(request, content, "help")
 
 
 @dataclass
@@ -710,6 +719,9 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
     restating the option beside your words, and the choice passes on only with the customer's
     yes to it, in a later message written after that record. An option's notes inform the
     choice and never block it, so an option trading something away is chosen like any other.
+    A choice resting on what planning found for the trip is set only after get_trip with
+    include_plans has answered in this turn: only that read says which option the customer's
+    words pick, and an option set before it is a guess, restated to the customer as their choice.
     The answer names the option set and any choice it replaced; a refused call still ends a
     choice awaiting from an earlier turn, and names it under `left`.
 
@@ -838,20 +850,27 @@ async def request_trip(
     journeys: list[JourneyStated] = [],
     bought_together: list[FlightsGroup] = [],
     stays: list[StayStated] = [],
-    budgets: list[BudgetStated] = [],
+    *,
+    budgets: list[BudgetStated] | None,
     wishes: str | None = None,
     written_by: str | None = None,
 ) -> dict:
     """Open a new trip, stated whole in one call, so that the booking desk opens it once. The
-    desk plans the trip from these pieces alone, so each is known before the call: who comes
-    (each party's adults, each child's age at the end of the trip, and whether an infant under
-    2 is held on a lap or has a seat); how they are grouped into parties, known where the
-    customer's words or the rules of parties settle it and asked only where they do not; each
-    journey's origin, destination and date, and whether the people come back, and from where;
-    each stay's city, check-in, check-out and rooms; and a budget, or the customer's word that
-    there is none, which is an answer, the call then stating no budget. The tool numbers the
-    parties and the items; the booking desk's answer, the trip opened or the reason of a
-    refusal, arrives in a later message.
+    desk plans the trip from these pieces alone, so each is known before the trip is passed on:
+    who comes (each party's adults, each child's age at the end of the trip, and whether an
+    infant under 2 is held on a lap or has a seat); how they are grouped into parties, known
+    where the customer's words or the rules of parties settle it and asked only where they do
+    not; each journey's origin, destination and date, and whether the people come back, and
+    from where; each stay's city, check-in, check-out and rooms; and a budget, or the
+    customer's word that there is none, which is an answer, the call then stating no budget. A
+    piece not known (a stay's rooms, a child's age, a currency, whether there is a budget) is
+    stated as null, never guessed: the call is then refused, naming every such piece, and
+    passes nothing on. The tool numbers the parties and the items; the booking desk's answer,
+    the trip opened or the reason of a refusal, arrives in a later message. The answer names
+    what the tool filled: each group it cut into bookings at the agency's limit
+    (`split_at_limit`), and each stay it gave one room, since one adult stays (`rooms_filled`).
+    The agency's system shows the customer the trip as sent, under your reply, so the reply need
+    not restate it.
 
     Args:
         parties: Every party of the trip, with its name, its adults, its children's ages and
@@ -862,23 +881,28 @@ async def request_trip(
             numbers them. Empty for none.
         bought_together: Which flights are bought together is the customer's where their words
             say it, and the tool groups the rest: state a group only where the words say which
-            flights are bought together or apart, or price some flights alone. Each group is
-            bought as items of its own, and its budget covers all of them together. An item's
-            parties make every journey of it, so a group holds the journeys of one set of
-            parties alone: flights of one party are never bought with flights shared with
-            another party. Where the words ask for that, tell the customer that it cannot be
-            done, and never state a shared journey again for one party to group it. Empty
-            otherwise.
+            flights are bought together or apart, or price some flights alone. A group asked
+            as one booking (one_booking true) is one item, and the call is refused where it
+            holds more journeys than one booking takes; any other group is cut into items by
+            the tool. Flights
+            asked to be bought separately are each a group of their own. A group's budget
+            covers every item written from it, together. An item's parties make every journey
+            of it, so a group holds the journeys of one set of parties alone: flights of one
+            party are never bought with flights shared with another party. Where the words ask
+            for that, tell the customer that it cannot be done, and never state a shared
+            journey again for one party to group it. Empty otherwise.
         stays: Each stay, with the names of its parties, the city, the check-in and check-out
-            dates, the number of rooms for the stay (null states none), and optionally the price
-            range of that item alone. Only an end tied to no journey takes a window of its own,
-            where the customer's words give one. Empty for none.
+            dates, the number of rooms for the stay (null where not known; where one adult
+            stays, the tool gives the stay one room), and optionally the price range of that
+            item alone. Only an end tied to no journey takes a window
+            of its own, where the customer's words give one. Empty for none.
         budgets: Each budget for the whole trip, for the flights or for the stays; a budget
-            naming no object covers the whole trip (`everything`). Empty for none. A budget on
-            every flight of the trip is the flights' budget, stated here once; a budget on
-            some flights alone is stated on their group in bought_together, and one on a stay
-            alone on that stay. The same flights never carry both a flights' budget and a
-            group's.
+            naming no object covers the whole trip (`everything`). Null where the words have
+            not said whether there is a budget, a budget on a group or a stay answering that
+            too; empty for the customer's word that there is none. A budget on every flight of the
+            trip is the flights' budget, stated here once; a budget on some flights alone is
+            stated on their group in bought_together, and one on a stay alone on that stay. The
+            same flights never carry both a flights' budget and a group's.
         wishes: The customer's words about wishes, every wish of the conversation, as said,
             with no format, no rewording and nothing else: the booking desk reads the
             customer's own words, so a rewording would lose or add a wish. In a change, each
@@ -905,12 +929,22 @@ async def request_trip(
         preferences=words_of(wishes),
         written_by=writer,
     )
-    turn.stage(request, "new_trip")
-    content = requirements.shown(stated)
-    content["split_at_limit"] = made.split_at_limit
-    content["wishes_attached"] = bool(request.preferences)
-    content["written_by"] = None if writer is None else stated.parties[writer - 1].name
+    content = new_trip_content(request, made)
+    turn.stage(request, "new_trip", content=content)
     return answered(request, content, "new_trip")
+
+
+def new_trip_content(request: TripRequested, made: requirements.Opened) -> dict:
+    """A new trip's typed content, computed from the request staged as a change's is: the trip
+    in the form shown, what code filled (each group split at the limit, each stay given one
+    room), whether words about wishes were attached, and the name of the party writing."""
+    content = requirements.shown(request)
+    content["split_at_limit"] = made.split_at_limit
+    content["rooms_filled"] = made.rooms_filled
+    content["wishes_attached"] = bool(request.preferences)
+    names = {party.party: party.name for party in request.parties}
+    content["written_by"] = None if request.written_by is None else names[request.written_by]
+    return content
 
 
 @tools.tool(sequential=True)
@@ -923,18 +957,26 @@ async def change_trip(
 ) -> dict:
     """Pass a change of one trip in force on to the booking desk, as operations over whole
     parts. A part in force is named as get_trip shows it: a party or an item by its number, a
-    budget by what it covers. The journeys of one flights addition, or of one
-    flights replacement, are bought together: the tool orders them by date, cuts them into
-    items where they pass the agency's most journeys of one item, and numbers the items it
-    writes. A budget on items in force follows their journeys. A split or a join passes where
-    the same call leaves every budget's items whole, so one call may remove a budget on items
-    and join or split the flights items under it, where the messages answered ask for the
-    regrouping over that budget; where they do not say whether the budget goes or the flights
-    stay apart, ask. A budget removed so is told to the customer as removed, to be stated again
-    on the item it should cover. The answer
-    holds the difference between the trip in force
-    and what the booking desk receives (`added`, `replaced` with `was` and `now`, `removed`,
-    `no_difference`) and `party_names`, every party of the trip by number and name.
+    budget by what it covers. The tool orders the journeys of each flights addition and each
+    flights replacement by date. Those asked as one booking (one_booking true) are one item, and
+    the call is refused where they hold more journeys than one booking takes; the others are cut
+    into items by the tool, which numbers the items it writes. Journeys asked to be bought
+    separately are each an operation of their own. A journey written twice by the call, or equal
+    to one of an item the call leaves in force, is refused. A piece not known (a stay's rooms, a
+    child's age, a currency) is stated as null, never guessed: the call is then refused, naming
+    every such piece; a stay added or replaced with rooms null where one adult stays is given
+    one room. A budget on items in force follows their journeys. A split or a join passes where the same
+    call leaves every budget's items whole, so one call may remove a budget on items and join
+    or split the flights items under it, where the messages answered ask for the regrouping
+    over that budget; where they do not say whether the budget goes or the flights stay apart,
+    ask. A budget removed so is told to the customer as removed, to be stated again on the item
+    it should cover. The answer holds the difference between the trip in force and what the
+    booking desk receives (`added`, `replaced` with `was` and `now`, `removed`,
+    `no_difference`), `party_names`, every party of the trip by number and name, and what the
+    tool filled: each group cut into bookings at the agency's limit (`split_at_limit`), each
+    stay given one room (`rooms_filled`), and each budget on items whose coverage followed its
+    journeys (`coverage_followed`). The agency's system shows the customer the change as sent,
+    under your reply, so the reply need not restate it.
 
     Every part changing for one trip goes in one call, and changes of two trips are two calls:
     a later call for the same trip in the turn corrects the first and never adds to it. It

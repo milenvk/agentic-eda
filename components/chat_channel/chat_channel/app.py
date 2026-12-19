@@ -50,6 +50,7 @@ from travel_agency.events.customer import (
     ChatFrontDeskSent,
     Desk,
     RequestSent,
+    Source,
 )
 
 from . import page
@@ -140,11 +141,12 @@ class Posted(BaseModel):
 
 
 class Part(BaseModel):
-    """One part of a record's text: code's own, or a free text of a desk, named by `quoted_from`,
-    one of the desks of the contracts, each with its label on the page."""
+    """One part of a record's text: code's own, or a free text named by `quoted_from`, one of the
+    sources of the contracts (a desk, or the request, for a party's name in the record of what
+    was sent), each with its label on the page."""
 
     text: str
-    quoted_from: Desk | None = None
+    quoted_from: Source | None = None
 
 
 class SentItem(BaseModel):

@@ -17,7 +17,7 @@ from browser import Page, element
 from chat_channel import app as served
 from chat_channel import page
 from sockets import frames_of
-from travel_agency.events.customer import SENT_TO, Desk
+from travel_agency.events.customer import SENT_TO, Source
 
 SCRIPT = page.PAGE[page.PAGE.index("<script>") :]
 REFERENCE = "QFREML"
@@ -136,10 +136,10 @@ async def test_entries_stand_in_seq_order_whatever_their_arrival_and_a_seq_is_sh
     assert chat.entries() == [agent(seq, f"Message {seq}.") for seq in seqs]
 
 
-@pytest.mark.parametrize("source", get_args(Desk))
-def test_a_part_quoted_from_each_desk_stands_under_the_label_of_its_desk(source):
-    """A source of no label is refused by the channel (`test_app.py`), so the page holds no
-    default label."""
+@pytest.mark.parametrize("source", get_args(Source))
+def test_a_part_quoted_from_each_source_stands_under_the_label_of_its_source(source):
+    """Each desk, and the request, for a party's name in the record of what was sent: a source of
+    no label is refused by the channel (`test_app.py`), so the page holds no default label."""
     chat = Page()
 
     chat.receive(
@@ -265,8 +265,8 @@ def test_the_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert f"const MARKERS = {json.dumps(page.MARKERS)};" in page.PAGE
 
 
-def test_the_labels_of_a_quoted_part_are_one_for_each_desk():
-    assert set(page.SOURCES) == set(get_args(Desk))
+def test_the_labels_of_a_quoted_part_are_one_for_each_source():
+    assert set(page.SOURCES) == set(get_args(Source))
     assert f"const SOURCES = {json.dumps(page.SOURCES)};" in page.PAGE
 
 

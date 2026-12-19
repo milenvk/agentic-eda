@@ -28,7 +28,7 @@ from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.memory_state_view import InMemoryStateView
 from front_desk import agent, history, messages
 from front_desk.history import Call, Response, Result, Results, Said
-from front_desk.messages import Message, RecordType
+from front_desk.messages import Message, Part, RecordType, joined
 
 ANNA, DAVID = 1, 2
 OFFERED = frozenset(
@@ -400,6 +400,26 @@ def test_a_fact_is_its_desks_update_and_a_record_of_no_call_the_agency_systems()
         {"record_type": "turn_failed", "text": "Sorry."},
     ]
     assert shown[-1] == Said("message 6")
+
+
+def test_a_record_of_what_was_sent_is_the_agency_systems_with_each_name_under_the_requests_label():
+    """The record of what was sent, written from no call and standing after the model's words,
+    is the result of the agency's system, its text the parts as joined by code: each party's name
+    after the label of its source, the request."""
+    parts = [Part(text="shown.new_trip:"), Part(text="Anna", quoted_from="request")]
+    sent = record(3, "request_sent", joined(parts), turn=1)
+    sent["parts"] = [part.model_dump() for part in parts]
+    window = [said(1), row(2, "agent", content="Sent.", sent=[], answers=[1], turn=1), sent]
+
+    shown = history.view(window, OFFERED)
+
+    assert shown[-2].calls[0].name == history.AGENCY_SYSTEM
+    (result,) = shown[-1].results
+    assert result.content == {
+        "record_type": "request_sent",
+        "text": f"shown.new_trip:\n{messages.LABELS['request']}: Anna",
+    }
+    assert history.entry(sent)["text"] == result.content["text"]
 
 
 def test_the_history_is_the_log_in_order_the_unanswered_messages_last_with_the_facts_between():

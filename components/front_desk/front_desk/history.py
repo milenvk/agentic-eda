@@ -33,9 +33,9 @@ kind it does not hold, and a record by its type's (`RECORDS_SHOWN`), which does 
 - an `agent` entry is the model's own words;
 - a record of a fact is the result of its desk's update, the desk read from the record's
   `desk`, its argument the fact's event type; any other record not shown in a call (a choice
-  ended by a later entry, a turn failed, or a choice named by no call of the window) is the
-  result of the agency's system (`AGENCY_SYSTEM`), holding the record's `record_type` and its
-  text;
+  ended by a later entry, a turn failed, a record of what was sent, written from no call and
+  standing after the model's words, or a choice named by no call of the window) is the result
+  of the agency's system (`AGENCY_SYSTEM`), holding the record's `record_type` and its text;
 - a call of a name no longer offered, or whose stored arguments are no JSON object, is shown as
   a stub (`NOT_REPLAYED`), since a route may refuse it.
 
@@ -88,6 +88,7 @@ RECORDS_SHOWN = {
     "choice_sent": "system_or_its_call",
     "choice_ended": "system_or_its_call",
     "turn_failed": "system_or_its_call",
+    "request_sent": "system_or_its_call",
 }
 
 # The call standing for a call no route takes again: a name no longer offered, or arguments
