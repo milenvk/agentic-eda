@@ -10,8 +10,13 @@ export KAFKA_NUM_PARTITIONS=2
 
 compose=(docker compose -f compose.integration.yaml)
 
+paused=""  # the replica paused by the last case, while it is paused
+
 finish() {
     status=$?
+    if [ -n "$paused" ]; then
+        docker unpause "$paused" > /dev/null || true
+    fi
     if [ "$status" -ne 0 ]; then
         echo "== the gate failed; the desk's last lines follow"
         "${compose[@]}" logs --no-color --tail 80 transfer-desk || true
@@ -27,18 +32,28 @@ phase() {
     "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
 }
 
-# Wait until a container's log holds a line, or give up after two minutes.
+# Wait until a container's log holds a line, or give up after two minutes. A third argument
+# is a time: only lines logged since then count.
 wait_for() {
     for _ in $(seq 1 60); do
         # grep reads the whole log: leaving at the first match would break the pipe, and
         # `pipefail` would then report the line as missing.
-        if docker logs "$1" 2>&1 | grep "$2" > /dev/null; then
+        if docker logs --since "${3:-0}" "$1" 2>&1 | grep "$2" > /dev/null; then
             return 0
         fi
         sleep 2
     done
     echo "$(docker inspect --format '{{.Name}}' "$1") never logged: $2"
     return 1
+}
+
+# A file left by a phase in the tests' volume.
+left_by_a_phase() {
+    "${compose[@]}" --profile tests run --rm -T tests-integration cat "/state/$1"
+}
+
+now() {
+    date -u +%Y-%m-%dT%H:%M:%SZ
 }
 
 "${compose[@]}" --profile tests build
@@ -65,5 +80,33 @@ phase two_fields
 
 echo "== a stale commit refused and run again, across two replicas"
 phase refused
+
+echo "== a replica paused past its session timeout in an activation, beside the other replica"
+phase before_the_pause
+# The receipt of the transfer's last answer names the replica receiving it, by its host name,
+# which is its container's short id. The replica waits before the answer's commit, and the
+# script pauses it meanwhile.
+to_pause=$(left_by_a_phase paused_replica)
+if ! echo "$replicas" | grep "^$to_pause" > /dev/null; then
+    echo "the answer's receipt names $to_pause, no replica of the Transfer desk"
+    exit 1
+fi
+docker pause "$to_pause"
+paused=$to_pause
+# Past the session timeout, the group gives the paused replica's partitions to the other one,
+# which receives the answer again and commits it: the phase waits for that commit.
+phase while_paused
+docker unpause "$paused"
+paused=""
+unpaused=$(now)
+# Back from its pause, the replica commits its own activation of the answer: the store refuses
+# the commit, and the activation runs again on the committed Transfer and finds the answer
+# handled. Neither leaves a record, so the script requires their lines in the replica's log.
+answered=$(left_by_a_phase paused_answer)
+wait_for "$to_pause" "the activation runs again on the committed state" "$unpaused"
+wait_for "$to_pause" "TransferDesk already handled $answered" "$unpaused"
+wait_for "$to_pause" "TransferDesk is subscribed and waiting for events" "$unpaused"
+sleep 5  # the group settles on who reads which partition
+phase after_the_pause
 
 echo "The library's integration gate passed."

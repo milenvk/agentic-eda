@@ -40,7 +40,7 @@ services:
     environment:
       <<: *store
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-      ANSWER_HANDLING_SECONDS: "3"  # the first run of each answer, before its commit
+      ANSWER_HANDLING_SECONDS: "10"  # the first run of each answer, before its commit
       REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the tests to count
     depends_on:
       kafka:
@@ -56,4 +56,9 @@ services:
     environment:
       <<: *store
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    volumes:
+      - between-phases:/state  # what one phase leaves for the next, and for the script
     command: ["pytest", "-q", "-p", "no:cacheprovider"]
+
+volumes:
+  between-phases:

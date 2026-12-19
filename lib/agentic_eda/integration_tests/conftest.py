@@ -162,6 +162,20 @@ async def request_transfer(broker, amount: int = 250_00) -> Transfer:
     return Transfer(transfer_id, correlation_id, asked)
 
 
+TRIES = 12  # transfers requested, at most, to find one whose checks span every partition
+
+
+async def request_transfer_on_every_partition(broker) -> Transfer:
+    """Request transfers until one has its checks on every partition of their topic, so that
+    its answers reach every replica of the desk, each replica reading partitions of its own."""
+    every = await partitions_of(topic_for(CHECK_REQUESTED))
+    for _ in range(TRIES):
+        transfer = await request_transfer(broker)
+        if {r.partition for r in transfer.requests.values()} == every:
+            return transfer
+    raise AssertionError(f"no transfer in {TRIES} had its checks on every partition {every}")
+
+
 async def answer(broker, transfer: Transfer, check: str, outcome: str) -> WireEvent:
     """Answer one check of a transfer, as the service of that check, caused by its request."""
     fact = CheckAnswered(transfer_id=transfer.id, check=check, outcome=outcome)

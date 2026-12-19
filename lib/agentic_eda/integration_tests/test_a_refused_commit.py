@@ -13,32 +13,21 @@ and the test requires that commit to be the other replica's.
 """
 
 import pytest
-from agentic_eda.kafka_broker import topic_for
 from bank.desk import TRANSFERS
 from bank.events import CHECKS
 from conftest import (
     answer_at_once,
     notes_of,
-    partitions_of,
-    request_transfer,
+    request_transfer_on_every_partition,
     results_of,
     transfer_row,
     until_cleared,
 )
 
-TRIES = 12  # transfers requested, at most, to find one whose checks span every partition
-
 
 @pytest.mark.refused
 async def test_a_commit_of_one_replica_refuses_the_other_s_and_its_activation_runs_again(broker):
-    transfer = None
-    for _ in range(TRIES):
-        requested = await request_transfer(broker)
-        every = await partitions_of(topic_for(next(iter(requested.requests.values())).event.type))
-        if {r.partition for r in requested.requests.values()} == every:
-            transfer = requested
-            break
-    assert transfer is not None, f"no transfer in {TRIES} had its checks on every partition"
+    transfer = await request_transfer_on_every_partition(broker)
 
     answers = await answer_at_once(broker, transfer)
     await until_cleared(transfer)
