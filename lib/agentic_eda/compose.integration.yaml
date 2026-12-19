@@ -1,0 +1,59 @@
+# The library's integration gate: a small bank on Kafka and PostgreSQL, built on the library
+# alone, with no model. It reads no `.env`, needs no key, and publishes no host port. It is a
+# Compose project of its own, so a run neither adopts nor removes any chapter's containers
+# and volumes. `./integration.sh` runs it.
+name: agentic-eda-integration
+
+include:
+  - ../../compose/kafka.yaml
+  - ../../compose/postgres.yaml
+
+x-bank: &bank
+  build:
+    context: ../..
+    dockerfile: docker/agentic_eda.Dockerfile
+  working_dir: /app/lib/agentic_eda/integration_tests
+
+x-store: &store
+  STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+  STATE_STORE_SCHEMA: bank
+  STATE_STORE_TABLE: transfers
+
+services:
+  # Run once before the desk's replicas start: two replicas creating one missing table at
+  # once would fail one of them.
+  transfer-desk-prepare:
+    <<: *bank
+    command: ["python", "-m", "bank.prepare"]
+    environment:
+      <<: *store
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The Transfer desk, run as two replicas by `integration.sh`.
+  transfer-desk:
+    <<: *bank
+    restart: on-failure  # a process that ends with a failure is started again
+    stop_grace_period: 45s  # a shutdown gives the activations in flight 30s to finish first
+    command: ["uvicorn", "bank.app:app", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      <<: *store
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      ANSWER_HANDLING_SECONDS: "3"  # the first run of each answer, before its commit
+      REPORT_RECEIVED_EVENTS: "1"  # each event received is reported, for the tests to count
+    depends_on:
+      kafka:
+        condition: service_healthy
+      transfer-desk-prepare:
+        condition: service_completed_successfully
+
+  # The tests, standing in for the bank's customers and for its checking services. Behind a
+  # profile, so `up` leaves them out and `integration.sh` runs them one phase at a time.
+  tests-integration:
+    <<: *bank
+    profiles: [tests]
+    environment:
+      <<: *store
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    command: ["pytest", "-q", "-p", "no:cacheprovider"]
