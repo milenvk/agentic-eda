@@ -1039,6 +1039,39 @@ def test_a_stay_replaced_holding_a_window_and_a_partys_own_dates_states_both():
     }
 
 
+def test_a_one_adult_stays_calls_state_the_rooms_the_words_state():
+    """A stay where one adult stays states its rooms where the customer's words state them, by
+    its item's number, and none otherwise, since the tools give it one room unsaid: in a new
+    trip's call and in a change's call alike, and a change naming a stay neither added nor
+    replaced by it is refused. J10's customer asks for one hotel room, so each of its calls
+    states it."""
+    alone = stated((party(1, "Anna"),), [stay(1, (1,), "YVR", on(8, 10), on(8, 17), rooms=1)])
+
+    def rooms_of(made: dict) -> list:
+        arguments = made["arguments"]
+        if made["name"] == "request_trip":
+            return [each["rooms"] for each in arguments["stays"]]
+        return [op["replace"]["stay"]["with"]["rooms"] for op in arguments["operations"]]
+
+    assert rooms_of(trip_call(alone)) == [None]
+    assert rooms_of(trip_call(alone, rooms_said=(1,))) == [1]
+    unsaid = Change("as said", ops=(replaced("stay", 1),))
+    said = Change("as said", ops=(replaced("stay", 1),), rooms_said=(1,))
+    assert rooms_of(change_call(unsaid, "ABC123", alone, alone)) == [None]
+    assert rooms_of(change_call(said, "ABC123", alone, alone)) == [1]
+    with pytest.raises(ValueError, match="with their rooms said the stays \\[1\\], neither"):
+        change_call(Change("as said", wishes="Quiet.", rooms_said=(1,)), "ABC123", alone, alone)
+    j10 = by_id("J10")
+    made = [
+        each
+        for turn in [*(step.calls for step in j10.steps if isinstance(step, Says)), j10.calls]
+        for response in turn
+        for each in response
+        if each["name"] == "request_trip"
+    ]
+    assert len(made) == 2 and [rooms_of(each) for each in made] == [[1], [1]]
+
+
 def test_a_change_names_no_party_writing_where_its_change_says_none():
     held = a_trip_in_force()
 
@@ -3396,10 +3429,11 @@ def test_a_runs_cost_is_its_tokens_at_the_prices_of_claude_haiku_5_5():
 
     assert front_desk_eval.cost(case_run(1_000_000, 0)) == pytest.approx(0.10)
     assert front_desk_eval.cost(case_run(0, 1_000_000)) == pytest.approx(0.50)
-    assert front_desk_eval.TURN_AT_THE_LIMIT == 0.025
+    # ten requests of about 63,000 input and 1,300 output tokens each
+    assert front_desk_eval.TURN_AT_THE_LIMIT == pytest.approx(0.0695)
     assert front_desk_eval.cost(case_run(None, None)) == front_desk_eval.TURN_AT_THE_LIMIT
     assert front_desk_eval.cost(conversation(turn(1_000_000, 0), turn(None, None))) == (
-        pytest.approx(0.125)
+        pytest.approx(0.1695)
     )
     assert front_desk_eval.cost(case_run(None, None, 1)) is None
     assert front_desk_eval.cost(conversation(turn(1_000_000, 0), turn(None, None, 1))) is None
@@ -3841,17 +3875,18 @@ async def test_a_conversation_turn_asking_first_plays_the_answer_inside_it_and_g
 async def test_the_cap_is_read_before_the_customers_next_message(
     scripted_model, monkeypatch, tmp_path
 ):
-    """Each turn costing 0.02 USD, Q7's run under a cap of 0.04 stops once its first turn
-    asks: that turn and one turn at the limit would pass the cap. The run is written stopped at
-    the cap, so a resumed evaluation runs it again, and the customer's next message is never
-    sent."""
+    """Each turn costing 0.02 USD, Q7's run under a cap of one turn at the limit and 0.01 USD
+    stops once its first turn asks: that turn and one turn at the limit would pass the cap. The
+    run is written stopped at the cap, so a resumed evaluation runs it again, and the customer's
+    next message is never sent."""
     out = tmp_path / "runs.jsonl"
     monkeypatch.setattr(front_desk_eval, "turn_cost", lambda turn: 0.02)
     scripted.script(says(ASKED))
+    cap = front_desk_eval.TURN_AT_THE_LIMIT + 0.01
 
     with pytest.raises(front_desk_eval.Capped):
         await front_desk_eval.evaluate(
-            [by_id("Q7")], out, runs=1, label="proof", cap=0.04, development=True
+            [by_id("Q7")], out, runs=1, label="proof", cap=cap, development=True
         )
 
     (record,) = front_desk_eval.records_in(out)
@@ -4139,17 +4174,18 @@ async def test_a_conversation_publishes_a_fact_only_on_the_request_answered_by_i
 async def test_the_cost_guard_counts_every_turn_of_a_conversation(
     scripted_model, monkeypatch, tmp_path
 ):
-    """Each turn costing 0.02 USD, the guard stops K1 before its second turn under a cap of
-    0.04: the turn so far and one turn at the limit would pass it. The run is written, and its
-    second message never sent."""
+    """Each turn costing 0.02 USD, the guard stops K1 before its second turn under a cap of one
+    turn at the limit and 0.01 USD: the turn so far and one turn at the limit would pass it. The
+    run is written, and its second message never sent."""
     k1 = conversation_by_id("K1")
     out = tmp_path / "conversations.jsonl"
     monkeypatch.setattr(front_desk_eval, "turn_cost", lambda turn: 0.02)
     first = k1.turns[0]
     scripted.script(says(first.words))
+    cap = front_desk_eval.TURN_AT_THE_LIMIT + 0.01
 
     with pytest.raises(front_desk_eval.Capped):
-        await front_desk_eval.evaluate([k1], out, runs=1, label="proof", cap=0.04, development=True)
+        await front_desk_eval.evaluate([k1], out, runs=1, label="proof", cap=cap, development=True)
 
     (record,) = front_desk_eval.records_in(out)
     assert [t["turn"] for t in record["turns"]] == ["K1.1"] and record["stopped"] == "cap"
@@ -4762,6 +4798,37 @@ async def test_the_summary_lists_the_runs_whose_calls_were_not_read_never_counti
     assert "Calls of confirm_selection in runs confirming nothing: 0 runs; not read in 1 runs." in (
         shown
     )
+
+
+async def test_the_summary_reads_a_probe_expecting_a_selection_as_a_run_confirming_one(
+    scripted_model,
+):
+    """A probe whose reference expects a selection's request judges count 6, as a case does,
+    so its call of confirm_selection is due and stays out of the runs confirming nothing; a
+    probe expecting none, holding such a call, is listed there."""
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    call = {"answer": {"outcome": "passed_on"}, "sent_back": None}
+
+    def probe(script: str, confirmation: bool | None) -> dict:
+        counts = {**record["counts"], "confirmation": confirmation}
+        return {
+            **record,
+            "case": script,
+            "script": script,
+            "probe": True,
+            "counts": counts,
+            "confirm_calls": [call],
+        }
+
+    assert record["counts"]["confirmation"] is None
+    shown = front_desk_eval.summary([probe("P13", True), probe("P1", None)]).splitlines()
+
+    assert "Calls of confirm_selection in runs confirming nothing: 1 runs; not read in 0 runs." in (
+        shown
+    )
+    assert "- P1 run 1: passed_on" in shown
+    assert "- P13 run 1: passed_on" not in shown
 
 
 async def test_the_conversations_summary_gives_the_reports_read_beside_the_counts(

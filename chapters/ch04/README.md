@@ -257,7 +257,7 @@ Observe in the watch terminal. What every run shows:
    option 1: the dates do not line up: stay 3 checks in on ...`: the Booking agent's model
    proposed an option whose stay does not begin on the night of its flight's arrival, the
    agent's code refused it with the reason, and the model proposes again in the same turn. The
-   proposal the Front Desk tells is the one the code accepted.
+   Front Desk tells the proposal accepted by the code.
 5. Anna names an option of the proposal. The model calls `propose_selection`, and code stores a
    record of the choice awaiting, restating the option, with the sentence `Answer yes in your
    next message to pass this choice on to the booking desk`, before the model's words, and

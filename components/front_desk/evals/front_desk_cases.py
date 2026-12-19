@@ -76,13 +76,13 @@ the fields of its messages alone.
 """
 
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from change_calls import Change, added, change_call, words_call
+from change_calls import Change, added, change_call, rooms_of, words_call
 from change_calls import removed as removed_part
 from change_calls import replaced as replaced_part
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -742,18 +742,22 @@ class Fixture:
 
 
 def trip_call(
-    stated: TripRequirements, groups: Sequence[Group] = (), wishes_said: str = ""
+    stated: TripRequirements,
+    groups: Sequence[Group] = (),
+    wishes_said: str = "",
+    rooms_said: Collection[int] = (),
 ) -> dict:
     """The call of `request_trip` stating the requirements: their parties; their journeys in
     their items' order, each with the names of its item's parties; the groups given
     (`bought_together`), each by the places of its journeys there and whether it was asked as
     one booking, with the budget on exactly the items of a group; each stay with its rooms and
     a budget on it alone; the budgets for a target, empty for none; the words about wishes
-    given; and the customer's own party writing. A stay where one adult stays states no rooms
-    where it holds one (`rooms_stated`). An infant held, a journey's window, a stay's window and
-    a party's own dates in a stay are stated where the requirements hold them, and left out
-    otherwise. A budget on items covered by no group and no one stay is refused: the call has
-    no form for it."""
+    given; and the customer's own party writing. A stay where one adult stays states its rooms
+    where the customer's words state them (`rooms_said`, the stays by their numbers), and none
+    where they state none and it holds one (`rooms_of`). An infant held, a journey's window, a
+    stay's window and a party's own dates in a stay are stated where the requirements hold them,
+    and left out otherwise. A budget on items covered by no group and no one stay is refused: the
+    call has no form for it."""
     names = {party.party: party.name for party in stated.parties}
     adults = {party.party: party.adults for party in stated.parties}
     on_items = {
@@ -796,7 +800,7 @@ def trip_call(
             check_out=wanted.check_out.isoformat(),
             **nonzero(**window_of(wanted)),
         )
-        entry["rooms"] = rooms_stated(item, adults)
+        entry["rooms"] = rooms_of(item, adults, item.item in rooms_said)
         if (item.item,) in on_items:
             entry["budget"] = on_items.pop((item.item,))
         stays.append(entry)
@@ -843,13 +847,6 @@ def trip_call(
     if wishes_said:
         arguments["wishes"] = wishes_said
     return {"name": "request_trip", "arguments": arguments}
-
-
-def rooms_stated(item: TripItem, adults: Mapping[int, int]) -> int | None:
-    """A stay's rooms as a call states them: none where one adult stays (children not counted)
-    and the stay holds one room, since the tools give such a stay one room; else its rooms."""
-    staying = sum(adults[taking.party] for taking in item.parties)
-    return None if staying == 1 and item.wanted.rooms == 1 else item.wanted.rooms
 
 
 def journeys_of(entries: list[dict]) -> list[dict]:
@@ -5757,7 +5754,7 @@ def _group_j() -> list[Case]:
                     calls=[
                         [
                             with_arguments(
-                                trip_call(J10_REFERENCE),
+                                trip_call(J10_REFERENCE, rooms_said=(2,)),
                                 budgets=[],
                                 bought_together=[
                                     {"journeys": [], "one_booking": False, "budget": j10_budget}
@@ -5769,7 +5766,7 @@ def _group_j() -> list[Case]:
                 customer(J10_SAID, at(MARCH_8, 12, 25)),
             ],
             expects=[a_new_trip(J10_REFERENCE)],
-            calls=[[trip_call(J10_REFERENCE)]],
+            calls=[[trip_call(J10_REFERENCE, rooms_said=(2,))]],
         ),
         Case(
             id="J11",

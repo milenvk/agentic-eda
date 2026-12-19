@@ -566,7 +566,8 @@ usage stops the evaluation, its record written, since its cost would read as zer
 limit of ten requests is priced from the usage of its ten requests, as any turn is, and a turn
 refused by its route from the usage of its requests answered. A turn failed
 returns no run, so its tokens are recorded as not read, and the cost guard takes it at the most one
-turn may cost, about 0.025 USD. With `--cap`, the runner sums the cost of the runs recorded in the
+turn may cost, about 0.07 USD (ten requests, each of about 63,000 input and 1,300 output
+tokens). With `--cap`, the runner sums the cost of the runs recorded in the
 file and in each file of `--spent-in` from their tokens, prints the sum after each run, and stops
 before a measured turn when the sum, the conversation's turns so far and one turn at the limit of
 ten requests would pass the cap, the turn answering the customer's next message among them.

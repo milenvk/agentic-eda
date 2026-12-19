@@ -949,9 +949,10 @@ of the library's `stay_links.py`), `checks.py` (the checks of a request), `combi
 and `catalogue.py` (what a proposing turn shows, as data), the mapping of a wish to
 planning's `Wish` in its `requests.py` (the prompt file `item_wishes`, rendering the wishes,
 is the Planner's), and the
-library's `Refused`, and on nothing else: it never meets the store, the broker,
-the framework, or the LLM, which is what makes it testable as plain Python and what lets its
-operations be handed to an LLM as tools. The word aggregate names this pattern once, for readers
+library's `binding_of` (naming the type of a request refused) and `Refused`, and on nothing
+else: it never meets the store, the broker, the framework, or the LLM, which is what makes it
+testable as plain Python and what lets its operations be handed to an LLM as tools. The word
+aggregate names this pattern once, for readers
 who know Domain-Driven Design; the book otherwise says the Trip, the Trip's operations, the
 Trip's rules.
 

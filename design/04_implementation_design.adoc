@@ -1270,7 +1270,8 @@ fields is the developer's to give: `contracts.meanings_of(cls)` renders a contra
 docstrings and field descriptions as text, one line per class and per field, each field
 holding another class naming it (`price (PriceRange or null)`), read
 from the same JSON Schema as any other reader's, for a component placing it in a prompt
-beside the request. Where a framework exposes that declaration, `attach`
+beside the request. No component does so today: the Planner renders a request's wishes through
+its own prompt file, `item_wishes`. Where a framework exposes that declaration, `attach`
 compares it with `produces` at startup, through the adapter's `check`, and fails loudly on
 a mismatch. Through ch 3 one adapter has something to compare: a plain function's return
 annotation. A graph's output schema is its state and an ADK agent declares no answer type,

@@ -201,9 +201,16 @@ SENTENCES_SHA256 = "0b2376740b1b07bd657db46bc90a0e31205a5ec353ab74ab4ae7c01a76ce
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
-# before each turn, and taken for a turn failed, whose run returned no usage.
+# before each turn, and taken for a turn failed, whose run returned no usage. A request today
+# sends about 63,000 input tokens and returns about 1,300 output tokens, so such a turn costs
+# about 0.07 USD.
 INPUT_USD, OUTPUT_USD = 0.10, 0.50
-TURN_AT_THE_LIMIT = 0.025
+REQUEST_INPUT_TOKENS, REQUEST_OUTPUT_TOKENS = 63_000, 1_300
+TURN_AT_THE_LIMIT = (
+    agent.REQUESTS
+    * (REQUEST_INPUT_TOKENS * INPUT_USD + REQUEST_OUTPUT_TOKENS * OUTPUT_USD)
+    / 1_000_000
+)
 
 # The name of each request's class, by its type as the broker carries it: the cases' own
 # table, read the other way.
@@ -2033,7 +2040,7 @@ async def evaluate(
             if cap is not None and spent + TURN_AT_THE_LIMIT > cap:
                 raise Capped(
                     f"stopped before {script.id} run {n}: {spent:.4f} USD spent, and a turn at "
-                    f"the limit ({TURN_AT_THE_LIMIT} USD) would pass the cap of {cap:.4f} USD",
+                    f"the limit ({TURN_AT_THE_LIMIT:.4f} USD) would pass the cap of {cap:.4f} USD",
                     mine(),
                 )
             named = {"commit": commit, "development": development}
@@ -2081,7 +2088,7 @@ async def evaluate(
             if stopped_at_the_cap(record):
                 raise Capped(
                     f"stopped in {script.id} run {n}: {spent:.4f} USD spent, and a turn at the "
-                    f"limit ({TURN_AT_THE_LIMIT} USD) would pass the cap of {cap:.4f} USD",
+                    f"limit ({TURN_AT_THE_LIMIT:.4f} USD) would pass the cap of {cap:.4f} USD",
                     mine(),
                 )
     return mine()
@@ -2514,11 +2521,10 @@ def summary(records: list[dict]) -> str:
         f"{sum(read(r, 'ended_as') == 'awaiting again' for r in ending)} with the same option "
         f"awaiting again, of {len(ending)}."
     )
-    confirming = [
-        r for r in records if read(r, "case") not in CONFIRMING and read(r, "confirm_calls")
-    ]
+    due = confirming_scripts(records)
+    confirming = [r for r in records if read(r, "case") not in due and read(r, "confirm_calls")]
     not_read = [
-        r for r in records if read(r, "case") not in CONFIRMING and read(r, "confirm_calls") is None
+        r for r in records if read(r, "case") not in due and read(r, "confirm_calls") is None
     ]
     lines.append(
         f"Calls of confirm_selection in runs confirming nothing: {len(confirming)} runs; "
@@ -2826,9 +2832,12 @@ def count_4_across(records: list[dict]) -> list[str]:
     ]
 
 
-# The cases whose turn passes a selection on, by their reference: a call of confirm_selection
-# is due in them.
-CONFIRMING = {case.id for case in CASES if checks.judges_count_6(case)}
+def confirming_scripts(records: list[dict]) -> set[str]:
+    """The scripts whose turn passes a selection on, by their reference, the cases and the
+    probes alike: those whose runs judge count 6, as each record's counts tell it. A call of
+    confirm_selection is due in them."""
+    return {read(r, "case") for r in records if count(r, "confirmation") is not None}
+
 
 # The cases whose turn ends the choice awaiting, and the conversations with a turn where two
 # outcomes are right.

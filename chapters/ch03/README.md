@@ -180,8 +180,12 @@ Observe in the watch terminal, in order:
    every item's alternatives with their fares, each fare under a code, and the model calls
    the Trip's `present` with its options, each naming one fare for every item. Code checks
    each option, adds up its total, and states every soft limit passed by it. `booking-agent-1`
-   publishes `booking.ProposalReady` with its `proposal_reference`, the trip reference and the
-   proposal's number within the trip (`4SZLCW-1`).
+   may log `agentic_eda.adk: the LLM's call of present was refused: option 1: the dates do not
+   line up: stay 4 checks in on ...`: the model proposed an option whose stay does not begin on
+   the night of its flight's arrival, the Trip's code refused the call with the reason, and the
+   model proposes again in the same turn. The proposal published is the one accepted by the
+   code. `booking-agent-1` publishes `booking.ProposalReady` with its `proposal_reference`, the
+   trip reference and the proposal's number within the trip (`4SZLCW-1`).
 7. `demo-1` lists the options, each with its total, its picks, and what it breaks: `gives up`
    for a wish not met, in the model's words, and `passes the soft limit on the whole trip`
    for the budget passed, with the amount computed by code. A budget has no number: no two
