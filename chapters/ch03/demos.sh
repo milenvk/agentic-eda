@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Runs the README's demo of chapter 3 from start to end, and checks that each act ends as the
 # README says. The script types the second terminal's commands, as the README gives them, and
-# prints the first terminal's stream along the way.
+# prints the first terminal's stream along the way. Then it checks the event dashboard's history
+# of the five acts, on the dashboard started before them and on one started again after them,
+# and the acts' fixed amounts on the simulators, on the trip of every week over two years.
 #
 #   ./demos.sh          the agents' model is a scripted one (compose.demos.yaml): no .env, no
 #                       key, no cost, and the same outcome on every run
@@ -14,6 +16,7 @@
 # starts with no trip, and at the end of a run passing its checks.
 set -euo pipefail
 cd "$(dirname "$0")"
+unset KAFKA_NUM_PARTITIONS  # the scripted run checks the default count of partitions
 
 case "${1:-}" in
     "") files=(-f compose.demos.yaml) scripted_model=http://scripted-llm:8000 ;;
@@ -88,7 +91,11 @@ act_ends() {
 demos() {
     "${compose[@]}" --profile demo run --rm --no-deps -T -e SCRIPTED_LLM_URL="$scripted_model" \
         -e REPORT_RECEIVED_EVENTS=0 -e STATE_STORE_URL=postgresql://agency:agency@postgres:5432/agency \
-        -e AUDIT_LOG=/audit/audit.log -v "$AUDIT_DIR:/audit:ro" demo python demos.py "$@"
+        -e AUDIT_LOG=/audit/audit.log -v "$AUDIT_DIR:/audit:ro" \
+        -e DASHBOARD_URL=http://event-dashboard:8000 \
+        -e AIRLINE_URL=http://airline-reservation-system:8000 \
+        -e HOTEL_INVENTORY_URL=http://hotel-reservation-system:8000/mcp \
+        demo python demos.py "$@"
 }
 
 # Load the act's rules into the scripted model, where the demo runs on it.
@@ -119,11 +126,23 @@ wait_for planner "PlannerAgent is subscribed and waiting for events"
 wait_for audit-consumer "AuditConsumer is subscribed and waiting for events"
 "${compose[@]}" --profile demo build demo
 
+# compose.yaml publishes the dashboard's port on this machine, where a dashboard started by hand
+# may hold it; the scripted run's dashboard has none.
+if [ -n "$scripted_model" ]; then
+    echo "== The event dashboard, started before the acts"
+    "${compose[@]}" --profile dashboard up -d --build event-dashboard
+fi
+
 echo "== Act 1: a trip of five items, proposed and selected"
 script_model 1
 "${compose[@]}" --profile demo up -d --build --force-recreate demo
 act_ends demo
 check 1
+if [ -n "$scripted_model" ]; then
+    # The default count: with --real, the .env may set another.
+    echo "== the topics' partitions"
+    demos partitions
+fi
 found=$(demos workflow 1)
 read -r correlationid trip_id <<< "$found"
 echo "== the workflow's events in the audit record, as \`grep $correlationid data/audit.log | wc -l\` counts them"
@@ -163,6 +182,25 @@ script_model 5
 "${compose[@]}" --profile demo up -d --build --force-recreate demo-wishes
 act_ends demo-wishes
 check 5
+
+if [ -n "$scripted_model" ]; then
+    echo "== The event dashboard: every event of the five acts, published and received"
+    demos dashboard
+    echo "== The event dashboard started again after the acts: their events replayed, in time order"
+    # A new container is a new consumer, with a client name of its own: it reads the broker's
+    # history again from the beginning.
+    before=$("${compose[@]}" ps -q event-dashboard)
+    "${compose[@]}" --profile dashboard up -d --force-recreate --no-deps event-dashboard
+    after=$("${compose[@]}" ps -q event-dashboard)
+    if [ "$after" = "$before" ]; then
+        echo "the dashboard's container was not recreated: it is still $before"
+        exit 1
+    fi
+    demos dashboard-replay
+fi
+
+echo "== The acts' fixed amounts, on the trip of every week over two years"
+demos amounts
 
 echo "== Shutting down"
 "${compose[@]}" "${all_profiles[@]}" down

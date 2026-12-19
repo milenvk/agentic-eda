@@ -2,8 +2,9 @@
 # It reads no `.env`, needs no key, and publishes no host port. It is a Compose project of its
 # own, so a run neither adopts nor removes the containers and the trips of a demo started by hand.
 #
-# Each service of the acts is extended from compose.yaml, so the demo runs the reader's stack;
-# the Booking agent and the Planner differ in their model settings alone.
+# Each service of the acts and the event dashboard are extended from compose.yaml, so the demo
+# runs the reader's stack; the Booking agent and the Planner differ in their model settings alone,
+# and the dashboard in its host port alone.
 name: ch03-demos
 
 include:
@@ -70,6 +71,13 @@ services:
     extends:
       file: compose.yaml
       service: audit-consumer
+
+  # Started by the README's command, behind its profile; `demos.py` reads its history.
+  event-dashboard:
+    extends:
+      file: compose.yaml
+      service: event-dashboard
+    ports: !reset []  # no host port: a dashboard started by hand keeps its own
 
   demo:
     extends:

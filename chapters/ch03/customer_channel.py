@@ -64,9 +64,8 @@ WISHES = (
 )
 EVERYTHING_AT_MOST = 4500  # USD, a liking: a soft highest total on the whole trip
 # USD, a liking: the second act's highest total on the stay in Lisbon, below the price of every
-# hotel there with a pool on any date, so that the customer has a reason to raise it. The
-# integration gate checks both amounts on the simulators, on the trip of every week over two
-# years.
+# hotel there with a pool on any date, so that the customer has a reason to raise it.
+# `demos.sh` checks both amounts on the simulators, on the trip of every week over two years.
 LISBON_AT_MOST = 1000
 # What each budget covers, which names it: a trip holds no two budgets on the same items, so a
 # proposal names a limit passed by the budget's coverage, never by a number.

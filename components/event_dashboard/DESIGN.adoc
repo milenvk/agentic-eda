@@ -258,7 +258,7 @@ Routes:
   slow to take its entries (its queue holding `DASHBOARD_HISTORY` entries) has its stream
   closed; the browser reconnects and receives the history again.
 * `GET /history`: the history as a JSON array of entries, in `(at, step)` order, for the tests
-  and the integration gate.
+  and the gates.
 
 Settings, read at start:
 
@@ -620,37 +620,31 @@ history is bounded.
      never of `static/vendor/`.
 * Both suites run in every chapter's gate and in the starter's (`compose.tests.yaml` and
   `test.sh`), with no Kafka, no model, and no `.env`.
-* **Chapter 3's integration gate** runs the dashboard on real data:
-  ** `compose.integration.yaml` runs the dashboard with no profile and no port.
-     `integration.sh` waits for its `subscribed` line before the first run of the tests, as
-     it waits for the components'. The dashboard reads from the beginning, so the order of its
-     subscription and the first run does not matter for completeness; the wait shows the
-     dashboard is up before the tests read its history.
-  ** Two markers run as runs of their own of `tests-integration`
-     (`chapters/ch03/integration_tests/test_dashboard.py`). `dashboard` runs right after the
-     `workflow` run, on the dashboard started with the stack. `dashboard_replay` runs after
-     the script recreates the dashboard's container (`up -d --force-recreate --no-deps
-     event-dashboard`) and waits for its new subscription line: the new container is a new
-     consumer started after the four acts, so its history is the broker's history read
-     again. The script compares the dashboard's container id before and after the recreation,
-     and fails where they are equal. The phase checks the same entries as `dashboard`, and
-     checks `/history` in non-decreasing `at` order with its steps running from 1 with no gap.
-  ** The test reads `http://event-dashboard:8000/history`, polling every 0.5 seconds with a
-     30-second deadline, until the expected entries are present.
-  ** Expected published entries: each test's own consumer reads `planning` and `booking` with
-     `start="beginning"`, as the existing tests open it, and every event read has at least one
-     published entry with its `id`. Each phase runs in a fresh test container and learns the
-     events this way, from the broker, so the replay phase needs nothing kept from the
-     `workflow` phase.
+* **Chapter 3's demo script** (`chapters/ch03/demos.sh`) runs the dashboard on real data:
+  ** `compose.demos.yaml` extends the dashboard of `compose.yaml` with no host port
+     (`ports: !reset []`). The script starts it with the README's command, behind its
+     profile, before the five acts. The dashboard reads from the beginning, so the order of
+     its subscription and the acts does not matter for completeness.
+  ** After the acts, `python demos.py dashboard` checks the history of the dashboard started
+     before them. The script then recreates the dashboard's container (`up -d
+     --force-recreate --no-deps event-dashboard`), compares its container id before and after
+     the recreation, and fails where they are equal: the new container is a new consumer
+     started after the acts, so its history is the broker's history read again. `python
+     demos.py dashboard-replay` checks the same entries on it, and checks `/history` in
+     non-decreasing `at` order with its steps running from 1 with no gap.
+  ** The check reads `http://event-dashboard:8000/history` every 2 seconds, with a 120-second
+     deadline, until the expected entries are present; a dashboard not answering yet counts as
+     an empty history.
+  ** Expected published entries: the check reads `planning`, `booking` and `log` to their end
+     offsets, joining no consumer group, and every event of the first two has at least one
+     published entry with its `id`.
   ** Expected received entries: for each such event of a type subscribed to by the Planner
      or the Booking agent, at least one received entry from that receiver with the event's
-     `id` as its `causationid`. The test writes the two lists of subscribed types out, since
-     its image holds no component package. At least one received entry comes from a receiver
-     with a name starting `IntegrationTests-`: a channel of the `workflow` phase, which opens
-     and closes a connection per test, so a short-lived receiver is shown to be reported. Each
-     phase's own reader has a client name starting `DashboardReader-`, so its receptions,
-     reported too, never stand in for a channel's, in the `dashboard` phase or in the
-     replay.
+     `id` as its `causationid`. The check writes the two lists of subscribed types out, since
+     its image holds no component package. Every reception reported on `log` has its received
+     entry, and at least one received entry comes from each demo script's client
+     (`CustomerChannelScript`, `RejectedRequestScript`), a short-lived receiver closed at the
+     end of its act. The check's own reader reports nothing.
   ** The run stays far below `DASHBOARD_HISTORY` (5,000 entries), so no expected entry is
      dropped.
 

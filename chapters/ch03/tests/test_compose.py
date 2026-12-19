@@ -17,13 +17,7 @@ import yaml
 
 CHAPTER = Path(__file__).parent.parent
 FRAGMENTS = Path("/compose")  # mounted by compose.tests.yaml
-FILES = [
-    CHAPTER / "compose.yaml",
-    CHAPTER / "compose.integration.yaml",
-    *sorted(FRAGMENTS.glob("*.yaml")),
-]
-# What the integration gate sets in place of the reader's `.env`: the scripted LLM.
-MODEL_SETTINGS = {"LLM_MODEL", "OPENAI_API_BASE", "OPENAI_API_KEY"}
+FILES = [CHAPTER / "compose.yaml", *sorted(FRAGMENTS.glob("*.yaml"))]
 # The reader's settings of the two agents, read from `.env` alone.
 READERS_SETTINGS = {
     "LLM_MODEL",
@@ -53,43 +47,6 @@ def test_long_running_services_restart_after_a_failure_and_one_shot_services_do_
             assert "restart" not in service, f"{name} runs once and must not be started again"
         else:
             assert service.get("restart") == "on-failure", f"{name} lacks restart: on-failure"
-
-
-def test_the_integration_gate_runs_the_components_as_the_chapter_defines_them():
-    """Apart from its model settings, a component is the same service in both files, so
-    the gate certifies the stack run by the reader."""
-    chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
-    gate = yaml.safe_load((CHAPTER / "compose.integration.yaml").read_text())["services"]
-    shared = sorted(set(chapter) & set(gate))
-    assert shared == [
-        "airline-reservation-system",
-        "audit-consumer",
-        "booking-agent",
-        "event-dashboard",
-        "hotel-reservation-system",
-        "planner",
-    ]
-    for name in shared:
-        ours, theirs = chapter[name], gate[name]
-        for setting in ("build", "restart", "stop_grace_period", "command"):
-            assert ours.get(setting) == theirs.get(setting), f"{name}: {setting}"
-        without_model = {
-            k: v for k, v in theirs.get("environment", {}).items() if k not in MODEL_SETTINGS
-        }
-        assert without_model == ours.get("environment", {}), f"{name}: environment"
-        assert not theirs.get("ports"), f"{name} publishes a host port in the gate"
-
-
-def test_the_gate_puts_the_scripted_llm_in_the_place_of_each_agents_model():
-    """Booking and the Planner each read the scripted LLM under a model name of their own, and
-    nothing of the reader's `.env`."""
-    gate = yaml.safe_load((CHAPTER / "compose.integration.yaml").read_text())["services"]
-    for name in ("booking-agent", "planner"):
-        environment = gate[name]["environment"]
-        assert MODEL_SETTINGS <= set(environment), name
-        assert environment["LLM_MODEL"] == f"openai/{name}"
-        assert environment["OPENAI_API_BASE"] == "http://scripted-llm:8000/v1"
-    assert not any("env_file" in service for service in gate.values())
 
 
 def test_the_readers_settings_reach_booking_and_the_planner_from_env():
@@ -196,16 +153,19 @@ README_SERVICES = [
     "hotel-reservation-system",
     "planner",
 ]
+# The event dashboard, started by the README's command beside the acts.
+DASHBOARD = "event-dashboard"
 # Each agent's own model setting, read before LLM_MODEL, set empty so that LLM_MODEL decides.
 OWN_MODEL = {"booking-agent": "BOOKING_MODEL", "planner": "PLANNER_MODEL"}
 
 
 def test_the_demos_run_the_readmes_services_as_the_chapter_defines_them():
-    """Every service of the README's acts is extended from compose.yaml, so the demos certify the
-    stack run by the reader; the scripted model is the one service of their own."""
+    """Every service of the README's acts, and the event dashboard, is extended from compose.yaml,
+    so the demos certify the stack run by the reader; the scripted model is the one service of
+    their own."""
     services = DEMOS["services"]
-    assert sorted(services) == sorted([*README_SERVICES, "scripted-llm"])
-    for name in README_SERVICES:
+    assert sorted(services) == sorted([*README_SERVICES, DASHBOARD, "scripted-llm"])
+    for name in [*README_SERVICES, DASHBOARD]:
         assert services[name]["extends"] == {"file": "compose.yaml", "service": name}, name
     assert services["scripted-llm"]["restart"] == "on-failure"
     assert services["scripted-llm"]["build"]["dockerfile"] == "components/scripted_llm_sim/Dockerfile"
@@ -230,6 +190,11 @@ def test_the_demos_change_nothing_else_of_the_readmes_services():
         assert settings == (set() if name not in OWN_MODEL else {"environment", "env_file", "depends_on"}), name  # fmt: skip
 
 
+def test_the_demos_take_the_dashboard_as_the_readme_starts_it_less_its_host_port():
+    assert DEMOS["services"][DASHBOARD]["ports"] == []  # emptied with `!reset`
+    assert set(DEMOS["services"][DASHBOARD]) == {"extends", "ports"}
+
+
 def test_the_demos_read_no_env_file_and_publish_no_host_port_in_a_project_of_their_own():
     assert DEMOS["name"] == "ch03-demos"
     assert DEMOS["include"] == ["../../compose/kafka.yaml", "../../compose/postgres.yaml"]
@@ -237,3 +202,4 @@ def test_the_demos_read_no_env_file_and_publish_no_host_port_in_a_project_of_the
     chapter = yaml.safe_load((CHAPTER / "compose.yaml").read_text())["services"]
     extended = [chapter[name] for name in README_SERVICES]
     assert not any(service.get("ports") for service in extended)  # none to reset
+    assert chapter[DASHBOARD]["ports"]  # the one reset

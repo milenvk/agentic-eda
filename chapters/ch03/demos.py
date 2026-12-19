@@ -3,17 +3,16 @@
 `demos.sh` runs the README's commands, and after each act it runs `python demos.py check <act>`
 in the image of the customer's scripts. A check reads the act's outcome from records: the events
 on the broker (the `booking` and `planning` topics, every copy of each, and the `log` topic's
-report of each event received), the trips' rows in PostgreSQL, the audit record and, on the
-scripted model, the Booking agent's requests to it. It never reads a component's log lines,
-where a reworded line would pass for an act with no outcome.
+report of each event received), the trips' rows and the plans' rows in PostgreSQL, the audit
+record and, on the scripted model, the Booking agent's requests to it. It never reads a
+component's log lines, where a reworded line would pass for an act with no outcome.
 
 The mode is the scripted model's address, `SCRIPTED_LLM_URL`. With it, a check holds the act to
 every outcome named by the README. With none (`demos.sh --real`), a check holds the act to
 the events and the states named by the README alone, never to the scripted answers' decisions:
 the wishes read, the options chosen, the items planned again.
 
-The scripted model's rules are those of the integration gate, imported from
-`integration_tests/`, so the two read the same answers.
+The scripted model's rules for each act are located in `scripted_rules.py`, beside this script.
 
 Inside the stack:
 
@@ -21,20 +20,33 @@ Inside the stack:
     python demos.py pool-rule            in Act 2, adds the rule proposing the hotel with a pool
     python demos.py workflow <act>       prints the act's correlationid and its trip's id
     python demos.py check <act>          exits 0 once the act has ended as the README says
+    python demos.py partitions           exits 0 when each topic has three partitions
+    python demos.py dashboard            exits 0 once the event dashboard's history shows every
+                                         event published and received
+    python demos.py dashboard-replay     the same, on a dashboard started again after the acts,
+                                         and its history in time order
+    python demos.py amounts              exits 0 when the acts' fixed amounts hold on the
+                                         simulators, on the trip of every week over two years
 """
 
 import asyncio
 import contextlib
 import io
+import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
-from pathlib import Path
+from datetime import datetime
 
+import amounts
 import psycopg
+import scripted_rules
+from aiokafka import AIOKafkaConsumer
 from change_of_mind import raise_by, reason, with_a_pool
-from gate_support.records import Receptions, in_time_order, read_audit, read_events
+from customer_channel import SOURCE as CUSTOMER_CHANNEL
 from customer_channel import (
     ANNA,
     CUSTOMER_ID,
@@ -45,6 +57,9 @@ from customer_channel import (
     breaks_nothing,
     joined,
 )
+from gate_support import scripted
+from gate_support.records import Receptions, in_time_order, read_audit, read_events
+from rejected_request import SOURCE as REJECTED_REQUEST
 from second_thoughts import NEW_WORDS
 
 from agentic_eda.broker import WireEvent
@@ -60,6 +75,7 @@ from travel_agency.events.booking import (
     Wish,
 )
 from travel_agency.events.planning import PlanRequested
+from travel_agency.events.planning import Wish as PlanningWish
 from travel_agency.reference import proposal_reference, trip_reference
 
 BOOKING = "BookingAgent"  # the Booking agent's client name, the source of its events
@@ -115,12 +131,13 @@ class Scripted:
 @dataclass
 class Records:
     """What the run holds: the events of the `booking` and `planning` topics, every copy, in time
-    order; the reports of the events received; the trips' rows; the audit record; and the
-    scripted model's record, None with a real model."""
+    order; the reports of the events received; the trips' rows and the count of each trip's
+    plans; the audit record; and the scripted model's record, None with a real model."""
 
     events: list[WireEvent]
     received: Receptions
     trips: list[Row]
+    plans: dict[int, int]  # the count of the plans' rows of each trip, by its id
     audit: list[dict] | None
     scripted: Scripted | None
 
@@ -168,7 +185,7 @@ def findings(act: int, records: Records) -> list[str]:
     if len(requests) < act:
         return [f"{act} trip requests by the end of Act {act}, found {len(requests)}"]
     flow = workflow_of(records, requests[act - 1])
-    found = ACTS[act](records, flow)
+    found = ACTS[act](records, flow) + audit_found(records, flow, counted=act == 1)
     if records.scripted is not None:
         found += turns_found(TURNS[act], records.scripted)
     return found
@@ -285,6 +302,7 @@ def first_act(records: Records, flow: Workflow) -> list[str]:
         found.append(f"{types.TRIP_CREATED} is keyed by the trip's id and names it {trip_reference(trip_id)}")  # fmt: skip
     asked = flow.of(types.PLAN_REQUESTED)
     found += lanes_found("", lanes(trip_id, ITEMS), asked)
+    found += plan_wishes_found(TripCreated.model_validate(created.data), asked)
     for request_of_item in asked:
         plans = flow.caused_by(types.PLAN_PROPOSED, request_of_item)
         if len(plans) != 1:
@@ -299,24 +317,74 @@ def first_act(records: Records, flow: Workflow) -> list[str]:
         return found
     if ready.data["proposal_reference"] != proposal_reference(trip_id, 1):
         found.append(f"the proposal is {proposal_reference(trip_id, 1)}")
+    found += options_found(ProposalReady.model_validate(ready.data))
     found += selection_found(flow, ready)
+    approved = flow.of(types.ITINERARY_APPROVED)
+    customers = sorted({e.data["customer_id"] for e in [created, ready, *approved]})
+    if customers != [CUSTOMER_ID]:
+        found.append(f"every fact of the trip names the customer {CUSTOMER_ID}, found {', '.join(map(str, customers))}")  # fmt: skip
     found += row_found(records.row(trip_id=trip_id), trip_id, "approved", 7)
-    found += audit_found(records, flow)
+    if records.plans.get(trip_id, 0) != len(ITEMS):
+        found.append(f"the plans table holds the {len(ITEMS)} plans of trip {trip_id}, found {records.plans.get(trip_id, 0)}")  # fmt: skip
     if records.scripted is not None:
-        read = [as_read(wish) for wish in TripCreated.model_validate(created.data).wishes]
-        if read != README_WISHES:
-            found.append(f"the wishes read are {read_words(README_WISHES)}; found {read_words(read)}")
+        found += wishes_read_found(created)
     return found
 
 
-def audit_found(records: Records, flow: Workflow) -> list[str]:
-    """The README counts the workflow's events in the audit record by its `correlationid`."""
+def wishes_read_found(created: WireEvent) -> list[str]:
+    """The scripted scoping turn's reading of the wishes, as the README lists it."""
+    read = [as_read(wish) for wish in TripCreated.model_validate(created.data).wishes]
+    if read == README_WISHES:
+        return []
+    return [f"the wishes read are {read_words(README_WISHES)}; found {read_words(read)}"]
+
+
+def plan_wishes_found(trip: TripCreated, asked: list[WireEvent]) -> list[str]:
+    """Each plan request carries the trip's wishes on its item, then those across the trip, as
+    planning's fields."""
+    across = [w for w in trip.wishes if w.applies_to.kind == "trip"]
+    found = []
+    for item in ITEMS:
+        lane = render_key((trip.trip_id, item))
+        on_item = [w for w in trip.wishes if w.applies_to.kind == "items" and item in w.applies_to.items]  # fmt: skip
+        wanted = [
+            *(PlanningWish(words=w.words, strength=w.strength, judged="item") for w in on_item),
+            *(PlanningWish(words=w.words, strength=w.strength, judged="whole") for w in across),
+        ]
+        for request in (e for e in asked if e.partitionkey == lane):
+            if PlanRequested.model_validate(request.data).wishes != wanted:
+                found.append(f"the plan request in {lane} carries the trip's wishes on item {item}, then those across the trip")  # fmt: skip
+    return found
+
+
+def options_found(proposal: ProposalReady) -> list[str]:
+    """Every option picks one fare for each item of the trip, and its total is their sum."""
+    found = []
+    for option in proposal.itineraries:
+        items = sorted(pick.item for pick in option.picks)
+        if items != ITEMS:
+            found.append(f"option {option.rank} picks one fare for each of items {joined([str(n) for n in ITEMS])}, found {joined([str(n) for n in items]) if items else 'none'}")  # fmt: skip
+        total = sum(pick.fare.total.amount for pick in option.picks)
+        if option.total.amount != total:
+            found.append(f"option {option.rank}'s total is the sum of its fares, {total} USD, found {option.total.amount}")  # fmt: skip
+    return found
+
+
+def audit_found(records: Records, flow: Workflow, counted: bool) -> list[str]:
+    """Every event of the workflow is in the audit record. In Act 1 the README counts them, by
+    the workflow's `correlationid`."""
     if records.audit is None:
         return ["the audit record is missing"]
     recorded = [e for e in records.audit if e.get("correlationid") == flow.request.correlationid]
-    if len(recorded) == len(flow.events):
+    if counted:
+        if len(recorded) == len(flow.events):
+            return []
+        return [f"the audit record holds the {len(flow.events)} events of the workflow, found {len(recorded)}"]  # fmt: skip
+    ids = {e["id"] for e in recorded}
+    missing = sorted({e.id for e in flow.events} - ids)
+    if not missing:
         return []
-    return [f"the audit record holds the {len(flow.events)} events of the workflow, found {len(recorded)}"]  # fmt: skip
+    return [f"the audit record holds every event of the workflow, missing {', '.join(missing)}"]
 
 
 # Act 2: a limit passed, then raised.
@@ -338,6 +406,7 @@ def second_act(records: Records, flow: Workflow) -> list[str]:
     if not readies:
         return [*found, f"a {types.PROPOSAL_READY} in the workflow, found none"]
     first = ProposalReady.model_validate(readies[0].data)
+    found += passed_found(first)
     with contextlib.redirect_stdout(io.StringIO()):  # the script's own line, said when it ran
         by = raise_by(first)
     if records.scripted is not None:
@@ -367,6 +436,8 @@ def second_act(records: Records, flow: Workflow) -> list[str]:
     changed = single(found, flow, types.TRIP_CHANGED)
     if changed is not None and changed.data["requirements_revision"] != 2:
         found.append("the change is answered at revision 2")
+    if changed is not None and changed.data["reason"] != reason(by):
+        found.append(f"{types.TRIP_CHANGED} states the change's reason {reason(by)!r}, found {changed.data['reason']!r}")  # fmt: skip
     again = flow.caused_by(types.PLAN_REQUESTED, change_event)
     found += lanes_found("after the change ", [lisbon], again)
     for asked in again:
@@ -377,10 +448,8 @@ def second_act(records: Records, flow: Workflow) -> list[str]:
     second = ProposalReady.model_validate(readies[1].data)
     if (second.proposal, second.requirements_revision) != (2, 2):
         found.append("the second proposal is proposal 2 of revision 2")
-    if records.scripted is not None and not any(
-        with_a_pool(o) and not o.broken_limits for o in second.itineraries
-    ):
-        found.append("the second proposal holds the hotel with a pool within the raised limit")
+    if records.scripted is not None:
+        found += same_pool_found(first, second)
     found += selection_found(flow, readies[1])
     found += row_found(records.row(trip_id=trip_id), trip_id, "approved", 9)
     return found
@@ -388,6 +457,38 @@ def second_act(records: Records, flow: Workflow) -> list[str]:
 
 def passes_lisbon(option) -> bool:
     return any(b.covers == ON_LISBON and b.end == "at_most" for b in option.broken_limits)
+
+
+def hotel_in_lisbon(option):
+    """The option's pick of the stay in Lisbon, or None."""
+    return next((pick for pick in option.picks if pick.item == LISBON), None)
+
+
+def passed_found(first: ProposalReady) -> list[str]:
+    """Code states the limit on the stay in Lisbon passed by an option, with its amount and by
+    how much: the hotel's total less the limit."""
+    found = []
+    for option in first.itineraries:
+        pick = hotel_in_lisbon(option)
+        for broken in (b for b in option.broken_limits if b.covers == ON_LISBON and b.end == "at_most"):  # fmt: skip
+            by = None if pick is None else pick.fare.total.amount - LISBON_AT_MOST
+            if (broken.limit.amount, broken.by.amount) != (LISBON_AT_MOST, by):
+                found.append(
+                    f"option {option.rank} of the first proposal passes the limit on the stay in "
+                    f"Lisbon, {LISBON_AT_MOST} USD, by its hotel's total less the limit, {by} USD, "
+                    f"found {broken.by.amount} USD"
+                )
+    return found
+
+
+def same_pool_found(first: ProposalReady, second: ProposalReady) -> list[str]:
+    """On the scripted model, the second proposal holds the hotel with a pool of the first, now
+    within the raised limit."""
+    hotels = sorted({hotel_in_lisbon(o).offered.hotel for o in first.itineraries if with_a_pool(o) and passes_lisbon(o)})  # fmt: skip
+    within = [hotel_in_lisbon(o).offered.hotel for o in second.itineraries if with_a_pool(o) and not o.broken_limits]  # fmt: skip
+    if set(within) & set(hotels):
+        return []
+    return [f"the second proposal holds {', '.join(hotels) or 'a hotel with a pool'} within the raised limit, found {', '.join(within) or 'none'}"]  # fmt: skip
 
 
 def price_found(asked: WireEvent, at_most) -> list[str]:
@@ -462,6 +563,15 @@ def fifth_act(records: Records, flow: Workflow) -> list[str]:
     readies = proposals(flow)
     if len(readies) != 3:
         return [*found, f"3 {types.PROPOSAL_READY} in the workflow, found {len(readies)}"]
+    numbers = [str(e.data["proposal"]) for e in readies]
+    at = [str(e.data["requirements_revision"]) for e in readies]
+    if (numbers, at) != (["1", "2", "3"], ["1", "2", "3"]):
+        found.append(f"the proposals are 1, 2 and 3 at revisions 1, 2 and 3, found {joined(numbers)} at {joined(at)}")  # fmt: skip
+    found += lanes_found("", lanes(trip_id, ITEMS), flow.caused_by(types.PLAN_REQUESTED, flow.request))  # fmt: skip
+    causes = {flow.request.id, *(change.id for change in changes)}
+    others = [e for e in flow.of(types.PLAN_REQUESTED) if getattr(e, "causationid", None) not in causes]  # fmt: skip
+    if others:
+        found.append(f"every plan request follows the request or one of the two changes, found {len(others)} other")  # fmt: skip
     words, leaving = (TripChangeRequested.model_validate(e.data) for e in changes)
     after_words, after_leaving = (TripChanged.model_validate(e.data) for e in changed)
     read = TripCreated.model_validate(created.data)
@@ -480,7 +590,13 @@ def fifth_act(records: Records, flow: Workflow) -> list[str]:
     still = [wish.id for wish in after_leaving.wishes if DAVID in wish.asked_by]
     if still:
         found.append(f"after David left, a wish is still asked by him: {', '.join(still)}")
+    third = ProposalReady.model_validate(readies[2].data)
+    for option in third.itineraries:
+        picked = sorted(pick.item for pick in option.picks)
+        if picked != [1, 3, 4, LISBON]:
+            found.append(f"option {option.rank} of the third proposal picks items 1, 3, 4 and 5, found {joined([str(n) for n in picked]) if picked else 'none'}")  # fmt: skip
     if records.scripted is not None:
+        found += wishes_read_found(created)
         found += scripted_fifth_act(flow, trip_id, changes, after_words, after_leaving)
     found += selection_found(flow, readies[2])
     found += row_found(records.row(trip_id=trip_id), trip_id, "approved")
@@ -516,51 +632,129 @@ def scripted_fifth_act(flow, trip_id, changes, after_words, after_leaving) -> li
 ACTS = {1: first_act, 2: second_act, 3: third_act, 4: fourth_act, 5: fifth_act}
 
 
+# The topics' partitions: every topic is created with three, so that two replicas can share it.
+
+PARTITIONS = 3
+TOPICS_OF_EVENTS = [topic_for(t) for t in (types.TRIP_REQUESTED, types.PLAN_REQUESTED)]  # booking's, planning's
+
+
+def partitions_found(counts: dict[str, int]) -> list[str]:
+    """The topics of the chapter's events, each with its count of partitions."""
+    found = []
+    for topic in TOPICS_OF_EVENTS:
+        if counts.get(topic) != PARTITIONS:
+            found.append(f"{topic} has {PARTITIONS} partitions, found {counts.get(topic) or 'none'}")
+    return found
+
+
+# The event dashboard's history: every event of the acts published, and received by each of its
+# receivers, on the dashboard started before the acts and on one started again after them.
+
+# The types consumed by each agent, under its client name (`COMPONENT_NAME` in its Dockerfile).
+# The image of the customer's scripts holds no component package, so the lists are written out.
+CONSUMED = {
+    # components/planner/planner/wiring.py: eda.consumes(PlanRequested)
+    PLANNER: {types.PLAN_REQUESTED},
+    # components/booking_agent/booking_agent/wiring.py: eda.consumes(TripRequested, ...)
+    BOOKING: {
+        types.TRIP_REQUESTED,
+        types.TRIP_CHANGE_REQUESTED,
+        types.OPTION_SELECTION_REQUESTED,
+        types.PROPOSAL_REJECTION_REQUESTED,
+        types.PLAN_PROPOSED,
+    },
+}
+# The demo scripts' client names: each script is a receiver for one act, closed when it ends.
+SCRIPTS = [CUSTOMER_CHANNEL, REJECTED_REQUEST]
+DASHBOARD_PATIENCE = 120  # seconds for a dashboard to start and read the broker's history
+
+
+def dashboard_found(entries: list[dict], events: list[WireEvent], received: Receptions, replay: bool) -> list[str]:  # fmt: skip
+    """What the history misses: an event's publication; its reception by an agent consuming its
+    type; a reception reported on the `log` topic; a reception by each demo script. A dashboard
+    started after the acts also shows its history in time order, its steps running from 1."""
+    published = {entry["event"]["id"] for entry in entries if entry["kind"] == "published"}
+    shown = {(entry["receiver"], entry["causationid"]) for entry in entries if entry["kind"] == "received"}  # fmt: skip
+    by_id = {event.id: event for event in events}
+    found = [f"published {e.type} {e.id}" for e in by_id.values() if e.id not in published]
+    wanted = [(receiver, e.id) for e in by_id.values() for receiver, consumed in CONSUMED.items() if e.type in consumed]  # fmt: skip
+    wanted += [(r.receiver, r.event_id) for r in received.items if r.event_id in by_id]
+    for receiver, event_id in dict.fromkeys(wanted):
+        if (receiver, event_id) not in shown:
+            found.append(f"{receiver} received {by_id[event_id].type} {event_id}")
+    receivers = {receiver for receiver, _ in shown}
+    found += [f"a reception by the demo script {script}" for script in SCRIPTS if script not in receivers]  # fmt: skip
+    if replay:
+        times = [datetime.fromisoformat(entry["at"]) for entry in entries]
+        if times != sorted(times):
+            found.append("the history is in time order")
+        if sorted(entry["step"] for entry in entries) != list(range(1, len(entries) + 1)):
+            found.append("the history's steps run from 1 with no gap")
+    return found
+
+
 # Reading the records, inside the stack.
 
 
-async def read_trips(url: str) -> list[Row]:
-    """The trips' rows, or none before the Booking agent has created its table."""
+async def read_trips(url: str) -> tuple[list[Row], dict[int, int]]:
+    """The trips' rows and the count of each trip's plans, or none before the Booking agent has
+    created its tables."""
     async with await psycopg.AsyncConnection.connect(url) as connection:
-        exists = await connection.execute("SELECT to_regclass('trips') IS NOT NULL")
-        if not (await exists.fetchone())[0]:
-            return []
-        found = await connection.execute(
-            "SELECT id, state->>'status', version, request_event_id FROM trips ORDER BY id"
+        exists = await connection.execute(
+            "SELECT to_regclass('trips') IS NOT NULL, to_regclass('plans') IS NOT NULL"
         )
-        return [Row(*row) for row in await found.fetchall()]
-
-
-def integration():
-    """The integration gate's helpers for the scripted model, located in `integration_tests/`
-    beside this script: its rules, and its reading of the model's record."""
-    tests = str(Path(__file__).parent / "integration_tests")
-    if tests not in sys.path:
-        sys.path.insert(0, tests)
-    import conftest
-    import test_trip_workflow
-
-    return conftest, test_trip_workflow
+        trips_exist, plans_exist = await exists.fetchone()
+        rows, plans = [], {}
+        if trips_exist:
+            found = await connection.execute(
+                "SELECT id, state->>'status', version, request_event_id FROM trips ORDER BY id"
+            )
+            rows = [Row(*row) for row in await found.fetchall()]
+        if plans_exist:
+            found = await connection.execute(
+                "SELECT (state->>'trip_id')::int, count(*) FROM plans GROUP BY 1"
+            )
+            plans = dict(await found.fetchall())
+        return rows, plans
 
 
 def read_scripted() -> Scripted | None:
     if not os.environ.get("SCRIPTED_LLM_URL"):
         return None
-    gate, _ = integration()
-    return Scripted(gate.booking_requests(), [r["model"] for r in gate.unanswered()])
+    return Scripted(scripted.booking_turns(), [r["model"] for r in scripted.unanswered()])
 
 
 # The topics of the chapter's events: booking's, planning's, and the reports of events received.
-TOPICS = [topic_for(t) for t in (types.TRIP_REQUESTED, types.PLAN_REQUESTED, EVENT_RECEIVED)]
+TOPICS = [*TOPICS_OF_EVENTS, topic_for(EVENT_RECEIVED)]
 
 
 def read_records() -> Records:
     history = asyncio.run(read_events(os.environ["KAFKA_BOOTSTRAP_SERVERS"], TOPICS))
     events = in_time_order(event for event in history if event.type != EVENT_RECEIVED)
     received = Receptions.of(history)
-    trips = asyncio.run(read_trips(os.environ["STATE_STORE_URL"]))
+    trips, plans = asyncio.run(read_trips(os.environ["STATE_STORE_URL"]))
     audit = read_audit(os.environ["AUDIT_LOG"])
-    return Records(events, received, trips, audit, read_scripted())
+    return Records(events, received, trips, plans, audit, read_scripted())
+
+
+async def read_partitions(bootstrap_servers: str, topics: list[str]) -> dict[str, int]:
+    """The count of partitions of each topic given, from the broker's description of it, read
+    by a reader joining no group and reading nothing else."""
+    consumer = AIOKafkaConsumer(*topics, bootstrap_servers=bootstrap_servers)
+    await consumer.start()
+    try:
+        return {topic: len(consumer.partitions_for_topic(topic) or ()) for topic in topics}
+    finally:
+        await consumer.stop()
+
+
+def read_history() -> list[dict]:
+    """The dashboard's history, or none while it is not answering yet."""
+    try:
+        with urllib.request.urlopen(os.environ["DASHBOARD_URL"] + "/history", timeout=10) as answer:
+            return json.loads(answer.read())
+    except (urllib.error.URLError, ConnectionError):
+        return []
 
 
 def check(act: int) -> int:
@@ -578,6 +772,38 @@ def check(act: int) -> int:
     return 0
 
 
+def partitions() -> int:
+    counts = asyncio.run(read_partitions(os.environ["KAFKA_BOOTSTRAP_SERVERS"], TOPICS_OF_EVENTS))  # fmt: skip
+    found = partitions_found(counts)
+    if found:
+        print("The topics are not created as the demo expects:", *found, sep="\n  ", flush=True)
+        return 1
+    print(f"Every topic has {PARTITIONS} partitions.", flush=True)
+    return 0
+
+
+def dashboard(replay: bool) -> int:
+    """Read the dashboard's history again until it shows every event of the acts, published and
+    received, or patience runs out. The acts' records are read once: they have ended."""
+    records = read_records()
+    if not records.events:
+        print("No event of the acts was found on the broker.", flush=True)
+        return 1
+    deadline = time.monotonic() + DASHBOARD_PATIENCE
+    while True:
+        entries = read_history()
+        found = dashboard_found(entries, records.events, records.received, replay)
+        if not found or time.monotonic() > deadline:
+            break
+        time.sleep(EVERY)
+    which = "started again after the acts" if replay else "started before the acts"
+    if found:
+        print(f"The dashboard {which} misses {len(found)} entries:", *found[:10], sep="\n  ", flush=True)  # fmt: skip
+        return 1
+    print(f"The dashboard {which} shows the {len(records.events)} events of the acts, published and received, in {len(entries)} entries.", flush=True)  # fmt: skip
+    return 0
+
+
 def workflow(act: int) -> int:
     """Print the act's `correlationid` and its trip's id, for the README's commands."""
     records = read_records()
@@ -589,35 +815,11 @@ def workflow(act: int) -> int:
 
 # The scripted model's rules.
 
-# In the third proposing request of Act 5, David has left: the heading of item 3 in the list of
-# alternatives names Anna alone.
-ANNA_ALONE_ON_ITEM_3 = "Item 3, flights for Anna:"
-FLIGHTS_LATER = 15  # seconds: in Act 2 the flights are planned last, after the Lisbon hotel
-
-
-def act_rules(act: int) -> list[dict]:
-    """The act's rules: the integration gate's Planner and Booking agent, whose proposing turn
-    presents the first fare of every item. Act 2 plans the flights last, so that `pool-rule`
-    can add the proposal of the hotel with a pool from the hotel's plan. Act 5 adds the merge
-    of Anna's words and the proposal of the four items left once David has left."""
-    gate, _ = integration()
-    rules = gate.planner() + gate.booking()
-    if act == 2:
-        rules = gate.flights_later(FLIGHTS_LATER) + rules
-    if act == 5:
-        four = gate.FIRST_FARES[:1] + gate.FIRST_FARES[2:]
-        alone = gate.calls(
-            "booking-agent", [gate.PROPOSING, ANNA_ALONE_ON_ITEM_3], "present", gate.present(four)
-        )
-        rules = [alone, *rules, *gate.merging()]
-    return rules
-
 
 def script_model(act: int) -> int:
     """Start the act on the scripted model: its rules, and an empty record."""
-    rules = act_rules(act)
-    gate, _ = integration()
-    gate.script(rules)
+    rules = scripted_rules.act_rules(act)
+    scripted.script(rules)
     print(f"The scripted model holds the {len(rules)} rules of Act {act}.", flush=True)
     return 0
 
@@ -625,7 +827,6 @@ def script_model(act: int) -> int:
 def pool_rule() -> int:
     """In Act 2, once the plan of the stay in Lisbon is in, add the proposal of its cheapest
     hotel with a pool, as a careful model would present it, ahead of the rules loaded."""
-    gate, workflow_tests = integration()
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         records = read_records()
@@ -637,9 +838,10 @@ def pool_rule() -> int:
             plans = [e for e in flow.of(types.PLAN_PROPOSED) if e.partitionkey == lane]
             if plans:
                 plan = plans[0].data
-                total, hotel = workflow_tests.cheapest_with_a_pool(plan)
-                code = workflow_tests.code_of(LISBON, plan, hotel, total)
-                gate.also(gate.pool_in_lisbon(*code, hotel))
+                total, hotel = scripted_rules.cheapest_with_a_pool(plan)
+                code = scripted_rules.code_of(LISBON, plan, hotel, total)
+                # Added ahead of the rules loaded, so it answers the proposing request first.
+                scripted.scripted("POST", "/rules", scripted_rules.pool_in_lisbon(*code, hotel))
                 print(f"The scripted model proposes {hotel} at {total} USD in Lisbon.", flush=True)
                 return 0
         time.sleep(1)
@@ -658,6 +860,14 @@ def main(arguments: list[str]) -> int:
             return workflow(int(act))
         case ["check", act] if act in acts:
             return check(int(act))
+        case ["partitions"]:
+            return partitions()
+        case ["dashboard"]:
+            return dashboard(replay=False)
+        case ["dashboard-replay"]:
+            return dashboard(replay=True)
+        case ["amounts"]:
+            return amounts.check()
     print(__doc__, file=sys.stderr)
     return 2
 

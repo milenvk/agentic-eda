@@ -172,8 +172,10 @@ Observe in the watch terminal, in order:
    state`. This is the version check: a commit names the version read by its activation, and
    the store refuses it when another commit came first. The activation then runs again on the
    Trip as committed, finds the other answer recorded, and records its answer beside it.
-   Whether the line appears depends on how close together the plans arrive; the integration
-   gate delivers five answers at once on every run, and reports whether the line appeared.
+   Whether the line appears depends on how close together the plans arrive. The library's
+   integration gate (`lib/agentic_eda/integration.sh`) delivers several answers of one state
+   at once on every run and checks that each is recorded, and it checks the activation of a
+   refused commit running again.
 6. The activation recording the last answer combines: code computes whether any combination
    of one fare an item is valid, its dates lining up, and computes the cheapest, the fastest,
    and the one of best-value fares. Then the proposing turn runs: one model request holding
@@ -228,8 +230,8 @@ audit record.
 
 A second conversation, on the same trip with one more budget, a liking: a highest total of
 1,000 USD on the stay in Lisbon. Every hotel in Lisbon with a pool costs more than that for the
-trip's nights, on any day the act runs; the integration gate checks it on the trip of every
-week over two years. The customer knows no hotel's price in advance, and reads it from the
+trip's nights, on any day the act runs; the demo script (`demos.sh`, below) checks it on the
+trip of every week over two years. The customer knows no hotel's price in advance, and reads it from the
 proposal, as a real customer would:
 
 ```sh
@@ -537,13 +539,21 @@ write the audit record to another directory, set `AUDIT_DIR` in the shell before
 ## The whole demo in one command
 
 `demos.sh` runs the five acts from start to end, with the commands given above, and checks
-that each act ends as described: it reads the events on the broker, the trips in PostgreSQL,
-and the audit record, not the stream. A scripted model takes the place of the Booking agent's
-model and of the Planner's, so the script needs no `.env` and no key, and every run has the
-same outcome. The script runs as a Compose project of its own, `ch03-demos`, with no host
-port, so a demo started by hand keeps running beside it. Its audit record is written to a
-temporary directory, never to `data/`, and its trips to a database of its own, removed at the
-start of every run. Once the images are built, a run takes one to three minutes:
+that each act ends as described: it reads the events on the broker, the trips and the plans in
+PostgreSQL, and the audit record, not the stream. A scripted model takes the place of the
+Booking agent's model and of the Planner's, so the script needs no `.env` and no key, and every
+run has the same outcome. The script also starts the event dashboard with the command given
+above, before the acts, and checks its history: every event of the five acts published, and
+received by the Planner or the Booking agent where either one consumes its type and by each
+demo script. It starts the dashboard again after the acts and checks the same history, read
+back from the broker, in time order. It checks the three partitions of each topic, and asks the
+two simulators, as the Planner asks them, for the acts' fixed amounts on the trip of every week
+over two years: Act 1's budget holds the cheapest fare of each item meeting its wish, and every
+hotel in Lisbon with a pool passes Act 2's limit. The script runs as a Compose project of its
+own, `ch03-demos`, with no host port, so a demo and a dashboard started by hand keep running
+beside it. Its audit record is written to a temporary directory, never to `data/`, and its
+trips to a database of its own, removed at the start of every run. Once the images are built,
+a run takes one to three minutes:
 
 ```sh
 ./demos.sh
@@ -551,7 +561,9 @@ start of every run. Once the images are built, a run takes one to three minutes:
 
 With `--real`, the same acts run on the model of your `.env`, at that model's cost and pace.
 Each act is then checked against the events and the states named above alone, never against
-the wishes read or the options chosen, since your model may read and choose otherwise. With
+the wishes read or the options chosen, since your model may read and choose otherwise. The
+dashboard and the partitions are left out, since `compose.yaml` publishes the dashboard's port
+and your `.env` may set another count of partitions. With
 Ollama in Docker, the first such run downloads the model again, into a volume of the
 `ch03-demos` project:
 
@@ -573,31 +585,15 @@ the in-memory state store, with a scripted model and the scripted Planner's answ
 each request, each answer and its refusals, and the version check. The library's PostgreSQL
 adapter is tested against a database started by the test runner.
 
-Run the integration gate: the chapter's components in their own images on Kafka and
-PostgreSQL, with a scripted model in the model provider's place, so it needs no API key and no
-`.env`. It takes a few minutes, most of them the first build:
-
-```sh
-./integration.sh
-```
-
-The gate is a Compose project of its own, `ch03-integration`, and removes its containers and
-volumes when it ends, so the demo stack and its trips are left alone. It runs the event
-dashboard too, with no host port. Its tests stand in for the customer channel: the five acts;
-every event of the five acts in the dashboard's history, published, and received by the
-Planner or the Booking agent where either one consumes its type, with a reception by one of the
-tests' own short-lived clients among them; the same events again, in time order, on a
-dashboard started again after the acts, which reads them back from the broker; the acts'
-fixed amounts, checked on the trip of every week over two years by asking the two simulators
-as the Planner asks them (Act 1's budget holds the cheapest fare of each item meeting its
-wish, and every hotel in Lisbon with a pool passes Act 2's limit), in a few seconds; and the
-three partitions of each topic. Then it
-pauses the Booking agent while the Planner answers the five plan requests of one trip, so that
-the five answers are delivered at once: every answer is recorded, and exactly one proposal
-follows. Its last part adds a second Booking agent and pauses the one in a proposing turn for
-longer than Kafka waits for a consumer. The other replica runs the turn and commits the trip.
-The paused one wakes, has its own commit refused by the store, runs the activation again on the
-committed trip, finds the plan handled, and states nothing: one proposal is published.
+The README's demo, the event dashboard's history of it, and the acts' fixed amounts are
+checked by `demos.sh` (The whole demo in one command, above). Two mechanisms of the event
+library behind the Booking agent are checked by the library's integration gate,
+`lib/agentic_eda/integration.sh`, in a small application of another business: several answers
+of one state delivered at once, each one recorded; and a replica paused for longer than Kafka
+waits for a consumer, in the middle of an activation, beside a second replica. The other
+replica takes its partitions and commits; the paused one wakes, has its own commit refused by
+the store, runs the activation again on the committed state, finds the answer handled, and
+states nothing.
 
 ## Troubleshooting
 
