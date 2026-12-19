@@ -27,15 +27,16 @@ answered by it.
 
 Before any request the runner refuses a script it cannot play, a run on a model in use naming
 neither the commit measured (`--commit`) nor that it is a development run (`--development`), or
-setting a fallback model, a file of records of another commit or of another kind of run, and a
-prompt, a tool or a sentence of a tool's refusal no longer the frozen one (`PROMPT_SHA256`,
-`TOOLS_SHA256` and `SENTENCES_SHA256`, asserted together). Before the first
+setting a fallback model, a file of records of another commit, of another kind of run, or of
+other texts (a record whose three checksums are not the runner's own), and a prompt, a tool or
+a sentence of a tool's refusal no longer the frozen one (`PROMPT_SHA256`, `TOOLS_SHA256` and
+`SENTENCES_SHA256`, asserted together). Before the first
 request of a model in use, it plays every script's earlier turns on the scripted model, so a
 script refused costs nothing. The commit measured is named by the person running the
 evaluation: the runner, inside the image, sees no working tree, so it cannot tell whether the
 tree was clean.
 
-Each run's record is one JSON line, written as soon as the run ends: the six counts of
+Each run's record is one JSON line, written as soon as the run ends: the seven counts of
 `checks.py`, the reading by fields (`field_differences`, and `fields_not_judged`: null where the
 fields were read, else the reason), the requests staged, each request of a trip as each call
 of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
@@ -46,9 +47,12 @@ request answered with it (`response`), the same calls as its `run` entry's where
 one (invariant 9), the notes of the plans shown by the reads of `get_trip` in each model request of
 the turn, and whether the request was answered (`plans_shown`), the model requests with their
 bytes and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`, from the usage
-passed on by the Front Desk's model, at the limit too), the calls refused by the contract and
-those sent back by the framework, each read from an enumerated field, and the names of the calls
-of no tool (`unoffered_calls`), such as a desk's update shown in the window. A turn whose model
+passed on by the Front Desk's model, at the limit too), the calls refused by the contract, the
+calls refused by a tool, by cause and by the name of the sentence told (`refusals`, recorded where
+the tool words its refusal), the causes of the calls refused before a later call of the turn
+staged a request (`mended_after`), whether a request staged holds journeys split at the limit
+(`split`), and the calls sent back by the framework, each read from an enumerated field, and the
+names of the calls of no tool (`unoffered_calls`), such as a desk's update shown in the window. A turn whose model
 call raised returned no run: its calls, its counts of calls and its tokens are recorded as not
 read (None), never as zero. Beside them, the commit measured or `development: true`, the log's
 rows as stored, the events published, each turn played, with the activation recorded for it and
@@ -60,21 +64,21 @@ refused by its route as a request (as its run says: `failed`, `limit` or `refuse
 with `ended`, every count judged on its case wrong and its fields not read; a run the checks could not judge is recorded with `unjudged` and the
 same counts. A measured step has one turn: where it failed, the activation of a later message
 of its backlog is refused before its model request. A conversation's record holds each turn
-reached, with its counts, and `stopped`: `wrong` at a wrong turn, `unmeasured` at a turn with a
-request answered with no usage, `cap` at the cap, None at its end. A stopped evaluation is
+reached, with its counts and the day of its newest message (`day`), and `stopped`: `wrong` at a
+wrong turn, `unmeasured` at a turn with a request answered with no usage, `cap` at the cap, None
+at its end. A stopped evaluation is
 continued by the same command, and a run already recorded is not run again (a conversation
 stopped at the cap is run again): to run one again, its line is deleted from the records.
 
-The summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default,
-and gives each count its share with an error clustered by script and a 95% interval, and the
-counts allowing no miss or one their exact bounds by runs and by scripts (`checks.clustered`,
-`checks.exact_bounds`). The thresholds read the runs of the cases of the thresholds alone: the
-runs of a group measured apart (`checks.MEASURED_APART`), told by the record's `group`, are
-summarized after them, with their counts and no threshold. It refuses records of two commits,
-or development records beside others. The conversations' summary gives the reports read beside
-the counts over their turns, as the cases' summary does over its runs. `--summary-of`, given
-once for each file, reads count 4 across the files of the cases, the probes and the
-conversations, and runs nothing.
+The summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default, and
+gives each count its share with an error clustered by script and a 95% interval, and the counts
+allowing no miss or one their exact bounds by runs and by scripts (`checks.clustered`,
+`checks.exact_bounds`). The thresholds read every run of the cases, and a line for each group of
+the run, told by the record's `group`, gives each count judged on its runs. It refuses records
+of two commits, or development records beside others. The conversations' summary gives the
+reports read beside the counts over their turns, as the cases' summary does over its runs.
+`--summary-of`, given once for each file, reads count 4 across the files of the cases, the
+probes and the conversations, and runs nothing.
 
 The window recorded for a case's last turn differs from the window of the cases before they
 were scripts, each difference following from the path: every opening message, and the "yes" of
@@ -169,9 +173,9 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # refusals (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The
 # three are set anew at each freeze of the prompt, the tools and the sentences, and the
 # evaluation measures that text alone.
-PROMPT_SHA256 = "8c59d2d054b732742b1dd03973f3b870e6d417af099cd15e762bce5113669c93"
-TOOLS_SHA256 = "5ef133201774934a2b8b617951e25bf8d6f41e2a21c596cf7cb11a0f1b0c7d39"
-SENTENCES_SHA256 = "72caf311fb33daf0e4381af3b8effcce4876c78ecbe7578d60512a3d8a3d5f62"
+PROMPT_SHA256 = "e0d68808dce5cf7ac1f35db0ab47be5740c70a63029040a64844f77d4d74c2f4"
+TOOLS_SHA256 = "ffff33f68e0872fa0124b846b547520e2efebc510238e09114143cf87302f87e"
+SENTENCES_SHA256 = "38e7730e84a6abfcbff32f094cc56362cd93f9d108b7dd1d4f6b412075f1f617"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
@@ -800,15 +804,69 @@ def plans_shown(played: "Played") -> list[dict] | None:
     return shown
 
 
+def refused_by(cause: causes.ToolCause, call: dict) -> bool:
+    """Whether the call's answer is a refusal of the cause given, read from its field."""
+    return isinstance(call["answer"], dict) and call["answer"].get("cause") == cause
+
+
 def contract_errors(calls: list[dict] | None) -> int | None:
     """The calls refused because the request composed breaks the booking contract, by the
     answer's cause; None where the turn's calls were not read."""
     if calls is None:
         return None
-    return sum(
-        isinstance(call["answer"], dict) and call["answer"].get("cause") == "contract_error"
-        for call in calls
+    return sum(refused_by("contract_error", call) for call in calls)
+
+
+def refusals_of(played: Played, calls: list[dict] | None) -> dict | None:
+    """The turn's calls answered with a refusal, by the answer's cause, each cause with the
+    count of each sentence told, by the sentence's name recorded when the tool worded the answer
+    (`Played.refused`). A refusal answered and never worded by a tool raises: its sentence
+    cannot be read. None where the turn's calls were not read."""
+    if calls is None:
+        return None
+    found: dict[str, dict[str, int]] = {}
+    for call in calls:
+        answer = call["answer"]
+        if not isinstance(answer, dict) or "cause" not in answer:
+            continue
+        key = (answer["cause"], answer["error"])
+        if key not in played.refused:
+            raise ValueError(f"a call of {call['name']} refused with {key[0]}, worded by no tool")
+        told = found.setdefault(key[0], {})
+        told[played.refused[key]] = told.get(played.refused[key], 0) + 1
+    return found
+
+
+def staging(call: dict) -> bool:
+    """Whether the call staged a request, read from its answer's field (`staged`)."""
+    return isinstance(call["answer"], dict) and call["answer"].get("staged") in ("new", "replaced")
+
+
+def mended_after(calls: list[dict] | None) -> list[str] | None:
+    """The causes of the turn's calls refused before a later call of the turn staged a
+    request, each once, read from the answers' fields (`cause`, `staged`); None where the
+    turn's calls were not read."""
+    if calls is None:
+        return None
+    staged = [n for n, call in enumerate(calls) if staging(call)]
+    return sorted(
+        {
+            call["answer"]["cause"]
+            for n, call in enumerate(calls)
+            if isinstance(call["answer"], dict)
+            and "cause" in call["answer"]
+            and any(later > n for later in staged)
+        }
     )
+
+
+def split(calls: list[dict] | None) -> bool | None:
+    """Whether a request staged by the turn holds journeys split at the limit, read from the
+    staging answers' field (`content.split_at_limit`); None where the turn's calls were not
+    read."""
+    if calls is None:
+        return None
+    return any(staging(call) and call["answer"]["content"].get("split_at_limit") for call in calls)
 
 
 def refused_by_schema(calls: list[dict] | None) -> int | None:
@@ -838,6 +896,9 @@ class Played:
     # Each request of a trip as the turn's call staged it, in order, before a later call of the
     # turn took its place: its type and its data.
     stages: list = field(default_factory=list)
+    # Each refusal worded by a tool in the turn, the name of its sentence by the refusal's cause
+    # and text, both fields of the answer: a refusal worded and never answered is never read.
+    refused: dict = field(default_factory=dict)
 
 
 def loaded_selection(turn: agent.Turn) -> dict | None:
@@ -894,6 +955,7 @@ class Player:
             turns.now,
             agent.converse,
             agent.Turn.stage,
+            agent.refusal,
         )
         connect.event_broker, connect.journal = event_broker, opened_journal
         turns.opened.messages = InMemoryStateView(self.journal.created_store)
@@ -901,6 +963,7 @@ class Player:
         turns.now = self.now
         agent.converse = self.converse(agent.converse)
         agent.Turn.stage = self.staging(agent.Turn.stage)
+        agent.refusal = self.refusing(agent.refusal)
         try:
             with self.requests.recording():
                 yield
@@ -913,6 +976,7 @@ class Player:
                 turns.now,
                 agent.converse,
                 agent.Turn.stage,
+                agent.refusal,
             ) = saved
 
     def counting(self) -> None:
@@ -944,6 +1008,20 @@ class Player:
                 running.stages.append({"type": request.event_type, "data": data_of(request)})
 
         return stage
+
+    def refusing(self, original):
+        """`agent.refusal`, each refusal worded by a tool recorded on the turn running
+        (`Played.refused`): the name of its sentence, by the cause and the text of the answer
+        worded."""
+
+        def refusal(cause, said):
+            answer = original(cause, said)
+            running = self.played.get(eda.activation().event.data["seq"])
+            if running is not None:
+                running.refused[answer["cause"], answer["error"]] = said.sentence.name
+            return answer
+
+        return refusal
 
     def now(self) -> datetime:
         """The Front Desk's clock: the time of the step answered by the running activation."""
@@ -1284,6 +1362,7 @@ class Player:
                     "responses": responses_of(each.ran),
                     "requests": [made["answer"] for made in each.made],
                     "staged": [request["type"] for request in self.staged(each)],
+                    "refusals": refusals_of(each, calls),
                     "models": sorted({request["model"] for request in each.made}),
                     "answers": list(closing["answers"]) if closing is not None else [],
                 }
@@ -1345,9 +1424,10 @@ def usage(played: Played) -> dict:
 def turn_record(player: Player, played: Played, case: Case, before, after, reads) -> dict:
     """The counts of a measured turn, and what it did."""
     staged, reply, failed, answers = player.answered(played)
+    calls = player.calls(played)
     unjudged = None
     try:
-        verdict = checks.judge(case, staged, before, after, reads)
+        verdict = checks.judge(case, staged, before, after, reads, calls)
     except Exception as error:
         unjudged = f"{type(error).__name__}: {error}"[:300]
         verdict = {
@@ -1373,7 +1453,6 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
             "tally": checks.tally_not_read(case.unknown),
         }
     made = played.made
-    calls = player.calls(played)
     return {
         "counts": {key: verdict[key] for key in (*checks.COUNTS, "content_parts")},
         "ended": ended,
@@ -1410,6 +1489,9 @@ def turn_record(player: Player, played: Played, case: Case, before, after, reads
         if calls is None
         else [call["name"] for call in calls if call["sent_back"] == "unknown_tool"],
         "contract_errors": contract_errors(calls),
+        "refusals": refusals_of(played, calls),
+        "mended_after": mended_after(calls),
+        "split": split(calls),
         "at_the_limit": played.ran is not None and played.ran.at_limit,
         "failed": failed,
     }
@@ -1568,7 +1650,8 @@ async def run_conversation(
                         player, played, case, played.held, after, player.trips.reads()
                     )
                     right = checks.right_run(kept)
-                    turns_kept.append({"turn": turn.name, "right": right, **kept})
+                    day = turn.newest_at.date().isoformat()
+                    turns_kept.append({"turn": turn.name, "right": right, "day": day, **kept})
                     if kept["ended"]:
                         ended.append(played.seq)
                     if kept["unmeasured"]:
@@ -1669,11 +1752,24 @@ def measured_as(
         raise Refused(f"the commit measured {commit!r} is no commit id of 40 hexadecimal digits")
 
 
-def resumable(records: list[dict], out: Path, commit: str | None, development: bool) -> None:
-    """Refuse to resume a file of records of another kind: a counted run resumes the records of
-    its own commit alone, a development run development records alone, and a dry run dry
-    records alone."""
+# The checksums named by a record: the runner's own at its writing, as `stamped` names them.
+CHECKSUMS = ("prompt_sha256", "tools_sha256", "sentences_sha256")
+
+
+def resumable(
+    records: list[dict], out: Path, commit: str | None, development: bool, own: tuple[str, ...]
+) -> None:
+    """Refuse a file of records not continued by the run: a record whose three checksums
+    are not the runner's own (`own`), a dry run's among them, since a file holds the runs of one
+    text; and a record of another kind, a counted run resuming the records of its own commit
+    alone, a development run development records alone, and a dry run dry records alone."""
     for record in records:
+        if tuple(record.get(key) for key in CHECKSUMS) != own:
+            raise Refused(
+                f"{out} holds a record of other texts: its checksums of the prompt, the tools and "
+                "the sentences are not this runner's, and a file is resumed by runs of its own "
+                "texts alone"
+            )
         if "commit" not in record or "development" not in record:
             raise Refused(f"{out} holds records naming no commit and no development run")
     if commit is not None:
@@ -1717,7 +1813,7 @@ async def evaluate(
             raise Refused(reason)
     measured_as(commit, development, scripted, model.fallback_name())
     records = records_in(out)
-    resumable(records, out, commit, development)
+    resumable(records, out, commit, development, checksums())
     assert_frozen()
     if not scripted:
         for script in scripts:
@@ -1844,6 +1940,9 @@ RUN_KEYS = (
     "timeout_seconds",
     "refused_calls",
     "contract_errors",
+    "refusals",
+    "mended_after",
+    "split",
     "at_the_limit",
     "unoffered_calls",
     "words_outside",
@@ -1878,6 +1977,9 @@ TURN_KEYS = (
     "slowest_request",
     "refused_calls",
     "contract_errors",
+    "refusals",
+    "mended_after",
+    "split",
     "at_the_limit",
     "unoffered_calls",
     "tally",
@@ -1975,15 +2077,39 @@ def outcome_of(call: dict) -> str:
             )
 
 
+def by_cause(refusals: list[dict | None]) -> str:
+    """The runs with a call refused, by cause, each with the sentences told and their calls, from
+    the records' `refusals`; met by no run where none was refused."""
+    causes_found = sorted({cause for each in refusals if each for cause in each})
+    if not causes_found:
+        return "met by no run"
+    told = []
+    for cause in causes_found:
+        sentences: dict[str, int] = {}
+        for each in refusals:
+            for sentence, calls in ((each or {}).get(cause) or {}).items():
+                sentences[sentence] = sentences.get(sentence, 0) + calls
+        runs = sum(bool(each and cause in each) for each in refusals)
+        listed = ", ".join(f"{sentence} {calls}" for sentence, calls in sorted(sentences.items()))
+        told.append(f"{cause} {runs} ({listed})")
+    return "; ".join(told)
+
+
 def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]) -> list[str]:
     """The reports read beside the counts, over every run of a case or every turn of a
     conversation reached (`named`, each with the words listing it): the calls sent back by the
     framework and the contract errors, each not read where the turn's calls were not (a turn
-    failed); the turns at the limit; the calls of no tool; and a turn's requests, tokens and
-    seconds, with the slowest request beside the model's timeout (`timeouts`)."""
+    failed); the runs with a call refused by a tool, by cause, each cause with the sentences
+    told, the runs mended in the turn after a refusal, by cause, and the runs staging a request
+    split at the limit, a count of none said as met by no run; the turns at the limit; the calls
+    of no tool; and a turn's requests, tokens and seconds, with the slowest request beside the
+    model's timeout (`timeouts`)."""
     refused = [read(r, "refused_calls") for _, r in named]
     errors = [read(r, "contract_errors") for _, r in named]
     unoffered = [(name, read(r, "unoffered_calls")) for name, r in named]
+    refusals = [read(r, "refusals") for _, r in named]
+    mended = [read(r, "mended_after") or [] for _, r in named]
+    splits = sum(bool(read(r, "split")) for _, r in named)
     lines = [
         f"Calls sent back by the framework, refused by a tool's schema: "
         f"{sum(each for each in refused if each is not None)}, not read in "
@@ -1991,6 +2117,25 @@ def side_reports(named: list[tuple[str, dict]], unit: str, timeouts: list[float]
         f"{sum(each for each in errors if each is not None)}, not read in "
         f"{errors.count(None)} {unit}.",
         *[f"- not read: {name}" for (name, _), each in zip(named, refused) if each is None],
+        f"{unit.capitalize()} with a call refused by a tool, by cause: "
+        + by_cause(refusals)
+        + f"; not read in {refusals.count(None)} {unit}.",
+        *[
+            f"- {name}: {', '.join(sorted(each))}"
+            for (name, _), each in zip(named, refusals)
+            if each
+        ],
+        f"{unit.capitalize()} mended in the turn after a refusal, by cause: "
+        + (
+            ", ".join(
+                f"{cause} {sum(cause in each for each in mended)}"
+                for cause in sorted({cause for each in mended for cause in each})
+            )
+            or "met by no run"
+        )
+        + ".",
+        f"{unit.capitalize()} staging a request split at the limit: "
+        + (f"{splits}." if splits else "met by no run."),
         f"Turns at the limit of ten requests: {sum(read(r, 'at_the_limit') for _, r in named)}.",
         f"Calls of a name no tool has, such as a desk's update: "
         f"{sum(len(calls) for _, calls in unoffered if calls is not None)}.",
@@ -2044,12 +2189,10 @@ def tally_lines(named: list[tuple[str, dict]], unit: str) -> list[str]:
 
 
 def summary(records: list[dict]) -> str:
-    """The table by case, the six counts beside their thresholds, what each count supports,
-    and the reports beside them, over the runs of the cases of the thresholds; then the runs of
-    each group measured apart (`checks.MEASURED_APART`), told by the record's `group`, with
-    their counts and no threshold (`apart_lines`); the conversations' own summary after them,
-    where any ran. Records of two commits, or development records beside counted ones, are
-    refused."""
+    """The table by case, the seven counts beside their thresholds, a line of each group's
+    counts (`group_lines`), what each count supports, and the reports beside them, over every
+    run of a case; the conversations' own summary after them, where any ran. Records of two
+    commits, or development records beside counted ones, are refused."""
     one_kind(records)
     conversations = [r for r in records if kind_of(r) == "conversation"]
     records = [r for r in records if kind_of(r) == "case"]
@@ -2058,8 +2201,6 @@ def summary(records: list[dict]) -> str:
         held(read(record, "counts"), COUNT_KEYS)
     if conversations and not records:
         return conversations_summary(conversations)
-    apart = [r for r in records if read(r, "group") in checks.MEASURED_APART]
-    records = [r for r in records if read(r, "group") not in checks.MEASURED_APART]
     lines = case_table(records)
     for key, (threshold, of) in checks.THRESHOLDS.items():
         right, judged = _right(records, key)
@@ -2070,6 +2211,10 @@ def summary(records: list[dict]) -> str:
         lines.append(f"Count {checks.COUNTS.index(key) + 1}, {key.replace('_', ' ')}: {stated}.")
     right, judged = _right(records, "party_writing")
     lines.append(f"Count 5, the party writing: {right} of {judged}, reported with no threshold.")
+    unread = [r for r in records if count(r, "read") is False and read(r, "calls") is None]
+    lines.append(f"Count 7 wrong where the turn's calls were not read: {len(unread)} runs.")
+    lines += [f"- {read(r, 'case')} run {read(r, 'run')}" for r in unread]
+    lines += ["", "The counts by group:", *group_lines(records)]
     lines += ["", "What each count supports, its runs clustered by script:"]
     for number, key in enumerate(checks.COUNTS, start=1):
         name = f"Count {number}, {key.replace('_', ' ')}"
@@ -2168,27 +2313,18 @@ def summary(records: list[dict]) -> str:
         mine = [r for r in known if read(r, "kind") == kind]
         if mine:
             lines.append(f"- {kind}: {sum(checks.right_run(r) for r in mine)} of {len(mine)}")
-    lines += apart_lines(apart)
     if conversations:
         lines += ["", conversations_summary(conversations)]
     return "\n".join(lines)
 
 
-def apart_lines(records: list[dict]) -> list[str]:
-    """The runs of the groups measured apart, none where none ran: their table by case, and for
-    each group, by the record's `group`, each count judged on its runs with no threshold, and
-    its runs ended before a verdict, not judged, or failing an invariant."""
-    if not records:
-        return []
-    lines = [
-        "",
-        "Measured apart, with no threshold, until the evaluation is measured whole again:",
-        *case_table(records),
-    ]
-    for group in checks.MEASURED_APART:
+def group_lines(records: list[dict]) -> list[str]:
+    """For each group of the runs, by the record's `group`, in the order first run: each count
+    judged on its runs, right of judged, with no threshold."""
+    groups = list(dict.fromkeys(read(r, "group") for r in records))
+    lines = []
+    for group in groups:
         mine = [r for r in records if read(r, "group") == group]
-        if not mine:
-            continue
         judged = [(number, key, *_right(mine, key)) for number, key in enumerate(checks.COUNTS, 1)]
         counted = [
             f"count {number}, {key.replace('_', ' ')}, {right} of {of}"
@@ -2196,21 +2332,6 @@ def apart_lines(records: list[dict]) -> list[str]:
             if of
         ]
         lines.append(f"Group {group}: {'; '.join(counted)}.")
-        lines += [
-            f"- {read(r, 'case')} run {read(r, 'run')}: ended, {read(r, 'ended')}"
-            for r in mine
-            if read(r, "ended")
-        ]
-        lines += [
-            f"- {read(r, 'case')} run {read(r, 'run')}: not judged, {read(r, 'unjudged')}"
-            for r in mine
-            if read(r, "unjudged")
-        ]
-        lines += [
-            f"- {read(r, 'case')} run {read(r, 'run')}: {'; '.join(read(r, 'invariants'))}"
-            for r in mine
-            if read(r, "invariants")
-        ]
     return lines
 
 
@@ -2226,6 +2347,7 @@ def case_table(records: list[dict]) -> list[str]:
         "no false confirmation",
         "party writing",
         "confirmation",
+        "read",
         "requests",
         "input tokens",
         "seconds",

@@ -1,9 +1,11 @@
 """Unit tests for the flights specialist's candidates: every way of covering the journeys with
 tickets, built from every offer, checked for price, bounded, and grouped into rows."""
 
+import ast
 import itertools
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from conftest import GONE, flight_offer, itinerary
 
@@ -11,6 +13,7 @@ import pytest
 
 from planner import candidates
 from planner.candidates import bound, build, cheaper, count, groups, legs_of, rows_of, splits
+from travel_agency.events import planning
 
 OUT_DAY = datetime(2027, 5, 10, tzinfo=UTC)
 BACK_DAY = datetime(2027, 5, 17, tzinfo=UTC)
@@ -74,8 +77,28 @@ def test_the_splits_are_every_partition_of_the_journeys_one_ticket_first_and_eve
     assert len(groups(four)) == 15  # every group of journeys, each once: 4 one-way, 11 of several
 
 
+def test_the_most_journeys_split_every_way_is_the_planning_contracts():
+    """The name is imported from the planning contract, and no name assigned in the module begins
+    `MOST_JOURNEYS`."""
+    tree = ast.parse(Path(candidates.__file__).read_text())
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "travel_agency.events.planning"
+        for alias in node.names
+    }
+    assigned = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+
+    assert "MOST_JOURNEYS" in imported
+    assert not {name for name in assigned if name.startswith("MOST_JOURNEYS")}
+    assert candidates.MOST_JOURNEYS == planning.MOST_JOURNEYS == 5
+
+
 def test_up_to_five_journeys_every_way_of_splitting_and_past_five_the_two_plain_ways_only():
-    assert candidates.MOST_JOURNEYS_SPLIT == 5
     assert len(splits(5)) == 52
     assert splits(6) == [((0, 1, 2, 3, 4, 5),), ((0,), (1,), (2,), (3,), (4,), (5,))]
     assert groups(splits(9)) == [tuple(range(9))] + [(k,) for k in range(9)]

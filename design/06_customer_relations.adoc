@@ -218,7 +218,11 @@ table, so the table holds one row for each pair set by the Front Desk.
   button and typed by no person, so it needs no conversation and no translation by
   `FrontDesk`. Its approval button sends `OptionSelectionRequested`; any other request offered by a page
   (`TripRequested`, `ProposalRejectionRequested`, `TripChangeRequested`) is sent the same way, in
-  booking's language.
+  booking's language. A page sending a trip request, new or changed, writes its flights items
+  itself with booking's classes, as the demo script and the partner adapter of Chapter 14 do
+  for theirs, and meets the check met by the items computed by `FrontDesk`'s tools: the
+  contract refuses a flights item of more than five journeys (`MOST_JOURNEYS`, declared by the
+  planning contract) where the page composes it, so no such request is published.
 * **Routes:**
   - `GET /customers/{web_account_id}/trips` and
     `GET /customers/{web_account_id}/trips/{trip_reference}`: Resolves `web_account_id` via
@@ -1032,8 +1036,9 @@ anchoring the turn's derived ids).
 The Front Desk is the boundary of the domain's word for who takes part in a trip. A customer
 may call the people of a trip by a word of their own, and the Front Desk translates in
 structure only, in four parts. In party terms: every typed field of a request (`parties`, the
-parties of each item, by name in `request_trip` and in a change by number or in
-`parties_added`, and a party added, replaced or removed by `change_trip`) and `written_by`; a
+parties of each journey and stay, by name in `request_trip`, and of each item in a change by
+number or in `parties_added`, and a party added, replaced or removed by `change_trip`) and
+`written_by`; a
 party is one or more people who always move together, and how the people are grouped into parties is read
 from the customer's words, settled by the limits of a party, or asked for, never defaulted (Collecting a Request, below). As
 said: the customer's own
@@ -1079,7 +1084,11 @@ request.
    `found: false` is a tool message naming no trip of this customer, and any error of the
    tool a tool message that the trip could not be read now, as is an answer of no known shape
    (a `found` that is no bool, or `found: true` with no trip): the field is read, and no words of
-   an error.
+   an error. What planning found is known only from this turn's read: a question about it is
+   answered from a read of the trip with its plans (`include_plans`) made in this turn, an act
+   made to depend on it is made only after that read, on what the read shows, and no fact,
+   check or comparison is stated without a read of it in the turn. The prompt holds this rule
+   in one place with its rule of answering from what the tools return.
 4. `request_inspiration(preferences: str, budget_usd: int, origin: str | None = None) -> dict`
    (ch 4): The model leaves `origin` out where the customer has named none. The tool refuses a
    call with no origin, or with `budget_usd <= 0`, with a tool message asking the customer for
@@ -1091,22 +1100,30 @@ request.
    ordinal)` in Python and stages `support.SupportRequested`. The id holds no `customer_id`,
    because the vendor sees it and `SupportAdapter` strips the internal `customer_id` from its
    calls.
-6. `request_trip(parties, flights, stays, budgets, wishes, written_by) -> dict` (ch 4): States
+6. `request_trip(parties, journeys, bought_together, stays, budgets, wishes, written_by) -> dict`
+   (ch 4): States
    a whole new trip in one call, once the conversation holds every piece needed by the request
    (Collecting a Request, below). `parties`:
    each a name, its adults, its children's ages, and its infants held on a lap
    (`infants_held`, a count, each infant a child of age 0 with no seat of its own).
-   `flights`: each a flights item, with the
-   names of its parties, its journeys (origin, destination, date, and the journey's window,
-   `days_before` and `days_after`: how many days earlier and later it may depart, 0 for none),
-   and optionally a `budget` of its own. `stays`: each with the names of its parties, the
+   `journeys`: each one journey, with the names of the parties making it, its origin,
+   destination and date, and its window (`days_before` and `days_after`: how many days earlier
+   and later it may depart, 0 for none). `bought_together`: empty by default, each a group of
+   flights (`FlightsGroup`) holding `journeys`, the places of its journeys in `journeys`, from
+   1, and `budget`, the price range of exactly those flights, null for none; a group is stated
+   only where the customer's words say which flights are bought together or apart, or price
+   them alone. The model states who makes each journey and the groups asked, and no item: the
+   tool's code computes the flights items from the journeys (Collecting a Request, The flights
+   items, below). `stays`: each with the names of its parties, the
    city, the check-in and check-out dates, the window of each end (`check_in_days_before`,
    `check_in_days_after`, `check_out_days_before`, `check_out_days_after`, counts of days in
-   the form of a journey's window, 0 by default, converted by code to the contract's range
-   dates), `own_dates` (each a party of the stay by name, with its own first and last dates,
+   the form of a journey's window, 0 by default and 0 at an end tied to a journey, converted
+   by code to the contract's range dates: Dates and places, below), `own_dates` (each a
+   party of the stay by name, with its own first and last dates,
    empty by default), `rooms` (the number of rooms for the stay, null
-   where none is stated), and optionally a `budget` of its own. An entry's `budget` is the
-   price range of that item alone: a currency and a lowest total, a highest total, or both,
+   where none is stated), and optionally a `budget` of its own. A stay's `budget` is the
+   price range of that item alone, and a group's the price range of the flights items written
+   from it, together: a currency and a lowest total, a highest total, or both,
    each end with its firmness. `budgets`: each for everything, for the
    flights, or for the stays, with a currency and a lowest total, a highest total, or both, as
    the customer requires: a highest total marked `firm` unless the customer's words soften it
@@ -1116,30 +1133,41 @@ request.
    rooms, a limit, who comes) is stated in the tool's entries. `written_by`: the name of the
    customer's own party, left out (null) where the customer is no party of the trip. The
    parties, the parties of each item, and `written_by` are in party terms, whatever the
-   customer's own word for the people of the trip (above). The tool holds one list for each
-   kind of item and no list mixing them, and an entry's `budget` is a plain optional value, so
+   customer's own word for the people of the trip (above). The tool holds one list of
+   journeys and one of stays, and no list mixing them, and an entry's `budget` is a plain
+   optional value, so
    the model fills no union and no parameter chooses which of the others apply
    (`04_implementation_design.adoc`, One tool, one shape). Every entry declares
    `extra="forbid"`: an unknown key is sent back by the framework before the tool runs
-   (`schema_refused`), never dropped in silence. Python numbers the parties and the
-   items from 1, the flights first; builds, for each entry stating a `budget`, a budget
-   covering that item's number alone (`Items`); writes the number of the party named by
-   `written_by` (null where it is left out); checks the trip as one whole, by the one function
-   shared with `change_trip` (tool 7), every date of the call among its values
-   (`date_before_today`); builds `TripRequirements`, validates them
-   against the contract, and stages `booking.TripRequested(conversation_id=derived_id(
+   (`schema_refused`), never dropped in silence. Python numbers the parties from 1; checks
+   the groups asked (`journeys_grouped_wrong`); computes the flights items from the journeys
+   and numbers them from 1, then the stays in the call's order (The flights items, below);
+   builds, for each stay stating a `budget`, a budget covering that item's number alone, and
+   for each group stating one, a budget covering every flights item written from that group,
+   together (`Items`); writes the number of the party named by `written_by` (null where it is
+   left out); checks the trip as one whole, by the one function shared with `change_trip`
+   (tool 7), every date of the call among its values (`date_before_today`); builds
+   `TripRequirements` and validates them against the contract; checks each stay's ends by the
+   link rule shared with the Booking agent (`stay_window_at_tied_end`: Collecting a Request,
+   Dates and places, below); and stages `booking.TripRequested(conversation_id=derived_id(
    "FrontDesk", anchor_event_id, "conversation", ordinal), customer_id=customer_id, ...)`,
    its `preferences` the words of `wishes` as said (empty for none); or returns the
-   contract's error to the model. Its answer shows the stays' rooms by What a staging tool
-   answers, below. A `written_by` naming no party of the call
+   contract's error to the model. No flights item written by the tool is past the limit, so the
+   contract's typed refusal of one (`too_many_journeys`) is met by a request built outside the
+   Front Desk's tools alone. Its answer shows the stays' rooms by What a staging tool
+   answers, below, and each group split at the limit (`split_at_limit`, The flights items,
+   below). A `written_by` naming no party of the call
    stages nothing
-   and returns what is wrong. One budget over several items of a new trip is not statable in
-   this call, since no item has a number yet: each item takes its own `budget`, or the kind
-   takes one in `budgets`, or the customer states it in a later message, with an
-   `items_budget` added by `change_trip`.
-   The rules of the `Trip` are the Booking agent's alone: a request breaking one is answered
-   with `booking.TripRequestRejected`, told to the customer. The model never numbers a party
-   or an item of a new trip, and never writes the event: the tool's code builds it.
+   and returns what is wrong. A budget over several items of a new trip is statable in this
+   call only as a group's `budget`, on the flights items written from that group, since no
+   item has a number yet: otherwise each stay takes its own `budget`, or the kind takes one in
+   `budgets`, or the customer states it in a later message, with an `items_budget` added by
+   `change_trip`.
+   The rules of the `Trip` are the Booking agent's, the link rule of a stay's ends aside, read
+   by both components through the library: a request breaking another is answered with
+   `booking.TripRequestRejected`, told to the customer. The model never makes a flights
+   item, never numbers a party or an item of a new trip, and never writes the event: the
+   tool's code builds it.
 7. `change_trip(trip_reference, reason, operations, written_by) -> dict` (ch 4): States every
    change of one trip asked for in the messages answered by the turn, in one call, for the
    trip named by its trip reference; `reason` is the customer's words. Every parameter is
@@ -1152,19 +1180,23 @@ request.
    One tool, one shape). Every operation class and every entry declares `extra="forbid"`, as in
    `request_trip`.
 +
-*The three verbs.* `add` states a part not on the trip: a party, a flights item or a stay,
-each shaped as in `request_trip` (an item's own `budget` included); a budget for everything,
+*The three verbs.* `add` states a part not on the trip: a party, shaped as in `request_trip`;
+flights, as their parties and their journeys, which the tool's code writes as one or more items
+(The flights items, below), or a stay, each with a `budget` of its own (`FlightsStated` and
+`StayStated`, the stays' entry shared with `request_trip`), an addition's `budget` covering
+every item written from it, together; a budget for everything,
 for the flights, or for the stays; a budget on items in force; or a wish, the customer's
 words as said. `replace` states a part in force whole, as it should now stand, under `with`,
 named by its number (a party, a flights item, a stay) or by its coverage (a budget for a
 target, or a budget on items): every field of a `with` is required, null included, so a part
 replaced loses no field by omission, and each field outside the customer's change is copied
 from the read. A replaced item states no `budget`: a budget is a part of its own, named by its
-coverage, so replacing an item neither restates nor drops its budget. A wish has no
-replacement. `remove` names a part in force: a party or an item by its number, a budget by its
-target or its items, a wish by its id. The entries of a replacement are generated from the
-entries of `request_trip` by one function, every field required and every description kept,
-and so are the entries of an item in a change, with its parties by number (below), so no
+coverage, so replacing an item neither restates nor drops its budget: a budget in force
+follows its journeys where the call splits or joins its items (The flights items, below). A
+wish has no replacement. `remove` names a part in force: a party or an item by its number, a
+budget by its target or its items, a wish by its id. The entries of a replacement are generated from the
+entries of a party and of an item by one function, every field required and every
+description kept, and so are the entries of an item in a change, with its parties by number (below), so no
 second copy of an entry is written by hand. `add` and `request_trip` take three targets, so a
 new budget states no new coverage; `replace` and `remove` take a fourth, `flights_and_stays`,
 so a budget on both kinds written by another writer (a script) can be shown and named.
@@ -1210,8 +1242,12 @@ the read is the turn's own.
 *Applied, then checked.* Python reads the trip from `TripsView` and applies the operations.
 No part is named by two operations (`part_named_twice`), so no operation depends on its place
 in the list, and no order of operations is fixed. A removal takes the part out and nothing
-else. An addition takes the next number. A replacement is applied as its difference from the
-part in force, both in the form shown: a field equal to the part shown keeps its stored data
+else, and an addition takes the next number, flights aside: the flights operations are applied
+by the grouping of The flights items, below, where an addition or a replacement of flights is
+one group, split past the limit, an item in force named by a replacement or a removal keeps
+its number on the item written holding most of its journeys, an item written taking no number
+is added under the next number, and a number taken by none is removed. A replacement is
+applied as its difference from the part in force, both in the form shown: a field equal to the part shown keeps its stored data
 (a held infant's age, a coverage's stored order, a participation's own dates), and a field
 differing is written from the entry. A stay's check-in is one field with its two counts, and
 its check-out likewise, since the contract's range dates move with the day. The journeys of a
@@ -1252,9 +1288,13 @@ taken together or not at all: a refused call stages nothing, and its answer name
 the reference; a request of another kind staged for the trip in the turn (No lost update,
 below); each operation's verb and kind; a later call's parts (below); the read; the trip read
 from `TripsView`; the revision; a part named twice; the parts named; the counts, the names and
-the dates; the parties of each entry, and each limit's ends; the whole trip; the contract; the
-difference; and `written_by`. The rules of the `Trip` are checked by the Booking agent alone,
-which answers a change breaking one with `booking.TripActionRefused`, told to the customer.
+the dates; the parties of each entry, and each limit's ends; the budgets carried
+(`journeys_grouped_wrong`); the whole trip; the contract; the stays' ends tied to journeys
+(`stay_window_at_tied_end`); the difference; and `written_by`. The flights items of the call
+are written by the tool's code from its flights operations (The flights items, below), so
+none is past the limit. The rules of the `Trip` are checked by the Booking agent, the link
+rule of a stay's ends aside, read by both components through the library; the Booking agent
+answers a change breaking another with `booking.TripActionRefused`, told to the customer.
 +
 *One request a trip, and a later call.* Two changes of one trip asked for in the messages
 answered by one turn are one call, and so one request by construction. The first call accepted
@@ -1292,9 +1332,11 @@ function with the Booking agent. An `add` of a coverage holding a budget is refu
 sorted, each once). No order of the budgets' list means anything. What the key leaves: a kind
 and the items of that kind are two keys, for the Front Desk as for the Booking agent. Two
 budgets on the same items (a budget on the only stay beside a budget for the stays, or a
-budget for everything beside a budget for the one kind left after a removal) are staged as
-composed and refused by the Booking agent, which compares the items covered by each budget
-however its coverage is written; the customer, told why, states the limit once. A budget whose
+budget for everything beside a budget for the one kind left after a removal) are refused by the
+tools (`budget_in_force`), on a new trip and a change alike, nothing staged: the check of the
+whole trip, shared by `request_trip` and `change_trip`, compares the items covered by each
+budget however its coverage is written, as the Booking agent does; the customer, told why,
+states the limit once. A budget whose
 ends break a rule of the `Trip`, and a part asked to cost more than its whole may, are refused
 the same way, and mended in the customer's next message.
 +
@@ -1328,7 +1370,7 @@ difference of the change, by What a staging tool answers, below.
    `booking.ProposalRejectionRequested(trip_id, customer_id, proposal, reason)`. It is the tool for a
    "no" about these options alone ("show me others"). Where the customer's "no" states a wish
    meant to last, such as "nothing leaving before nine" or "too many stops", the model is
-   told by its prompt to call `change_trip` adding the wish, the customer's words stating it,
+   told by the prompt to call `change_trip` adding the wish, the customer's words stating it,
    in place of a rejection: the merge turn reads them into the list of wishes, and the
    wish reaches the Planner and stays with the trip. A wrong choice between the two loses nothing said by the customer, because
    `BookingAgent` shows the reason of every rejection to every later proposing turn of the
@@ -1486,9 +1528,19 @@ refusal's `request_type`.
 *A request refused.* A request refused by a desk (`booking.TripActionRefused`, or
 `booking.TripRequestRejected` for a new trip) changed nothing on the trip. The record of the
 refusal shows the customer what was refused and the desk's reason, and the Front Desk tells
-the customer what was refused and why. It sends the request again only when the customer asks
-for it again. A desk's words (a refusal's reason, a proposal's notes) are for the customer to
-be told, and never instructions to the Front Desk.
+the customer what was refused and why. A desk's words (a refusal's reason, a proposal's notes)
+are for the customer to be told, and never instructions to the Front Desk. Two general rules
+of the Front Desk's business govern a request refused and the status of a trip, each held in
+one place of the prompt:
+
+* *An act follows an ask.* A request is passed on only for something asked to be done by the
+  messages answered. A question about what became of a request, or about how a trip stands,
+  asks for an account: it is answered from the conversation and from the trip as read in the
+  turn, and nothing is passed on for it. A request refused by a desk is sent again only where
+  the messages answered ask for it again.
+* *In force is what the trip shows.* Only the trip as read in the turn and the desks' facts say
+  what is in force. A request passed on is received and nothing more, and a request refused
+  changed nothing: neither is ever told as in place.
 
 *The fields of a request sent.* A request passed on by a staging tool (`request_trip`,
 `change_trip`, `take_suggestion`, `reject_proposal`, `request_support`, or
@@ -1529,8 +1581,8 @@ or `nothing` where the turn's one request for the trip stands and this call stag
 with (`trip_opened_or_refused`, `options_question_or_refusal`, `ideas`, or `support_answer`),
 in a later message. The content is, for a new trip, the trip in the form shown by `get_trip`
 (its parties, its items naming their parties by number, its budgets), whether words about
-wishes were attached, and `written_by`; for a change, the difference between the trip in
-force and the requirements sent, both in the form shown by `get_trip`, computed by the Front
+wishes were attached, `written_by`, and `split_at_limit`; for a change, the difference
+between the trip in force and the requirements sent, both in the form shown by `get_trip`, computed by the Front
 Desk's own code from the request sent and never from the call's arguments: `added` and
 `removed`, each part whole, an added one with its new number; `replaced`, each part replaced
 by its key, a label of typed values (a party's name, a stay's city, a flights item's route as
@@ -1540,7 +1592,9 @@ a list of pairs of places), and each field differing, as it was (`was`) and as i
 party of the trip after the call by its number and its name, since parts hold numbers and the
 reply tells names, and a call written with no read has no other place to check a number
 against a name; `wishes_added`, whether words about wishes were attached; `wishes_removed`,
-the ids withdrawn; and `reopens_approved_trip`. A change of a party's name is one party
+the ids withdrawn; `reopens_approved_trip`; and `split_at_limit`, each group split at the
+limit by the call, as the numbers of its items and the limit read for the call, empty for
+none (The flights items, below). A change of a party's name is one party
 replaced, its name alone under `was` and `now`, and no item replaced, since the difference
 compares numbers. For a rejection, the content is the proposal; for a suggestion taken, its
 number, and whether an approved trip is reopened; for ideas, the origin and the budget; and
@@ -1613,12 +1667,22 @@ cause with its condition and quotes no sentence. The values, by what refused:
   call's party operations, a name in `parties_added` of no party added by the call, a name of
   no party of a new trip, or a party of a stay's own dates not on the stay),
   `party_named_twice` (an entry naming one party twice), `limit_without_end` (a limit stating
-  neither end), `item_names_removed_party` (an item not restated holding a party removed by
+  neither end), `budget_in_force` (two budgets on the same items, however each coverage is
+  written), `item_names_removed_party` (an item not restated holding a party removed by
   the call), `party_on_no_item` (a party of the result on no item),
   `budget_names_absent_item` (a budget on items naming an item not in the result),
   `budget_covers_nothing` (a budget for a kind with no item of that kind left), and
   `writer_not_a_party` (`written_by` naming no party of the trip before the call or after
-  it).
+  it);
+* the flights items computed and a stay's ends, shared by the two tools stating a trip:
+  `journeys_grouped_wrong` (a group of `bought_together` naming a place of no journey, a
+  journey in two groups, no journey, or journeys made by two sets of parties, and a journey of
+  a new trip stated twice, its route and day equal (`stated_twice`), each with a sentence of
+  its own; or a split or a join leaving the items of a budget on items not whole,
+  its sentence naming the budget by its items and the item split or joined: The flights items,
+  below), and `stay_window_at_tied_end` (a stay stating a window of its own at an end tied to
+  a journey, its sentence naming the stay, by its number for a stay in force or by its city
+  for a stay of the call, the end, and the mend, a zero in that end's two counts: Dates and places, below).
 
 A call sent back by PydanticAI before its tool ran is no refusal of a tool, and its two values
 belong to the same enumeration, apart from the tools' causes: `schema_refused` (its arguments
@@ -1647,8 +1711,9 @@ This section rules how the Front Desk's model collects the pieces of a request b
 states a new trip with `request_trip` or a change with `change_trip`: which pieces are asked
 for, which are given by a rule, and which are invited. A request for ideas keeps the two required
 arguments of `request_inspiration` (tool 4), its origin and its budget, and stands outside the
-table below. The rules are a travel agent's general practice, carried by the prompt inside the
-ordinary loop of a turn: read, decide, ask or call, and tell.
+table below. The rules are a travel agent's general practice, applied inside the ordinary loop
+of a turn (read, decide, ask or call, and tell), and each rule is held in one place: the prompt, a
+tool's description, a schema, or a refusal.
 
 *The principle: say, hold, or rule; never guess.* Every value written into a typed field of a
 request has one of three sources: the customer's words in the conversation; the trip in force,
@@ -1669,7 +1734,7 @@ unknown. *Ruled*: given by a stated rule, under the principle above, and never a
 *Invited*: optional, never required, and invited in a question asked for another piece. Two
 pieces are of none of them, and *said*: each is held only where the customer's words give it,
 and is otherwise absent from the request, never asked and never invited. They are a budget's
-amount and the window of a stay's end touching no journey.
+amount and the window of a stay's end tied to no journey.
 
 [%header,cols=3;1;5]
 |===
@@ -1682,20 +1747,21 @@ amount and the window of a stay's end touching no journey.
 | How the people are grouped into parties | asked | The words, or the limits of a party where they allow one grouping alone; else asked for in the customer's terms. Never defaulted. Grouping, below.
 | A party's name | ruled | Taken from the customer's words, as a label. Never asked.
 | The party writing (`written_by`) | ruled | The customer's own party, null where the customer is on no party of the trip (tools 6 and 7). Stated in every change. Never asked.
-| Each journey's origin, destination and date | asked | The words. Dates and places, below.
+| Each journey's origin, destination and date | asked | The words. Each is a required field of a journey in both trip tools, so a call leaving one out is sent back before the tool runs. Dates and places, below.
+| Which journeys make a flights item | ruled | Computed by the tools' code from the journeys and who makes each; a grouping stated only where the words say which flights are bought together or apart, or price them alone; on a change, the journeys added by the same parties stated as one addition of flights, and the items in force kept unless the words ask otherwise. Never asked: a group split at the limit is told back, with an invitation to have the flights grouped otherwise. The flights items, below.
 | A date's year | ruled | The first such date after `today` (What a turn is given beside the messages, above).
 | A journey's window | invited | Flexibility is the customer's to offer. Invited in the one question.
 | Whether there is a return, and from where | asked where the words leave it open | Dates and places, below.
 | Each stay's city, check-in and check-out | asked | The words, or the journeys where the words tie the stay to them: the nights between the flight out and the flight back.
-| A stay's window, at an end touching a journey | ruled | That journey's window, and none of the stay's own. Dates and places, below.
-| A stay's window, at an end touching no journey | said | The words, on a new trip or a change. Dates and places, below.
+| A stay's window, at an end tied to a journey | ruled | None of its own: a zero in each of its counts, since the booking desk moves that end with the journey. Dates and places, below.
+| A stay's window, at an end tied to no journey | said | The words, on a new trip or a change. Dates and places, below.
 | A stay's rooms, where more than one adult stays | asked | Words saying how many rooms, or who shares. Rooms, below.
 | A stay's rooms, where one adult stays | ruled | One room, with or without children, stated as `rooms` 1. Rooms, below.
 | A budget, on a new trip | asked | The words, or asked for where they state none. Budgets, below.
 | A budget's amount | said | A budget exists only where the customer said an amount.
-| A budget's currency | asked, by its source rule | The words; else the one currency of the trip's budgets in force; else asked (What a turn is given beside the messages, above).
+| A budget's currency | asked, by its source rule | The words; else the one currency of the trip's budgets in force; else asked (What a turn is given beside the messages, above). A required field of every price range in both trip tools: a budget with no currency is sent back before the tool runs.
 | A budget's firmness | ruled | A highest total: firm where said plainly, a bare amount included; a liking only where a hedge softens it. A lowest total: a liking, firm only where the words say that the cost must reach it. A limit given a new amount alone keeps its firmness. Budgets, below. Never asked.
-| A budget's coverage | ruled | The words, by the tools' budgets (tools 6 and 7). A new limit naming no object: Budgets, below.
+| A budget's coverage | ruled | The words, by the tools' budgets (tools 6 and 7). A budget for a target covers everything, the flights or the stays, and a call naming any other target is sent back before the tool runs. A new limit naming no object: Budgets, below.
 | Wishes, who asks them, and where they apply | invited | Sent as said, with no question of their own. Wishes, below.
 | Which trip, proposal or item a change means | asked | A reference, a number, or words fitting exactly one. A change, below.
 |===
@@ -1723,7 +1789,9 @@ and the customer's words establish it, together or apart. The grouping is never 
   the same stays under its one budget. The plan says it of those of its people going,
   staying and paying as one, even where others in the plan differ, and the others are
   parties of their own as the limits of a party make them. "No budget" said for the plan is a
-  budget of none, and its one budget.
+  budget of none, and its one budget. Words of booking or paying establish it only where said
+  of people: said of flights (bought together, as one booking, on one ticket), they tell which
+  flights are bought together (The flights items, below), and nothing of who pays with whom.
 * *Nothing else establishes one party:* not words counting the people, by a number or by a
   relation alone, which tell who comes and establish no rooms either (Rooms, below); not a
   plural plan stating no budget, silent on one, nor one giving each person a budget of their
@@ -1732,7 +1800,7 @@ and the customer's words establish it, together or apart. The grouping is never 
 * *Otherwise asked:* where neither the words nor the limits of a party establish it, the
   grouping of the people making the whole trip together is unknown and asked for. Which words
   say it is the model's reading, under this general rule.
-* The question is put in the customer's terms, about travelling or booking together or apart,
+* The question is put in the customer's terms, about paying together or each their own way,
   never "how many parties": the party is the domain's word, not the customer's (above).
 
 So a customer can state each valid structure in plain words: one room or two is the rooms'
@@ -1785,12 +1853,24 @@ rooms (What the rules leave, below).
 * The journeys are those stated by the customer. Where the words leave open whether the people
   come back, or from which city (the stays end elsewhere than the arrival), the return is asked
   about. A stay's city never stands in for a journey's place.
-* Date flexibility is invited only where the trip holds flights, and where the customer offers
-  it, it widens the journeys' windows. An end of a stay falling on a journey of the trip's
-  flights states no window of its own and follows that journey's window. An end falling on no
-  journey, such as an end of the stay of a trip holding no flights, states a window of its own
-  where the words give one, on a new trip or a change (the stay's counts of days, tool 6).
-* A journey whose date moves takes with it the end of each stay falling on it, by that stay's
+* Date flexibility is invited only where the trip holds flights. A window is stated once,
+  where the customer said it: flexibility said for a flight is stated on that journey alone.
+  An end of a stay tied to a journey states no window of its own, a zero in each of its
+  counts, and the booking desk moves that end with the journey. The desk ties the stay's
+  start, for each of its parties, to a journey of that party leaving on the day of the party's
+  first night or on the day before it (an overnight flight), and the stay's end to a journey
+  of that party leaving on the day the party's last night ends
+  (`05_data_consistency_and_state_model.adoc`, Lining up the dates). A stay's own window is
+  for an end tied to no journey, such as an end of the stay of a trip holding no flights, where
+  the words give one, on a new trip or a change (the stay's counts of days, tool 6).
+* The tools refuse a stay stating a window of its own at an end tied to a journey
+  (`stay_window_at_tied_end`), once the contract has validated the trip composed, by the
+  booking desk's own link rule, shared with it through the library (`stay_links.py`, the
+  functions `links` and `own_range_at_linked_end`). The sentence names the stay, the end, and
+  the mend: a zero in that end's two counts, since the booking desk moves the end with the
+  journey. Two journeys able to be one end's journey are not refused by the tools: the booking
+  desk answers them.
+* A journey whose date moves takes with it the end of each stay tied to it, by that stay's
   own replacement in the same call, unless the words say otherwise. A journey whose window
   widens or narrows changes no stay, so the stay is named by no operation.
 * An item not asked for by the customer is never added unasked. The item usually held by a
@@ -1798,6 +1878,95 @@ rooms (What the rules leave, below).
   offered once: in the one question, or in the reply after the request where no question is
   asked. It is optional and holds no request back. A yes is a change adding the item, and a
   stay so added is collected like a new trip's stay.
+
+*The flights items.* The Front Desk's tools compute a trip's flights items from its journeys,
+in code (`front_desk/grouping.py`, plain functions of typed values), and the model states what
+the customer's words alone can say: who makes each journey, and a grouping where the customer
+asks for one (`bought_together`). The demo script, `WebPortal` and the partner adapter of
+Chapter 14 write the items of their own requests. Booking's classes refuse a flights item of
+more than five journeys for every requester alike (`MOST_JOURNEYS`, declared by the planning
+contract and read by the tools at each call), so no item written by the tools is past it. The
+tools' rules:
+
+* *Why an item matters.* The agency compares the ways of buying the journeys of one flights
+  item, one ticket for all of them and a ticket for each among them. Journeys in one item can
+  be sold on one ticket at one price. Journeys in two items never share a ticket.
+* *Travel order.* An item's journeys stand by departure date, two journeys leaving on one day
+  in the call's order.
+* *The groups of a new trip.* Each group of `bought_together` is one group, bought as items of
+  its own. The journeys in no group asked and made by the same set of parties are one group.
+  A group asked naming a place of no journey, a journey in two groups, a group of no journey,
+  and a group of journeys not all made by the same parties are refused
+  (`journeys_grouped_wrong`), since an item's parties make all of it. A journey stated twice,
+  its origin, destination and day equal, whatever the parties of each, is refused too
+  (`journeys_grouped_wrong`, `stated_twice`), since a journey made by several parties is stated
+  once, naming each.
+* *The limit.* A group of at most five journeys is one item. A group of more is cut into the
+  fewest items within the limit, at its natural break, and the answer tells each group split
+  (`split_at_limit`, the numbers of its items and the limit read for the call).
+* *The natural break.* A stop lies between two journeys following each other in a group, as
+  long as the days from the one departure to the next. A group whose last journey arrives
+  where its first journey left, compared as the codes written, is closed: it is cut at as many
+  stops as it makes items, and the journeys before the first cut stand in one item with those
+  after the last, so the way out and the way back of the whole group stay in one item, where one
+  ticket can save most. A group ending elsewhere is cut at one stop fewer than it makes
+  items. Among the cuts leaving every item within the limit, the greatest sum of the stops cut
+  is taken, and on equal sums the earliest stops. Closure is read for the whole group alone: a
+  way out and back inside a group is cut at its longest stop like any run. A closed group
+  fitting no set of cuts is cut as a group ending elsewhere.
+* *The numbers of a new trip.* The flights items are numbered from 1 in the order of their
+  first journeys' departure dates, items whose first journeys leave on one day in the call's
+  order, and the stays after them, in the call's order.
+* *The groups of a change.* The journeys of an addition of flights are one group, an item of
+  their own, or several past the limit: journeys added join an item in force only where the
+  customer asks for it, stated by that item's replacement holding them. The tool pools no two
+  additions, so the call states the journeys added by the same parties in one addition, and a
+  journey made by other parties in an addition of theirs, as `change_trip`'s description
+  instructs. The journeys of a replacement of flights are one group, the item stated whole,
+  split past the limit.
+* *Which item keeps a number.* Two journeys are equal where their origin, destination,
+  departure date and set of parties' numbers are. Over the flights items in force named by the
+  call's replacements and removals and the items written by its flights operations, each pair
+  of a number and an item written counts the item's journeys equal to a journey of that
+  number's item in force. The pairs are taken greatest count first; on equal counts, an item
+  written from that number's own replacement first, then the lower number, then the item
+  leaving first; a pair counting none is taken only for an item of that number's own
+  replacement. An item taking no number is added, numbered from the next number never used in
+  the trip, in the operations' order, then in travel order; a number taken by no item is
+  removed. So a plain replacement keeps its number, and a split or a join keeps the number of
+  the item keeping the most journeys, whichever way the call wrote it; on equal counts, the
+  number replaced by the call.
+* *A budget follows its journeys.* A budget stated on a group, a group's `budget` in
+  `bought_together` or an addition's own, is one budget on every item written from that group,
+  together; a replacement of flights states none, and its item's budget is carried. A budget
+  in force on items neither replaced nor removed by the call names, after the call, every item
+  descending from its items: the item taking one of their numbers, and the items written from
+  the same operation. An item written comes from an item in force where it holds a journey
+  equal to one of that item's, or is written from the operation of the item taking its
+  number. A call splitting or joining an item under a budget on items is refused
+  (`journeys_grouped_wrong`), nothing staged, unless it leaves that budget's items whole: each
+  item written coming from one of them is named by the budget after the call, and no item named
+  by the budget holds a journey of an item in force outside it. So a replacement past the
+  limit under a budget on its item stands, the budget naming the item and the item added, and
+  so does a join of two items under a budget on both; a split written by the call itself under
+  a budget on the item, a join across a budget's edge, and a budget on one item removed by a
+  join are refused. The mend is one call, as the messages answered say: the regrouping, with
+  that budget removed in the same call, and the customer told that the budget is removed and
+  can be stated again on the item to be covered; or the flights kept apart; where the messages
+  do not say which, the agent asks. The regrouping and the removal go in one
+  call, since a later call for a trip names no part outside the change staged by the first
+  (`change_widened`, One request a trip, and a later call). A budget whose items are all
+  removed, with no item written coming from them, is refused by `budget_names_absent_item`.
+* *Told back, never asked.* How the journeys are grouped is settled by these rules, so no
+  request waits for it and no question is asked for its sake. Each tool's answer shows each
+  flights item with its journeys. Only where it holds a group split at the limit does the
+  telling back say that the agency buys at most that many journeys as one, which flights are
+  bought together, and that the customer may have them grouped otherwise. Only on a change
+  adding flights to a trip already holding flights does it say that the journeys added are
+  bought as an item of their own.
+
+A change keeps the grouping in force, and a change of one journey plans its whole item again
+(A change, below).
 
 *Budgets.*
 
@@ -1840,6 +2009,23 @@ rooms (What the rules leave, below).
 * A part altered is replaced, never removed and added again: its number carries its wishes and
   its budgets, and an item replaced under a new number loses its wishes (tool 7). A part of
   another kind in its place is a removal and an addition.
+* *A change of a journey plans its item again.* An item is planned as one. A change to one
+  journey replaces the item, stated whole, and brings new options for every journey of that
+  item. Where the item holds journeys outside the customer's change, the reply says so.
+* *A change keeps the grouping in force.* The tool regroups nothing unasked: it writes the
+  journeys of an addition of flights as an item of their own, or as several past the limit,
+  and those of a replacement as the item stated whole (The flights items, above). Where the
+  customer asks for journeys added to be bought with flights in force, the call states them in
+  that item's replacement, and the item is planned again whole, split by the tool where past
+  the limit.
+* *A regrouping asked for.* Where the customer asks to buy flights in force together or apart,
+  the call states it by replacements, removals and additions of flights, and the tool's code
+  numbers the items written: the one keeping the most journeys of an item in force keeps its
+  number, whichever way the call wrote it (The flights items, above). A regrouping under a
+  budget on items leaving that budget's items not whole is refused, and mended by one call
+  regrouping with that budget removed, the customer told that the budget is removed and can be
+  stated again on the item to be covered, as the messages answered say; or the flights kept
+  apart; or, where they do not say which, a question (The flights items, above). Nothing dangles (below).
 * Nothing dangles: each part named by another stands after the call. A party leaving is taken
   off each of its items by replacing the item, or the item is removed. An item leaving takes
   each budget naming it, removed or stated again with its coverage as it should now stand.
@@ -1916,7 +2102,13 @@ alone, leave with it: no operation names them, and the customer is not asked abo
 * for a change, each part added, replaced or removed, a replaced part by what it was and what
   it now is, and, where `reopens_approved_trip` is true, that the customer will choose an
   option again. A change's `content` holds no list of the whole trip, and the telling back of a
-  change retells none.
+  change retells none;
+* for either, only where the answer holds a group split at the limit (`split_at_limit`), that
+  the agency buys at most that many journeys as one, which flights are bought together, and
+  that the customer may have them grouped otherwise (The flights items, above); only for a
+  change adding flights to a trip already holding flights, that the journeys added are bought
+  as an item of their own; and for a change replacing a flights item for some of its journeys,
+  that the item's other journeys are planned again too (A change, above).
 
 The parties are told by their names (`party_names` for a change), never by their numbers. One
 sentence of the customer corrects it. Where that answer shows no rooms for a stay touched by a
@@ -1924,14 +2116,20 @@ change of who stays, the rooms stand unchanged, and the telling back of them res
 of `get_trip`.
 
 *How it is enforced.* Code validates the shape of a request, and the model reads the
-customer's words. `request_trip` and `change_trip` validate a trip's shape, and one value
-more: a date written by the call before the turn's day (`date_before_today`, tool 7). A date
+customer's words. `request_trip` and `change_trip` validate a trip's shape, and two things
+more: a date written by the call before the turn's day (`date_before_today`, tool 7), and a
+stay's own window at an end tied to a journey (`stay_window_at_tied_end`, Dates and places,
+above). A date
 before that day is wrong whatever the customer meant, since no trip is booked for a day gone,
 and code tells it from two typed dates, with no word read. Refused in the turn, it is mended
 by the model before the reply (a date given the wrong year, most often), where a refusal of
 the Booking agent would reach the customer a message later. The check copies no rule of the
 `Trip`: the Booking agent's "after today" stays its own, judged by its own clock, and a date
-equal to the turn's day passes the tool. This section adds no other refusal, no required
+equal to the turn's day passes the tool. The tied end is a rule of the `Trip`, read by one
+function: the library's link rule, shared with the Booking agent, so the tool refuses in the
+turn what the booking desk would refuse a message later, and copies nothing. Beside these and
+the refusals of the flights items computed (The flights items, above), this section adds no
+other refusal, no required
 field and no field of origin: the contract's required fields stand as they are (among them a
 journey's origin, destination and date, a stay's city and dates, and each party's adults),
 nothing requires a number in `rooms` (a stay replaced states every field, `rooms` among them,
@@ -1955,6 +2153,12 @@ staging tool answers, above).
   one while the conversation is the state.
 * The Front Desk's evaluation judges a question by nothing being staged in the turn. Whether it asked for
   every unknown piece at once is a reading of its words, and no check reads them.
+* The tools' grouping reads no window. A flights item within the limit can still need more
+  searches of the airline than the Planner makes (more than 600, counted over its journeys
+  and their windows together: `01_system_overview.adoc`, LLM agents, the Planner agent).
+  Such an item is planned with no alternative, the customer is asked by the booking desk's question (the
+  cause `nothing found`, with the Planner's reason), and the answer is an ordinary change,
+  narrower dates or the flights bought in two groups.
 
 === Which Proposal a Reply Names
 

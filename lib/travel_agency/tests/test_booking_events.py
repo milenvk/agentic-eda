@@ -1,9 +1,12 @@
 """Unit tests for the booking context's contracts: their keys, and what they carry."""
 
+import json
+from datetime import date, timedelta
+
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of
+from agentic_eda.contracts import NOT_DATA, binding_of, data_of, key_of, read_tolerantly
 from travel_agency import event_types
 from travel_agency.events import booking, planning
 from travel_agency.events.booking import (
@@ -698,3 +701,143 @@ def test_a_wish_names_its_id_its_words_its_parties_where_it_applies_and_its_stre
 def test_a_wish_breaking_its_shape_is_invalid(changed):
     with pytest.raises(ValidationError):
         Wish.model_validate({**WISH, **changed})
+
+
+# --- the most journeys of a flights item
+
+
+def _flights_of(count: int) -> dict:
+    """Flights of `count` journeys between New York and Lisbon, one a day from 2027-05-10."""
+    first = date(2027, 5, 10)
+    return {
+        "kind": "flights",
+        "journeys": [
+            {
+                "origin": ("NYC", "LIS")[n % 2],
+                "destination": ("LIS", "NYC")[n % 2],
+                "departure_date": str(first + timedelta(days=n)),
+            }
+            for n in range(count)
+        ],
+    }
+
+
+def _flights_item(count: int) -> dict:
+    """Item 2, flights of `count` journeys: its number is not its place in the list."""
+    return {"item": 2, "wanted": _flights_of(count), "parties": [{"party": 1}]}
+
+
+def _requirements_with_flights_of(count: int) -> dict:
+    stay = {**REQUIREMENTS["items"][1], "item": 1}
+    return {**REQUIREMENTS, "items": [stay, _flights_item(count)]}
+
+
+def _suggestion(requirements: dict) -> dict:
+    return {**SUGGESTION, "requirements": requirements}
+
+
+# Every class holding an item, each with the data of one instance around the requirements given:
+# the item itself, the requirements, the five classes holding requirements, and the two facts
+# holding a suggestion.
+HOLDING_AN_ITEM = {
+    booking.TripItem: lambda requirements: requirements["items"][1],
+    TripRequirements: lambda requirements: requirements,
+    TripRequested: lambda requirements: {
+        **requirements,
+        "conversation_id": "conv-7",
+        "customer_id": 1,
+        "preferences": WORDS,
+    },
+    TripChangeRequested: lambda requirements: {
+        **TRIP,
+        "requirements": requirements,
+        "requirements_revision": 1,
+        "preferences": "",
+        "withdrawn_wishes": [],
+        "reason": "a day later",
+    },
+    TripCreated: lambda requirements: {
+        **TRIP,
+        "conversation_id": "conv-7",
+        "trip_reference": "QX5V9L",
+        "requirements": requirements,
+        "requirements_revision": 1,
+        "wishes": [],
+    },
+    TripChanged: lambda requirements: {
+        **TRIP,
+        "requirements": requirements,
+        "requirements_revision": 2,
+        "wishes": [],
+        "reason": "a day later",
+    },
+    booking.Suggestion: _suggestion,
+    ProposalReady: lambda requirements: {
+        **TRIP,
+        **READY,
+        "itineraries": [ITINERARY],
+        "suggestions": [_suggestion(requirements)],
+    },
+    ClarificationRequested: lambda requirements: {
+        **TRIP,
+        **QUESTION,
+        "cause": "nothing found",
+        "suggestions": [_suggestion(requirements)],
+    },
+}
+
+
+def test_a_flights_item_of_more_than_the_most_journeys_is_refused_by_a_typed_error():
+    """The refusal is read by its fields: its type, and the item, its journeys and the most."""
+    with pytest.raises(ValidationError) as refused:
+        booking.TripItem.model_validate(_flights_item(6))
+    (error,) = refused.value.errors()
+    assert error["type"] == "too_many_journeys"
+    assert error["ctx"] == {"item": 2, "journeys": 6, "most": 5}
+
+
+@pytest.mark.parametrize("cls", HOLDING_AN_ITEM, ids=lambda cls: cls.__name__)
+def test_a_flights_item_of_the_most_journeys_validates_in_every_class_holding_an_item(cls):
+    assert planning.MOST_JOURNEYS == 5
+    cls.model_validate(HOLDING_AN_ITEM[cls](_requirements_with_flights_of(5)))
+
+
+@pytest.mark.parametrize("cls", HOLDING_AN_ITEM, ids=lambda cls: cls.__name__)
+def test_a_flights_item_of_more_than_the_most_journeys_is_refused_in_every_class_holding_one(cls):
+    """A builder and a reader alike: the refusal is the item's, so every holder inherits it."""
+    with pytest.raises(ValidationError) as refused:
+        cls.model_validate(HOLDING_AN_ITEM[cls](_requirements_with_flights_of(6)))
+    assert [(error["type"], error["ctx"]) for error in refused.value.errors()] == [
+        ("too_many_journeys", {"item": 2, "journeys": 6, "most": 5})
+    ]
+
+
+def test_a_request_of_more_than_the_most_journeys_is_refused_where_it_is_read():
+    """An inbound request is read tolerantly, unknown fields ignored, and still refused."""
+    data = HOLDING_AN_ITEM[TripRequested](_requirements_with_flights_of(6))
+    with pytest.raises(ValidationError) as refused:
+        read_tolerantly(TripRequested, {**data, "a_field_of_a_later_build": 1})
+    assert [error["type"] for error in refused.value.errors()] == ["too_many_journeys"]
+
+
+def test_a_stay_has_no_journeys_and_is_never_refused_for_them(monkeypatch):
+    monkeypatch.setattr(planning, "MOST_JOURNEYS", 0)
+    TripRequirements.model_validate(_with_item(STAY))
+
+
+def test_the_most_journeys_is_read_from_the_planning_contract_where_an_item_is_validated(
+    monkeypatch,
+):
+    monkeypatch.setattr(planning, "MOST_JOURNEYS", 6)
+    booking.TripItem.model_validate(_flights_item(6))
+    with pytest.raises(ValidationError) as refused:
+        booking.TripItem.model_validate(_flights_item(7))
+    assert [error["ctx"] for error in refused.value.errors()] == [
+        {"item": 2, "journeys": 7, "most": 6}
+    ]
+
+
+@pytest.mark.parametrize("cls", [TripRequested, TripChangeRequested])
+def test_the_schema_of_a_request_states_no_most_journeys(cls):
+    """The limit is checked, never described: no schema handed to a model changes."""
+    assert "maxItems" not in json.dumps(cls.model_json_schema())

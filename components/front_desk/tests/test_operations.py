@@ -6,8 +6,8 @@ The trip is the one of `facts`: Anna (party 1) and David (party 2), the flights 
 home (item 1), and two stays in Lisbon (items 2 and 3), read with the next numbers 4 for an
 item and 3 for a party. The turn's day is 1 February 2027, before every date of the trip.
 
-- the entries of a change and the whole twins are generated from the entries of a new trip;
-  every class refuses an unknown key;
+- the entries of a change and the whole twins are generated from the entries of an item; every
+  class refuses an unknown key;
 - every part shown and fed back differs in nothing, over generated trips;
 - every operation on every kind passes, and each refusal is checked at its step, its cause set
   by its own path beside its sentence;
@@ -114,7 +114,7 @@ def anna_alone_on(read_items: list[int]) -> TripRequirements:
 # --- the entries
 
 
-def test_the_entries_of_a_change_differ_from_those_of_a_new_trip_in_the_parties_alone():
+def test_the_entries_of_a_change_differ_from_those_of_an_item_in_the_parties_alone():
     for added, stated in [
         (composing.FlightsAdded, composing.FlightsStated),
         (composing.StayAdded, composing.StayStated),
@@ -169,6 +169,8 @@ ENTRIES = [
     composing.ItemsBudget,
     composing.PartyStated,
     composing.Journey,
+    composing.JourneyStated,
+    composing.FlightsGroup,
     composing.FlightsStated,
     composing.OwnDates,
     composing.StayStated,
@@ -313,8 +315,8 @@ def test_a_listed_trip_names_its_parties_by_number_and_name_and_shows_its_items(
 def generated_trips() -> list[TripRequirements]:
     """Trips over each choice below: a party holding a held infant of age 1 and a child, or
     none; journeys with a window of zero days stated, or none stated; a stay with a window of
-    zero days and a party's own dates, or neither; budgets with a coverage out of order, or
-    none."""
+    zero days and a party's own dates, or neither, its ends tied to no journey, beside a second
+    stay; budgets with a coverage out of order, each on items of its own, or none."""
     made = []
     for infant, window, own, budgets in itertools.product([False, True], repeat=4):
         children = [Child(age=1, own_seat=False), Child(age=7, own_seat=True)] if infant else []
@@ -327,14 +329,17 @@ def generated_trips() -> list[TripRequirements]:
             OriginDestination(origin="LIS", destination="NYC", departure_date=d(17),
                               days_before=None, days_after=zero),
         ]  # fmt: skip
-        stay = StayWanted(kind="stay", city="LIS", check_in=d(10), check_out=d(17), rooms=2,
-                          earliest_check_in=d(10) if own else None,
-                          latest_check_out=d(18) if own else None)  # fmt: skip
-        lea = Participation(party=3, from_date=d(12) if own else None, to_date=None)
+        stay = StayWanted(kind="stay", city="LIS", check_in=d(12), check_out=d(15), rooms=2,
+                          earliest_check_in=d(12) if own else None,
+                          latest_check_out=d(16) if own else None)  # fmt: skip
+        lea = Participation(party=3, from_date=d(13) if own else None, to_date=None)
         items = [
             TripItem(item=1, wanted=FlightsWanted(kind="flights", journeys=journeys),
                      parties=[Participation(party=1), Participation(party=3)]),
             TripItem(item=4, wanted=stay, parties=[Participation(party=1), lea]),
+            TripItem(item=5, wanted=StayWanted(kind="stay", city="OPO", check_in=d(15),
+                                               check_out=d(16)),
+                     parties=[Participation(party=1)]),
         ]  # fmt: skip
         held = []
         if budgets:
@@ -369,11 +374,11 @@ def every_part_fed_back(shown: dict) -> list[dict]:
 
 @pytest.mark.parametrize("stated", generated_trips())
 def test_every_part_shown_and_fed_back_is_sent_unchanged(stated):
-    read = trip_read(stated=stated, next_item=5, next_party=4)
+    read = trip_read(stated=stated, next_item=6, next_party=4)
     fed = ops(*every_part_fed_back(shown_now(read)))
     begun = operations.start(read)
 
-    composed = operations.composed(begun, operations.read(fed), TODAY)
+    composed = operations.composed(begun, operations.read(fed), TODAY).requirements
 
     assert composed.model_dump(mode="json") == stated.model_dump(mode="json")
     cause, _ = refusal_of(lambda: operations.changed(begun, operations.read(fed), "Anna", TODAY))
@@ -530,10 +535,19 @@ def test_a_flights_item_with_another_count_of_journeys_shows_both_lists_whole():
 
 
 def test_a_stay_replaced_writes_its_windows_rooms_and_city_from_the_entry():
-    stay = with_of(shown_now()["stays"][0])
+    """The flights leave on other days than the stay's ends, so neither end is tied to one."""
+    stated = requirements()
+    flights = stated.items[0].wanted
+    apart = [flights.journeys[0].model_copy(update={"departure_date": d(8)}),
+             flights.journeys[1].model_copy(update={"departure_date": d(20)})]  # fmt: skip
+    stated.items[0] = stated.items[0].model_copy(
+        update={"wanted": flights.model_copy(update={"journeys": apart})}
+    )
+    read = trip_read(stated=stated)
+    stay = with_of(shown_now(read)["stays"][0])
     stay.update(check_in_days_after=1, check_out_days_before=2, rooms=1, city="OPO")
 
-    made = change({"replace": {"stay": {"number": 2, "with": stay}}})
+    made = change({"replace": {"stay": {"number": 2, "with": stay}}}, read=read)
 
     wanted = made.requirements.items[1].wanted
     assert (wanted.earliest_check_in, wanted.latest_check_in) == (None, d(11))
@@ -647,6 +661,7 @@ def test_a_wish_added_and_one_removed_reach_the_request_and_the_answer():
         "added": [], "replaced": [], "removed": [], "no_difference": [],
         "party_names": [{"party": 1, "name": "Anna"}, {"party": 2, "name": "David"}],
         "wishes_added": True, "wishes_removed": ["w1"], "reopens_approved_trip": False,
+        "split_at_limit": [],
     }  # fmt: skip
     assert "A sea view" not in json.dumps(made.content)
 
@@ -1048,15 +1063,18 @@ def test_a_writer_of_no_party_before_or_after_the_call_is_refused_last():
 # --- a new trip, checked by the same function
 
 
-def opened(parties=None, flights=(), stays=(), budgets=(), writer=None, today=TODAY):
-    return composing.opened(
+def opened(parties=None, journeys=(), stays=(), budgets=(), writer=None, today=TODAY):
+    """A new trip composed, and the number of the party writing."""
+    made = composing.opened(
         [composing.PartyStated.model_validate(p) for p in parties or [{"name": "Anna", "adults": 1}]],
-        [composing.FlightsStated.model_validate(f) for f in flights],
+        [composing.JourneyStated.model_validate(j) for j in journeys],
+        [],
         [composing.StayStated.model_validate(s) for s in stays],
         [composing.BudgetStated.model_validate(b) for b in budgets],
         writer,
         today,
     )  # fmt: skip
+    return made.requirements, made.written_by
 
 
 def new_stay(**more) -> dict:
@@ -1127,12 +1145,12 @@ def test_a_new_trip_is_refused_in_the_order_of_its_checks():
 
 
 def test_a_new_trips_dates_on_the_day_are_accepted_and_each_date_before_it_refused():
-    journey = {"origin": "NYC", "destination": "LIS", "departure_date": d(10).isoformat()}
-    flights = {"parties": ["Anna"], "journeys": [journey]}
+    journey = {"origin": "NYC", "destination": "LIS", "departure_date": d(10).isoformat(),
+               "parties": ["Anna"]}  # fmt: skip
     own = new_stay(own_dates=[{"party": "Anna", "from_date": d(11).isoformat(), "to_date": None}])
 
-    opened(flights=[flights], stays=[new_stay()], today=d(10))
-    assert refusal_of(lambda: opened(flights=[flights], today=d(11)))[1] == said(
+    opened(journeys=[journey], stays=[new_stay()], today=d(10))
+    assert refusal_of(lambda: opened(journeys=[journey], today=d(11)))[1] == said(
         "date_before_today", field="departure_date", date=d(10), today=d(11)
     )
     assert refusal_of(lambda: opened(stays=[own], today=d(11)))[1].values["field"] == "check_in"

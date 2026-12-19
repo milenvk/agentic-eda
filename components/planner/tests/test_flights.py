@@ -4,7 +4,9 @@ of the plan's variety, and the time of day; through the graph, on the fake airli
 scripted model (`conftest.py`), and on candidates built by hand.
 """
 
+import ast
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from conftest import (
@@ -43,6 +45,7 @@ from planner.narrowing import Order, listed
 from planner.prompts import render
 from planner.suppliers import Itinerary
 from planner.wishes import Wishes, read
+from travel_agency.events import planning
 from travel_agency.events.planning import FlightSegment
 
 
@@ -170,6 +173,28 @@ def test_the_searches_of_an_item_are_counted_before_any_is_made():
     )
     # the days of one ticket of all forty, never listed
     assert flights_module.searches(forty_moving) > 600
+
+
+def test_the_most_journeys_searched_is_the_planners_own():
+    """The guard's bound is a fact of the airline's timeout, not of the planning contract: the
+    name is assigned in the module, and no name beginning `MOST_JOURNEYS` is imported from the
+    planning contract."""
+    tree = ast.parse(Path(flights_module.__file__).read_text())
+    imported = {
+        alias.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "travel_agency.events.planning"
+        for alias in node.names
+    }
+    assigned = {
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store)
+    }
+
+    assert "MOST_JOURNEYS_SEARCHED" in assigned
+    assert not {name for name in imported if name.startswith("MOST_JOURNEYS")}
+    assert flights_module.MOST_JOURNEYS_SEARCHED == 8 > planning.MOST_JOURNEYS
 
 
 async def test_an_item_needing_more_searches_than_the_most_is_searched_on_no_day_and_says_why(

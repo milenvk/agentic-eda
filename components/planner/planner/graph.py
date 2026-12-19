@@ -39,8 +39,9 @@ When the model gives no usable answer (its call fails, or its answer cannot be r
 ranking names no row usable), code writes no filter or keeps its own order, and the plan's
 note says that the wishes were not weighed. The note also names each cut made by code: the
 rows kept by the cut, the offers reduced under the bound on candidates, an item of more than
-MOST_JOURNEYS_SPLIT journeys covered in two ways only, and the alternatives past the plan's
-places or its size; and it says how the places after the rows shown were filled (`notes.py`).
+the planning contract's MOST_JOURNEYS journeys covered in two ways only, and the alternatives
+past the plan's places or its size; and it says how the places after the rows shown were filled
+(`notes.py`).
 """
 
 import asyncio
@@ -53,7 +54,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
-from travel_agency.events.planning import PlanProposed, PlanRequested
+from travel_agency.events.planning import MOST_JOURNEYS, PlanProposed, PlanRequested
 
 from . import candidates, flights, guards, notes, plan, prompts, settings, stays, variety
 from .facts import Row, variant_codes
@@ -192,7 +193,7 @@ async def _search_flights(airline: Airline, state: PlannerState) -> dict:
         GroupOffers(group=list(group), offers=offered) for group, offered in found.offers.items()
     ]
     said = list(state.notes)
-    if len(journeys) > candidates.MOST_JOURNEYS_SPLIT:
+    if len(journeys) > MOST_JOURNEYS:
         said.append(notes.two_ways_only(len(journeys)))
     for k, journey in enumerate(journeys):
         if not any(k in g.group and g.offers for g in offers):

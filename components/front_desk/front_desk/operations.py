@@ -20,20 +20,34 @@ A part named by no operation is sent as stored. The result is checked as one who
 check shared with a new trip (`requirements.checked_whole`), so a trip left with something
 dangling is refused and never mended by code.
 
+The flights items are written by code (`grouping.py`). The journeys of an addition of flights, and
+those of a replacement of flights, are each one group, cut at the limit into the fewest items.
+Each flights item in force named by a replacement or a removal keeps its number on the item
+written holding most of its journeys, a replacement's own on equal counts; an item written taking
+no number is an item added, and a number taken by none is removed, so a split or a join keeps the
+number of the item keeping most journeys, whichever way the call writes it. An addition's own
+budget covers every item written from it, together, and is a part of its own, never written
+over a budget in force; a budget on items in force and named by no operation follows its
+journeys. A split or a join leaving the items of a budget not whole is refused, its mend given
+by the sentence `journeys_grouped_wrong.budget`. Two budgets left covering the same items,
+whatever the form of each coverage, are refused by the check of the whole trip
+(`budget_in_force`), as an addition of a budget for a coverage holding one: where an addition
+takes the number of an item removed, its own budget meets the budget on that number.
+
 The checks of a call run in this order, each refusal at its step: each operation's verb and kind;
 a part named twice; the parts named; the counts, the names and the dates; the parties of each
-entry, and each limit's ends; the whole trip; the contract; the difference; and the party
-writing. A date written by the call is a date of a part added, or a date of a part replaced
-differing from the part in force: a date copied unchanged is not refused, so a trip under way can
-still be changed.
+entry, and each limit's ends; the budgets carried; the whole trip; the contract; the stays' ends
+tied to journeys; the difference; and the party writing. A date written by the call is a date of
+a part added, or a date of a part replaced differing from the part in force: a date copied
+unchanged is not refused, so a trip under way can still be changed.
 
 The content is the difference between the trip in force and the requirements composed, both in
 the form shown, computed from what is sent and never from the call's arguments: the parts added
 and removed, shown whole; the parts replaced, each with a label of typed values and the fields
 differing, as they were and as they now stand; the parts stated by a replacement exactly as they
 stand; every party of the trip after the call by its number and name; whether words about wishes
-are added; the ids of the wishes removed; and whether an approved trip is reopened. The words of
-a wish are never repeated.
+are added; the ids of the wishes removed; whether an approved trip is reopened; and each group
+split at the limit. The words of a wish are never repeated.
 
 The scope of a call (`scope`) is the parts named by it and the count of its parts added, by
 kind, the own budget of an item added among them. A later call of a turn for the same trip names
@@ -51,7 +65,7 @@ from pydantic import Field
 from travel_agency.events.booking import Budget, Party, TripItem, TripRequirements
 from travel_agency.events.planning import Money
 
-from . import coverage, notifications
+from . import coverage, grouping, notifications
 from .requirements import (
     TARGETS,
     BudgetStated,
@@ -89,6 +103,7 @@ from .requirements import (
     refused,
     shown,
     stay_dated,
+    tied,
     wanted_of,
     writer_of,
     written,
@@ -162,7 +177,7 @@ class Add(Entry):
         default=None, description="A party joining the trip, named on each item it takes."
     )
     flights: FlightsAdded | None = Field(
-        default=None, description="A flights item, with a budget of its own where it has one."
+        default=None, description="Flights, with a budget of their own where they have one."
     )
     stay: StayAdded | None = Field(
         default=None, description="A stay, with a budget of its own where it has one."
@@ -175,8 +190,7 @@ class Add(Entry):
     )
     wish: str | None = Field(
         default=None,
-        description="The customer's words of a wish, as said. Words of nothing but spaces add "
-        "no wish.",
+        description="The words of one wish. Words of nothing but spaces add no wish.",
     )
 
 
@@ -186,8 +200,7 @@ class Replace(Entry):
 
     party: PartyReplaced | None = Field(
         default=None,
-        description="A party in force, named by its number. An item names the party by its "
-        "number, so the party's replacement alters no item.",
+        description="A party in force, named by its number.",
     )
     flights: FlightsReplaced | None = Field(
         default=None, description="A flights item in force, named by its number."
@@ -213,7 +226,7 @@ class Remove(Entry):
     items_budget: list[int] | None = Field(
         default=None, description="The numbers of the items covered by a budget."
     )
-    wish: str | None = Field(default=None, description="The id of a wish taken back whole.")
+    wish: str | None = Field(default=None, description="The id of a wish in force.")
 
 
 class Operation(Entry):
@@ -340,7 +353,8 @@ def changed(begun: Start, named: list[Named], writer: str | None, today: date) -
     """The whole new requirements of a change by the call's operations, as read, its content,
     and the party writing, named before the call or after it, the name after the call taking
     precedence."""
-    stated = composed(begun, named, today)
+    made = composed(begun, named, today)
+    stated = made.requirements
     said = [each.value for each in named if each.kind == "wish" and each.verb == "add"]
     preferences = "\n".join(said)  # the words of the wishes added, read stripped, one a line
     withdrawn = [each.value for each in named if each.kind == "wish" and each.verb == "remove"]
@@ -353,6 +367,7 @@ def changed(begun: Start, named: list[Named], writer: str | None, today: date) -
     content["wishes_added"] = bool(preferences)
     content["wishes_removed"] = withdrawn
     content["reopens_approved_trip"] = begun.approved
+    content["split_at_limit"] = made.split_at_limit
     writers = {folded(p.name): p.party for p in begun.requirements.parties}
     writers.update({folded(p.name): p.party for p in stated.parties})
     return Changed(
@@ -364,9 +379,20 @@ def changed(begun: Start, named: list[Named], writer: str | None, today: date) -
     )
 
 
-def composed(begun: Start, named: list[Named], today: date) -> TripRequirements:
+@dataclass(frozen=True)
+class Composed:
+    """The whole new requirements of a change, and each group split at the limit, as the answer
+    tells it (`grouping.split_at_limit`)."""
+
+    requirements: TripRequirements
+    split_at_limit: list[dict]
+
+
+def composed(begun: Start, named: list[Named], today: date) -> Composed:
     """The requirements composed from the trip read by the operations read, checked step by
-    step and validated against the contract."""
+    step and validated against the contract: the flights items written by the flights
+    operations and their numbers (`flown`), the stays, the budgets, the whole trip, the
+    contract, and the stays' ends tied to journeys."""
     targeted(begun, named)
     counted(named)
     after = parties_after(begun, named)
@@ -379,27 +405,27 @@ def composed(begun: Start, named: list[Named], today: date) -> TripRequirements:
     stored = begun.requirements
     items = {item.item: item.model_dump(mode="python") for item in stored.items}
     budgets = {coverage.key(b.covers): b.model_dump(mode="python") for b in stored.budgets}
-    next_item = begun.next_item
+    own_budgets = []  # each addition's own budget, a part of its own, never under a key above
+    flights = flown(begun, named, resolved)
+    flights_written(items, stored, flights, resolved)
     for each in named:
-        if each.kind in ITEMS and each.verb == "remove":
+        if each.kind == "stay" and each.verb == "remove":
             del items[each.value]
-        elif each.kind in ITEMS and each.verb == "replace":
+        elif each.kind == "stay" and each.verb == "replace":
             stored_item = items_of(stored)[each.number]
             items[each.number] = item_replaced(stored_item, each.value.with_, resolved[each.place])
-        elif each.kind in ITEMS:
+        elif each.kind == "stay":
+            number = flights.written.numbers.stays[each.place]
             numbers, own = resolved[each.place]
-            items[next_item] = {
-                "item": next_item,
+            items[number] = {
+                "item": number,
                 "wanted": wanted_of(each.value),
                 "parties": participations(numbers, own),
             }
-            if each.value.budget is not None:
-                key = ("items", (next_item,))
-                budgets[key] = {
-                    "covers": written(key),
-                    **ends_of(each.value.budget, covers_words(key)),
-                }
-            next_item += 1
+        if each.kind in ITEMS and each.verb == "add" and each.value.budget is not None:
+            key = ("items", own_items(each, flights))
+            ends = ends_of(each.value.budget, covers_words(key))
+            own_budgets.append((key, {"covers": written(key), **ends}))
         elif each.kind in BUDGETS:
             key = covered(each)
             if each.verb == "remove":
@@ -408,9 +434,134 @@ def composed(begun: Start, named: list[Named], today: date) -> TripRequirements:
                 budgets[key] = budget_replaced(budgets[key], each.value.with_, key)
             else:
                 budgets[key] = {"covers": written(key), **ends_of(each.value, covers_words(key))}
-    every = (list(after.parties.values()), list(items.values()), list(budgets.values()))
+    every = (
+        list(after.parties.values()),
+        list(items.values()),
+        carried(budgets, own_budgets, stored, named, flights),
+    )
     checked_whole(*every, after.removed)
-    return contract(*every)
+    requirements = contract(*every)
+    tied(requirements, lambda number: stay_named(stored, items, number))
+    packed = flights.written
+    split = grouping.split_at_limit(packed.items, packed.numbers.items, flights.most)
+    return Composed(requirements, split)
+
+
+@dataclass(frozen=True)
+class Flown:
+    """The flights items written by a change: each flights operation by its place, the items
+    with their numbers (`grouping.Written`), and the limit read for the call."""
+
+    operations: dict[int, Named]
+    written: grouping.Written
+    most: int
+
+
+def flown(begun: Start, named: list[Named], resolved: dict) -> Flown:
+    """The items written by the call's flights additions and replacements, each one group cut at
+    the limit, and their numbers."""
+    stored = items_of(begun.requirements)
+    in_force = {
+        number: journeys_read(item.wanted.journeys, {part.party for part in item.parties})
+        for number, item in stored.items()
+        if item.wanted.kind == "flights"
+    }
+    most = grouping.limit()
+    operations = {
+        each.place: each for each in named if each.kind == "flights" and each.verb != "remove"
+    }
+    items = [
+        item
+        for place, each in operations.items()
+        for item in grouping.packed(
+            journeys_read(entry_of(each).journeys, set(resolved[place][0])), place, most
+        )
+    ]
+    flights_named = {
+        each.number for each in named if each.kind == "flights" and each.verb != "add"
+    }
+    numbers = grouping.numbered(
+        {number: in_force[number] for number in flights_named},
+        items,
+        {each.number: each.place for each in operations.values() if each.verb == "replace"},
+        begun.next_item,
+        [each.place for each in named if each.kind == "stay" and each.verb == "add"],
+    )
+    return Flown(
+        operations, grouping.Written(in_force, frozenset(flights_named), items, numbers), most
+    )
+
+
+def flights_written(items: dict, stored: TripRequirements, flights: Flown, resolved: dict) -> None:
+    """The flights items of a change written into `items`, by number: a number taken by no item
+    removed, an item taking a number in force applied as the difference from that item, and an
+    item added written whole from the journeys of its operation."""
+    numbers = flights.written.numbers
+    for number in numbers.removed:
+        del items[number]
+    for item, number in zip(flights.written.items, numbers.items):
+        each = flights.operations[item.written_from]
+        whole = entry_of(each)
+        entry = whole.model_copy(update={"journeys": [whole.journeys[p - 1] for p in item.places]})
+        if number in items:
+            items[number] = item_replaced(items_of(stored)[number], entry, resolved[each.place])
+        else:
+            parties, own = resolved[each.place]
+            items[number] = {
+                "item": number,
+                "wanted": wanted_of(entry),
+                "parties": participations(parties, own),
+            }
+
+
+def journeys_read(journeys, parties: set[int]) -> list[grouping.Journey]:
+    """Journeys as the grouping reads them, each place its index from 1."""
+    return [
+        grouping.Journey(j.origin, j.destination, j.departure_date, frozenset(parties), place)
+        for place, j in enumerate(journeys, 1)
+    ]
+
+
+def own_items(each: Named, flights: Flown) -> tuple[int, ...]:
+    """The numbers of the items written from an addition of an item, its own budget's."""
+    numbers = flights.written.numbers
+    if each.kind == "stay":
+        return (numbers.stays[each.place],)
+    return tuple(sorted(
+        number
+        for item, number in zip(flights.written.items, numbers.items)
+        if item.written_from == each.place
+    ))  # fmt: skip
+
+
+def carried(
+    budgets: dict, own_budgets: list, stored: TripRequirements, named: list[Named], flights: Flown
+) -> list:
+    """The budgets after the call: each budget on items in force and named by no operation
+    following its journeys, each addition's own budget (`own_budgets`) as stated; the first with
+    its items left not whole by a split or a join refused (`grouping.budgeted`). Two budgets on
+    the same items are refused by the check of the whole trip (`checked_whole`)."""
+    in_force = {coverage.key(budget.covers) for budget in stored.budgets}
+    touched = {covered(each) for each in named if each.kind in BUDGETS}
+    parts = [(key, data, key in in_force and key not in touched) for key, data in budgets.items()]
+    parts += [(key, data, False) for key, data in own_budgets]
+    on_items = [(key, follows) for key, _, follows in parts if key[0] == "items"]
+    after = iter(
+        grouping.budgeted(flights.written, [grouping.OnItems(key[1], f) for key, f in on_items])
+    )
+    every = []
+    for key, data, _ in parts:
+        if key[0] == "items":
+            now = next(after)
+            if now != key[1]:  # a coverage not moved stays as stored, in its writer's order
+                data = {**data, "covers": written(("items", now))}
+        every.append(data)
+    return every
+
+
+def stay_named(stored: TripRequirements, items: dict, number: int) -> int | str:
+    """A stay as a refusal names it: a stay in force by its number, a stay added by its city."""
+    return number if number in items_of(stored) else items[number]["wanted"]["city"]
 
 
 def entry_of(each: Named):

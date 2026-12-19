@@ -119,8 +119,8 @@ an approval is walked in Walks 3 and 4.
   `customer.ChatFrontDeskSent`, delivered by `ChatChannel`. Each of Anna's messages takes the
   same two activations (`06`, `FrontDesk`; Conversational Tools).
 . *The requirements are complete.* In that turn `request_trip` takes the parties, the
-  items, the budgets, and Anna's own words; Python numbers the parties and the items and
-  stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
+  journeys, the stay, the budgets, and Anna's own words; Python computes the flights items from
+  the journeys, numbers the parties and the items, and stages `booking.TripRequested` (key: customer 1, with a generated `conversation_id`): one
   party, Anna, and two items, a round trip (item 1) and a stay at her destination stating
   one room (item 2). It is published after the turn commits, beside the reply to Anna (`02`, W1 step 1;
   `06`, Conversational Tools).
@@ -586,8 +586,8 @@ Walks 1 and 5 are.
 *A rejection with a lasting wish.*
 
 . *Anna answers `C9HXNE-2`: "no, these flights depart too early".* The Front Desk's model
-  chooses the tool. Its prompt asks for a "no" stating a lasting wish to be sent as a change,
-  so it calls `change_trip` adding the wish, her words as said (`06`, Conversational Tools,
+  chooses the tool. The description of `reject_proposal` asks for a "no" stating a lasting wish
+  to be sent as a change, so it calls `change_trip` adding the wish, her words as said (`06`, Conversational Tools,
   tool 9). The words are new, so the merge turn runs, adds the wish, and applies it to the
   flights: `booking.TripChanged` (revision 4) with a `planning.PlanRequested` for item 1 alone,
   since the wishes in force keep their words and the stay's brief is unchanged, then
@@ -611,8 +611,11 @@ Walks 1 and 5 are.
   items and reserved items).
 . *Anna adds a day trip, and raises the budget.* She asks for a round trip from Barcelona to
   Madrid on one day inside the stay, for both parties, and lets the budget rise to roughly
-  5,000 USD. Her turn's `change_trip` takes a flights item added and the budget for everything
-  replaced, its highest total 5,000 USD, a liking since her words hedge it; Python gives
+  5,000 USD. Her turn's `change_trip` takes the day trip's two journeys added as flights and the
+  budget for everything replaced, its highest total 5,000 USD, a liking since her words hedge
+  it. Python writes the two journeys as an item of their own, as it writes every addition of
+  flights, since she asks for no flights in force to be bought with them (`06`, Collecting a
+  Request, The flights items; A change). Python gives
   the item the number 3, the next number never used in the trip, read from `TripsView`, and
   stages `booking.TripChangeRequested` with revision 4 (`06`, Conversational Tools, tool 7).
   The budget must rise with the item: the suggestion taken moved the firm limit to the sum of

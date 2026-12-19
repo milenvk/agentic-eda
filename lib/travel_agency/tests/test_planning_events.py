@@ -191,6 +191,14 @@ def test_a_flights_item_has_at_least_one_journey():
         PlanRequested.model_validate({**REQUEST, "wanted": {"kind": "flights", "journeys": []}})
 
 
+def test_a_plan_request_of_more_journeys_than_booking_allows_still_validates():
+    """The planning contract states no most journeys on a request: the Planner answers one of
+    nine journeys by its guard."""
+    journeys = [{**FLIGHTS["journeys"][n % 2], "departure_date": "2026-10-01"} for n in range(9)]
+    request = PlanRequested.model_validate({**REQUEST, "wanted": {**FLIGHTS, "journeys": journeys}})
+    assert len(request.wanted.journeys) == 9 > planning.MOST_JOURNEYS
+
+
 def test_a_stay_may_state_no_rooms_and_a_range_of_days_at_each_end():
     wanted = {**STAY_WANTED, "earliest_check_in": "2026-09-30", "latest_check_out": "2026-10-06"}
     stay = PlanRequested.model_validate({**REQUEST, "wanted": wanted}).wanted

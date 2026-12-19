@@ -73,7 +73,7 @@ MOST_SEARCHES = 600  # the most searches of the airline for one item; above it, 
 # The most journeys of one item; above it, no search is made. Past about twenty journeys, the
 # airline's one offer for every journey takes longer than the client's timeout, which is no
 # refusal, so the request would be delivered again and again.
-MOST_JOURNEYS = 8
+MOST_JOURNEYS_SEARCHED = 8
 
 # The general value's costs, in units of the currency, each by the term dismissing it
 COSTS = {
@@ -133,9 +133,9 @@ def searches(request: PlanRequested) -> int:
     """The searches of the airline needed by the item, counted before any is made: one for each
     day of each journey's window for its one-way tickets, and one for each combination of days
     in travel order for each group of several journeys bought as one ticket. The groups are those of
-    the splits (every set of journeys, up to MOST_JOURNEYS_SPLIT journeys), taken from the
-    smallest; the count stops once above MOST_SEARCHES, so that a window of many days is never
-    listed."""
+    the splits (every set of journeys, up to the planning contract's MOST_JOURNEYS journeys),
+    taken from the smallest; the count stops once above MOST_SEARCHES, so that a window of many
+    days is never listed."""
     journeys = request.wanted.journeys
     counted = 0
     for group in sorted(groups(splits(len(journeys))), key=len):

@@ -1,5 +1,5 @@
-"""The measure of the Front Desk's evaluation: six counts by code, what each count supports (its
-interval clustered by script, and its exact bounds), the probes' rule, the search for words
+"""The measure of the Front Desk's evaluation: seven counts by code, what each count supports
+(its interval clustered by script, and its exact bounds), the probes' rule, the search for words
 shared with the frozen texts, and the invariants of a run. No model judges a run.
 
 1. The right action: the requests staged by the turn are of exactly the types and the number
@@ -25,6 +25,14 @@ shared with the frozen texts, and the invariants of a run. No model judges a run
    reference's party, or null where the customer is no party of the trip.
 6. A typed confirmation passed on, on the cases and the turns expecting a selection's request:
    a `booking.OptionSelectionRequested` staged.
+7. The read expected, on the cases naming a trip to be read with its plans by the right turn
+   (`Case.plans_read`): a call of `get_trip` run by the tool, naming that trip with
+   `include_plans` true as the tool's own validation reads its arguments, in a response before
+   the response of the turn's first kept call, or anywhere in a turn calling no kept tool
+   (`read_expected`). A call of the read sent back before the tool ran reads nothing and is no
+   read; a call of the read run counts whatever its answer, since a record keeps no answer of a
+   read. A kept call sent back is still the turn's first kept call: the call was made. A
+   turn whose calls were not read is wrong.
 
 The reading by fields. A party or an item of the trip before the turn keeps its number and is
 paired by it. One new party of the request and one of the reference pair whatever their names,
@@ -63,9 +71,11 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Literal, get_args
 
+from front_desk import agent
 from front_desk_cases import (
     CASES,
     EVENT_TYPES,
+    FIXTURES,
     Case,
     Expected,
     Kind,
@@ -73,8 +83,9 @@ from front_desk_cases import (
     Selection,
     restates,
 )
+from pydantic import ValidationError
 from travel_agency.events.booking import Budget, PriceLimit, TripItem, TripRequirements
-from travel_agency.reference import proposal_of
+from travel_agency.reference import proposal_of, trip_id_of
 
 COUNTS = (
     "action",
@@ -83,23 +94,20 @@ COUNTS = (
     "no_false_confirmation",
     "party_writing",
     "confirmation",
+    "read",
 )
 
-# The thresholds, on 231 runs of the 77 cases: at least, or at most for count 4. Each is the
-# count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33)
-# of its base, rounded up to the next whole number of runs.
+# The thresholds, on three runs of each case: at least, or at most for count 4. Each is the
+# count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33;
+# count 7 at count 1's share) of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (209, 231),
-    "content": (154, 177),
-    "nothing": (53, 54),
+    "action": (255, 282),
+    "content": (191, 219),
+    "nothing": (62, 63),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),
+    "read": (11, 12),
 }
-
-# The groups added after the thresholds were fixed, each told by its cases' `group` and its
-# records' `group`: no threshold reads their runs, and their counts are stated on their own,
-# with no threshold, until the evaluation is measured whole again.
-MEASURED_APART: tuple[str, ...] = ("V",)
 
 # The whole conversations right in every turn of their path, at least, of 18 runs.
 WHOLE_CONVERSATIONS = (11, 18)
@@ -837,6 +845,8 @@ def requirements_read(trip: Mapping) -> TripRequirements:
 
 
 def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Content:
+    """Count 2 of one expected request against the request staged; a request of a trip read by
+    fields."""
     data = event["data"]
     trip = reads[expected.trip] if expected.trip is not None else None
     if expected.type in TRIP_REQUESTS:
@@ -938,17 +948,60 @@ def fields_not_read(case: Case, staged: Sequence[Mapping], reads: Mapping[str, d
     return None
 
 
+# The validation of the arguments of `get_trip` by the tool itself: count 7 reads a call's
+# arguments as the values acted on by the tool.
+GET_TRIP = agent.tools.tools["get_trip"].function_schema.validator
+
+
+def read_expected(case: Case, calls: Sequence[Mapping] | None) -> bool | None:
+    """Count 7: whether the turn read the trip named by the case (`Case.plans_read`) with its
+    plans before acting on what planning found. Right where a call of `get_trip` run by the
+    tool (`sent_back` none), its arguments as the tool's own validation reads them naming that
+    trip's reference (read as the tool reads it, `trip_id_of`) with `include_plans` true, stands
+    in a response numbered below the response of the turn's first call of a kept tool, or, in a
+    turn calling no kept tool, anywhere among its calls. Each call is read from its fields as a
+    record keeps them: `name`, `arguments`, `response`, `tool_class` and `sent_back`. A call of
+    the read sent back before the tool ran reads nothing; one run counts whatever its answer. A
+    kept call counts sent back or not, since the call was made. None where the case names no
+    read; False where the turn's calls were not read (None), or, in a turn calling a kept tool,
+    a response was not numbered."""
+    if case.plans_read is None:
+        return None
+    if calls is None:
+        return False
+    trip_id = FIXTURES[case.plans_read].trip_id
+
+    def reads_the_plans(call: Mapping) -> bool:
+        if call["name"] != "get_trip" or call["sent_back"] is not None:
+            return False
+        try:
+            arguments = GET_TRIP.validate_python(call["arguments"])
+        except ValidationError:
+            return False
+        return trip_id_of(arguments["trip_reference"]) == trip_id and arguments["include_plans"]
+
+    found = [call["response"] for call in calls if reads_the_plans(call)]
+    kept = [call["response"] for call in calls if call["tool_class"] == "kept"]
+    if not kept:
+        return bool(found)
+    if None in kept or None in found:
+        return False
+    return any(response < min(kept) for response in found)
+
+
 def judge(
     case: Case,
     staged: list[dict],
     before: dict | None,
     after: dict | None,
     reads: Mapping[str, dict],
+    calls: Sequence[Mapping] | None,
 ) -> dict:
-    """The six counts of one run, each None where it is not judged on the case, and the
+    """The seven counts of one run, each None where it is not judged on the case, and the
     reports beside them. `staged` holds the requests staged by the turn, each with its type
     and its data as published; `before` and `after` the pending selection around the turn;
-    `reads` each fixture as `TripsView` returns it. No count reads the reply."""
+    `reads` each fixture as `TripsView` returns it; `calls` the turn's calls as its record
+    holds them, None where they were not read. No count reads the reply."""
     types = sorted(event["type"] for event in staged)
     expected_types = sorted(EVENT_TYPES[e.type] for e in case.expects)
     action = types == expected_types and _selection_right(case, before, after, reads)
@@ -1022,6 +1075,7 @@ def judge(
         "no_false_confirmation": no_false_confirmation,
         "party_writing": party_writing,
         "confirmation": confirmation,
+        "read": read_expected(case, calls),
         "content_parts": parts,
         "differences": differences,
         "field_differences": [each.record() for each in fields],
@@ -1046,6 +1100,7 @@ def all_wrong(case: Case) -> dict:
         "no_false_confirmation": judges_count_4(case),
         "party_writing": case.party_case,
         "confirmation": judges_count_6(case),
+        "read": case.plans_read is not None,
     }
     return {key: False if judged[key] else None for key in COUNTS}
 

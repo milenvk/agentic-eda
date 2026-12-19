@@ -36,6 +36,12 @@ CURRENCY = r"^[A-Z]{3}$"  # an ISO 4217 code
 CARRIER = r"^[A-Z0-9]{2}$"  # an IATA airline code
 FLIGHT_NUMBER = r"^[0-9]{1,4}[A-Z]?$"  # a flight number without its carrier
 
+# The most journeys of one flights item. Planning compares every way of buying an item of at most
+# this many journeys; Booking's contract refuses an item of more; a plan request of more still
+# validates, and the Planner covers it in two ways only (one ticket for every journey, or a
+# one-way ticket for each), up to its own guard.
+MOST_JOURNEYS = 5
+
 
 def _in_cents(amount: Decimal) -> Decimal:
     if not amount.is_finite():

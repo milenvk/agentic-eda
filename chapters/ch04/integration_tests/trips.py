@@ -15,7 +15,7 @@ from datetime import date, timedelta
 import days
 from records import Exchange, exchange
 from scripted import BOOKING, PROPOSING, also, calls, on_message, option, presenting
-from walks import DAY, budget, journey, party, said
+from walks import DAY, budget, journey, made_by, party, said
 
 from chat import Chat
 from travel_agency import event_types as types
@@ -60,7 +60,7 @@ class Lisbon:
     def request_trip(self) -> dict:
         stated = {
             "parties": [party(self.name)],
-            "flights": [{"parties": [self.name], "journeys": self.journeys()}],
+            "journeys": made_by([self.name], *self.journeys()),
             "stays": [
                 {
                     "parties": [self.name],
@@ -151,21 +151,15 @@ class TwoToLisbon:
     def request_trip(self) -> dict:
         return {
             "parties": [party("Anna"), party("David")],
-            "flights": [
-                {
-                    "parties": ["Anna"],
-                    "journeys": [
-                        journey("NYC", "LIS", self.first),
-                        journey("LIS", "NYC", self.home),
-                    ],
-                },
-                {
-                    "parties": ["David"],
-                    "journeys": [
-                        journey("LON", "LIS", self.check_in),
-                        journey("LIS", "LON", self.home),
-                    ],
-                },
+            "journeys": [
+                *made_by(
+                    ["Anna"], journey("NYC", "LIS", self.first), journey("LIS", "NYC", self.home)
+                ),
+                *made_by(
+                    ["David"],
+                    journey("LON", "LIS", self.check_in),
+                    journey("LIS", "LON", self.home),
+                ),
             ],
             "stays": [
                 {

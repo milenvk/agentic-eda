@@ -7,8 +7,8 @@ way of flying the whole item: one ticket or several, covering every journey once
 a way of dividing the journeys into tickets, as groups of journeys: a group of one journey is
 bought as a one-way ticket, and a group of several as one ticket covering them (the airline's
 offer for exactly those journeys, in travel order, which need not follow each other: the
-first and the fourth journey of four). The Planner tries every split of up to
-MOST_JOURNEYS_SPLIT journeys, 2 for two journeys, 5 for three, 15 for four, 52 for five; past
+first and the fourth journey of four). The Planner tries every split of up to the planning
+contract's MOST_JOURNEYS journeys, 2 for two journeys, 5 for three, 15 for four, 52 for five; past
 that, the splits grow past any use, and only the two plain ways are tried: one ticket for
 every journey, and a one-way ticket for each.
 
@@ -30,6 +30,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
+from travel_agency.events.planning import MOST_JOURNEYS
+
 from .facts import Row
 from .suppliers import FlightOffer, Itinerary
 
@@ -43,7 +45,6 @@ MOST_CANDIDATES = 250_000
 SHARE_STEPS = 20  # the halvings of the search for the share of offers kept under the bound
 # the fewest minutes from a journey's landing to the next journey's departure
 SHORTEST_STOPOVER = 180
-MOST_JOURNEYS_SPLIT = 5  # the most journeys split every way; past it, the two plain ways only
 STOPOVER = timedelta(minutes=SHORTEST_STOPOVER)
 
 
@@ -75,8 +76,8 @@ def splits(journeys: int) -> list[Split]:
     """Every way of dividing the journeys into tickets: every partition of the journeys into
     groups, each group in travel order and the groups in order of their first journey. One
     ticket of every journey comes first, and every journey on a one-way ticket last. Past
-    MOST_JOURNEYS_SPLIT journeys, those two ways alone."""
-    if journeys > MOST_JOURNEYS_SPLIT:
+    the planning contract's MOST_JOURNEYS journeys, those two ways alone."""
+    if journeys > MOST_JOURNEYS:
         return [(tuple(range(journeys)),), tuple((k,) for k in range(journeys))]
     found: list[list[list[int]]] = [[]]
     for k in range(journeys):

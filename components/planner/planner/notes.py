@@ -11,6 +11,8 @@ plan adds its own sentences on its places, and on the fares or the alternatives 
 from collections import Counter
 from dataclasses import dataclass
 
+from travel_agency.events.planning import MOST_JOURNEYS
+
 from . import candidates, plan
 from .funnel import Funnel
 from .narrowing import Narrowed
@@ -115,11 +117,12 @@ STAYS_WORDS = Words(
 
 
 def two_ways_only(journeys: int) -> str:
-    """The note's sentence on an item of more than MOST_JOURNEYS_SPLIT journeys."""
+    """The note's sentence on an item of more than the planning contract's MOST_JOURNEYS
+    journeys."""
     return (
         f"The item's {journeys} journeys are covered in two ways only, "
         "one ticket for every journey or a one-way ticket for each, "
-        f"since the ways of dividing more than {candidates.MOST_JOURNEYS_SPLIT} journeys into "
+        f"since the ways of dividing more than {MOST_JOURNEYS} journeys into "
         "tickets grow past any use."
     )
 

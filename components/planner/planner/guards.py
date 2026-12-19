@@ -1,9 +1,9 @@
 """The guards of the first node: an item the Planner does not search, and the reason.
 
 A journey's window of more than WIDEST days either way, a stay's range at either end of more
-than seven days (WIDEST either way of a day), flights of more than MOST_JOURNEYS journeys,
-or flights needing more than MOST_SEARCHES searches of the airline, is searched on no day,
-and its plan has no alternative.
+than seven days (WIDEST either way of a day), flights of more than MOST_JOURNEYS_SEARCHED
+journeys, or flights needing more than MOST_SEARCHES searches of the airline, is searched on no
+day, and its plan has no alternative.
 """
 
 from travel_agency.events.planning import FlightsWanted, PlanRequested, StayWanted
@@ -47,11 +47,12 @@ def too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
 
 
 def too_many_journeys(wanted: FlightsWanted | StayWanted) -> str | None:
-    """Why the flights have more journeys than MOST_JOURNEYS, or None."""
-    if wanted.kind != "flights" or len(wanted.journeys) <= flights.MOST_JOURNEYS:
+    """Why the flights have more journeys than MOST_JOURNEYS_SEARCHED, or None."""
+    most = flights.MOST_JOURNEYS_SEARCHED
+    if wanted.kind != "flights" or len(wanted.journeys) <= most:
         return None
     return (
-        f"The Planner does not plan more than {flights.MOST_JOURNEYS} journeys in one item: "
+        f"The Planner does not plan more than {most} journeys in one item: "
         f"this item has {len(wanted.journeys)}."
     )
 

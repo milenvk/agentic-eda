@@ -309,7 +309,9 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 Value objects every context shares: Money (a decimal amount of at most two places, written
 as text on the wire and never a binary floating-point number, and an ISO 4217 currency), OriginDestination
 (one journey: two IATA city or airport codes, a date, and an optional window of up to three
-days each way), what an item wants (FlightsWanted: one or more journeys in travel order;
+days each way), what an item wants (FlightsWanted: one or more journeys in travel order, and in an item of a
+trip at most five, `MOST_JOURNEYS`, declared by the planning contract and checked by
+booking's item for every requester;
 StayWanted: a city, its check-in and check-out dates with an optional range of days at each
 end, and the rooms wanted, or none stated, for which Booking's fallback is one room per party), the
 item's alternatives (each naming what it offers by a `kind`: the flights of every journey,
@@ -327,11 +329,14 @@ label, the adults, the children) and booking's own `Child`, held by it, are defi
 booking's module (`travel_agency.events.booking`), and a person's name joins them with the
 Traveler entity.
 The shared kernel is otherwise the identities and the catalog of event types, as code in
-`lib/travel_agency`: the contracts and the trip reference, and no rule of any context. The
-rules of the Trip (its checks, the lining up of dates, the requirements of a suggestion) are
-the Booking agent's own code, and a caller composing requirements does so with code of its
-own, so that the agents stay independent. The event envelope is not in it: the envelope is the
-library's (`lib/agentic_eda`), which no context owns and any business could use. Every cross-context reference is by id; no context holds a copy of another's aggregate.
+`lib/travel_agency`: the contracts, the trip reference, and one rule of the Trip read by two
+components, the link rule of a stay's ends (`travel_agency.stay_links`), and no other rule of
+any context. The rules of the Trip (its checks, the lining up of dates, the requirements of a
+suggestion) are the Booking agent's own code, the link rule aside, and a caller composing
+requirements does so with code of its own, so that the agents stay independent: the Front
+Desk reads the link rule from the library, to refuse before sending a stay stating a window
+of its own at an end tied to a journey, and imports nothing of the Booking agent. The event
+envelope is not in it: the envelope is the library's (`lib/agentic_eda`), which no context owns and any business could use. Every cross-context reference is by id; no context holds a copy of another's aggregate.
 
 ==== The Trip of Items
 
@@ -564,7 +569,9 @@ booking's requirements, and in planning's plans.
 | journey
 | One movement of parties from one place to another on one day, such as New York to Lisbon
   on 10 May: two IATA city or airport codes and a date (OriginDestination). Flown on one
-  flight, or on two with a connection. A flights item is one or more journeys in travel order.
+  flight, or on two with a connection. A flights item is one to five journeys in travel order
+  (`MOST_JOURNEYS`). The Front Desk's tools compute a trip's flights items from the journeys
+  stated, and booking's classes refuse an item of more for every requester.
 
 | flight
 | One flight under one flight number of one airline, from one airport to another, with its
@@ -626,7 +633,7 @@ book.
 | trip request
 | booking
 | What the customer asked for, in the travel industry's terms, as the trip's first
-  requirements: the parties, the items (flights of one or more journeys, each
+  requirements: the parties, the items (flights of one to five journeys, each
   journey from one place to another with its date and, where the customer is flexible, an
   optional window of up to three days before and after it; or a stay in a city, with its
   nights and the rooms wanted, or none stated, for which Booking's fallback is one room per
@@ -690,7 +697,11 @@ book.
 | booking
 | One part of the trip planned, chosen, and reserved as one unit, numbered within the trip,
   for some of the trip's parties, each party optionally with dates of its own inside the
-  item's: flights (one or more journeys, bought as one ticket or as several) or a stay. Activity and car are kinds named by the design and
+  item's: flights (one to five journeys, `MOST_JOURNEYS`, bought as one ticket or as
+  several, and journeys of two items never on one ticket; the Front Desk's tools compute the
+  items from the journeys stated, the demo script, `WebPortal` and the partner adapter of ch 14
+  write their own, and booking's classes refuse an item past the limit for each of them) or a
+  stay. Activity and car are kinds named by the design and
   added when something can plan them. Planning plans one item per request. An item holds no
   wishes of its own: the wishes applying to it name it, and are shown on it by their ids.
 
@@ -1330,9 +1341,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   departure of the next (`SHORTEST_STOPOVER`), on one ticket or on two. A time of day is
   compared on the travel day, which starts at 04:00: a landing at 01:30 is late at night,
   later than 23:59, and never early in the morning, so "land by 22:00" removes it and "land
-  in the morning" does not keep it. An item of more than five journeys is covered in the two
-  plain ways only (one ticket for every journey, or one ticket a journey), since the ways of
-  splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
+  in the morning" does not keep it. An item of more journeys than the planning contract's
+  `MOST_JOURNEYS`, five, is covered in the two plain ways only (one ticket for every journey,
+  or one ticket a journey), since the ways of splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
   dropped, and the plan's note says that the must could not be met. The candidates built are
   bounded by a constant in code (`MOST_CANDIDATES`, 250,000, reached by an item of four
   journeys, or of three with a window on each): above it, code first keeps each journey's best
@@ -1445,9 +1456,18 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   best value. The Planner guards its own search: a journey's window of more than three days either way,
   a stay's range at either end of more than seven days, or an item needing more than 600
   searches of a supplier (`MOST_SEARCHES`; four journeys with a window of three days on each
-  need about 4,100, and three such journeys about 510), or an item of more than eight journeys
-  (`MOST_JOURNEYS`), or a stay ending on or before the day it begins, is searched on no day
-  and answered with a plan with no alternative and its reason. A plan request for a stay always
+  need about 4,100, and three such journeys about 510; with a window of one day either way,
+  the windows not overlapping, five journeys need 1,023, four need 255, and four with two days
+  either way 1,295), or an item of more than eight journeys (`MOST_JOURNEYS_SEARCHED`, the
+  Planner's own bound, set by the airline's timeout), or a stay ending on or before the day it
+  begins, is searched on no day and answered with a plan with no alternative and its reason.
+  The guard on the journeys stays as the Planner's own defence, for a request composed in
+  planning's language directly: no request built by booking's classes reaches it, since
+  booking's item refuses more than five journeys (`MOST_JOURNEYS`, declared by the planning
+  contract) where a request is built. The search bound has no such check: the journeys' count is refused where a request is
+  built, while the searches grow with the journeys and their windows together, so a request
+  within the contract can be answered with no alternative, and the Booking agent then asks the
+  customer (`nothing found`, with the Planner's reason). A plan request for a stay always
   states its rooms (the number stated by the request, or, where it states none, Booking's
   fallback of one room per party of the item). The Planner's own fallback differs, one room
   for a stay stating none, and is never reached from Booking; neither fallback is the

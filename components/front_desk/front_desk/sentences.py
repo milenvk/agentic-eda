@@ -3,7 +3,7 @@ template, declaring its slots, registered by its name in `ALL` (design 06, Why a
 nothing on).
 
 A refusal takes a filled sentence (`Said`) and raises on a plain string (`causes.refusal`,
-`requirements.Refused`), so no refusal states a sentence composed where the call is refused, and
+`causes.Refused`), so no refusal states a sentence composed where the call is refused, and
 the module holds the sentence of every tool's refusal. A template whose fields are not exactly
 its declared slots, or whose name is taken, raises where it is constructed. A template is filled
 from typed values alone: a number, a name, a date, a reference, an id, a field's name, a coverage
@@ -111,12 +111,17 @@ Sentence(
 Sentence(
     "told_after_messages.proposals",
     (),
-    "Every message answered was written before the proposals in told_after were told.",
+    "Every message answered was written before the proposals in told_after were told, so those "
+    "messages chose and refused none of that trip's options: ask the customer which proposal is "
+    "meant, naming each by its reference and what it holds. Words of those messages saying what "
+    "the trip should be are still a change.",
 )
 Sentence(
     "told_after_messages.suggestions",
     (),
-    "Every message answered was written before the list of suggestions in told_after was told.",
+    "Every message answered was written before the list of suggestions in told_after was told, "
+    "so those messages took none of its suggestions: ask the customer which list is meant, "
+    "naming each by its reference and what it holds.",
 )
 
 # --- a read of `TripsView`
@@ -340,7 +345,7 @@ Sentence(
     "item_names_removed_party",
     ("name", "item"),
     "This call removes the party {name}, and {item} still names it: replace {item} without "
-    "that party, or remove {item}.",
+    "that party, or remove {item}; where the messages answered do not say which, ask.",
 )
 Sentence(
     "party_on_no_item",
@@ -370,6 +375,59 @@ Sentence(
     "written_by names {name}, which is no party of the trip: write the name of the customer's "
     "own party, or null where the customer is on no party. A change states written_by in every "
     "call.",
+)
+
+# --- the flights items computed from the journeys, and a stay's ends tied to them
+
+# A group asked naming a place of no journey (of the call's `count`), a journey in two groups, no
+# journey, or journeys of two sets of parties; each group named by its place in bought_together.
+Sentence(
+    "journeys_grouped_wrong.place",
+    ("group", "place", "count"),
+    "Group {group} of bought_together names journey {place}, and the call holds {count} "
+    "journeys: name each journey by its place in journeys, counted from 1.",
+)
+Sentence(
+    "journeys_grouped_wrong.twice",
+    ("place", "first", "second"),
+    "Journey {place} is named by group {first} of bought_together and again by group {second}: "
+    "a journey is bought in one group alone, so name it once.",
+)
+Sentence("journeys_grouped_wrong.empty", ("group",), "Group {group} of bought_together names "
+         "no journey: name the places of its journeys, or leave the group out.")
+Sentence("journeys_grouped_wrong.parties", ("group",), "The journeys of group {group} of "
+         "bought_together are not all made by the same parties: flights bought together are "
+         "made by the same parties, so group only journeys of one set of parties, a group for "
+         "each set.")
+# A new trip stating one journey twice, its route and day equal, whatever the parties of each:
+# the places of the two in journeys, the earlier first.
+Sentence(
+    "journeys_grouped_wrong.stated_twice",
+    ("first", "second"),
+    "Journeys {first} and {second} in journeys have the same origin, destination and day: "
+    "state that journey once, naming every party making it, since parties booked apart or "
+    "together share a journey made by them all.",
+)
+# A split or a join leaving the items of a budget not whole: the budget by its items, and the item
+# in force split from them or joined to them. The mend follows the messages answered: one call again,
+# the regrouping with that budget removed, the customer told it can be stated again on the item to be
+# covered; or the flights kept apart; or, where they do not say which, a question.
+Sentence(
+    "journeys_grouped_wrong.budget",
+    ("coverage", "item"),
+    "This call joins item {item} to the items of the budget covering {coverage}, or splits it "
+    "from them, and a budget's items stay whole, so nothing of this call was passed on. Where the "
+    "messages answered ask for the regrouping over that budget, call again with the regrouping "
+    "and, in the same call, that budget removed, and tell the customer that the budget is removed "
+    "and can be stated again on the item it should cover. Where they keep the budget, keep those "
+    "flights apart; where they do not say which, ask.",
+)
+# A stay stating a window of its own at an end tied to a journey: the stay by its number, or by
+# its city where the call adds it, and the end by its field.
+Sentence(
+    "stay_window_at_tied_end", ("stay", "end"), "Stay {stay} states a window of its own at its "
+    "{end}, an end tied to a journey: write 0 in that end's two counts of days, since the "
+    "booking desk moves that end with the journey."
 )
 
 # --- the fragments wording a part inside a sentence

@@ -4,14 +4,15 @@ the writer of each value is part of its type (design 06, Why a call passed nothi
 
 A tool refusing a call answers with `refusal`: a cause of a tool, set by the code path refusing
 and never read from a text, beside a sentence for the model, filled from a template of
-`sentences.py`. A call sent back by the framework before its tool ran is stored with its mark,
-read by the adapter from the framework's typed part, and no text of the framework's is kept. A
-value outside the tools' causes raises in a refusal, a mark of the framework's too.
+`sentences.py`. The code composing a trip refuses by raising `Refused`, holding the two. A call
+sent back by the framework before its tool ran is stored with its mark, read by the adapter from
+the framework's typed part, and no text of the framework's is kept. A value outside the tools'
+causes raises in a refusal, a mark of the framework's too.
 """
 
 from typing import Literal, get_args
 
-from .sentences import Said
+from .sentences import ALL, Said
 
 # A call sent back by PydanticAI before its tool ran: its arguments broke the tool's schema, or
 # it named no tool of the agent's.
@@ -46,7 +47,9 @@ ToolCause = Literal[
     "not_that_kind",  # an item's number naming an item of the other kind
     "no_such_item",  # a number of no item in force
     "no_items_named",  # a budget on items naming no item
-    "budget_in_force",  # an addition of a budget for a coverage holding one
+    # an addition of a budget for a coverage holding one, or two budgets of the trip composed
+    # covering the same items, whatever the form of each coverage
+    "budget_in_force",
     "no_such_budget",  # a replacement or a removal of a budget for a coverage holding none
     "no_such_wish",  # an id of no wish in force
     # the trip's structure, as composed by `requirements.py` and `operations.py`
@@ -61,6 +64,11 @@ ToolCause = Literal[
     "budget_names_absent_item",  # a budget on items names an item not in the result
     "budget_covers_nothing",  # a budget for a kind with no item of that kind left
     "writer_not_a_party",  # `written_by` names no party of the trip before the call or after it
+    # a group asked naming no journey, a journey twice, or journeys of two sets of parties; a new
+    # trip stating one journey twice; or a split or a join leaving the items of a budget not
+    # whole (`grouping.py`)
+    "journeys_grouped_wrong",
+    "stay_window_at_tied_end",  # a stay stating a window of its own at an end tied to a journey
 ]
 
 # Every cause a reader meets: a tool's, or a mark of the framework's.
@@ -77,6 +85,23 @@ def checked(cause: str) -> str:
     if cause not in TOOL_CAUSES:
         raise ValueError(f"{cause!r} is no cause of a tool's refusal")
     return cause
+
+
+class Refused(Exception):
+    """A call refused by the Front Desk's code: its cause, set where the call is refused, and
+    the sentence filled for the model. A plain string raises."""
+
+    def __init__(self, cause: ToolCause, said: Said) -> None:
+        if not isinstance(said, Said):
+            raise TypeError(f"a refusal takes a sentence filled, and was given {type(said)}")
+        super().__init__(said.text)
+        self.cause = checked(cause)
+        self.said = said
+
+
+def refused(cause: ToolCause, sentence: str, **values) -> Refused:
+    """The refusal of a cause, its sentence named in the module of sentences and filled."""
+    return Refused(cause, ALL[sentence].of(**values))
 
 
 def refusal(cause: ToolCause, said: Said) -> dict:

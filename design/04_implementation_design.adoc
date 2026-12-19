@@ -41,8 +41,9 @@ what any agentic event-driven application needs and what only a travel agency ne
   `travel-agency`): the event-type constants, the catalog as code (one module of `@event`
   classes per context, `events/planning.py` and `events/booking.py` through ch 3), the value
   objects every context shares, defined beside the event classes using them, and from ch 13
-  the registry of the components' public keys. It is the domain map's shared kernel as code
-  and nothing else.
+  the registry of the components' public keys, and one rule over the booking contract's
+  classes read by two components (`stay_links.py`, below). It is the domain map's shared
+  kernel as code and nothing else.
 * **`supplier_world`, the suppliers' shared world** (`lib/supplier_world/`, distributed as
   `supplier-world`): the seeded world every
   simulator draws from, cities, airports, hotels, routes, and the dice that make answers
@@ -59,7 +60,12 @@ The application's code has a line of its own, between what its components share 
 one component keeps. `travel_agency` holds only what two or more
 components must agree on to talk to each other: the event classes and the value objects
 inside them, the event-type constants, the two notations of a trip's identity
-(`travel_agency.reference`), and the key registry.
+(`travel_agency.reference`), and the key registry. One rule joins them: the link rule of a
+stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
+classes, read by the Booking agent, lining up a stay's dates with its journeys, and by the
+Front Desk, refusing a stay stating a window of its own at an end tied to a journey before
+the request is sent. Two copies of the rule would drift apart, and the Front Desk imports
+nothing of the Booking agent, so the one function stands in the library.
 Everything a component needs only for itself lives in that component's directory: its
 aggregate and the aggregate's operations (the Booking agent's Trip, in
 `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
@@ -835,6 +841,16 @@ model an adapter concern. The activator owns five things.
   (a city, an airport, a currency, a carrier, a flight number), is a tightening and not an
   addition: an event published before it, or a state stored before it, holding a value refused
   by the pattern fails its validation, so a volume written by an earlier build is started anew.
+  A bound stated by a contract on the count of a list, such as the most journeys of a flights
+  item (`MOST_JOURNEYS`, declared by the planning contract and read by booking's), is checked
+  by a validator of the class holding the list, raising a typed error (`PydanticCustomError`,
+  its type `too_many_journeys`, its context the item's number, the count, and the bound), and
+  never by a `max_length` of the schema, so no schema handed to a model changes, and a
+  requester tells the refusal by the error's type and fields, never by its words. Every class
+  holding the list inherits the check, a builder and a reader alike: a request over the bound
+  built outside the contract's classes fails at the activator as a poison pill, a fault of its
+  writer's code told to no customer, and a state stored by an earlier build holding one fails
+  at load, a tightening met by a fresh start as a pattern is.
 * **How an agent is hosted, and how it states a fact.** The activator is a library, never a
   competing host, and the agent never learns that a broker exists. Its developer writes the
   agent as the framework's own documentation would have it, plus two declarations of
@@ -1778,7 +1794,7 @@ what each agent requires of a model, and which models were measured on which ste
   model fills no union: on `gemini/` LiteLLM sends a union in a tool parameter with no
   schema at all, and every provider's guidance asks for plain arguments. Where a call lists
   things of different kinds, each kind has a parameter of its own (`request_trip` takes a
-  list of flights and a list of stays, never one list holding either), so two tools state a
+  list of journeys and a list of stays, never one list holding either), so two tools state a
   trip and change one. Values of one shape share a parameter with an enum (a budget for
   everything, for the flights, or for the stays). The rule is relaxed in one place, and says
   so: `change_trip` takes one list of operations, and in an operation the key present names

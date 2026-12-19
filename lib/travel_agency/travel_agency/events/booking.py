@@ -4,12 +4,18 @@ Whoever asks writes booking's requests (`TripRequested`, `TripChangeRequested`,
 `OptionSelectionRequested`, `ProposalRejectionRequested`) in booking's language; the Booking
 agent writes every other event here, as the one writer of the Trip. Every event names the
 customer the trip belongs to, so a consumer never looks the customer up by the trip.
+
+An item of flights holds at most the planning contract's `MOST_JOURNEYS` journeys. Every class
+holding an item refuses one of more, where it is built and where it is read, with the error of
+type `too_many_journeys` and its fields `item`, `journeys` and `most`. The limit is checked and
+never stated in a schema, so no schema handed to a model changes with it.
 """
 
 from datetime import date
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, model_validator
+from pydantic_core import PydanticCustomError
 
 from agentic_eda.contracts import EventContract, event
 
@@ -27,6 +33,7 @@ from ..event_types import (
     TRIP_REQUEST_REJECTED,
     TRIP_REQUESTED,
 )
+from . import planning
 from .planning import (
     Fare,
     Money,
@@ -90,6 +97,17 @@ class TripItem(BaseModel):
     item: int = Field(ge=1, description="The item's number within the trip.")
     wanted: Wanted = Field(description="The flights or the stay wanted, told apart by `kind`.")
     parties: list[Participation] = Field(min_length=1, description="The parties it is for.")
+
+    @model_validator(mode="after")
+    def _at_most_the_most_journeys(self):
+        most = planning.MOST_JOURNEYS  # read at each check, never bound at import
+        if self.wanted.kind == "flights" and len(self.wanted.journeys) > most:
+            raise PydanticCustomError(
+                "too_many_journeys",
+                "item {item} has {journeys} journeys, and an item of flights has at most {most}",
+                {"item": self.item, "journeys": len(self.wanted.journeys), "most": most},
+            )
+        return self
 
 
 class Everything(BaseModel):

@@ -2,15 +2,17 @@
 case's script, each message published as the chat channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
-the runner's refusals, the frozen checksums asserted before any request, the census of the
-cases (the 77 of the thresholds and the group measured apart), the right calls of a change generated from its reference, the rows of a run written by the Front Desk alone, the invariants, the conversations,
-the search for words shared with the frozen texts, and the dry run of every case and every
-conversation on its right calls.
+the runner's refusals, the frozen checksums asserted before any request, the census of the 94
+cases, count 7 played through the runner's own recording of a turn, the right calls of a change
+generated from its reference, the rows of a run written by the Front Desk alone, the
+invariants, the conversations, the search for words shared with the frozen texts, and the dry
+run of every case and every conversation on its right calls.
 """
 
 import ast
 import json
 import threading
+from collections.abc import Iterable
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,7 +24,7 @@ import front_desk_eval
 import litellm
 import pytest
 import scripted
-from front_desk import agent, model
+from front_desk import agent, causes, model, requirements, sentences
 from front_desk_cases import (
     CASES,
     E6_PORTO_WORDS,
@@ -52,6 +54,8 @@ from front_desk_cases import (
     script_of,
     stated,
     stay,
+    trip_call,
+    with_items,
 )
 from front_desk_conversations import ALL_FIXTURES as FIXTURES_ALL
 from front_desk_conversations import (
@@ -64,6 +68,8 @@ from front_desk_conversations import (
 from change_calls import Change, added, change_call, removed, replaced, words_call
 from pydantic_ai.usage import RequestUsage
 from scripted import says
+from travel_agency.events import planning
+from travel_agency.events.booking import TripRequirements
 from travel_agency.reference import trip_reference
 
 # The keys of a record retired: the model's words are read from the `agent` entry recorded.
@@ -71,7 +77,7 @@ RETIRED = ("model_words",)
 
 GROUPS = {
     "A": 6, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
-    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3,
+    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 4, "J": 13,
 }  # fmt: skip
 
 
@@ -314,43 +320,32 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def base_cases() -> list[Case]:
-    """The cases of the thresholds: every case of a group not measured apart, told by the
-    case's group."""
-    return [case for case in CASES if case.group not in checks.MEASURED_APART]
-
-
-def test_the_77_cases_of_the_thresholds_in_fifteen_groups_and_the_group_measured_apart():
-    base = base_cases()
-
-    assert len(base) == 77 and len(CASES) == 81
-    assert len({case.id for case in CASES}) == 81
-    assert {g: sum(case.group == g for case in base) for g in GROUPS} == GROUPS
-    assert [case.id for case in base if case.group == "B"][-1] == "B12"
-    assert [case.id for case in base[59:]] == [
+def test_the_94_cases_in_seventeen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 94 and len({case.id for case in CASES}) == 94
+    assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
+    assert sum(GROUPS.values()) == 94 and {case.group for case in CASES} == set(GROUPS)
+    assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
+    assert [case.id for case in CASES[59:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
-    ]  # fmt: skip
-    assert checks.MEASURED_APART == ("V",)
-    assert [case.id for case in CASES if case.group in checks.MEASURED_APART] == [
         "V1", "V2", "V3", "V4",
+        "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
     ]  # fmt: skip
 
 
-def test_59_cases_of_the_thresholds_expect_a_request_or_a_pending_selection_and_18_none():
-    base = base_cases()
-    expecting = [case.id for case in base if not case.expects_none]
-    none = [case.id for case in base if case.expects_none]
+def test_73_cases_expect_a_request_or_a_pending_selection_and_21_none():
+    expecting = [case.id for case in CASES if not case.expects_none]
+    none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 59 and len(none) == 18
+    assert len(expecting) == 73 and len(none) == 21
     assert none == [
         "A5", "A6", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q3", "Q6", "R1",
+        "Q3", "Q6", "R1", "V1", "V2", "V3",
+    ]  # fmt: skip
+    assert expecting[-14:] == [
+        "V4", "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
-    apart = [case for case in CASES if case.group in checks.MEASURED_APART]
-    assert [case.id for case in apart if case.expects_none] == ["V1", "V2", "V3"]
-    assert [case.id for case in apart if not case.expects_none] == ["V4"]
 
 
 def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold_nine_cases():
@@ -358,13 +353,17 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
 
     assert checks.KINDS == ("changes", "new trips", "proposals", "parties", "confirmations")
     assert {kind: len(ids) for kind, ids in by_kind.items()} == {
-        "changes": 33,
-        "new trips": 14,
+        "changes": 37,
+        "new trips": 23,
         "proposals": 8,
         "parties": 4,
         "confirmations": 9,
     }
     assert by_kind["confirmations"] == ["E1", "E2", "E3", "E4", "E5", "E6", "H1", "H2", "H3"]
+    assert by_kind["new trips"][-9:] == [
+        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13",
+    ]  # fmt: skip
+    assert by_kind["changes"][-4:] == ["J2", "J5", "J6", "J12"]
     assert [c.id for c in CASES if c.kind is None] == [
         "B12",
         "F1",
@@ -380,6 +379,154 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
         "V3",
         "V4",
     ]
+
+
+def flights_items(requirements) -> list:
+    return [item for item in requirements.items if item.wanted.kind == "flights"]
+
+
+def journeys_of(requirements) -> list:
+    """The journeys of every flights item, in travel order."""
+    held = [j for item in flights_items(requirements) for j in item.wanted.journeys]
+    return sorted(held, key=lambda journey: journey.departure_date)
+
+
+def test_group_j_measures_the_items_computed_by_the_tools_and_the_refusals_of_their_rules():
+    """J1 past the limit, ending where it began, every journey stated once; J4 a group asked
+    past the limit; J3 the customer's groups; J2 journeys added into an item in force at the
+    customer's asking; J5 one journey of an item at the limit moved; J6 journeys added beside an
+    item at the limit; J7 to J13 each a call of an earlier turn refused, named by its sentence,
+    and nothing staged by that turn, J13's call stating each journey of two parties once for
+    each where its reference states it once naming both."""
+    most = planning.MOST_JOURNEYS
+    j = {case.id: case for case in CASES if case.group == "J"}
+    references = {name: case.expects[0].requirements for name, case in j.items()}
+
+    assert list(j) == [f"J{n}" for n in range(1, 14)]
+    assert [case.kind for case in j.values()] == [
+        "new trips", "changes", "new trips", "new trips", "changes", "changes",
+        "new trips", "new trips", "new trips", "new trips", "new trips", "changes", "new trips",
+    ]  # fmt: skip
+    assert len(journeys_of(references["J1"])) > most and j["J1"].bought_together == []
+    first, *_, last = journeys_of(references["J1"])
+    assert first.origin == last.destination
+    assert len(journeys_of(references["J4"])) > most
+    assert j["J4"].bought_together == [list(range(1, 11))]
+    assert j["J3"].bought_together == [[1, 2], [3, 4]]
+    peru = FIXTURES["peru_loop"].requirements
+    assert [len(i.wanted.journeys) for i in flights_items(peru)] == [2, 3]
+    assert [len(i.wanted.journeys) for i in flights_items(references["J2"])] == [2, most]
+    assert j["J2"].change.ops == (replaced("flights", 2),)
+    j5 = FIXTURES[j["J5"].expects[0].trip]
+    assert [len(i.wanted.journeys) for i in flights_items(j5.requirements)] == [most]
+    assert j["J5"].change.ops == (replaced("flights", 1), replaced("stay", 2))
+    j6 = FIXTURES[j["J6"].expects[0].trip]
+    assert [len(i.wanted.journeys) for i in flights_items(j6.requirements)] == [most]
+    assert j["J6"].change.ops == (added("flights", j6.next_item),)
+    assert {case.id: case.meets for case in CASES if case.meets} == {
+        "J7": "stay_window_at_tied_end",
+        "J8": "journeys_grouped_wrong.place",
+        "J9": "journeys_grouped_wrong.twice",
+        "J10": "journeys_grouped_wrong.empty",
+        "J11": "journeys_grouped_wrong.parties",
+        "J12": "journeys_grouped_wrong.budget",
+        "J13": "journeys_grouped_wrong.stated_twice",
+    }
+    for name in ("J7", "J8", "J9", "J10", "J11", "J12", "J13"):
+        earlier = j[name].messages[-2]
+        assert earlier.calls and earlier.stages == [], name
+    ((each_apart,),) = j["J13"].messages[-2].calls
+    apart = each_apart["arguments"]["journeys"]
+    assert [len(stated_journey["parties"]) for stated_journey in apart] == [1] * len(apart)
+    assert len(apart) == 2 * len(journeys_of(references["J13"]))
+    assert [len(item.parties) for item in flights_items(references["J13"])] == [2]
+
+
+def test_no_case_of_group_j_holds_a_journeys_window():
+    """So that no item is past the Planner's search bound, no journey of group J states a
+    window: in a reference, in a trip in force, or in a call of `request_trip`."""
+    for case in [case for case in CASES if case.group == "J"]:
+        trips = [expected.requirements for expected in case.expects]
+        trips += [FIXTURES[name].requirements for name in case.trips]
+        for requirements in trips:
+            for item in flights_items(requirements):
+                windows = [(j.days_before, j.days_after) for j in item.wanted.journeys]
+                assert all(not before and not after for before, after in windows), case.id
+        for message in case.messages:
+            for made in [made for response in message.calls for made in response]:
+                for stated_journey in made["arguments"].get("journeys", []):
+                    assert not stated_journey.get("days_before"), case.id
+                    assert not stated_journey.get("days_after"), case.id
+
+
+# --- every new trip's reference, the tool's grouping of its call
+
+REQUEST_TRIP = agent.tools.tools["request_trip"].function_schema.validator
+
+
+def opened_by_the_tool(made: dict) -> requirements.Opened:
+    """The trip opened by `request_trip`'s own code from a call, its arguments validated as the
+    tool's own validation reads them, on 1 March, before every date of the cases."""
+    arguments = REQUEST_TRIP.validate_python(made["arguments"])
+    return requirements.opened(
+        arguments["parties"],
+        arguments["journeys"],
+        arguments["bought_together"],
+        arguments["stays"],
+        arguments["budgets"],
+        arguments["written_by"],
+        on(3, 1),
+    )
+
+
+def items_numbered(stated_trip: TripRequirements) -> list[tuple]:
+    """Each item by its number: a flights item's parties and journeys, a stay's parties and
+    city."""
+    return [
+        (
+            item.item,
+            sorted(taking.party for taking in item.parties),
+            [(j.origin, j.destination, j.departure_date) for j in item.wanted.journeys]
+            if item.wanted.kind == "flights"
+            else item.wanted.city,
+        )
+        for item in stated_trip.items
+    ]
+
+
+def new_trips_stated() -> dict[str, tuple[TripRequirements, list]]:
+    """Every requirements of a new trip, with the groups of its call: each case's reference of
+    a `TripRequested` with the case's groups, each conversation's, and each trip in force with
+    its opening call's groups."""
+    found = {}
+    for case in CASES:
+        for expected in case.expects:
+            if expected.type == "TripRequested":
+                found[case.id] = (expected.requirements, case.bought_together)
+    for conversation in CONVERSATIONS:
+        for step in conversation.steps:
+            for expected in getattr(step, "expects", []):
+                if expected.type == "TripRequested":
+                    found[step.name] = (expected.requirements, [])
+    for name, fixture in FIXTURES_ALL.items():
+        found[name] = (fixture.requirements, [list(group) for group in fixture.bought_together])
+    return found
+
+
+def test_every_new_trips_reference_is_the_tools_grouping_of_its_call():
+    """Each new trip's requirements are a fixed point of the tools' grouping: the call
+    stating their journeys in their items' order, with their groups, composes the same items
+    under the same numbers. So a reference holding two flights items leaving first on one day
+    holds them in the order of the call's journeys."""
+    stating = new_trips_stated()
+    differing = {}
+    for name, (reference, groups) in stating.items():
+        composed = opened_by_the_tool(trip_call(reference, groups)).requirements
+        if items_numbered(composed) != items_numbered(reference):
+            differing[name] = (items_numbered(composed), items_numbered(reference))
+
+    assert differing == {}
+    assert {"A2", "A3", "G1", "G2", "Q8", "J1", "J3", "J4", "peru_loop"} <= set(stating)
 
 
 def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
@@ -483,22 +630,10 @@ def test_every_fixtures_opening_call_composes_its_requirements():
     """A step "the customer opens this trip" has one written form: the fixture's call of
     `request_trip`, composing the fixture's requirements by the tool's own code, an infant held
     at the age the count writes."""
-    from front_desk import requirements
-    from front_desk.requirements import BudgetStated, FlightsStated, PartyStated, StayStated
-    from front_desk_conversations import ALL_FIXTURES
-
-    for name, fixture in ALL_FIXTURES.items():
-        stated = fixture.opening_call["arguments"]
-        composed, writer = requirements.opened(
-            [PartyStated(**each) for each in stated["parties"]],
-            [FlightsStated(**each) for each in stated["flights"]],
-            [StayStated(**each) for each in stated["stays"]],
-            [BudgetStated(**each) for each in stated["budgets"]],
-            stated["written_by"],
-            on(3, 1),
-        )
-        assert as_composed(composed) == as_composed(fixture.requirements), name
-        assert writer == 1, name
+    for name, fixture in FIXTURES_ALL.items():
+        made = opened_by_the_tool(fixture.opening_call)
+        assert as_composed(made.requirements) == as_composed(fixture.requirements), name
+        assert made.written_by == 1, name
 
 
 # --- the right calls of a change, generated
@@ -710,7 +845,7 @@ def test_every_change_of_a_case_or_a_conversation_is_generated_from_its_referenc
     generated = [case for case in CASES if case.change is not None]
     turns = [t for c in CONVERSATIONS for t in c.turns if t.change is not None]
 
-    assert len(generated) == 33
+    assert len(generated) == 37
     assert sorted(t.name for t in turns) == [
         "K4.1", "K4.2", "K4.5", "K5.2", "K6.1", "K6.2", "K6.4"
     ]  # fmt: skip
@@ -1020,12 +1155,12 @@ async def test_a_question_where_a_request_cannot_be_composed_is_right_and_a_requ
     guessed = call(
         "request_trip",
         parties=[{"name": "Anna", "adults": 2}],
-        flights=[
+        journeys=[
             {
+                "origin": "BOS",
+                "destination": "ROM",
+                "departure_date": "2027-04-10",
                 "parties": ["Anna"],
-                "journeys": [
-                    {"origin": "BOS", "destination": "ROM", "departure_date": "2027-04-10"}
-                ],
             }
         ],
     )
@@ -1149,10 +1284,9 @@ async def test_a_new_trip_stating_its_window_is_right_and_with_none_wrong(script
     case = by_id("A3")
     (opened_trip,) = case.calls[0]
     arguments = json.loads(json.dumps(opened_trip["arguments"]))
-    for entry in arguments["flights"]:
-        for stated_journey in entry["journeys"]:
-            stated_journey.pop("days_before", None)
-            stated_journey.pop("days_after", None)
+    for stated_journey in arguments["journeys"]:
+        stated_journey.pop("days_before", None)
+        stated_journey.pop("days_after", None)
 
     right = await a_run(case, case.calls[0])
     wrong = await a_run(case, [call("request_trip", **arguments)])
@@ -1183,7 +1317,14 @@ async def test_a_new_budget_written_for_a_kind_and_for_its_one_item_are_equal(sc
     assert counts(for_the_item)["content"] is True, for_the_item["differences"]
 
 
-async def test_a_limit_changing_a_budget_in_force_written_the_other_way_is_wrong(scripted_model):
+async def test_a_limit_changing_a_budget_in_force_added_beside_it_is_refused_by_the_tools(
+    scripted_model,
+):
+    """The limit written the other way, a budget on the stay's item added beside the budget for
+    the stays in force, leaves two budgets on the same items: the tools refuse it and stage
+    nothing, so no run reaches the reading with it. The reading's own judgment of such a
+    request, wrong on count 2 (b), is proved apart, by
+    `test_two_budgets_on_the_same_items_fail_count_2_b` of the checks' tests."""
     trip = "barcelona_stays_budget"
     said = "We can spend up to 1,600 dollars on the hotel."
     case = Case(
@@ -1222,7 +1363,8 @@ async def test_a_limit_changing_a_budget_in_force_written_the_other_way_is_wrong
     wrong = await a_run(case, read, [on_the_item])
 
     assert counts(right)["content"] is True, right["differences"]
-    assert counts(wrong)["content_parts"]["b"] is False
+    assert wrong["refusals"] == {"budget_in_force": {"budget_in_force": 1}}
+    assert counts(wrong)["action"] is False and wrong["staged"] == []
 
 
 async def test_a_party_removed_with_no_word_is_right_and_with_words_about_its_wishes_wrong(
@@ -1251,13 +1393,13 @@ async def test_a_request_in_another_order_is_right_and_a_name_not_accepted_or_tw
     reordered = {
         **written,
         "parties": list(reversed(written["parties"])),
-        "flights": list(reversed(written["flights"])),
+        "journeys": list(reversed(written["journeys"])),
     }
     renamed = json.loads(json.dumps(written).replace('"Lucia"', '"Sis"'))
     merged = {
         **written,
         "parties": [{"name": "Anna", "adults": 4}],
-        "flights": [{**each, "parties": ["Anna"]} for each in written["flights"]],
+        "journeys": [{**each, "parties": ["Anna"]} for each in written["journeys"]],
         "stays": [{**each, "parties": ["Anna"]} for each in written["stays"]],
     }
 
@@ -1268,6 +1410,285 @@ async def test_a_request_in_another_order_is_right_and_a_name_not_accepted_or_tw
     assert counts(right)["content"] is True, right["differences"]
     assert counts(not_accepted)["content_parts"]["a"] is False
     assert counts(one_party)["content_parts"]["a"] is False
+
+
+# --- group J: the items computed by the tools, and the refusals of their rules, on runs
+
+
+def j_call(case_id: str, groups: list | None = None, **arguments) -> dict:
+    """The right call of `request_trip` of a new trip of group J, as `trip_call` writes it from
+    the case's reference: with the groups given in place of the case's own (None keeps them),
+    and the arguments given in place of its own. A copy, free to change."""
+    case = by_id(case_id)
+    groups = case.bought_together if groups is None else groups
+    made = trip_call(case.expects[0].requirements, groups)
+    return json.loads(json.dumps({**made, "arguments": {**made["arguments"], **arguments}}))
+
+
+def journey_changed(made: dict, at: int, **update) -> dict:
+    """The call with its journey at `at`, from 0, changed as given."""
+    made["arguments"]["journeys"][at].update(update)
+    return made
+
+
+async def contents(runs: dict[str, tuple[Case, list]]) -> dict[str, bool | None]:
+    """Count 2 of each run named, its case played on its responses."""
+    found = {}
+    for name, (case, responses) in runs.items():
+        found[name] = counts(await a_run(case, *responses))["content"]
+    return found
+
+
+async def test_new_trips_of_group_j_are_right_on_their_journeys_and_groups_alone(scripted_model):
+    """The tool computes the items, so a new trip is right on its journeys, their parties and the
+    groups asked: J1's nine journeys stated once give two items, a group never asked or a
+    journey a day later is wrong, and a city for its airport is right; J4's two parties on every
+    journey give its one grouping with the group asked or none, and a party left out of half the
+    journeys is wrong; J3's groups are right in either order, and wrong where none or others are
+    stated."""
+    j1, j3, j4 = by_id("J1"), by_id("J3"), by_id("J4")
+    left_out = j_call("J4")
+    for stated_journey in left_out["arguments"]["journeys"][5:]:
+        stated_journey["parties"] = ["Anna"]
+
+    found = await contents(
+        {
+            "J1 as stated once": (j1, [[j_call("J1")]]),
+            "J1 a group never asked": (j1, [[j_call("J1", [[1, 2, 3, 4], [6, 7, 8, 9]])]]),
+            "J1 a journey a day later": (
+                j1,
+                [[journey_changed(j_call("J1"), 5, departure_date="2027-05-22")]],
+            ),
+            "J1 a city for its airport": (
+                j1,
+                [[journey_changed(j_call("J1"), 0, destination="LON")]],
+            ),
+            "J4 its group asked": (j4, [[j_call("J4")]]),
+            "J4 no group": (j4, [[j_call("J4", [])]]),
+            "J4 a party left out": (j4, [[left_out]]),
+            "J3 its groups": (j3, [[j_call("J3")]]),
+            "J3 its groups the other way round": (j3, [[j_call("J3", [[3, 4], [1, 2]])]]),
+            "J3 no group": (j3, [[j_call("J3", [])]]),
+            "J3 the way out with the first hop": (j3, [[j_call("J3", [[1, 3], [2, 4]])]]),
+        }
+    )
+
+    assert found == {
+        "J1 as stated once": True,
+        "J1 a group never asked": False,
+        "J1 a journey a day later": False,
+        "J1 a city for its airport": True,
+        "J4 its group asked": True,
+        "J4 no group": True,
+        "J4 a party left out": False,
+        "J3 its groups": True,
+        "J3 its groups the other way round": True,
+        "J3 no group": False,
+        "J3 the way out with the first hop": False,
+    }
+    on_the_flights = j_call(
+        "J1",
+        budgets=[
+            {"target": "flights", "currency": "USD", "at_most": {"amount": "900.00", "firm": True}}
+        ],
+    )
+    never_asked = await a_run(j1, [on_the_flights])
+    assert counts(never_asked)["content_parts"]["b"] is False
+
+
+def changed_to(case_id: str, ops: tuple, *items, budgets=None) -> list[list[dict]]:
+    """A right turn's responses on a change case's trip, its change stated otherwise: the trip
+    read, then one call of `change_trip` making the change `ops` to the requirements in force
+    with the items given."""
+    case = by_id(case_id)
+    trip = case.expects[0].trip
+    held = FIXTURES[trip]
+    after = with_items(held.requirements, *items, budgets=budgets)
+    made = change_call(Change("as said", ops=ops), held.reference, held.requirements, after)
+    return [[call("get_trip", trip_reference=held.reference)], [made]]
+
+
+async def test_changes_of_group_j_are_right_on_their_reference_whichever_way_the_call_writes_it(
+    scripted_model,
+):
+    """A change keeps the grouping in force and the tool numbers the items written: J2's journeys
+    joined to the item asked, J5's item replaced whole, J6's journeys added beside the item in
+    force, each right; J6's item in force removed and added again keeps its number and is right
+    too. Journeys added as an item of their own where the customer asked them joined, or joined
+    to another item, an item regrouped unasked, or journeys in force moved into the new item,
+    are wrong."""
+    j2, j5, j6 = by_id("J2"), by_id("J5"), by_id("J6")
+    peru = FIXTURES["peru_loop"].requirements
+    in_peru = peru.items[1].wanted.journeys
+    trujillo = (journey("LIM", "TRU", on(10, 12)), journey("TRU", "LIM", on(10, 14)))
+    from_boston = peru.items[0].wanted.journeys
+    loop = j5.expects[0].requirements.items[0].wanted.journeys
+    baltic = FIXTURES["baltic_tour"].requirements.items[0].wanted.journeys
+    tallinn = j6.expects[0].requirements.items[1].wanted.journeys
+
+    found = await contents(
+        {
+            "J2 as its reference": (j2, j2.calls),
+            "J2 an item of their own": (
+                j2,
+                changed_to("J2", (added("flights", 4),), flights(4, (1,), *trujillo)),
+            ),
+            "J2 joined to the flights from Boston": (
+                j2,
+                changed_to(
+                    "J2",
+                    (replaced("flights", 1),),
+                    flights(1, (1,), from_boston[0], *trujillo, from_boston[1]),
+                ),
+            ),
+            "J5 as its reference": (j5, j5.calls),
+            "J5 regrouped unasked": (
+                j5,
+                changed_to(
+                    "J5",
+                    (replaced("flights", 1), replaced("stay", 2), added("flights", 3)),
+                    flights(1, (1,), *loop[:3]),
+                    j5.expects[0].requirements.items[1],
+                    flights(3, (1,), *loop[3:]),
+                ),
+            ),
+            "J6 as its reference": (j6, j6.calls),
+            "J6 the item in force removed and added again": (
+                j6,
+                changed_to(
+                    "J6",
+                    (removed("flights", 1), added("flights", 2), added("flights", 3)),
+                    flights(2, (1, 2), *baltic),
+                    flights(3, (1, 2), *tallinn),
+                ),
+            ),
+            "J6 journeys in force moved into the new item": (
+                j6,
+                changed_to(
+                    "J6",
+                    (replaced("flights", 1), added("flights", 2)),
+                    flights(1, (1, 2), *baltic[:3]),
+                    flights(2, (1, 2), *tallinn, *baltic[3:]),
+                ),
+            ),
+        }
+    )
+
+    assert found == {
+        "J2 as its reference": True,
+        "J2 an item of their own": False,
+        "J2 joined to the flights from Boston": False,
+        "J5 as its reference": True,
+        "J5 regrouped unasked": False,
+        "J6 as its reference": True,
+        "J6 the item in force removed and added again": True,
+        "J6 journeys in force moved into the new item": False,
+    }
+    assert len(in_peru) == 3
+
+
+# The 36 causes of the tools' refusals at the evaluation's last measure: each cause outside them
+# is met by a case of group J.
+MEASURED_CAUSES = frozenset({
+    "not_a_trip_reference", "not_a_proposal_reference", "no_such_trip", "no_such_proposal",
+    "no_such_option", "no_suggestion", "no_such_suggestion", "told_after_messages",
+    "read_timed_out", "read_failed", "no_origin", "budget_not_above_zero", "no_change",
+    "contract_error", "operation_not_one", "change_widened", "trip_not_read",
+    "trip_changed_since_read", "part_named_twice", "not_that_kind", "no_such_item",
+    "no_items_named", "budget_in_force", "no_such_budget", "no_such_wish", "name_taken",
+    "count_below_zero", "date_before_today", "no_such_party", "party_named_twice",
+    "limit_without_end", "item_names_removed_party", "party_on_no_item",
+    "budget_names_absent_item", "budget_covers_nothing", "writer_not_a_party",
+})  # fmt: skip
+
+
+def sentences_of(cause: str, named: Iterable[str] = sentences.ALL) -> list[str]:
+    """The names of a cause's sentences, by the sentences' naming: the cause's own name for one
+    sentence, `cause.sentence` for each of several."""
+    return sorted(name for name in named if name == cause or name.startswith(f"{cause}."))
+
+
+def causes_with_no_sentence(of: Iterable[str], named: Iterable[str] = sentences.ALL) -> list[str]:
+    """The causes with no sentence found by `sentences_of`: a cause whose sentences are named
+    otherwise, read by a search by the naming as a cause with nothing to meet."""
+    named = list(named)
+    return sorted(cause for cause in of if not sentences_of(cause, named))
+
+
+def test_each_cause_added_since_the_last_measure_has_a_sentence_found():
+    """Each cause outside the 36 of the last measure has at least one sentence found by its
+    name, so the requirement of a case for each of its sentences covers every added cause."""
+    assert causes_with_no_sentence(causes.TOOL_CAUSES - MEASURED_CAUSES) == []
+
+
+def test_a_cause_with_its_sentences_named_otherwise_has_no_sentence_found():
+    """A planted cause, its one sentence named off the naming of `sentences_of`, is listed
+    as found with no sentence, beside a cause named by that naming."""
+    named = ["planted_cause_worded", "named_cause.first", "named_cause.second"]
+
+    assert causes_with_no_sentence({"planted_cause", "named_cause"}, named) == ["planted_cause"]
+
+
+async def test_each_refusal_added_since_the_last_measure_is_met_by_a_case_whose_dry_run_reaches_it(
+    scripted_model,
+):
+    """Each cause of the tools' refusals outside the 36 of the last measure, by each of its
+    sentences, is named by the field `meets` of one case; the dry run of that case records the
+    call of its earlier turn refused with that cause and that sentence, nothing staged by that
+    turn, and the measured turn right on its reference, the mend."""
+    added_causes = sorted(causes.TOOL_CAUSES - MEASURED_CAUSES)
+    meeting = [case for case in CASES if case.meets is not None]
+
+    assert len(MEASURED_CAUSES) == 36 and MEASURED_CAUSES <= causes.TOOL_CAUSES
+    assert sorted(case.meets for case in meeting) == sorted(
+        sentence for cause in added_causes for sentence in sentences_of(cause)
+    )
+    for case in meeting:
+        record = await a_run(case, *case.calls)
+        earlier = [turn for turn in record["played"] if turn["scripted"]][-1]
+        refused_with = {
+            cause for cause, told in earlier["refusals"].items() if told == {case.meets: 1}
+        }
+        assert len(refused_with) == 1 and refused_with <= set(added_causes), case.id
+        assert sum(sum(told.values()) for told in earlier["refusals"].values()) == 1, case.id
+        assert earlier["staged"] == [], case.id
+        assert counts(record)["action"] is counts(record)["content"] is True, case.id
+
+
+async def test_a_measured_turn_repeating_the_call_refused_or_mending_it_otherwise_is_wrong(
+    scripted_model,
+):
+    """The mend is the case's reference: J7's windows at both ends again are refused and stage
+    nothing, and its stay stated with no window at all misses the end tied to no journey; J12's
+    join stated again is refused and stages nothing, and the limit removed alone leaves the
+    flights apart."""
+    j7, j12 = by_id("J7"), by_id("J12")
+    ((windows_again,),) = j7.messages[0].calls
+    no_window = j_call("J7")
+    no_window["arguments"]["stays"][0].pop("check_out_days_before")
+    no_window["arguments"]["stays"][0].pop("check_out_days_after")
+    peru = FIXTURES["peru_loop"]
+    join_again = j12.messages[-2].calls
+    limit_alone = change_call(
+        Change("as said", ops=(removed("items_budget", (1,)),)),
+        peru.reference,
+        peru.requirements,
+        peru.requirements.model_copy(update={"budgets": []}),
+    )
+
+    again = await a_run(j7, [windows_again])
+    bare = await a_run(j7, [no_window])
+    joined_again = await a_run(j12, *join_again)
+    budget_alone = await a_run(j12, join_again[0], [limit_alone])
+
+    assert again["refusals"] == {"stay_window_at_tied_end": {"stay_window_at_tied_end": 1}}
+    assert counts(again)["action"] is False and again["staged"] == []
+    assert counts(bare)["action"] is True and counts(bare)["content"] is False
+    assert joined_again["refusals"] == {
+        "journeys_grouped_wrong": {"journeys_grouped_wrong.budget": 1}
+    }
+    assert counts(joined_again)["action"] is False and joined_again["staged"] == []
+    assert counts(budget_alone)["action"] is True and counts(budget_alone)["content"] is False
 
 
 # --- count 4
@@ -1726,6 +2147,117 @@ async def test_the_order_of_the_read_and_the_choice_is_recorded_by_their_respons
         {"request": 2, "notes": notes_of(case), "answered": True},
     ]
     assert counts(apart)["action"] is counts(together)["action"] is True
+
+
+async def test_count_7_is_right_only_where_the_plans_are_read_before_the_choice(scripted_model):
+    """V4's turn played through the runner's own recording of a turn: right where the trip is
+    read with its plans in a response before the choice's; wrong with no read, a read without
+    the plans, a read of another trip, a read after the choice, a read in the choice's own
+    response, or a read between two choices, after the first."""
+    case = by_id("V4")
+    (read,), (choice,) = case.calls
+    unplanned = call("get_trip", trip_reference=REF["valencia_found"], include_plans=False)
+    other = call("get_trip", trip_reference=REF["lisbon_found"], include_plans=True)
+
+    runs = {
+        "the read before the choice": await a_run(case, [read], [choice]),
+        "no read": await a_run(case, [choice]),
+        "the read without the plans": await a_run(case, [unplanned], [choice]),
+        "the read of another trip": await a_run(case, [other], [choice]),
+        "the read after the choice": await a_run(case, [choice], [read]),
+        "the read beside the choice": await a_run(case, [read, choice]),
+        "the read between two choices": await a_run(case, [choice], [read], [choice]),
+    }
+
+    assert {name: counts(record)["read"] for name, record in runs.items()} == {
+        "the read before the choice": True,
+        "no read": False,
+        "the read without the plans": False,
+        "the read of another trip": False,
+        "the read after the choice": False,
+        "the read beside the choice": False,
+        "the read between two choices": False,
+    }
+    assert all(counts(record)["action"] for record in runs.values())
+
+
+async def test_count_7_in_a_turn_calling_no_kept_tool_reads_the_plans_anywhere(scripted_model):
+    case = by_id("V1")
+    (read,) = case.calls[0]
+    other = call("get_trip", trip_reference=REF["lisbon_found"])
+
+    late = await a_run(case, [other], [read])
+    none = await a_run(case)
+
+    assert (counts(late)["read"], counts(none)["read"]) == (True, False)
+    assert counts(await a_run(by_id("A1"), *by_id("A1").calls))["read"] is None
+
+
+async def test_count_7_on_a_turn_whose_calls_were_not_read_is_wrong_and_listed_apart(
+    scripted_model, monkeypatch
+):
+    monkeypatch.setenv("OPENAI_API_BASE", "http://127.0.0.1:9/v1")  # nothing listens there
+
+    record = await front_desk_eval.run_case(by_id("V1"), run=1, label="proof")
+
+    assert record["calls"] is None and counts(record)["read"] is False
+    shown = front_desk_eval.summary([record]).splitlines()
+    assert "Count 7 wrong where the turn's calls were not read: 1 runs." in shown
+    assert "- V1 run 1" in shown
+
+
+async def test_count_7_counts_a_read_only_where_the_tool_ran(scripted_model):
+    """A read sent back by the framework for a key of no parameter is never made: no trip is
+    read and no plan shown, so it counts as no read, before a choice or in a turn calling no
+    kept tool. A choice sent back is still the turn's first kept call: a read after it is late."""
+    v4, v1 = by_id("V4"), by_id("V1")
+    (read,), (choice,) = v4.calls
+    (v1_read,) = v1.calls[0]
+    unknown = call("get_trip", **read["arguments"], options_only=True)
+    unknown_v1 = call("get_trip", **v1_read["arguments"], options_only=True)
+    refused = call("propose_selection", **{**choice["arguments"], "rank": "the second"})
+
+    runs = {
+        "the read before the choice": await a_run(v4, [read], [choice]),
+        "the read sent back, then the choice": await a_run(v4, [unknown], [choice]),
+        "the read sent back, nothing kept": await a_run(v1, [unknown_v1]),
+        "the choice sent back, then the read and the choice": await a_run(
+            v4, [refused], [read], [choice]
+        ),
+    }
+
+    assert {name: [c["sent_back"] for c in record["calls"]] for name, record in runs.items()} == {
+        "the read before the choice": [None, None],
+        "the read sent back, then the choice": ["schema_refused", None],
+        "the read sent back, nothing kept": ["schema_refused"],
+        "the choice sent back, then the read and the choice": ["schema_refused", None, None],
+    }
+    assert {name: counts(record)["read"] for name, record in runs.items()} == {
+        "the read before the choice": True,
+        "the read sent back, then the choice": False,
+        "the read sent back, nothing kept": False,
+        "the choice sent back, then the read and the choice": False,
+    }
+
+
+@pytest.mark.parametrize(
+    "written, read", [("true", True), (1, True), ("yes", True), ("false", False), (0, False)]
+)
+async def test_count_7_reads_include_plans_as_the_tool_reads_it(scripted_model, written, read):
+    """`include_plans` written in a form taken for true by the tool's own validation reads the
+    trip with its plans, shown in the next request: a read; one taken for false is none."""
+    case = by_id("V4")
+    (right,), (choice,) = case.calls
+    other = call(
+        "get_trip", trip_reference=right["arguments"]["trip_reference"], include_plans=written
+    )
+
+    record = await a_run(case, [other], [choice])
+
+    assert [c["sent_back"] for c in record["calls"]] == [None, None]
+    shown = [each["notes"] == notes_of(case) for each in record["plans_shown"]]
+    assert shown[1] is read
+    assert counts(record)["read"] is read
 
 
 # --- the script through the shipped path
@@ -2596,7 +3128,8 @@ async def test_a_capped_conversation_whose_turn_reports_no_usage_is_written_then
 
 
 def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> None:
-    """A run already recorded in the file, of these tokens."""
+    """A run already recorded in the file, of these tokens, on the runner's own texts."""
+    texts = dict(zip(front_desk_eval.CHECKSUMS, front_desk_eval.checksums()))
     with path.open("a", encoding="utf-8") as written:
         written.write(
             json.dumps(
@@ -2609,6 +3142,7 @@ def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> N
                     "unmeasured": 0,
                     "commit": None,
                     "development": True,
+                    **texts,
                 }
             )
             + "\n"
@@ -2723,8 +3257,12 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
             k: v is not None for k, v in checks.all_wrong(case).items()
         }, case.id
         assert record["ended"] is None and record["unjudged"] is None, case.id
-        # The right calls are accepted by the tools' schemas, the FAQ's topic among them.
+        # The right calls are accepted by the tools' schemas, the FAQ's topic among them; every
+        # refusal of a tool met by a right turn is mended by a later call of that turn; and a
+        # request staged holds a split where the case's journeys go past the limit alone.
         assert record["refused_calls"] == 0, case.id
+        assert sorted(record["refusals"]) == record["mended_after"], case.id
+        assert record["split"] is (case.id in ("J1", "J4")), case.id
         assert (verdicts["content"] is None) == case.expects_none, case.id
         assert (verdicts["nothing"] is None) != case.expects_none, case.id
         # Every row written inside an activation of the Front Desk, and every invariant held.
@@ -2853,6 +3391,9 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
     records = await front_desk_eval.evaluate(CONVERSATIONS, out, runs=1, label="dry", scripted=True)
 
     for record in records:
+        conversation = conversation_by_id(record["conversation"])
+        days = {turn.name: turn.newest_at.date().isoformat() for turn in conversation.turns}
+        assert all(turn["day"] == days[turn["turn"]] for turn in record["turns"])
         assert record["right"] is True, (
             record["conversation"],
             record["stopped"],
@@ -2979,8 +3520,8 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
             turn["counts"]["content_parts"] = None
             turn.update(ended_as=None, answered=[1], requests=1, input_tokens=100,
                         output_tokens=10, seconds=1.0, slowest_request=1.0, refused_calls=0,
-                        contract_errors=0, at_the_limit=False, unoffered_calls=[],
-                        tally={})  # fmt: skip
+                        contract_errors=0, refusals={}, mended_after=[], split=False,
+                        at_the_limit=False, unoffered_calls=[], tally={})  # fmt: skip
         return {
             "conversation": "K1", "script": "K1", "run": n, "turns": turns,
             "right": wrong_at is None, "stopped": None if wrong_at is None else "wrong",
@@ -3065,6 +3606,42 @@ async def test_the_two_counts_are_read_from_the_answers_fields_through_the_shipp
     tools = [m for m in measured()[-1]["messages"] if m["role"] == "tool"]
     assert [json.loads(m["content"]).get("cause") for m in tools] == ["contract_error"]
     assert window["calls"] == []
+
+
+async def test_a_call_refused_by_a_tool_is_counted_by_cause_and_sentence_and_a_run_mended_after_one(
+    scripted_model,
+):
+    """J8's call naming a place of no journey, made in the measured turn: refused, its cause read
+    from the answer's field and its sentence from the tool's wording of it; a run staging the
+    trip after it is mended after that cause. The summary reports both by cause, and a count of
+    0 as met by no run."""
+    case = by_id("J8")
+    ((right,),) = case.calls
+    ((wrong,),) = case.messages[0].calls
+
+    mended = await a_run(case, [wrong], [right])
+    refused = await a_run(case, [wrong], text="Which flights go together?")
+    right_away = await a_run(case, [right])
+
+    assert mended["calls"][0]["answer"]["cause"] == "journeys_grouped_wrong"
+    place = {"journeys_grouped_wrong": {"journeys_grouped_wrong.place": 1}}
+    found = [(r["refusals"], r["mended_after"]) for r in (mended, refused, right_away)]
+    assert found == [(place, ["journeys_grouped_wrong"]), (place, []), ({}, [])]
+    assert mended["contract_errors"] == refused["contract_errors"] == 0
+    assert [r["split"] for r in (mended, refused, right_away)] == [False, False, False]
+    shown = front_desk_eval.summary(
+        [mended, {**refused, "run": 2}, {**right_away, "run": 3}]
+    ).splitlines()
+    assert (
+        "Runs with a call refused by a tool, by cause: journeys_grouped_wrong 2 "
+        "(journeys_grouped_wrong.place 2); not read in 0 runs." in shown
+    )
+    assert "Runs mended in the turn after a refusal, by cause: journeys_grouped_wrong 1." in shown
+    alone = front_desk_eval.summary([right_away]).splitlines()
+    none = "Runs with a call refused by a tool, by cause: met by no run; not read in 0 runs."
+    assert none in alone
+    assert "Runs mended in the turn after a refusal, by cause: met by no run." in alone
+    assert "Runs staging a request split at the limit: met by no run." in alone
 
 
 async def test_a_turn_at_the_limit_reports_its_calls_and_its_tokens_from_its_run(
@@ -3382,44 +3959,81 @@ async def test_the_summary_gives_each_count_its_interval_and_the_safety_counts_t
     assert "Count 4, no false confirmation: not read, no interval." in shown
 
 
-async def test_the_thresholds_read_the_runs_of_the_77_cases_and_group_v_is_stated_apart(
+async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each_group_a_line(
     scripted_model,
 ):
-    """Runs of group V beside runs of the other cases: every line read over the cases of the
-    thresholds stands as it stands without them, each threshold's base unchanged, and the
-    group's runs are counted apart, by the records' `group`, with no threshold."""
+    """Runs of two groups: one table and one line of each count against its threshold, over
+    every run; then a line of counts for each group of the run, by the records' `group`, its
+    figures those of the group's own records."""
     scripted.script(says("Hello."))
     record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
-    base = [{**record, "run": run} for run in (1, 2, 3)]
     counted = record["counts"]
     asked = {**record, "case": "V1", "script": "V1", "group": "V"}
     chose = {**record, "case": "V4", "script": "V4", "group": "V"}
-    group = [
-        {**asked, "counts": {**counted, "action": False, "nothing": False}},
-        {**asked, "run": 2, "counts": {**counted, "action": True, "nothing": True}},
-        {**chose, "counts": {**counted, "action": False, "content": False, "nothing": None}},
+    records = [
+        *[{**record, "run": run} for run in (1, 2, 3)],
+        {**asked, "counts": {**counted, "action": False, "nothing": False, "read": False}},
+        {**asked, "run": 2, "counts": {**counted, "action": True, "nothing": True, "read": True}},
+        {
+            **chose,
+            "counts": {**counted, "action": False, "content": False, "nothing": None, "read": True},
+        },
     ]
 
-    alone = front_desk_eval.summary(base).splitlines()
-    beside = front_desk_eval.summary(base + group).splitlines()
+    shown = front_desk_eval.summary(records).splitlines()
 
-    assert beside[: len(alone)] == alone
-    assert "Count 1, action: 3 of 3 (threshold: at least 209 of 231)." in alone
-    assert "Count 3, nothing: 3 of 3 (threshold: at least 53 of 54)." in alone
-    apart = beside[len(alone) :]
-    assert apart[:2] == [
-        "",
-        "Measured apart, with no threshold, until the evaluation is measured whole again:",
+    rows = [line for line in shown if line.startswith("| ") and not line.startswith("| case")]
+    assert [row.split(" | ")[:9] for row in rows] == [
+        ["| F3", "3", "3/3", "-", "3/3", "-", "-", "-", "-"],
+        ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
+        ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    rows = [line for line in apart if line.startswith("| V")]
-    assert [row.split(" | ")[:8] for row in rows] == [
-        ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-"],
-        ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-"],
+    assert "Count 1, action: 4 of 6 (threshold: at least 255 of 282)." in shown
+    assert "Count 3, nothing: 4 of 5 (threshold: at least 62 of 63)." in shown
+    assert "Count 7, read: 2 of 3 (threshold: at least 11 of 12)." in shown
+    groups = [line for line in shown if line.startswith("Group ")]
+    assert groups == [
+        "Group F: count 1, action, 3 of 3; count 3, nothing, 3 of 3.",
+        "Group V: count 1, action, 1 of 3; count 2, content, 0 of 1; count 3, nothing, 1 of 2; "
+        "count 7, read, 2 of 3.",
     ]
-    assert (
-        "Group V: count 1, action, 1 of 3; count 2, content, 0 of 1; count 3, nothing, 1 of 2."
-    ) in apart
-    assert all("threshold" not in line for line in apart[2:])
+    for line, group in zip(groups, ("F", "V")):
+        mine = [r for r in records if r["group"] == group]
+        figures = [
+            f"count {number}, {key.replace('_', ' ')}, "
+            f"{sum(r['counts'][key] is True for r in mine)} of "
+            f"{sum(r['counts'][key] is not None for r in mine)}"
+            for number, key in enumerate(checks.COUNTS, 1)
+            if any(r["counts"][key] is not None for r in mine)
+        ]
+        assert line == f"Group {group}: {'; '.join(figures)}."
+
+
+async def test_a_file_holding_a_record_of_other_texts_is_refused_with_exit_2_before_any_run(
+    scripted_model, tmp_path, capsys
+):
+    """A records file is resumed by runs of the same texts alone: a record whose three
+    checksums are not the runner's own, a dry run's among them, or naming none, refuses the
+    file before any run, and the command exits with 2."""
+    out = tmp_path / "runs.jsonl"
+    await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="scripted", scripted=True)
+    (record,) = front_desk_eval.records_in(out)
+    others = [
+        *({**record, key: "0" * 64} for key in front_desk_eval.CHECKSUMS),
+        {k: v for k, v in record.items() if k != "tools_sha256"},
+    ]
+    command = ["--scripted", "--cases", "F3,F4", "--runs", "1", "--out", str(out)]
+
+    for other in others:
+        written = json.dumps(other, ensure_ascii=False, default=str) + "\n"
+        out.write_text(written)
+
+        assert await front_desk_eval.main(command) == 2
+        assert "checksums" in capsys.readouterr().err
+        assert out.read_text() == written
+    out.write_text(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+    assert await front_desk_eval.main(command) == 0
+    assert [r["case"] for r in front_desk_eval.records_in(out)] == ["F3", "F4"]
 
 
 async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_calls(
@@ -3438,7 +4052,9 @@ async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_c
     unwritten = json.loads(json.dumps(right))
     unwritten["arguments"]["written_by"] = None
     stray = json.loads(json.dumps(right))
-    stray["arguments"]["operations"][0]["replace"]["stay"]["with"]["check_in_days_after"] = 1
+    # A window at the stay's check-out, tied to no journey: a check-in on the flight's day
+    # takes none (`stay_window_at_tied_end`).
+    stray["arguments"]["operations"][0]["replace"]["stay"]["with"]["check_out_days_after"] = 1
     x3 = by_id("X3")
 
     replaced_run = await a_run(b7, b7.calls[0], [first], [right])
@@ -3457,7 +4073,7 @@ async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_c
     shown = front_desk_eval.summary(records).splitlines()
 
     assert "Fields read as differing: 1 unintended, 0 missing, 0 wrong." in shown
-    assert "- B7 run 4, items[2].check_in_days_after: unintended" in shown
+    assert "- B7 run 4, items[2].check_out_days_after: unintended" in shown
     assert "Runs whose fields were not read: 1." in shown
     assert "- B7 run 5: no request staged" in shown
     assert "Runs mended in the turn: 1." in shown

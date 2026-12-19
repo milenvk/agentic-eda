@@ -78,6 +78,10 @@ echo "== Walks 1, 5 and 6 of design 07, and their premises on the trips of two y
 phase walks
 nothing_lost
 
+echo "== A long trip: nine flights stated in one call, split by the tool into two items and planned"
+phase long_trip
+nothing_lost
+
 echo "== Around a turn: a message stored first, redeliveries, a trip opened by a script, and changes"
 phase around
 nothing_lost

@@ -18,6 +18,7 @@ from itertools import pairwise
 
 from travel_agency.events.booking import Budget, TripItem, TripRequirements
 from travel_agency.events.planning import PriceLimit
+from travel_agency.stay_links import own_range_at_linked_end
 
 from .requirements import MAX_WINDOW, budget_name, covered, coverage
 from .timeline import DAY, Ambiguous, links, own_window, window
@@ -138,20 +139,12 @@ def _links(requirements: TripRequirements) -> list[str]:
         found = links(requirements)
     except Ambiguous as ambiguous:
         return [str(ambiguous)]
-    reasons = []
-    for item in requirements.items:
-        if item.wanted.kind != "stay":
-            continue
-        linked = {link.end for link in found if link.stay == item.item}
-        for end, said in ENDS:
-            field = "check_in" if end == "arriving" else "check_out"
-            stated = (getattr(item.wanted, f"{side}_{field}") for side in ("earliest", "latest"))
-            if end in linked and any(day is not None for day in stated):
-                reasons.append(
-                    f"stay {item.item} is linked to its journeys at {said}, so it states no "
-                    f"range of its own there"
-                )
-    return reasons
+    said = dict(ENDS)
+    return [
+        f"stay {ranged.stay} is linked to its journeys at {said[ranged.end]}, so it states no "
+        f"range of its own there"
+        for ranged in own_range_at_linked_end(requirements, found)
+    ]
 
 
 def _budgets(requirements: TripRequirements) -> list[str]:

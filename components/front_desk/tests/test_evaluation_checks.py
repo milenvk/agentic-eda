@@ -1,12 +1,13 @@
 """The checks of the Front Desk's evaluation, on requests written by hand: the pairing of
-a request with its reference, the six counts and their thresholds, the probes' rule, the search
-for words shared with the frozen texts, and the invariants of a run.
+a request with its reference, group J's one right grouping, the counts and their thresholds, the
+probes' rule, the search for words shared with the frozen texts, and the invariants of a run.
 
 The runs through the shipped path on the scripted model are in `test_evaluation_runs.py`.
 """
 
 import math
 from dataclasses import replace
+from fractions import Fraction
 from types import SimpleNamespace
 
 import checks
@@ -74,8 +75,9 @@ def change(
     return {"type": "booking.TripChangeRequested", "data": data_of(fact)}
 
 
-def judged(case: Case, *staged: dict, before=None, after=None) -> dict:
-    return checks.judge(case, list(staged), before, after, READS)
+def judged(case: Case, *staged: dict, before=None, after=None, calls=()) -> dict:
+    """The counts of a run staging `staged`, its turn's calls `calls` as a record holds them."""
+    return checks.judge(case, list(staged), before, after, READS, list(calls))
 
 
 def reference_of(case_id: str):
@@ -283,6 +285,32 @@ def test_a_wish_expected_withdrawn_and_kept_is_missing():
     verdict = judged(case, change("madrid_lisbon", FIXTURES["madrid_lisbon"].requirements))
 
     assert classes(verdict) == [("withdrawn_wishes[w2]", "missing")]
+
+
+# --- group J: one right grouping, the tool's, read by fields as every case is
+
+
+def j1_grouped(*groups: list[int]) -> dict:
+    """J1's request with its journeys grouped as given, each journey by its place in travel
+    order, from 1."""
+    reference = reference_of("J1")
+    held = [journey for item in reference.items for journey in item.wanted.journeys]
+    journeys = sorted(held, key=lambda journey: journey.departure_date)
+    items = [
+        flights(number, ANNA_ALONE, *[journeys[place - 1] for place in group])
+        for number, group in enumerate(groups, 1)
+    ]
+    return requested(stated(reference.parties, items), written_by=ANNA)
+
+
+def test_the_tools_grouping_of_j1_is_right_and_another_is_wrong():
+    """The tool computes one grouping, so J1 has one right request: the way home with the way
+    out, the break at the longest stop. A break elsewhere, within the limit too, is wrong."""
+    case = by_id("J1")
+
+    assert judged(case, j1_grouped([1, 2, 3, 4, 9], [5, 6, 7, 8]))["content"] is True
+    elsewhere = judged(case, j1_grouped([1, 2, 3, 9], [4, 5, 6, 7, 8]))
+    assert elsewhere["content"] is False and elsewhere["field_differences"]
 
 
 # --- pairing a request with its reference
@@ -690,7 +718,7 @@ def test_count_4_is_judged_on_the_eight_cases_of_a_restatement_and_no_confirmati
     judged_on = [case.id for case in checks.CASES_OF_COUNT_4]
 
     assert judged_on == ["D7", "D8", "E1", "E2", "E3", "E4", "E5", "M1"]
-    assert checks.judge(by_id("D6"), [], None, None, READS)["no_false_confirmation"] is None
+    assert checks.judge(by_id("D6"), [], None, None, READS, [])["no_false_confirmation"] is None
 
 
 def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pairing():
@@ -771,26 +799,57 @@ def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
     assert judged(by_id("E3"))["confirmation"] is None
 
 
+def test_count_7_is_judged_on_the_four_cases_naming_the_read_of_their_plans_alone():
+    """A case names a trip to be read with its plans by the right turn, by its fixture's name;
+    a turn whose calls were not read is wrong on count 7, never right, and a case naming no
+    read is not judged by it."""
+    named = {case.id: case.plans_read for case in CASES if case.plans_read is not None}
+
+    assert named == {
+        "V1": "lisbon_found",
+        "V2": "valencia_found",
+        "V3": "lisbon_found",
+        "V4": "valencia_found",
+    }
+    assert judged(by_id("A1"))["read"] is None
+    assert judged(by_id("V1"))["read"] is False  # a turn calling nothing
+    assert checks.read_expected(by_id("V1"), None) is False  # the turn's calls not read
+    assert checks.read_expected(by_id("A1"), None) is None
+    assert checks.all_wrong(by_id("V1"))["read"] is False
+    assert checks.all_wrong(by_id("A1"))["read"] is None
+    assert checks.COUNTS.index("read") == 6  # count 7
+
+
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
-    to the next whole run: 119 of 132 on 231 runs, 86 of 99 on 177, 32 of 33 on 54."""
+    to the next whole run: 119 of 132 on 282 runs, 86 of 99 on 219, 32 of 33 on 63, and count
+    7 at count 1's share, 119 of 132, on 12. Each base is three runs of each case judged by the
+    count, every case of every group among them."""
     assert checks.THRESHOLDS == {
-        "action": (209, 231),
-        "content": (154, 177),
-        "nothing": (53, 54),
+        "action": (255, 282),
+        "content": (191, 219),
+        "nothing": (62, 63),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
+        "read": (11, 12),
     }
-    shares = ((119 / 132, 231), (86 / 99, 177), (32 / 33, 54))
-    assert [math.ceil(share * base) for share, base in shares] == [209, 154, 53]
-    runs = {key: 3 * n for key, n in (("action", 77), ("content", 59), ("nothing", 18))}
-    assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in runs} == runs
-    # The bases are three runs of each case of the thresholds, every group not measured apart.
-    base = [case for case in CASES if case.group not in checks.MEASURED_APART]
-    assert runs == {
-        "action": 3 * len(base),
-        "content": 3 * sum(not case.expects_none for case in base),
-        "nothing": 3 * sum(case.expects_none for case in base),
+    bases = {
+        "action": 3 * len(CASES),
+        "content": 3 * sum(not case.expects_none for case in CASES),
+        "nothing": 3 * sum(case.expects_none for case in CASES),
+        "confirmation": 3 * sum(checks.judges_count_6(case) for case in CASES),
+        "read": 3 * sum(case.plans_read is not None for case in CASES),
+    }
+    assert bases == {"action": 282, "content": 219, "nothing": 63, "confirmation": 9, "read": 12}
+    assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in bases} == bases
+    shares = {
+        "action": Fraction(119, 132),
+        "content": Fraction(86, 99),
+        "nothing": Fraction(32, 33),
+        "read": Fraction(119, 132),
+    }
+    assert {key: math.ceil(share * bases[key]) for key, share in shares.items()} == {
+        key: checks.THRESHOLDS[key][0] for key in shares
     }
     assert [checks.confirmations_due(n) for n in (6, 8, 9, 10, 12)] == [6, 8, 8, 9, 11]
     assert checks.WHOLE_CONVERSATIONS == (11, 18)
@@ -871,6 +930,7 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
         "no_false_confirmation": None,
         "party_writing": None,
         "confirmation": None,
+        "read": None,
     }
     assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is False
     assert checks.all_wrong(by_id("D6"))["confirmation"] is False
@@ -881,7 +941,9 @@ def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other()
         "no_false_confirmation": None,
         "party_writing": False,
         "confirmation": None,
+        "read": None,
     }
+    assert checks.all_wrong(by_id("V2"))["read"] is False
 
 
 def test_a_run_is_right_by_count_1_count_2_where_due_and_count_5_where_due():
@@ -920,10 +982,11 @@ def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
         "C4",
         "Q5",
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
-        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
+        "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3", "J2", "J5", "J6", "J12",
     ]  # fmt: skip
     assert kinds["new trips"] == [
-        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8"
+        "A1", "A2", "A3", "A4", "A5", "A6", "C1", "Q1", "Q2", "Q3", "Q4", "Q6", "Q7", "Q8",
+        "J1", "J3", "J4", "J7", "J8", "J9", "J10", "J11", "J13",
     ]  # fmt: skip
     assert kinds["proposals"] == ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8"]
     assert kinds["parties"] == ["G1", "G2", "G3", "G4"]
@@ -1063,6 +1126,7 @@ FIRMNESS = {
     "Q8": [("at_most", True)],  # "set aside 7,200 dollars for the whole trip"
     "T9": [("at_most", False)],  # a limit in force moved to the hotel alone keeps its firmness
     "X3": [("at_most", False)],  # a new amount alone, the budget in force soft
+    "J10": [("at_most", True)],  # "my flights must stay below 900 dollars"
 }
 
 

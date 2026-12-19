@@ -40,6 +40,12 @@ def journey(origin: str, destination: str, on: date, before: int = 0, after: int
     return stated
 
 
+def made_by(names: list[str], *journeys: dict) -> list[dict]:
+    """The journeys as `request_trip` states them, each with the names of the parties making it:
+    the tool computes the flights items from them."""
+    return [{**each, "parties": names} for each in journeys]
+
+
 def budget(amount: int, firm: bool = False) -> dict:
     """A budget for the whole trip, its highest total in US dollars and no lowest: both ends
     stated, as a replacement states a limit whole (`replaced`)."""
@@ -100,15 +106,9 @@ class Walk1:
     def request_trip(self) -> dict:
         return {
             "parties": [party("Anna")],
-            "flights": [
-                {
-                    "parties": ["Anna"],
-                    "journeys": [
-                        journey("NYC", "LIS", self.first),
-                        journey("LIS", "NYC", self.home),
-                    ],
-                }
-            ],
+            "journeys": made_by(
+                ["Anna"], journey("NYC", "LIS", self.first), journey("LIS", "NYC", self.home)
+            ),
             "stays": [
                 {
                     "parties": ["Anna"],
@@ -170,21 +170,15 @@ class Walk5:
     def request_trip(self) -> dict:
         return {
             "parties": [party("Anna"), party("David")],
-            "flights": [
-                {
-                    "parties": ["Anna"],
-                    "journeys": [
-                        journey("NYC", "LIS", self.first),
-                        journey("LIS", "NYC", self.home),
-                    ],
-                },
-                {
-                    "parties": ["David"],
-                    "journeys": [
-                        journey("LON", "LIS", self.asked, before=1, after=1),
-                        journey("LIS", "LON", self.home),
-                    ],
-                },
+            "journeys": [
+                *made_by(
+                    ["Anna"], journey("NYC", "LIS", self.first), journey("LIS", "NYC", self.home)
+                ),
+                *made_by(
+                    ["David"],
+                    journey("LON", "LIS", self.asked, before=1, after=1),
+                    journey("LIS", "LON", self.home),
+                ),
             ],
             "stays": [
                 {
@@ -276,15 +270,11 @@ class Walk6:
     def request_trip(self) -> dict:
         return {
             "parties": [party("Anna"), party("David")],
-            "flights": [
-                {
-                    "parties": ["Anna", "David"],
-                    "journeys": [
-                        journey("NYC", "BCN", self.first),
-                        journey("BCN", "NYC", self.home),
-                    ],
-                }
-            ],
+            "journeys": made_by(
+                ["Anna", "David"],
+                journey("NYC", "BCN", self.first),
+                journey("BCN", "NYC", self.home),
+            ),
             "stays": [
                 {
                     "parties": ["Anna", "David"],

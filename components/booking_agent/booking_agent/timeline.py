@@ -1,45 +1,33 @@
-"""Lining up the dates: one rule, and the functions of every part of the agent reading it.
+"""Lining up the dates: the agent's functions, reading the link rule of the library.
 
-A stay is linked to the journeys bringing its parties and taking them away, at the dates asked
-for. A combination lines up when every stay checks in on the earliest first night among its
-parties and checks out on the latest end of a last night, every party having a night inside
-it. The checks of a request, `revised`, the planned days of a linked stay, `combinations.py`
-and the check of an option all call these functions, so the dates are read one way.
+The link rule is `travel_agency.stay_links`, shared with the Front Desk so both components read
+one rule: a stay is linked to the journeys bringing its parties and taking them away, at the
+dates asked for. A combination lines up when every stay checks in on the earliest first night
+among its parties and checks out on the latest end of a last night, every party having a night
+inside it. The checks of a request, `revised`, the planned days of a linked stay,
+`combinations.py` and the check of an option all call these functions, so the dates are read one
+way.
 
 Only a stay and the journeys touching it are lined up: a party's other items are the
-customer's own arrangement, and may drift apart within their windows. Linking reads dates
-alone, so a day trip flown on a stay's first night's own day is taken for its arriving
-journey before an overnight flight of the day before. The time a flight lands is not checked.
+customer's own arrangement, and may drift apart within their windows. The time a flight lands is
+not checked.
 """
 
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date
 from itertools import product
-from typing import Literal
 
-from travel_agency.events.booking import Participation, TripItem, TripRequirements
+from travel_agency.events.booking import TripItem, TripRequirements
 from travel_agency.events.planning import Flights, OriginDestination, Stay, StayWanted
+from travel_agency.stay_links import DAY, End, Link
 
-DAY = timedelta(days=1)
-
-End = Literal["arriving", "leaving"]
+# The agent's other modules import these two through this one.
+from travel_agency.stay_links import Ambiguous, links  # noqa: F401
 
 # The days of one choice for an item: each journey's departure day, in the item's order, or a
 # stay's check-in and check-out.
 Days = tuple[date, ...]
-
-
-@dataclass(frozen=True)
-class Link:
-    """One party's stay linked to one journey of a flights item, at one end of the stay."""
-
-    stay: int
-    party: int
-    end: End
-    flights: int
-    journey: int  # the journey's place in its flights item, from 0
-    offset: int  # arriving: 0 for a departure on the first night's day, 1 for the day before
 
 
 @dataclass(frozen=True)
@@ -51,58 +39,6 @@ class PlannedDays:
     latest_check_in: date
     earliest_check_out: date
     latest_check_out: date
-
-
-class Ambiguous(ValueError):
-    """Two journeys of one party could both be the arriving one of a stay, or the leaving one.
-    The checks of a request refuse it with this reason."""
-
-
-def first_night(stay: TripItem, part: Participation) -> date:
-    """A party's first night in a stay, at the dates asked for."""
-    return part.from_date if part.from_date is not None else stay.wanted.check_in
-
-
-def last_night_end(stay: TripItem, part: Participation) -> date:
-    """The day a party's last night in a stay ends, at the dates asked for, as `check_out`."""
-    return part.to_date if part.to_date is not None else stay.wanted.check_out
-
-
-def links(requirements: TripRequirements) -> tuple[Link, ...]:
-    """Every link of the requirements. Raises `Ambiguous` where two journeys could be one."""
-    flights = [item for item in requirements.items if item.wanted.kind == "flights"]
-    found: list[Link] = []
-    for stay in requirements.items:
-        if stay.wanted.kind != "stay":
-            continue
-        for part in stay.parties:
-            journeys = [
-                (item.item, place, journey)
-                for item in flights
-                if part.party in {taking.party for taking in item.parties}
-                for place, journey in enumerate(item.wanted.journeys)
-            ]
-            first = first_night(stay, part)
-            for offset in (0, 1):  # a journey departing on the first night's day comes first
-                candidates = [c for c in journeys if c[2].departure_date + offset * DAY == first]
-                if candidates:
-                    _one(candidates, part.party, stay.item, "arriving")
-                    item, place, _ = candidates[0]
-                    found.append(Link(stay.item, part.party, "arriving", item, place, offset))
-                    break
-            last = last_night_end(stay, part)
-            candidates = [c for c in journeys if c[2].departure_date == last]
-            if candidates:
-                _one(candidates, part.party, stay.item, "leaving")
-                item, place, _ = candidates[0]
-                found.append(Link(stay.item, part.party, "leaving", item, place, 0))
-    return tuple(found)
-
-
-def _one(candidates: list, party: int, stay: int, end: End) -> None:
-    if len(candidates) > 1:
-        named = ", ".join(f"journey {place + 1} of item {item}" for item, place, _ in candidates)
-        raise Ambiguous(f"party {party}: {named} could each be the {end} one of stay {stay}")
 
 
 def links_of(found: Sequence[Link], stay: int) -> tuple[Link, ...]:

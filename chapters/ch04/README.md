@@ -40,7 +40,13 @@ Where to read the code, in the chapter's order:
 - [front_desk/agent.py](../../components/front_desk/front_desk/agent.py): the agent and its
   twelve tools, each tool sending a request answering in fields; with
   [requirements.py](../../components/front_desk/front_desk/requirements.py), the
-  requirements of a new trip composed by code, and the check of a whole trip;
+  requirements of a new trip composed by code, and the check of a whole trip, the link rule
+  of a stay's ends read from the library's
+  [stay_links.py](../../lib/travel_agency/travel_agency/stay_links.py), shared with the
+  Booking agent;
+  [grouping.py](../../components/front_desk/front_desk/grouping.py), the flights items
+  computed from the journeys: the groups, the split at the limit, the numbers kept by a
+  change, and the budgets carried;
   [operations.py](../../components/front_desk/front_desk/operations.py), a change as
   operations over whole parts, its requirements composed by code from the trip read;
   [sentences.py](../../components/front_desk/front_desk/sentences.py), the sentence of each
@@ -176,9 +182,10 @@ Observe in the watch terminal. What every run shows:
 2. `front-desk-1` receives `customer.ChatCustomerSent`, keyed by Anna's customer id, and its
    first activation stores the message with no model and publishes
    `customer.ChatCustomerReceived`. The second activation, on that event, runs the model's turn:
-   the model calls `request_trip` with the parties, the items, the budget, and Anna's own words
-   about her wishes, and the tool's code numbers the parties and the items and stages
-   `booking.TripRequested`. The turn's calls are stored as they were made, in an entry hidden
+   the model calls `request_trip` with the parties, the journeys (each with the parties making
+   it), the stay, the budget, and Anna's own words about her wishes, and the tool's code
+   numbers the parties, computes the flights items from the journeys, numbers the items, and
+   stages `booking.TripRequested`. The turn's calls are stored as they were made, in an entry hidden
    from the customer, and the model's words as the turn's entry, holding the fields of the
    request sent (its desk, the request, and its event's id). The words are then published as
    `customer.ChatFrontDeskSent`, and the request after them. Each fact of the Front Desk,
@@ -417,9 +424,49 @@ weighs cost and time against each other.
   removed, and an item leaving takes each budget covering it, removed or stated again, in the
   same call. Code drops nothing to keep a request statable, and where the customer's words
   leave such a part open, the model asks.
-- **A stay touching the flights at either end** has no window of its own at that end, only the
-  journey's, and moves with a journey only by its own replacement in the same call: code
-  changes only the parts named by the call. Its other end keeps its dates.
+- **A flights item holds at most five journeys:** the booking contract refuses an item of
+  more for every requester (`MOST_JOURNEYS`, declared by the planning contract), with the
+  typed error `too_many_journeys`. The journeys of one item can be sold on one ticket, and
+  journeys of two items never share one. Which journeys make an item is a rule, so the Front
+  Desk's code computes it. `request_trip` takes the journeys, each with the parties making it,
+  and the model's part is language: who flies what, and a group in `bought_together` only
+  where the customer's words say which flights are bought together or apart. Each group asked
+  is bought as items of its own; a group naming no journey of the call, a journey twice, or
+  journeys of two sets of parties is refused with the cause `journeys_grouped_wrong`. The
+  journeys in no group asked and made by the same parties are one group. A group of at most
+  five journeys is one item, and past five the tool splits it into the fewest items, at its
+  natural break: where the whole group's last journey arrives where its first left, the way
+  out and the way back stay in one item, so that they can be sold on one ticket; otherwise,
+  and inside a group, the break falls at the longest stops. A change splits the same way: an addition of flights, or a
+  replacement of a flights item, is one group, and the item holding most journeys of an item
+  in force keeps its number. A budget follows its journeys; a split or a join leaving a
+  budget's items not whole is refused, and the mend is one call regrouping with that budget
+  removed, the customer told that the budget is removed and can be stated again on the item to
+  be covered, as the messages answered say; or the flights kept apart; where the messages do
+  not say which, the agent asks. A new trip or a change
+  leaving two budgets on the same items is refused with the cause `budget_in_force`. The
+  tool's answer
+  tells each split (`split_at_limit`), and the reply says that the agency buys at most five
+  journeys as one, which flights are bought together, and that the customer may have them
+  grouped otherwise.
+- **A flights item within five journeys can still be past the Planner's search bound.** The
+  Planner makes no search for a flights item needing more than 600 searches of the airline,
+  counted over its journeys and their windows together: with a window of one day either way,
+  the windows not overlapping, five journeys need 1,023. Such an item is planned with no
+  alternative, and the Booking agent asks the customer, with the cause `nothing found` and the
+  Planner's reason. The answer is an ordinary change: narrower dates, or the flights bought in
+  two groups. The contract's check reads the journeys' count alone.
+- **A stay tied to the flights at either end** (its first night on the departure day of a
+  journey of its party or the day after it, or its last night ending on the departure day of
+  one) has no window of its own at that end: the booking desk moves that end with the journey,
+  within the journey's window. The Front Desk refuses a stay stating a window of its own at
+  such an end with the cause `stay_window_at_tied_end`, nothing staged, and its sentence names
+  the stay, the end, and the mend, a zero in that end's two counts. It reads the trip by the
+  Booking agent's own link rule, held in the library, so both components apply one rule; a
+  stay with two journeys able to be one end's journey is not refused there, and the Booking
+  agent answers it. A change of a journey's date takes that end with it only by the stay's own
+  replacement in the same call, since code changes only the parts named by the call. Its other
+  end keeps its dates.
 - **No rule of a request collects a party's own dates in a stay.** The tools still carry
   them, each party on dates of its own, and a stay replaced states them as `get_trip` shows
   them.
@@ -553,12 +600,12 @@ PostgreSQL, with a scripted model in the model provider's place, so it needs no 
 The gate is a Compose project of its own, `ch04-integration`, and removes its containers and
 volumes when it ends, so the demo stack and its data are left alone. Its tests stand in for the
 customer at the chat channel's routes: three walks of the design, each premise resting on a
-price checked on the trips of two years of days; what happens around a turn, such as a message
-stored before its turn's model is asked, a message delivered twice, and the answers of the two
-components not built yet; a backlog of messages published while the Front Desk is stopped,
-answered by one turn; a
-change refused as stale; and a turn failing until a model answers. After each phase it checks
-that no message and no fact was lost or told twice.
+price checked on the trips of two years of days; a trip of nine flights, stated in one call and
+split by the tool into two flights items, both planned; what happens around a turn, such as a
+message stored before its turn's model is asked, a message delivered twice, and the answers of
+the two components not built yet; a backlog of messages published while the Front Desk is
+stopped, answered by one turn; a change refused as stale; and a turn failing until a model
+answers. After each phase it checks that no message and no fact was lost or told twice.
 
 ## Troubleshooting
 

@@ -738,7 +738,8 @@ moving the system keeps the guarantee by construction.
   `booking.PaymentAuthorized` (ch 10), and finalized by `booking.TripConfirmed`, or by
   `booking.TripCancelled` after `booking.FlightReservationCancelled` and a refund. A trip is a
   set of items: an item is one part of the trip planned, chosen, and reserved as one unit
-  (flights of one or more journeys, bought as one ticket or as several, or a stay; an activity and a car are named here and added to
+  (flights of one to five journeys, `MOST_JOURNEYS` of the planning contract, bought as one
+  ticket or as several, journeys of two items never sharing one; or a stay; an activity and a car are named here and added to
   the contract when something can plan them), each for some of the trip's parties. The same
   model serves a party of one and several parties who gather, travel together, and
   disperse. The Trip holds the parts below, and its status is computed from them and set by
@@ -943,8 +944,8 @@ never in `travel_agency`, which holds only what components share), a Pydantic mo
 whose methods are its operations, one per business action, each guarded by the checks that
 keep the trip consistent (the invariants) and each returning its events. The
 class depends on the event classes, the trip reference beside them in `travel_agency`, the
-pure functions of the component's own `requirements.py`, `timeline.py`, `checks.py` (the
-checks of a request), `combinations.py`, `pricing.py` (the one rule pricing a combination),
+pure functions of the component's own `requirements.py`, `timeline.py` (reading the link rule
+of the library's `stay_links.py`), `checks.py` (the checks of a request), `combinations.py`, `pricing.py` (the one rule pricing a combination),
 and `catalogue.py` (what a proposing turn shows, as data), the mapping of a wish to
 planning's `Wish` in its `requests.py` (the prompt file `item_wishes`, rendering the wishes,
 is the Planner's), and the
@@ -1398,7 +1399,10 @@ brief, by the items covered by its budget and not by its words: a budget coverin
 item, however written, is that item's price range, so changing it plans that item again; a
 budget covering several items is part of no brief, so changing it plans nothing; and an item
 added or dropped that makes a budget cover exactly one item, or stop doing so, changes that
-item's brief, so that item is planned again. A soft limit met by no combination leads
+item's brief, so that item is planned again. An item is planned as one: a change of one
+journey of a flights item changes the item's brief, so every journey of the item is planned
+again, and the requester states the item whole (`06_customer_relations.adoc`, Collecting a
+Request, A change). A soft limit met by no combination leads
 to a proposal of tradeoffs, each stating the limit passed, and a firm one to a question with
 a suggestion, neither to planning.
 
@@ -1485,9 +1489,13 @@ requester and tells the trip's owner nothing. A request naming a trip absent fro
 is a poison pill to the activator, parked where a cap is set and acknowledged where none is
 (The Activation Protocol, above), and its caller hears nothing.
 
-**Lining up the dates: one rule, one function.** The component's `timeline.py` holds it, and
-`open`, `revised`, `request_planning`, `combinations.py`, `present`, and every test call the
-same functions.
+**Lining up the dates: one rule, one function.** The library holds the link rule
+(`travel_agency/stay_links.py`, `links`), since two components read it: the component's
+`timeline.py` imports it, and `open`, `revised`, `request_planning`, `combinations.py`,
+`present`, and every test call the same functions; the Front Desk reads it before sending a
+trip, refusing a stay stating a range of its own at a linked end by the library's
+`own_range_at_linked_end`, the function behind Booking's own check of that rule
+(`06_customer_relations.adoc`, Collecting a Request, Dates and places).
 
 * *Linking, at the dates asked for.* For each party, a stay is linked to an arriving journey
   when the party takes part in both and the party's first night is the journey's departure
@@ -2040,12 +2048,14 @@ such a row writes it back without that field, the residue of a tolerant reader. 
 change bumps
 `schema_version` and adds an upcast function the activator applies before validating, a read-time
 migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
-so the activator has no upcast step. Two tightenings are met by a fresh start instead, a
+so the activator has no upcast step. Three tightenings are met by a fresh start instead, a
 volume written by an earlier build being started anew rather than upcast, with
 `schema_version` staying 1. The patterns on the shared contracts' codes refuse only values
 written before every producer wrote codes. The Trip's records of planning hold the event id of
 each request and a brief holding its wishes as fields, so a brief of an earlier build, holding
-no `wishes`, fails at load by that name. The same holds for the `Customer`'s answered
+no `wishes`, fails at load by that name. Booking's item refuses a flights item of more than
+five journeys (`MOST_JOURNEYS`), so a Trip stored by an earlier build holding one fails at
+load. The same holds for the `Customer`'s answered
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
 derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
@@ -2318,7 +2328,12 @@ until the customer's next message, whose turn answers it, a wait closed by ch 8'
 Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries
 and is not trimmed to the broker's record size, as a plan is; and the requests of the model
-turns grow with the journeys of a flights item (the Planner plans at most eight in one item).
+turns grow with the journeys of a flights item (booking's item holds at most five,
+`MOST_JOURNEYS`). One more is accepted: a flights item within the contract and past the
+Planner's search bound, more than 600 searches counted over its journeys and their windows
+together, is answered with a plan of no alternative and its reason, and the Booking agent asks
+the customer with the cause `nothing found` (`01_system_overview.adoc`, LLM agents, the Planner
+agent).
 
 == Summary
 

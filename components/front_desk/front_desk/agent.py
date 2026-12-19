@@ -116,7 +116,7 @@ from .causes import refusal
 from .customer import Customer, PendingSelection
 from .messages import ToolClass
 from .operations import Operation
-from .requirements import BudgetStated, FlightsStated, PartyStated, StayStated
+from .requirements import BudgetStated, FlightsGroup, JourneyStated, PartyStated, StayStated
 
 log = logging.getLogger("FrontDesk")
 
@@ -380,7 +380,10 @@ FAQ: dict[Topic, str] = {
 
 @tools.tool_plain
 async def lookup_agency_faq(topic: Topic) -> str:
-    """Look up the entry of the agency's FAQ on one topic:
+    """Look up the entry of the agency's FAQ on one topic. The agency's own terms are the FAQ's,
+    never your own knowledge, so answer a question on them from the entry returned. A question
+    with no entry is the support desk's: say that you cannot answer it here, and offer to ask
+    support. The topics:
 
     - fees: the agency's own fees, commission and charges;
     - cancellation: cancelling a trip, and refunds;
@@ -458,8 +461,7 @@ async def get_trip(ctx: RunContext[Turn], trip_reference: str, include_plans: bo
     Args:
         trip_reference: The trip's reference, six letters and digits.
         include_plans: Also return what planning found for each item, under
-            `found_by_planning`. It may answer an earlier version of the trip, and none of it
-            is an option: only a proposal's options can be chosen.
+            `found_by_planning`. It may answer an earlier version of the trip.
     """
     trip_id = trip_id_of(trip_reference)
     if trip_id is None:
@@ -479,8 +481,10 @@ async def read_earlier_messages(ctx: RunContext[Turn]) -> list[dict]:
     """Return the 20 stored entries of the conversation before the earliest entry shown, oldest
     first, each with its seq, its kind, its author and its time: the customer's words, a record
     of the agency's system, the front desk's words with each request sent in their turn, or the
-    front desk's calls, by name and arguments, with no results. Call it again to go further
-    back; an empty list means the conversation starts there."""
+    front desk's calls, by name and arguments, with no results. Entries before the conversation
+    shown are read by this tool alone, so call it when the customer refers to something said
+    before them. Call it again to go further back; an empty list means the conversation starts
+    there."""
     turn = ctx.deps
     found = await history.earlier(
         turn.messages, turn.customer.customer_id, turn.earliest, turn.count
@@ -542,7 +546,9 @@ async def request_inspiration(
     ctx: RunContext[Turn], preferences: str, budget_usd: int, origin: str | None = None
 ) -> dict:
     """Ask the destination desk for ideas for a trip, for a customer with no destination in
-    mind. The ideas arrive in a later message.
+    mind: such ideas are that desk's work. The desk needs the city the trip starts from and the
+    budget, and neither is guessed: ask the customer for whichever is not given. The ideas
+    arrive in a later message.
 
     Args:
         preferences: The kind of trip wanted, in the customer's words.
@@ -570,8 +576,9 @@ async def request_inspiration(
 async def request_support(
     ctx: RunContext[Turn], summary: str, details: str, trip_reference: str | None = None
 ) -> dict:
-    """Ask the support desk for help beyond the agency's own tools, such as a refund or a
-    complaint. Its answer arrives in a later message.
+    """Ask the support desk for the help it alone gives: a refund, a complaint, a problem with a
+    booking, or a question the agency's FAQ does not answer. Its answer arrives in a later
+    message.
 
     Args:
         summary: The matter in one line.
@@ -668,8 +675,7 @@ async def named_proposal(turn: Turn, proposal_reference: str) -> Named | dict:
 @tools.tool(sequential=True)
 async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason: str) -> dict:
     """Reject every option of a proposal, so that the booking desk proposes others for the same
-    trip. Where the customer's no says what the trip should be, call change_trip in its place,
-    with an operation adding that wish in the customer's words.
+    trip.
 
     Args:
         proposal_reference: The proposal's reference: its trip's reference, a dash, and the
@@ -699,17 +705,19 @@ async def reject_proposal(ctx: RunContext[Turn], proposal_reference: str, reason
 
 @tools.tool(sequential=True)
 async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank: int) -> dict:
-    """Set the option the customer chose as the choice awaiting a yes. It passes nothing on:
-    the agency's system shows the customer a record restating the option beside your words, and
-    only a later message of the customer, written after that record, can confirm it. The answer
-    names the option set and any choice it replaced; a refused call still ends a choice
-    awaiting from an earlier turn, and names it under `left`.
+    """Set the option the customer chose as the choice awaiting a yes; another option chosen
+    later is a new call. It passes nothing on: the agency's system shows the customer a record
+    restating the option beside your words, and the choice passes on only with the customer's
+    yes to it, in a later message written after that record. An option's notes inform the
+    choice and never block it, so an option trading something away is chosen like any other.
+    The answer names the option set and any choice it replaced; a refused call still ends a
+    choice awaiting from an earlier turn, and names it under `left`.
 
     Args:
         proposal_reference: The proposal's reference: its trip's reference, a dash, and the
             proposal's number.
-        rank: The option's number in its proposal, from 1, as the booking desk's update
-            delivering the proposal shows it.
+        rank: The option's number in its proposal, from 1, from the customer's words or as the
+            booking desk's update delivering the proposal shows it.
     """
     turn = ctx.deps
     taken = turn.selection.called()  # whatever follows: accepted, or refused for any reason
@@ -751,11 +759,16 @@ async def propose_selection(ctx: RunContext[Turn], proposal_reference: str, rank
 
 @tools.tool(sequential=True)
 async def confirm_selection(ctx: RunContext[Turn]) -> dict:
-    """Send the choice awaiting a yes on to the booking desk, when the messages you answer
-    confirm it. Code holds the choice, never read from the conversation: it is sent only where
-    an earlier turn set it and every message you answer came after its record, and never after
-    a call of propose_selection in the same turn. Otherwise nothing is sent, and the answer's
-    `outcome` says why."""
+    """Send the choice awaiting a yes on to the booking desk when the messages you answer, read
+    together, confirm it: only their yes to that choice does. A yes to anything else (a question
+    answered, a statement acknowledged, another matter agreed) confirms nothing, and neither
+    does a decision put off: answer such a message as what it is. Code holds the choice, never
+    read from the conversation: it is sent only where an earlier turn set it and every message
+    you answer came after its record, and never after a call of propose_selection in the same
+    turn. Otherwise nothing is sent, and the answer's `outcome` says why, naming the next step
+    where one is yours: on `before_record`, a message you answer was written before the record
+    was saved, so call propose_selection for the option `held`, to be confirmed in a later
+    message; on `nothing_held`, no choice awaits, so ask the customer which option is meant."""
     turn = ctx.deps
     outcome = turn.selection.confirm(turn.customer.customer_id, ctx.tool_call_id)
     if isinstance(outcome, OptionSelectionRequested):
@@ -822,40 +835,69 @@ def words_of(wishes: str | None) -> str:
 async def request_trip(
     ctx: RunContext[Turn],
     parties: list[PartyStated],
-    flights: list[FlightsStated] = [],
+    journeys: list[JourneyStated] = [],
+    bought_together: list[FlightsGroup] = [],
     stays: list[StayStated] = [],
     budgets: list[BudgetStated] = [],
     wishes: str | None = None,
     written_by: str | None = None,
 ) -> dict:
-    """Open a new trip, stated whole in one call: its parties, its items and its budgets. The tool
-    numbers the parties and the items; the booking desk's answer, the trip opened or the reason
-    of a refusal, arrives in a later message.
+    """Open a new trip, stated whole in one call, so that the booking desk opens it once. The
+    desk plans the trip from these pieces alone, so each is known before the call: who comes
+    (each party's adults, each child's age at the end of the trip, and whether an infant under
+    2 is held on a lap or has a seat); how they are grouped into parties, known where the
+    customer's words or the rules of parties settle it and asked only where they do not; each
+    journey's origin, destination and date, and whether the people come back, and from where;
+    each stay's city, check-in, check-out and rooms; and a budget, or the customer's word that
+    there is none, which is an answer, the call then stating no budget. The tool numbers the
+    parties and the items; the booking desk's answer, the trip opened or the reason of a
+    refusal, arrives in a later message.
 
     Args:
         parties: Every party of the trip, with its name, its adults, its children's ages and
-            its infants held on a lap. A party's people make every journey and every stay of
-            the trip together.
-        flights: Each flights item, with the names of its parties, its journeys in travel
-            order, and optionally the price range of that item alone. Empty for none.
+            its infants held on a lap.
+        journeys: Each flight asked of the agency, with the names of the parties making it: a
+            journey made by several parties, booked apart or together, is stated once, naming
+            each, so that they share it. The tool groups the journeys into flights items and
+            numbers them. Empty for none.
+        bought_together: Which flights are bought together is the customer's where their words
+            say it, and the tool groups the rest: state a group only where the words say which
+            flights are bought together or apart, or price some flights alone. Each group is
+            bought as items of its own, and its budget covers all of them together. An item's
+            parties make every journey of it, so a group holds the journeys of one set of
+            parties alone: flights of one party are never bought with flights shared with
+            another party. Where the words ask for that, tell the customer that it cannot be
+            done, and never state a shared journey again for one party to group it. Empty
+            otherwise.
         stays: Each stay, with the names of its parties, the city, the check-in and check-out
             dates, the number of rooms for the stay (null states none), and optionally the price
-            range of that item alone. Empty for none.
-        budgets: Each budget for the whole trip, for the flights or for the stays. Empty for
-            none. One budget over several items together is added once the trip is open, by
-            change_trip, as an items_budget on their numbers.
+            range of that item alone. Only an end tied to no journey takes a window of its own,
+            where the customer's words give one. Empty for none.
+        budgets: Each budget for the whole trip, for the flights or for the stays; a budget
+            naming no object covers the whole trip (`everything`). Empty for none. A budget on
+            every flight of the trip is the flights' budget, stated here once; a budget on
+            some flights alone is stated on their group in bought_together, and one on a stay
+            alone on that stay. The same flights never carry both a flights' budget and a
+            group's.
         wishes: The customer's words about wishes, every wish of the conversation, as said,
-            with no format and nothing else. Left out where the customer states none.
+            with no format, no rewording and nothing else: the booking desk reads the
+            customer's own words, so a rewording would lose or add a wish. In a change, each
+            wish goes in an operation adding a wish, as said. Words on the trip's structure
+            (who comes, dates, rooms, budgets) are no wish: they go in fields of their own,
+            which the desks act on. Left out where the customer states none.
         written_by: The name of the customer's own party. Left out where the customer is no
             party of the trip.
     """
     turn = ctx.deps
     try:
-        stated, writer = requirements.opened(parties, flights, stays, budgets, written_by, turn.day)
+        made = requirements.opened(
+            parties, journeys, bought_together, stays, budgets, written_by, turn.day
+        )
     except requirements.Refused as refused:
         return refusal(refused.cause, refused.said)
     except ValidationError as error:
         return contract_error(error)
+    stated, writer = made.requirements, made.written_by
     request = TripRequested(
         **stated.model_dump(),
         conversation_id=turn.generated("conversation"),
@@ -865,6 +907,7 @@ async def request_trip(
     )
     turn.stage(request, "new_trip")
     content = requirements.shown(stated)
+    content["split_at_limit"] = made.split_at_limit
     content["wishes_attached"] = bool(request.preferences)
     content["written_by"] = None if writer is None else stated.parties[writer - 1].name
     return answered(request, content, "new_trip")
@@ -880,22 +923,62 @@ async def change_trip(
 ) -> dict:
     """Pass a change of one trip in force on to the booking desk, as operations over whole
     parts. A part in force is named as get_trip shows it: a party or an item by its number, a
-    budget by what it covers, a wish by its id. The answer holds the difference between the
-    trip in force and what the booking desk receives (`added`, `replaced` with `was` and
-    `now`, `removed`, `no_difference`) and `party_names`, every party of the trip by number and
-    name. A later call for the same trip in the turn takes the first call's place, to correct
-    the parts it names, and is refused where it names another part or adds more parts of a
-    kind, an added item's own budget counting as a budget added. A refused call passes nothing
-    of its own on; where the turn's earlier call for the trip stands, the refusal holds that
-    change under `still_staged`, and it is still passed on.
+    budget by what it covers. The journeys of one flights addition, or of one
+    flights replacement, are bought together: the tool orders them by date, cuts them into
+    items where they pass the agency's most journeys of one item, and numbers the items it
+    writes. A budget on items in force follows their journeys. A split or a join passes where
+    the same call leaves every budget's items whole, so one call may remove a budget on items
+    and join or split the flights items under it, where the messages answered ask for the
+    regrouping over that budget; where they do not say whether the budget goes or the flights
+    stay apart, ask. A budget removed so is told to the customer as removed, to be stated again
+    on the item it should cover. The answer
+    holds the difference between the trip in force
+    and what the booking desk receives (`added`, `replaced` with `was` and `now`, `removed`,
+    `no_difference`) and `party_names`, every party of the trip by number and name.
+
+    Every part changing for one trip goes in one call, and changes of two trips are two calls:
+    a later call for the same trip in the turn corrects the first and never adds to it. It
+    takes the first call's place, to correct the parts that call names, and is refused where it
+    names another part or adds more parts of a kind, an added item's own budget counting as a
+    budget added. A refused call passes nothing of its own on; where the turn's earlier call
+    for the trip stands, the refusal holds that change under `still_staged`: it stands and is
+    passed on, so tell it as passed on, never that nothing was sent.
 
     Args:
         trip_reference: The trip's reference, six letters and digits.
         reason: The change asked for, in the customer's words.
         operations: The operations, each of one verb and one part, no part named by two of
-            them.
+            them: add a part the trip does not hold, replace a part it holds, stated whole, or
+            remove a part the customer drops, a budget among them. A replacement states its
+            part whole, so every field not asked to change is copied from this turn's get_trip,
+            a budget's end with its firmness, and a date in the past too, so that a trip under
+            way can still be changed; an earlier change_trip call shows parts as they stood
+            then, so nothing is copied from it. A part's number carries its wishes and budgets,
+            so a party or an item altered is replaced, never removed and added; a part of
+            another kind in its place, or a budget moving to another coverage, is another part,
+            removed and added. A party gains or loses people by its replacement, stated as they
+            should stand; items name parties by number, so renaming a party or changing its
+            people restates no item. A wish taken back whole is removed, and a wish changed or
+            taken back in part is new words, added. A flights item
+            is bought as one: the agency compares its ways of buying, one ticket for all of its
+            journeys or a ticket each, and two items never share a ticket. So a change to one
+            of its journeys replaces the item, stated whole, and each of its journeys is planned
+            again. Flights in force
+            keep their options unless the customer asks to buy new journeys with them: journeys
+            added are an addition of their own, and join an item in force only where the
+            customer asks, by that item's replacement. The journeys added for the same parties
+            go in one addition, so that they can be sold on one ticket at one price, and a
+            journey made by other parties goes in an addition of theirs, since an item's parties
+            make every journey of it. A stay's ends are tied, for each of its parties, to
+            journeys of that party: its start to one leaving on the day of the
+            party's first night or on the day before (an overnight flight), its end to one
+            leaving on the day the party's last night ends. A journey whose date moves takes
+            each end tied to it, by that stay's replacement in the same call, unless the words
+            say otherwise; a journey's window widening or narrowing moves no stay, so the call
+            names no stay for it.
         written_by: The name of the customer's own party, as named before this call or after
-            it; null only where the customer is on no party of the trip. Stated in every call.
+            it, so that the booking desk records which party wrote the change; null only where
+            the customer is on no party of the trip. Stated in every call.
     """
     trip_id = trip_id_of(trip_reference)
     if trip_id is None:
@@ -1024,9 +1107,9 @@ def suggestions_told_after(turn: Turn, trip_id: int, read: dict, suggestion: int
 
 @tools.tool(sequential=True)
 async def take_suggestion(ctx: RunContext[Turn], trip_reference: str, suggestion: int) -> dict:
-    """Take one suggestion of the trip's latest proposal, or of its open question, as the
-    customer's change of the trip. The booking desk plans the items changed by it again, and
-    its answer arrives in a later message.
+    """Take one suggestion of the trip's latest proposal, or of its open question, where the
+    customer takes it as it was offered: a change of the trip of its own. The booking desk plans
+    the items changed by it again, and its answer arrives in a later message.
 
     Args:
         trip_reference: The trip's reference, six letters and digits.

@@ -109,14 +109,15 @@ def stay(*parties: str | int, check_in: date | None = None, **more) -> dict:
     }
 
 
-def flights(days_before: int) -> dict:
-    journey = {
+def journey(days_before: int = 0) -> dict:
+    """Anna's journey from New York to Lisbon on 10 March."""
+    return {
         "origin": "NYC",
         "destination": "LIS",
         "departure_date": d(10).isoformat(),
         "days_before": days_before,
+        "parties": ["Anna"],
     }
-    return {"parties": ["Anna"], "journeys": [journey]}
 
 
 def opened(**arguments) -> dict:
@@ -147,6 +148,18 @@ def stay_2_with(rooms: int) -> dict:
     whole = {key: value for key, value in shown_stay.items() if key != "stay"}
     return {"replace": {"stay": {"number": 2, "with": {**whole, "rooms": rooms}}}}
 
+
+def flights_1_split() -> list[list[dict]]:
+    """A read of the trip, then flights 1 split by the call: its way out replaced alone, and its
+    way back added as an item of its own."""
+    (shown_flights,) = shown.shown_trip(trip_read())["flights"]
+    out, back = shown_flights["journeys"]
+    kept = {"parties": shown_flights["parties"], "journeys": [out]}
+    return [
+        [call("get_trip", trip_reference=REFERENCE)],
+        [change({"replace": {"flights": {"number": 1, "with": kept}}},
+                add("flights", {"parties": shown_flights["parties"], "journeys": [back]}))],
+    ]  # fmt: skip
 
 USD = {"currency": "USD"}
 AT_MOST = {"currency": "USD", "at_most": {"amount": "900", "firm": False}}
@@ -214,9 +227,14 @@ PATHS = {
         parties=[party("Anna", infants_held=-1)], stays=[stay("Anna")]), "count_below_zero"),
     "request_trip, a party twice": (nothing, opened(stays=[stay("Anna", "anna")]),
                                              "party_named_twice"),
-    "request_trip, days below zero": (nothing, opened(flights=[flights(-1)]),
+    "request_trip, days below zero": (nothing, opened(journeys=[journey(-1)]),
                                                   "count_below_zero"),
     "request_trip, no party of the name": (nothing, opened(stays=[stay("Anna", "Zoe")]), "no_such_party"),
+    "request_trip, a group of no journey": (nothing, opened(
+        journeys=[journey()], bought_together=[{"journeys": [2]}]), "journeys_grouped_wrong"),
+    "request_trip, a window at a tied end": (nothing, opened(
+        journeys=[journey()], stays=[stay("Anna", check_in_days_before=1)]),
+                                             "stay_window_at_tied_end"),
     "request_trip, a writer of no party": (nothing, opened(stays=[stay("Anna")], written_by="Zoe"),
                                 "writer_not_a_party"),
     "request_trip, a limit with no end": (nothing, opened(stays=[stay("Anna")],
@@ -275,6 +293,10 @@ PATHS = {
     "change, a budget covering nothing": (budgeted(budget(kinds("flights"), at_most=limit(900))),
                                           change(remove("flights", 1)), "budget_covers_nothing"),
     "change, contract": (annas_trip, change(add("stay", stay(1, rooms=0))), "contract_error"),
+    "change, a split under a budget": (budgeted(budget(items(1), at_most=limit(900))),
+                                       flights_1_split(), "journeys_grouped_wrong"),
+    "change, a window at a tied end": (annas_trip, change(add("stay", stay(
+        1, check_in_days_before=1))), "stay_window_at_tied_end"),
     "change, no change": (annas_trip, change(), "no_change"),
     "change, a writer of no party": (annas_trip, change(add("wish", "Quiet."), written_by="Zoe"),
                           "writer_not_a_party"),
@@ -384,7 +406,7 @@ def test_the_causes_of_a_change_by_operations_stand_among_the_tools_causes():
              "budget_covers_nothing", "change_widened", "date_before_today"}  # fmt: skip
 
     assert added <= causes.TOOL_CAUSES
-    assert len(causes.TOOL_CAUSES) == 36
+    assert len(causes.TOOL_CAUSES) == 38
 
 
 FILLED = sentences.ALL["no_change"].of()
@@ -442,7 +464,7 @@ def test_every_cause_written_in_the_package_is_a_value_written_at_its_path():
         if isinstance(cause, ast.Constant):
             assert cause.value in causes.TOOL_CAUSES, (module, cause.value)
         elif isinstance(cause, ast.Name):
-            assert (module, function, cause.id) == ("requirements.py", "refused", "cause")
+            assert (module, function, cause.id) == ("causes.py", "refused", "cause")
         else:
             assert isinstance(cause, ast.Attribute) and cause.attr == "cause", (
                 module,

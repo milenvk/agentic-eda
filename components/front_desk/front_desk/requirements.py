@@ -4,10 +4,12 @@ check of a whole trip, shared with a change (`operations.py`).
 
 The entries. Each entry refuses an unknown key, so a misspelt key is sent back by the framework
 and never dropped in silence. A new trip names every party by its name, since the call states
-them all. The entry of an item of a change is generated from the entry of a new trip
-(`numbered`): it names a party in force by its number (`parties`, `own_dates`) and a party added
-by the same call by its name (`parties_added`). A whole entry is generated from its entry
-(`whole`), every field required but `parties_added`, which names no party in force, and no
+them all. It states its journeys, each with its parties, and a group of them only where the
+customer asks (`FlightsGroup`): its flights items are computed from them (`grouping.py`). The
+entry of an item of a change is generated from the entry of an item, `FlightsStated` or
+`StayStated` (`numbered`): it names a party in force by its number (`parties`, `own_dates`) and a
+party added by the same call by its name (`parties_added`). A whole entry is generated from its
+entry (`whole`), every field required but `parties_added`, which names no party in force, and no
 `budget`: a replacement states its part whole, and a field left out is sent back, never read as
 a default. A stay states the window of each of its ends as two counts of days, in the form of a
 journey's window, converted here to the contract's range dates and back.
@@ -22,30 +24,43 @@ and not shown: a held infant's age (the count `infants_held` writes age 0) and t
 coverage as another writer listed it (a coverage is shown in the form of its key,
 `coverage.key`).
 
-The Front Desk checks no rule of the Trip: the Booking agent answers a request breaking one with
-the reason. What is refused here is a call naming something absent or twice, a count below zero,
-a limit stating neither end, and two exceptions, each for a reason of its own. Nothing dangling:
-a party on no item, an item naming a party removed, and a budget naming an item leaving or
-covering nothing are refused, since code mends no request by dropping a part not named by the
-call. An impossible date: a date written by the call before the turn's day is refused
-(`date_before_today`), since no trip is booked for a day gone, and two typed dates tell it with
-no word read; a date on that day passes, and "after today" stays the Booking agent's rule, by
-its own clock. The contract refuses the rest. The tool returns each to the model, with nothing
-staged. Rooms, dates out of order, a window past three days and two budgets on the same items
-are the contract's and the Booking agent's.
+The Front Desk checks two rules of the Trip. The link rule of a stay's ends: at an end tied to
+a journey, a stay states no window of its own, since the booking desk moves that end with the
+journey (`stay_window_at_tied_end`, `tied`). And no two budgets on the same items: each budget is
+read as the set of items it covers, whatever the form of its coverage, so a budget on an item and
+a budget for its kind holding that item alone are two budgets on one item (`budget_in_force`,
+`checked_whole`). Two journeys able to be one end's journey are not refused here: the Booking
+agent answers them, and a request breaking any other rule of the Trip, with the reason. What is
+refused here is a call naming something absent or twice, a count below zero, a limit stating
+neither end, a new trip stating one journey twice, a group asked of no journey or of two sets of
+parties and a split or a join leaving a budget's items not whole (`grouping.py`), and two
+exceptions, each for
+a reason of its own. Nothing dangling: a party on no item, an item naming a party removed, and a
+budget naming an item leaving or covering nothing are refused, since code mends no request by
+dropping a part not named by the call. An impossible date: a date written by the call before the
+turn's day is refused (`date_before_today`), since no trip is booked for a day gone, and two
+typed dates tell it with no word read; a date on that day passes, and "after today" stays the
+Booking agent's rule, by its own clock. The contract refuses the rest. The tool returns each to
+the model, with nothing staged. Rooms, dates out of order and a window past three days are the
+contract's and the Booking agent's.
 
-The numbers. On a new trip the parties and the items are numbered from 1, the flights first. Two
-budgets of a new trip for one target are one budget, each end stated by the later one replacing.
+The numbers. On a new trip the parties are numbered from 1, the flights items from 1 in the
+order computed (`grouping.py`), and the stays after them in the call's order. A group's budget
+covers every item written from the group, together. Two budgets of a new trip for one target are
+one budget, each end stated by the later one replacing.
 
-Nothing of the Booking agent is imported: the two components share the contract and no
-function.
+Nothing of the Booking agent is imported: the two components share the contract, and the link
+rule through the library (`travel_agency.stay_links`).
 """
 
 import typing
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, create_model
+from travel_agency import stay_links
 from travel_agency.events.booking import (
     Budget,
     Covers,
@@ -56,8 +71,8 @@ from travel_agency.events.booking import (
     TripRequirements,
 )
 
-from . import coverage
-from .causes import ToolCause, checked
+from . import coverage, grouping
+from .causes import Refused, refused  # noqa: F401 (the tools catch `requirements.Refused`)
 from .sentences import ALL, Said
 
 # --- the entries of the tools, as the model fills them
@@ -76,7 +91,15 @@ class Total(Entry):
         description='A decimal number of at most two places, written as text, such as "1200.00".'
     )
     firm: bool = Field(
-        description="Whether this end binds: true for a bound not to pass, false for a liking."
+        description="Whether this end binds: true for a bound not to pass, false for a liking. "
+        "An amount stated as the most to spend is a bound not to pass, so "
+        "a highest total is true, a bare amount included, unless a hedge softens it: "
+        "any word making the bound a hope, an approximation, or conditional on whether it "
+        "can be met makes it false. An end in force given a new amount keeps its firmness "
+        "only where the new words say nothing of how strict it is: a hedge in them makes it "
+        "false. A lowest total is false, since a good option is rarely refused for costing "
+        "less, and true only where the words say that what it covers must cost at least "
+        "that much."
     )
 
 
@@ -112,7 +135,7 @@ class ItemsBudget(Limit):
 
 
 class PartyStated(Entry):
-    """A party: one or more people making every journey and every stay of the trip together."""
+    """A party of the trip, by its name and its people."""
 
     name: str = Field(description="The party's name, such as the first name of one of them.")
     adults: int = Field(description="People of 18 or older.")
@@ -131,8 +154,8 @@ class PartyStated(Entry):
 class Journey(Entry):
     """One journey, with or without connections."""
 
-    origin: str = Field(description="IATA city or airport code, such as NYC.")
-    destination: str = Field(description="IATA city or airport code, such as LIS.")
+    origin: str = Field(description="Where it leaves: IATA city or airport code, such as NYC.")
+    destination: str = Field(description="Where it lands: IATA city or airport code, such as LIS.")
     departure_date: date
     days_before: int = Field(
         default=0, description="How many days earlier the journey may depart. 0 for none."
@@ -142,13 +165,30 @@ class Journey(Entry):
     )
 
 
-class FlightsStated(Entry):
-    """A flights item: one or more journeys in travel order, bought as one item."""
+class JourneyStated(Journey):
+    """A flight asked of the agency, with the parties making it."""
 
-    parties: list[str] = Field(description="The names of the parties flying.")
-    journeys: list[Journey] = Field(description="The journeys, in travel order.")
+    parties: list[str] = Field(description="The names of the parties making this journey, as "
+                               "named in parties.")
+
+
+class FlightsGroup(Entry):
+    """Flights bought together, as the customer's words group them."""
+
+    journeys: list[int] = Field(description="The places of its journeys in journeys, from 1.")
+    budget: Limit | None = Field(default=None, description="The price range of exactly these "
+                                 "flights, all together. Null for none.")
+
+
+class FlightsStated(Entry):
+    """Flights bought together: journeys made by the parties named."""
+
+    parties: list[str] = Field(description="The names of the parties flying, each making "
+                               "every journey of the item.")
+    journeys: list[Journey] = Field(description="The journeys of this operation, in any order: "
+                                    "the tool orders them by date and writes them as items.")
     budget: Limit | None = Field(
-        default=None, description="The price range of this item alone. Null for none."
+        default=None, description="The price range of these flights, all together. Null for none."
     )
 
 
@@ -205,11 +245,11 @@ def kept(info) -> object:
 
 
 def numbered(entry: type[Entry], name: str, parties: str, parties_added: str) -> type[Entry]:
-    """The entry of an item of a change, from the entry of an item of a new trip: `parties` holds
-    the numbers of the parties in force, `parties_added` the names of the parties added by the
-    same call, each with the description given, and `own_dates` names its party by number; every
-    other field, its default and its description kept. Generated, so that no second copy of an
-    entry is written by hand."""
+    """The entry of an item of a change, from the entry of an item (`FlightsStated`,
+    `StayStated`): `parties` holds the numbers of the parties in force, `parties_added` the names
+    of the parties added by the same call, each with the description given, and `own_dates` names
+    its party by number; every other field, its default and its description kept. Generated, so
+    that no second copy of an entry is written by hand."""
     fields: dict = {}
     for field, info in entry.model_fields.items():
         if field == "parties":
@@ -225,13 +265,14 @@ def numbered(entry: type[Entry], name: str, parties: str, parties_added: str) ->
 FlightsAdded = numbered(
     FlightsStated,
     "FlightsAdded",
-    parties="The numbers of the parties in force flying. Parties booked apart may take one item.",
-    parties_added="The names of parties added by this same call flying; empty for none.",
+    parties="The numbers of the parties in force flying, each making every journey of the item.",
+    parties_added="The names of parties added by this same call flying, each making every "
+    "journey of the item; empty for none.",
 )
 StayAdded = numbered(
     StayStated,
     "StayAdded",
-    parties="The numbers of the parties in force staying. Parties booked apart may take one item.",
+    parties="The numbers of the parties in force staying.",
     parties_added="The names of parties added by this same call staying; empty for none.",
 )
 
@@ -273,24 +314,7 @@ StayWhole = whole(StayAdded, "StayWhole", optional=("parties_added",))
 LimitWhole = whole(Limit, "LimitWhole")
 
 
-# --- a refusal
-
-
-class Refused(Exception):
-    """A call refused by the Front Desk's code: its cause, set where the call is refused, and
-    the sentence filled for the model. A plain string raises."""
-
-    def __init__(self, cause: ToolCause, said: Said) -> None:
-        if not isinstance(said, Said):
-            raise TypeError(f"a refusal takes a sentence filled, and was given {type(said)}")
-        super().__init__(said.text)
-        self.cause = checked(cause)
-        self.said = said
-
-
-def refused(cause: ToolCause, sentence: str, **values) -> Refused:
-    """The refusal of a cause, its sentence named in the module of sentences and filled."""
-    return Refused(cause, ALL[sentence].of(**values))
+# --- a name
 
 
 def folded(name: str) -> str:
@@ -584,6 +608,27 @@ def contract(parties: list, items: list, budgets: list) -> TripRequirements:
     return TripRequirements.model_validate({"parties": parties, "items": items, "budgets": budgets})
 
 
+# The field of each end of a stay, as the link rule names it.
+ENDS = {"arriving": "check_in", "leaving": "check_out"}
+
+
+def tied(stated: TripRequirements, named: Callable[[int], int | str]) -> None:
+    """Each stay stating no window of its own at an end tied to a journey, by the link rule
+    shared with the Booking agent (`stay_links`); `named` names a stay by its number. Where two
+    journeys could each be one end's journey, nothing is refused: the Booking agent answers it."""
+    try:
+        found = stay_links.links(stated)
+    except stay_links.Ambiguous:
+        return
+    for each in stay_links.own_range_at_linked_end(stated, found):
+        raise refused(
+            "stay_window_at_tied_end",
+            "stay_window_at_tied_end",
+            stay=named(each.stay),
+            end=ENDS[each.end],
+        )
+
+
 def part_named(item: dict) -> Said:
     """An item of the trip as a fragment of a sentence."""
     return ALL[f"part.{item['wanted']['kind']}"].of(number=item["item"])
@@ -594,8 +639,10 @@ def checked_whole(
 ) -> None:
     """The one check of a whole trip, for a new trip and for a change, in this order: no item
     naming a party removed by the call (`removed`, by number, with the names), each party on an
-    item, each budget on items naming items of the trip, and each budget for a kind covering an
-    item of the trip. The first found is refused."""
+    item, each budget on items naming items of the trip, each budget for a kind covering an
+    item of the trip, and no two budgets covering the same items, each read as the set of items
+    it covers whatever the form of its coverage (the earlier named). The first found is
+    refused."""
     for item in items:
         for part in item["parties"]:
             if part["party"] in removed:
@@ -610,9 +657,9 @@ def checked_whole(
         if party["party"] not in on_items:
             raise refused("party_on_no_item", "party_on_no_item", name=party["name"])
     kinds = {item["item"]: item["wanted"]["kind"] for item in items}
-    for budget in budgets:
-        # The coverage alone: the contract validates the whole budget, naming where it fails.
-        key = coverage.key(COVERS.validate_python(budget["covers"]))
+    # The coverage alone: the contract validates the whole budget, naming where it fails.
+    keys = [coverage.key(COVERS.validate_python(budget["covers"])) for budget in budgets]
+    for key in keys:
         kind, parts = key
         absent = [n for n in parts if n not in kinds] if kind == "items" else []
         if absent:
@@ -626,6 +673,25 @@ def checked_whole(
             raise refused(
                 "budget_covers_nothing", "budget_covers_nothing", coverage=covers_words(key)
             )
+    held: dict[frozenset[int], coverage.Key] = {}
+    for key in keys:
+        covered = items_covered(key, kinds)
+        if covered in held:
+            raise refused(
+                "budget_in_force", "budget_in_force", coverage=covers_words(held[covered])
+            )
+        held[covered] = key
+
+
+def items_covered(key: coverage.Key, kinds: dict[int, str]) -> frozenset[int]:
+    """The numbers of the items covered by a budget of the coverage `key`, `kinds` holding the
+    kind of each item of the trip by its number."""
+    kind, parts = key
+    if kind == "everything":
+        return frozenset(kinds)
+    if kind == "kinds":
+        return frozenset(n for n, each in kinds.items() if each in parts)
+    return frozenset(parts)
 
 
 def writer_of(writer: str | None, numbered: dict[str, int]) -> int | None:
@@ -641,17 +707,28 @@ def writer_of(writer: str | None, numbered: dict[str, int]) -> int | None:
 # --- a new trip
 
 
+@dataclass(frozen=True)
+class Opened:
+    """A new trip composed: its requirements, the number of the party writing, and each group
+    split at the limit, as the answer tells it (`grouping.split_at_limit`)."""
+
+    requirements: TripRequirements
+    written_by: int | None
+    split_at_limit: list[dict]
+
+
 def opened(
     parties: list[PartyStated],
-    flights: list[FlightsStated],
+    journeys: list[JourneyStated],
+    groups: list[FlightsGroup],
     stays: list[StayStated],
     budgets: list[BudgetStated],
     writer: str | None,
     today: date,
-) -> tuple[TripRequirements, int | None]:
-    """The requirements of a new trip, and the number of the party writing, checked in this
-    order: the names, the counts, the dates, the parties of each item, the limits, the whole
-    trip, the contract, and the party writing."""
+) -> Opened:
+    """A new trip, checked in this order: the names, the counts, the dates, the parties of each
+    journey and stay, the groups asked, the limits, the whole trip, the contract, the stays' ends
+    tied to journeys, and the party writing."""
     numbered: dict[str, int] = {}
     for number, entry in enumerate(parties, 1):
         if folded(entry.name) in numbered:
@@ -659,21 +736,38 @@ def opened(
         numbered[folded(entry.name)] = number
     for entry in parties:
         counted_party(entry)
-    for entry in flights:
-        counted_journeys(entry.journeys)
+    counted_journeys(journeys)
     for entry in stays:
         counted_stay(entry, entry.city)
-    for entry in flights:
-        journeys_dated(entry.journeys, today)
+    journeys_dated(journeys, today)
     for entry in stays:
         stay_dated(entry, today)
-    entries = [*flights, *stays]
-    items = [
-        {"item": number, "wanted": wanted_of(entry), "parties": item_parties(entry, numbered)}
-        for number, entry in enumerate(entries, 1)
+    flown = [
+        grouping.Journey(
+            entry.origin,
+            entry.destination,
+            entry.departure_date,
+            frozenset(part["party"] for part in item_parties(entry, numbered)),
+            place,
+        )
+        for place, entry in enumerate(journeys, 1)
+    ]
+    staying = [item_parties(entry, numbered) for entry in stays]
+    most = grouping.limit()
+    flights = grouping.grouped(flown, [group.journeys for group in groups], most)
+    items = [flights_item(number, item, journeys) for number, item in enumerate(flights, 1)]
+    first_stay = len(flights) + 1
+    items += [
+        {"item": first_stay + at, "wanted": wanted_of(entry), "parties": staying[at]}
+        for at, entry in enumerate(stays)
     ]
     limits: dict[coverage.Key, dict] = {}
-    for number, entry in enumerate(entries, 1):
+    for place, group in enumerate(groups, 1):
+        if group.budget is not None:
+            numbers = tuple(n for n, item in enumerate(flights, 1) if item.written_from == place)
+            key = ("items", numbers)
+            limits[key] = {"covers": written(key), **ends_of(group.budget, covers_words(key))}
+    for number, entry in enumerate(stays, first_stay):
         if entry.budget is not None:
             key = ("items", (number,))
             limits[key] = {"covers": written(key), **ends_of(entry.budget, covers_words(key))}
@@ -686,12 +780,28 @@ def opened(
             limits[key] = {"covers": written(key), **ends}
     stated = [party_of(number, entry) for number, entry in enumerate(parties, 1)]
     checked_whole(stated, items, list(limits.values()), {})
-    return contract(stated, items, list(limits.values())), writer_of(writer, numbered)
+    requirements = contract(stated, items, list(limits.values()))
+    cities = {number: entry.city for number, entry in enumerate(stays, first_stay)}
+    tied(requirements, cities.__getitem__)
+    split = grouping.split_at_limit(flights, range(1, first_stay), most)
+    return Opened(requirements, writer_of(writer, numbered), split)
+
+
+def flights_item(number: int, item: grouping.Item, journeys: Sequence[Journey]) -> dict:
+    """A flights item computed for a new trip, its journeys as the call states them."""
+    return {
+        "item": number,
+        "wanted": {
+            "kind": "flights",
+            "journeys": [journey_of(journeys[place - 1]) for place in item.places],
+        },
+        "parties": participations(sorted(item.journeys[0].parties), {}),
+    }
 
 
 def item_parties(entry, numbered: dict[str, int]) -> list[dict]:
-    """An item of a new trip's parties, named by their names, each once, with a stay's own
-    dates, each of a party of the stay, named once."""
+    """The parties of a new trip's journey or stay, named by their names, each once, with a
+    stay's own dates, each of a party of the stay, named once."""
     numbers = []
     for name in entry.parties:
         number = numbered.get(folded(name))
