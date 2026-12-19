@@ -451,6 +451,37 @@ def test_a_journey_of_a_flights_item_replaced_whole_counts_its_days_by_one_or_ma
     )  # fmt: skip
 
 
+def journeys_replaced(days_before: int) -> str:
+    """The record of item 3's one journey replaced by two, the second leaving up to
+    `days_before` days earlier."""
+    operation = replaced(3, ("OPO", "LIS", 20), ("LIS", "OPO", 22))
+    operation["replace"]["flights"]["with"]["journeys"][1]["days_before"] = days_before
+    return code_text(shown.parts("trip_change", a_change(operation), TRIP_ID))
+
+
+def test_a_journey_of_a_flights_item_replaced_whole_with_no_window_leaves_the_window_out():
+    lines = journeys_replaced(0).splitlines()
+
+    assert not any(days(0) in line for line in lines)
+    was = said("shown.journey.no_window", origin="OPO", destination="LIS", date="20 March 2027")
+    now = notifications.joined(
+        [was, said("shown.journey.no_window", origin="LIS", destination="OPO",
+                   date="22 March 2027")]  # fmt: skip
+    )
+    assert said("shown.changed", field=said("shown.field.journeys"), was=was, now=now) in lines
+
+
+def test_a_journey_of_a_flights_item_replaced_whole_with_a_window_shows_it():
+    lines = journeys_replaced(2).splitlines()
+
+    was = said("shown.journey.no_window", origin="OPO", destination="LIS", date="20 March 2027")
+    now = notifications.joined(
+        [was, said("shown.journey", origin="LIS", destination="OPO", date="22 March 2027",
+                   days_before=days(2), days_after=days(0))]  # fmt: skip
+    )
+    assert said("shown.changed", field=said("shown.field.journeys"), was=was, now=now) in lines
+
+
 # --- every field shown tells two requests apart
 
 

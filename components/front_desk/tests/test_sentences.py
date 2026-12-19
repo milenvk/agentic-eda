@@ -111,6 +111,7 @@ SHOWN_LINES = (
     "shown.replaced.budget",
     "shown.leg",
     "shown.journey",
+    "shown.journey.no_window",
     "shown.changed",
     "shown.journey_changed",
     "shown.name_was",

@@ -624,6 +624,12 @@ Sentence(
     "{origin} to {destination} on {date} (leaving up to {days_before} earlier and up to "
     "{days_after} later)",
 )
+# A journey of a flights item written whole, with no window on either side.
+Sentence(
+    "shown.journey.no_window",
+    ("origin", "destination", "date"),
+    "{origin} to {destination} on {date}",
+)
 Sentence("shown.changed", ("field", "was", "now"), "Changed {field}: was {was}, now {now}")
 Sentence(
     "shown.journey_changed",

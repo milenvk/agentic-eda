@@ -409,14 +409,18 @@ def rooms_words(rooms: int | None) -> str:
 
 
 def journey_words(journey: dict) -> str:
-    return said(
-        "shown.journey",
-        origin=journey["origin"],
-        destination=journey["destination"],
-        date=notifications.day(date.fromisoformat(journey["departure_date"])),
-        days_before=days_words(journey["days_before"]),
-        days_after=days_words(journey["days_after"]),
-    )
+    """A journey written whole: its window, by its two counts of days, left out where both are
+    zero."""
+    where = {
+        "origin": journey["origin"],
+        "destination": journey["destination"],
+        "date": notifications.day(date.fromisoformat(journey["departure_date"])),
+    }
+    before, after = journey["days_before"], journey["days_after"]
+    if not (before or after):
+        return said("shown.journey.no_window", **where)
+    return said("shown.journey", **where, days_before=days_words(before),
+                days_after=days_words(after))  # fmt: skip
 
 
 def days_words(count: int) -> str:

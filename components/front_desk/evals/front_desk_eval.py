@@ -197,7 +197,7 @@ EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after 
 # evaluation measures that text alone.
 PROMPT_SHA256 = "a6dde6eca07bc64b0d59f62ab3361c15cfb47786abe759af2acb1fa371311640"
 TOOLS_SHA256 = "97235edae8454e11730e31e6d415d44d4d7d78b762b578e4285169687b64912d"
-SENTENCES_SHA256 = "8f426fe558e2ca1b2ba4efc6910e212f00f804d5753da210f682290a2f4aa1d7"
+SENTENCES_SHA256 = "0b2376740b1b07bd657db46bc90a0e31205a5ec353ab74ab4ae7c01a76ce25f1"
 
 # The cost guard: the prices of Claude Haiku 5.5, in USD a million input and output tokens, and
 # about the cost of one turn at the limit of ten requests, the most one turn may add: kept free
