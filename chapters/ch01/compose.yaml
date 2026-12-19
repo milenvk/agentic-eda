@@ -48,7 +48,7 @@ services:
       AUDIT_LOG: /data/audit.log
       FORCE_COLOR: "1"
     volumes:
-      - ./data:/data
+      - ${AUDIT_DIR:-./data}:/data  # the audit record's directory, ./data unless AUDIT_DIR is set
     depends_on:
       kafka:
         condition: service_healthy
