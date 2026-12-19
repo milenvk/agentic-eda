@@ -11,6 +11,9 @@ suites=(
     tests-event-dashboard-page
 )
 
+# Each run leaves its network behind; remove it however the run ends.
+trap 'docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
+
 for suite in "${suites[@]}"; do
     echo "== ${suite}"
     docker compose -f compose.tests.yaml run --build --rm "${suite}"
