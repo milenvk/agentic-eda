@@ -1,0 +1,23 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "gate-support"
+version = "0.1.0"
+description = "What the gates share: readers of the records a run leaves (the broker's events, the audit record) and the scripted model's rules for each agent. Installed in the image of the demo scripts and the gates' tests, never by a component."
+requires-python = ">=3.13"
+dependencies = [
+    "agentic-eda==0.1.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest==9.2.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["gate_support"]
+
+[tool.pytest.ini_options]
+asyncio_default_fixture_loop_scope = "function"

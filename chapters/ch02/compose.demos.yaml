@@ -1,0 +1,69 @@
+# The README's demo with a scripted model in the Planner's place, for `./demos.sh`. It reads no
+# `.env`, needs no key, and publishes no host port. It is a Compose project of its own, so a run
+# neither adopts nor removes the containers of a demo started by hand.
+#
+# Each service of the acts is extended from compose.yaml, so the demo runs the reader's stack;
+# the Planner differs in its model settings alone.
+name: ch02-demos
+
+include:
+  - ../../compose/kafka.yaml
+
+services:
+  # In the model provider's place: it answers the Planner from rules loaded by `demos.py`.
+  scripted-llm:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+
+  planner:
+    extends:
+      file: compose.yaml
+      service: planner
+    environment:
+      LLM_MODEL: openai/planner
+      PLANNER_MODEL: ""  # the Planner's own model setting, read before LLM_MODEL, stays unset
+      OPENAI_API_BASE: http://scripted-llm:8000/v1
+      OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+    env_file: !reset []  # nothing of the reader's .env
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  airline-reservation-system:
+    extends:
+      file: compose.yaml
+      service: airline-reservation-system
+    ports: !reset []  # nothing inside the stack uses the host port
+
+  hotel-reservation-system:
+    extends:
+      file: compose.yaml
+      service: hotel-reservation-system
+
+  audit-consumer:
+    extends:
+      file: compose.yaml
+      service: audit-consumer
+
+  demo:
+    extends:
+      file: compose.yaml
+      service: demo
+
+  demo-malformed:
+    extends:
+      file: compose.yaml
+      service: demo-malformed
+
+  demo-overlapping:
+    extends:
+      file: compose.yaml
+      service: demo-overlapping

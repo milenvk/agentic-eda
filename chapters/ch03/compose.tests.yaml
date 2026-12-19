@@ -30,6 +30,13 @@ services:
       dockerfile: docker/python.Dockerfile
     command: ["pytest", "lib/travel_agency/tests", "-q"]
 
+  # What the gates share: the readers of a run's records, and the scripted model's rules.
+  tests-gate-support:
+    build:
+      context: ../..
+      dockerfile: docker/python.Dockerfile
+    command: ["pytest", "lib/gate_support/tests", "-q"]
+
   tests-supplier-world:
     build:
       context: ../..

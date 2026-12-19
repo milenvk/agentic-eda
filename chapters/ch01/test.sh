@@ -8,6 +8,7 @@ cd "$(dirname "$0")"
 suites=(
     tests-agentic-eda
     tests-travel-agency
+    tests-gate-support
     tests-planner
     tests-audit-consumer
     tests-event-dashboard

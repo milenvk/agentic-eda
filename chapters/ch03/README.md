@@ -534,6 +534,31 @@ docker compose --profile demo --profile dashboard down
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
 write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.
 
+## The whole demo in one command
+
+`demos.sh` runs the five acts from start to end, with the commands given above, and checks
+that each act ends as described: it reads the events on the broker, the trips in PostgreSQL,
+and the audit record, not the stream. A scripted model takes the place of the Booking agent's
+model and of the Planner's, so the script needs no `.env` and no key, and every run has the
+same outcome. The script runs as a Compose project of its own, `ch03-demos`, with no host
+port, so a demo started by hand keeps running beside it. Its audit record is written to a
+temporary directory, never to `data/`, and its trips to a database of its own, removed at the
+start of every run. Once the images are built, a run takes one to three minutes:
+
+```sh
+./demos.sh
+```
+
+With `--real`, the same acts run on the model of your `.env`, at that model's cost and pace.
+Each act is then checked against the events and the states named above alone, never against
+the wishes read or the options chosen, since your model may read and choose otherwise. With
+Ollama in Docker, the first such run downloads the model again, into a volume of the
+`ch03-demos` project:
+
+```sh
+./demos.sh --real
+```
+
 ## Tests
 
 Run every chapter 3 test suite, each inside its component's own image, with no Kafka, no model,

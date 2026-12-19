@@ -20,12 +20,12 @@ import time
 import urllib.request
 from dataclasses import dataclass
 
-from aiokafka import AIOKafkaConsumer, TopicPartition
+from gate_support.records import Receptions, in_time_order, read_audit, read_events
 from request_trip import SOURCE as REQUESTER
 from request_trip import TRIP
 
 from agentic_eda.broker import WireEvent
-from agentic_eda.kafka_broker import decode, topic_for
+from agentic_eda.kafka_broker import topic_for
 from agentic_eda.reports import EVENT_RECEIVED
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
 
@@ -38,18 +38,11 @@ EVERY = 2  # seconds between two readings
 
 @dataclass
 class History:
-    """What the broker holds: the planning events in time order, and each report of an event
-    received (the data of a `log.EventReceived`: its receiver, its replica and the event)."""
+    """What the broker holds: the planning events in time order, and the reports of events
+    received."""
 
     published: list[WireEvent]
-    received: list[dict]
-
-    def receptions(self, receiver: str, event_id: str) -> int:
-        return sum(
-            1
-            for report in self.received
-            if report["receiver"] == receiver and report["event"]["id"] == event_id
-        )
+    receptions: Receptions
 
 
 def findings(act: int, history: History, audit: list[dict] | None) -> list[str]:
@@ -66,7 +59,7 @@ def findings(act: int, history: History, audit: list[dict] | None) -> list[str]:
     request = requests[-1]
     found = []
     wanted = 2 if act == REDELIVERED_IN else 1
-    receptions = history.receptions(PLANNER, request.id)
+    receptions = history.receptions.count(PLANNER, request.id)
     if receptions != wanted:
         found.append(
             f"the Planner received the request {request.id} {wanted} time(s), found {receptions}"
@@ -80,7 +73,7 @@ def findings(act: int, history: History, audit: list[dict] | None) -> list[str]:
         found.append(f"one plan answers the request {request.id}, found {len(plans)}")
         return found
     (plan,) = plans
-    if history.receptions(REQUESTER, plan.id) == 0:
+    if history.receptions.count(REQUESTER, plan.id) == 0:
         found.append(f"{REQUESTER} received the plan {plan.id} 0 time(s)")
     if act == AUDITED_IN:
         if audit is None:
@@ -106,59 +99,14 @@ def scripted_findings(requests: dict) -> list[str]:
 
 
 async def read_history(bootstrap_servers: str) -> History:
-    """Every event on the `planning` and `log` topics, read from the beginning to the end the
-    broker reports. The reader joins no consumer group, so it commits nothing, and a topic not
-    yet created holds nothing."""
-    consumer = AIOKafkaConsumer(bootstrap_servers=bootstrap_servers, enable_auto_commit=False)
-    await consumer.start()
-    try:
-        created = await consumer.topics()
-        topics = [t for t in (topic_for(PLAN_REQUESTED), topic_for(EVENT_RECEIVED)) if t in created]
-        partitions = await all_partitions(consumer, topics)
-        await consumer.seek_to_beginning(*partitions)
-        ends = await consumer.end_offsets(partitions)
-        records = []
-        remaining = [partition for partition in partitions if ends[partition] > 0]
-        while remaining:
-            batch = await consumer.getmany(*remaining, timeout_ms=1000)
-            for partition_records in batch.values():
-                records.extend(partition_records)
-            remaining = [p for p in remaining if await consumer.position(p) < ends[p]]
-    finally:
-        await consumer.stop()
-    events = [decode(record) for record in records]
-    return History(
-        published=sorted(
-            (e for e in events if e.type in (PLAN_REQUESTED, PLAN_PROPOSED)),
-            key=lambda event: event.time,
-        ),
-        received=[e.data for e in events if e.type == EVENT_RECEIVED],
+    """Every event on the `planning` and `log` topics, as the broker holds them now."""
+    events = await read_events(
+        bootstrap_servers, [topic_for(PLAN_REQUESTED), topic_for(EVENT_RECEIVED)]
     )
-
-
-async def all_partitions(consumer: AIOKafkaConsumer, topics: list[str]) -> list[TopicPartition]:
-    """Every partition of the topics, assigned to the consumer. Outside a group, a consumer
-    subscribed to topics is assigned all of their partitions once it has read their metadata."""
-    if not topics:
-        return []
-    consumer.subscribe(topics)
-    for _ in range(100):
-        counts = [consumer.partitions_for_topic(topic) for topic in topics]
-        if all(counts) and len(consumer.assignment()) == sum(len(count) for count in counts):
-            return list(consumer.assignment())
-        await asyncio.sleep(0.1)
-    raise RuntimeError(f"the partitions of {', '.join(topics)} were not assigned in 10 seconds")
-
-
-def read_audit() -> list[dict] | None:
-    """The audit record, one event per whole line, or None before the consumer creates it. A
-    last line with no newline is still being written, and is left for the next reading."""
-    path = os.environ["AUDIT_LOG"]
-    if not os.path.exists(path):
-        return None
-    with open(path) as record:
-        *whole, _ = record.read().split("\n")
-    return [json.loads(line) for line in whole]
+    return History(
+        published=in_time_order(e for e in events if e.type in (PLAN_REQUESTED, PLAN_PROPOSED)),
+        receptions=Receptions.of(events),
+    )
 
 
 def scripted_requests() -> dict | None:
@@ -175,7 +123,7 @@ def check(act: int) -> int:
     deadline = time.monotonic() + PATIENCE
     while True:
         history = asyncio.run(read_history(os.environ["KAFKA_BOOTSTRAP_SERVERS"]))
-        found = findings(act, history, read_audit() if act == AUDITED_IN else None)
+        found = findings(act, history, read_audit(os.environ["AUDIT_LOG"]) if act == AUDITED_IN else None)
         requests = scripted_requests()
         if requests is not None:
             found += scripted_findings(requests)

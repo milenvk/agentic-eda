@@ -1,0 +1,97 @@
+# The README's demo with a scripted model in the place of each agent's model, for `./demos.sh`.
+# It reads no `.env`, needs no key, and publishes no host port. It is a Compose project of its
+# own, so a run neither adopts nor removes the containers and the trips of a demo started by hand.
+#
+# Each service of the acts is extended from compose.yaml, so the demo runs the reader's stack;
+# the Booking agent and the Planner differ in their model settings alone.
+name: ch03-demos
+
+include:
+  - ../../compose/kafka.yaml
+  - ../../compose/postgres.yaml
+
+services:
+  # In the model provider's place: it answers each agent from the rules loaded by `demos.py`.
+  scripted-llm:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+
+  booking-agent:
+    extends:
+      file: compose.yaml
+      service: booking-agent
+    environment:
+      LLM_MODEL: openai/booking-agent
+      BOOKING_MODEL: ""  # the Booking agent's own model setting, read before LLM_MODEL, stays unset
+      OPENAI_API_BASE: http://scripted-llm:8000/v1
+      OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+    env_file: !reset []  # nothing of the reader's .env
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  planner:
+    extends:
+      file: compose.yaml
+      service: planner
+    environment:
+      LLM_MODEL: openai/planner
+      PLANNER_MODEL: ""  # the Planner's own model setting, read before LLM_MODEL, stays unset
+      OPENAI_API_BASE: http://scripted-llm:8000/v1
+      OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+    env_file: !reset []  # nothing of the reader's .env
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  airline-reservation-system:
+    extends:
+      file: compose.yaml
+      service: airline-reservation-system
+
+  hotel-reservation-system:
+    extends:
+      file: compose.yaml
+      service: hotel-reservation-system
+
+  audit-consumer:
+    extends:
+      file: compose.yaml
+      service: audit-consumer
+
+  demo:
+    extends:
+      file: compose.yaml
+      service: demo
+
+  demo-change:
+    extends:
+      file: compose.yaml
+      service: demo-change
+
+  demo-redelivered:
+    extends:
+      file: compose.yaml
+      service: demo-redelivered
+
+  demo-rejected:
+    extends:
+      file: compose.yaml
+      service: demo-rejected
+
+  demo-wishes:
+    extends:
+      file: compose.yaml
+      service: demo-wishes

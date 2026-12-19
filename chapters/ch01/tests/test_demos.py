@@ -6,9 +6,12 @@ reception by the script; in Act 3, the audit record holding that round trip and 
 """
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from demos import PLANNER, History, findings, scripted_findings
+from gate_support.readme import missing
+from gate_support.records import Reception, Receptions
 from request_trip import SOURCE as REQUESTER
 
 from agentic_eda.broker import WireEvent
@@ -22,7 +25,7 @@ class Record:
 
     def __init__(self) -> None:
         self.published: list[WireEvent] = []
-        self.received: list[dict] = []
+        self.received: list[Reception] = []
         self.audit: list[dict] = []
 
     def at(self) -> datetime:
@@ -36,9 +39,7 @@ class Record:
         return event
 
     def receive(self, receiver: str, event: WireEvent) -> None:
-        self.received.append(
-            {"receiver": receiver, "replica": "a1b2c3", "event": event.model_dump(mode="json")}
-        )
+        self.received.append(Reception(receiver, event.id, self.at()))
 
     def round_trip(self, planner_receptions: int = 1) -> tuple[WireEvent, WireEvent]:
         request = self.publish(PLAN_REQUESTED, REQUESTER, {"kind": "flights"})
@@ -49,7 +50,7 @@ class Record:
         return request, plan
 
     def history(self) -> History:
-        return History(published=list(self.published), received=list(self.received))
+        return History(published=list(self.published), receptions=Receptions(list(self.received)))
 
 
 def three_acts() -> Record:
@@ -151,3 +152,15 @@ def test_a_request_of_the_planner_no_rule_answered_is_found_out():
     assert scripted_findings({"answered": [], "unanswered": [{"model": "planner"}]}) == [
         "the scripted model answered no rule to 1 request(s) of: planner"
     ]
+
+
+# Every command of the README's demo is typed by `demos.sh`, apart from these, each with its reason.
+ADAPTED = {
+    "cat data/audit.log": "the script writes its audit record to a directory of its own, never to data/",
+}
+
+
+def test_the_script_types_every_command_of_the_readmes_demo():
+    chapter = Path(__file__).parent.parent
+    readme, script = (chapter / "README.md").read_text(), (chapter / "demos.sh").read_text()
+    assert missing(readme, script, ADAPTED) == []

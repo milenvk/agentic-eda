@@ -89,7 +89,7 @@ echo "== a stack left by an earlier run, brought down"
 
 echo "== Terminal 1: start the system and watch"
 "${compose[@]}" up -d --build
-"${compose[@]}" "${all_profiles[@]}" logs -f demo planner audit-consumer &
+"${compose[@]}" --profile demo --profile audit logs -f demo planner audit-consumer &
 watching=$!
 if [ -n "$scripted_model" ]; then
     "${compose[@]}" --profile demo run --rm --no-deps -T --build -e SCRIPTED_LLM_URL="$scripted_model" \
