@@ -1,0 +1,164 @@
+# The README's demo with a scripted model in the place of every model, for `./demos.sh`. It reads
+# no `.env`, needs no key, and publishes no host port. It is a Compose project of its own, so a
+# run neither adopts nor removes the containers and the database of a demo started by hand.
+#
+# Each service of the acts is extended from compose.yaml, so the demo runs the reader's stack.
+# The three agents and the customer of Acts 1 and 2 differ in their model settings alone: each
+# asks the scripted model under a name of its own, and waits for it in place of a local model.
+name: ch04-demos
+
+include:
+  - ../../compose/kafka.yaml
+  - ../../compose/postgres.yaml
+
+x-scripted-model: &scripted-model
+  OPENAI_API_BASE: http://scripted-llm:8000/v1
+  OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+
+services:
+  # In the model provider's place: it answers each model caller from the rules of the act,
+  # loaded by `demos.py`.
+  scripted-llm:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+
+  booking-agent-prepare:
+    extends:
+      file: compose.yaml
+      service: booking-agent-prepare
+
+  booking-agent:
+    extends:
+      file: compose.yaml
+      service: booking-agent
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/booking-agent
+      BOOKING_MODEL: ""  # the agent's own model setting, read before LLM_MODEL, stays unset
+    env_file: !reset []  # nothing of the reader's .env
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      booking-agent-prepare:
+        condition: service_completed_successfully
+      scripted-llm:
+        condition: service_healthy
+
+  planner:
+    extends:
+      file: compose.yaml
+      service: planner
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/planner
+      PLANNER_MODEL: ""
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  airline-reservation-system:
+    extends:
+      file: compose.yaml
+      service: airline-reservation-system
+
+  hotel-reservation-system:
+    extends:
+      file: compose.yaml
+      service: hotel-reservation-system
+
+  trips-view:
+    extends:
+      file: compose.yaml
+      service: trips-view
+
+  front-desk-prepare:
+    extends:
+      file: compose.yaml
+      service: front-desk-prepare
+
+  front-desk:
+    extends:
+      file: compose.yaml
+      service: front-desk
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/front-desk
+      FRONT_DESK_MODEL: ""
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+      trips-view:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  chat-channel:
+    extends:
+      file: compose.yaml
+      service: chat-channel
+    ports: !reset []  # reached inside the project alone
+
+  audit-consumer:
+    extends:
+      file: compose.yaml
+      service: audit-consumer
+
+  # Acts 1 and 2: the customer's model is the scripted one too.
+  demo:
+    extends:
+      file: compose.yaml
+      service: demo
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/customer
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      chat-channel:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  demo-parties:
+    extends:
+      file: compose.yaml
+      service: demo-parties
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/customer
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      chat-channel:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  # Acts 3 and 4: fixed messages, with no model of their own.
+  demo-redelivered:
+    extends:
+      file: compose.yaml
+      service: demo-redelivered
+
+  demo-other-trip:
+    extends:
+      file: compose.yaml
+      service: demo-other-trip

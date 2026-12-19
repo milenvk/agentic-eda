@@ -652,6 +652,32 @@ that such a plan names no Trip, its `subject` missing.
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
 write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.
 
+## The whole demo in one command
+
+`demos.sh` runs the four acts from start to end, with the commands given above, and checks that
+each act ends as described: it reads the audit record, the entries stored by the Front Desk,
+and the scripted model's record of requests, not the stream. A scripted model takes the place
+of every model, the customer's of Acts 1 and 2 among them, so the script needs no `.env` and no
+key, and every run has the same outcome: Anna's trip and choice, the travellers' trip, and
+every answer of the agency follow the rules loaded before each act. The script runs as a
+Compose project of its own, `ch04-demos`, with no host port, so a demo started by hand keeps
+running beside it. Its audit record is written to a temporary directory, never to `data/`, and
+it removes its own database at the start, so every run begins with no trip and no message.
+Once the images are built, a run takes two to three and a half minutes:
+
+```sh
+./demos.sh
+```
+
+With `--real`, the same acts run on the models of your `.env`, at their cost and pace. The
+checks then ask only for each act's end as described (the trip opened, the proposal told, the
+choice approved, the message stored and answered once, nothing sent for another customer's
+trip), since the wording, the options and the amounts are the model's own:
+
+```sh
+./demos.sh --real
+```
+
 ## Tests
 
 Run every chapter 4 test suite, each inside its component's own image, with no Kafka, no model,

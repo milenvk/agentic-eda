@@ -334,3 +334,78 @@ def test_the_audit_consumer_and_the_dashboard_report_nothing(name):
     assert isinstance(environment, dict), f"{name}: environment is not a mapping"
     assert "REPORT_RECEIVED_EVENTS" not in environment, name
     assert "env_file" not in service, name
+
+
+# --- compose.demos.yaml: the README's demo on the scripted model, for `demos.sh`
+
+
+class DemosLoader(yaml.SafeLoader):
+    """Reads Compose's merge tags: `!reset` empties an inherited setting, `!override` replaces it."""
+
+
+for tag in ("!reset", "!override"):
+    DemosLoader.add_constructor(
+        tag,
+        lambda loader, node: (
+            loader.construct_mapping(node)
+            if isinstance(node, yaml.MappingNode)
+            else loader.construct_sequence(node)
+        ),
+    )
+
+DEMOS = yaml.load((CHAPTER / "compose.demos.yaml").read_text(), Loader=DemosLoader)
+# The services of the README's acts: every service of compose.yaml but the event dashboard,
+# started by no act.
+DEMOS_SERVICES = sorted(set(services_of(CHAPTER / "compose.yaml")) - {"event-dashboard"})
+# Each model caller of the demos, by the variable naming its own model, read before LLM_MODEL:
+# the three agents, and the customer of Acts 1 and 2, which reads LLM_MODEL alone.
+DEMO_MODELS = {
+    "booking-agent": "BOOKING_MODEL",
+    "planner": "PLANNER_MODEL",
+    "front-desk": "FRONT_DESK_MODEL",
+    "demo": None,
+    "demo-parties": None,
+}
+
+
+def test_the_demos_run_the_readmes_services_as_the_chapter_defines_them():
+    """Every service of the README's acts is extended from compose.yaml, so the demos certify the
+    stack run by the reader; the scripted model is the one service of their own."""
+    services = DEMOS["services"]
+    assert sorted(services) == sorted([*DEMOS_SERVICES, "scripted-llm"])
+    for name in DEMOS_SERVICES:
+        assert services[name]["extends"] == {"file": "compose.yaml", "service": name}, name
+    assert services["scripted-llm"]["restart"] == "on-failure"
+    assert services["scripted-llm"]["build"]["dockerfile"] == "components/scripted_llm_sim/Dockerfile"
+
+
+def test_the_demos_put_the_scripted_model_in_place_of_each_model_and_read_no_env_file():
+    """Each model caller differs by its model settings alone: the scripted model under a name of
+    its own, the caller's own model variable emptied, and no `.env`; and it waits for the scripted
+    model in place of a local one, beside its other waits."""
+    chapter = services_of(CHAPTER / "compose.yaml")
+    for name, own in DEMO_MODELS.items():
+        service = DEMOS["services"][name]
+        environment = service["environment"]
+        model = "customer" if own is None else name
+        assert environment["LLM_MODEL"] == f"openai/{model}", name
+        assert environment["OPENAI_API_BASE"] == "http://scripted-llm:8000/v1", name
+        assert set(environment) == MODEL_SETTINGS | ({own} if own else set()), name
+        if own:
+            assert environment[own] == "", name  # a reader's setting never reaches it
+        assert service["env_file"] == [], name  # emptied with `!reset`
+        waits = {k: v for k, v in chapter[name]["depends_on"].items() if k not in MODELS}
+        assert service["depends_on"] == {
+            **waits,
+            "scripted-llm": {"condition": "service_healthy"},
+        }, name
+    for name, service in DEMOS["services"].items():
+        if name not in DEMO_MODELS:
+            assert set(service) <= {"extends", "ports", "restart", "build"}, name
+    assert DEMOS["include"] == ["../../compose/kafka.yaml", "../../compose/postgres.yaml"]
+
+
+def test_the_demos_are_a_project_of_their_own_and_publish_no_host_port():
+    assert DEMOS["name"] == "ch04-demos"
+    assert DEMOS["services"]["chat-channel"]["ports"] == []  # emptied with `!reset`
+    assert not any(service.get("ports") for service in DEMOS["services"].values())

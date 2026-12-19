@@ -9,6 +9,7 @@ suites=(
     tests-agentic-eda
     tests-agentic-eda-postgres
     tests-travel-agency
+    tests-gate-support
     tests-supplier-world
     tests-booking-agent
     tests-planner
