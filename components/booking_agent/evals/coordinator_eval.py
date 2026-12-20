@@ -77,12 +77,36 @@ and a merge holds the lists before and after it, so a later change of the checks
 can be applied to the records with no new run. A case beyond the judge's limits is reported as
 not judged, and its first option is not counted right.
 
+Each count of a record is an `Outcome` (`judged.py`): right, wrong, not judged, awaiting a
+reading, or unsettled, each record naming the shape of its counts (`counts_shape`). A record of
+the earlier shape, its counts true, false and null, is read through one loader (`loaded`), and
+every line of the summary reads a count through `is_right` and `is_judged` alone, so a count
+awaiting or unsettled stands in no line as right, and is listed by case and run.
+
+Before any request the runner refuses a run on a model naming neither the commit measured
+(`--commit`) nor that it is a development run (`--development`), or setting a fallback model;
+a prompt or a tool no longer the frozen one (`PROMPTS_SHA256`, `TOOLS_SHA256`); and a file of
+records of no stamp, or of another commit, kind of run, prompts, tools, plans file
+(`plans_sha256`, the sha256 of its bytes) or `BOOKING_PROPOSING_CAP`. Each record is stamped
+with them. With `--cap`, the runner sums the cost of the runs recorded in the file and in each
+file of `--spent-in`, each request at the price of its own model (`PRICES`; a request failed
+at its cost at the limit), and stops before a run of the model when that sum and one run at the
+limit would pass the cap; a model standing in no row of `PRICES` is refused. A request answered
+with no usage stops the run, its record written. The thresholds (`LIMITS`) are read on a counted
+run of every case, each case its own number of runs; any other run states them, not read.
+`--unstamped` reads files of records made before the stamp, not counted, and runs nothing;
+`--prices` prints the table of prices as JSON. The exits are 0, 2 (refused before any request),
+3 (stopped at the cap), 5 (a request answered with no usage), 6 (a threshold missed) and 7 (a
+threshold not read on a counted run of every case, a run awaiting a reading or the runs of a
+line not those of its threshold).
+
 Run inside the Booking agent's image, from its folder:
 
     python evals/coordinator_eval.py --write-requests
-    python evals/coordinator_eval.py
-    python evals/coordinator_eval.py --cases base-1,hard-22 --runs 1
-    python evals/coordinator_eval.py --cases owners,merge,after
+    python evals/coordinator_eval.py --commit <the commit measured> --cap 1.00
+    python evals/coordinator_eval.py --cases base-1,hard-22 --runs 1 --development --cap 0.10
+    python evals/coordinator_eval.py --cases owners,merge,after --development
+    python evals/coordinator_eval.py --unstamped runs/earlier.jsonl
 
 Each record is one JSON line in `runs/`, written as soon as the run ends: a stopped
 evaluation is continued by the same command. A count is comparable only with another count
@@ -91,23 +115,28 @@ from the same day, on the same build.
 
 import argparse
 import asyncio
+import hashlib
 import json
+import math
+import os
 import re
 import sys
 import threading
 import time
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from enum import StrEnum
+from fractions import Fraction
 from pathlib import Path
 from typing import Self
 
 import uvicorn
 from agentic_eda import connect, eda
-from pydantic import ValidationError
 from agentic_eda.activator import Activator
+from agentic_eda.adk import OperationTool
 from agentic_eda.broker import WireEvent
 from agentic_eda.contracts import data_of, render_key
 from agentic_eda.envelope import ContextAttributes
@@ -119,6 +148,8 @@ from booking_agent import agent as agent_module
 from booking_agent import trip as trip_module
 from booking_agent.agent import build_agent, check_route
 from booking_agent.pricing import fare_code, offer_ids
+from booking_agent.prompts import text as prompt_text
+from booking_agent.requests import proposing_cap
 from booking_agent.requirements import budget_name
 from booking_agent.trip import ChangedWish, ReadWish, Trip
 from booking_agent.wiring import declarations
@@ -137,9 +168,12 @@ from coordinator_cases import (
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 from judge import Judged, NotJudged, SoftLimit, judge, met
+from judged import Outcome, all_of, is_judged, is_right
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
+from pydantic import ValidationError, validate_call
 from scripted_llm_sim import app as simulator
+from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.booking import (
     ClarificationRequested,
     OptionSelectionRequested,
@@ -148,7 +182,6 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
-from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
 RUNS = Path(__file__).with_name("runs")
@@ -171,6 +204,293 @@ MONEY = re.compile(
 )
 # The words putting an option within a limit, read beside a word of money.
 WITHIN = re.compile(r"\b(?:within|under|inside|fits?)\b", re.IGNORECASE)
+
+# The exits of a run, beside 0: refused before any request, stopped at the cap, stopped at a
+# request answered with no usage, a threshold missed, and a threshold not read on a counted run
+# of every case.
+REFUSED, CAPPED, UNMEASURED, MISSED, NOT_READ = 2, 3, 5, 6, 7
+
+
+class Refused(Exception):
+    """A run refused before any request: what it measures unsaid, a text no longer the frozen
+    one, a file of other records, or a cost that cannot be read."""
+
+
+class Capped(Exception):
+    """The evaluation stopped before a run that could pass the cap, with the records so far."""
+
+    def __init__(self, said: str, records: list[dict]) -> None:
+        super().__init__(said)
+        self.records = records
+
+
+class Unmeasured(Exception):
+    """A request of the model evaluated answered with no usage: its cost cannot be read, and is
+    never taken as zero. The run's record is written."""
+
+
+# --- the freeze of the texts
+
+# The sha256 of the three prompt files at the version in use, and of the tools of the three
+# turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
+# at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
+PROMPTS_SHA256 = "4eecf5a75ab542ebf5c367057ff4964519bb8f3ad5430231c77757d1f5113175"
+TOOLS_SHA256 = "c4cceaa6f899b2fa743e9dbd4d824dc5caf753ca71e5b86a1be267eb36a80aff"
+PROMPTS = ("scope", "merge", "propose")
+
+
+def prompt_texts() -> dict[str, str]:
+    """The three prompt files at the version in use, by name."""
+    return {name: prompt_text(name) for name in PROMPTS}
+
+
+def tool_definitions() -> dict[str, list[dict]]:
+    """The tools of each turn of the agent, as the adapter declares them to the model: each
+    operation's name, description and JSON schema of its parameters."""
+    agent = build_agent("frozen")
+    trip = Trip(trip_id=1)
+    return {
+        turn.name: [
+            OperationTool(validate_call(getattr(trip, name)))
+            ._get_declaration()
+            .model_dump(mode="json", exclude_none=True)
+            for toolset in turn.tools
+            for name in toolset._names
+        ]
+        for turn in (agent.scope, agent.merge, agent.propose)
+    }
+
+
+def canonical(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def checksums() -> tuple[str, str]:
+    """The sha256 of the prompts in use, and of the tools' definitions."""
+    prompts = hashlib.sha256(canonical(prompt_texts())).hexdigest()
+    tools = hashlib.sha256(canonical(tool_definitions())).hexdigest()
+    return prompts, tools
+
+
+def assert_frozen() -> None:
+    """Refuse to run where the prompts in use or a tool's definition differ from the freeze."""
+    version = os.environ.get("PROMPT_VERSION", "v1")
+    if version != "v1":
+        raise Refused(f"the prompt version {version} is not the frozen v1")
+    prompts, tools = checksums()
+    if prompts != PROMPTS_SHA256:
+        raise Refused(f"the prompts' sha256 is {prompts}, not the frozen {PROMPTS_SHA256}")
+    if tools != TOOLS_SHA256:
+        raise Refused(f"the tools' sha256 is {tools}, not the frozen {TOOLS_SHA256}")
+
+
+# --- what a run measures, and the stamp of its records
+
+COMMIT = re.compile(r"[0-9a-f]{40}")
+
+
+def measured_as(commit: str | None, development: bool, *, dry: bool, fallback: str | None) -> None:
+    """Refuse a run that does not say what it measures: a run on a model is counted, its
+    records naming the commit measured, or is a development run, never counted; a run of code's
+    rule alone (`--no-model`) is neither. A run on a model sets no fallback model: a request
+    falling back is answered by another model, and a count of the fallback's is no count of the
+    model evaluated."""
+    if dry:
+        if commit is not None or development:
+            raise Refused("a run of code's rule alone names no commit and is no development run")
+        return
+    if fallback is not None:
+        raise Refused(
+            f"a run on a model sets no fallback model, and {fallback} is set "
+            "(BOOKING_FALLBACK_MODEL or LLM_FALLBACK_MODEL)"
+        )
+    if commit is not None and development:
+        raise Refused("a run is counted (--commit) or a development run (--development), not both")
+    if commit is None and not development:
+        raise Refused(
+            "a run on a model names the commit measured (--commit) or is a development run "
+            "(--development)"
+        )
+    if commit is not None and not COMMIT.fullmatch(commit):
+        raise Refused(f"the commit measured {commit!r} is no commit id of 40 hexadecimal digits")
+
+
+def not_counted(commit: str | None, development: bool, *, dry: bool, whole: bool) -> str | None:
+    """Why a run's thresholds are not read, None where they are: a counted run of every case,
+    each case run its own number of times."""
+    if dry:
+        return "a run of code's rule alone"
+    if development:
+        return "a development run"
+    if not whole:
+        return "a run of part of the cases"
+    return None
+
+
+# The values stamped on a record and compared on resuming a file, each with its name in a
+# refusal: a file holds the runs of one set of texts, on one set of plans, with one cap of the
+# proposing turn.
+STAMPED = {
+    "prompts_sha256": "the prompts",
+    "tools_sha256": "the tools",
+    "plans_sha256": "the plans",
+    "proposing_cap": "BOOKING_PROPOSING_CAP",
+}
+
+
+def own_stamp(plans: Path) -> dict:
+    """The runner's own values of `STAMPED`: the checksums of the texts in use, of the plans
+    file's bytes, and the proposing turn's cap."""
+    prompts, tools = checksums()
+    return {
+        "prompts_sha256": prompts,
+        "tools_sha256": tools,
+        "plans_sha256": hashlib.sha256(plans.read_bytes()).hexdigest(),
+        "proposing_cap": proposing_cap(),
+    }
+
+
+def resumable(
+    records: list[dict], out: Path, commit: str | None, development: bool, own: Mapping
+) -> None:
+    """Refuse a file of records not continued by the run, before any request: a record of no
+    stamp (read by `--unstamped` alone); a record whose stamp (`STAMPED`) is not the runner's
+    own (`own`), the refusal naming each value changed; and a record of another kind, a counted
+    run resuming the records of its own commit alone, a development run development records
+    alone, and a run of code's rule alone neither."""
+    for record in records:
+        if "commit" not in record or "development" not in record:
+            raise Refused(
+                f"{out} holds records of no stamp, read by --unstamped alone. Record into "
+                "another file (--out)"
+            )
+    for record in records:
+        changed = [
+            f"{named}: {record.get(key)} recorded, {own[key]} now"
+            for key, named in STAMPED.items()
+            if record.get(key) != own[key]
+        ]
+        if changed:
+            raise Refused(
+                f"{out} holds a record of other texts, plans or cap, and a file is resumed by "
+                f"runs of its own alone. Its record of {record.get('case')} run "
+                f"{record.get('run')} names another value of {'; of '.join(changed)}. Record "
+                "into another file (--out), or delete this one"
+            )
+    if commit is None and not development:
+        if any(record["commit"] or record["development"] for record in records):
+            raise Refused(
+                f"{out} holds counted or development records, never resumed by a run of code's "
+                "rule alone"
+            )
+        return
+    if commit is not None:
+        if any(record["development"] for record in records):
+            raise Refused(f"{out} holds development records, never resumed by a counted run")
+        other = sorted({record["commit"] for record in records} - {commit}, key=str)
+        if other:
+            raise Refused(f"{out} holds records of another commit: {', '.join(map(str, other))}")
+    elif not all(record["development"] for record in records):
+        raise Refused(
+            f"{out} holds counted records, or records of code's rule alone, never resumed by a "
+            "development run"
+        )
+
+
+# --- prices, and the cost cap
+
+
+@dataclass(frozen=True)
+class Tier:
+    """A model's price, in USD a million tokens, for a request of at most `up_to_input_tokens`
+    input tokens (None: of any size)."""
+
+    input_usd: float
+    output_usd: float
+    up_to_input_tokens: int | None
+
+
+# The prices of each model by its route, its tiers in order. A model standing in no row is
+# refused by a run given a cap; a local model is given a row of its own at zero by the person
+# running it, never by a default.
+PRICES: dict[str, tuple[Tier, ...]] = {
+    "anthropic/claude-haiku-5-5": (Tier(0.10, 0.50, 100_000), Tier(0.50, 2.50, None)),
+    "anthropic/claude-sonnet-5-5": (Tier(2.00, 10.00, None),),
+}
+
+# A run at the limit, from named figures: the most requests of the turns of the request judged
+# (a scoping or a merge turn, then a proposing turn, each ended at its third refused call), each
+# request about the largest seen (59,796 input tokens, in the runs of 2026-12-17) with the
+# agent's limit of output tokens. A request failed, its cost not read, is taken at the limit
+# too.
+RUN_REQUESTS = (
+    max(agent_module.SCOPING_CALLS, agent_module.MERGING_CALLS) + agent_module.PROPOSING_CALLS
+)
+REQUEST_INPUT_TOKENS = 64_000
+
+
+def prices_json() -> str:
+    """The table of prices as canonical JSON."""
+    table = {model: [asdict(tier) for tier in tiers] for model, tiers in PRICES.items()}
+    return canonical(table).decode()
+
+
+def request_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    """A request's cost in USD at its model's price, at the tier of its input tokens. A model
+    standing in no row of the table is refused."""
+    tiers = PRICES.get(model)
+    if tiers is None:
+        raise Refused(f"the model {model} has no price in the table of prices (PRICES)")
+    tier = next(
+        each
+        for each in tiers
+        if each.up_to_input_tokens is None or input_tokens <= each.up_to_input_tokens
+    )
+    return (input_tokens * tier.input_usd + output_tokens * tier.output_usd) / 1_000_000
+
+
+def request_at_the_limit(model: str) -> float:
+    return request_cost(model, REQUEST_INPUT_TOKENS, agent_module.OUTPUT_TOKENS)
+
+
+def run_at_the_limit(model: str) -> float:
+    """A run's cost at the limit on a model: kept free before each run."""
+    return RUN_REQUESTS * request_at_the_limit(model)
+
+
+def cost(record: dict) -> float | None:
+    """A run's cost in USD: each request of the model evaluated priced at the price of its own
+    model, a request failed at the limit; None where a request was answered with no usage. A
+    record naming no usage by request is refused."""
+    if "usage" not in record:
+        raise Refused(
+            f"the record of {record.get('case')} run {record.get('run')} names no usage by "
+            "request, so its cost cannot be read"
+        )
+    total = 0.0
+    for call in record["usage"]:
+        if call["failed"]:
+            total += request_at_the_limit(call["model"])
+        elif call["input_tokens"] is None:
+            return None
+        else:
+            total += request_cost(call["model"], call["input_tokens"], call["output_tokens"])
+    return total
+
+
+def spent_on(records: Sequence[dict], where: str) -> float:
+    """The cost of the runs recorded, for the cap: a run whose cost cannot be read stops the
+    evaluation before any request."""
+    total = 0.0
+    for record in records:
+        each = cost(record)
+        if each is None:
+            raise Unmeasured(
+                f"{where} holds {record.get('case')} run {record.get('run')}, answered with no "
+                "usage, so its cost cannot be read"
+            )
+        total += each
+    return total
 
 
 # --- step 1: the plan requests, with no model
@@ -496,8 +816,8 @@ class Calls:
                 "messages": messages or [],
                 "characters": len(json.dumps(messages or [], default=str)),
                 "calls": [],
-                "input_tokens": 0,
-                "output_tokens": 0,
+                "input_tokens": None,  # None until a usage is read: never taken as zero
+                "output_tokens": None,
                 "failed": None,
             }
             self.made.append(call)
@@ -510,8 +830,9 @@ class Calls:
             finally:
                 call["seconds"] = round(time.perf_counter() - started, 2)
             usage = getattr(response, "usage", None)
-            call["input_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
-            call["output_tokens"] = getattr(usage, "completion_tokens", 0) or 0
+            if usage is not None:
+                call["input_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
+                call["output_tokens"] = getattr(usage, "completion_tokens", 0) or 0
             message = response.choices[0].message
             for tool_call in getattr(message, "tool_calls", None) or []:
                 try:
@@ -876,7 +1197,7 @@ def _record(
         "failures": failed,
     }
     if case.group in READ_ALONE:  # judged on the reading or the merge alone
-        return record
+        return _counted(record)
     requirements = trip.requirements
     plans = {item.item: planning.handed.get(item.item, []) for item in requirements.items}
     context = Context(plans=plans, earlier=earlier)
@@ -902,7 +1223,42 @@ def _record(
     if isinstance(outcome, ProposalReady):
         codes = trip.proposals[outcome.proposal - 1].codes
     record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes))
-    return record
+    return _counted(record)
+
+
+# The counts of a record, each an `Outcome`, and the shape of a record holding them so. A record
+# of the earlier shape holds them as true, false and null.
+COUNTS = (
+    "applies_to_right",
+    "asked_by_right",
+    "strength_right",
+    "merge_right",
+    "first_right",
+    "after_right",
+)
+COUNTS_SHAPE = 2
+
+
+def _counted(record: dict) -> dict:
+    """The record with code's verdicts of its counts (true, false, or None where a count is
+    not judged on the case, or not recorded) as outcomes, and the shape of its counts."""
+    counts = {key: Outcome.of(record.get(key)) for key in COUNTS}
+    return {**record, **counts, "counts_shape": COUNTS_SHAPE}
+
+
+def loaded(record: dict) -> dict:
+    """A record with its counts as outcomes: the one reader of a record's counts. A record of
+    the counts' shape holds each count by its value; a record of the earlier shape holds true,
+    false or null, read as right, wrong and not judged, a count left out read as not judged.
+    Any other value, or another shape, is refused."""
+    shape = record.get("counts_shape")
+    if shape == COUNTS_SHAPE:
+        counts = {key: Outcome(record[key]) for key in COUNTS}
+    elif shape is None:
+        counts = {key: Outcome.of(record.get(key)) for key in COUNTS}
+    else:
+        raise ValueError(f"a record of the counts' shape {shape}, read by no loader")
+    return {**record, **counts}
 
 
 def _described(offered, fare) -> str:
@@ -1276,11 +1632,28 @@ def must_checks(case: Case, checks: Sequence) -> list[int]:
 MERGE_PARAMETERS = ("added", "changed", "withdrawn")  # each required by the tool
 
 
+# The scripted model in this process: the steps before the turn judged, and code's rule.
+SCRIPTED_ROUTES = (f"openai/{SETUP}", f"openai/{NO_MODEL}")
+
+
 def _turn(calls: list[dict], ended: set[str]) -> dict:
     """The model calls of the request judged: its requests by turn, the count of the proposing
     turn's refused calls, who ended each turn, the merge's calls refused and among them those
-    leaving out a list (refused by ADK before the Trip sees them), and the tokens. Every call
-    of a turn but the one accepted is refused, since an accepted call ends the turn."""
+    leaving out a list (refused by ADK before the Trip sees them), and the tokens read. Every
+    call of a turn but the one accepted is refused, since an accepted call ends the turn. Beside
+    them, the usage of each request of a model priced (`usage`: the scripted model's are free),
+    each with its model, its tokens (None where none were read) and whether it failed; and the
+    requests answered with no usage (`unmeasured`), never counted as zero tokens."""
+    priced = [c for c in calls if c["model"] not in SCRIPTED_ROUTES]
+    usage = [
+        {
+            "model": c["model"],
+            "input_tokens": c["input_tokens"],
+            "output_tokens": c["output_tokens"],
+            "failed": bool(c["failed"]),
+        }
+        for c in priced
+    ]
     proposing = [c for c in calls if "present" in c["tools"]]
     ended_by = "code" if "propose" in ended else ("model" if proposing else "no turn")
     made = sum(len(call["calls"]) for call in proposing)
@@ -1303,11 +1676,13 @@ def _turn(calls: list[dict], ended: set[str]) -> dict:
             and any(name not in call["arguments"] for name in MERGE_PARAMETERS)
             for call in merges
         ),
-        "input_tokens": sum(c["input_tokens"] for c in calls),
-        "output_tokens": sum(c["output_tokens"] for c in calls),
+        "input_tokens": sum(c["input_tokens"] or 0 for c in calls),
+        "output_tokens": sum(c["output_tokens"] or 0 for c in calls),
         "characters": [c["characters"] for c in calls],
         "model_seconds": round(sum(c.get("seconds", 0) for c in calls), 2),
         "model_failures": [c["failed"] for c in calls if c["failed"]],
+        "usage": usage,
+        "unmeasured": sum(not u["failed"] and u["input_tokens"] is None for u in usage),
     }
 
 
@@ -1522,50 +1897,91 @@ def _part_of_day(at: datetime) -> str:
 
 async def evaluate(
     cases: Sequence[Case],
-    recorded: Mapping[tuple[str, int, int], Recorded],
+    plans: Path,
     out: Path,
     *,
     runs: int | None,
     label: str,
     rule: bool = True,
     model=None,
+    dry: bool = False,
+    commit: str | None = None,
+    development: bool = False,
+    cap: float | None = None,
+    spent: float = 0.0,
 ) -> list[dict]:
-    """Every run not yet recorded in `out`, each written as soon as it ends, and code's rule
-    once a case; the records of the cases chosen."""
+    """Every run not yet recorded in `out`, each written as soon as it ends and stamped with
+    what it measures, and code's rule once a case; the records of the cases chosen. A run not
+    saying what it measures, a file of records of no stamp or of another stamp, commit or kind,
+    a text no longer the frozen one, or a cap with a model standing in no row of the prices
+    stops it before any request. With a cap, `Capped` stops it before a run of the model when
+    the cost of the runs recorded in `out`, with `spent` elsewhere and one run at the limit,
+    would pass the cap; a request of the model answered with no usage stops it with
+    `Unmeasured`, the run written. A run of code's rule asks the scripted model alone, and
+    costs nothing."""
+    measured_as(
+        commit, development, dry=dry, fallback=None if dry else agent_module.fallback_name()
+    )
     records = _records_in(out)
+    own = own_stamp(plans)
+    resumable(records, out, commit, development, own)
+    assert_frozen()
+    most = 0.0
+    if cap is not None and not dry:
+        most = run_at_the_limit(agent_module.model_name())
+        spent += spent_on(records, str(out))
+    recorded = read_plans(plans)
+    stamp = {"commit": commit, "development": development, **own}
     done = {(r["case"], r["run"], r["model"]) for r in records}
+    chosen_ids = {case.id for case in cases}
+
+    def mine() -> list[dict]:
+        return [r for r in records if r["case"] in chosen_ids]
+
     with Scripted() as scripted, out.open("a", encoding="utf-8") as written:
         jobs = []
         for case in cases:
             if rule:
-                jobs.append((case, 1, "rule", scripted.model(NO_MODEL)))
+                jobs.append((case, 1, "rule", scripted.model(NO_MODEL), False))
             count = case.runs if runs is None else runs
-            jobs += [(case, n, label, model) for n in range(1, count + 1)]
-        for case, run, name, chosen in jobs:
+            jobs += [(case, n, label, model, True) for n in range(1, count + 1)]
+        for case, run, name, chosen, paid in jobs:
             if (case.id, run, name) in done:
                 continue
+            if paid and cap is not None and spent + most > cap:
+                raise Capped(
+                    f"stopped before {case.id} run {run}: {spent:.4f} USD spent, and a run at "
+                    f"the limit ({most:.4f} USD) would pass the cap of {cap:.4f} USD",
+                    mine(),
+                )
             simulator.replace_rules([])
-            record = await run_case(case, recorded, scripted, run=run, model=chosen, label=name)
+            found = await run_case(case, recorded, scripted, run=run, model=chosen, label=name)
+            record = {**found, **stamp}
             written.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
             written.flush()
             records.append(record)
             print(f"  {case.id} {name} run {run}: {_said(record)}", flush=True)
-    chosen_ids = {case.id for case in cases}
-    return [r for r in records if r["case"] in chosen_ids]
+            if record["unmeasured"]:
+                raise Unmeasured(
+                    f"{case.id} run {run}: {record['unmeasured']} requests of the model "
+                    "evaluated answered with no usage, so the run's cost cannot be read"
+                )
+            if cap is not None:
+                spent += cost(record)
+    return mine()
 
 
 def _said(record: dict) -> str:
     if record["group"] == "owners":
-        verdicts = [record[key] for key in VERDICTS[:3]]
-        return f"applies to, asked by, strength right: {verdicts}, {record['seconds']:.1f} s"
+        verdicts = ", ".join(record[key] for key in VERDICTS[:3])
+        return f"applies to, asked by, strength: {verdicts}, {record['seconds']:.1f} s"
     if record["group"] == "merge":
-        return f"merge right {record['merge_right']}, {record['seconds']:.1f} s"
+        return f"merge {record['merge_right']}, {record['seconds']:.1f} s"
     if record.get("answer") == "question":
         return f"a question ({record['cause']}), {record['seconds']:.1f} s"
     if record.get("answer") is None:
         return f"no answer, {record['seconds']:.1f} s"
-    right = "right" if record["first_right"] else "not right"
-    return f"first option {right}, ended by {record['ended_by']}, {record['seconds']:.1f} s"
+    return f"first option {record['first_right']}, ended by {record['ended_by']}, {record['seconds']:.1f} s"  # fmt: skip
 
 
 def _records_in(path: Path) -> list[dict]:
@@ -1573,6 +1989,112 @@ def _records_in(path: Path) -> list[dict]:
         return []
     lines = path.read_text(encoding="utf-8").splitlines()
     return [json.loads(line) for line in lines if line.strip()]
+
+
+# --- the counts' lines, and the thresholds read on them
+
+
+@dataclass(frozen=True)
+class Counted:
+    """A line's runs judged, those right, and those awaiting a reading or unsettled, each named
+    by its case and run: right in no line, judged in every one."""
+
+    right: int
+    judged: int
+    awaiting: list[str]
+    unsettled: list[str]
+
+    def stated(self, runs: str) -> str:
+        found = f"{self.right} of {self.judged} {runs}"
+        apart = [
+            f"{name}: {', '.join(listed)}"
+            for name, listed in (("awaiting", self.awaiting), ("unsettled", self.unsettled))
+            if listed
+        ]
+        return f"{found} ({'; '.join(apart)})" if apart else found
+
+
+def counted(runs: Sequence[dict], outcome: Callable[[dict], Outcome]) -> Counted:
+    """A line's count: each run's outcome read by `is_judged` and `is_right` alone."""
+    judged = [(r, o) for r in runs if is_judged(o := outcome(r))]
+
+    def named(state: Outcome) -> list[str]:
+        return [f"{r['case']} run {r['run']}" for r, o in judged if o is state]
+
+    return Counted(
+        sum(is_right(o) for _, o in judged),
+        len(judged),
+        named(Outcome.AWAITING),
+        named(Outcome.UNSETTLED),
+    )
+
+
+def of(key: str) -> Callable[[dict], Outcome]:
+    return lambda record: record[key]
+
+
+@dataclass(frozen=True)
+class Limit:
+    """A threshold of a line: at least `least` of exactly `of` runs judged right, or, where
+    `of` is None, at least the share `least` of the runs judged, rounded up."""
+
+    least: int | Fraction
+    of: int | None
+    stated: str
+
+    def needed(self, judged: int) -> int:
+        return self.least if self.of is not None else math.ceil(self.least * judged)
+
+
+# The thresholds of the evaluation, each fixed by design 04's limits on Booking: the first
+# option, who asks a wish and its strength, the first readings of the group `owners`, the merges,
+# the group `after`, and the first option of the reopened and lapsed cases.
+LIMITS = {
+    "rebuilt": Limit(34, 36, "at least 34 of 36"),
+    "asked_by": Limit(Fraction(5, 6), None, "at least five in six"),
+    "strength": Limit(Fraction(5, 6), None, "at least five in six"),
+    "owners": Limit(15, 18, "at least 15 of 18"),
+    "merges": Limit(22, 27, "at least 22 of 27"),
+    "after": Limit(5, 6, "at most 1 of 6 wrong"),
+    "reopened": Limit(23, 30, "at least 23 of 30"),
+}
+
+
+class Read(StrEnum):
+    MET = "met"
+    MISSED = "missed"
+    NOT_READ = "not read"
+
+
+def read_limit(limit: Limit, found: Counted) -> tuple[Read, str]:
+    """A threshold read on its line: not read where a run of the line awaits a reading, or
+    where the runs judged are not the threshold's own number; else met or missed, a run
+    unsettled counting as not right."""
+    if found.awaiting:
+        return Read.NOT_READ, f"not read: {len(found.awaiting)} awaiting"
+    if limit.of is not None and found.judged != limit.of:
+        return Read.NOT_READ, f"not read: {found.judged} runs, the threshold is of {limit.of}"
+    if found.right >= limit.needed(found.judged):
+        return Read.MET, "met"
+    return Read.MISSED, "missed"
+
+
+def limited(runs: Sequence[dict]) -> dict[str, Counted]:
+    """The count of each line holding a threshold, over the runs of the model evaluated."""
+
+    def group(*names: str) -> list[dict]:
+        return [r for r in runs if r["group"] in names]
+
+    three = VERDICTS[:3]
+    return {
+        "rebuilt": counted([r for r in runs if r["case"] in REBUILT], of("first_right")),
+        "asked_by": counted(group("base"), of("asked_by_right")),
+        "strength": counted(group("base"), of("strength_right")),
+        "owners": counted(group("owners"), lambda r: all_of(*(r[key] for key in three))),
+        "merges": counted(group("merge"), of("merge_right")),
+        "after": counted(group("after"), of("after_right")),
+        "reopened": counted(group("reopened", "lapsed"), of("first_right")),
+    }
 
 
 COLUMNS = (
@@ -1594,9 +2116,12 @@ COLUMNS = (
 )
 
 
-def summary(records: list[dict], label: str) -> str:
+def summary(records: list[dict], label: str, *, read_limits: bool = False) -> str:
     """A table: per case, the runs of the model evaluated with each count, and code's rule;
-    then the conditions' lines."""
+    then the conditions' lines, each count read through the loader, a run awaiting a reading
+    or unsettled right in no line and listed. Each line holding a threshold states it, and
+    with `read_limits` says whether it was met, missed or not read."""
+    records = [loaded(record) for record in records]
     lines = ["| " + " | ".join(COLUMNS) + " |", "|" + "|".join("---" for _ in COLUMNS) + "|"]
     ruled = {r["case"]: r for r in records if r["model"] == "rule"}
     runs = [r for r in records if r["model"] == label]
@@ -1606,45 +2131,43 @@ def summary(records: list[dict], label: str) -> str:
     for case_id, mine in by_case.items():
         lines.append("| " + " | ".join(_cells(case_id, mine, ruled.get(case_id))) + " |")
     base = [r for r in runs if r["group"] == "base"]
-    judged = [r for r in base if r.get("asked_by_right") is not None]
-    rebuilt = [r for r in runs if r["case"] in REBUILT]
-    hardest = [r for r in runs if r["case"] == HARDEST]
-    owners = [r for r in runs if r["group"] == "owners"]
-    merges = [r for r in runs if r["group"] == "merge"]
-    reopened = [r for r in runs if r["group"] != "merge" and r.get("merge_right") is not None]
     after = [r for r in runs if r["group"] == "after"]
     proposed = [r for r in runs if r.get("answer") == "proposal"]
     planned = [r for r in runs if r["group"] not in READ_ALONE]
+    found = limited(runs)
 
-    def right(found: list[dict], key: str) -> str:
-        return f"{sum(bool(r.get(key)) for r in found)} of {len(found)}"
+    def held(key: str, start: str, what: str) -> str:
+        line = f"{start}: {found[key].stated(what)}; threshold {LIMITS[key].stated}"
+        return f"{line}; {read_limit(LIMITS[key], found[key])[1]}." if read_limits else f"{line}."
 
+    applies = counted(base, of("applies_to_right"))
+    hardest = counted([r for r in runs if r["case"] == HARDEST], of("first_right"))
+    others = [r for r in runs if r["group"] != "merge"]
     lines += [
         "",
-        f"Applies to right by the strict judge: {right(base, 'applies_to_right')} base runs.",
+        f"Applies to right by the strict judge: {applies.stated('base runs')}.",
+        held("asked_by", "Asked by right", "base runs judged"),
+        held("strength", "Strength right", "base runs judged"),
         (
-            f"Asked by right: {right(judged, 'asked_by_right')} base runs judged; strength "
-            f"right: {right(judged, 'strength_right')}; not judged, where a wish applies "
-            f"wrongly: {len(base) - len(judged)}."
+            f"Not judged on who asks and strength, where a wish applies wrongly: "
+            f"{len(base) - found['asked_by'].judged} base runs."
         ),
-        f"First option right: {right(rebuilt, 'first_right')} runs of the rebuilt cases.",
-        f"The hardest case ({HARDEST}): first option right in {right(hardest, 'first_right')}.",
+        held("rebuilt", "First option right in the base and hard cases", "runs"),
+        f"The hardest case ({HARDEST}): first option right in {hardest.stated('runs')}.",
+        held("reopened", "First option right in the reopened and lapsed cases", "runs"),
+        held("owners", "The owners cases right by all three verdicts", "runs"),
+        held("merges", "Merges right in the group merge", "runs"),
         (
-            f"The owners cases right by all three verdicts: "
-            f"{sum(all(r.get(key) for key in VERDICTS[:3]) for r in owners)} of {len(owners)} "
-            f"runs."
-        ),
-        (
-            f"Merges right: {right(merges, 'merge_right')} runs of the group merge; "
-            f"{right(reopened, 'merge_right')} runs of the other cases with a merge."
+            "Merges right in the other cases with a merge: "
+            f"{counted(others, of('merge_right')).stated('runs')}."
         ),
         (
             f"Merge calls refused: {sum(r.get('merge_refused', 0) for r in runs)}, of them "
             f"leaving out a list: {sum(r.get('merge_missing_parameter', 0) for r in runs)}."
         ),
+        held("after", "The group after right", "runs"),
         (
-            f"The group after right: {right(after, 'after_right')} runs; runs with an option "
-            f"naming a wish no longer in force: "
+            "Runs of the group after with an option naming a wish no longer in force: "
             f"{sum(any(r.get('out_of_force_named') or []) for r in after)}."
         ),
         (
@@ -1654,31 +2177,52 @@ def summary(records: list[dict], label: str) -> str:
         ),
         (
             f"Runs planned otherwise than the reference scope: "
-            f"{right(planned, 'planned_otherwise')}."
+            f"{sum(r.get('planned_otherwise') is True for r in planned)} of {len(planned)}."
         ),
         f"Not judged: {sorted({r['case'] for r in planned if not r['judged']}) or 'none'}.",
     ]
     return "\n".join(lines)
 
 
+def exit_of(records: list[dict], label: str) -> int:
+    """The exit of a counted run of every case: 7 where a threshold is not read, else 6 where
+    one is missed, else 0."""
+    runs = [loaded(r) for r in records if r["model"] == label]
+    reads = [read_limit(LIMITS[key], found)[0] for key, found in limited(runs).items()]
+    if Read.NOT_READ in reads:
+        return NOT_READ
+    if Read.MISSED in reads:
+        return MISSED
+    return 0
+
+
+def read_out(records: list[dict], label: str, *, not_counted: str | None) -> tuple[str, int]:
+    """The summary of a run and its exit: on a counted run of every case, each threshold read
+    and the exit by them (`exit_of`); on any other run, the thresholds stated, not read, the
+    reason said, and 0."""
+    if not_counted is not None:
+        return f"{summary(records, label)}\n\nThresholds not read: {not_counted}.", 0
+    return summary(records, label, read_limits=True), exit_of(records, label)
+
+
 def _cells(case_id: str, runs: list[dict], ruled: dict | None) -> list[str]:
     n = len(runs)
 
     def count(key) -> str:
-        return f"{sum(bool(r.get(key)) for r in runs)}/{n}"
+        return f"{sum(is_right(r[key]) for r in runs)}/{n}"
 
     def pairs(key) -> str:
         found = [r.get(key) for r in runs if r.get(key)]
         return ", ".join(f"{a}/{b}" for a, b in found) or "-"
 
-    scoped = [r["applies_to_right"] for r in runs if r.get("applies_to_right") is not None]
+    scoped = [r["applies_to_right"] for r in runs if is_judged(r["applies_to_right"])]
     return [
         case_id,
         str(n),
-        f"{sum(scoped)}/{len(scoped)}" if scoped else "-",
-        count("planned_otherwise"),
+        f"{sum(is_right(each) for each in scoped)}/{len(scoped)}" if scoped else "-",
+        f"{sum(r.get('planned_otherwise') is True for r in runs)}/{n}",
         count("first_right"),
-        "-" if ruled is None else ("yes" if ruled.get("first_right") else "no"),
+        "-" if ruled is None else ("yes" if is_right(ruled["first_right"]) else "no"),
         pairs("others_sound"),
         ", ".join(f"{len(r.get('ways') or [])}/{r.get('near_copies', 0)}" for r in runs),
         ", ".join(str(r.get("new_ideas", 0)) for r in runs),
@@ -1713,6 +2257,30 @@ def _named(word: str) -> list[str]:
     return group or [word]
 
 
+def unstamped(paths: Sequence[Path]) -> list[dict]:
+    """The records of files of records of no stamp, made before the evaluation stamped its
+    records: a stamped record among them is refused."""
+    found = []
+    for path in paths:
+        for record in _records_in(path):
+            stamp = {"commit", "development", "counts_shape", *STAMPED} & record.keys()
+            if stamp:
+                raise Refused(
+                    f"{path} holds a stamped record, of {record.get('case')} run "
+                    f"{record.get('run')}: --unstamped reads records of no stamp alone"
+                )
+            found.append(record)
+    return found
+
+
+def label_of(records: Sequence[dict]) -> str:
+    """The one label of the runs of a model among records, beside code's rule."""
+    labels = sorted({record["model"] for record in records} - {"rule"})
+    if len(labels) != 1:
+        raise Refused(f"the records hold the runs of {labels or 'no model'}: name one with --label")
+    return labels[0]
+
+
 async def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="Booking's evaluation on recorded plans.")
     parser.add_argument(
@@ -1733,7 +2301,52 @@ async def main(argv: list[str]) -> int:
     parser.add_argument(
         "--no-model", action="store_true", help="code's rule alone, once a case: no model asked"
     )
+    measured = parser.add_mutually_exclusive_group()
+    measured.add_argument(
+        "--commit", help="the commit measured: a counted run, each record naming it"
+    )
+    measured.add_argument(
+        "--development",
+        action="store_true",
+        help="a development run: its records say so, and no counted file takes them",
+    )
+    parser.add_argument(
+        "--cap",
+        type=float,
+        help="the most USD of the records' file and of --spent-in: no run starts that could pass it",
+    )
+    parser.add_argument(
+        "--spent-in",
+        type=Path,
+        action="append",
+        default=[],
+        help="a file of records whose cost counts against the cap; may be given again",
+    )
+    parser.add_argument(
+        "--unstamped",
+        type=Path,
+        action="append",
+        default=[],
+        help="a file of records of no stamp, read again and not counted, runs nothing; may be "
+        "given again",
+    )
+    parser.add_argument(
+        "--prices", action="store_true", help="print the table of prices as JSON, runs nothing"
+    )
     arguments = parser.parse_args(argv)
+    if arguments.prices:
+        print(prices_json())
+        return 0
+    if arguments.unstamped:
+        try:
+            records = unstamped(arguments.unstamped)
+            label = arguments.label or label_of(records)
+        except Refused as refusal:
+            print(f"refused: {refusal}", file=sys.stderr)
+            return REFUSED
+        print("Records of no stamp, read again, not counted\n")
+        print(summary(records, label, read_limits=True))
+        return 0
     wanted = []
     for word in [word.strip() for word in arguments.cases.split(",") if word.strip()]:
         wanted += _named(word)
@@ -1745,18 +2358,47 @@ async def main(argv: list[str]) -> int:
         count = write_requests(arguments.requests, cases)
         print(f"{count} plan requests of {len(cases)} cases written to {arguments.requests}")
         return 0
-    if arguments.no_model:
+    dry = arguments.no_model
+    if dry:
         label, runs = "rule", 0
     else:
         check_route()
         label, runs = arguments.label or agent_module.model_name(), arguments.runs
     out = arguments.out or RUNS / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
-    recorded = read_plans(arguments.plans)
-    records = await evaluate(cases, recorded, out, runs=runs, label=label)
+    whole = not wanted and arguments.runs is None
+    try:
+        spent = 0.0
+        if arguments.cap is not None:
+            spent = sum(spent_on(_records_in(path), str(path)) for path in arguments.spent_in)
+        records = await evaluate(
+            cases,
+            arguments.plans,
+            out,
+            runs=runs,
+            label=label,
+            dry=dry,
+            commit=arguments.commit,
+            development=arguments.development,
+            cap=arguments.cap,
+            spent=spent,
+        )
+    except Refused as refusal:
+        print(f"refused: {refusal}", file=sys.stderr)
+        return REFUSED
+    except Capped as capped:
+        print(f"{capped}", file=sys.stderr)
+        print(f"\n{label}, records in {out}, stopped at the cap\n")
+        print(summary(capped.records, label))
+        return CAPPED
+    except Unmeasured as unmeasured:
+        print(f"a request reported no usage: {unmeasured}", file=sys.stderr)
+        return UNMEASURED
     print(f"\n{label}, records in {out}\n")
-    print(summary(records, label))
-    return 0
+    why = not_counted(arguments.commit, arguments.development, dry=dry, whole=whole)
+    text, code = read_out(records, label, not_counted=why)
+    print(text)
+    return code
 
 
 if __name__ == "__main__":

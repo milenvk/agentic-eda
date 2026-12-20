@@ -50,11 +50,13 @@ from coordinator_cases import (
 )
 from coordinator_cases import budget as case_budget
 from judge import ItemTest, Judged, SoftLimit, Wish
-from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
+from judged import Outcome
 from travel_agency.event_types import PLAN_REQUESTED
+from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
 from travel_agency.events.planning import FlightSegment, PlanProposed, PlanRequested
 from trips import change_requested, quoted, requested
 
+RIGHT, WRONG = Outcome.RIGHT, Outcome.WRONG
 MADE = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)  # when the hand-written plans were made
 VALID = MADE + timedelta(minutes=30)
 EVERYTHING = Everything(kind="everything")
@@ -196,14 +198,14 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
             )
         ),
     )
-    assert best["applies_to_right"] is True and best["planned_otherwise"] is False
+    assert best["applies_to_right"] is RIGHT and best["planned_otherwise"] is False
     assert best["judged"] and best["best"] == 2 and best["revision"] == 1
     # 1. buildable, with no call refused: one proposing request, the model's call
     assert best["buildable"] is True
     assert (best["refused_calls"], best["ended_by"]) == (0, "model")
     assert best["proposing_requests"] == 1
     # 2. the first option is right
-    assert best["first_right"] is True
+    assert best["first_right"] is RIGHT
     # 3. both others miss no more than one check more than the best (the third meets one)
     assert best["others_sound"] == [2, 2]
     # 4. the options differ in being nonstop, in the hotel and in the total; no near copy
@@ -227,7 +229,7 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
     assert (worse["refused_calls"], worse["ended_by"]) == (1, "model")
     assert worse["proposing_requests"] == 2
     # 2. the first option meets one check, of a best of two
-    assert worse["first_right"] is False
+    assert worse["first_right"] is WRONG
     # 3. the other meets two
     assert worse["others_sound"] == [1, 1]
     # 4. as above
@@ -255,11 +257,11 @@ async def test_with_no_model_code_answers_by_its_rule_and_is_counted(model):
             "strength": "important",
         }
     ]
-    assert ruled["applies_to_right"] is False and ruled["planned_otherwise"] is True
+    assert ruled["applies_to_right"] is WRONG and ruled["planned_otherwise"] is True
     # where the wishes apply is wrong, so who asks them and how strong they are is not judged
-    assert (ruled["asked_by_right"], ruled["strength_right"]) == (None, None)
+    assert (ruled["asked_by_right"], ruled["strength_right"]) == (Outcome.NOT_JUDGED,) * 2
     assert ruled["scope_ended_by"] == "code"
-    assert ruled["first_right"] is False  # the cheapest: the soft limit alone
+    assert ruled["first_right"] is WRONG  # the cheapest: the soft limit alone
 
 
 # --- the refused calls of the turn judged, however the turn ends
@@ -390,7 +392,7 @@ async def test_a_reopened_trip_whose_offers_lapsed_is_approved_changed_and_plann
         case=case,
         plans=plans,
     )
-    assert found["answer"] == "proposal" and found["first_right"] is True
+    assert found["answer"] == "proposal" and found["first_right"] is RIGHT
     assert found["revision"] == 2 and found["best"] == 3
     (first_option,) = found["options"]
     assert first_option["met"] == [0, 1, 2] and first_option["keep_missed"] == 0
@@ -1464,9 +1466,9 @@ async def test_an_owners_case_runs_its_reading_alone_and_stops_at_the_plan_reque
     case = by_id("owners-1")
     found = await judged_alone(model, case, scoped(case))
     assert (found["applies_to_right"], found["asked_by_right"], found["strength_right"]) == (
-        True,
-        True,
-        True,
+        RIGHT,
+        RIGHT,
+        RIGHT,
     )
     assert found["scoping_requests"] == 1 and found["proposing_requests"] == 0
     assert found["plan_requests"] == 5 and "options" not in found
@@ -1490,7 +1492,7 @@ async def test_a_merge_case_runs_the_merge_alone_and_records_the_lists(model):
     case = by_id("merge-9")
     placed, stay = case.change.merged
     found = await judged_alone(model, case, merged_with([], [restated(placed), restated(stay)], []))
-    assert found["merge_right"] is True and found["merge_ended_by"] == "model"
+    assert found["merge_right"] is RIGHT and found["merge_ended_by"] == "model"
     assert found["merge_requests"] == 1 and found["scoping_requests"] == 0
     assert (found["merge_refused"], found["merge_missing_parameter"]) == (0, 0)
     assert found["placing"] == [5] and found["plan_requests"] == 1
@@ -1507,7 +1509,7 @@ async def test_a_merge_call_leaving_out_a_list_is_counted_as_refused_for_a_missi
     found = await judged_alone(
         model, case, scripted.answers(short, contains=[MERGING]), merged_with([], [], ["w2"])
     )
-    assert found["merge_right"] is True and found["merge_ended_by"] == "model"
+    assert found["merge_right"] is RIGHT and found["merge_ended_by"] == "model"
     assert (found["merge_refused"], found["merge_missing_parameter"]) == (1, 1)
 
 
@@ -1516,7 +1518,7 @@ async def test_a_merge_rewording_a_wish_in_force_is_judged_wrong(model):
     (_, madrid) = case.change.merged
     reworded = restated(madrid, wish="A calm hotel in Madrid.")
     found = await judged_alone(model, case, merged_with([], [reworded], []))
-    assert found["merge_right"] is False
+    assert found["merge_right"] is WRONG
 
 
 def after_proof() -> tuple[Case, dict]:
@@ -1553,8 +1555,8 @@ async def test_an_after_case_is_proposed_again_and_flags_an_option_naming_a_with
         case=case,
         plans=plans,
     )
-    assert flagged["revision"] == 2 and flagged["first_right"] is True
-    assert flagged["out_of_force_named"] == [True] and flagged["after_right"] is False
+    assert flagged["revision"] == 2 and flagged["first_right"] is RIGHT
+    assert flagged["out_of_force_named"] == [True] and flagged["after_right"] is WRONG
     assert flagged["out_of_force_entries"] == [["a stop on Anna's flight"]]
     assert flagged["merge_requests"] == 0 and flagged["proposing_requests"] == 1
     assert flagged["setup_ended_by"] == "model"
@@ -1564,4 +1566,4 @@ async def test_an_after_case_is_proposed_again_and_flags_an_option_naming_a_with
         case=case,
         plans=plans,
     )
-    assert clean["out_of_force_named"] == [False] and clean["after_right"] is True
+    assert clean["out_of_force_named"] == [False] and clean["after_right"] is RIGHT

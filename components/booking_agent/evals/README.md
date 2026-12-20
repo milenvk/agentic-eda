@@ -61,6 +61,60 @@ A reopened trip is approved and changed first by the agent on the scripted model
 evaluated takes the change. Every record is one JSON line in `runs/`, written as soon as the
 run ends: a stopped evaluation is continued by the same command.
 
+Each count of a record ([judged.py](judged.py)) is right, wrong, not judged on the case,
+awaiting a reading, or unsettled (a reading with no majority). A count has no truth value and
+no number, so every line of the summary reads it as right where it is right alone: a run
+awaiting a reading or unsettled stands among a line's runs, never among those right, and is
+listed by case and run. Today code decides every count, so no run awaits a reading. A record
+written before the counts had these values holds them as true, false and null, read as right,
+wrong and not judged.
+
+## What a run measures, and what it costs
+
+A run on a model names the commit measured (`--commit`), and is counted, or says that it is a
+development run (`--development`), never counted. It sets no fallback model. It runs on the
+frozen prompts and tools alone: the sha256 of the three prompt files and of the tools of the
+three turns, as the agent declares them to the model, stand in the evaluation as constants, and
+a run on any other text is refused before any request. Each record is stamped with the commit,
+the kind of run, those two checksums, the sha256 of the plans file, and the value of
+`BOOKING_PROPOSING_CAP`, so a file holds the runs of one text on one set of plans: a run
+continuing a file of other records is refused. `--no-model` runs code's rule alone, and names
+neither a commit nor a development run.
+
+`--cap` sets the most USD of the records' file and of each file given by `--spent-in`. Each
+request is priced at the price of its own model, from the table of prices (`PRICES`), a request
+failed at its cost at the limit; a run stops before a run of a case when that sum and one run at
+the limit (six requests of about 64,000 input tokens and the agent's limit of output tokens)
+would pass the cap. A model standing in no row of the table is refused before any request, so a
+local model is given a row of its own at zero by the person running it, or is run with no cap.
+A request answered with no usage stops the run, its record written: its cost cannot be read,
+and is never taken as zero. `--prices` prints the table as JSON.
+
+## The thresholds
+
+A counted run of every case, each case its own number of runs, reads the evaluation's
+thresholds, the limits of design 04 on Booking:
+
+- the first option right in at least 34 of the 36 runs of the base and hard cases;
+- who asks a wish, and its strength, each right in at least five in six of the base runs
+  judged (a base run is judged where its wishes apply rightly);
+- the first readings of the group `owners` right by all three verdicts in at least 15 of 18
+  runs;
+- the merges of the group `merge` right in at least 22 of 27 runs;
+- at most 1 of the 6 runs of the group `after` wrong;
+- the first option right in at least 23 of the 30 runs of the reopened and lapsed cases.
+
+The run exits 6 where a threshold is missed, and 7 where one is not read: a run of its line
+awaiting a reading, or its line holding another number of runs than its threshold names. On the
+plans of design 04's last entry the reopened and lapsed cases were right in 20 of 30 runs, so a
+counted run on those plans exits 6. A development run, a run of part of the cases and a run of
+code's rule state the thresholds beside the counts, read none, and exit 0.
+
+`--unstamped` reads files of records made before the stamp (with no commit and no checksum),
+runs nothing, heads its summary "Records of no stamp, read again, not counted", states each
+threshold met or missed beside its count, and exits 0: such records are read again, never
+counted. A stamped record among them is refused.
+
 ## The plans, made once
 
 The plans are made from the plan requests written by the evaluation's first step, with no
@@ -81,20 +135,24 @@ docker compose -f chapters/ch03/compose.tests.yaml run --build --rm -v "$PWD/com
 ```
 
 The second plans them once with the Planner's `evals/plan_requests.py`, here on a provider's
-model with its key exported in the shell, and then stops the simulators:
+model with its key exported in the shell and a cap of 0.30 USD, and then stops the simulators.
+The script prices each call as the evaluation does, stops before a request that could pass the
+cap (exit 3), and stops at a call answered with no usage (exit 5); a plan reused asks no model
+and costs nothing:
 
 ```sh
-docker compose -f chapters/ch02/compose.tests.yaml run --build --rm -e PLANNER_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/booking" tests-planner-with-suppliers python evals/plan_requests.py --requests /booking/plan_requests.jsonl --out /booking/plans.jsonl
+docker compose -f chapters/ch02/compose.tests.yaml run --build --rm -e PLANNER_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/booking" tests-planner-with-suppliers python evals/plan_requests.py --requests /booking/plan_requests.jsonl --out /booking/plans.jsonl --cap 0.30
 docker compose -f chapters/ch02/compose.tests.yaml down
 ```
 
 The third runs every case on the Booking agent's model, two runs of a base case and three of
-any other, with code's rule once a case:
+any other, with code's rule once a case, as a counted run of the commit checked out, with a cap
+of 1.00 USD:
 
 ```sh
-docker compose -f chapters/ch03/compose.tests.yaml run --build --rm -e BOOKING_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py
+docker compose -f chapters/ch03/compose.tests.yaml run --build --rm -e BOOKING_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py --commit "$(git rev-parse HEAD)" --cap 1.00
 ```
 
 `--cases` takes ids or the names of groups (such as `merge`) separated by commas, `--runs` sets
-the runs of every case, and `--no-model` runs code's rule alone. A count is comparable only with another count from the
-same day, on the same build.
+the runs of every case, and `--no-model` runs code's rule alone. A count is comparable only
+with another count from the same day, on the same build.

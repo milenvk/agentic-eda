@@ -16,9 +16,11 @@ id; the plan's own time, read just before the graph runs; the model; the plan, a
 `PlanProposed`; each call of the model with its prompt, its answer, its tokens, its seconds,
 and its failure where it failed; the tokens of every call together; and the graph's seconds.
 
-Two requests asking the same (every field of the request but `reason`) are planned once: the
-later request is given the earlier one's plan, its calls, its tokens, its seconds and its time
-made, under the later line's case, revision, item and event id, and no model is asked for it.
+Each call records whether its usage was read (`usage_read`), and each line whether its plan
+was reused (`reused`). Two requests asking the same (every field of the request but `reason`)
+are planned once: the later request is given the earlier one's plan, its calls, its tokens, its
+seconds and its time made, under the later line's case, revision, item and event id, marked
+reused, and no model is asked for it.
 A request already answered in the plans file, by its case, its revision and its item, is not
 planned again, so a stopped run is continued by the same command.
 
@@ -26,10 +28,19 @@ With `--no-model` no model is asked: every call raises, so the Planner answers b
 alone, as it does when every model fails (no filter from the wishes, and code's own order of
 the rows). Such a run proves only that the script works.
 
+With `--cap`, the script sums the cost of the plans already written in the plans file, each
+call at the price of the model named by its line (the Planner's evaluation's `PRICES`; a call
+failed with no usage read at its cost at the limit; a plan reused, or of no model, at nothing),
+and stops before a request to plan when that sum and one item at the limit (two calls) would
+pass the cap. A cap on a model standing in no row of `PRICES`, or on a plans file whose calls
+name no usage read, is refused before any request. A call answered with no usage stops the
+script, its plan written: its cost cannot be read, and is never taken as zero. The exits are 0,
+2 (refused before any request), 3 (stopped at the cap) and 5 (a call answered with no usage).
+
 Run inside the Planner's image, with both simulators running and reached at AIRLINE_URL and
 HOTEL_INVENTORY_URL:
 
-    python evals/plan_requests.py --requests runs/plan_requests.jsonl
+    python evals/plan_requests.py --requests runs/plan_requests.jsonl --cap 0.30
     python evals/plan_requests.py --requests runs/plan_requests.jsonl --no-model --out /tmp/p.jsonl
 """
 
@@ -46,12 +57,21 @@ from agentic_eda.broker import WireEvent
 from agentic_eda.envelope import ContextAttributes
 from planner import prompts, settings, suppliers_clients
 from planner.graph import build_graph
-from planner_eval import _calls, _record_usage, recording
+from planner_eval import (
+    Refused,
+    Unmeasured,
+    _calls,
+    _record_usage,
+    call_cost,
+    item_at_the_limit,
+    recording,
+)
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
 PLANS = Path(__file__).with_name("runs") / "plans.jsonl"  # where the plans are written by default
 NO_MODEL = "no model"
 NOT_ASKED = {"reason"}  # read by no planning: two requests differing by it ask the same
+REFUSED, CAPPED, UNMEASURED = 2, 3, 5  # the exits beside 0
 
 
 def requests_in(path: Path) -> list[tuple[str, int, int, PlanRequested]]:
@@ -120,7 +140,27 @@ async def planned(
 def reused(line: dict, case: str, revision: int, item: int, request: PlanRequested) -> dict:
     """The line of an earlier request asking the same, under another request's line."""
     request_id = request.attributes_.id
-    return {**line, "case": case, "revision": revision, "item": item, "request_id": request_id}
+    named = {"case": case, "revision": revision, "item": item, "request_id": request_id}
+    return {**line, **named, "reused": True}
+
+
+def spent_on(lines: list[dict], where: str) -> float:
+    """The cost of the plans written, for the cap: each call at the price of its line's model,
+    a plan reused or of no model at nothing. A line naming no usage read by call is refused, and
+    a call answered with no usage stops the script."""
+    total = 0.0
+    for line in lines:
+        named = f"{where} holds the plan of {line.get('case')} revision {line.get('revision')}"
+        calls = line.get("calls") or []
+        if "reused" not in line or any("usage_read" not in each for each in calls):
+            raise Refused(f"{named}, written with no usage read by call, so no cap prices it")
+        if line["reused"] or line["model"] == NO_MODEL:
+            continue
+        costs = [call_cost(line["model"], each) for each in calls]
+        if None in costs:
+            raise Unmeasured(f"{named}, answered with no usage, so its cost cannot be read")
+        total += sum(costs)
+    return total
 
 
 async def main(argv: list[str]) -> int:
@@ -137,6 +177,11 @@ async def main(argv: list[str]) -> int:
         help="the JSON lines file of the plans (default runs/plans.jsonl beside this script)",
     )
     parser.add_argument("--no-model", action="store_true", help="no model asked: every call fails")
+    parser.add_argument(
+        "--cap",
+        type=float,
+        help="the most USD of the plans file: no request is planned that could pass it",
+    )
     arguments = parser.parse_args(argv)
     limit = settings.rank_rows()
     if arguments.no_model:
@@ -147,6 +192,17 @@ async def main(argv: list[str]) -> int:
     requests = requests_in(arguments.requests)
     out = arguments.out
     out.parent.mkdir(parents=True, exist_ok=True)
+
+    cap = None if arguments.no_model else arguments.cap  # a run of no model costs nothing
+    try:
+        most = 0.0 if cap is None else item_at_the_limit(model)
+        spent = 0.0 if cap is None else spent_on(plans_in(out), str(out))
+    except Refused as refusal:
+        print(f"refused: {refusal}", file=sys.stderr)
+        return REFUSED
+    except Unmeasured as unmeasured:
+        print(f"a call reported no usage: {unmeasured}", file=sys.stderr)
+        return UNMEASURED
 
     asking = {(case, revision, item): asked(r) for case, revision, item, r in requests}
     by_asked: dict[str, dict] = {}
@@ -173,6 +229,13 @@ async def main(argv: list[str]) -> int:
                 counts["reused"] += 1
                 said = f"the plan of {earlier['case']} revision {earlier['revision']}, reused"
             else:
+                if cap is not None and spent + most > cap:
+                    print(
+                        f"stopped before {named}: {spent:.4f} USD spent, and an item at the "
+                        f"limit ({most:.4f} USD) would pass the cap of {cap:.4f} USD",
+                        file=sys.stderr,
+                    )
+                    return CAPPED
                 made_at = datetime.now(UTC).isoformat(timespec="seconds")
                 thread = f"{case}-{revision}-{item}"
                 plan, calls, took = await planned(request, ask, limit, thread)
@@ -188,6 +251,7 @@ async def main(argv: list[str]) -> int:
                     "input_tokens": sum(c["input_tokens"] for c in calls),
                     "output_tokens": sum(c["output_tokens"] for c in calls),
                     "seconds": round(took, 2),
+                    "reused": False,
                 }
                 by_asked[asked(request)] = line
                 counts["planned"] += 1
@@ -204,6 +268,13 @@ async def main(argv: list[str]) -> int:
             written.flush()
             done.add((case, revision, item))
             print(f"  {named}: {said}", flush=True)
+            if line["reused"] or arguments.no_model:
+                continue
+            if any(not each["usage_read"] and not each["failed"] for each in line["calls"]):
+                print(f"a call reported no usage: {named}, its plan written", file=sys.stderr)
+                return UNMEASURED
+            if cap is not None:
+                spent += sum(call_cost(model, each) for each in line["calls"])
     print(
         f"\n{model}, PLANNER_RANK_ROWS {limit}, plans in {out}\n"
         f"{len(requests)} requests: {counts['planned']} planned, {counts['reused']} reused, "
