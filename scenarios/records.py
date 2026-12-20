@@ -19,6 +19,7 @@ import psycopg
 from agentic_eda.contracts import render_key
 from agentic_eda.journal import handled_label
 from gate_support.records import read_audit, read_messages
+from gate_support.scripted import answering, scripted_only, turns_of, unanswered
 from travel_agency import event_types
 
 from chat import Chat
@@ -26,7 +27,9 @@ from chat import Chat
 # The label of the Front Desk's notes of handled events, on its table of customers.
 FRONT_DESK_HANDLED = handled_label("FrontDesk", "customers")
 
-PATIENCE = 90  # seconds to wait for one event, row or request
+# Seconds to wait for one event, row or request: a real model's turn may take minutes where the
+# scripted model's takes a moment.
+PATIENCE = 90 if answering() else 300
 EVERY = 0.5  # seconds between two readings
 
 # The eight facts of other contexts told to the customer by the Front Desk.
@@ -201,6 +204,18 @@ def exchange(chat: Chat, text: str, *facts: str) -> Exchange:
     received = one(event_types.CHAT_CUSTOMER_RECEIVED, text, causationid=posted)
     reply = words(received, f"the words answering {text!r}")
     return Exchange(text, posted, received, reply).then(*facts)
+
+
+@scripted_only
+def every_request_answered() -> None:
+    """The scripted model answered every request so far."""
+    assert unanswered() == []
+
+
+@scripted_only
+def answered_by_one_turn(text: str) -> None:
+    """One turn of the Front Desk on the scripted model's record answers the customer's message."""
+    assert len(turns_of(text)) == 1
 
 
 def record_of(stored: dict, told_event: dict) -> dict:

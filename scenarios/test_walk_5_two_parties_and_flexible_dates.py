@@ -8,6 +8,7 @@ for within the budget. Anna's flights are planned last: their translation is hel
 reads the plans of David's flights and of the stay, and writes the proposing answer from them
 before the proposing turn asks. The answer names the cheapest combination on the dates asked
 for and the cheapest on another day of David's window, each with the first fare of Anna's plan.
+On a real model, the steps and checks of the scripted answers are passed over (`scripted_only`).
 """
 
 import re
@@ -37,6 +38,7 @@ from gate_support.scripted import (
     replies,
     script,
     scoping,
+    scripted_only,
     unanswered,
     wish,
 )
@@ -118,7 +120,40 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     trip_id, ref = created["data"]["trip_id"], created["data"]["trip_reference"]
     (requested,) = events(types.TRIP_REQUESTED, correlationid=opened.posted)
 
-    # Step 4: Anna's flights are held; David's flights and the stay are planned.
+    # Step 4: the items planned, and the proposing answer written from the plans of this run.
+    answer_from_the_plans(walk, trip_id)
+
+    # Steps 5 and 6: the proposal, told on chat.
+    ready = opened.then(types.PROPOSAL_READY).fact(types.PROPOSAL_READY)
+
+    # What a test checks.
+    planned = of_trip(trip_id, types.PLAN_REQUESTED)
+    # No second planning round: its requests would be answered before the proposing turn, so
+    # none can still be in flight once the proposal is told.
+    assert sorted(e["partitionkey"] for e in planned) == lanes(trip_id, 1, 2, 3)
+    assert {e["causationid"] for e in planned} == {requested["id"]} == {created["causationid"]}
+    # One proposal, every option's dates lining up and each total the sum of its picks.
+    assert ready["data"]["proposal_reference"] == f"{ref}-1"
+    options = ready["data"]["itineraries"]
+    for each in options:
+        picks = {p["item"]: p for p in each["picks"]}
+        stay_pick = picks[3]["offered"]
+        assert stay_pick["check_in"] == min(walk.asked, departs(picks[2])).isoformat()
+        assert stay_pick["check_out"] == walk.home.isoformat()
+        total = sum(Decimal(p["fare"]["total"]["amount"]) for p in each["picks"])
+        assert Decimal(each["total"]["amount"]) == total
+    # The proposal told on chat, read through the chat channel.
+    stored = {m["seq"]: m for m in anna.messages(last=100)}
+    told_seq = told(ready)["data"]["seq"]
+    assert stored[told_seq]["kind"] == "record"
+    assert f"{ref}-1" in stored[told_seq]["text"]
+    check_the_proposal_as_scripted(walk, trip_id, created, planned, options)
+
+
+@scripted_only
+def answer_from_the_plans(walk: Walk5, trip_id: int) -> None:
+    """Anna's flights are held; David's flights and the stay are planned, and the proposing
+    answer is written from their plans and loaded before the proposing turn asks."""
     waited(lambda: holding(PLANNER, TRANSLATE_FLIGHTS, AISLE) or None, "Anna's flights held")
     seen = time.monotonic()
     davids, stay = plan_of(trip_id, 2), plan_of(trip_id, 3)
@@ -152,16 +187,16 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     # The hold is a race against the clock: its time used is printed, so a drift shows.
     print(f"the proposing rule loaded {time.monotonic() - seen:.2f} s into the {HELD} s hold")
 
-    # Steps 5 and 6: the proposal, told on chat.
-    ready = opened.then(types.PROPOSAL_READY).fact(types.PROPOSAL_READY)
 
-    # What a test checks.
+@scripted_only
+def check_the_proposal_as_scripted(
+    walk: Walk5, trip_id: int, created: dict, planned: list[dict], options: list[dict]
+) -> None:
+    """The walk as the scripted answers make it: one scoping request, the wishes read and placed
+    on their items, the proposing request on the scripted model's record holding code's two
+    combinations, and the options chosen: one on the dates asked for and within the budget, one
+    on a cheaper day."""
     assert booking_turns() == ["scope", "propose"]  # one scoping request
-    planned = of_trip(trip_id, types.PLAN_REQUESTED)
-    # No second planning round: its requests would be answered before the proposing turn, so
-    # none can still be in flight once the proposal is told.
-    assert sorted(e["partitionkey"] for e in planned) == lanes(trip_id, 1, 2, 3)
-    assert {e["causationid"] for e in planned} == {requested["id"]} == {created["causationid"]}
     assert [(w["words"], w["asked_by"]) for w in created["data"]["wishes"]] == [
         (AISLE, [ANNA]),
         (RIVER, [ANNA, DAVID]),
@@ -178,33 +213,16 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
     assert on_dates != any_day  # a cheaper day than the one asked for
     for code in [*on_dates, *any_day]:
         assert re.search(rf"^    {code}: ", sent, re.M), code  # every fare of both is shown
-    by_code = {code: alternative for code, _, alternative in fares(2, davids)}
+    by_code = {code: alternative for code, _, alternative in fares(2, plan_of(trip_id, 2))}
     (davids_on_dates,) = [c for c in on_dates if c.startswith("2-")]
     (davids_any_day,) = [c for c in any_day if c.startswith("2-")]
     assert departs(by_code[davids_on_dates]) == walk.asked
     assert departs(by_code[davids_any_day]) != walk.asked
-    # One proposal: an option on the dates asked for and one on a cheaper day, the dates of
-    # each lining up, and each total the sum of its picks.
-    assert ready["data"]["proposal_reference"] == f"{ref}-1"
-    options = ready["data"]["itineraries"]
-    days_of_david = []
-    for each in options:
-        picks = {p["item"]: p for p in each["picks"]}
-        david = departs(picks[2])
-        days_of_david.append(david)
-        stay_pick = picks[3]["offered"]
-        assert stay_pick["check_in"] == min(walk.asked, david).isoformat()
-        assert stay_pick["check_out"] == walk.home.isoformat()
-        total = sum(Decimal(p["fare"]["total"]["amount"]) for p in each["picks"])
-        assert Decimal(each["total"]["amount"]) == total
+    # An option on the dates asked for and one on a cheaper day.
+    days_of_david = [departs({p["item"]: p for p in each["picks"]}[2]) for each in options]
     assert days_of_david[0] == walk.asked and days_of_david[1] in (walk.earlier, walk.later)
     totals = [Decimal(each["total"]["amount"]) for each in options]
     assert totals[1] < totals[0]  # a cheaper day
     # The premise on the plans of this run: the option on the dates asked for within the budget.
     assert totals[0] <= Walk5.BUDGET, totals
-    # The proposal told on chat, read through the chat channel.
-    stored = {m["seq"]: m for m in anna.messages(last=100)}
-    told_seq = told(ready)["data"]["seq"]
-    assert stored[told_seq]["kind"] == "record"
-    assert f"{ref}-1" in stored[told_seq]["text"]
     assert unanswered() == []

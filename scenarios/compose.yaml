@@ -1,30 +1,21 @@
-# The application gate: the walks of design 07 on the latest chapter's stack, with a scripted
-# model in the place of every model, for `./test.sh`. It reads no `.env`, needs no key, and
-# publishes no host port. It is a Compose project of its own, so a run neither adopts nor removes
-# the containers and the database of a demo stack.
+# The application gate: the walks of design 07 on the latest chapter's stack. This file holds
+# what both of the gate's models share; the model is one file more, chosen by `test.sh`:
+# compose.scripted.yaml for a scripted model in the place of every model (`./test.sh`), or
+# compose.real.yaml for the models of the repository's .env (`./test.sh --real`). It publishes
+# no host port, and it is a Compose project of its own, so a run neither adopts nor removes the
+# containers and the database of a demo stack.
 #
 # Each component is extended from the latest chapter's compose.yaml, so the gate certifies the
-# stack run by the reader. The three agents differ in their model settings alone: each asks the
-# scripted model under a name of its own, and waits for it in place of a local model. The audit
-# record is written to a volume of the project, read by the tests.
+# stack run by the reader, and the three agents keep the chapter's model settings until the
+# scripted model's file replaces them. The audit record is written to a volume of the project,
+# read by the tests.
 name: scenarios
 
 include:
   - ../compose/kafka.yaml
   - ../compose/postgres.yaml
 
-x-scripted-model: &scripted-model
-  OPENAI_API_BASE: http://scripted-llm:8000/v1
-  OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
-
 services:
-  # In the model provider's place: it answers each component from the rules loaded by a test.
-  scripted-llm:
-    restart: on-failure  # a process that ends with a failure is started again
-    build:
-      context: ..
-      dockerfile: components/scripted_llm_sim/Dockerfile
-
   booking-agent-prepare:
     extends:
       file: ../chapters/ch04/compose.yaml
@@ -34,39 +25,11 @@ services:
     extends:
       file: ../chapters/ch04/compose.yaml
       service: booking-agent
-    environment:
-      <<: *scripted-model
-      LLM_MODEL: openai/booking-agent
-      BOOKING_MODEL: ""  # the agent's own model setting, read before LLM_MODEL, stays unset
-    env_file: !reset []  # nothing of the reader's .env
-    depends_on: !override
-      kafka:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      booking-agent-prepare:
-        condition: service_completed_successfully
-      scripted-llm:
-        condition: service_healthy
 
   planner:
     extends:
       file: ../chapters/ch04/compose.yaml
       service: planner
-    environment:
-      <<: *scripted-model
-      LLM_MODEL: openai/planner
-      PLANNER_MODEL: ""
-    env_file: !reset []
-    depends_on: !override
-      kafka:
-        condition: service_healthy
-      airline-reservation-system:
-        condition: service_healthy
-      hotel-reservation-system:
-        condition: service_healthy
-      scripted-llm:
-        condition: service_healthy
 
   airline-reservation-system:
     extends:
@@ -92,22 +55,6 @@ services:
     extends:
       file: ../chapters/ch04/compose.yaml
       service: front-desk
-    environment:
-      <<: *scripted-model
-      LLM_MODEL: openai/front-desk
-      FRONT_DESK_MODEL: ""
-    env_file: !reset []
-    depends_on: !override
-      kafka:
-        condition: service_healthy
-      postgres:
-        condition: service_healthy
-      front-desk-prepare:
-        condition: service_completed_successfully
-      trips-view:
-        condition: service_healthy
-      scripted-llm:
-        condition: service_healthy
 
   chat-channel:
     extends:
@@ -124,7 +71,8 @@ services:
 
   # The tests, standing in for the customer at the chat channel's routes. Behind a profile, so
   # `up` leaves them out and `test.sh` runs them one phase at a time. The chapter's compose file
-  # is mounted for the gate's own compose tests, which compare the two.
+  # is mounted for the gate's own compose tests, which compare the two. The scripted model's
+  # file adds its address; without it, the tests know that a real model answers.
   tests:
     profiles: [tests]
     build:
@@ -133,7 +81,6 @@ services:
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
-      SCRIPTED_LLM_URL: http://scripted-llm:8000
       CHAT_CHANNEL_URL: http://chat-channel:8000
       TRIPS_VIEW_URL: http://trips-view:8000
       AUDIT_LOG: /data/audit.log

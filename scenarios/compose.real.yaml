@@ -1,0 +1,7 @@
+# The gate's model for `./test.sh --real`: the models of the repository's .env, added to
+# compose.yaml. The three agents are the chapter's as they stand, their settings read from .env;
+# this file adds the local models of compose/ollama.yaml, enabled by the same .env switches as
+# in the chapter, for the agents' waits on them. Kafka keeps its default count of partitions.
+include:
+  - path: ../compose/ollama.yaml
+    env_file: ../.env

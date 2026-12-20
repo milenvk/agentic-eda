@@ -206,7 +206,7 @@ ANNAS_TRIP = {
     "written_by": 1,
 }
 ANNAS_WISHES = [wish("w1", "A hotel near the river", [1], [2])]
-TRAVELLERS_TRIP = {
+TWO_PARTIES_TRIP = {
     "parties": [party(1, "Anna"), party(2, "David Chen")],
     "items": [
         flights(1, [1], journey("NYC", "LIS", FIRST), journey("LIS", "NYC", FIRST + 8 * DAY)),
@@ -221,7 +221,7 @@ TRAVELLERS_TRIP = {
     "budgets": [budget("8000.00")],
     "written_by": 1,
 }
-TRAVELLERS_WISHES = [
+TWO_PARTIES_WISHES = [
     wish("w1", "An aisle seat on Anna's flights", [1], [1]),
     wish("w2", "A hotel with a view of the river", [1, 2], [3]),
 ]
@@ -238,7 +238,7 @@ def act_1(run: Run, requested: dict = ANNAS_TRIP, wishes=ANNAS_WISHES, rank: int
 
 
 def act_2(run: Run) -> dict:
-    trip = run.new_trip(TRAVELLERS_TRIP, TRAVELLERS_WISHES)
+    trip = run.new_trip(TWO_PARTIES_TRIP, TWO_PARTIES_WISHES)
     run.proposal(trip)
     return trip
 
@@ -406,10 +406,10 @@ def test_a_live_models_reading_passes_in_the_real_mode_and_is_found_out_on_the_s
 
 def test_another_party_or_item_on_the_scripted_model_is_found_out():
     run = Run()
-    requested = {**TRAVELLERS_TRIP, "parties": [party(1, "Anna"), party(2, "David")]}
-    requested["items"] = [*TRAVELLERS_TRIP["items"][:1], *TRAVELLERS_TRIP["items"][2:]]
+    requested = {**TWO_PARTIES_TRIP, "parties": [party(1, "Anna"), party(2, "David")]}
+    requested["items"] = [*TWO_PARTIES_TRIP["items"][:1], *TWO_PARTIES_TRIP["items"][2:]]
     act_1(run)
-    trip = run.new_trip(requested, TRAVELLERS_WISHES)
+    trip = run.new_trip(requested, TWO_PARTIES_WISHES)
     run.proposal(trip)
     found = findings(2, run.records(), FIRST)
     assert found[0] == (

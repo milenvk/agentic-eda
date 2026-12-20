@@ -8,6 +8,7 @@ which one; she names the first, the option is restated, and her "yes" passes it 
 proposal's options name the first fare of the first alternative of each item's plan, then of the
 second, so each plan needs two alternatives or more, a premise read on the trips of 104 days by
 `test_the_walks_amounts.py`; the second proposal names the first alternatives' fares again.
+On a real model, the checks of the scripted answers are passed over (`scripted_only`).
 """
 
 import pytest
@@ -30,6 +31,7 @@ from gate_support.scripted import (
     replies,
     script,
     scoping,
+    scripted_only,
     unanswered,
     wish,
 )
@@ -86,20 +88,15 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     )
     changed = exchange(anna, CHANGE, types.PROPOSAL_READY)
     (change,) = events(types.TRIP_CHANGE_REQUESTED, correlationid=changed.posted)
-    # The change as sent: Anna's new words as said, no wish withdrawn, written by her party.
-    sent = change["data"]
-    assert (sent["preferences"], sent["withdrawn_wishes"], sent["written_by"]) == (CHANGE, [], ANNA)
     (trip_changed,) = of_trip(trip_id, types.TRIP_CHANGED)
     assert trip_changed["data"]["requirements_revision"] == 2
-    replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
-    assert [e["partitionkey"] for e in replanned] == lanes(trip_id, 1)
     assert changed.fact(types.PROPOSAL_READY)["data"]["proposal_reference"] == f"{ref}-2"
+    check_the_change_as_scripted(trip_id, change)
 
     # Step 11: the trip read from TripsView in the turn, with no event.
     also([on_message(STILL_VALID, "get_trip", trip_reference=ref)])
     exchange(anna, STILL_VALID)
-    (read,) = [r for r in answered(FRONT_DESK) if '"requirements_revision"' in r["last_message"]]
-    assert f"{ref}-1" in read["last_message"] and f"{ref}-2" in read["last_message"]
+    check_the_read_as_scripted(ref)
 
     # Step 12: two proposals are live and none is named, so the model asks, and nothing is sent.
     asked = f"Which proposal do you mean, {ref}-1 or {ref}-2?"
@@ -173,7 +170,31 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
     assert all(stored[seq] == frame for seq, frame in frames.items())
     assert not any("event" in key for entry in stored.values() for key in entry)
     assert not any("event" in str(frame) for frame in frames.values())
-    # The lists of wishes as read, from the audit record.
+    check_the_wishes_and_the_turns_as_scripted(created, trip_changed)
+
+
+@scripted_only
+def check_the_change_as_scripted(trip_id: int, change: dict) -> None:
+    """Step 10 as the scripted answers make it: the change as sent, Anna's new words as said, no
+    wish withdrawn, written by her party; the merged wish applied to the flights alone, planned
+    again."""
+    sent = change["data"]
+    assert (sent["preferences"], sent["withdrawn_wishes"], sent["written_by"]) == (CHANGE, [], ANNA)
+    replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
+    assert [e["partitionkey"] for e in replanned] == lanes(trip_id, 1)
+
+
+@scripted_only
+def check_the_read_as_scripted(ref: str) -> None:
+    """Step 11 on the scripted model's record: the trip read in the turn names both proposals."""
+    (read,) = [r for r in answered(FRONT_DESK) if '"requirements_revision"' in r["last_message"]]
+    assert f"{ref}-1" in read["last_message"] and f"{ref}-2" in read["last_message"]
+
+
+@scripted_only
+def check_the_wishes_and_the_turns_as_scripted(created: dict, trip_changed: dict) -> None:
+    """The lists of wishes as the scripted turns read them, from the audit record, and Booking's
+    model turns, one request a turn, with an answer for every request."""
     assert [(w["id"], w["asked_by"], w["words"]) for w in created["data"]["wishes"]] == [
         ("w1", [ANNA], "A hotel near the river")
     ]
@@ -181,7 +202,6 @@ def test_one_trip_in_one_chat_from_the_first_message_to_the_approval(anna):
         ("w1", "A hotel near the river"),
         ("w2", "A morning flight out"),
     ]
-    # Booking's model turns, one request a turn, and an answer for every request.
     assert booking_turns() == ["scope", "propose", "merge", "propose"]
     assert unanswered() == []
 

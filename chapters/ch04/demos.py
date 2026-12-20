@@ -36,6 +36,7 @@ from gate_support.scripted import (
     BOOKING,
     FRONT_DESK,
     PROPOSING,
+    answering,
     calls,
     on_message,
     option,
@@ -585,7 +586,7 @@ def read_records() -> Records:
     model, its record of requests."""
     store = os.environ["STATE_STORE_URL"]
     rows = {c: [state for state, _ in read_messages(store, c)] for c in (ANNA_ID, DAVID_ID)}
-    requests = record() if os.environ.get("SCRIPTED_LLM_URL") else None
+    requests = record() if answering() else None
     return Records(audit=read_audit(os.environ["AUDIT_LOG"]) or [], rows=rows, requests=requests)
 
 
@@ -600,7 +601,7 @@ def check(act: int) -> int:
     if found:
         print(f"Act {act} did not end as the README says:", *found, sep="\n  ", flush=True)
         return 1
-    mode = "on the scripted model" if os.environ.get("SCRIPTED_LLM_URL") else "on the .env model"
+    mode = "on the scripted model" if answering() else "on the .env model"
     print(f"Act {act} ended as the README says ({mode}).", flush=True)
     return 0
 

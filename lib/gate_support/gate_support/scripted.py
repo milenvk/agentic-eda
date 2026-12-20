@@ -22,11 +22,17 @@ request answered or refused. Each rule matches the request of one component by t
 The answers are composed from the content of each request, never from the fare codes of a day:
 where a proposing answer needs codes, the walk reads them from the plans of its own run before
 the turn asks, and loads the rule then.
+
+A run on a real model sets no `SCRIPTED_LLM_URL`, or sets it empty: loading rules then does
+nothing, and the steps and checks resting on the scripted model's answers or its record of
+requests are passed over (`scripted_only`).
 """
 
+import functools
 import json
 import os
 import urllib.request
+from collections.abc import Callable
 
 
 FRONT_DESK, BOOKING, PLANNER = "front-desk", "booking-agent", "planner"
@@ -44,7 +50,28 @@ def calls(model: str, tool: str, arguments: dict, **rule) -> dict:
     return {"model": model, "answer": {"tool_calls": [call]}, **rule}
 
 
+def answering() -> bool:
+    """Whether a scripted model answers in this run: its address, `SCRIPTED_LLM_URL`, is set."""
+    return bool(os.environ.get("SCRIPTED_LLM_URL"))
+
+
+def scripted_only[**P, T](steps: Callable[P, T]) -> Callable[P, T | None]:
+    """Steps or checks resting on the scripted model's answers or on its record of requests: run
+    where a scripted model answers, and passed over on a real model, with a line naming them."""
+
+    @functools.wraps(steps)
+    def run(*args: P.args, **kwargs: P.kwargs) -> T | None:
+        if answering():
+            return steps(*args, **kwargs)
+        print(f"passed over on a real model: {steps.__name__}")
+        return None
+
+    return run
+
+
 def scripted(method: str, path: str, body=None) -> dict:
+    if not answering():
+        raise RuntimeError("no scripted model answers in this run: SCRIPTED_LLM_URL is unset")
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(
         os.environ["SCRIPTED_LLM_URL"] + path,
@@ -57,16 +84,18 @@ def scripted(method: str, path: str, body=None) -> dict:
 
 
 def script(rules: list[dict]) -> None:
-    """Start a scenario: these rules and an empty record."""
-    scripted("PUT", "/rules", rules)
+    """Start a scenario: these rules and an empty record. Nothing on a real model."""
+    if answering():
+        scripted("PUT", "/rules", rules)
 
 
 def also(rules: list[dict], ahead: list[dict] = ()) -> None:
     """Add rules once their answers can be written, ahead of the ones loaded. The Front Desk's
     reply rules are added again in front of them, so they stand first (`replies`), behind the
     rules `ahead` alone: those of a turn reading a trip before changing it, each fitting that
-    turn alone (`read_then_change`)."""
-    scripted("POST", "/rules", [*ahead, *replies(), *rules])
+    turn alone (`read_then_change`). Nothing on a real model."""
+    if answering():
+        scripted("POST", "/rules", [*ahead, *replies(), *rules])
 
 
 def record() -> dict:

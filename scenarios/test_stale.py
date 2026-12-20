@@ -5,7 +5,8 @@ read by the Front Desk from `TripsView` stays the same for both of her changes, 
 again once both are sent. The first change is accepted, as `booking.TripChanged`; the second,
 composed from a revision no longer in force, is refused with `booking.TripActionRefused` naming
 the revision in force, and Anna is told. The requirements in force hold the first change and
-nothing of the second (the first case of "No lost update", design 06).
+nothing of the second (the first case of "No lost update", design 06). On a real model, the
+check of the scripted model's record is passed over (`scripted_only`).
 """
 
 import json
@@ -14,7 +15,7 @@ from pathlib import Path
 
 import pytest
 from conftest import ANNA_ID
-from records import exchange, messages_of, of_trip, one, told, trip_read
+from records import every_request_answered, exchange, messages_of, of_trip, one, told, trip_read
 from trips import FIRST, Lisbon, opened
 from walks import budget, replaced
 
@@ -27,7 +28,6 @@ from gate_support.scripted import (
     read_then_change,
     replies,
     script,
-    unanswered,
 )
 from travel_agency import event_types as types
 from travel_agency.reference import trip_reference
@@ -116,4 +116,4 @@ def test_the_second_change_is_refused_and_anna_is_told(anna):
     assert read["requirements_revision"] == 2
     (in_force,) = read["budgets"]
     assert Decimal(in_force["at_most"]["amount"]["amount"]) == FIRST_CHANGE
-    assert unanswered() == []
+    every_request_answered()

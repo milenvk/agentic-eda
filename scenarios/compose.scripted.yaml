@@ -1,0 +1,72 @@
+# The gate's model for `./test.sh`: a scripted model in the place of every model, added to
+# compose.yaml. It reads no `.env` and needs no key, so every run reads the same answers.
+#
+# The three agents differ from the chapter's in their model settings alone: each asks the
+# scripted model under a name of its own, and waits for it in place of a local model. The tests
+# are given its address, for the rules of each scenario and its record of requests.
+
+x-scripted-model: &scripted-model
+  OPENAI_API_BASE: http://scripted-llm:8000/v1
+  OPENAI_API_KEY: scripted  # the client insists on a key; the simulator reads none
+
+services:
+  # In the model provider's place: it answers each component from the rules loaded by a test.
+  scripted-llm:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ..
+      dockerfile: components/scripted_llm_sim/Dockerfile
+
+  booking-agent:
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/booking-agent
+      BOOKING_MODEL: ""  # the agent's own model setting, read before LLM_MODEL, stays unset
+    env_file: !reset []  # nothing of the reader's .env
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      booking-agent-prepare:
+        condition: service_completed_successfully
+      scripted-llm:
+        condition: service_healthy
+
+  planner:
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/planner
+      PLANNER_MODEL: ""
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      airline-reservation-system:
+        condition: service_healthy
+      hotel-reservation-system:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  front-desk:
+    environment:
+      <<: *scripted-model
+      LLM_MODEL: openai/front-desk
+      FRONT_DESK_MODEL: ""
+    env_file: !reset []
+    depends_on: !override
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+      trips-view:
+        condition: service_healthy
+      scripted-llm:
+        condition: service_healthy
+
+  tests:
+    environment:
+      SCRIPTED_LLM_URL: http://scripted-llm:8000

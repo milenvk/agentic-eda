@@ -237,7 +237,7 @@ async def read_history(bootstrap_servers: str) -> History:
 
 def model_record() -> dict | None:
     """The scripted model's record of requests, where the demo runs on it; None with `--real`."""
-    if not os.environ.get("SCRIPTED_LLM_URL"):
+    if not scripted.answering():
         return None
     return scripted.record()
 

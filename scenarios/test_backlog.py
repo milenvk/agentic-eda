@@ -9,7 +9,8 @@ nothing, and the choice awaits. Anna's 25 messages are answered by one turn in o
 request holding all of them.
 
 The scripted rules are loaded while the Front Desk is stopped, since it answers the backlog as
-soon as it runs.
+soon as it runs. On a real model, the checks of the scripted answers and of the scripted model's
+record are passed over (`scripted_only`).
 """
 
 import json
@@ -31,6 +32,7 @@ from gate_support.scripted import (
     replies,
     says,
     script,
+    scripted_only,
     turns_of,
     unanswered,
 )
@@ -126,15 +128,23 @@ def test_take_option_2_and_yes_published_before_the_start_get_one_turn_and_one_r
     assert {e["correlationid"] for e in events(sent, causationid=received["id"])} == {
         posted["chosen"]
     }
-    (first,) = turns_of(YES)
-    assert chosen(ref) in str(first["messages"]) and len(turns_of(chosen(ref))) == 0
     # The choice set in the turn waits for the next message: the yes of the same turn confirms
     # nothing, and nothing is sent; the choice awaits.
     assert of_trip(trip["trip_id"], types.OPTION_SELECTION_REQUESTED) == []
+    assert stored[seqs[2]]["record_type"] == "choice_awaiting"
+    check_the_turn_as_scripted(ref, stored[seqs[3]])
+
+
+@scripted_only
+def check_the_turn_as_scripted(ref: str, words_row: dict) -> None:
+    """The one turn on the scripted model's record, opened by the yes, the later message, with
+    the choice before it; confirm_selection's answer naming the choice awaiting; and the turn's
+    words as scripted."""
+    (first,) = turns_of(YES)
+    assert chosen(ref) in str(first["messages"]) and len(turns_of(chosen(ref))) == 0
     (why,) = [r for r in answered(FRONT_DESK) if PROPOSED in r["last_message"]]
     assert f'"awaiting":{{"proposal":"{ref}-1","rank":2}}' in why["last_message"]
-    assert stored[seqs[3]]["content"] == NOT_CONFIRMED
-    assert stored[seqs[2]]["record_type"] == "choice_awaiting"
+    assert words_row["content"] == NOT_CONFIRMED
     assert unanswered() == []
 
 
@@ -154,11 +164,17 @@ def test_25_messages_stored_before_the_start_get_one_turn_and_one_reply(anna):
     assert reply["data"]["seq"] > seqs[-1]
     for each in posted:
         assert len(receipts(each)) == 1
-    # The one turn's request holds every message of the backlog, the last one last.
-    (first,) = turns_of(note(NOTES))
-    held = [str(m.get("content")) for m in first["messages"] if m.get("role") == "user"]
-    assert held[-NOTES:] == [note(n) for n in range(1, NOTES + 1)]
     stored = {m["seq"]: m for m, _ in messages_of(ANNA_ID)}
     assert [stored[seq]["content"] for seq in seqs] == [note(n) for n in range(1, NOTES + 1)]
     assert stored[reply["data"]["seq"]]["answers"] == seqs
+    check_the_backlogs_request_as_scripted()
+
+
+@scripted_only
+def check_the_backlogs_request_as_scripted() -> None:
+    """The one turn's request on the scripted model's record holds every message of the backlog,
+    the last one last."""
+    (first,) = turns_of(note(NOTES))
+    held = [str(m.get("content")) for m in first["messages"] if m.get("role") == "user"]
+    assert held[-NOTES:] == [note(n) for n in range(1, NOTES + 1)]
     assert unanswered() == []

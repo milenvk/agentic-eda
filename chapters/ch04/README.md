@@ -658,7 +658,7 @@ write the audit record to another directory, set `AUDIT_DIR` in the shell before
 each act ends as described: it reads the audit record, the entries stored by the Front Desk,
 and the scripted model's record of requests, not the stream. A scripted model takes the place
 of every model, the customer's of Acts 1 and 2 among them, so the script needs no `.env` and no
-key, and every run has the same outcome: Anna's trip and choice, the travellers' trip, and
+key, and every run has the same outcome: Anna's trip and choice, Anna and David's trip, and
 every answer of the agency follow the rules loaded before each act. The script runs as a
 Compose project of its own, `ch04-demos`, with no host port, so a demo started by hand keeps
 running beside it. Its audit record is written to a temporary directory, never to `data/`, and

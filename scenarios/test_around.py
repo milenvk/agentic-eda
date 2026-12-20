@@ -15,6 +15,11 @@ for a delivery repeated under one id, a trip opened by a script, and the answers
 `DestinationInspirationAgent` and `SupportAdapter`, since neither component is built yet
 (`port.py`). An absence of the Front Desk's is asserted once a later message of the same
 customer is answered; an absence of Booking's, once the workflow's last fact is told.
+
+On a real model, three tests rest on the scripted model from their first step and are skipped
+(`on_the_scripted_model`): a request held while a row is read, a "yes" sent while a request is
+held, and a suggestion named by the proposing turn. In the others, the checks of the scripted
+answers and of the scripted model's record are passed over (`scripted_only`).
 """
 
 import json
@@ -22,12 +27,14 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from conftest import ANNA_ID, DAVID_ID
+from conftest import ANNA_ID, DAVID_ID, on_the_scripted_model
 from port import generated, publish, publish_again
 from records import (
     EVERY,
+    answered_by_one_turn,
     audit_record,
     events,
+    every_request_answered,
     exchange,
     handled,
     lanes,
@@ -59,6 +66,7 @@ from gate_support.scripted import (
     script,
     scoping,
     scripted,
+    scripted_only,
     turns_of,
     unanswered,
     wish,
@@ -90,6 +98,7 @@ def stored_with(customer_id: int, correlation_id: str) -> list[dict]:
     return [m for m, _ in messages_of(customer_id) if m["correlation_id"] == correlation_id]
 
 
+@on_the_scripted_model
 def test_a_message_is_stored_while_the_model_holds_its_turns_first_request(anna):
     text = "Hello, could you tell me how choosing an option works?"
     script(replies() + [{**on_message(text, reply=REPLY), "delay_seconds": HELD}])
@@ -108,6 +117,7 @@ def test_a_message_is_stored_while_the_model_holds_its_turns_first_request(anna)
     assert len(turns_of(text)) == 1
 
 
+@on_the_scripted_model
 def test_a_yes_sent_while_the_option_is_restated_passes_nothing_on(anna):
     trip = Lisbon("Anna", week=1)
     script(replies() + planner())
@@ -182,7 +192,7 @@ def test_a_message_published_twice_under_one_id_is_stored_once(anna):
     inbound = [m["content"] for m in stored_with(ANNA_ID, id) if m["direction"] == "inbound"]
     assert inbound == [text]
     assert len(receipts(id)) == 1
-    assert len(turns_of(text)) == 1
+    answered_by_one_turn(text)
 
 
 def test_a_stored_message_delivered_again_runs_no_second_turn(anna):
@@ -193,7 +203,7 @@ def test_a_stored_message_delivered_again_runs_no_second_turn(anna):
     later(anna, "Thanks, that answers it.")
 
     assert len([e for e in audit_record() if e["id"] == asked.received["id"]]) == 2
-    assert len(turns_of(text)) == 1  # one turn on the scripted model's log
+    answered_by_one_turn(text)
     assert len(events(types.CHAT_FRONT_DESK_SENT, causationid=asked.received["id"])) == 1
 
 
@@ -213,7 +223,13 @@ def test_a_trip_opened_by_a_script_is_told_to_nobody(anna):
     for fact in (created, ready):
         assert events(types.CHAT_FRONT_DESK_SENT, causationid=fact["id"]) == []
     assert stored_with(ANNA_ID, id) == []
-    assert booking_turns() == ["propose"]  # no words, so no scoping turn
+    check_the_proposing_turn_alone_as_scripted()
+
+
+@scripted_only
+def check_the_proposing_turn_alone_as_scripted() -> None:
+    """Booking's one model turn, the proposing one: no words, so no scoping turn."""
+    assert booking_turns() == ["propose"]
     assert unanswered() == []
 
 
@@ -244,15 +260,20 @@ def test_a_selection_naming_another_customers_proposal_sends_nothing(anna, david
     assert of_trip(trip_id, types.OPTION_SELECTION_REQUESTED) == []
     for workflow in (asked, confirmed):
         assert events(types.OPTION_SELECTION_REQUESTED, correlationid=workflow.posted) == []
+    check_the_refusals_as_scripted(ref, asked.reply, confirmed.reply)
+
+
+@scripted_only
+def check_the_refusals_as_scripted(ref: str, *replies_told: dict) -> None:
+    """The tools' answers on the scripted model's record name the proposal as not David's and no
+    choice awaiting, and David's replies are the model's scripted words, not a restatement."""
     (why,) = [
         r for r in answered(FRONT_DESK) if "No proposal of this customer" in r["last_message"]
     ]
     assert f"{ref}-1" in why["last_message"]
     assert len([r for r in answered(FRONT_DESK) if NO_SELECTION in r["last_message"]]) == 1
-    # David's replies are the model's, not a restatement.
     stored = {m["seq"]: m["content"] for m, _ in messages_of(DAVID_ID)}
-    assert stored[asked.reply["data"]["seq"]] == NOT_YOURS
-    assert stored[confirmed.reply["data"]["seq"]] == NOTHING_AWAITS
+    assert [stored[each["data"]["seq"]] for each in replies_told] == [NOT_YOURS, NOTHING_AWAITS]
     assert unanswered() == []
 
 
@@ -315,7 +336,7 @@ def test_an_inspiration_and_a_support_request_are_answered_and_told(david):
     assert "Cape Cod" in stored[told(ideas_told)["data"]["seq"]]
     assert resolution in stored[told(support_told)["data"]["seq"]]
     later(david, "Thank you for both answers.")
-    assert unanswered() == []
+    every_request_answered()
 
 
 def test_the_only_stay_removed_with_the_budget_for_the_stays(anna):
@@ -353,8 +374,13 @@ def test_the_only_stay_removed_with_the_budget_for_the_stays(anna):
     # told by now.
     assert of_trip(trip_id, types.TRIP_ACTION_REFUSED) == []
     assert trip_read(ANNA_ID, trip_id)["budgets"] == []
-    # The tool's answer names the stay and the budget among the parts removed, each part shown
-    # first by the key of its kind.
+    check_the_parts_removed_as_scripted()
+
+
+@scripted_only
+def check_the_parts_removed_as_scripted() -> None:
+    """The tool's answer on the scripted model's record names the stay and the budget among the
+    parts removed, each part shown first by the key of its kind."""
     staged = [r["last_message"] for r in answered(FRONT_DESK) if '"sent_to"' in r["last_message"]]
     (passed,) = [a for a in map(json.loads, staged) if a["request"] == "trip_change"]
     named = [next(iter(part.items())) for part in passed["content"]["removed"]]
@@ -365,6 +391,7 @@ def test_the_only_stay_removed_with_the_budget_for_the_stays(anna):
 RIVER, MORNING = "A hotel near the river", "A morning flight out"
 
 
+@on_the_scripted_model
 def test_a_suggestion_leaving_a_wish_out_is_taken(anna):
     words = "A hotel near the river would be lovely, and a morning flight out."
     trip = Lisbon("Anna", week=5, wishes=words)
@@ -449,24 +476,38 @@ def test_a_party_leaving_a_trip_of_two_asks_no_model_of_booking_before_its_plans
             written_by="Anna",
         ),
     )
-    turns = booking_turns()
+    turns = booking_turns_so_far()
     left = exchange(anna, leaving, types.PROPOSAL_READY)
 
     (change,) = events(types.TRIP_CHANGE_REQUESTED, correlationid=left.posted)
-    assert (change["data"]["preferences"], change["data"]["withdrawn_wishes"]) == ("", [])
     # The stay held a room each, and left with Anna alone it holds one.
     assert rooms_of(created["data"]["requirements"]) == {1: None, 2: None, 3: 2}
     assert rooms_of(change["data"]["requirements"]) == {1: None, 3: 1}
     (changed,) = of_trip(trip_id, types.TRIP_CHANGED)
     assert changed["causationid"] == change["id"]
-    # Code took David off the list: his own wish is dropped, the shared one is Anna's alone.
+    assert of_trip(trip_id, types.TRIP_ACTION_REFUSED) == []  # the proposal is told by now
+    check_the_party_left_as_scripted(trip_id, change, changed, turns)
+
+
+@scripted_only
+def booking_turns_so_far() -> list[str]:
+    """Booking's model turns on the scripted model's record so far."""
+    return booking_turns()
+
+
+@scripted_only
+def check_the_party_left_as_scripted(
+    trip_id: int, change: dict, changed: dict, turns: list[str]
+) -> None:
+    """The change as the scripted answers make it, with no words and no wish withdrawn; code took
+    David off the scripted list of wishes, his own wish dropped and the shared one Anna's alone;
+    and no model request of Booking before its plan requests: the one request after the change
+    is the proposing turn, on the plans of the stay planned again."""
+    assert (change["data"]["preferences"], change["data"]["withdrawn_wishes"]) == ("", [])
     assert [(w["id"], w["asked_by"]) for w in changed["data"]["wishes"]] == [
         ("w2", [ANNA]),
         ("w3", [ANNA]),
     ]
-    assert of_trip(trip_id, types.TRIP_ACTION_REFUSED) == []  # the proposal is told by now
-    # No model request of Booking before its plan requests: the one request after the change is
-    # the proposing turn, on the plans of the stay planned again.
     assert booking_turns() == [*turns, "propose"]
     replanned = of_trip(trip_id, types.PLAN_REQUESTED, caused_by=change)
     assert [e["partitionkey"] for e in replanned] == lanes(trip_id, 3)
@@ -486,4 +527,11 @@ def test_a_reply_reaches_the_socket_as_its_row_holds_it(david):
                 frames[frame["seq"]] = frame["text"]
     (row,) = [m for m, _ in messages_of(DAVID_ID) if m["seq"] == seq]
     assert row["direction"] == "outbound"
-    assert frames[seq] == row["content"] == "Yes, this chat is connected."
+    assert frames[seq] == row["content"]
+    check_the_words_as_scripted(row)
+
+
+@scripted_only
+def check_the_words_as_scripted(row: dict) -> None:
+    """The reply's row holds the scripted words."""
+    assert row["content"] == "Yes, this chat is connected."

@@ -12,7 +12,8 @@ and the Booking agent proposes, with no rejection and no question.
 
 The tour stays within one continent after its first flight, and every route of it is flown on
 every day by the airline simulator, so each item's plan holds an alternative, and the proposal
-names the first fare of each.
+names the first fare of each. On a real model, the checks of the scripted model's record are
+passed over (`scripted_only`).
 """
 
 import json
@@ -36,6 +37,7 @@ from gate_support.scripted import (
     presenting,
     replies,
     script,
+    scripted_only,
     unanswered,
 )
 from travel_agency import event_types as types
@@ -145,14 +147,8 @@ def test_nine_flights_in_one_call_are_split_by_the_tool_into_two_planned_items(a
     )
 
     opened = exchange(anna, tour.request, types.TRIP_CREATED)
+    check_the_call_as_scripted(tour)
 
-    # The turn's one call, staged as a new trip, its answer telling the split: items 1 and 2,
-    # written from one group past the limit.
-    ((arguments, answer),) = calls_of_the_turn(turn_of(tour.request))
-    assert len(arguments["journeys"]) == len(every) and "bought_together" not in arguments
-    assert (answer.get("cause"), answer.get("staged")) == (None, "new")
-    split = [{"items": [1, 2], "most_journeys": MOST_JOURNEYS}]
-    assert answer["content"]["split_at_limit"] == split
     # One request passed on, holding the two items.
     (requested,) = events(types.TRIP_REQUESTED, correlationid=opened.posted)
     counted = [len(i["wanted"]["journeys"]) for i in requested["data"]["items"]]
@@ -181,5 +177,23 @@ def test_nine_flights_in_one_call_are_split_by_the_tool_into_two_planned_items(a
     assert len(plans) == 2 and all(plan["data"]["alternatives"] for plan in plans)
     assert events(types.TRIP_REQUEST_REJECTED, correlationid=opened.posted) == []
     assert of_trip(trip_id, types.CLARIFICATION_REQUESTED) == []
-    assert booking_turns() == ["propose"]  # no words, so no scoping turn
+    check_the_turns_as_scripted()
+
+
+@scripted_only
+def check_the_call_as_scripted(tour: Tour) -> None:
+    """The turn's one call on the scripted model's record, staged as a new trip, its answer
+    telling the split: items 1 and 2, written from one group past the limit."""
+    ((arguments, answer),) = calls_of_the_turn(turn_of(tour.request))
+    assert len(arguments["journeys"]) == len(tour.journeys())
+    assert "bought_together" not in arguments
+    assert (answer.get("cause"), answer.get("staged")) == (None, "new")
+    split = [{"items": [1, 2], "most_journeys": MOST_JOURNEYS}]
+    assert answer["content"]["split_at_limit"] == split
+
+
+@scripted_only
+def check_the_turns_as_scripted() -> None:
+    """Booking's one model turn, the proposing one: no words, so no scoping turn."""
+    assert booking_turns() == ["propose"]
     assert unanswered() == []

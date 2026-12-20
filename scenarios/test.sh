@@ -1,14 +1,32 @@
 #!/usr/bin/env bash
 # Runs the application gate: the walks of design 07 and the paths around them, on the latest
-# chapter's stack on Kafka and PostgreSQL, with the scripted LLM in the model's place. It needs
-# no .env, no key, and no host port. The stack is a Compose project of its own (scenarios),
-# removed with its volumes however the run ends, so no chapter's stack or data is touched.
+# chapter's stack on Kafka and PostgreSQL.
+#
+#   ./test.sh          every model is a scripted one (compose.scripted.yaml): no .env, no key,
+#                      no cost, and the same outcome on every run
+#   ./test.sh --real   the models of the repository's .env (compose.real.yaml), as in the
+#                      chapter; the checks of the scripted answers and the phases needing the
+#                      scripted model are passed over, and said so
+#
+# It needs no host port. The stack is a Compose project of its own (scenarios), removed with its
+# volumes however the run ends, all but the local models' downloads, so no chapter's stack or
+# data is touched.
 set -euo pipefail
 cd "$(dirname "$0")"
 unset KAFKA_NUM_PARTITIONS  # the gate checks the default count
 
-compose=(docker compose -f compose.yaml)
-components=(booking-agent planner front-desk chat-channel trips-view audit-consumer scripted-llm)
+case "${1:-}" in
+    "") model=compose.scripted.yaml ;;
+    --real) model=compose.real.yaml ;;
+    *) echo "usage: $0 [--real]" >&2; exit 2 ;;
+esac
+project=scenarios
+compose=(docker compose -p "$project" -f compose.yaml -f "$model")
+components=(booking-agent planner front-desk chat-channel trips-view audit-consumer)
+if [ "$model" = compose.scripted.yaml ]; then
+    components+=(scripted-llm)
+fi
+kept=${project}_ollama-models  # the local models' downloads, kept for the next run
 
 finish() {
     status=$?
@@ -16,7 +34,12 @@ finish() {
         echo "== the gate failed; the components' last lines follow"
         "${compose[@]}" logs --no-color --tail 80 "${components[@]}" || true
     fi
-    "${compose[@]}" --profile tests down --volumes --remove-orphans
+    "${compose[@]}" --profile tests down --remove-orphans
+    for volume in $(docker volume ls -q --filter "label=com.docker.compose.project=$project"); do
+        if [ "$volume" != "$kept" ]; then
+            docker volume rm "$volume" > /dev/null
+        fi
+    done
     exit "$status"
 }
 trap finish EXIT
@@ -58,6 +81,16 @@ wait_until_subscribed_again() {
         started=$(docker inspect --format '{{.State.StartedAt}}' "$replica")
         wait_for "$replica" "$2 is subscribed and waiting for events" "$started"
     done
+}
+
+# A phase meaning nothing without the scripted model, such as a model answering nothing: run
+# on the scripted model, and passed over on a real one, with a line saying so.
+scripted_phase() {
+    if [ "$model" = compose.scripted.yaml ]; then
+        phase "$1"
+    else
+        echo "== passed over on a real model: the phase $1 needs the scripted model's answers"
+    fi
 }
 
 # The check that nothing is lost and nothing told twice, at the end of every phase.
@@ -109,7 +142,7 @@ phase stale_settled
 nothing_lost
 
 echo "== A failing model: the message kept, the event delivered again, and answered once a rule answers"
-phase failing
+scripted_phase failing
 nothing_lost
 
 echo "The application gate passed."

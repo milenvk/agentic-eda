@@ -719,7 +719,7 @@ async def read_trips(url: str) -> tuple[list[Row], dict[int, int]]:
 
 
 def read_scripted() -> Scripted | None:
-    if not os.environ.get("SCRIPTED_LLM_URL"):
+    if not scripted.answering():
         return None
     return Scripted(scripted.booking_turns(), [r["model"] for r in scripted.unanswered()])
 

@@ -17,9 +17,9 @@ import json
 import os
 import sys
 import time
-import urllib.request
 from dataclasses import dataclass
 
+from gate_support import scripted
 from gate_support.records import Receptions, in_time_order, read_audit, read_events
 from request_trip import SOURCE as REQUESTER
 from request_trip import TRIP
@@ -111,11 +111,7 @@ async def read_history(bootstrap_servers: str) -> History:
 
 def scripted_requests() -> dict | None:
     """The scripted model's record of requests, where the demo runs on it."""
-    url = os.environ.get("SCRIPTED_LLM_URL")
-    if not url:
-        return None
-    with urllib.request.urlopen(f"{url}/requests") as response:
-        return json.load(response)
+    return scripted.record() if scripted.answering() else None
 
 
 def check(act: int) -> int:
@@ -188,14 +184,8 @@ def script_model() -> int:
             "times": None,  # every request, Act 2's second delivery included
         }
     ]
-    request = urllib.request.Request(
-        f"{os.environ['SCRIPTED_LLM_URL']}/rules",
-        data=json.dumps(rules).encode(),
-        headers={"Content-Type": "application/json"},
-        method="PUT",
-    )
-    with urllib.request.urlopen(request) as response:
-        print(f"The scripted model holds {json.load(response)['rules']} rule(s).", flush=True)
+    scripted.script(rules)
+    print(f"The scripted model holds {len(rules)} rule(s).", flush=True)
     return 0
 
 
