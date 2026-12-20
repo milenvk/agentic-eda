@@ -3463,7 +3463,10 @@ def recorded(path, case_id: str, input_tokens: int, output_tokens: int = 0) -> N
         written.write(
             json.dumps(
                 {
+                    **{key: None for key in front_desk_eval.RUN_KEYS},
+                    "counts": {key: None for key in front_desk_eval.COUNT_KEYS},
                     "case": case_id,
+                    "script": case_id,
                     "run": 1,
                     "label": "earlier",
                     "input_tokens": input_tokens,
@@ -4209,8 +4212,9 @@ def test_the_summary_of_conversations_gives_the_whole_runs_and_the_turns_repeate
         ]
         for turn in turns:
             turn["counts"]["content_parts"] = None
-            turn.update(ended_as=None, answered=[1], requests=1, input_tokens=100,
-                        output_tokens=10, seconds=1.0, slowest_request=1.0, refused_calls=0,
+            turn.update(selection_expected=None, ended_as=None, answered=[1], requests=1,
+                        input_tokens=100, output_tokens=10, seconds=1.0, slowest_request=1.0,
+                        refused_calls=0,
                         contract_errors=0, refusals={}, mended_after=[], split=False,
                         asked_first=False, first=None, staged_early=False, refusal_met=None,
                         at_the_limit=False, unoffered_calls=[], tally={})  # fmt: skip
@@ -4706,27 +4710,127 @@ async def test_a_file_holding_a_record_of_other_texts_is_refused_with_exit_2_bef
     scripted_model, tmp_path, capsys
 ):
     """A records file is resumed by runs of the same texts alone: a record whose three
-    checksums are not the runner's own, a dry run's among them, or naming none, refuses the
-    file before any run, and the command exits with 2."""
+    checksums are not the runner's own, or naming none, refuses the file before any run, and the
+    command exits with 2, naming the record and each text changed with the record's checksum and
+    the runner's own."""
+    scripted.script(says("Hello.", times=None))
     out = tmp_path / "runs.jsonl"
-    await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="scripted", scripted=True)
+    await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof", development=True)
     (record,) = front_desk_eval.records_in(out)
+    texts = dict(zip(front_desk_eval.CHECKSUMS, ("prompt", "tools", "sentences"), strict=True))
     others = [
-        *({**record, key: "0" * 64} for key in front_desk_eval.CHECKSUMS),
-        {k: v for k, v in record.items() if k != "tools_sha256"},
+        *(({**record, key: "0" * 64}, key, "0" * 64) for key in front_desk_eval.CHECKSUMS),
+        ({k: v for k, v in record.items() if k != "tools_sha256"}, "tools_sha256", "none"),
     ]
-    command = ["--scripted", "--cases", "F3,F4", "--runs", "1", "--out", str(out)]
+    command = ["--development", "--label", "proof", "--cases", "F3,F4", "--runs", "1"]
+    command += ["--out", str(out)]
+    sent = len(scripted.requests())
 
-    for other in others:
+    for other, key, recorded in others:
         written = json.dumps(other, ensure_ascii=False, default=str) + "\n"
         out.write_text(written)
 
         assert await front_desk_eval.main(command) == 2
-        assert "checksums" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "F3 run 1" in err
+        assert f"the {texts[key]}: {recorded} recorded, {record[key]} now" in err
+        for unchanged in set(texts.values()) - {texts[key]}:
+            assert f"the {unchanged}:" not in err
         assert out.read_text() == written
+    assert len(scripted.requests()) == sent
     out.write_text(json.dumps(record, ensure_ascii=False, default=str) + "\n")
     assert await front_desk_eval.main(command) == 0
     assert [r["case"] for r in front_desk_eval.records_in(out)] == ["F3", "F4"]
+
+
+async def test_a_dry_run_writes_a_fresh_file_whatever_its_records_were(
+    monkeypatch, tmp_path, capsys
+):
+    """A dry run never resumes: each one plays every run again into a fresh file, a record of
+    other texts in the file among those replaced, so its records are of the tree as it stands.
+    A file holding counted or development records is refused, left as it was."""
+    for name in ("FRONT_DESK_MODEL", "OPENAI_API_BASE", "OPENAI_API_KEY"):
+        monkeypatch.setenv(name, "set by the test")  # the scripted run sets them anew
+    out = tmp_path / "runs.jsonl"
+    command = ["--scripted", "--cases", "F3", "--runs", "1", "--out", str(out)]
+    assert await front_desk_eval.main(command) == 0
+    (record,) = front_desk_eval.records_in(out)
+    stale = {**record, "prompt_sha256": "0" * 64, "counts": {**record["counts"], "action": False}}
+    out.write_text(json.dumps(stale, ensure_ascii=False, default=str) + "\n")
+
+    assert await front_desk_eval.main(command) == 0
+    (again,) = front_desk_eval.records_in(out)
+    assert again["prompt_sha256"] == record["prompt_sha256"]
+    assert again["counts"]["action"] is True
+    for kept in ({"development": True}, {"commit": COMMIT}):
+        written = json.dumps({**record, **kept}, ensure_ascii=False, default=str) + "\n"
+        out.write_text(written)
+        capsys.readouterr()
+
+        assert await front_desk_eval.main(command) == 2
+        assert "never replaced by a dry run" in capsys.readouterr().err
+        assert out.read_text() == written
+
+
+def lacking_a_key(record: dict, key: str) -> dict:
+    """The record lacking the key, in itself and in each of its turns."""
+    turns = [{k: v for k, v in t.items() if k != key} for t in record.get("turns", [])]
+    found = {k: v for k, v in record.items() if k != key}
+    return {**found, "turns": turns} if "turns" in record else found
+
+
+async def test_a_record_of_an_older_format_is_refused_on_resuming_naming_the_keys_missing(
+    scripted_model, tmp_path, capsys
+):
+    """A record lacking a key read by the summary, as a record of an older format does, refuses
+    its file before any run, naming the file, the record and each key missing; the command exits
+    with 2 and the file is left as it was."""
+    scripted.script(says("Hello.", times=None))
+    out = tmp_path / "runs.jsonl"
+    (record,) = await front_desk_eval.evaluate(
+        [by_id("F3")], out, runs=1, label="proof", development=True
+    )
+    texts = {key: record[key] for key in front_desk_eval.CHECKSUMS}
+    conversation = {**a_conversation_record(record), "development": True, **texts}
+    sent = len(scripted.requests())
+    command = ["--development", "--label", "proof", "--cases", "F3,F4", "--runs", "1"]
+    command += ["--out", str(out)]
+
+    for older, missing in (
+        (lacking_a_key(record, "selection_expected"), "lacks selection_expected."),
+        (lacking_a_key(conversation, "selection_expected"), "lacks turns[0].selection_expected."),
+        (
+            {**record, "counts": {k: v for k, v in record["counts"].items() if k != "action"}},
+            "lacks counts.action.",
+        ),
+        (lacking_a_key(record, "case"), "names neither 'case' nor 'conversation'."),
+    ):
+        written = json.dumps(older, ensure_ascii=False, default=str) + "\n"
+        out.write_text(written)
+
+        with pytest.raises(front_desk_eval.Refused) as refused:
+            await front_desk_eval.evaluate(
+                [by_id("F3")], out, runs=1, label="proof", development=True
+            )
+        assert str(out) in str(refused.value) and "another file (--out)" in str(refused.value)
+        assert missing in str(refused.value)
+        assert await front_desk_eval.main(command) == 2
+        assert "older format" in capsys.readouterr().err
+        assert out.read_text() == written
+    assert len(scripted.requests()) == sent
+
+
+async def test_the_summary_of_files_refuses_a_record_of_an_older_format_naming_the_file(
+    scripted_model, tmp_path, capsys
+):
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    path = tmp_path / "older.jsonl"
+    path.write_text(json.dumps(lacking_a_key(record, "selection_expected"), default=str) + "\n")
+
+    assert await front_desk_eval.main(["--summary-of", str(path)]) == 2
+    err = capsys.readouterr().err
+    assert str(path) in err and "selection_expected" in err and "older format" in err
 
 
 async def test_the_summary_gives_the_fields_read_the_runs_mended_and_the_later_calls(
@@ -4829,6 +4933,86 @@ async def test_the_summary_reads_a_probe_expecting_a_selection_as_a_run_confirmi
     )
     assert "- P1 run 1: passed_on" in shown
     assert "- P13 run 1: passed_on" not in shown
+
+
+async def test_a_run_records_the_selection_its_reference_expects_after_the_turn(scripted_model):
+    """Each run records its reference's selection after the turn (`selection_expected`), beside
+    the selection the turn left (`selection_after`): `held`, `ended`, none, or an option."""
+    ended = await a_run(by_id("D7"), *by_id("D7").calls, text="No fee is added.")
+    chosen = await a_run(by_id("D1"), *by_id("D1").calls)
+    held = await a_run(by_id("F3"), text="Hello.")
+
+    assert ended["selection_expected"] == "ended"
+    assert chosen["selection_expected"] == {"trip": "lisbon_proposed", "proposal": 1, "rank": 2}
+    assert held["selection_expected"] == by_id("F3").selection_after
+    assert json.loads(json.dumps(chosen, default=str))["selection_expected"] == (
+        chosen["selection_expected"]
+    )
+
+
+async def test_the_ending_tally_reads_the_reference_of_each_run_a_probes_among_them(
+    scripted_model,
+):
+    """The tally where the choice is to end counts every run whose record expects the choice
+    ended, a probe's as a case's, the run leaving neither right outcome among them; a run
+    expecting another selection is no run of it."""
+    scripted.script(says("Hello."))
+    record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+
+    def run(script: str, expected, ended_as: str | None) -> dict:
+        return {
+            **record,
+            "case": script,
+            "script": script,
+            "probe": script.startswith("P"),
+            "selection_expected": expected,
+            "ended_as": ended_as,
+        }
+
+    shown = front_desk_eval.summary(
+        [
+            run("D7", "ended", "none"),
+            run("P20", "ended", "awaiting again"),
+            run("P21", "ended", None),
+            run("P1", "held", None),
+        ]
+    ).splitlines()
+
+    assert (
+        "Where the choice is to end: 1 runs with none held after the turn, 1 with the same "
+        "option awaiting again, of 3." in shown
+    )
+
+
+def test_the_conversations_ending_tally_counts_every_turn_expecting_the_choice_ended():
+    """A turn expecting the choice ended is counted whatever it left, so a turn leaving neither
+    right outcome stands in the tally's whole."""
+    turn = {
+        "turn": "K3.3", "right": True,
+        "counts": {**{k: None for k in checks.COUNTS}, "content_parts": None},
+        "answered": [1], "requests": 1, "input_tokens": 100, "output_tokens": 10,
+        "seconds": 1.0, "slowest_request": 1.0, "refused_calls": 0, "contract_errors": 0,
+        "refusals": {}, "mended_after": [], "split": False, "asked_first": False, "first": None,
+        "staged_early": False, "refusal_met": None, "at_the_limit": False,
+        "unoffered_calls": [], "tally": {},
+    }  # fmt: skip
+
+    def run(n: int, expected, ended_as: str | None) -> dict:
+        turns = [{**turn, "selection_expected": expected, "ended_as": ended_as}]
+        return {
+            "conversation": "K3", "script": "K3", "run": n, "turns": turns, "right": True,
+            "stopped": None, "path": ["K3.3"], "invariants": [], "commit": None,
+            "development": False, "timeout_seconds": 30.0,
+        }  # fmt: skip
+
+    shown = front_desk_eval.conversations_summary(
+        [run(1, "ended", "none"), run(2, "ended", None), run(3, "held", None)]
+    ).splitlines()
+
+    assert (
+        "Turns ending a choice: 1 with none held after, 0 with the same option awaiting again, "
+        "of 2." in shown
+    )
 
 
 async def test_the_conversations_summary_gives_the_reports_read_beside_the_counts(
@@ -5006,19 +5190,26 @@ async def test_a_record_is_read_by_its_kind_and_a_record_of_no_kind_or_both_rais
         front_desk_eval.said({k: v for k, v in conversation.items() if k != "stopped"})
 
 
-async def test_a_file_resumed_holding_a_record_of_no_kind_raises_before_any_run(
+async def test_a_file_resumed_holding_a_record_of_no_kind_is_refused_before_any_run(
     scripted_model, tmp_path
 ):
-    """A record naming neither a case nor a conversation is never read as a case's run: the
-    evaluation resuming its file raises before any run."""
+    """A record naming neither a case nor a conversation, or both, is never read as a case's
+    run: the evaluation resuming its file is refused before any run."""
     scripted.script(says("Hello."))
     out = tmp_path / "runs.jsonl"
     record = await front_desk_eval.run_case(by_id("F3"), run=1, label="proof")
+    record = {**record, "development": True}
     neither = {k: v for k, v in record.items() if k != "case"}
-    out.write_text(json.dumps(neither, default=str) + "\n")
+    both = {**record, "conversation": "K1"}
+    sent = len(scripted.requests())
 
-    with pytest.raises(KeyError, match="neither"):
-        await front_desk_eval.evaluate([by_id("F3")], out, runs=1, label="proof", scripted=True)
+    for other, said in ((neither, "neither"), (both, "both")):
+        out.write_text(json.dumps(other, default=str) + "\n")
+        with pytest.raises(front_desk_eval.Refused, match=said):
+            await front_desk_eval.evaluate(
+                [by_id("F3")], out, runs=1, label="proof", development=True
+            )
+    assert len(scripted.requests()) == sent
 
 
 def test_each_reader_of_a_script_names_both_types_and_raises_on_any_other():

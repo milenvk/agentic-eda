@@ -51,7 +51,8 @@ refusal first (`staged_early`), and whether that refusal was met (`refusal_met`,
 other script), the requests staged, each request of a trip as each call
 of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
 at the limit), the messages answered by the turn (`answered`, from the field of its closing
-entry), the pending selection before and after, the turn's calls as its run made them, response
+entry), the pending selection before and after, and the reference's after the turn
+(`selection_expected`), the turn's calls as its run made them, response
 by response, each with its answer, its tool's class (`tool_class`) and the number of the model
 request answered with it (`response`), the same calls as its `run` entry's where it stored
 one (invariant 9), the notes of the plans shown by the reads of `get_trip` in each model request of
@@ -81,9 +82,11 @@ same counts. A measured step has one turn: where it failed, the activation of a 
 of its backlog is refused before its model request. A conversation's record holds each turn
 reached, with its counts and the day of its newest message (`day`), and `stopped`: `wrong` at a
 wrong turn, `unmeasured` at a turn with a request answered with no usage, `cap` at the cap, None
-at its end. A stopped evaluation is
+at its end. A stopped counted or development run is
 continued by the same command, and a run already recorded is not run again (a conversation
-stopped at the cap is run again): to run one again, its line is deleted from the records.
+stopped at the cap is run again): to run one again, its line is deleted from the records. A
+resumed file holding a record of other texts or of an older format is refused. A dry run resumes
+nothing: it plays every run again into a fresh file.
 
 The summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default, and
 gives each count its share with an error clustered by script and a 95% interval, and the counts
@@ -169,6 +172,7 @@ from front_desk_cases import (
     Fixture,
     IfAsked,
     Says,
+    Selection,
     Told,
     call,
     revision_reached,
@@ -1547,6 +1551,7 @@ def turn_record(
         "answered": answers,
         "selection_before": before,
         "selection_after": after,
+        "selection_expected": expected_after(case),
         "ended_as": checks.ended_as(case, before, after),
         "calls": calls,
         "plans_shown": plans_shown(played),
@@ -1571,6 +1576,13 @@ def turn_record(
         "at_the_limit": played.ran is not None and played.ran.at_limit,
         "failed": failed,
     }
+
+
+def expected_after(case: Case) -> dict | str | None:
+    """The reference's selection after the turn, as a record holds it: `held`, `ended`, none, or
+    the option by its trip, proposal and rank."""
+    expected = case.selection_after
+    return expected.model_dump() if isinstance(expected, Selection) else expected
 
 
 # Why a run expecting a refusal first is not judged by fields where its first turn staged a
@@ -1951,37 +1963,90 @@ def measured_as(
         raise Refused(f"the commit measured {commit!r} is no commit id of 40 hexadecimal digits")
 
 
-# The checksums named by a record: the runner's own at its writing, as `stamped` names them.
+# The checksums named by a record, the runner's own at its writing as `stamped` names them, each
+# with the text it is the checksum of.
 CHECKSUMS = ("prompt_sha256", "tools_sha256", "sentences_sha256")
+CHECKSUMMED = dict(zip(CHECKSUMS, ("prompt", "tools", "sentences"), strict=True))
 
 
 def resumable(
     records: list[dict], out: Path, commit: str | None, development: bool, own: tuple[str, ...]
 ) -> None:
-    """Refuse a file of records not continued by the run: a record whose three checksums
-    are not the runner's own (`own`), a dry run's among them, since a file holds the runs of one
-    text; and a record of another kind, a counted run resuming the records of its own commit
-    alone, a development run development records alone, and a dry run dry records alone."""
+    """Refuse a file of records not continued by the run, before any request. A dry run
+    continues no file: it replaces one of dry records alone. A counted or development run
+    refuses a record whose three checksums are not the runner's own (`own`), since a file holds
+    the runs of one text, the refusal naming the record and each text changed; a record of an
+    older format (`readable`); and a record of another kind, a counted run resuming the records
+    of its own commit alone, and a development run development records alone."""
     for record in records:
-        if tuple(record.get(key) for key in CHECKSUMS) != own:
-            raise Refused(
-                f"{out} holds a record of other texts: its checksums of the prompt, the tools and "
-                "the sentences are not this runner's, and a file is resumed by runs of its own "
-                "texts alone"
-            )
         if "commit" not in record or "development" not in record:
             raise Refused(f"{out} holds records naming no commit and no development run")
+    if commit is None and not development:
+        if any(record["development"] or record["commit"] for record in records):
+            raise Refused(
+                f"{out} holds counted or development records, never replaced by a dry run"
+            )
+        return
+    for record in records:
+        changed = [
+            f"the {CHECKSUMMED[key]}: {record.get(key) or 'none'} recorded, {now} now"
+            for key, now in zip(CHECKSUMS, own, strict=True)
+            if record.get(key) != now
+        ]
+        if changed:
+            raise Refused(
+                f"{out} holds a record of other texts, and a file is resumed by runs of its own "
+                f"texts alone. Its record of {record.get('script')} run {record.get('run')} "
+                f"(label {record.get('label')}) names another sha256 of {'; of '.join(changed)}. "
+                "Record into another file (--out), or delete this one"
+            )
+    readable(records, out)
     if commit is not None:
         if any(record["development"] for record in records):
             raise Refused(f"{out} holds development records, never resumed by a counted run")
         other = sorted({record["commit"] for record in records} - {commit}, key=str)
         if other:
             raise Refused(f"{out} holds records of another commit: {', '.join(map(str, other))}")
-    elif development:
-        if not all(record["development"] for record in records):
-            raise Refused(f"{out} holds counted or dry records, never resumed by a development run")
-    elif any(record["development"] or record["commit"] for record in records):
-        raise Refused(f"{out} holds counted or development records, never resumed by a dry run")
+    elif not all(record["development"] for record in records):
+        raise Refused(f"{out} holds counted or dry records, never resumed by a development run")
+
+
+def lacking(record: dict) -> str | None:
+    """What a record of an older format lacks of the keys read by the summary, by their places
+    (`counts.`, `turns[n].`), or that it names neither a case nor a conversation, or both; None
+    where it lacks nothing."""
+    kinds = [kind for kind in get_args(RecordKind) if kind in record]
+    if not kinds:
+        return "names neither 'case' nor 'conversation'"
+    if len(kinds) > 1:
+        return "names both 'case' and 'conversation'"
+
+    def missing(each: dict, keys: Sequence[str], place: str = "") -> list[str]:
+        found = [f"{place}{key}" for key in keys if key not in each]
+        if keys is not COUNT_KEYS and "counts" in each:
+            found += missing(each["counts"], COUNT_KEYS, f"{place}counts.")
+        return found
+
+    if kinds == ["case"]:
+        found = missing(record, RUN_KEYS)
+    else:
+        found = missing(record, CONVERSATION_KEYS)
+        for n, turn in enumerate(record.get("turns", [])):
+            found += missing(turn, TURN_KEYS, f"turns[{n}].")
+    return f"lacks {', '.join(found)}" if found else None
+
+
+def readable(records: list[dict], where: Path) -> None:
+    """Refuse a file holding a record of an older format, one lacking a key read by the
+    summary, naming the file, the record and what it lacks."""
+    for record in records:
+        found = lacking(record)
+        if found is not None:
+            raise Refused(
+                f"{where} holds a record of an older format, read by no summary: its record of "
+                f"{record.get('script')} run {record.get('run')} {found}. Record into another "
+                "file (--out), or delete this one"
+            )
 
 
 async def evaluate(
@@ -1997,15 +2062,16 @@ async def evaluate(
     commit: str | None = None,
     development: bool = False,
 ) -> list[dict]:
-    """Every run not yet recorded in `out`, each written as soon as it ends; the records of the
-    scripts chosen. A script refused, a run naming neither the commit measured nor that it is a
-    development run, a file of records of another commit or kind, or a text no longer the frozen
-    one stops it before any request; so does, before any request of a model in use, a scripted
-    turn staging other requests than its step declares, or an invariant failed on the earlier
-    turns. With a cap, `Capped` stops it before a measured turn when the cost of the runs
-    recorded in `out`, with `spent` elsewhere and one turn at the limit, would pass the cap. An
-    invariant failed on a run stops it with `Broken`, and a request of the model in use answered
-    with no usage with `Unmeasured`, the run written."""
+    """Every run not yet recorded in `out`, each written as soon as it ends, or on a dry run
+    every run, into `out` afresh; the records of the scripts chosen. A script refused, a run
+    naming neither the commit measured nor that it is a development run, a file of records of
+    another commit or kind, or a text no longer the frozen one stops it before any request; so
+    does, before any request of a model in use, a scripted turn staging other requests than its
+    step declares, or an invariant failed on the earlier turns. With a cap, `Capped` stops it
+    before a measured turn when the cost of the runs recorded in `out`, with `spent` elsewhere
+    and one turn at the limit, would pass the cap. An invariant failed on a run stops it with
+    `Broken`, and a request of the model in use answered with no usage with `Unmeasured`, the
+    run written."""
     for script in scripts:
         reason = refused(script)
         if reason is not None:
@@ -2013,6 +2079,8 @@ async def evaluate(
     measured_as(commit, development, scripted, model.fallback_name())
     records = records_in(out)
     resumable(records, out, commit, development, checksums())
+    if scripted:
+        records = []
     assert_frozen()
     if not scripted:
         for script in scripts:
@@ -2035,7 +2103,8 @@ async def evaluate(
         return list(latest.values())
 
     spent += spent_on(records, str(out))
-    with routed(SCRIPTED) if scripted else _as_set(), out.open("a", encoding="utf-8") as written:
+    mode = "w" if scripted else "a"
+    with routed(SCRIPTED) if scripted else _as_set(), out.open(mode, encoding="utf-8") as written:
         for script, n, branched, asked in jobs:
             if cap is not None and spent + TURN_AT_THE_LIMIT > cap:
                 raise Capped(
@@ -2138,6 +2207,7 @@ RUN_KEYS = (
     "ended",
     "failed",
     "unjudged",
+    "selection_expected",
     "ended_as",
     "answered",
     "confirm_calls",
@@ -2181,6 +2251,7 @@ TURN_KEYS = (
     "turn",
     "right",
     "counts",
+    "selection_expected",
     "ended_as",
     "answered",
     "requests",
@@ -2514,7 +2585,7 @@ def summary(records: list[dict]) -> str:
         if read(r, "own_word_in_preferences") is not None
     ]
     lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
-    ending = [r for r in records if read(r, "case") in ENDING]
+    ending = [r for r in records if read(r, "selection_expected") == "ended"]
     lines.append(
         f"Where the choice is to end: {sum(read(r, 'ended_as') == 'none' for r in ending)} runs "
         f"with none held after the turn, "
@@ -2769,11 +2840,11 @@ def conversations_summary(records: list[dict]) -> str:
         for r in records
         if read(r, "conversation") in BRANCHING
     ]
-    ended = [turn for _, turn in turns if read(turn, "ended_as")]
+    ended = [turn for _, turn in turns if read(turn, "selection_expected") == "ended"]
     lines.append(
         f"Turns ending a choice: {sum(read(t, 'ended_as') == 'none' for t in ended)} with none "
         f"held after, {sum(read(t, 'ended_as') == 'awaiting again' for t in ended)} with the "
-        "same option awaiting again."
+        f"same option awaiting again, of {len(ended)}."
     )
     several = [(r, t) for r in records for t in read(r, "turns") if len(read(t, "answered")) > 1]
     lines.append(f"Turns answering more than one message: {len(several)}.")
@@ -2839,9 +2910,7 @@ def confirming_scripts(records: list[dict]) -> set[str]:
     return {read(r, "case") for r in records if count(r, "confirmation") is not None}
 
 
-# The cases whose turn ends the choice awaiting, and the conversations with a turn where two
-# outcomes are right.
-ENDING = {case.id for case in CASES if case.selection_after == "ended"}
+# The conversations with a turn where two outcomes are right.
 BRANCHING = {c.id for c in CONVERSATIONS if any(t.awaiting_again for t in c.turns)}
 
 
@@ -2923,11 +2992,13 @@ async def main(argv: list[str]) -> int:
     )
     arguments = parser.parse_args(argv)
     if arguments.summary_of:
-        across = [r for path in arguments.summary_of for r in records_in(path)]
         try:
+            for path in arguments.summary_of:
+                readable(records_in(path), path)
+            across = [r for path in arguments.summary_of for r in records_in(path)]
             print("\n".join(count_4_across(across)))
-        except ValueError as mixed:
-            print(f"refused: {mixed}", file=sys.stderr)
+        except (Refused, ValueError) as refused:
+            print(f"refused: {refused}", file=sys.stderr)
             return 2
         return 0
     scripts = chosen(arguments.cases, CONVERSATIONS if arguments.conversations else CASES)

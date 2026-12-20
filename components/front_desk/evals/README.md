@@ -255,8 +255,10 @@ message, so a value stated there is the reference's own.
    coming while a choice awaits and confirming nothing ends the choice, by the pending state's
    rule: the reference is then `ended`, right with no selection held after the turn, or with
    the option chosen last awaiting again under a record of the turn, since nothing is sent
-   either way. The summary counts the two outcomes apart (D7, E3 to E5, H2 and H3; K3.3, K3.4,
-   K4.4 and K4.5). A change or a rejection after a choice awaiting (E1, E2) leaves none held.
+   either way. The summary counts the two outcomes apart, over every run and every turn whose
+   record holds the reference's selection after the turn (`selection_expected`) as `ended`, a
+   blind case's among them (D7, E3 to E5, H2 and H3; K3.3, K3.4, K4.4 and K4.5). A change or a
+   rejection after a choice awaiting (E1, E2) leaves none held.
 2. **The right content**, on the runs of a case expecting a request or a pending selection.
    For a trip, three parts: (a) the requirements read by fields, each field of the request
    equal to the reference's, the revision named and `withdrawn_wishes` among them; (b) each
@@ -466,7 +468,9 @@ the runs reaching it is listed.
 
 Every command runs from the repository root, in the Front Desk's test image. The first is a dry
 run: each case answered with its right calls by the scripted model, with no key and no network.
-It shows the harness at work, and every count right:
+It shows the harness at work, and every count right. A dry run resumes nothing: it plays every
+run again into a fresh file (`runs/scripted.jsonl`), so its records are those of the tree as it
+stands:
 
 ```sh
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --runs 1
@@ -523,13 +527,17 @@ docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/
 
 Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run ends,
 with the model, the reasoning setting, the model's timeout, the checksums of the prompt, the tools
-and the sentences, and the commit measured or `development: true`. A stopped evaluation is continued
-by the same command, and a run already recorded is not run again (a run stopped at the cap runs
-again); to run one again, delete its line. A file holds the runs of one text and one kind:
-before any request, every run refuses a file holding a record whose checksums of the prompt, the
-tools and the sentences are not its own, a dry run among them, and a counted run refuses a file
-holding records of another commit or development records; the summary refuses records of two
-commits, or development records beside others. A turn failed by the model's provider (a key refused,
+and the sentences, and the commit measured or `development: true`. A stopped counted or
+development run is continued by the same command, and a run already recorded is not run again (a
+run stopped at the cap runs again); to run one again, delete its line. A dry run replaces its
+file, and refuses a file holding counted or development records. A file holds the runs of one
+text, one kind and one format: before any request, a counted or development run refuses a file
+holding a record whose checksums of the prompt, the tools and the sentences are not its own,
+naming the record and each text changed with both checksums; a record of an older format, lacking
+a key read by the summary, naming the keys missing (as `--summary-of` refuses such a file); and
+a counted run refuses a file holding records of another commit or development records. Each of
+these refusals names the file, and the way out is to record into another file (`--out`) or delete
+this one. The summary refuses records of two commits, or development records beside others. A turn failed by the model's provider (a key refused,
 a rate limit, an overload), ended at the limit of ten requests, or ended by a request refused by its
 route as a request (a bad request, such as one too long) is recorded with `ended` (`failed`, `limit`
 or `refused`, as its run says), and every count judged on its case is wrong: such a turn stages
