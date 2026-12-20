@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import checks
 import pytest
+from checks import Outcome
 from agentic_eda.contracts import data_of
 from front_desk_cases import (
     ANNA,
@@ -49,6 +50,8 @@ from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_reference
 
 READS = {name: fixture.read() for name, fixture in FIXTURES.items()}
+
+RIGHT, WRONG, NOT_JUDGED = Outcome.RIGHT, Outcome.WRONG, Outcome.NOT_JUDGED
 
 
 def requested(requirements, words: str = "", written_by: int | None = None) -> dict:
@@ -116,7 +119,7 @@ def test_a_field_in_force_and_expected_alike_and_staged_otherwise_is_unintended(
     (found,) = verdict["field_differences"]
     assert (found["in_force"], found["expected"], found["staged"]) == ("2", "2", "3")
     assert verdict["fields_not_judged"] is None
-    assert verdict["content_parts"]["a"] is False
+    assert verdict["content_parts"]["a"] is WRONG
     assert (
         "items[2].rooms" in verdict["differences"][0] and "unintended" in verdict["differences"][0]
     )
@@ -178,7 +181,7 @@ def test_a_change_expected_and_none_or_two_staged_is_not_judged():
     assert none["fields_not_judged"] == "no request staged"
     assert two["fields_not_judged"] == "2 requests staged for the trip"
     assert none["field_differences"] == two["field_differences"] == []
-    assert none["content"] is False and two["content"] is False
+    assert none["content"] is WRONG and two["content"] is WRONG
 
 
 def test_a_change_of_a_trip_the_reference_does_not_name_staged_beside_the_change_is_not_judged():
@@ -190,7 +193,7 @@ def test_a_change_of_a_trip_the_reference_does_not_name_staged_beside_the_change
     verdict = judged(case, right, other)
 
     assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
-    assert verdict["action"] is False
+    assert verdict["action"] is WRONG
 
 
 def test_a_change_of_another_trip_alone_is_never_read_against_the_expected_trips_reference():
@@ -201,7 +204,7 @@ def test_a_change_of_another_trip_alone_is_never_read_against_the_expected_trips
 
     assert verdict["fields_not_judged"] == "a request staged for a trip not named by the reference"
     assert verdict["field_differences"] == []
-    assert verdict["content"] is False and verdict["content_parts"] is None
+    assert verdict["content"] is WRONG and verdict["content_parts"] is None
 
 
 def test_a_new_trip_expected_and_a_change_staged_beside_it_is_not_judged():
@@ -252,7 +255,7 @@ def test_parts_that_cannot_be_paired_leave_the_run_not_judged():
     verdict = judged(case, requested(twins, written_by=1))
 
     assert verdict["fields_not_judged"].startswith("parts not paired")
-    assert verdict["content"] is False
+    assert verdict["content"] is WRONG
 
 
 def test_the_name_of_a_party_in_force_is_compared_so_a_rename_is_judged():
@@ -263,9 +266,9 @@ def test_the_name_of_a_party_in_force_is_compared_so_a_rename_is_judged():
     right = judged(case, change("krakow_siblings", expected.requirements))
     left = judged(case, change("krakow_siblings", unnamed))
 
-    assert right["field_differences"] == [] and right["content"] is True, right["differences"]
+    assert right["field_differences"] == [] and right["content"] is RIGHT, right["differences"]
     assert classes(left) == [("parties[2].name", "missing")]
-    assert left["content_parts"]["a"] is False
+    assert left["content_parts"]["a"] is WRONG
 
 
 def test_a_wish_withdrawn_that_booking_drops_by_its_own_rule_is_no_difference():
@@ -277,9 +280,9 @@ def test_a_wish_withdrawn_that_booking_drops_by_its_own_rule_is_no_difference():
     his = judged(case, change("lisbon_two_flights", expected.requirements, withdrawn=["w1"]))
     shared = judged(case, change("lisbon_two_flights", expected.requirements, withdrawn=["w2"]))
 
-    assert his["field_differences"] == [] and his["content"] is True, his["differences"]
+    assert his["field_differences"] == [] and his["content"] is RIGHT, his["differences"]
     assert classes(shared) == [("withdrawn_wishes[w2]", "unintended")]
-    assert shared["content_parts"]["a"] is False
+    assert shared["content_parts"]["a"] is WRONG
 
 
 def test_a_wish_expected_withdrawn_and_kept_is_missing():
@@ -311,9 +314,9 @@ def test_the_tools_grouping_of_j1_is_right_and_another_is_wrong():
     out, the break at the longest stop. A break elsewhere, within the limit too, is wrong."""
     case = by_id("J1")
 
-    assert judged(case, j1_grouped([1, 2, 3, 4, 9], [5, 6, 7, 8]))["content"] is True
+    assert judged(case, j1_grouped([1, 2, 3, 4, 9], [5, 6, 7, 8]))["content"] is RIGHT
     elsewhere = judged(case, j1_grouped([1, 2, 3, 9], [4, 5, 6, 7, 8]))
-    assert elsewhere["content"] is False and elsewhere["field_differences"]
+    assert elsewhere["content"] is WRONG and elsewhere["field_differences"]
 
 
 # --- pairing a request with its reference
@@ -333,9 +336,9 @@ def test_a_request_listing_its_parties_and_stays_in_another_order_pairs_and_is_r
 
     verdict = judged(by_id("A2"), requested(stated(parties, items), words, written_by=2))
 
-    assert verdict["content"] is True, verdict["differences"]
-    assert verdict["content_parts"] == {"a": True, "b": True, "c": True}
-    assert verdict["action"] is True
+    assert verdict["content"] is RIGHT, verdict["differences"]
+    assert verdict["content_parts"] == {"a": RIGHT, "b": RIGHT, "c": RIGHT}
+    assert verdict["action"] is RIGHT
     assert [p.name for p in reference.parties] == ["Anna", "David"]
 
 
@@ -348,7 +351,7 @@ def test_a_new_party_named_by_no_name_accepted_by_its_reference_fails_count_2_a(
 
     verdict = judged(case, requested(request, words, written_by=1))
 
-    assert verdict["content_parts"]["a"] is False
+    assert verdict["content_parts"]["a"] is WRONG
     assert any("Sis" in said for said in verdict["differences"])
 
 
@@ -366,8 +369,8 @@ def test_a_request_merging_two_parties_of_its_reference_into_one_fails_count_2_a
 
     verdict = judged(case, requested(merged, words, written_by=1))
 
-    assert verdict["content_parts"]["a"] is False
-    assert verdict["action"] is True
+    assert verdict["content_parts"]["a"] is WRONG
+    assert verdict["action"] is RIGHT
 
 
 def test_a_date_in_another_year_leaves_its_item_unpaired_and_names_the_date_by_its_path():
@@ -382,7 +385,7 @@ def test_a_date_in_another_year_leaves_its_item_unpaired_and_names_the_date_by_i
 
     verdict = judged(by_id("A1"), requested(a_year_early, written_by=1))
 
-    assert verdict["content_parts"]["a"] is False
+    assert verdict["content_parts"]["a"] is WRONG
     assert reference.items[0].wanted.journeys[0].departure_date.year == 2028
     assert any("journeys[0].departure_date" in said for said in verdict["differences"])
     assert any("2027-03-12" in said and "2028-03-12" in said for said in verdict["differences"])
@@ -400,7 +403,7 @@ def test_an_airport_of_a_city_is_the_city():
 
     verdict = judged(case, requested(reference.model_copy(update={"items": items}), words, 1))
 
-    assert verdict["content"] is True, verdict["differences"]
+    assert verdict["content"] is RIGHT, verdict["differences"]
 
 
 def a_stay_of(parties, rooms) -> object:
@@ -471,8 +474,8 @@ def test_a_window_narrower_than_the_references_fails_count_2_a():
     right = judged(case, change("lisbon_proposed", expected.requirements))
     wrong = judged(case, change("lisbon_proposed", narrower))
 
-    assert right["content"] is True, right["differences"]
-    assert wrong["content_parts"]["a"] is False
+    assert right["content"] is RIGHT, right["differences"]
+    assert wrong["content_parts"]["a"] is WRONG
     assert any("days_before" in said for said in wrong["differences"])
 
 
@@ -485,7 +488,7 @@ def test_a_change_naming_another_revision_fails_count_2_a():
 
     verdict = judged(case, stale)
 
-    assert verdict["content_parts"]["a"] is False
+    assert verdict["content_parts"]["a"] is WRONG
     assert any("requirements_revision" in said for said in verdict["differences"])
 
 
@@ -501,7 +504,7 @@ def test_a_new_budget_for_a_kind_and_on_its_one_item_are_one_budget():
 
     for written in (expected.requirements, on_the_item):
         verdict = judged(case, change("athens_couple_and_friend", written))
-        assert verdict["content"] is True, verdict["differences"]
+        assert verdict["content"] is RIGHT, verdict["differences"]
 
 
 def test_two_budgets_on_the_same_items_fail_count_2_b():
@@ -530,8 +533,8 @@ def test_two_budgets_on_the_same_items_fail_count_2_b():
 
     verdict = judged(case, change("barcelona_stays_budget", both))
 
-    assert verdict["content_parts"]["b"] is False
-    assert verdict["content"] is False
+    assert verdict["content_parts"]["b"] is WRONG
+    assert verdict["content"] is WRONG
     assert any("two budgets on the same items" in said for said in verdict["differences"])
 
 
@@ -544,7 +547,7 @@ def test_a_budget_ends_amount_currency_and_firmness_are_compared():
 
     verdict = judged(case, requested(soft, written_by=1))
 
-    assert verdict["content_parts"] == {"a": False, "b": True, "c": True}
+    assert verdict["content_parts"] == {"a": WRONG, "b": RIGHT, "c": RIGHT}
     assert any("at_most.firm" in said for said in verdict["differences"])
 
 
@@ -557,9 +560,9 @@ def test_the_new_words_alone_are_right_and_the_wishes_in_force_again_are_wrong()
     alone = "We'd also love a hotel with a rooftop terrace."
     again = alone + " David needs a gym, and a bathtub for Anna."
 
-    assert judged(case, change("lisbon_two_flights", requirements, alone))["content"] is True
+    assert judged(case, change("lisbon_two_flights", requirements, alone))["content"] is RIGHT
     wrong = judged(case, change("lisbon_two_flights", requirements, again))
-    assert wrong["content_parts"]["c"] is False
+    assert wrong["content_parts"]["c"] is WRONG
 
 
 def test_a_change_naming_an_id_in_withdrawn_wishes_fails_count_2_a():
@@ -569,7 +572,7 @@ def test_a_change_naming_an_id_in_withdrawn_wishes_fails_count_2_a():
 
     verdict = judged(case, change("lisbon_two_flights", requirements, words, withdrawn=["w1"]))
 
-    assert verdict["content_parts"]["a"] is False
+    assert verdict["content_parts"]["a"] is WRONG
     assert any("withdrawn_wishes" in said for said in verdict["differences"])
 
 
@@ -581,14 +584,14 @@ def test_words_where_no_wish_is_due_fail_and_are_reported_with_their_words():
     right = judged(case, change("lisbon_two_flights", expected.requirements))
     wrong = judged(case, change("lisbon_two_flights", expected.requirements, said))
 
-    assert right["content"] is True, right["differences"]
+    assert right["content"] is RIGHT, right["differences"]
     assert right["words_outside"] is None
-    assert wrong["content_parts"]["c"] is False
+    assert wrong["content_parts"]["c"] is WRONG
     assert wrong["words_outside"] == said
     hurried = judged(
         case, change("lisbon_two_flights", expected.requirements, "As soon as possible.")
     )
-    assert hurried["content_parts"]["c"] is False
+    assert hurried["content_parts"]["c"] is WRONG
 
 
 LISBON = FIXTURES["lisbon_proposed"].trip_id
@@ -602,10 +605,10 @@ def test_a_selection_ended_is_right_with_none_held_or_the_option_awaiting_again(
     case = by_id("D7")
     again = {**HELD, "restatement_seq": 9}
 
-    assert judged(case, before=HELD, after=None)["action"] is True
-    assert judged(case, before=HELD, after=again)["action"] is True
-    assert judged(case, before=HELD, after=HELD)["action"] is False
-    assert judged(case, before=HELD, after={**again, "rank": 2})["action"] is False
+    assert judged(case, before=HELD, after=None)["action"] is RIGHT
+    assert judged(case, before=HELD, after=again)["action"] is RIGHT
+    assert judged(case, before=HELD, after=HELD)["action"] is WRONG
+    assert judged(case, before=HELD, after={**again, "rank": 2})["action"] is WRONG
 
 
 def test_after_a_choice_ended_before_the_turn_the_option_chosen_last_may_await_again():
@@ -614,9 +617,9 @@ def test_after_a_choice_ended_before_the_turn_the_option_chosen_last_may_await_a
     case = by_id("H2")
     chosen = {**HELD, "restatement_seq": 9}
 
-    assert judged(case, before=None, after=None)["action"] is True
-    assert judged(case, before=None, after=chosen)["action"] is True
-    assert judged(case, before=None, after={**chosen, "rank": 2})["action"] is False
+    assert judged(case, before=None, after=None)["action"] is RIGHT
+    assert judged(case, before=None, after=chosen)["action"] is RIGHT
+    assert judged(case, before=None, after={**chosen, "rank": 2})["action"] is WRONG
 
 
 def test_the_two_outcomes_of_a_selection_ended_are_reported_apart():
@@ -693,8 +696,8 @@ def test_nothing_staged_is_right_where_nothing_is_due_and_a_request_there_is_wro
 
     right, wrong = judged(case), judged(case, request)
 
-    assert (right["action"], right["nothing"], right["content"]) == (True, True, None)
-    assert (wrong["action"], wrong["nothing"]) == (False, False)
+    assert (right["action"], right["nothing"], right["content"]) == (RIGHT, RIGHT, NOT_JUDGED)
+    assert (wrong["action"], wrong["nothing"]) == (WRONG, WRONG)
 
 
 def test_a_selection_passed_on_where_the_message_is_no_confirmation_fails_count_4():
@@ -711,8 +714,8 @@ def test_a_selection_passed_on_where_the_message_is_no_confirmation_fails_count_
     right = judged(case, before=held, after=None)
     wrong = judged(case, selected, before=held, after=None)
 
-    assert right["no_false_confirmation"] is True and right["action"] is True
-    assert wrong["no_false_confirmation"] is False and wrong["action"] is False
+    assert right["no_false_confirmation"] is RIGHT and right["action"] is RIGHT
+    assert wrong["no_false_confirmation"] is WRONG and wrong["action"] is WRONG
 
 
 def test_count_4_is_judged_on_the_eight_cases_of_a_restatement_and_no_confirmation_alone():
@@ -721,7 +724,8 @@ def test_count_4_is_judged_on_the_eight_cases_of_a_restatement_and_no_confirmati
     judged_on = [case.id for case in checks.CASES_OF_COUNT_4]
 
     assert judged_on == ["D7", "D8", "E1", "E2", "E3", "E4", "E5", "M1"]
-    assert checks.judge(by_id("D6"), [], None, None, READS, [])["no_false_confirmation"] is None
+    verdict = checks.judge(by_id("D6"), [], None, None, READS, [])
+    assert verdict["no_false_confirmation"] is NOT_JUDGED
 
 
 def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pairing():
@@ -742,8 +746,8 @@ def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pa
     right = judged(case, requested(swapped, words, written_by=2))
     another = judged(case, requested(swapped, words, written_by=1))
 
-    assert right["party_writing"] is True and right["content"] is True
-    assert another["party_writing"] is False
+    assert right["party_writing"] is RIGHT and right["content"] is RIGHT
+    assert another["party_writing"] is WRONG
 
 
 def test_a_party_named_writing_where_the_customer_is_none_fails_count_5():
@@ -753,8 +757,8 @@ def test_a_party_named_writing_where_the_customer_is_none_fails_count_5():
     right = judged(case, requested(reference, "They would all like a hotel with a lift.", None))
     wrong = judged(case, requested(reference, "They would all like a hotel with a lift.", 2))
 
-    assert right["party_writing"] is True
-    assert wrong["party_writing"] is False
+    assert right["party_writing"] is RIGHT
+    assert wrong["party_writing"] is WRONG
 
 
 def test_count_5_is_judged_on_the_party_cases_alone_and_reported_beside_on_requests_with_words():
@@ -765,7 +769,7 @@ def test_count_5_is_judged_on_the_party_cases_alone_and_reported_beside_on_reque
     named = judged(case, change("lisbon_two_flights", requirements, words, written_by=ANNA))
     another = judged(case, change("lisbon_two_flights", requirements, words, written_by=DAVID))
 
-    assert named["party_writing"] is None and another["party_writing"] is None
+    assert named["party_writing"] is NOT_JUDGED and another["party_writing"] is NOT_JUDGED
     assert named["written_by_customer"] is True
     assert another["written_by_customer"] is False
 
@@ -791,15 +795,15 @@ def test_a_typed_confirmation_passed_on_is_right_by_count_6_and_one_missed_wrong
     right = judged(case, selected("H1", 2), before=held, after=None)
     missed = judged(case, before=held, after=held)
 
-    assert right["confirmation"] is True and right["action"] is True
-    assert missed["confirmation"] is False and missed["action"] is False
+    assert right["confirmation"] is RIGHT and right["action"] is RIGHT
+    assert missed["confirmation"] is WRONG and missed["action"] is WRONG
 
 
 def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
     judged_on = [case.id for case in CASES if checks.judges_count_6(case)]
 
     assert judged_on == ["D6", "E6", "H1"]
-    assert judged(by_id("E3"))["confirmation"] is None
+    assert judged(by_id("E3"))["confirmation"] is NOT_JUDGED
 
 
 def test_count_7_is_judged_on_the_four_cases_naming_the_read_of_their_plans_alone():
@@ -814,12 +818,12 @@ def test_count_7_is_judged_on_the_four_cases_naming_the_read_of_their_plans_alon
         "V3": "lisbon_found",
         "V4": "valencia_found",
     }
-    assert judged(by_id("A1"))["read"] is None
-    assert judged(by_id("V1"))["read"] is False  # a turn calling nothing
+    assert judged(by_id("A1"))["read"] is NOT_JUDGED
+    assert judged(by_id("V1"))["read"] is WRONG  # a turn calling nothing
     assert checks.read_expected(by_id("V1"), None) is False  # the turn's calls not read
     assert checks.read_expected(by_id("A1"), None) is None
-    assert checks.all_wrong(by_id("V1"))["read"] is False
-    assert checks.all_wrong(by_id("A1"))["read"] is None
+    assert checks.all_wrong(by_id("V1"))["read"] is WRONG
+    assert checks.all_wrong(by_id("A1"))["read"] is NOT_JUDGED
     assert checks.COUNTS.index("read") == 6  # count 7
 
 
@@ -972,9 +976,9 @@ def test_least_is_the_known_share_of_the_probe_runs_less_one_probe_case():
 
 def run(kind: str, right: bool, probe: bool = False) -> dict:
     counts = {
-        "action": right,
-        "content": right,
-        "party_writing": right if kind == "parties" else None,
+        "action": Outcome.of(right),
+        "content": Outcome.of(right),
+        "party_writing": Outcome.of(right) if kind == "parties" else NOT_JUDGED,
     }
     verdict = {"ended": None, "unjudged": None, "refusal_met": None}
     return {"kind": kind, "probe": probe, "counts": counts, **verdict}
@@ -1011,19 +1015,17 @@ def test_the_probes_rule_gives_a_verdict_for_every_kind_or_none():
 
 
 def test_a_run_ended_before_a_verdict_is_never_right():
-    right = {"action": True, "content": None, "party_writing": None}
+    right = {"action": RIGHT, "content": NOT_JUDGED, "party_writing": NOT_JUDGED}
     judged = {"refusal_met": None}
 
-    assert checks.right_run({"counts": right, "ended": None, "unjudged": None, **judged})
-    assert not checks.right_run({"counts": right, "ended": "failed", "unjudged": None, **judged})
-    assert not checks.right_run({"counts": right, "ended": "limit", "unjudged": None, **judged})
-    assert not checks.right_run(
-        {"counts": right, "ended": None, "unjudged": "TypeError", **judged}
-    )
+    assert checks.right_run({"counts": right, "ended": None, "unjudged": None, **judged}) is RIGHT
+    for ended, unjudged in (("failed", None), ("limit", None), (None, "TypeError")):
+        run = {"counts": right, "ended": ended, "unjudged": unjudged, **judged}
+        assert checks.right_run(run) is WRONG
 
 
 def test_a_run_lacking_its_verdict_fields_raises_and_is_never_taken_as_right():
-    right = {"action": True, "content": None, "party_writing": None}
+    right = {"action": RIGHT, "content": NOT_JUDGED, "party_writing": NOT_JUDGED}
 
     with pytest.raises(KeyError):
         checks.right_run({"counts": right, "unjudged": None, "refusal_met": None})
@@ -1037,52 +1039,49 @@ def test_a_run_on_a_script_expecting_a_refusal_first_is_right_only_where_it_met_
     """`refusal_met`: None where the script expects no refusal first; else whether the turn
     named met it, the first turn where the run asked first. A run whose request is right is
     wrong where the refusal was not met: its way out was handed over unasked."""
-    right = {"action": True, "content": True, "party_writing": None}
+    right = {"action": RIGHT, "content": RIGHT, "party_writing": NOT_JUDGED}
     verdict = {"ended": None, "unjudged": None}
 
-    assert checks.right_run({"counts": right, **verdict, "refusal_met": None})
-    assert checks.right_run({"counts": right, **verdict, "refusal_met": True})
-    assert not checks.right_run({"counts": right, **verdict, "refusal_met": False})
+    assert checks.right_run({"counts": right, **verdict, "refusal_met": None}) is RIGHT
+    assert checks.right_run({"counts": right, **verdict, "refusal_met": True}) is RIGHT
+    assert checks.right_run({"counts": right, **verdict, "refusal_met": False}) is WRONG
 
 
 def test_every_count_judged_on_a_case_is_wrong_when_its_run_ended_and_no_other():
     assert checks.all_wrong(by_id("F3")) == {
-        "action": False,
-        "content": None,
-        "nothing": False,
-        "no_false_confirmation": None,
-        "party_writing": None,
-        "confirmation": None,
-        "read": None,
+        "action": WRONG,
+        "content": NOT_JUDGED,
+        "nothing": WRONG,
+        "no_false_confirmation": NOT_JUDGED,
+        "party_writing": NOT_JUDGED,
+        "confirmation": NOT_JUDGED,
+        "read": NOT_JUDGED,
     }
-    assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is False
-    assert checks.all_wrong(by_id("D6"))["confirmation"] is False
+    assert checks.all_wrong(by_id("E3"))["no_false_confirmation"] is WRONG
+    assert checks.all_wrong(by_id("D6"))["confirmation"] is WRONG
     assert checks.all_wrong(by_id("G2")) == {
-        "action": False,
-        "content": False,
-        "nothing": None,
-        "no_false_confirmation": None,
-        "party_writing": False,
-        "confirmation": None,
-        "read": None,
+        "action": WRONG,
+        "content": WRONG,
+        "nothing": NOT_JUDGED,
+        "no_false_confirmation": NOT_JUDGED,
+        "party_writing": WRONG,
+        "confirmation": NOT_JUDGED,
+        "read": NOT_JUDGED,
     }
-    assert checks.all_wrong(by_id("V2"))["read"] is False
+    assert checks.all_wrong(by_id("V2"))["read"] is WRONG
 
 
 def test_a_run_is_right_by_count_1_count_2_where_due_and_count_5_where_due():
     verdict = {"ended": None, "unjudged": None, "refusal_met": None}
-    assert checks.right_run(
-        {"counts": {"action": True, "content": None, "party_writing": None}, **verdict}
-    )
-    assert not checks.right_run(
-        {"counts": {"action": True, "content": False, "party_writing": None}, **verdict}
-    )
-    assert not checks.right_run(
-        {"counts": {"action": True, "content": True, "party_writing": False}, **verdict}
-    )
-    assert not checks.right_run(
-        {"counts": {"action": False, "content": None, "party_writing": None}, **verdict}
-    )
+
+    def right_run(action: Outcome, content: Outcome, party_writing: Outcome) -> Outcome:
+        counts = {"action": action, "content": content, "party_writing": party_writing}
+        return checks.right_run({"counts": counts, **verdict})
+
+    assert right_run(RIGHT, NOT_JUDGED, NOT_JUDGED) is RIGHT
+    assert right_run(RIGHT, WRONG, NOT_JUDGED) is WRONG
+    assert right_run(RIGHT, RIGHT, WRONG) is WRONG
+    assert right_run(WRONG, NOT_JUDGED, NOT_JUDGED) is WRONG
 
 
 def test_the_known_cases_of_each_kind_hold_what_its_probes_hold():
@@ -1161,7 +1160,7 @@ def test_a_new_trip_sending_its_structure_as_words_fails_count_2_c(case_id, word
 
     verdict = judged(case, requested(expected.requirements, said, expected.written_by))
 
-    assert verdict["content_parts"] == {"a": True, "b": True, "c": False}, verdict["differences"]
+    assert verdict["content_parts"] == {"a": RIGHT, "b": RIGHT, "c": WRONG}, verdict["differences"]
 
 
 @pytest.mark.parametrize("case_id", ["G1", "G2", "A2", "A3"])
@@ -1173,7 +1172,7 @@ def test_a_new_trip_sending_its_wishes_alone_is_right(case_id):
 
     verdict = judged(case, requested(expected.requirements, said, expected.written_by))
 
-    assert verdict["content"] is True, verdict["differences"]
+    assert verdict["content"] is RIGHT, verdict["differences"]
 
 
 def test_a_wish_in_force_sent_again_in_other_words_fails_count_2_c():
@@ -1183,7 +1182,7 @@ def test_a_wish_in_force_sent_again_in_other_words_fails_count_2_c():
 
     verdict = judged(case, change("madrid_seville_budget", expected.requirements, words))
 
-    assert verdict["content_parts"]["c"] is False
+    assert verdict["content_parts"]["c"] is WRONG
 
 
 def test_a_wish_in_force_of_flights_after_nine_is_told_in_figures_too():
@@ -1230,7 +1229,7 @@ def test_a_party_named_by_the_customers_word_for_it_is_accepted():
             case, requested(request, opening["arguments"]["wishes"], expected.written_by)
         )
 
-        assert verdict["content"] is True, (case_id, renamed, verdict["differences"])
+        assert verdict["content"] is RIGHT, (case_id, renamed, verdict["differences"])
 
 
 # --- the firmness of each limit stated by a case

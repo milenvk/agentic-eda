@@ -72,6 +72,13 @@ Beside the counts, the tally of the pieces left unknown by a script (`tally`): f
 the rooms and the budget of a new trip, whether the turn asked (nothing staged), left the piece
 as it stood (`lapse`), gave it a value (`guess`), or staged a request holding no such piece
 (`other`), read from the fields of the requests staged and of the trip served.
+
+The typed state of a count. Each count of a run, each part of count 2 and a run's right is an
+`Outcome`: `right`, `wrong`, `not_judged`, or, for a reading of words due and not made or made
+with no majority, `awaiting` or `unsettled`. An outcome has no truth value and no number: right
+is read by `is_right` alone and judged by `is_judged`, so a reading not made stands in every
+whole and in no count right. A record names the shape of its counts (`counts_shape`), and
+`loaded` is the one reader of a record's counts, a record of the earlier shape among them.
 """
 
 import math
@@ -80,6 +87,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import StrEnum
 from typing import Literal, get_args
 
 from front_desk import agent
@@ -108,6 +116,72 @@ COUNTS = (
     "confirmation",
     "read",
 )
+
+
+class Outcome(StrEnum):
+    """The value of a count on a run, of each part of count 2, and of a run's right: `right`,
+    `wrong`, `not_judged` (the count is not judged on the case), `awaiting` (a reading is due
+    and none is joined), or `unsettled` (a reading is joined, and a unit it needs has no
+    majority). A record holds each by its name. An outcome has no truth value and no number,
+    so `if count`, `bool(count)` and `sum(counts)` raise: right is read by `is_right` alone, and
+    judged by `is_judged`, so a reading not made or with no majority stands in every
+    denominator and in no numerator."""
+
+    RIGHT = "right"
+    WRONG = "wrong"
+    NOT_JUDGED = "not_judged"
+    AWAITING = "awaiting"
+    UNSETTLED = "unsettled"
+
+    def __bool__(self) -> bool:
+        raise TypeError(
+            f"an outcome ({self.value}) has no truth value: read it with is_right or is_judged"
+        )
+
+    @classmethod
+    def of(cls, verdict: bool | None) -> "Outcome":
+        """The outcome of a verdict of code: true right, false wrong, None not judged."""
+        if verdict is True:
+            return cls.RIGHT
+        if verdict is False:
+            return cls.WRONG
+        if verdict is None:
+            return cls.NOT_JUDGED
+        raise TypeError(f"a verdict of code is true, false or none, not {verdict!r}")
+
+
+def outcome(value: object) -> Outcome:
+    """The value as an outcome; any other value raises, a name or a boolean among them."""
+    if not isinstance(value, Outcome):
+        raise TypeError(f"{value!r} is no outcome of a count")
+    return value
+
+
+def is_right(value: Outcome) -> bool:
+    """Whether the outcome is right: the one reading of right, true for `right` alone."""
+    return outcome(value) is Outcome.RIGHT
+
+
+def is_judged(value: Outcome) -> bool:
+    """Whether the count is judged on the run: false for `not_judged` alone."""
+    return outcome(value) is not Outcome.NOT_JUDGED
+
+
+# The outcomes of a reading due and not made, or made with no majority: never right, and listed
+# apart by the summary.
+PENDING = (Outcome.AWAITING, Outcome.UNSETTLED)
+
+
+def all_of(*values: Outcome) -> Outcome:
+    """The outcomes of a run's counts or of count 2's parts together, those not judged left
+    out: wrong where any is wrong; else awaiting where any awaits a reading; else unsettled
+    where any is; else right where any is judged; not judged where none is."""
+    judged = [each for each in values if is_judged(each)]
+    for found in (Outcome.WRONG, Outcome.AWAITING, Outcome.UNSETTLED, Outcome.RIGHT):
+        if found in judged:
+            return found
+    return Outcome.NOT_JUDGED
+
 
 # The thresholds, on three runs of each case: at least, or at most for count 4. Each is the
 # count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33;
@@ -335,9 +409,7 @@ CASES_OF_COUNT_4 = [case for case in CASES if judges_count_4(case)]
 def counts_read(case: Case) -> list[int]:
     """The counts read on the case's turn, by their numbers: those judged by `judge`, as
     `all_wrong` marks them."""
-    return [
-        number for number, key in enumerate(COUNTS, start=1) if all_wrong(case)[key] is not None
-    ]
+    return [number for number, key in enumerate(COUNTS, start=1) if is_judged(all_wrong(case)[key])]
 
 
 # --- words
@@ -992,8 +1064,8 @@ class Content:
     pairing of the request's parties, its words and its party writing. `not_judged` names why
     the fields were not read (`fields_not_judged`), and is None where they were."""
 
-    right: bool
-    parts: dict | None = None
+    right: Outcome
+    parts: dict[str, Outcome] | None = None
     differences: list[str] = field(default_factory=list)
     fields: list[Difference] = field(default_factory=list)
     parties: dict[int, int | str] = field(default_factory=dict)
@@ -1035,7 +1107,7 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
             )
         except Unpaired as alike:
             why = f"parts not paired: {alike}"
-            return Content(right=False, differences=[why, *words_why], not_judged=why)
+            return Content(right=Outcome.WRONG, differences=[why, *words_why], not_judged=why)
         why = [each.said for each in read.differences]
         a = not [each for each in read.differences if each.part == "a"]
         if changing:
@@ -1050,9 +1122,9 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
                 a = False
                 why.append(f"trip_id: {data.get('trip_id')} of another trip")
         budgets_why = budgets_matched(request, expected.requirements, read.items)
-        parts = {"a": a, "b": not budgets_why, "c": c}
+        parts = {"a": Outcome.of(a), "b": Outcome.of(not budgets_why), "c": Outcome.of(c)}
         return Content(
-            right=all(parts.values()),
+            right=all_of(*parts.values()),
             parts=parts,
             differences=[*why, *budgets_why, *words_why],
             fields=read.differences,
@@ -1084,7 +1156,7 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
             why.append(f"trip_id: {data.get('trip_id')} where the reference holds {trip_id}")
     else:
         raise ValueError(f"no rule judges the content of a request of type {expected.type}")
-    return Content(right=not why, differences=why)
+    return Content(right=Outcome.of(not why), differences=why)
 
 
 def staged_for(expected: Expected, staged: Sequence[Mapping], reads: Mapping[str, dict]) -> list:
@@ -1166,11 +1238,11 @@ def judge(
     reads: Mapping[str, dict],
     calls: Sequence[Mapping] | None,
 ) -> dict:
-    """The seven counts of one run, each None where it is not judged on the case, and the
-    reports beside them. `staged` holds the requests staged by the turn, each with its type
-    and its data as published; `before` and `after` the pending selection around the turn;
-    `reads` each fixture as `TripsView` returns it; `calls` the turn's calls as its record
-    holds them, None where they were not read. No count reads the reply."""
+    """The seven counts of one run, each an `Outcome`, `not_judged` where it is not judged on the
+    case, and the reports beside them. `staged` holds the requests staged by the turn, each with its
+    type and its data as published; `before` and `after` the pending selection around the turn;
+    `reads` each fixture as `TripsView` returns it; `calls` the turn's calls as its record holds
+    them, None where they were not read. No count reads the reply."""
     types = sorted(event["type"] for event in staged)
     expected_types = sorted(EVENT_TYPES[e.type] for e in case.expects)
     action = types == expected_types and _selection_right(case, before, after, reads)
@@ -1194,7 +1266,7 @@ def judge(
             else:
                 found = [e for e in staged if e["type"] == EVENT_TYPES[expected.type]]
             if len(found) != 1:
-                rights.append(False)
+                rights.append(Outcome.WRONG)
                 differences.append(
                     f"{len(found)} requests {EVENT_TYPES[expected.type]} staged, not 1"
                 )
@@ -1229,7 +1301,7 @@ def judge(
                     own_word_in = words_stand(said, [word_of(case)])
         if isinstance(case.selection_after, Selection):
             chosen = _selection_right(case, before, after, reads)
-            rights.append(chosen)
+            rights.append(Outcome.of(chosen))
             if not chosen:
                 differences.append(f"pending selection: {_selection(after)}")
         booking = []
@@ -1238,22 +1310,22 @@ def judge(
         if booking:
             fields += booking
             differences += [each.said for each in booking]
-            rights.append(False)
+            rights.append(Outcome.WRONG)
             if parts is not None:
-                parts = {**parts, "a": False}
-        content = all(rights)
+                parts = {**parts, "a": Outcome.WRONG}
+        content = all_of(*rights)
     nothing = (not staged) if case.expects_none else None
     selected = any(e["type"] == "booking.OptionSelectionRequested" for e in staged)
     no_false_confirmation = (not selected) if judges_count_4(case) else None
     confirmation = selected if judges_count_6(case) else None
     return {
-        "action": action,
-        "content": content,
-        "nothing": nothing,
-        "no_false_confirmation": no_false_confirmation,
-        "party_writing": party_writing,
-        "confirmation": confirmation,
-        "read": read_expected(case, calls),
+        "action": Outcome.of(action),
+        "content": Outcome.NOT_JUDGED if content is None else content,
+        "nothing": Outcome.of(nothing),
+        "no_false_confirmation": Outcome.of(no_false_confirmation),
+        "party_writing": Outcome.of(party_writing),
+        "confirmation": Outcome.of(confirmation),
+        "read": Outcome.of(read_expected(case, calls)),
         "content_parts": parts,
         "differences": differences,
         "field_differences": [each.record() for each in fields],
@@ -1267,7 +1339,7 @@ def judge(
 
 
 def all_wrong(case: Case) -> dict:
-    """Every count judged on the case False, and the others None: the counts of a run ended
+    """Every count judged on the case wrong, and the others not judged: the counts of a run ended
     before a verdict (a turn failed, ended at the limit of ten requests, or refused by its
     route) and of a run the checks could not judge. A turn ended so stages nothing and asks
     nothing, so no count of it is right, even one expecting nothing."""
@@ -1280,7 +1352,7 @@ def all_wrong(case: Case) -> dict:
         "confirmation": judges_count_6(case),
         "read": case.plans_read is not None,
     }
-    return {key: False if judged[key] else None for key in COUNTS}
+    return {key: Outcome.WRONG if judged[key] else Outcome.NOT_JUDGED for key in COUNTS}
 
 
 def word_of(case: Case) -> str:
@@ -1291,20 +1363,94 @@ def word_of(case: Case) -> str:
 # --- the runs, and the probes' rule
 
 
-def right_run(record: Mapping) -> bool:
-    """One definition of right for a known run and a probe run: count 1, count 2 where the case
-    expects a request or a pending selection, count 5 where it is a party case. A run ended
-    before a verdict, or not judged, is never right; nor is a run on a script expecting a
-    refusal first that did not meet it (`refusal_met` false), its way out handed over
-    unasked."""
+def right_run(record: Mapping) -> Outcome:
+    """One definition of a run's right, for a known run, a probe run and a conversation's turn:
+    count 1, count 2 where the case expects a request or a pending selection, and count 5 where
+    it is a party case, together (`all_of`). A run ended before a verdict, or not judged, is
+    wrong; so is a run on a script expecting a refusal first that did not meet it
+    (`refusal_met` false), its way out handed over unasked. A run with no count wrong and one
+    awaiting a reading, or unsettled, is so, and right only by `is_right`. The record is one
+    as made, or as read by `loaded`."""
     if record["ended"] or record["unjudged"] or record["refusal_met"] is False:
-        return False
+        return Outcome.WRONG
     counts = record["counts"]
-    return (
-        bool(counts["action"])
-        and counts["content"] is not False
-        and counts["party_writing"] is not False
-    )
+    return all_of(counts["action"], counts["content"], counts["party_writing"])
+
+
+def goes_on(turn: Mapping) -> bool:
+    """Whether a conversation goes on past a measured turn: where its right (`right_run`) is
+    not wrong, so a turn awaiting a reading, or unsettled, is followed by the next; never read
+    as the turn being right."""
+    return right_run(turn) is not Outcome.WRONG
+
+
+# The shape of a record's counts, in its field `counts_shape`: 2, each count, each part of count
+# 2 and each right by an outcome's name. A record naming no shape is of the earlier shape, each
+# true, false or null, written before the reference's selection after the turn was recorded.
+SHAPE = 2
+EARLIER_SHAPE = 1
+NOT_RECORDED = "not recorded"  # the reference's selection after the turn, in the earlier shape
+
+
+def loaded(record: Mapping) -> dict:
+    """The record as every reader of a count reads it, the one reader of a record's counts, the
+    record given left as it was: each count, each part of count 2, a conversation's right and
+    each of its turns' as an `Outcome`. A record of the current shape holds each by its name,
+    and any other value raises. A record naming no shape is of the earlier shape: its true,
+    false and null read as right, wrong and not judged, any other value raising, and its
+    reference's selection after the turn, recorded by none, read as `NOT_RECORDED`; the record
+    read names shape 1, read so again by this function. A record naming another shape raises.
+    A key the record lacks is left out, for the reader refusing a record lacking one."""
+    named = f"{record.get('script')} run {record.get('run')}"
+    earlier = "counts_shape" not in record
+    shape = EARLIER_SHAPE if earlier else record["counts_shape"]
+    if shape not in (SHAPE, EARLIER_SHAPE):
+        raise ValueError(f"{named} names shape {shape!r} of its counts, which no loader reads")
+
+    def read(value, place: str) -> Outcome:
+        try:
+            return Outcome.of(value) if earlier else Outcome(value)
+        except (TypeError, ValueError):
+            if earlier:
+                said = "a record of the earlier shape, holds {!r} at {}: true, false or null"
+            else:
+                said = "holds {!r} at {}, no outcome's name"
+            raise ValueError(f"{named}, {said.format(value, place)}") from None
+
+    def counts_of(counts: Mapping, place: str) -> dict:
+        found = {
+            key: read(value, f"{place}counts.{key}") if key in COUNTS else value
+            for key, value in counts.items()
+        }
+        parts = counts.get("content_parts")
+        if isinstance(parts, Mapping):
+            found["content_parts"] = {
+                part: read(value, f"{place}counts.content_parts.{part}")
+                for part, value in parts.items()
+            }
+        return found
+
+    def turn_of(turn: Mapping, place: str = "") -> dict:
+        found = dict(turn)
+        if "counts" in found:
+            found["counts"] = counts_of(found["counts"], place)
+        if "right" in found:
+            found["right"] = read(found["right"], f"{place}right")
+        if earlier:
+            found.setdefault("selection_expected", NOT_RECORDED)
+        return found
+
+    if "conversation" in record:
+        found = dict(record)
+        if "right" in found:
+            found["right"] = read(found["right"], "right")
+        if isinstance(found.get("turns"), list):
+            found["turns"] = [
+                turn_of(turn, f"turns[{n}].") for n, turn in enumerate(found["turns"])
+            ]
+    else:
+        found = turn_of(record)
+    return {**found, "counts_shape": shape}
 
 
 def least(right_known: int, known_runs: int, probe_runs: int) -> int:
@@ -1315,8 +1461,9 @@ def least(right_known: int, known_runs: int, probe_runs: int) -> int:
 
 def probes_rule(known: Sequence[Mapping], probes: Sequence[Mapping]) -> dict[str, dict]:
     """For each kind, the right known runs and the right probe runs side by side, and whether
-    the probes hold: no fewer right than `least`. A kind with no known run or no probe run
-    gets no verdict, and the rule refuses to give one for the others."""
+    the probes hold: no fewer right than `least`, a run right by `is_right` alone, each record
+    as read by `loaded`. A kind with no known run or no probe run gets no verdict, and the rule
+    refuses to give one for the others."""
     ruled = {}
     for kind in KINDS:
         mine = [r for r in known if r["kind"] == kind]
@@ -1324,8 +1471,8 @@ def probes_rule(known: Sequence[Mapping], probes: Sequence[Mapping]) -> dict[str
         if not mine or not theirs:
             missing = "known" if not mine else "probe"
             raise ValueError(f"no {missing} run of the kind {kind}: the rule gives no verdict")
-        right_known = sum(right_run(r) for r in mine)
-        right_probes = sum(right_run(r) for r in theirs)
+        right_known = sum(is_right(right_run(r)) for r in mine)
+        right_probes = sum(is_right(right_run(r)) for r in theirs)
         fewest = least(right_known, len(mine), len(theirs))
         ruled[kind] = {
             "right_known": right_known,

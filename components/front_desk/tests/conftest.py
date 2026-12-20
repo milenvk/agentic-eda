@@ -7,7 +7,8 @@ lifespan sets it, and the model turn left out, for the tests of storing and tell
 the stand-in. One `Clock` stands for the Front Desk's clock and times every event published
 by a test. `provider` serves the scripted model on a port of this machine, `silent` stands in
 for a provider accepting each request and never answering it, and `trips` stands in for the
-client of `TripsView`.
+client of `TripsView`. For the evaluation's tests, `reporting` sets the usage reported on
+each answer, and `priced` gives the scripted model a row of the prices.
 
 The suite runs twice: with no database, and with PostgreSQL. A test marked `postgres` needs
 the database named by `STATE_STORE_URL`. Without the variable it is skipped; with it, every
@@ -21,6 +22,7 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
+import litellm
 import pytest
 import scripted
 from agentic_eda import connect, eda
@@ -305,3 +307,35 @@ def silent():
 def trips() -> TripsViewStandIn:
     """A stand-in for the client of `TripsView`, holding no trip until a test adds one."""
     return TripsViewStandIn()
+
+
+@pytest.fixture
+def reporting(monkeypatch):
+    """The provider's stand-in reporting the usage set by the test on each answer: input and
+    output tokens, or None for an answer reporting no usage."""
+    shipped = litellm.acompletion
+    reported = {"usage": (1234, 56)}
+
+    async def acompletion(**arguments):
+        response = await shipped(**arguments)
+        if reported["usage"] is None:
+            response.usage = None
+        else:
+            response.usage.prompt_tokens, response.usage.completion_tokens = reported["usage"]
+        return response
+
+    monkeypatch.setattr(litellm, "acompletion", acompletion)
+    return reported
+
+
+@pytest.fixture
+def priced(monkeypatch) -> dict:
+    """The scripted model priced by a row of its own, as the person running a local model
+    writes one: at the prices of Claude Haiku 5.5's first tier, with no tier above, so the
+    evaluation's cost guard reads its runs."""
+    import front_desk_eval
+
+    first = front_desk_eval.PRICES["anthropic/claude-haiku-5-5"][0]
+    row = (front_desk_eval.Tier(first.input_usd, first.output_usd, None),)
+    monkeypatch.setitem(front_desk_eval.PRICES, f"openai/{scripted.MODEL}", row)
+    return row

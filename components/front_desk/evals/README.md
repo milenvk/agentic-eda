@@ -325,6 +325,18 @@ rules of grouping in general terms. One of them states the customer's groups, as
 Desk's own grouping of its journeys, never written by hand. Every other change was made by an
 agent shown no prompt, no case of this evaluation and no paid record.
 
+The summary reads the thresholds only on a counted run of every case, three runs of each, or of
+every conversation, and the command exits by them: 0 where each threshold is met, and 6 where
+one is missed, the summary naming it. A development run, a dry run, a run of a part of the
+scripts and the blind cases print that their thresholds are not read, and exit 0. Each count of
+a run, each part of count 2, and the right of a run or of a conversation is one of five values
+(`checks.Outcome`): right, wrong, not judged, and two kept for a reading of words beside code,
+`awaiting` (a reading due and not yet made) and `unsettled` (a reading with no majority). In the
+code such a value has no truth value and no number, and only `checks.is_right` reads it as
+right, so a count awaiting a reading or unsettled stands among the runs judged and never among
+those right, and the summary lists its runs. A counted run of every case holding a count
+awaiting a reading prints its thresholds as not read, never as met, and exits 7.
+
 A threshold decides whether the prompt is kept; it says little of how sure a count is, and the
 three runs of one case are not three independent runs. So the summary gives every count, and
 the whole conversations, an interval beside it. Each script (a case, a blind case or a
@@ -525,16 +537,31 @@ under its default label, into one file, and the blind cases into `probes.jsonl`:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --summary-of evals/runs/anthropic_claude-haiku-5-5.jsonl --summary-of evals/runs/probes.jsonl
 ```
 
+`--read` reads one file of records, prints its summary, and exits as the summary's thresholds say,
+running nothing. Records of the earlier shape, written before each count was recorded as one of the
+five values, hold true, false and null, and no reference's selection after the turn. `--read` and
+`--summary-of` read them through one loader (`checks.loaded`): true, false and null as right, wrong
+and not judged, the reference's selection as not recorded. The summary names them in a heading, and
+counts them apart in the whole of the tally where the choice is to end, its two outcomes read from
+`ended_as` in either shape. No run resumes such a file. Here the counted runs of the cases are read
+again:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --read evals/runs/anthropic_claude-haiku-5-5.jsonl
+```
+
 Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run ends,
 with the model, the reasoning setting, the model's timeout, the checksums of the prompt, the tools
-and the sentences, and the commit measured or `development: true`. A stopped counted or
+and the sentences, the commit measured or `development: true`, and the shape of its counts
+(`counts_shape`). A stopped counted or
 development run is continued by the same command, and a run already recorded is not run again (a
 run stopped at the cap runs again); to run one again, delete its line. A dry run replaces its
 file, and refuses a file holding counted or development records. A file holds the runs of one
 text, one kind and one format: before any request, a counted or development run refuses a file
 holding a record whose checksums of the prompt, the tools and the sentences are not its own,
 naming the record and each text changed with both checksums; a record of an older format, lacking
-a key read by the summary, naming the keys missing (as `--summary-of` refuses such a file); and
+a key read by the summary, naming the keys missing (as `--read` and `--summary-of` refuse such a
+file), a record of the earlier shape among them, read by `--read` alone; and
 a counted run refuses a file holding records of another commit or development records. Each of
 these refusals names the file, and the way out is to record into another file (`--out`) or delete
 this one. The summary refuses records of two commits, or development records beside others. A turn failed by the model's provider (a key refused,
@@ -547,8 +574,10 @@ unanswered, and its turn is refused before any model request, so the step is rec
 paid once. The summary lists these runs by case and run, and the turns answering more than one
 message, with the messages answered; the conversations' summary gives the same reports over their
 turns. A count is comparable only with another count of the same commit. The command exits with 2
-where it refuses a run before any request (or `--summary-of` refuses its files), 3 at the cap, 4 at
-an invariant failed, and 5 where a request of the model in use answered with no usage. A
+where it refuses a run before any request (or `--read` or `--summary-of` refuses its files), 3 at
+the cap, 4 at an invariant failed, and 5 where a request of the model in use answered with no
+usage; after its summary, with 6 where a threshold is missed, and 7 where a counted run of every
+script leaves its thresholds not read. A
 conversation stopped at such a turn is recorded with `stopped: unmeasured`, its record written
 first.
 
@@ -574,11 +603,19 @@ usage stops the evaluation, its record written, since its cost would read as zer
 limit of ten requests is priced from the usage of its ten requests, as any turn is, and a turn
 refused by its route from the usage of its requests answered. A turn failed
 returns no run, so its tokens are recorded as not read, and the cost guard takes it at the most one
-turn may cost, about 0.07 USD (ten requests, each of about 63,000 input and 1,300 output
-tokens). With `--cap`, the runner sums the cost of the runs recorded in the
-file and in each file of `--spent-in` from their tokens, prints the sum after each run, and stops
-before a measured turn when the sum, the conversation's turns so far and one turn at the limit of
-ten requests would pass the cap, the turn answering the customer's next message among them.
+turn may cost, about 0.07 USD on Claude Haiku 5.5 (ten requests, each of about 63,000 input and
+1,300 output tokens). With `--cap`, the runner sums the cost of the runs recorded in the file and
+in each file of `--spent-in` from the tokens of each request (`request_tokens`), each request at
+the prices of the model named by its record, prints the sum after each run, and stops before a
+measured turn when the sum, the conversation's turns so far and one turn at the limit of ten
+requests on the model answering would pass the cap, the turn answering the customer's next
+message among them. The prices stand in one table (`PRICES`): Claude Haiku 5.5 at 0.10 and 0.50
+USD a million input and output tokens for a request of up to 100,000 input tokens, and at 0.50
+and 2.50 above it; Claude Sonnet 5.5 at 2.00 and 10.00. A run given `--cap` on a model of no row,
+or a file of `--spent-in` holding a record of one or a record of an older format with no tokens
+by request, is refused before any request; a local model takes a row of its own at zero, written
+in the table by the person running it. `--prices` prints the table as canonical JSON, with no
+model and no key, as Booking's and the Planner's evaluations print their copies.
 Running a few cases first (`--cases A1,B1,D1,G1 --runs 1`, with the
 same label and file) measures the output tokens, and the whole command, with the same label and
 file, then runs the rest.
