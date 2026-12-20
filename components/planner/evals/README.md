@@ -48,13 +48,46 @@ record holds the place of the first right answer in the plan, as its alternative
 fare of those alternatives); the step losing a right answer when none is first (the plan
 holding no alternative, the hard filter, the price check, the cut, the ranking's answer
 unusable, or the ranking's order), with the reason of a plan holding no alternative in a field
-of its own (`unavailable_reason`); the predicates and order keys dropped as invalid; how often
-what the model said a choice gives up held a figure (for information only: the words are kept
-in the plan either way); the model calls, their input and output tokens, and the seconds.
+of its own (`unavailable_reason`); the predicates and order keys dropped as invalid; the model
+calls, each call's input and output tokens where its usage was read, and the seconds.
 Every record is one JSON line in `runs/`, written as soon as the run ends: an evaluation
 stopped halfway is continued by the same command, and a case's run already recorded is never
 asked again. A file of records written in an earlier shape is refused, naming the file, and
 another file is named with `--out`.
+
+## The kind of a run, its cost, and its thresholds
+
+A run on a model names its kind: the commit measured (`--commit`), a counted run, or
+a development run (`--development`), never counted. A dry run names neither. Every record
+names it too, with the sha256 of the Planner's prompt files and of the JSON schemas of its two
+typed answers, and the value of `PLANNER_RANK_ROWS`. Before any request, the evaluation checks
+the two checksums against the freeze in `planner_eval.py` (`PROMPTS_SHA256` and
+`ANSWERS_SHA256`): a changed prompt or answer is refused until the freeze is set anew, so a
+count always measures the texts named. A run on a model sets no fallback model, since a count
+of the fallback's answers is no count of the model measured. A file of records is continued
+only by a run of the same kind, commit, model, value of `PLANNER_RANK_ROWS` and texts; any
+other is refused, naming the record. A record written before these guards names no commit and
+no checksum: such a file is never continued and never counted, and `--unstamped` reads it again
+under a heading saying so, with the thresholds beside its counts, and exits 0.
+
+With `--cap`, no item starts when the cost of the runs recorded in the file and in each file of
+`--spent-in`, with one item at the limit, would pass the cap in USD. Each call is priced at its
+record's model's price (`PRICES`, by the tier of its input tokens), and a call failed with no
+usage read at its cost at the limit (its prompt's most output tokens). A model of no row of `PRICES` given a cap is refused
+before any request; a local model takes a row of its own at zero, written by the person running
+it. A call answered with no usage stops the run, its record written, since its cost cannot be
+read. `--prices` prints the table as canonical JSON.
+
+The thresholds are read on every case of a set, three runs a case: the right answer first in at
+least 95 of the 111 runs of the 37 cases, and in the plan in at least 110 of them; the right
+answer of the six gem cases in the first ten in at least 15 of 18. A change (a new prompt
+version, a new model, a new value of `PLANNER_RANK_ROWS`) is read against a counted run of the
+same day with `--against`: first place on the 37 cases at most 3 of 111 runs lower, and the
+gem cases in the first ten at most 2 of 18 lower. A counted run of every case of its set exits
+6 where a threshold is missed, and 7 where one cannot be read, as when a case is rejected and
+its runs are missing. A development run, a dry run and a run of a part of the cases read no
+threshold and exit 0. The other exits are 2 for a run refused before any request, 3 for a run
+stopped at the cap, and 5 for a call answered with no usage.
 
 The cut is code's last step on the rows shown to the ranking, made where more rows are open
 than `PLANNER_RANK_ROWS`: code keeps the rows of every choice beaten by no other on all of
@@ -102,14 +135,16 @@ image, starts both simulators, and writes the records into
 `components/planner/evals/runs/`, and the second stops the simulators):
 
 ```sh
-docker compose -f chapters/ch02/compose.tests.yaml run --build --rm -e PLANNER_MODEL=ollama_chat/qwen4:35b-a3b -e OLLAMA_API_BASE=http://host.docker.internal:11434 -e LLM_REASONING_EFFORT=none -v "$PWD/components/planner/evals/runs:/app/component/evals/runs" tests-planner-with-suppliers python evals/planner_eval.py --runs 3
+docker compose -f chapters/ch02/compose.tests.yaml run --build --rm -e PLANNER_MODEL=ollama_chat/qwen4:35b-a3b -e OLLAMA_API_BASE=http://host.docker.internal:11434 -e LLM_REASONING_EFFORT=none -v "$PWD/components/planner/evals/runs:/app/component/evals/runs" tests-planner-with-suppliers python evals/planner_eval.py --runs 3 --development
 docker compose -f chapters/ch02/compose.tests.yaml down
 ```
 
 On Linux, the host's address on the Docker bridge (often `172.17.0.1`) takes the place of
 `host.docker.internal`. Without `-e LLM_REASONING_EFFORT=none` the local model reasons as it
 does by default. For a provider's model, `PLANNER_MODEL` names its route and its key is
-passed the same way, such as `-e ANTHROPIC_API_KEY` with the key exported in the shell.
+passed the same way, such as `-e ANTHROPIC_API_KEY` with the key exported in the shell; a
+counted run names its commit and a cap, as in `--set all --runs 3 --commit <the commit
+measured> --cap 0.50` (the 129 runs cost about 0.34 USD on Claude Haiku 5.5).
 `--cases` takes ids separated by commas, and `--dry-run` asks no model.
 
 A count is comparable only with another count from the same day, on the same build: a model's

@@ -35,6 +35,9 @@ services:
     build:
       context: ../..
       dockerfile: docker/python.Dockerfile
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"  # LiteLLM's model table from its package: no network
+      LITELLM_LOCAL_ANTHROPIC_BETA_HEADERS: "True"  # LiteLLM's table of supported Anthropic beta headers from its package: no network
     command: ["pytest", "lib/gate_support/tests", "-q"]
 
   tests-supplier-world:

@@ -382,12 +382,13 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
 
     record = await lost(gem, scripted(perfect, first_line))
     assert record["lost_at"] is planner_eval.Step.RANKING_ORDER
-    assert (record["gives_up_said"], record["gives_up_with_a_figure"]) == (1, 1)
+    assert record["gives_up_said"] == 1
+    assert "gives_up_with_a_figure" not in record  # no count reads the model's words
 
 
 def summed(lost_at) -> dict:
     """A record of one run of the first case, its right answer lost at `lost_at`."""
-    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "invalid": 0, "gives_up_said": 0, "gives_up_with_a_figure": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
+    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "invalid": 0, "gives_up_said": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
 
 
 def test_the_summary_counts_each_step_by_its_member_and_a_value_of_no_step_is_an_error():
@@ -475,7 +476,9 @@ def test_a_records_file_of_the_reading_before_the_fares_is_refused_so_two_readin
     old.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "first": False}) + "\n", encoding="utf-8")  # fmt: skip
     new.write_text(json.dumps({"case": "C1", "run": 1, "place": 3, "fare": 2, "first": False, "lost_at": "cut", "unavailable_reason": None}) + "\n", encoding="utf-8")  # fmt: skip
 
-    with pytest.raises(SystemExit, match="written before a right answer's place named its fare"):
+    with pytest.raises(
+        planner_eval.Refused, match="written before a right answer's place named its fare"
+    ):
         planner_eval.records_in(old)
     assert [r["fare"] for r in planner_eval.records_in(new)] == [2]
 
@@ -487,5 +490,412 @@ def test_a_records_file_of_the_reading_before_the_plans_reason_had_a_field_is_re
     written = {"case": "C1", "run": 1, "place": None, "fare": None, "first": False, "lost_at": "no alternative: The hotels refused to search LIS"}  # fmt: skip
     earlier.write_text(json.dumps(written) + "\n", encoding="utf-8")
 
-    with pytest.raises(SystemExit, match=f"{earlier}.*predates"):
+    with pytest.raises(planner_eval.Refused, match=f"{earlier}.*predates"):
         planner_eval.records_in(earlier)
+
+
+# The guards: the freeze, the kind of a run, the cost cap, and the thresholds
+
+
+HAIKU, SONNET = "anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+ONE_WAY, IN_LISBON = "W1-one-way-cheapest-day-not-before-8", "S1-price-four-stars"
+
+
+@pytest.fixture
+def on_haiku(monkeypatch):
+    """The Planner's model set to Claude Haiku 5.5, with no fallback model."""
+    monkeypatch.setenv("PLANNER_MODEL", HAIKU)
+    for name in ("PLANNER_FALLBACK_MODEL", "LLM_FALLBACK_MODEL", "PROMPT_VERSION"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.fixture
+def no_request(monkeypatch):
+    """Neither the simulators nor the model may be asked: a refusal comes first."""
+
+    async def asked(*arguments, **named):
+        raise AssertionError("a request was made")
+
+    monkeypatch.setattr(planner_eval, "fix", asked)
+    monkeypatch.setattr(prompts.litellm, "acompletion", asked)
+
+
+def answering(monkeypatch, usage=(50_000, 5_000)) -> list[str]:
+    """LiteLLM answering every call of the Planner with an empty translation or ranking and
+    `usage` (input and output tokens, or None for a response with no usage); the prompts
+    asked, in order."""
+    asked = []
+
+    async def acompletion(**arguments):
+        asked.append(arguments["messages"][0]["content"][:40])
+        answer = arguments["response_format"]
+        content = translation() if answer is planner_eval.Translation else answer(order=[])
+        used = None if usage is None else SimpleNamespace(prompt_tokens=usage[0], completion_tokens=usage[1])  # fmt: skip
+        message = SimpleNamespace(content=content.model_dump_json())
+        return SimpleNamespace(choices=[SimpleNamespace(message=message)], usage=used)
+
+    monkeypatch.setattr(prompts.litellm, "acompletion", acompletion)
+    return asked
+
+
+def record_of(case_id: str, run: int, first=True, in_plan=True, in_first_ten=True, **stamp) -> dict:  # fmt: skip
+    """A record of one run as the evaluation writes it, stamped as a counted run of COMMIT on
+    Claude Haiku 5.5 with the texts in use, but where `stamp` says otherwise."""
+    record = {"case": case_id, "run": run, "model": HAIKU, "rank_rows": 60, "place": 1 if in_plan else None, "fare": 1 if in_plan else None, "first": first, "in_first_ten": in_first_ten, "in_plan": in_plan, "lost_at": None if first else "ranking order", "unavailable_reason": None, "invalid": 0, "gives_up_said": 1, "calls": 2, "input_tokens": 27_000, "output_tokens": 2_400, "seconds": 13.0, "requests": [{"prompt": "translate_flights", "failed": False, "usage_read": True, "input_tokens": 12_000, "output_tokens": 400}, {"prompt": "rank_flights", "failed": False, "usage_read": True, "input_tokens": 15_000, "output_tokens": 2_000}], "unmeasured": 0, "commit": COMMIT, "development": False, **planner_eval.checksums()}  # fmt: skip
+    return {**record, **stamp}
+
+
+def written(path, records: list[dict]):
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    return path
+
+
+def whole(set_name: str, missed: int = 0, key: str = "first", **stamp) -> list[dict]:
+    """Every case of the set, three runs each, the first `missed` runs wrong by `key`."""
+    runs = [(case.id, n) for case in planner_eval.SETS[set_name] for n in (1, 2, 3)]
+    return [record_of(c, n, **{key: k >= missed}, **stamp) for k, (c, n) in enumerate(runs)]
+
+
+@pytest.fixture
+def fixed_by_hand(monkeypatch):
+    """Every case's right answers fixed with no simulator: for a file whose runs are all
+    recorded, so that nothing is run."""
+
+    async def fixed(cases):
+        return {case.id: planner_eval.Fixed({("x",)}, 100, [], {}) for case in cases}, {}
+
+    monkeypatch.setattr(planner_eval, "fix", fixed)
+
+
+def test_the_frozen_checksums_are_those_of_the_five_prompts_and_the_two_typed_answers():
+    assert sorted(planner_eval.prompt_files()) == sorted(
+        f"{name}.v1.md" for name in (*prompts.OUTPUT_TOKENS, "item_wishes")
+    )
+    assert sorted(planner_eval.answer_schemas()) == ["ranking", "translation"]
+    assert planner_eval.checksums() == {
+        "prompts_sha256": planner_eval.PROMPTS_SHA256,
+        "answers_sha256": planner_eval.ANSWERS_SHA256,
+    }
+    planner_eval.assert_frozen()
+
+
+async def test_a_changed_prompt_or_typed_answer_is_refused_before_any_request(
+    monkeypatch, tmp_path, on_haiku, no_request, capsys
+):
+    files = planner_eval.prompt_files()
+    changed = {**files, "rank_flights.v1.md": files["rank_flights.v1.md"] + "\nOne more rule."}
+    monkeypatch.setattr(planner_eval, "prompt_files", lambda: changed)
+    out = tmp_path / "records.jsonl"
+
+    assert await planner_eval.main(["--development", "--out", str(out)]) == 2
+    assert "prompts' sha256" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_changed_typed_answer_or_another_prompt_version_is_refused(monkeypatch):
+    schemas = planner_eval.answer_schemas()
+    monkeypatch.setattr(planner_eval, "answer_schemas", lambda: {**schemas, "ranking": {}})
+    with pytest.raises(planner_eval.Refused, match="typed answers' sha256"):
+        planner_eval.assert_frozen()
+
+    monkeypatch.undo()
+    monkeypatch.setenv("PROMPT_VERSION", "v2")
+    with pytest.raises(planner_eval.Refused, match="v2"):
+        planner_eval.assert_frozen()
+
+
+@pytest.mark.parametrize(
+    "arguments, fallback, refused",
+    [
+        ([], None, "names the commit measured"),
+        (["--commit", "abc"], None, "no commit id"),
+        (["--development"], "anthropic/claude-sonnet-5-5", "no fallback model"),
+        (["--dry-run", "--commit", COMMIT], None, "a dry run names no commit"),
+        (["--dry-run", "--cap", "1"], None, "takes no cap"),
+        (["--development", "--spent-in", "x.jsonl"], None, "--spent-in counts against a cap"),
+    ],
+    ids=[
+        "neither",
+        "not a commit",
+        "a fallback",
+        "a dry run counted",
+        "a dry run capped",
+        "spent with no cap",
+    ],
+)
+async def test_a_run_not_naming_its_kind_is_refused_before_any_request(
+    monkeypatch, tmp_path, on_haiku, no_request, capsys, arguments, fallback, refused
+):
+    if fallback:
+        monkeypatch.setenv("PLANNER_FALLBACK_MODEL", fallback)
+    out = tmp_path / "records.jsonl"
+
+    assert await planner_eval.main([*arguments, "--out", str(out)]) == 2
+    assert refused in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_request_is_priced_by_its_models_row_and_its_tier_and_an_unpriced_model_is_refused():
+    cost = planner_eval.request_cost
+
+    assert cost(HAIKU, 100_000, 1_000) == pytest.approx((100_000 * 0.10 + 1_000 * 0.50) / 1e6)
+    # past the tier's bound, the whole request at the tier above
+    assert cost(HAIKU, 100_001, 1_000) == pytest.approx((100_001 * 0.50 + 1_000 * 2.50) / 1e6)
+    assert cost(SONNET, 50_000, 1_000) == pytest.approx(20 * cost(HAIKU, 50_000, 1_000))
+    with pytest.raises(planner_eval.Refused, match="ollama_chat/qwen4"):
+        cost("ollama_chat/qwen4:35b-a3b", 1, 1)
+    # an item's cost at the limit, from the named figures, at the model's own price
+    assert planner_eval.item_at_the_limit(SONNET) == pytest.approx(
+        20 * planner_eval.item_at_the_limit(HAIKU)
+    )
+    assert planner_eval.item_at_the_limit(HAIKU) == pytest.approx(
+        2 * planner_eval.REQUEST_INPUT_TOKENS * 0.10 / 1e6 + (8_000 + 16_000) * 0.50 / 1e6
+    )
+
+
+def test_records_of_two_models_are_summed_each_by_its_own_row_and_a_failed_call_at_its_limit():
+    on_sonnet = record_of("a", 1, model=SONNET)
+    failed = record_of("b", 1)
+    failed["requests"][1] = {"prompt": "rank_flights", "failed": True, "usage_read": False, "input_tokens": None, "output_tokens": None}  # fmt: skip
+
+    spent = planner_eval.spent_on([record_of("a", 1), on_sonnet, failed], "here")
+
+    haiku = (12_000 * 0.10 + 400 * 0.50 + 15_000 * 0.10 + 2_000 * 0.50) / 1e6
+    at_the_limit = (planner_eval.REQUEST_INPUT_TOKENS * 0.10 + 16_000 * 0.50) / 1e6
+    assert spent == pytest.approx(haiku + 20 * haiku + (12_000 * 0.10 + 400 * 0.50) / 1e6 + at_the_limit)  # fmt: skip
+    answered_with_no_usage = record_of("c", 1)
+    answered_with_no_usage["requests"][0]["usage_read"] = False
+    with pytest.raises(planner_eval.Unmeasured, match="here holds c run 1"):
+        planner_eval.spent_on([answered_with_no_usage], "here")
+
+
+async def test_an_unpriced_model_given_a_cap_is_refused_with_no_request(
+    monkeypatch, tmp_path, on_haiku, no_request, capsys
+):
+    monkeypatch.setenv("PLANNER_MODEL", "ollama_chat/qwen4:35b-a3b")
+    out = tmp_path / "records.jsonl"
+
+    assert await planner_eval.main(["--development", "--cap", "1", "--out", str(out)]) == 2
+    assert "ollama_chat/qwen4:35b-a3b" in capsys.readouterr().err
+
+    # a record of --spent-in on a model of no row, too
+    monkeypatch.setenv("PLANNER_MODEL", HAIKU)
+    elsewhere = written(tmp_path / "elsewhere.jsonl", [record_of("a", 1, model="ollama_chat/x")])
+    arguments = ["--development", "--cap", "1", "--spent-in", str(elsewhere), "--out", str(out)]
+    assert await planner_eval.main(arguments) == 2
+    assert "ollama_chat/x" in capsys.readouterr().err
+    assert not out.exists()
+
+
+async def test_the_cap_stops_before_an_item_that_could_pass_it(monkeypatch, tmp_path, on_haiku):
+    asked = answering(monkeypatch)
+    out = tmp_path / "records.jsonl"
+    one_item = 2 * (50_000 * 0.10 + 5_000 * 0.50) / 1e6
+    cap = one_item + planner_eval.item_at_the_limit(HAIKU) - 0.001  # room for one item only
+
+    arguments = ["--development", "--cases", f"{ONE_WAY},{IN_LISBON}", "--cap", str(cap)]
+    assert await planner_eval.main([*arguments, "--out", str(out)]) == 3
+
+    records = planner_eval.records_in(out)
+    assert [r["case"] for r in records] == [ONE_WAY]
+    assert len(asked) == 2  # the second item was never asked
+    assert planner_eval.spent_on(records, "out") == pytest.approx(one_item)
+    # spent elsewhere counts too: nothing is asked
+    elsewhere = written(tmp_path / "elsewhere.jsonl", records)
+    again = ["--development", "--cases", IN_LISBON, "--cap", str(cap), "--spent-in", str(elsewhere)]  # fmt: skip
+    assert await planner_eval.main([*again, "--out", str(tmp_path / "other.jsonl")]) == 3
+    assert len(asked) == 2
+
+
+async def test_a_response_with_no_usage_stops_the_run_its_record_written(
+    monkeypatch, tmp_path, on_haiku
+):
+    answering(monkeypatch, usage=None)
+    out = tmp_path / "records.jsonl"
+
+    arguments = ["--development", "--cases", f"{ONE_WAY},{IN_LISBON}", "--out", str(out)]
+    assert await planner_eval.main(arguments) == 5
+
+    (record,) = planner_eval.records_in(out)
+    assert (record["case"], record["unmeasured"]) == (ONE_WAY, 2)
+    assert [c["usage_read"] for c in record["requests"]] == [False, False]
+
+
+async def test_a_record_is_stamped_with_its_kind_and_its_texts(monkeypatch, tmp_path, on_haiku):
+    answering(monkeypatch)
+    out = tmp_path / "records.jsonl"
+
+    await planner_eval.main(["--commit", COMMIT, "--cases", ONE_WAY, "--out", str(out)])
+
+    (record,) = planner_eval.records_in(out)
+    assert {key: record[key] for key in ("commit", "development", "model", "unmeasured")} == {
+        "commit": COMMIT,
+        "development": False,
+        "model": HAIKU,
+        "unmeasured": 0,
+    }
+    assert planner_eval.checksums().items() <= record.items()
+    assert record["requests"] == [
+        {
+            "prompt": "translate_flights",
+            "failed": False,
+            "usage_read": True,
+            "input_tokens": 50_000,
+            "output_tokens": 5_000,
+        },
+        {
+            "prompt": "rank_flights",
+            "failed": False,
+            "usage_read": True,
+            "input_tokens": 50_000,
+            "output_tokens": 5_000,
+        },
+    ]
+
+
+def test_the_thresholds_are_read_on_every_run_of_their_set_three_runs_a_case():
+    assert {(t.key, t.cases, t.at_least, t.of) for t in planner_eval.THRESHOLDS} == {
+        ("first", "cases", 95, 111),
+        ("in_plan", "cases", 110, 111),
+        ("in_first_ten", "gems", 15, 18),
+    }
+    assert {(a.key, a.cases, a.at_most_lower, a.of) for a in planner_eval.AGAINST} == {
+        ("first", "cases", 3, 111),
+        ("in_first_ten", "gems", 2, 18),
+    }
+
+
+@pytest.mark.parametrize(
+    "key, set_name, missed, met",
+    [
+        ("first", "cases", 16, True),
+        ("first", "cases", 17, False),
+        ("in_plan", "cases", 1, True),
+        ("in_plan", "cases", 2, False),
+        ("in_first_ten", "gems", 3, True),
+        ("in_first_ten", "gems", 4, False),
+    ],
+)
+def test_each_threshold_line_is_met_at_its_bound_and_missed_below_it(key, set_name, missed, met):
+    lines = planner_eval.threshold_lines(whole(set_name, missed, key), "all")
+
+    (line,) = [line for line in lines if line.key == key]
+    assert (line.right, line.runs, line.met) == (line.of - missed, line.of, met)
+
+
+def test_a_threshold_of_a_set_not_whole_is_not_read_and_one_of_a_set_not_chosen_is_not_listed():
+    records = whole("cases")[:-1]  # a run missing
+
+    lines = planner_eval.threshold_lines(records, "cases")
+
+    assert {line.key for line in lines} == {"first", "in_plan"}
+    assert all(line.met is None and line.runs == 110 for line in lines)
+
+
+@pytest.mark.parametrize(
+    "records, arguments, code, said",
+    [
+        (lambda: whole("all"), [], 0, "met"),
+        (lambda: whole("cases", missed=17), [], 6, "missed"),
+        (lambda: whole("all")[:-1], [], 7, "thresholds not read"),
+        (
+            lambda: whole("cases", missed=17),
+            ["--cases", ONE_WAY],
+            0,
+            "thresholds not read: a part",
+        ),
+    ],
+    ids=["met", "missed", "a run missing", "a part of the cases"],
+)
+async def test_a_counted_whole_run_exits_6_on_a_missed_threshold_and_7_where_one_is_not_read(
+    tmp_path, on_haiku, fixed_by_hand, capsys, records, arguments, code, said
+):
+    chosen = ["--set", "all"] if len(records()) > 111 else []
+    out = written(tmp_path / "records.jsonl", records())
+
+    found = await planner_eval.main(["--commit", COMMIT, *chosen, *arguments, "--out", str(out)])
+
+    assert found == code
+    assert said in capsys.readouterr().out
+
+
+async def test_a_development_run_reads_no_threshold_and_exits_0(tmp_path, on_haiku, fixed_by_hand, capsys):  # fmt: skip
+    out = written(tmp_path / "records.jsonl", whole("cases", missed=17, commit=None, development=True))  # fmt: skip
+
+    assert await planner_eval.main(["--development", "--out", str(out)]) == 0
+    assert "thresholds not read: a development run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("missed, code", [(15, 0), (16, 6)], ids=["3 lower", "4 lower"])
+async def test_against_a_baseline_first_place_is_at_most_3_lower(
+    tmp_path, on_haiku, fixed_by_hand, capsys, missed, code
+):
+    other = "fedcba9876543210fedcba9876543210fedcba98"
+    baseline = written(tmp_path / "baseline.jsonl", whole("cases", missed=12, commit=other))
+    out = written(tmp_path / "records.jsonl", whole("cases", missed=missed))
+
+    arguments = ["--commit", COMMIT, "--against", str(baseline), "--out", str(out)]
+    assert await planner_eval.main(arguments) == code
+    assert f"{111 - missed} of 111 against 99 of 111" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "stamp, refused",
+    [
+        ({"prompts_sha256": "0" * 64}, "other texts"),
+        ({"answers_sha256": "0" * 64}, "other texts"),
+        ({"commit": "fedcba9876543210fedcba9876543210fedcba98"}, "another commit"),
+        ({"commit": None, "development": True}, "development records"),
+        ({"model": SONNET}, "another model"),
+        ({"rank_rows": 30}, "PLANNER_RANK_ROWS"),
+    ],
+    ids=["a prompt", "an answer", "a commit", "a development run", "a model", "the rows ranked"],
+)
+async def test_a_file_of_other_texts_or_of_another_run_is_refused_on_resume(
+    tmp_path, on_haiku, no_request, capsys, stamp, refused
+):
+    out = written(tmp_path / "records.jsonl", [record_of(ONE_WAY, 1, **stamp)])
+
+    assert await planner_eval.main(["--commit", COMMIT, "--out", str(out)]) == 2
+    assert refused in capsys.readouterr().err
+
+
+def unstamped(records: list[dict]) -> list[dict]:
+    """The records as written before the guards: no commit, no kind, no checksum."""
+    return [{k: v for k, v in r.items() if k not in planner_eval.STAMP} for r in records]
+
+
+async def test_a_record_of_no_stamp_is_refused_and_read_by_unstamped_alone(
+    tmp_path, on_haiku, no_request, capsys
+):
+    old = written(tmp_path / "old.jsonl", unstamped(whole("cases", missed=17)))
+
+    assert await planner_eval.main(["--commit", COMMIT, "--out", str(old)]) == 2
+    assert "no stamp" in capsys.readouterr().err
+    out = written(tmp_path / "records.jsonl", whole("cases"))
+    assert await planner_eval.main(["--commit", COMMIT, "--against", str(old), "--out", str(out)]) == 2  # fmt: skip
+    assert "no stamp" in capsys.readouterr().err
+
+    assert await planner_eval.main(["--unstamped", str(old)]) == 0
+    printed = capsys.readouterr().out
+    assert printed.startswith("Records of no stamp, read again, not counted")
+    assert "94 of 111, at least 95: missed" in printed
+
+    assert await planner_eval.main(["--unstamped", str(out)]) == 2
+    assert "stamped" in capsys.readouterr().err
+
+
+async def test_the_prices_are_printed_as_canonical_json_with_no_model(monkeypatch, capsys):
+    monkeypatch.delenv("PLANNER_MODEL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+
+    assert await planner_eval.main(["--prices"]) == 0
+
+    printed = capsys.readouterr().out.strip()
+    assert printed == planner_eval.prices_json()
+    assert json.loads(printed)[HAIKU] == [
+        {"input_usd": 0.1, "output_usd": 0.5, "up_to_input_tokens": 100_000},
+        {"input_usd": 0.5, "output_usd": 2.5, "up_to_input_tokens": None},
+    ]
+    assert printed == json.dumps(json.loads(printed), sort_keys=True, separators=(",", ":"))

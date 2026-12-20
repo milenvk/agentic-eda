@@ -19,9 +19,8 @@ and its fare (first: the first fare of the first alternative; in the first ten, 
 plan at all: any fare of those alternatives); where a right answer was lost when it is not
 first (the plan holding no alternative, with the plan's reason in a field of its own, the
 hard filter, the price check, the cut, the ranking's answer unusable, or the ranking's order);
-the predicates and order keys dropped as invalid; how often what the model said a choice
-gives up held a figure (for information only: the words are kept in the plan either way); the
-model calls, their input and output tokens, and the seconds. Each run's record is written as
+the predicates and order keys dropped as invalid; the model calls, each call's input and
+output tokens where its usage was read, and the seconds. Each run's record is written as
 one JSON line as soon as it is made, so a stopped evaluation is continued by running it again:
 a case and run already in the file is not asked again. A file holding records of the reading
 before a place named its fare is refused, so that two readings are never counted together,
@@ -43,13 +42,43 @@ makes the cut in each and finds every right answer first. `--set cases`, the def
 the others alone. Each record also holds the rows open after the hard filter and the price
 check, before the cut.
 
+Every record names its kind of run: the commit measured (`--commit`), or that it is a
+development run (`--development`), never counted; a dry run names neither. It also names the
+sha256 of the Planner's prompt files and of its typed answers, each asserted equal to the
+freeze (`PROMPTS_SHA256`, `ANSWERS_SHA256`) before any request, and the value of
+PLANNER_RANK_ROWS. A run on a model in use naming neither, or setting a fallback model, is
+refused before any request; so is a file of records of other texts, of another kind of run,
+of another commit, model or value of PLANNER_RANK_ROWS, or of no stamp (a record written
+before these guards). `--unstamped` reads a file of records of no stamp again, never counted.
+
+With `--cap`, the evaluation sums the cost of the runs recorded in the file and in each file
+of `--spent-in`, each call priced by its record's model and the tier of its input tokens
+(`PRICES`), a call failed with no usage read at its cost at the limit; it stops before an
+item when that sum and one item at the limit (`item_at_the_limit`) would pass the cap. A run
+given a cap on a model of no row of `PRICES` is refused before any request. A call answered
+with no usage stops the run, its record written, since its cost cannot be read. `--prices`
+prints the table of prices as canonical JSON.
+
+The thresholds (`THRESHOLDS`) are read on every case of a set, three runs a case: the right
+answer first in at least 95 of the 111 runs of the 37 cases and in the plan in at least 110,
+and the right answer of the six gem cases in the first ten in at least 15 of 18. `--against`
+reads this run against a counted run of the same day (`AGAINST`): first place at most 3 of 111
+runs lower, and the gem cases in the first ten at most 2 of 18 lower. A counted run of every
+case of its set exits 6 where a threshold is missed, and 7 where one cannot be read (a case
+rejected, or a run missing). A development run, a dry run and a run of a part of the cases
+read no threshold and exit 0. The other exits: 2, refused before any request; 3, stopped at
+the cap; 5, a call answered with no usage.
+
 Run inside the Planner's image, with both simulators running and reached at AIRLINE_URL and
 HOTEL_INVENTORY_URL:
 
-    python evals/planner_eval.py --runs 3
-    python evals/planner_eval.py --runs 3 --cases C1-price-over-day-no-stops,S1-price-four-stars
+    python evals/planner_eval.py --set all --runs 3 --commit <the commit measured> --cap 0.50
+    python evals/planner_eval.py --set all --runs 3 --commit <commit> --against runs/<base>.jsonl
+    python evals/planner_eval.py --runs 2 --development --cases C1-price-over-day-no-stops
+    python evals/planner_eval.py --unstamped runs/<records of no stamp>.jsonl
     python evals/planner_eval.py --dry-run
     python evals/planner_eval.py --dry-run --set gems
+    python evals/planner_eval.py --prices
 
 A count is comparable only with another count from the same day, on the same build: a
 model's reading of a borderline case drifts from day to day.
@@ -58,15 +87,17 @@ model's reading of a borderline case drifts from day to day.
 import argparse
 import asyncio
 import contextvars
+import hashlib
 import itertools
 import json
 import math
+import os
 import re
 import sys
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -76,7 +107,7 @@ from planner import prompts, settings, stays, suppliers_clients
 from planner.facts import Row
 from planner.funnel import flights_funnel, stays_funnel
 from planner.graph import build_graph
-from planner.ranking import RANKED_AT_MOST, Ranking, read_ranking
+from planner.ranking import RANKED_AT_MOST, Ranking, ranking_for, read_ranking
 from planner.specialists import FLIGHTS, STAYS
 from planner.stays import Stays
 from planner.suppliers import FlightOffer, HotelOffer
@@ -140,6 +171,368 @@ def chosen(name: str, ids: list[str] | None = None) -> list[Case]:
     if unknown:
         raise LookupError(f"no case named {', '.join(unknown)} in the set {name}")
     return [case for case in cases if not ids or case.id in ids]
+
+
+# The guards: the freeze, the kind of a run, and the cost cap
+
+
+class Refused(Exception):
+    """A run refused before any request: a text no longer the frozen one, a run not saying what
+    it measures, a file of records not continued by the run, or a model of no price."""
+
+
+class Capped(Exception):
+    """The evaluation stopped before an item that could pass the cap, with the records so far."""
+
+    def __init__(self, said: str, records: list[dict]) -> None:
+        super().__init__(said)
+        self.records = records
+
+
+class Unmeasured(Exception):
+    """A call of the model answered with no usage: its cost cannot be read, and is never taken
+    as zero. The run's record is written."""
+
+
+# The freeze: the sha256 of the Planner's prompt files at the version in use (each file's text
+# by its name) and of the JSON schema of each typed answer handed to the model, each in
+# canonical JSON. Both are set anew at each change of a prompt or of an answer's class, and the
+# evaluation measures those texts alone. PLANNER_RANK_ROWS is stamped on each record beside
+# them, and not frozen: a file holds the runs of one value.
+PROMPTS_SHA256 = "ce7071f6bcc1f8442b2d89269891bdcaf63c28b2a276faa7a03870a1c80d37e4"
+ANSWERS_SHA256 = "3b822aa08ddcb8a9d022529f947c2c96828c714c28f8c489a08f23e07e77f4ca"
+FROZEN = {"prompts_sha256": PROMPTS_SHA256, "answers_sha256": ANSWERS_SHA256}
+CHECKSUMMED = {"prompts_sha256": "prompts", "answers_sha256": "typed answers"}
+SHOWN = ("R01a", "R01b")  # two codes standing for the codes shown to a ranking, in its schema
+# A record's stamp beside its counts: the commit measured or that it is a development run (a
+# dry run names neither), and the checksums of the texts measured.
+STAMP = ("commit", "development", *FROZEN)
+COMMIT = re.compile(r"[0-9a-f]{40}")
+DRY_RUN = "dry run"  # the model named by a dry run's records
+
+
+def prompt_files() -> dict[str, str]:
+    """The text of each prompt file of the Planner at the version in use, by its name."""
+    version = os.environ.get("PROMPT_VERSION", "v1")
+    folder = Path(prompts.__file__).parent
+    return {path.name: path.read_text(encoding="utf-8") for path in folder.glob(f"*.{version}.md")}
+
+
+def answer_schemas() -> dict[str, dict]:
+    """The JSON schema of each typed answer as handed to the model: the translation's, and the
+    ranking's as built for a call (`ranking_for`), on two codes standing for those shown."""
+    return {
+        "translation": Translation.model_json_schema(),
+        "ranking": ranking_for(list(SHOWN)).model_json_schema(),
+    }
+
+
+def _sha256(value) -> str:
+    written = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(written.encode()).hexdigest()
+
+
+def checksums() -> dict[str, str]:
+    """The sha256 of the prompts in use and of the typed answers, by their keys in a record."""
+    return {"prompts_sha256": _sha256(prompt_files()), "answers_sha256": _sha256(answer_schemas())}
+
+
+def assert_frozen() -> None:
+    """Refuse to run where the prompt version, a prompt or a typed answer differs from the
+    freeze, the first checksum differing named."""
+    version = os.environ.get("PROMPT_VERSION", "v1")
+    if version != "v1":
+        raise Refused(f"the prompt version {version} is not the frozen v1")
+    for key, now in checksums().items():
+        if now != FROZEN[key]:
+            raise Refused(f"the {CHECKSUMMED[key]}' sha256 is {now}, not the frozen {FROZEN[key]}")
+
+
+def measured_as(commit: str | None, development: bool, dry: bool, fallback: str | None) -> None:
+    """Refuse a run not naming its kind: a run on a model in use is counted, its
+    records naming the commit measured, or is a development run, never counted; a dry run is
+    neither. A run on a model in use sets no fallback model: a call falling back is answered by
+    another model, and a count of the fallback's is no count of the model in use."""
+    if dry:
+        if commit is not None or development:
+            raise Refused("a dry run names no commit and is no development run")
+        return
+    if fallback is not None:
+        raise Refused(
+            f"a run on a model in use sets no fallback model, and {fallback} is set "
+            "(PLANNER_FALLBACK_MODEL or LLM_FALLBACK_MODEL)"
+        )
+    if commit is None and not development:
+        raise Refused(
+            "a run on a model in use names the commit measured (--commit) or is a development "
+            "run (--development)"
+        )
+    if commit is not None and not COMMIT.fullmatch(commit):
+        raise Refused(f"the commit measured {commit!r} is no commit id of 40 hexadecimal digits")
+
+
+def stamped(record: dict) -> bool:
+    """Whether a record names its kind of run and its texts; one written before the guards does
+    not."""
+    return all(key in record for key in STAMP)
+
+
+def kind_of(record: dict) -> str:
+    """A stamped record's kind of run: counted, development, or dry."""
+    return "counted" if record["commit"] else "development" if record["development"] else "dry"
+
+
+def resumable(
+    records: list[dict],
+    out: Path,
+    commit: str | None,
+    development: bool,
+    own: dict[str, str],
+    model: str,
+    rank_rows: int,
+) -> None:
+    """Refuse a file of records not continued by the run, before any request. A file holds the
+    runs of one kind, one commit, one model, one value of PLANNER_RANK_ROWS and one set of
+    texts: a record of no stamp, of other texts (`own`), of another model or value, of another
+    kind of run, or of another commit is refused, naming the record."""
+    kind = "counted" if commit else "development" if development else "dry"
+    for record in records:
+        named = f"its record of {record.get('case')} run {record.get('run')}"
+        if not stamped(record):
+            raise Refused(
+                f"{out} holds records of no stamp ({named} names no commit and no checksum), "
+                "read again only through --unstamped: record into another file (--out)"
+            )
+        changed = [
+            f"the {CHECKSUMMED[key]}: {record[key]} recorded, {now} now"
+            for key, now in own.items()
+            if record[key] != now
+        ]
+        if changed:
+            raise Refused(
+                f"{out} holds a record of other texts, and a file is resumed by runs of its own "
+                f"texts alone: {named} names another sha256 of {'; of '.join(changed)}. "
+                "Record into another file (--out), or delete this one"
+            )
+        if record["model"] != model:
+            raise Refused(f"{out} holds a record of another model: {named} names {record['model']}")
+        if record["rank_rows"] != rank_rows:
+            raise Refused(
+                f"{out} holds a record of another PLANNER_RANK_ROWS: {named} names "
+                f"{record['rank_rows']}, and this run ranks {rank_rows}"
+            )
+        if kind_of(record) != kind:
+            raise Refused(f"{out} holds {kind_of(record)} records, never resumed by a {kind} run")
+        if kind == "counted" and record["commit"] != commit:
+            raise Refused(f"{out} holds records of another commit: {record['commit']}")
+
+
+@dataclass(frozen=True)
+class Tier:
+    """A price tier of a model, in USD a million input and output tokens, for a request of at
+    most `up_to_input_tokens` input tokens (None: of any number)."""
+
+    input_usd: float
+    output_usd: float
+    up_to_input_tokens: int | None
+
+
+# The price of each model's route, tier by tier: a request passing a tier's bound in input
+# tokens is priced whole at the tier above. A run given a cap on a model of no row is refused;
+# a local model takes a row of its own at zero, written by the person running it. The same table
+# stands in each evaluation's runner, and `--prices` prints it as canonical JSON.
+PRICES: dict[str, tuple[Tier, ...]] = {
+    "anthropic/claude-haiku-5-5": (Tier(0.10, 0.50, 100_000), Tier(0.50, 2.50, None)),
+    "anthropic/claude-sonnet-5-5": (Tier(2.00, 10.00, None),),
+}
+# About the most input tokens of one call: the most measured for an item's two calls together
+# (76,531, on Claude Haiku 5.5 with 60 rows ranked), taken for each call. With each
+# prompt's most output tokens (`prompts.OUTPUT_TOKENS`), it prices a call at the limit: kept free
+# before each item, and taken for a call failed with no usage read.
+REQUEST_INPUT_TOKENS = 80_000
+
+
+def prices_json() -> str:
+    """The table of prices as canonical JSON: by route, each tier's prices and bound."""
+    table = {route: [asdict(tier) for tier in tiers] for route, tiers in PRICES.items()}
+    return json.dumps(table, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def priced(model: str) -> tuple[Tier, ...]:
+    """The model's tiers; a model of no row is refused."""
+    if model not in PRICES:
+        raise Refused(
+            f"the model {model} stands in no row of the prices (PRICES), so no cap prices it"
+        )
+    return PRICES[model]
+
+
+def request_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    """One request's cost in USD, at the model's price for the tier of its input tokens."""
+    tiers = priced(model)
+    tier = next(
+        t for t in tiers if t.up_to_input_tokens is None or input_tokens <= t.up_to_input_tokens
+    )
+    return (input_tokens * tier.input_usd + output_tokens * tier.output_usd) / 1_000_000
+
+
+def call_at_the_limit(model: str, prompt: str) -> float:
+    """A call's cost at the limit, on the model: its prompt's most output tokens."""
+    return request_cost(model, REQUEST_INPUT_TOKENS, prompts.OUTPUT_TOKENS[prompt])
+
+
+def item_at_the_limit(model: str) -> float:
+    """An item's cost at the limit, on the model: its kind's two calls, each at the limit."""
+    by_kind: dict[str, list[str]] = {}
+    for name, (_, kind) in PROMPTS.items():
+        by_kind.setdefault(kind, []).append(name)
+    return max(sum(call_at_the_limit(model, name) for name in names) for names in by_kind.values())
+
+
+def call_cost(model: str, call: dict) -> float | None:
+    """A recorded call's cost: by its tokens where its usage was read, at the limit where it
+    failed with none read; None where it was answered with no usage."""
+    if call["usage_read"]:
+        return request_cost(model, call["input_tokens"], call["output_tokens"])
+    if call["failed"]:
+        return call_at_the_limit(model, call["prompt"])
+    return None
+
+
+def spent_on(records: list[dict], where: str) -> float:
+    """The cost of the runs recorded, each call at its record's model's price: a record of no
+    stamp, or of a model of no price, is refused, and a run whose cost cannot be read stops the
+    evaluation before any request."""
+    total = 0.0
+    for record in records:
+        named = f"{where} holds {record.get('case')} run {record.get('run')}"
+        if not stamped(record):
+            raise Refused(f"{named}, of no stamp, with no usage recorded by call")
+        costs = [call_cost(record["model"], call) for call in record["requests"]]
+        if None in costs:
+            raise Unmeasured(f"{named}, answered with no usage, so its cost cannot be read")
+        total += sum(costs)
+    return total
+
+
+# The thresholds, ruled: each read on every case of its set, three runs a case
+RUNS_COUNTED = 3
+
+
+@dataclass(frozen=True)
+class Threshold:
+    name: str
+    key: str  # the record's count
+    cases: str  # the set of the runs read
+    at_least: int
+
+    @property
+    def of(self) -> int:
+        return len(SETS[self.cases]) * RUNS_COUNTED
+
+
+@dataclass(frozen=True)
+class Against:
+    """A count of a run read against the same count of a baseline's run of the same day."""
+
+    name: str
+    key: str
+    cases: str
+    at_most_lower: int
+
+    @property
+    def of(self) -> int:
+        return len(SETS[self.cases]) * RUNS_COUNTED
+
+
+THRESHOLDS = (
+    Threshold("the right answer first", "first", "cases", 95),
+    Threshold("the right answer in the plan", "in_plan", "cases", 110),
+    Threshold("the gem cases' right answer in the first ten", "in_first_ten", "gems", 15),
+)
+AGAINST = (
+    Against("the right answer first", "first", "cases", 3),
+    Against("the gem cases' right answer in the first ten", "in_first_ten", "gems", 2),
+)
+
+
+@dataclass(frozen=True)
+class Line:
+    """A threshold read: met, missed, or not read (None) where the runs are not whole."""
+
+    key: str
+    right: int
+    runs: int
+    of: int
+    met: bool | None
+    said: str
+
+
+def _runs_of(records: list[dict], cases: str) -> tuple[list[dict], bool]:
+    """The runs of the set's cases, and whether they are every case's three runs."""
+    ids = {case.id for case in SETS[cases]}
+    runs = [r for r in records if r["case"] in ids]
+    wanted = sorted((i, n) for i in ids for n in range(1, RUNS_COUNTED + 1))
+    return runs, sorted((r["case"], r["run"]) for r in runs) == wanted
+
+
+def _applies(cases: str, chosen_set: str) -> bool:
+    return {c.id for c in SETS[cases]} <= {c.id for c in SETS[chosen_set]}
+
+
+def _read(met: bool | None) -> str:
+    return "not read: not every case's three runs" if met is None else "met" if met else "missed"
+
+
+def threshold_lines(records: list[dict], chosen_set: str) -> list[Line]:
+    """Each threshold of a set within the set chosen, read on its runs. A count is a boolean of
+    the record, decided by code when the run ends, so none is pending."""
+    lines = []
+    for t in (t for t in THRESHOLDS if _applies(t.cases, chosen_set)):
+        runs, whole = _runs_of(records, t.cases)
+        right = sum(r[t.key] for r in runs)
+        met = right >= t.at_least if whole else None
+        said = f"{t.name}: {right} of {len(runs)}, at least {t.at_least}: {_read(met)}"
+        lines.append(Line(t.key, right, len(runs), t.of, met, said))
+    return lines
+
+
+def against_lines(records: list[dict], baseline: list[dict], where: Path, chosen_set: str) -> list[Line]:  # fmt: skip
+    """Each count of AGAINST, read against the baseline's: at most so many runs lower."""
+    lines = []
+    for a in (a for a in AGAINST if _applies(a.cases, chosen_set)):
+        (runs, whole), (base, base_whole) = _runs_of(records, a.cases), _runs_of(baseline, a.cases)
+        right, base_right = sum(r[a.key] for r in runs), sum(r[a.key] for r in base)
+        lower = base_right - right
+        met = lower <= a.at_most_lower if whole and base_whole else None
+        said = (
+            f"{a.name}: {right} of {len(runs)} against {base_right} of {len(base)} in {where}: "
+            f"{lower} lower, at most {a.at_most_lower}: {_read(met)}"
+        )
+        lines.append(Line(a.key, right, len(runs), a.of, met, said))
+    return lines
+
+
+def baseline_in(path: Path) -> list[dict]:
+    """The records of a baseline: a counted run, every record stamped."""
+    records = records_in(path)
+    if not all(stamped(r) for r in records):
+        raise Refused(f"{path} holds records of no stamp, never a baseline: --unstamped reads them")
+    if any(kind_of(r) != "counted" for r in records):
+        raise Refused(f"{path} holds records of no counted run, never a baseline")
+    return records
+
+
+def verdict(lines: list[Line], not_counted: str | None) -> tuple[int, str]:
+    """The exit code and its sentence: 0 where a run is not counted or every threshold is met,
+    7 where one is not read, and 6 where one is missed."""
+    if not_counted is not None:
+        return 0, f"thresholds not read: {not_counted}"
+    if any(line.met is None for line in lines):
+        return 7, "thresholds not read: the runs of a set are not every case's three runs"
+    if not all(line.met for line in lines):
+        return 6, "a threshold missed"
+    return 0, "every threshold met"
 
 
 # The right answers, fixed by code before any model is asked
@@ -393,7 +786,9 @@ _calls: contextvars.ContextVar[list | None] = contextvars.ContextVar("calls", de
 
 
 def _record_usage() -> None:
-    """Wraps the Planner's one call of LiteLLM, so that each answer's tokens are recorded."""
+    """Wraps the Planner's one call of LiteLLM, so that each answer's tokens are recorded, and
+    whether its usage was read: an answer with no usage, or with no input token, has none read,
+    and its tokens are never taken as zero."""
     litellm = prompts.litellm
     if getattr(litellm.acompletion, "recorded", False):
         return
@@ -403,9 +798,12 @@ def _record_usage() -> None:
         response = await original(**arguments)
         calls = _calls.get()
         usage = getattr(response, "usage", None)
-        if calls is not None and calls and usage is not None:
-            calls[-1]["input_tokens"] = getattr(usage, "prompt_tokens", 0) or 0
-            calls[-1]["output_tokens"] = getattr(usage, "completion_tokens", 0) or 0
+        input_tokens = getattr(usage, "prompt_tokens", 0) or 0
+        if calls:
+            calls[-1]["usage_read"] = input_tokens > 0
+            if input_tokens > 0:
+                calls[-1]["input_tokens"] = input_tokens
+                calls[-1]["output_tokens"] = getattr(usage, "completion_tokens", 0) or 0
         return response
 
     acompletion.recorded = True
@@ -421,6 +819,7 @@ def recording(ask: Callable) -> Callable:
             "prompt": name,
             "input_tokens": 0,
             "output_tokens": 0,
+            "usage_read": False,
             "answer": None,
             "failed": None,
         }
@@ -594,9 +993,11 @@ def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> Step:
 
 
 async def run_case(
-    case: Case, fixed: Fixed, ask: Callable, limit: int, run: int, model: str
+    case: Case, fixed: Fixed, ask: Callable, limit: int, run: int, model: str, measured=False
 ) -> dict:
-    """One run of one case: the Planner's graph on the simulators, and its record."""
+    """One run of one case: the Planner's graph on the simulators, and its record. On a model
+    in use (`measured`), the calls answered with no usage are counted (`unmeasured`); a scripted
+    model reports none, and the count is None."""
     _record_usage()
     calls: list[dict] = []
     token = _calls.set(calls)
@@ -641,17 +1042,33 @@ async def run_case(
         "dropped": dict(wishes.dropped) if wishes else {},
         "invalid": wishes.invalid if wishes else 0,
         "gives_up_said": len([s for s in said if s]),
-        "gives_up_with_a_figure": len([s for s in said if s and re.search(r"\d", s)]),
         "calls": len(calls),
         "failed_calls": sum(1 for c in calls if c["failed"]),
         "input_tokens": sum(c["input_tokens"] for c in calls),
         "output_tokens": sum(c["output_tokens"] for c in calls),
+        "requests": [requested(c) for c in calls],
+        "unmeasured": (
+            sum(1 for c in calls if not c["usage_read"] and not c["failed"]) if measured else None
+        ),
         "model_seconds": round(sum(c.get("seconds", 0) for c in calls), 2),
         "seconds": round(seconds, 2),
         "note": plan.note,
         "translation": translation.model_dump(mode="json") if translation else None,
         "ranking": [c["answer"] for c in ranked],
         "failures": [c["failed"] for c in calls if c["failed"]],
+    }
+
+
+def requested(call: dict) -> dict:
+    """A call as its record holds it: its prompt, whether it failed, and its tokens where its
+    usage was read (None where not)."""
+    read = call["usage_read"]
+    return {
+        "prompt": call["prompt"],
+        "failed": call["failed"] is not None,
+        "usage_read": read,
+        "input_tokens": call["input_tokens"] if read else None,
+        "output_tokens": call["output_tokens"] if read else None,
     }
 
 
@@ -665,9 +1082,7 @@ async def dry_run(cases: list[Case], limit: int | None = None) -> list[dict]:
     if rejected:
         raise RuntimeError(f"cases rejected: {rejected}")
     return [
-        await run_case(
-            case, fixed[case.id], PerfectModel(case, fixed[case.id]), limit, 1, "dry run"
-        )
+        await run_case(case, fixed[case.id], PerfectModel(case, fixed[case.id]), limit, 1, DRY_RUN)
         for case in cases
     ]
 
@@ -687,12 +1102,12 @@ def records_in(path: Path) -> list[dict]:
         json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     if any("fare" not in record for record in records):
-        raise SystemExit(
+        raise Refused(
             f"{path} holds records written before a right answer's place named its fare, "
             "counted another way: name another file with --out"
         )
     if any("unavailable_reason" not in record for record in records):
-        raise SystemExit(
+        raise Refused(
             f"{path} holds a record with no unavailable_reason: the record predates the plan's "
             "reason for holding no alternative having a field of its own, apart from the step "
             "losing the right answers, so name another file with --out"
@@ -708,7 +1123,6 @@ COLUMNS = (
     "in plan",
     "lost at",
     "invalid",
-    "words with a figure",
     "calls",
     "input tokens",
     "output tokens",
@@ -748,8 +1162,6 @@ def _summary_cells(name: str, runs: list[dict]) -> list[str]:
         return sum(r[key] for r in runs) / n
 
     lost = Counter(Step(r["lost_at"]) for r in runs if r["lost_at"])
-    said = sum(r["gives_up_said"] for r in runs)
-    with_a_figure = sum(r["gives_up_with_a_figure"] for r in runs)
     return [
         name,
         str(n),
@@ -758,7 +1170,6 @@ def _summary_cells(name: str, runs: list[dict]) -> list[str]:
         share("in_plan"),
         ", ".join(f"{k} {v}" for k, v in sorted(lost.items())) or "-",
         str(sum(r["invalid"] for r in runs)),
-        f"{with_a_figure} of {said}",
         f"{mean('calls'):.1f}",
         f"{mean('input_tokens'):,.0f}",
         f"{mean('output_tokens'):,.0f}",
@@ -799,19 +1210,108 @@ async def main(argv: list[str]) -> int:
         type=Path,
         help="the JSON lines file of the records (default runs/<model>.jsonl beside this script)",
     )
+    measured = parser.add_mutually_exclusive_group()
+    measured.add_argument(
+        "--commit", help="the commit measured: a counted run, each record naming it"
+    )
+    measured.add_argument(
+        "--development",
+        action="store_true",
+        help="a development run: its records say so, and no counted file takes them",
+    )
+    parser.add_argument(
+        "--cap",
+        type=float,
+        help="the most USD of the records' file and of --spent-in: no item starts that could pass it",
+    )
+    parser.add_argument(
+        "--spent-in",
+        type=Path,
+        action="append",
+        default=[],
+        help="a file of records whose cost counts against the cap; may be given again",
+    )
+    parser.add_argument(
+        "--against",
+        type=Path,
+        help="a counted run of the same day: its counts read against this run's (AGAINST)",
+    )
+    parser.add_argument(
+        "--unstamped",
+        type=Path,
+        help="a file of records of no stamp, read again and not counted; runs nothing",
+    )
+    parser.add_argument(
+        "--prices", action="store_true", help="print the table of prices as canonical JSON"
+    )
     arguments = parser.parse_args(argv)
+    if arguments.prices:
+        print(prices_json())
+        return 0
     wanted = [word.strip() for word in arguments.cases.split(",") if word.strip()]
     try:
         cases = chosen(arguments.chosen_set, wanted)
     except LookupError as unknown:
         parser.error(str(unknown))
+    try:
+        if arguments.unstamped is not None:
+            return read_unstamped(arguments.unstamped, cases, arguments.chosen_set)
+        return await evaluate(arguments, cases, part=bool(wanted))
+    except Refused as refusal:
+        print(f"refused: {refusal}", file=sys.stderr)
+        return 2
+    except Capped as capped:
+        print(f"{capped}", file=sys.stderr)
+        print("\nstopped at the cap\n")
+        print(summary(capped.records))
+        return 3
+    except Unmeasured as unmeasured:
+        print(f"a call reported no usage: {unmeasured}", file=sys.stderr)
+        return 5
+
+
+def read_unstamped(path: Path, cases: list[Case], chosen_set: str) -> int:
+    """The records of no stamp of a file, written before the guards, read again and never
+    counted: their summary and the thresholds beside it, and exit 0."""
+    records = records_in(path)
+    if any(stamped(r) for r in records):
+        raise Refused(f"{path} holds stamped records: --unstamped reads records of no stamp alone")
+    ids = {case.id for case in cases}
+    records = [r for r in records if r["case"] in ids]
+    print(f"Records of no stamp, read again, not counted: {path}\n")
+    print(summary(records))
+    print("\n" + "\n".join(line.said for line in threshold_lines(records, chosen_set)))
+    return 0
+
+
+async def evaluate(arguments: argparse.Namespace, cases: list[Case], part: bool) -> int:
+    """Every run not yet recorded in the file, each written as soon as it ends; then the
+    summary, the thresholds, and the exit code. A text no longer the frozen one, a run not
+    naming its kind, a file of records not continued by the run, a baseline not
+    counted, or a model of no price given a cap stops it before any request."""
+    dry, cap = arguments.dry_run, arguments.cap
     limit = settings.rank_rows()
-    if arguments.dry_run:
-        model = "dry run"
+    if dry:
+        model = DRY_RUN
     else:
         prompts.check_route()
         model = prompts.model()
+    measured_as(arguments.commit, arguments.development, dry, None if dry else prompts.fallback())
+    if dry and cap is not None:
+        raise Refused("a dry run asks no model, so it takes no cap")
+    if arguments.spent_in and cap is None:
+        raise Refused("--spent-in counts against a cap: give --cap")
+    assert_frozen()
+    own = checksums()
     out = arguments.out or records_file(model)
+    earlier = records_in(out)
+    resumable(earlier, out, arguments.commit, arguments.development, own, model, limit)
+    baseline = None if arguments.against is None else baseline_in(arguments.against)
+    spent = 0.0
+    if cap is not None:
+        priced(model)
+        spent = spent_on(earlier, str(out))
+        spent += sum(spent_on(records_in(path), str(path)) for path in arguments.spent_in)
     out.parent.mkdir(parents=True, exist_ok=True)
 
     print(
@@ -820,28 +1320,67 @@ async def main(argv: list[str]) -> int:
     fixed, rejected = await fix(cases)
     for case_id, why in rejected.items():
         print(f"  rejected {case_id}: {why}", flush=True)
-    records = [r for r in records_in(out) if r["case"] in fixed]
+    ids = {case.id for case in cases}
+    records = [r for r in earlier if r["case"] in fixed]
     done = {(r["case"], r["run"]) for r in records}
+    stamp = {"commit": arguments.commit, "development": arguments.development, **own}
     with out.open("a", encoding="utf-8") as written:
         for run in range(1, arguments.runs + 1):
             for case in cases:
                 if case.id not in fixed or (case.id, run) in done:
                     continue
-                ask = PerfectModel(case, fixed[case.id]) if arguments.dry_run else prompts.ask
-                record = await run_case(case, fixed[case.id], ask, limit, run, model)
+                if cap is not None and spent + item_at_the_limit(model) > cap:
+                    raise Capped(
+                        f"stopped before {case.id} run {run}: {spent:.4f} USD spent, and an item "
+                        f"at the limit ({item_at_the_limit(model):.4f} USD) would pass the cap "
+                        f"of {cap:.4f} USD",
+                        [r for r in records if r["case"] in ids],
+                    )
+                ask = PerfectModel(case, fixed[case.id]) if dry else prompts.ask
+                record = {
+                    **await run_case(case, fixed[case.id], ask, limit, run, model, not dry),
+                    **stamp,
+                }
                 written.write(json.dumps(record, ensure_ascii=False) + "\n")
                 written.flush()
                 records.append(record)
-                where = "first"
-                if not record["first"]:
-                    where = f"place {record['place']}, fare {record['fare']}"
-                    where += f", lost at {record['lost_at']}"
-                    if record["unavailable_reason"]:
-                        where += f": {record['unavailable_reason']}"
-                print(f"  {case.id} run {run}: {where} ({record['seconds']:.1f} s)", flush=True)
+                if record["unmeasured"]:
+                    raise Unmeasured(
+                        f"{case.id} run {run}: {record['unmeasured']} calls of the model answered "
+                        "with no usage, so the run's cost cannot be read"
+                    )
+                print(f"  {case.id} run {run}: {where_put(record)}", flush=True)
+                if cap is not None:
+                    spent += spent_on([record], str(out))
+                    print(f"    {spent:.4f} USD spent so far", flush=True)
+    records = [r for r in records if r["case"] in ids]
     print(f"\n{model}, PLANNER_RANK_ROWS {limit}, records in {out}\n")
-    print(summary([r for r in records if r["case"] in {c.id for c in cases}]))
-    return 0
+    print(summary(records))
+    lines = threshold_lines(records, arguments.chosen_set)
+    if baseline is not None:
+        lines += against_lines(records, baseline, arguments.against, arguments.chosen_set)
+    not_counted = (
+        "a dry run"
+        if dry
+        else "a development run"
+        if arguments.development
+        else "a part of the cases"
+        if part
+        else None
+    )
+    code, sentence = verdict(lines, not_counted)
+    print("\n" + "\n".join([*(line.said for line in lines), sentence]))
+    return code
+
+
+def where_put(record: dict) -> str:
+    """Where a run put its right answer, as printed when it ends."""
+    if record["first"]:
+        return f"first ({record['seconds']:.1f} s)"
+    where = f"place {record['place']}, fare {record['fare']}, lost at {record['lost_at']}"
+    if record["unavailable_reason"]:
+        where += f": {record['unavailable_reason']}"
+    return f"{where} ({record['seconds']:.1f} s)"
 
 
 if __name__ == "__main__":
