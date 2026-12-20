@@ -3,7 +3,9 @@ of the customer's messages, the last of them answered, and the pending selection
 conversation: each message is a state of its own (`messages.py`).
 
 Anna and David are seeded by the preparation step (`prepare.py`) before any replica starts;
-nothing else creates a `Customer`.
+nothing else creates a `Customer`. A `Customer` is built strictly, refusing a field it does not
+declare, and the library loads its stored document tolerantly (`eda.read_tolerantly`), so a row
+of a later build loads.
 """
 
 from typing import Annotated
@@ -23,7 +25,7 @@ class PendingSelection(BaseModel):
     )
 
 
-class Customer(BaseModel):
+class Customer(BaseModel, extra="forbid"):
     schema_version: int = 1
     customer_id: int
     full_name: str

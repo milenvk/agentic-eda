@@ -44,7 +44,7 @@ from uuid import uuid4
 
 import pytest
 import scripted
-from agentic_eda import connect
+from agentic_eda import connect, eda
 from agentic_eda.activator import Activation
 from agentic_eda.envelope import ContextAttributes
 from agentic_eda.memory_broker import InMemoryBroker
@@ -1574,7 +1574,7 @@ def fact_told_meanwhile(desk, fact, correlation: str):
             event=SimpleNamespace(id="fact-meanwhile", type="test"),
             request=fact,
             activator=SimpleNamespace(source=SOURCE, _created=SimpleNamespace(cls=Message)),
-            state=Customer.model_validate(loaded),
+            state=eda.read_tolerantly(Customer, loaded),
         )
         await turns.tell(activation, fact)
         await customers.commit(ANNA, activation.state.model_dump(mode="json"), version, "meanwhile")

@@ -45,12 +45,13 @@ from types import SimpleNamespace
 import litellm
 import pytest
 import scripted
+from agentic_eda import eda
 from agentic_eda.publishing import derived_id, publish_fact
 from conftest import ANNA, DAVID, SOURCE, committed_meanwhile, iso
 from facts import TRIP_ID, option, the_picks
 from facts import trip_created as fact_of_a_trip_opened
 from front_desk import agent, model, records, turns
-from front_desk.customer import Customer, PendingSelection
+from front_desk.customer import SEEDED, Customer, PendingSelection
 from pydantic import ValidationError
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 from scripted import call
@@ -309,7 +310,34 @@ async def test_a_customer_of_an_earlier_build_with_no_answered_mark_fails_at_loa
     assert "answered_seq" in str(error) and talking.broker.poisoned == []
     assert scripted.requests() == [] and talking.messages(ANNA) == []
     with pytest.raises(ValidationError, match="answered_seq"):
-        Customer.model_validate(customer)
+        eda.read_tolerantly(Customer, customer)  # as the activator loads it
+
+
+def test_a_customer_built_with_a_name_it_does_not_declare_is_refused_by_that_name():
+    """A `Customer` is built strictly, so a value under a removed name fails where the
+    `Customer` is built, by keyword and from a dictionary alike, and is never dropped."""
+    seeded = SEEDED[0].model_dump()
+    builds = (lambda: Customer(**seeded, nickname="Ann"), lambda: Customer.model_validate({**seeded, "nickname": "Ann"}))  # fmt: skip
+    for build in builds:
+        with pytest.raises(ValidationError) as refused:
+            build()
+        (error,) = refused.value.errors()
+        assert (error["type"], error["loc"]) == ("extra_forbidden", ("nickname",))
+
+
+async def test_a_customer_of_a_later_build_holding_a_field_unknown_here_is_loaded(talking):
+    """The library loads a stored `Customer` tolerantly: a field written by a later build is
+    ignored, and the `Customer` is written back without it."""
+    scripted.script(scripted.says("Lisbon is lovely in March."))
+    customers = talking.journal.state_store
+    customer, version = await customers.load(ANNA)
+    await customers.commit(ANNA, {**customer, "nickname": "Ann"}, version, "a-later-build")
+    await talking.say(ANNA, "Is Lisbon nice in March?", "chat-1")
+    await talking.settled()
+
+    assert talking.broker.failed == [] and talking.broker.poisoned == []
+    assert len(talking.messages(ANNA)) == 2
+    assert "nickname" not in (await customers.load(ANNA))[0]
 
 
 async def test_every_row_and_event_of_a_turn_over_two_messages_takes_the_activating_ones_id(

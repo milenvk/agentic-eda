@@ -10,6 +10,7 @@ import sys
 from uuid import uuid4
 
 import pytest
+from agentic_eda import eda
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.postgres_journal import PostgresJournal
 from agentic_eda.postgres_state_store import PostgresStateStore
@@ -21,7 +22,7 @@ async def test_anna_is_seeded_as_1_and_david_as_2():
     store = InMemoryStateStore("customers")
     await prepare.seed(store)
 
-    anna, david = [Customer.model_validate((await store.load(n))[0]) for n in (1, 2)]
+    anna, david = [eda.read_tolerantly(Customer, (await store.load(n))[0]) for n in (1, 2)]
     assert (anna.customer_id, anna.full_name, anna.web_account_id) == (1, "Anna Morales", "anna")
     assert (david.customer_id, david.full_name, david.web_account_id) == (2, "David Chen", "david")
     assert (anna.email, anna.phone) == ("anna.morales@example.com", "+14155550101")

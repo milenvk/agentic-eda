@@ -954,24 +954,30 @@ model an adapter concern. The activator owns five things.
    definition of what an event class puts on the wire (its own fields as JSON values,
    without its attributes or its type tag, and without an optional field left at its
    default, so a required field is always there, null included; the only default a
-   contract may have is `None`, checked by `@event` at import through every class nested
-   in the contract, so no stated value is ever missing from the wire), used by the activator on the way out and by a
+   contract may have is `None`, checked by `@event` at import through every model and
+   dataclass reached by a validation of the contract, through an alias as through any other
+   annotation (`contracts.classes_reached`, the walk of the pinned test below), so no stated value is ever missing from
+   the wire; a contract whose annotations did not resolve is refused there, and so is an event
+   class nested in another's data, its type being a default), used by the activator on the way out and by a
    demo script publishing through the port.
-   A fact is built strictly and read tolerantly. Planning's two classes declare
-   `extra="forbid"` (`class PlanRequested(EventContract, extra="forbid")`), so a fact naming a
-   field not declared by its class is refused where it is built, by keyword, from a
-   dictionary, or from JSON, and a field removed from a contract fails at every writer still
-   naming it; the event classes of the other contexts follow in a change of their own. At the
+   A fact is built strictly and read tolerantly. `EventContract` declares `extra="forbid"`, so
+   a fact naming a field not declared by its class, `Nothing` included, is refused where it is
+   built, by keyword, from a dictionary, or from JSON, and a field removed from a contract fails
+   at every writer still naming it. `@event` refuses a class declaring another rule
+   (`extra="allow"` or `extra="ignore"`), and a class bound by the function form refuses an
+   undeclared field as every other event class does. At the
    boundary the activator reads an inbound event's data with a field unknown to its class
    ignored, whatever the class declares (The validating boundary, above), so a producer may
    state a new optional field before every consumer knows it. A nested value class with no
    configuration (`Wish`, `Child`) still ignores an undeclared key inside its own data. The
    rule is one for an event and for a state: the library reads a record written by another
    build or another component, an inbound event's data and a state's stored document alike, by
-   one reading function, and a class is strict where its own component builds it. A record of a
+   one reading function, and a class is strict where its own component builds it. A component
+   reading an event outside its activator reads it by the same function, as the chat channel
+   reads `customer.ChatFrontDeskSent`. A record of a
    component's own declares `extra="forbid"` too where a change removes one of its fields, as the
-   Booking agent's `Trip` and `Brief` and the Planner's graph state do; the Front Desk's
-   `Customer` follows in a change of its own. A script or a test validating an event's data
+   Booking agent's `Trip` and `Brief`, the Planner's graph state and the Front Desk's
+   `Customer` do. A script or a test validating an event's data
    reads it as built, and a test loading a state's stored document reads it as the library
    does. The tolerant reading drops the undeclared fields kept by a class nested in the
    document with `extra="allow"`: a state storing a `ContextAttributes`, by itself or inside a
@@ -1807,7 +1813,8 @@ what each agent requires of a model, and which models were measured on which ste
   operation's typed arguments: a call with a wrong type, shape, or value, or with a required
   argument missing, returns Pydantic's error to the model and the turn goes on; an argument
   unknown to the schema is dropped in silence at the top level, and refused inside a nested
-  object declaring `extra="forbid"`, as the Trip's argument models do.
+  object declaring `extra="forbid"`, as every entry and every operation of the Front Desk's
+  trip tools does, through their one base (`Entry`).
 * **One tool, one shape.** A tool filled by a model has one fixed shape: every parameter is
   required or a plain optional value, and no parameter chooses which of the others apply. A
   model fills no union: on `gemini/` LiteLLM sends a union in a tool parameter with no

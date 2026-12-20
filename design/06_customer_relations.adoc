@@ -891,7 +891,9 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
 == Event Payload Contracts (`travel_agency.events`)
 
 Every `@event` class complies with `contracts.py` (`_require_no_default_but_none` and
-`_require_strict`: list fields carry no `= []` default, and optional fields default to `= None`).
+`_require_strict`: list fields carry no `= []` default, and optional fields default to `= None`),
+and refuses a field it does not declare where it is built (`EventContract` declares
+`extra="forbid"`).
 
 === `customer` Context Contracts
 

@@ -8,8 +8,8 @@ event id, and the plan answering it names that id as its `causationid`. The requ
 order of its requests where it publishes them (`order_per=stated`), and the Planner echoes the
 request's `subject` and key on its plan unread.
 
-Both events refuse a field they do not declare where a fact is built (`extra="forbid"`), so a
-writer naming a removed field fails at that name. What stays tolerant: the activator reads an
+Both events refuse a field they do not declare where a fact is built, as every event class does
+by its base, so a writer naming a removed field fails at that name. What stays tolerant: the activator reads an
 inbound event with unknown fields ignored, and the nested value classes keep Pydantic's default.
 
 Every code is held to its form by a pattern: a city, an airport and a currency to three capital
@@ -214,7 +214,7 @@ class Wish(BaseModel):
 
 
 @event(PLAN_REQUESTED, order_per=stated)
-class PlanRequested(EventContract, extra="forbid"):
+class PlanRequested(EventContract):
     """A request for the plan of one item, written by whoever asks."""
 
     wanted: Wanted = Field(description="The flights or the stay wanted, told apart by `kind`.")
@@ -480,7 +480,7 @@ class Alternative(BaseModel):
 
 
 @event(PLAN_PROPOSED, order_per=stated)
-class PlanProposed(EventContract, extra="forbid"):
+class PlanProposed(EventContract):
     """Planning's answer to one request: the alternatives for one item, in the Planner's order."""
 
     alternatives: list[Alternative] = Field(

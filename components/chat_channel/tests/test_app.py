@@ -370,6 +370,25 @@ async def test_an_invalid_front_desk_message_ends_as_a_poison_pill_and_signals_n
     assert relay.signals == []
 
 
+async def test_a_front_desk_message_of_a_later_build_holding_a_field_unknown_here_is_signalled(
+    opened, broker, relay
+):
+    """The event's class refuses the field where it is built, and the channel reads it tolerantly."""
+    data = {"customer_id": 1, "seq": 2, "text": "Lisbon is ready.", "a_field_of_a_later_build": 1}
+    with pytest.raises(ValidationError, match="a_field_of_a_later_build"):
+        ChatFrontDeskSent.model_validate(data)
+    await served.subscribe(broker)
+    delivering = asyncio.create_task(broker.run())
+    try:
+        await broker.publish(CHAT_FRONT_DESK_SENT, "FrontDesk", data)
+        await broker.settled()
+    finally:
+        delivering.cancel()
+
+    assert [(channel, payload) for channel, payload, _ in relay.signals] == [("chat:1", {"seq": 2})]
+    assert broker.poisoned == [] and broker.failed == []
+
+
 @pytest.mark.parametrize(
     "frame",
     [

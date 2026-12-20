@@ -34,6 +34,7 @@ from typing import Annotated, Literal, get_args
 
 from agentic_eda import connect, console
 from agentic_eda.broker import EventBroker, PoisonPill, WireEvent
+from agentic_eda.contracts import read_tolerantly
 from agentic_eda.delivery import delivering
 from agentic_eda.publishing import derived_id, publish_fact
 from agentic_eda.state_view import StateView
@@ -239,9 +240,10 @@ async def send(customer_id: int, sent: Sent) -> str:
 
 async def front_desk_sent(event: WireEvent) -> None:
     """A message of the Front Desk is stored: signal its `seq`, and never its text, to the
-    customer's sockets on every replica."""
+    customer's sockets on every replica. The event is read tolerantly, so a field stated by a
+    later build of the Front Desk is ignored here."""
     try:
-        sent = ChatFrontDeskSent.model_validate(event.data)
+        sent = read_tolerantly(ChatFrontDeskSent, event.data)
     except ValidationError as invalid:
         raise PoisonPill(f"{event.type} {event.id} holds no message: {invalid}") from invalid
     await opened.relay.publish(channel(sent.customer_id), {"seq": sent.seq})

@@ -6,14 +6,14 @@ keeping that order, or ``stated`` where the values are handed at the publish. Th
 ``WireEvent`` of the port is a different thing: one occurrence on the wire, the envelope
 around that data.
 
-A fact is built strictly and read tolerantly. A class refuses an undeclared field where it
-is built only if it says so (``extra="forbid"``), and a record written elsewhere,
-an inbound event's data or a state's stored document, is read by ``read_tolerantly``, with
-any field unknown to the class ignored.
+A fact is built strictly and read tolerantly. Every event class refuses an undeclared field
+where it is built, by the configuration of its base (``extra="forbid"``), and a record written
+elsewhere, an inbound event's data or a state's stored document, is read by
+``read_tolerantly``, with any field unknown to the class ignored.
 """
 
+import dataclasses
 import json
-from dataclasses import dataclass
 from types import NoneType
 from typing import Literal, get_args
 
@@ -28,8 +28,12 @@ from .envelope import ContextAttributes
 NOT_DATA = {"attributes_", "event_type"}
 
 
-class EventContract(BaseModel):
+class EventContract(BaseModel, extra="forbid"):
     """The base of every event class: its data, with the event's attributes beside it.
+
+    A field the class does not declare is refused wherever a fact is built, by keyword, from a
+    dictionary or from JSON, so a writer still naming a removed field fails at that name. A
+    record written elsewhere is read by ``read_tolerantly``, which ignores such a field.
 
     ``attributes_`` is filled by the activator on the way in and overwritten on the
     way out. It is left out of the JSON schema, so a model reads it and is never asked
@@ -43,7 +47,8 @@ class Nothing(EventContract):
     """The answer of an agent that decided to publish nothing, and why.
 
     A positive answer rather than silence: the activator logs the reason and publishes
-    nothing, and an agent that simply failed to answer is still caught.
+    nothing, and an agent that simply failed to answer is still caught. As every event class,
+    it refuses an undeclared field.
     """
 
     event_type: Literal["nothing"] = "nothing"
@@ -62,7 +67,7 @@ class Stated:
 stated = Stated()
 
 
-@dataclass(frozen=True)
+@dataclasses.dataclass(frozen=True)
 class Binding:
     """What ``@event`` records about a class: its type on the wire and its ordering.
 
@@ -332,8 +337,9 @@ def event(*args, order_per: str | tuple[str, ...] | Stated | None = None):
         @event(PLAN_REQUESTED, order_per=stated)
         class PlanRequested(EventContract): ...
 
-    Without ``order_per`` no order is kept: the event is published without a key. Binding
-    adds no configuration: a class refusing undeclared fields declares it itself.
+    Without ``order_per`` no order is kept: the event is published without a key. The bound
+    class refuses an undeclared field, by the configuration of ``EventContract``, and a class
+    declaring another rule for one (``extra="allow"`` or ``extra="ignore"``) is refused here.
     """
     if args and isinstance(args[0], type):
         cls, event_type = args
@@ -343,7 +349,9 @@ def event(*args, order_per: str | tuple[str, ...] | Stated | None = None):
 
 
 def _bind(cls: type[BaseModel], event_type: str, order_per) -> type[EventContract]:
-    _require_no_default_but_none(cls, checked=set())
+    declared = cls.model_config.get("extra")
+    if declared not in (None, "forbid"):
+        raise TypeError(f"{cls.__name__} declares extra={declared!r}: an event class refuses a field it does not declare")  # fmt: skip
     bases = (cls,) if issubclass(cls, EventContract) else (cls, EventContract)
     bound = create_model(
         cls.__name__,
@@ -355,6 +363,7 @@ def _bind(cls: type[BaseModel], event_type: str, order_per) -> type[EventContrac
         event_type=(Literal[event_type], event_type),
     )
     bound.__qualname__ = cls.__qualname__
+    _require_no_default_but_none(bound)
     if order_per is stated:
         pass  # the values are handed at the publish, so no field is named
     elif isinstance(order_per, tuple):
@@ -380,24 +389,42 @@ def _require_a_value_to_order_by(cls: type[BaseModel], name: str) -> None:
         )
 
 
-def _require_no_default_but_none(cls: type[BaseModel], checked: set[type]) -> None:
-    """A default is left out of the published data, so the only one allowed says nothing."""
-    checked.add(cls)
-    for name, field in cls.model_fields.items():
-        if name in NOT_DATA:
-            continue
-        if not field.is_required() and (field.default_factory or field.default is not None):
+def _require_no_default_but_none(cls: type[EventContract]) -> None:
+    """A default is left out of the published data, so the only one allowed says nothing.
+
+    Every class reached by a validation of ``cls`` is checked (``classes_reached``), through any
+    annotation opened by validation, an alias among them: each model and each dataclass, whose
+    data is published without its defaults too. A typed dictionary holds no default. The
+    attributes and the type of ``cls`` itself are the envelope's, and are left out; an event
+    class nested in the data is not, so its type, a default, refuses it. A class whose
+    annotations did not resolve is refused, since the classes nested in it cannot be read.
+    """
+    for reached in classes_reached(cls, skip=tuple(sorted(NOT_DATA))):
+        defaulted = _defaulted(reached, skip=NOT_DATA if reached is cls else ())
+        if defaulted:
+            name = defaulted[0]
             raise TypeError(
-                f"{cls.__name__}.{name} has a default, which would be missing from the "
+                f"{reached.__name__}.{name} has a default, which would be missing from the "
                 f"published data: make it required, or declare `{name}: ... | None = None`"
             )
-        for nested in _classes_in(field.annotation):
-            if nested not in checked:
-                _require_no_default_but_none(nested, checked)
 
 
-def _classes_in(annotation) -> list[type[BaseModel]]:
-    """The Pydantic classes an annotation names, however deep: `list[Stop]`, `Money | None`."""
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
-    return [cls for part in get_args(annotation) for cls in _classes_in(part)]
+def _defaulted(cls: type, skip) -> list[str]:
+    """The fields of a model or a dataclass with a default other than None."""
+    fields = getattr(cls, "__pydantic_fields__", None)
+    if fields is not None:  # a model, or a Pydantic dataclass
+        return [
+            name
+            for name, field in fields.items()
+            if name not in skip
+            and not field.is_required()
+            and (field.default_factory or field.default is not None)
+        ]
+    if dataclasses.is_dataclass(cls):
+        return [
+            field.name
+            for field in dataclasses.fields(cls)
+            if field.default_factory is not dataclasses.MISSING
+            or field.default not in (dataclasses.MISSING, None)
+        ]
+    return []  # a typed dictionary

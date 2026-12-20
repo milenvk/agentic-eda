@@ -1,8 +1,8 @@
 """A fact is built strictly and read tolerantly: an event at the boundary and a state at its load.
 
-A class of a component's own may refuse an undeclared field where it is built, with
-``extra="forbid"``, and the activator still reads an event or a stored document holding one,
-as a consumer of an earlier build must. The examples are the library's own, driven through an
+Every event class refuses an undeclared field where it is built, by its base, and so may a
+state's class, with ``extra="forbid"``; the activator still reads an event or a stored document
+holding one, as a consumer of an earlier build must. The examples are the library's own, driven through an
 activator on the in-memory broker, journal and store.
 """
 
@@ -34,14 +34,14 @@ class View(BaseModel):  # no configuration: an undeclared key inside it is ignor
 
 
 @eda.event(ROOM_ASKED, order_per="trip_id")
-class RoomAsked(eda.EventContract, extra="forbid"):
+class RoomAsked(eda.EventContract):
     trip_id: int
     room: Room
     view: View | None
 
 
 @eda.event(ROOM_HELD, order_per="trip_id")
-class RoomHeld(eda.EventContract, extra="forbid"):
+class RoomHeld(eda.EventContract):
     trip_id: int
     beds: int
 
@@ -60,7 +60,7 @@ class NightAdded(eda.EventContract):
 
 
 @eda.event(STAY_NOTED, order_per="stay_id")
-class StayNoted(eda.EventContract, extra="forbid"):
+class StayNoted(eda.EventContract):
     stay_id: int
     nights: int
 
@@ -232,23 +232,18 @@ def test_a_nested_class_with_no_configuration_ignores_an_undeclared_key_under_a_
     assert asked.view == View(side="sea")
 
 
-def test_binding_a_class_adds_no_configuration_to_it():
-    class Theirs(BaseModel):
-        trip_id: int
-
-    class TheirsForbidding(BaseModel, extra="forbid"):
-        trip_id: int
-
-    tolerant = eda.event(Theirs, "lodging.Theirs")
-    forbidding = eda.event(TheirsForbidding, "lodging.TheirsForbidding")
-
-    assert tolerant(trip_id=1, floor=3).trip_id == 1
+def test_an_event_class_refuses_an_undeclared_field_by_its_base():
     with pytest.raises(ValidationError, match="floor"):
-        forbidding(trip_id=1, floor=3)
+        StayOpened(guest="Ana", floor=3)
+    with pytest.raises(ValidationError, match="floor"):
+        eda.Nothing(reason="no room", floor=3)
 
 
-def test_nothing_is_as_tolerant_as_before():
-    assert eda.Nothing(reason="no room", floor=3).reason == "no room"
+async def test_an_inbound_event_of_a_class_declaring_nothing_is_read_tolerantly(broker, journal):
+    await deliver(keeper(Stay), broker, STAY_OPENED, {"guest": "Ana", "floor": 3})
+
+    assert broker.of_type(STAY_NOTED)[0].data == {"stay_id": 1, "nights": 1}
+    assert broker.failed == [] and broker.poisoned == []
 
 
 def test_the_attributes_and_the_type_are_fields_of_a_forbidding_class():

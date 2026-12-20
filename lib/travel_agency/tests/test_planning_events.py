@@ -170,8 +170,8 @@ def test_each_removed_name_is_refused_where_the_fact_is_built(cls, name):
 
 
 def test_a_nested_value_class_still_ignores_a_key_it_does_not_declare():
-    """The refusal is declared on the two events alone: a nested value class keeps Pydantic's
-    default, so a later removal there adds the word to that class."""
+    """The refusal is the event classes': a nested value class keeps Pydantic's default, so a
+    later removal there adds the word to that class."""
     wanted = {**FLIGHTS, "seats": "aisle"}
     request = PlanRequested.model_validate({**REQUEST, "wanted": wanted})
     assert "seats" not in data_of(request)["wanted"]

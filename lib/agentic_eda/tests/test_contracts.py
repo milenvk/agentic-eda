@@ -1,5 +1,7 @@
-"""Unit tests for the @event binding: a class, its type on the wire, and its ordering."""
+"""Unit tests for the @event binding: a class, its type on the wire, its ordering, its defaults,
+and its refusal of a field it does not declare."""
 
+import dataclasses
 from datetime import date
 
 import pytest
@@ -10,7 +12,9 @@ from examples import (
     PlanProposed,
     PlanRequested,
 )
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError, create_model
+from pydantic.dataclasses import dataclass as pydantic_dataclass
+from typing_extensions import TypeAliasType, TypedDict
 
 from pydantic import Field
 
@@ -25,6 +29,7 @@ from agentic_eda.contracts import (
     render_key,
     stated,
 )
+from agentic_eda.envelope import ContextAttributes
 
 
 def test_the_decorator_binds_a_class_to_its_type_and_its_ordering():
@@ -221,6 +226,126 @@ def test_the_only_default_a_contract_may_have_is_none():
         @event("planning.Stayed")
         class Stayed(EventContract):
             rooms: list[Room]  # a class inside a contract is part of the contract
+
+
+class RoomOfTwo(BaseModel):
+    beds: int = 2
+
+
+type Rooms = list[RoomOfTwo] | None
+RoomsByCall = TypeAliasType("RoomsByCall", list[RoomOfTwo] | None)
+type Caused = ContextAttributes | None
+
+
+@dataclasses.dataclass
+class Bed:
+    kind: str = "double"
+
+
+@pydantic_dataclass
+class Cot:
+    size: str = "small"
+
+
+class Pillows(TypedDict):
+    count: int
+
+
+@pytest.mark.parametrize(
+    ("annotation", "named"),
+    [
+        (Rooms, "RoomOfTwo.beds"),
+        (RoomsByCall, "RoomOfTwo.beds"),
+        (Caused, "ContextAttributes.specversion"),
+        (list[Bed], "Bed.kind"),
+        (Cot | None, "Cot.size"),
+    ],
+    ids=["a type statement", "a TypeAliasType", "the attributes behind an alias",
+         "a plain dataclass", "a Pydantic dataclass"],
+)  # fmt: skip
+def test_a_default_is_found_through_every_form_validation_opens(annotation, named):
+    """The data of a dataclass is published without its defaults too (``exclude_defaults``)."""
+    with pytest.raises(TypeError, match=f"{named} has a default"):
+        event(create_model("Asked", __base__=EventContract, held=(annotation, ...)), "planning.Asked")  # fmt: skip
+
+
+def test_a_typed_dictionary_and_the_events_own_attributes_and_type_hold_no_default_to_refuse():
+    @event("planning.Asked")
+    class Asked(EventContract):
+        pillows: Pillows | None  # a typed dictionary has no default
+
+    assert binding_of(Asked).type == "planning.Asked"
+
+
+def test_an_event_class_nested_in_an_events_data_is_refused_by_its_type():
+    """Its type is a default, left out of the published data, and its attributes keep
+    undeclared fields, which a tolerant read drops."""
+
+    @event("planning.Inner")
+    class Inner(EventContract):
+        note: str
+
+    with pytest.raises(TypeError, match="Inner.event_type has a default"):
+
+        @event("planning.Outer")
+        class Outer(EventContract):
+            inner: Inner
+
+
+def test_a_class_whose_annotations_did_not_resolve_is_refused_at_binding():
+    """Its nested classes cannot be read, and no class seen would pass for a clean one."""
+    with pytest.raises(TypeError, match="Asked has annotations that did not resolve"):
+
+        @event("planning.Asked")
+        class Asked(EventContract):
+            later: "DeclaredNowhere"  # noqa: F821
+
+
+# --- the refusal of an undeclared field
+
+
+def test_every_event_class_refuses_an_undeclared_field_however_it_is_built():
+    @event("planning.Asked")
+    class Asked(EventContract):  # nothing declared: the base refuses
+        note: str
+
+    builds = [
+        lambda: Asked(note="n", floor=3),
+        lambda: Asked.model_validate({"note": "n", "floor": 3}),
+        lambda: Asked.model_validate_json('{"note": "n", "floor": 3}'),
+        lambda: Nothing(reason="no room", floor=3),
+    ]
+    for build in builds:
+        with pytest.raises(ValidationError) as refused:
+            build()
+        (error,) = refused.value.errors()
+        assert (error["type"], error["loc"]) == ("extra_forbidden", ("floor",))
+
+
+def test_the_function_form_binds_a_class_to_refuse_an_undeclared_field():
+    class Theirs(BaseModel):  # no configuration of its own
+        trip_id: int
+
+    bound = event(Theirs, "planning.Theirs")
+
+    with pytest.raises(ValidationError, match="floor"):
+        bound(trip_id=1, floor=3)
+    assert Theirs(trip_id=1, floor=3).trip_id == 1  # the original is left as it was
+
+
+@pytest.mark.parametrize("rule", ["allow", "ignore"])
+def test_a_class_declaring_another_rule_for_an_undeclared_field_is_refused_at_binding(rule):
+    with pytest.raises(TypeError, match=f"Asked declares extra={rule!r}"):
+
+        @event("planning.Asked")
+        class Asked(EventContract, extra=rule):
+            note: str
+
+    class Theirs(BaseModel, extra=rule):
+        trip_id: int
+
+    with pytest.raises(TypeError, match=f"Theirs declares extra={rule!r}"):
+        event(Theirs, "planning.Theirs")
 
 
 def test_nothing_is_an_answer_with_a_reason():
