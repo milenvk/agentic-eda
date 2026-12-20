@@ -28,7 +28,7 @@ import pytest
 from suppliers import Airline, Hotels
 from walks import WEEKS_SEARCHED, Walk1, Walk5, Walk6, beach, gothic_quarter, week_of_walk_5
 
-import days
+from gate_support import days
 
 pytestmark = pytest.mark.walks
 

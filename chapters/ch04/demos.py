@@ -24,19 +24,32 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import date, timedelta
-from pathlib import Path
 
 import another_customers_trip
 import customer
-import days
 import delivered_twice
 from web_chat import ANNA, CUSTOMER_IDS, DAVID, LABELS, TO_BOOKING, said, trips_of
 
+from gate_support import days
+from gate_support.records import read_audit, read_messages
+from gate_support.scripted import (
+    BOOKING,
+    FRONT_DESK,
+    PROPOSING,
+    calls,
+    on_message,
+    option,
+    planner,
+    presenting,
+    record,
+    replies,
+    says,
+    scoping,
+    script,
+    wish,
+)
 from travel_agency import event_types as types
 from travel_agency.reference import proposal_reference, trip_reference
-
-# The integration gate's helpers, for the scripted model's rules and for reading the records.
-sys.path.append(str(Path(__file__).parent / "integration_tests"))
 
 ANNA_ID, DAVID_ID = CUSTOMER_IDS[ANNA], CUSTOMER_IDS[DAVID]
 DAY = timedelta(days=1)
@@ -486,8 +499,6 @@ def act_2_trip(first: date) -> Trip:
 def customer_rules(opening: str, *answers: dict) -> list[dict]:
     """The scripted customer: its first message on the chat's opening, the answers given, and a
     wait on every other message of the agency."""
-    from scripted import calls
-
     first = calls(CUSTOMER, "send", {"text": opening}, last_contains=[customer.OPENING], times=None)  # fmt: skip
     return [*answers, first, calls(CUSTOMER, "wait", {}, times=None)]
 
@@ -496,8 +507,6 @@ def act_1_rules(first: date) -> list[dict]:
     """Anna asks for the trip, chooses option 2 of the proposal, and says yes to the choice
     restated. A choice names the proposal's reference, unknown before the trip is opened, so its
     rules are written for each of the first trip ids."""
-    from scripted import calls, on_message, option, planner, presenting, replies, scoping, wish
-
     request = act_1_message(first)
     proposal, rank = CHOSEN
     choices, selections = [], []
@@ -525,8 +534,6 @@ def act_2_rules(first: date) -> list[dict]:
     """Anna asks for the trip of the travellers and waits for the proposal. The proposing turn
     names no option, so Booking's code presents its own combinations: David's window makes the
     fares of a written answer a matter of the day's plans."""
-    from scripted import BOOKING, PROPOSING, on_message, planner, replies, says, scoping, wish
-
     request = act_2_message(first)
     return (
         customer_rules(request)
@@ -541,8 +548,6 @@ def act_2_rules(first: date) -> list[dict]:
 
 
 def act_3_rules(first: date) -> list[dict]:
-    from scripted import on_message, replies
-
     answer = "A trip of this kind can be cancelled for free until 30 days before it leaves."
     return replies() + [on_message(delivered_twice.message(), reply=answer)]
 
@@ -550,8 +555,6 @@ def act_3_rules(first: date) -> list[dict]:
 def act_4_rules(first: date) -> list[dict]:
     """The Front Desk reads the trip named by David, and tells him that no trip of his holds it.
     The reference is Anna's latest trip, read from TripsView as the act's script reads it."""
-    from scripted import FRONT_DESK, on_message, replies, says
-
     annas = asyncio.run(trips_of(ANNA_ID))
     reference = max(annas, key=lambda trip: trip["trip_id"])["trip_reference"]
     text = another_customers_trip.message(reference)
@@ -567,8 +570,6 @@ RULES = {1: act_1_rules, 2: act_2_rules, 3: act_3_rules, 4: act_4_rules}
 
 
 def script_model(act: int) -> int:
-    from scripted import script
-
     rules = RULES[act](days.first_day())
     script(rules)  # a new scenario: these rules, and an empty record of requests
     print(f"The scripted model holds {len(rules)} rules for Act {act}.", flush=True)
@@ -579,17 +580,13 @@ def script_model(act: int) -> int:
 
 
 def read_records() -> Records:
-    """The records of the run so far. The integration gate's readers read their addresses from
-    the environment at import, so they are imported here, where a check runs in the stack."""
-    import records
-
-    rows = {c: [state for state, _ in records.messages_of(c)] for c in (ANNA_ID, DAVID_ID)}
-    requests = None
-    if os.environ.get("SCRIPTED_LLM_URL"):
-        from scripted import record
-
-        requests = record()
-    return Records(audit=records.audit_record(), rows=rows, requests=requests)
+    """The records of the run so far, at the addresses of the stack's environment: the audit
+    record (none before its first event), each customer's stored entries, and, on the scripted
+    model, its record of requests."""
+    store = os.environ["STATE_STORE_URL"]
+    rows = {c: [state for state, _ in read_messages(store, c)] for c in (ANNA_ID, DAVID_ID)}
+    requests = record() if os.environ.get("SCRIPTED_LLM_URL") else None
+    return Records(audit=read_audit(os.environ["AUDIT_LOG"]) or [], rows=rows, requests=requests)
 
 
 def check(act: int) -> int:

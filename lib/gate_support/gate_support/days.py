@@ -1,10 +1,9 @@
-"""The days of Chapter 4: the first day of a trip, counted from the day of the run.
+"""A run's days: the first day of a trip, counted from the day of the run.
 
 The simulators' prices change with the calendar date and with the days of the week covered by
 a trip (a Saturday night lowers a return fare), and the Booking agent refuses a date not after
-today by its own clock. So no date of the chapter's gate or demo is written out: each is this
-function's day, or a number of days or weeks after it, and a trip keeps its days of the week on
-every run.
+today by its own clock. So no date of a demo or a gate is written out: each is this function's
+day, or a number of days or weeks after it, and a trip keeps its days of the week on every run.
 """
 
 from datetime import UTC, date, datetime, timedelta

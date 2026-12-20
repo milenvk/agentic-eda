@@ -40,7 +40,10 @@ from records import (
     waited,
     words,
 )
-from scripted import (
+from trips import FIRST, Lisbon, TwoToLisbon, naming, opened, stays_budget, two_options
+from walks import ANNA, DAVID
+
+from gate_support.scripted import (
     FRONT_DESK,
     REPLY,
     also,
@@ -60,9 +63,6 @@ from scripted import (
     unanswered,
     wish,
 )
-from trips import FIRST, Lisbon, TwoToLisbon, naming, opened, stays_budget, two_options
-from walks import ANNA, DAVID
-
 from travel_agency import event_types as types
 from travel_agency.events.customer import ChatCustomerSent
 from travel_agency.events.destination import SuggestionPackReady

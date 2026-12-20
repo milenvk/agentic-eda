@@ -2,8 +2,8 @@
 passes them on, and the opening of one up to its first proposal.
 
 Each trip is a flight from New York to Lisbon and back with a hotel in Lisbon between, as Walk
-1's is, a whole number of weeks after the chapter's first day: Walk 1's premise of two ways or
-more to fly and two hotels or more is read on the trips of 104 weekly days by
+1's is, a whole number of weeks after the first day of a run's trips: Walk 1's premise of two
+ways or more to fly and two hotels or more is read on the trips of 104 weekly days by
 `test_the_walks_amounts.py`, so a proposal naming the second alternative of each item's plan
 names a fare offered. Each test takes a week of its own, so no two trips of a run share their
 words.
@@ -12,12 +12,12 @@ words.
 from dataclasses import dataclass
 from datetime import date, timedelta
 
-import days
 from records import Exchange, exchange
-from scripted import BOOKING, PROPOSING, also, calls, on_message, option, presenting
 from walks import DAY, budget, journey, made_by, party, said
 
 from chat import Chat
+from gate_support import days
+from gate_support.scripted import BOOKING, PROPOSING, also, calls, on_message, option, presenting
 from travel_agency import event_types as types
 from travel_agency.events.booking import TripRequested
 
@@ -27,7 +27,7 @@ class Lisbon:
     """One party's trip from New York to Lisbon: the flights are item 1 and the stay item 2."""
 
     name: str  # the party's name
-    week: int  # the weeks after the chapter's first day
+    week: int  # the weeks after the first day of a run's trips
     wishes: str = ""  # the customer's words about wishes, as said
     budgets: tuple[dict, ...] = ()  # each as the Front Desk's tool states it
 

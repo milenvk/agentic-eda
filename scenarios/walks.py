@@ -1,9 +1,9 @@
 """The trips of the three walks, as the customer states them and as the Front Desk passes them on.
 
-Every date is counted from the chapter's first day (`days.first_day`), so a trip keeps its days
-of the week on every run, and none is written out. Every amount resting on a price is stated
-with a margin, and `test_the_walks_amounts.py` reads its premise on the trips of 104 weekly days
-of a run through the simulators' public search routes.
+Every date is counted from the first day of a run's trips (`days.first_day`), so a trip keeps
+its days of the week on every run, and none is written out. Every amount resting on a price is
+stated with a margin, and `test_the_walks_amounts.py` reads its premise on the trips of 104
+weekly days of a run through the simulators' public search routes.
 
 - Walk 1: Anna alone, from New York to Lisbon, a round trip and a stay of one room.
 - Walk 5: Anna from New York and David from London, a shared stay in Lisbon with a room each,
@@ -21,8 +21,9 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-import days
 from suppliers import Airline, Hotels
+
+from gate_support import days
 
 ANNA, DAVID = 1, 2  # the parties' numbers on a trip of both, Anna first
 DAY = timedelta(days=1)

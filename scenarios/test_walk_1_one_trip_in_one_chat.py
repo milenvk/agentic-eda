@@ -10,12 +10,14 @@ second, so each plan needs two alternatives or more, a premise read on the trips
 `test_the_walks_amounts.py`; the second proposal names the first alternatives' fares again.
 """
 
-import days
 import pytest
 import records
 from conftest import ANNA_ID
 from records import events, exchange, lanes, messages_of, of_trip, told
-from scripted import (
+from walks import ANNA, Walk1
+
+from gate_support import days
+from gate_support.scripted import (
     FRONT_DESK,
     answered,
     also,
@@ -31,8 +33,6 @@ from scripted import (
     unanswered,
     wish,
 )
-from walks import ANNA, Walk1
-
 from travel_agency import event_types as types
 
 pytestmark = pytest.mark.walks

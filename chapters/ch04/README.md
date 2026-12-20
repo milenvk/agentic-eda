@@ -423,12 +423,12 @@ neither stored nor shown. An entry of a kind with no element on the page is writ
 browser's console and not shown, and the demo's scripts stop on one with an error naming its
 kind.
 
-## Two more paths, in the integration gate
+## Two more paths, in the application gate
 
-A change after an approval reopens the trip, and the customer chooses again: the integration
-gate walks it in Walk 6 of the design, a day trip added to an approved trip. A
-budget said plainly is firm, so no option may pass it: the same walk lowers the budget under
-every combination, and the Booking agent asks a question in place of proposing.
+A change after an approval reopens the trip, and the customer chooses again: the application
+gate (`scenarios/test.sh`) walks it in Walk 6 of the design, a day trip added to an approved
+trip. A budget said plainly is firm, so no option may pass it: the same walk lowers the budget
+under every combination, and the Booking agent asks a question in place of proposing.
 
 ## What it costs and how long it takes
 
@@ -694,16 +694,17 @@ composed, the facts told, and a turn at its limit. The chapter's own suite tests
 compose files and the demo's scripts, the customer's loop among them with a stand-in for its
 model and for the chat channel, in its four endings.
 
-Run the integration gate: the chapter's components in their own images on Kafka and
-PostgreSQL, with a scripted model in the model provider's place, so it needs no API key and no
-`.env`. It takes a few minutes, most of them the first build:
+The application gate walks the scenarios of the design on this chapter's stack, the latest
+one: the chapter's components in their own images on Kafka and PostgreSQL, with a scripted
+model in the model provider's place, so it needs no API key and no `.env`. Run it from the
+repository's root; it takes a few minutes, most of them the first build:
 
 ```sh
-./integration.sh
+./scenarios/test.sh
 ```
 
-The gate is a Compose project of its own, `ch04-integration`, and removes its containers and
-volumes when it ends, so the demo stack and its data are left alone. Its tests stand in for the
+The gate is a Compose project of its own, `scenarios`, and removes its containers and volumes
+when it ends, so the demo stack and its data are left alone. Its tests stand in for the
 customer at the chat channel's routes: three walks of the design, each premise resting on a
 price checked on the trips of two years of days; a trip of nine flights, stated in one call and
 split by the tool into two flights items, both planned; what happens around a turn, such as a

@@ -10,8 +10,8 @@ nothing else.
 import pytest
 from conftest import ANNA_ID
 from records import events, exchange, messages_of, one, receipts, waited, words
-from scripted import also, on_message, replies, script, turns_of, unanswered
 
+from gate_support.scripted import also, on_message, replies, script, turns_of, unanswered
 from travel_agency import event_types as types
 
 pytestmark = pytest.mark.failing

@@ -3,7 +3,7 @@
 Run as `python customer.py a_trip_in_one_chat` (Act 1) or `python customer.py two_parties`
 (Act 2). The act's goal file, in `goals/`, is the customer's whole prompt: who the customer is,
 the new trip wanted, how to answer the agency, and the two answers. Its days are filled at each
-run from `days.py`, so the trip wanted lies after the day of the run on every run.
+run from `gate_support.days`, so the trip wanted lies after the day of the run on every run.
 
 The script opens the customer's socket, then asks its model at the start and after each message
 of the agency (the messages arriving together read in one request) for one of two answers, each
@@ -41,12 +41,12 @@ from datetime import date, timedelta
 from pathlib import Path
 from string import Template
 
-import days
 import litellm
 from web_chat import ANNA, TICK, TYPING, Heard, WebChat, generated_id, hang_up, said, shown
 
 from agentic_eda import console
 from agentic_eda.connect import event_broker
+from gate_support import days
 from travel_agency import event_types as types
 
 GOALS = Path(__file__).parent / "goals"

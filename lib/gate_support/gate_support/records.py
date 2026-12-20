@@ -1,5 +1,6 @@
 """Readers of the records a run leaves, for a gate deciding an outcome: the events on the
-broker, the reports of events received, and the audit record.
+broker, the reports of events received, the audit record, and a customer's messages as the
+Front Desk stores them.
 
 A gate decides from these records and never from a component's log text, where a reworded line
 would pass for an outcome never reached.
@@ -12,6 +13,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 
+import psycopg
 from aiokafka import AIOKafkaConsumer, TopicPartition
 
 from agentic_eda.broker import WireEvent
@@ -111,3 +113,14 @@ def read_audit(path: str | os.PathLike) -> list[dict] | None:
     with open(path) as record:
         *whole, _ = record.read().split("\n")
     return [json.loads(line) for line in whole]
+
+
+def read_messages(state_store_url: str, customer_id: int) -> list[tuple[dict, int]]:
+    """A customer's messages stored by the Front Desk, each with its row's version, in the order
+    of `seq`."""
+    query = (
+        "SELECT state, version FROM customer.messages WHERE (state->>'customer_id')::int = %s"
+    )
+    with psycopg.connect(state_store_url) as connection:
+        found = connection.execute(query, (customer_id,)).fetchall()
+    return sorted(found, key=lambda row: row[0]["seq"])

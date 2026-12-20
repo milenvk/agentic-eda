@@ -15,7 +15,10 @@ from pathlib import Path
 import pytest
 from conftest import ANNA_ID
 from records import exchange, messages_of, of_trip, one, told, trip_read
-from scripted import (
+from trips import FIRST, Lisbon, opened
+from walks import budget, replaced
+
+from gate_support.scripted import (
     also,
     on_message,
     option,
@@ -26,9 +29,6 @@ from scripted import (
     script,
     unanswered,
 )
-from trips import FIRST, Lisbon, opened
-from walks import budget, replaced
-
 from travel_agency import event_types as types
 from travel_agency.reference import trip_reference
 

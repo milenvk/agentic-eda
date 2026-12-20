@@ -1,4 +1,4 @@
-"""A long trip on the Chapter 4 stack: nine flights, past the limit of one flights item.
+"""A long trip on the latest chapter's stack: nine flights, past the limit of one flights item.
 
 Anna asks for a tour of nine flights, from New York through Reykjavik and Europe to Istanbul,
 with a week in Barcelona between the fifth flight and the sixth. The Front Desk's one call of
@@ -20,10 +20,12 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from math import ceil
 
-import days
 import pytest
 from records import events, exchange, lanes, of_trip
-from scripted import (
+from walks import DAY, journey, party, said
+
+from gate_support import days
+from gate_support.scripted import (
     FRONT_DESK,
     LOG_CALLS,
     answered,
@@ -36,14 +38,12 @@ from scripted import (
     script,
     unanswered,
 )
-from walks import DAY, journey, party, said
-
 from travel_agency import event_types as types
 from travel_agency.events.planning import MOST_JOURNEYS
 
 pytestmark = pytest.mark.long_trip
 
-WEEK = 10  # the weeks after the chapter's first day, a week of no other test's trip
+WEEK = 10  # the weeks after the first day of a run's trips, a week of no other test's trip
 
 # The cities of the tour, by their codes, as the customer names them.
 CITIES = {

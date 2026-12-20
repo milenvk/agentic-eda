@@ -15,10 +15,13 @@ import time
 from datetime import date, timedelta
 from decimal import Decimal
 
-import days
 import pytest
 from records import events, exchange, lanes, of_trip, told, waited
-from scripted import (
+from walks import ANNA, DAVID, Walk5, fares, week_of_walk_5
+
+from agentic_eda.contracts import render_key
+from gate_support import days
+from gate_support.scripted import (
     BOOKING,
     PLANNER,
     PROPOSING,
@@ -37,9 +40,6 @@ from scripted import (
     unanswered,
     wish,
 )
-from walks import ANNA, DAVID, Walk5, fares, week_of_walk_5
-
-from agentic_eda.contracts import render_key
 from travel_agency import event_types as types
 
 pytestmark = pytest.mark.walks

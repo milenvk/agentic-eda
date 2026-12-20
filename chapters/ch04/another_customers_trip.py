@@ -17,11 +17,11 @@ import sys
 from collections.abc import Awaitable, Callable
 from datetime import date, timedelta
 
-import days
 from web_chat import ANNA, CUSTOMER_IDS, DAVID, TO_BOOKING, Heard, WebChat, generated_id, hang_up
 from web_chat import said, shown, trips_of
 
 from agentic_eda.connect import event_broker
+from gate_support import days
 from travel_agency import event_types as types
 
 REPLY_WITHIN = 60  # seconds, as Act 3: a turn of the Front Desk

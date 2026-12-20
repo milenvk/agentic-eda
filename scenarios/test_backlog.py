@@ -18,7 +18,9 @@ from pathlib import Path
 import pytest
 from conftest import ANNA_ID, DAVID_ID
 from records import events, exchange, messages_of, of_trip, one, receipts, words
-from scripted import (
+from trips import Lisbon, opened, two_options
+
+from gate_support.scripted import (
     FRONT_DESK,
     REPLY,
     also,
@@ -32,8 +34,6 @@ from scripted import (
     turns_of,
     unanswered,
 )
-from trips import Lisbon, opened, two_options
-
 from travel_agency import event_types as types
 
 LEFT_FOR_THE_NEXT_PHASE = Path("/state/backlog.json")

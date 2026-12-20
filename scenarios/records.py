@@ -2,7 +2,7 @@
 customer's messages; and the check that nothing is lost and nothing told twice.
 
 The walks read their events from the audit record, which holds every event of the five
-contexts named by the chapter's `AUDIT_CONTEXTS`. A test never sleeps for an outcome: it waits
+contexts named by the stack's `AUDIT_CONTEXTS`. A test never sleeps for an outcome: it waits
 for an event in the record, a row, or a request of the scripted model, reading again every half
 second until `PATIENCE` seconds have passed.
 """
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 import psycopg
 from agentic_eda.contracts import render_key
 from agentic_eda.journal import handled_label
+from gate_support.records import read_audit, read_messages
 from travel_agency import event_types
 
 from chat import Chat
@@ -58,16 +59,9 @@ def waited[T](found: Callable[[], T | None], what: str, patience: float = PATIEN
 
 def audit_record() -> list[dict]:
     """Every event recorded so far by the audit consumer, in the order recorded: none before
-    its first, since the consumer creates the file then.
-
-    An event's line ends with a newline, and the consumer appends the line while the tests read:
-    a last line with no newline is still being written, so it is left for the next reading. A
-    whole line failing to parse still raises."""
-    if not os.path.exists(os.environ["AUDIT_LOG"]):
-        return []
-    with open(os.environ["AUDIT_LOG"]) as record:
-        *whole, _ = record.read().split("\n")
-    return [json.loads(line) for line in whole]
+    its first, since the consumer creates the file then. A last line still being written is left
+    for the next reading (`read_audit`)."""
+    return read_audit(os.environ["AUDIT_LOG"]) or []
 
 
 def events(event_type: str, **attributes) -> list[dict]:
@@ -241,11 +235,7 @@ def trip_row(trip_id: int) -> tuple[str, int, dict]:
 
 def messages_of(customer_id: int) -> list[tuple[dict, int]]:
     """A customer's stored messages, each with its row's version, in the order of `seq`."""
-    found = rows(
-        "SELECT state, version FROM customer.messages WHERE (state->>'customer_id')::int = %s",
-        customer_id,
-    )
-    return sorted(found, key=lambda row: row[0]["seq"])
+    return read_messages(os.environ["STATE_STORE_URL"], customer_id)
 
 
 def handled(customer_id: int, event_id: str) -> bool:

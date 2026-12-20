@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Runs chapter 4's integration gate: the chapter's components on Kafka and PostgreSQL, with
-# the scripted LLM in the model's place. It needs no .env, no key, and no host port.
-# The stack is a Compose project of its own (ch04-integration), removed with its volumes
-# however the run ends, so the demo stack and its data are left alone.
+# Runs the application gate: the walks of design 07 and the paths around them, on the latest
+# chapter's stack on Kafka and PostgreSQL, with the scripted LLM in the model's place. It needs
+# no .env, no key, and no host port. The stack is a Compose project of its own (scenarios),
+# removed with its volumes however the run ends, so no chapter's stack or data is touched.
 set -euo pipefail
 cd "$(dirname "$0")"
 unset KAFKA_NUM_PARTITIONS  # the gate checks the default count
 
-compose=(docker compose -f compose.integration.yaml)
+compose=(docker compose -f compose.yaml)
 components=(booking-agent planner front-desk chat-channel trips-view audit-consumer scripted-llm)
 
 finish() {
@@ -24,7 +24,7 @@ trap finish EXIT
 # Run the tests carrying one marker: a phase of the gate. Its summary names every test with
 # its outcome (`-rA`), so the output shows which tests ran.
 phase() {
-    "${compose[@]}" --profile tests run --rm tests-integration pytest -q -rA -p no:cacheprovider -m "$1"
+    "${compose[@]}" --profile tests run --rm tests pytest -q -rA -p no:cacheprovider -m "$1"
 }
 
 # Wait until a container's log holds a line, or give up after two minutes. A third argument
@@ -65,6 +65,10 @@ nothing_lost() {
     echo "== Nothing lost and nothing told twice, read from the audit record and the stored messages"
     phase nothing_lost
 }
+
+echo "== The gate's compose file against the latest chapter's stack, before any component starts"
+"${compose[@]}" --profile tests build tests
+phase compose
 
 "${compose[@]}" --profile tests build
 "${compose[@]}" up -d --wait
@@ -108,4 +112,4 @@ echo "== A failing model: the message kept, the event delivered again, and answe
 phase failing
 nothing_lost
 
-echo "Chapter 4's integration gate passed."
+echo "The application gate passed."

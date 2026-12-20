@@ -3,12 +3,10 @@
 - A long-running service is started again after a failure, and a one-shot service never is:
   a failing preparation step or test run would otherwise run again without end.
 - A component reading a store waits for the preparation step creating its tables.
-- The integration gate runs each component as the chapter defines it, apart from a named set of
-  differences (`ALLOWED`), so the gate certifies the stack run by the reader.
 - No compose file of the chapter sets a prompt version or a behaviour flag: Chapter 4 adds no
   flag, prompt or operation to the Booking agent.
-- The audit consumer's contexts are one list, set alike in both compose files, each name a
-  context of the event types. A later chapter adding a context keeps these properties.
+- The audit consumer's contexts are one list, each name a context of the event types. A later
+  chapter adding a context keeps these properties.
 - Every suite of `compose.tests.yaml` runs in `test.sh`.
 - The demo's four acts are one-shot services of the `demo` profile in the Python image. The
   customer of Acts 1 and 2 reads the reader's model from `.env` as the agents do, and LiteLLM
@@ -29,11 +27,11 @@ from travel_agency import event_types
 
 CHAPTER = Path(__file__).parent.parent
 FRAGMENTS = Path("/compose")  # mounted by compose.tests.yaml
-STACKS = [CHAPTER / "compose.yaml", CHAPTER / "compose.integration.yaml"]
+STACKS = [CHAPTER / "compose.yaml"]
 FILES = [*STACKS, *sorted(FRAGMENTS.glob("*.yaml"))]
-# The integration gate's settings in place of the reader's `.env`: the scripted LLM.
+# The demos' settings in place of the reader's `.env`: the scripted model.
 MODEL_SETTINGS = {"LLM_MODEL", "OPENAI_API_BASE", "OPENAI_API_KEY"}
-# The three components calling a model, each under a model name of its own in the gate.
+# The three components calling a model.
 AGENTS = ("booking-agent", "planner", "front-desk")
 # The reader's settings of the three agents, read from `.env` alone.
 READERS_SETTINGS = {
@@ -71,12 +69,8 @@ PREPARED_BY = {
     "front-desk": "front-desk-prepare",
     "chat-channel": "front-desk-prepare",
 }
-# The model's service in each file, waited for by an agent and no part of the comparison.
+# The model's service in each file, waited for by an agent in place of the other.
 MODELS = {"ollama", "ollama-gpu", "scripted-llm"}
-# The keys of a service allowed to differ between the chapter and the gate, besides the model
-# settings in `environment` and the model's services in `depends_on`: the reader's `.env` and
-# the host's address for an Ollama on the host (`env_file`, `extra_hosts`), and the host port.
-ALLOWED = {"env_file", "extra_hosts", "ports"}
 
 
 def services_of(path: Path) -> dict:
@@ -135,59 +129,6 @@ def test_the_chat_channel_and_the_dashboard_alone_publish_a_host_port():
     }
 
 
-def compared(name: str, service: dict) -> dict:
-    """A service as the comparison reads it: without the keys of `ALLOWED`, the model settings,
-    and the model's services; and for the audit consumer, without its volume, a directory of the
-    host in the chapter and a volume of the project in the gate."""
-    kept = {key: value for key, value in service.items() if key not in ALLOWED}
-    if "environment" in kept:
-        kept["environment"] = {
-            k: v for k, v in kept["environment"].items() if k not in MODEL_SETTINGS
-        }
-    if "depends_on" in kept:
-        kept["depends_on"] = {k: v for k, v in kept["depends_on"].items() if k not in MODELS}
-    if name == "audit-consumer":
-        kept.pop("volumes", None)
-    return kept
-
-
-def test_the_integration_gate_runs_the_components_as_the_chapter_defines_them():
-    """Each component is the same whole service in both files, apart from the differences
-    allowed, so the gate certifies the stack run by the reader; and the gate publishes no host
-    port."""
-    chapter = services_of(CHAPTER / "compose.yaml")
-    gate = services_of(CHAPTER / "compose.integration.yaml")
-    shared = sorted(set(chapter) & set(gate))
-    assert shared == [
-        "airline-reservation-system",
-        "audit-consumer",
-        "booking-agent",
-        "booking-agent-prepare",
-        "chat-channel",
-        "front-desk",
-        "front-desk-prepare",
-        "hotel-reservation-system",
-        "planner",
-        "trips-view",
-    ]
-    for name in shared:
-        assert compared(name, chapter[name]) == compared(name, gate[name]), name
-        assert not gate[name].get("ports"), f"{name} publishes a host port in the gate"
-
-
-def test_the_gate_puts_the_scripted_llm_in_the_place_of_each_agents_model():
-    """Each agent reads the scripted LLM under a model name of its own, and nothing of the
-    reader's `.env`."""
-    gate = services_of(CHAPTER / "compose.integration.yaml")
-    for name in AGENTS:
-        environment = gate[name]["environment"]
-        assert MODEL_SETTINGS <= set(environment), name
-        assert environment["LLM_MODEL"] == f"openai/{name}"
-        assert environment["OPENAI_API_BASE"] == "http://scripted-llm:8000/v1"
-        assert gate[name]["depends_on"]["scripted-llm"] == {"condition": "service_healthy"}
-    assert not any("env_file" in service for service in gate.values())
-
-
 def test_the_readers_settings_reach_the_agents_from_env():
     """The model of each agent, its fallback, and the settings of the model calls are read from
     the repository's `.env`, and no compose file sets one."""
@@ -204,18 +145,15 @@ def test_no_prompt_version_and_no_behaviour_flag(path):
 
 
 def test_the_audit_consumers_contexts_are_one_list_of_contexts_of_the_event_types():
-    """Both files set one list, no name stands in it twice, and each name is the context of an
-    event type: a context left out of the list, or one named wrongly, fails here or at start."""
+    """One list, no name standing in it twice, and each name the context of an event type: a
+    context left out of the list, or one named wrongly, fails here or at start."""
     contexts = {
         value.partition(".")[0]
         for name, value in vars(event_types).items()
         if name.isupper() and isinstance(value, str)
     }
-    lists = [
-        services_of(path)["audit-consumer"]["environment"]["AUDIT_CONTEXTS"] for path in STACKS
-    ]
-    assert lists[0] == lists[1]
-    named = lists[0].split(",")
+    consumer = services_of(CHAPTER / "compose.yaml")["audit-consumer"]
+    named = consumer["environment"]["AUDIT_CONTEXTS"].split(",")
     assert len(named) == len(set(named)), named
     assert set(named) <= contexts, set(named) - contexts
 

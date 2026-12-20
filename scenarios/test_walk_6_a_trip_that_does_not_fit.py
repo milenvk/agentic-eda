@@ -1,4 +1,4 @@
-"""Walk 6 of design 07: a trip that does not fit, on the Chapter 4 stack, its clock never moved.
+"""Walk 6 of design 07: a trip that does not fit, its clock never moved.
 
 Anna and David fly from New York to Barcelona and share a stay. Anna wants a hotel on the beach
 and David one in the Gothic Quarter, and no hotel is both, so the first proposal gives a wish up
@@ -24,12 +24,14 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal
 
-import days
 import pytest
 from conftest import ANNA_ID
 from chat import Chat
 from records import Exchange, events, exchange, lanes, of_trip, told, trip_read, trip_row, waited
-from scripted import (
+from walks import ANNA, DAVID, Walk6, beach, budget, fares, gothic_quarter, replaced
+
+from gate_support import days
+from gate_support.scripted import (
     BOOKING,
     PLANNER,
     PROPOSING,
@@ -52,8 +54,6 @@ from scripted import (
     unanswered,
     wish,
 )
-from walks import ANNA, DAVID, Walk6, beach, budget, fares, gothic_quarter, replaced
-
 from travel_agency import event_types as types
 
 pytestmark = pytest.mark.walks

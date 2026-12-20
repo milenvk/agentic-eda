@@ -1,13 +1,12 @@
-"""The chapter's days, counted from the day of the run: the first day of a trip is the first
-Sunday at least 21 weeks ahead, so that a trip keeps its days of the week on every run.
+"""A run's days, counted from the day of the run: the first day of a trip is the first Sunday
+at least 21 weeks ahead, so that a trip keeps its days of the week on every run.
 
-The tests fix the day of a run, to test the computing: no other file of the chapter writes a
-date out.
+The tests fix the day of a run, to test the computing: no demo or gate writes a date out.
 """
 
 from datetime import UTC, date, datetime, timedelta
 
-import days
+from gate_support import days
 
 
 def test_the_first_day_is_the_first_sunday_at_least_21_weeks_ahead():

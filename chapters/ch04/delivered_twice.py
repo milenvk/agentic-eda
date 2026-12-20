@@ -17,10 +17,10 @@ import asyncio
 import sys
 from datetime import date
 
-import days
 from web_chat import DAVID, Heard, WebChat, generated_id, hang_up, said
 
 from agentic_eda.connect import event_broker
+from gate_support import days
 from travel_agency import event_types as types
 
 # How long the act waits for the reply, sized from a turn of the Front Desk on Claude Haiku 5.5:
