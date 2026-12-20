@@ -2025,12 +2025,12 @@ code a flight search takes, so nearby airports (JFK and Newark) appear in one se
   interceptor. Deliberately *not* our code.
 
 | Scripted LLM sim
-| 3 (integration gates only)
+| 1 (gates only)
 | A stand-in for the model provider on the OpenAI chat-completions shape, answering each
-  component from rules loaded by a test and refusing a request no rule fits. No chapter's
-  `compose.yaml` selects it and the book does not teach it: it exists so that the
-  integration gates (`04_implementation_design.adoc`, Repository Layout Conventions) give the
-  same result on every run, with no key.
+  component from rules loaded by a gate and refusing a request no rule fits. No chapter's
+  `compose.yaml` selects it and the book does not teach it: it exists so that the demo gates
+  (from ch 1) and the application gate give the same result on every run, with no key
+  (`04_implementation_design.adoc`, Integration Testing Strategy).
 |===
 
 Inbound email in ch 5 arrives as seeded webhook calls to `EmailChannel` (`POST /webhooks/email`

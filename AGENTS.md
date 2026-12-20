@@ -31,14 +31,16 @@ writing any code), and each chapter's runnable demo is in `chapters/chNN/`.
   prompt, never from the failing case alone. Where a new rule overlaps or contradicts an
   existing one, or sits beside it as an addition, restructure the section or the whole prompt
   instead of adding a sentence: a prompt stays simple, to the point and cohesive, with one
-  place for each rule. The chapter test gate and the component's evaluation show that the
+  place for each rule. The gates and the component's evaluation show that the
   change breaks nothing.
 - **Never commit.** Commits are the author's review checkpoint.
-- **Verify with the chapter test gate.** `chapters/chNN/test.sh` runs every suite inside
-  its component's own image, with no host Python, no `.env`, and no network.
-- **Verify integration with the chapter integration gate, where a chapter has one.**
-  `chapters/chNN/integration.sh` runs the chapter's components together on Kafka and
-  PostgreSQL with a scripted model, with no host Python, no `.env`, and no key.
+- **Verify with the gates.** `chapters/chNN/test.sh` runs every suite inside its
+  component's own image, with no host Python, no `.env`, and no network. Three integration
+  gates run on Kafka and PostgreSQL with a scripted model, with no host Python, no `.env`,
+  and no key: `lib/agentic_eda/integration.sh` (the library's mechanisms, in a small bank
+  application), `scenarios/test.sh` (the walks of `design/07_scenarios.adoc`, on the
+  latest chapter's stack), and `chapters/chNN/demos.sh` (the chapter README's demo, act by
+  act). A change passes every gate it can affect.
 - **Demos surface messy reality.** Routine-but-alarming output (such as Kafka's
   fresh-start reports) stays visible and is explained in the README, never filtered or
   suppressed.

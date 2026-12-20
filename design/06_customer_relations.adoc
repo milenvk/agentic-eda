@@ -210,8 +210,8 @@ table, so the table holds one row for each pair set by the Front Desk.
   states are the Front Desk's. `ChatChannel` reads both through `StateView` as plain values
   and imports neither class: of a `Customer`, `customer_id` and `web_account_id`; of a
   `Message`, `seq`, `kind`, `content`, a record's `parts`, and of each `sent` item its `desk`,
-  `request`, and `reference` (`04_implementation_design.adoc`, Three Packages: the Library, the
-  Application, and the Supplier World).
+  `request`, and `reference` (`04_implementation_design.adoc`, Four Packages: the Library, the
+  Application, the Supplier World, and the Gates' Support).
 
 === `WebPortal` (`components/web_portal/`, `customer`, Debut ch 5)
 
@@ -667,8 +667,8 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   trip: `404` over REST, and `{"found": false}` from the MCP tool `get_trip`.
 * **How it knows the `Trip`'s stored document:** by reading classes of its own, with unknown
   fields ignored; it imports no class of the Booking agent
-  (`04_implementation_design.adoc`, Three Packages: the Library, the Application, and the
-  Supplier World). A suite of the chapter proves them: the Booking agent's own code commits
+  (`04_implementation_design.adoc`, Four Packages: the Library, the Application, the
+  Supplier World, and the Gates' Support). A suite of the chapter proves them: the Booking agent's own code commits
   trips, and a running `TripsView` reads them, so a change of the stored document in the
   Booking agent fails that suite.
 * **Name:** plural, because the one component reads every trip: it is a view over the `trips`

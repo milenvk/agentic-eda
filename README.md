@@ -33,20 +33,29 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
 - **`lib/agentic_eda/`**: the library, holding the `EventBroker`, `StateStore`, `Journal`, and
   `StateView` ports and their adapters, the `@event` contracts, and the agent activator. It never imports the application, and its
   test suite runs in an image without it. It is the book's reference implementation, taught
-  one part per chapter, with no promise of a release cycle.
+  one part per chapter, with no promise of a release cycle. Its integration gate,
+  `lib/agentic_eda/integration.sh`, runs its mechanisms in a small bank built on the library
+  alone, as two replicas on Kafka and PostgreSQL, with no model.
 - **`lib/travel_agency/`**: the application's shared code, holding the event-type constants
   and the event catalog as code, with the value objects the events share.
 - **`lib/supplier_world/`**: the one seeded world the supplier simulators share (cities,
   airports, hotels, routes), installed by the simulators and the tests that build requests
   for them, never by an agent: the suppliers stand for systems outside the agency.
+- **`lib/gate_support/`**: what the gates share (the readers of a run's records, the scripted
+  model's rules for each agent, a run's first day, and the check of a README against its demo
+  script), installed in the image of the demo scripts and the gates' tests, never by a
+  component.
 - **`starter/`**: a small application of another business on the library alone, to copy
   and make your own.
 - **`chapters/chNN/`**: one directory per chapter, with a README describing what the chapter
   demonstrates and how to run it, the Docker Compose files that assemble exactly that
-  chapter's components, the chapter's demo scripts, and `test.sh`, which runs every test
-  suite of the chapter inside its component's own image. From chapter 3, `integration.sh`
-  runs the chapter's components together on Kafka and PostgreSQL, with a scripted model in
-  the provider's place, so it needs no key.
+  chapter's components, the chapter's demo scripts, and two gates: `test.sh`, which runs every
+  test suite of the chapter inside its component's own image, and `demos.sh`, which runs the
+  README's demo act by act and checks each act's outcome, on a scripted model in the provider's
+  place by default, so it needs no `.env` and no key.
+- **`scenarios/`**: the application gate, `./scenarios/test.sh`. It runs the walks of
+  [design 07](design/07_scenarios.adoc) on the latest chapter's stack, on Kafka and PostgreSQL
+  with a scripted model.
 - **`compose/`** and **`docker/`**: one Compose fragment per infrastructure service (Kafka,
   PostgreSQL, Ollama), included by the chapters that need it, and the two shared images for
   demo scripts and tests.

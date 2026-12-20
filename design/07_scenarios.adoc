@@ -283,7 +283,7 @@ proposal of the subject's reference; one `booking.ItineraryApproved` naming `SGS
 revision 1 in force; and no event lost or duplicated, whether or not the two activations met.
 `SGS8YK-2` is published only when the proposing turn commits before the approval. The refusal
 and the rerun themselves are the library's mechanism, tested in the library and not through a
-trip (`04`, Repository Layout Conventions, the application gate). Covers design 06's Scenario
+trip (`04`, Integration Testing Strategy, The Library Gate). Covers design 06's Scenario
 3 up to the approval (its selection is by email, as here), and the mail and SMS refusals of
 its Scenario 10.
 

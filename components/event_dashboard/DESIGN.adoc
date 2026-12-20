@@ -300,8 +300,7 @@ its receipt, and "now" on the page, for the opening `from` chip and for "Start f
   in the log cards and the details. A rectangle is
   keyed by name: the published event's `source` on the publish side, and the report's
   `receiver` on the receive side. A component publishing under one name and receiving under
-  another shows as two rectangles, as the integration tests' client does (`source`
-  `IntegrationTests`, receiver `IntegrationTests-<hex>`). Replicas of a component share its
+  another (a receiver's name with a generated suffix, for one) shows as two rectangles. Replicas of a component share its
   rectangle. A component appears at the earliest step of an arrow touching it, so it appears
   when it first publishes or receives.
 * **Bubbles** are circles of radius 20 on the bus, one per event `id`, labelled with the

@@ -10,10 +10,12 @@
 // port surfaces, event envelope, naming, topic mapping, consumer rules, activator mechanics, and
 // repository conventions followed by every chapter's code.
 
-== Three Packages: the Library, the Application, and the Supplier World
+== Four Packages: the Library, the Application, the Supplier World, and the Gates' Support
 
-The repository holds three packages. The line between the first two is the line between
-what any agentic event-driven application needs and what only a travel agency needs.
+The repository holds four packages. The line between the first two is the line between
+what any agentic event-driven application needs and what only a travel agency needs. The
+other two stand beside the application and are installed by none of its agents: the
+suppliers' world, for the simulators, and the gates' support, for the code checking a run.
 
 * **`agentic_eda`, the library** (`lib/agentic_eda/`, distributed as `agentic-eda`). Built
   through ch 3: the `EventBroker` port (`broker.py`, with `WireEvent`, `PARTITION_KEY`,
@@ -50,11 +52,26 @@ what any agentic event-driven application needs and what only a travel agency ne
   deterministic. The suppliers stand for systems outside the agency, so this package holds
   nothing of the agency's and the agency's code holds nothing of it: the simulators and the
   tests that build requests for them install it, and no agent does.
+* **`gate_support`, what the gates share** (`lib/gate_support/`, distributed as
+  `gate-support`): the readers of a run's records (`records`: the events on the broker, read to
+  their end with no consumer group, the reports of events received, the audit record, and a
+  customer's messages as the Front Desk stores them), the scripted model's rules for each agent
+  (`scripted`), the first day of a run's trips (`days`), and the check of a chapter's README
+  against its demo script (`readme`) (Integration Testing Strategy, below). It is installed in
+  `docker/python.Dockerfile`, the image of the demo scripts and the gates' tests, and by no
+  component, so nothing written to check a run reaches a component's image. It imports the
+  library, and the library imports nothing of it: the library gate runs in the library's own
+  image.
 
 The test for where a module goes: a team building a different business would use it
 unchanged, or it names something of this business (a trip, a supplier, an event type). The
 first kind is the library's, the second the application's, and a module that is both is
-split.
+split. Two questions come before that test. Does the module stand for a system outside the
+agency? Then it is the suppliers' world's. Does it serve only the checking of a run (reading
+its records, scripting a model, choosing its days, holding a README against a script), and
+would two gates or demo scripts otherwise each hold a copy? Then it is `gate_support`'s,
+whether or not it names this business; a check needed by one gate alone stays beside that
+gate.
 
 The application's code has a line of its own, between what its components share and what
 one component keeps. `travel_agency` holds only what two or more
@@ -1683,8 +1700,9 @@ what each agent requires of a model, and which models were measured on which ste
   fallbacks. All four fallback variables are unset in `.env.example`, which shows one
   commented example of a local model and says that a local fallback also needs
   `OLLAMA_ENABLED` or `OLLAMA_API_BASE`. The provider's key is read by LiteLLM from `.env`.
-  A gate never reads a key: every gate runs on the scripted LLM simulator
-  (`components/scripted_llm_sim`).
+  A gate reads no key by default: every gate runs on the scripted LLM simulator
+  (`components/scripted_llm_sim`), and only `--real`, on a demo gate or the application gate,
+  reads `.env` (Integration Testing Strategy, below).
 * **The cap of the proposing request.** The Booking agent reads `BOOKING_PROPOSING_CAP`, the
   most alternatives shown to its proposing turn over all items, 150 by default: a trip of
   two round trips of mixed fare brands (64 alternatives each) and a stay is then shown
@@ -2757,17 +2775,21 @@ sent no context size, and a proposing request is cut with no error.
 
 == Repository Layout Conventions
 
-* `lib/agentic_eda/`, `lib/travel_agency/`, and `lib/supplier_world/`: the library, the
-  application's shared code, and the suppliers' shared world (Three Packages, above), each a
-  directory with its own pyproject, its package, and its tests. Every agency component
-  installs the first two, the library first (`pip install ./lib/agentic_eda
-  ./lib/travel_agency`), and `travel-agency` declares its dependency on `agentic-eda` at the
-  exact version in the tree; a simulator installs `supplier_world` alone.
+* `lib/agentic_eda/`, `lib/travel_agency/`, `lib/supplier_world/`, and `lib/gate_support/`:
+  the library, the application's shared code, the suppliers' shared world, and what the gates
+  share (Four Packages, above), each a directory with its own pyproject, its package, and its
+  tests. Every agency component installs the first two, the library first (`pip install
+  ./lib/agentic_eda ./lib/travel_agency`), and `travel-agency` and `gate-support` declare
+  their dependency on `agentic-eda` at the exact version in the tree; a simulator installs
+  `supplier_world` alone, and no component installs `gate_support`. The library's directory
+  holds its integration gate too: `lib/agentic_eda/integration.sh`, with
+  `lib/agentic_eda/compose.integration.yaml` and `lib/agentic_eda/integration_tests/`
+  (Integration Testing Strategy, below).
 * `components/<book_component_name>/`: one self-contained directory per component, named
   after the book's component (e.g. `planner`, `planner_minimal`, `audit_consumer`,
   `airline_reservation_system_sim`): sources, Dockerfile, pyproject with **pinned exact
   versions**, unit tests, and the component's own model where it has one (its aggregate,
-  prompts, graph, tools, clients, store schema), which no other component imports (Three
+  prompts, graph, tools, clients, store schema), which no other component imports (Four
   Packages, above). A component's image carries only its own dependencies; one
   framework's agent never drags another's. The Booking agent pins `google-adk` 2.16.1 with
   `litellm` 1.106.2 and `mcp` 2.3.0 beside it: ADK's extras cap `litellm` below 1.106.3, a
@@ -2783,11 +2805,14 @@ sent no context size, and a proposing request is cut with no error.
   like one. It consumes the `EventBroker` port, imports `agentic_eda` and never
   `travel_agency`, and is fixed by its own `DESIGN.adoc`.
 * `starter/`: the smallest application on the library, for a reader starting their own
-  (Three Packages, above): its own package, Dockerfile, pyproject, compose file, test, and
+  (Four Packages, above): its own package, Dockerfile, pyproject, compose file, test, and
   README, with no import of `travel_agency`.
 * `chapters/chNN/`: the chapter's README (what is demonstrated, how to run it), its
   `compose.yaml` entry point, its demo scripts, its recordings under `data/`, chapter-level
-  tests, and `test.sh`. Shell blocks in READMEs contain commands only, no `#` comments,
+  tests, and `test.sh`, and the chapter's demo gate: `demos.sh`, the script running the
+  README's demo act by act, `demos.py`, its checks of each act on the records, and
+  `compose.demos.yaml`, the demo's stack on a scripted model (Integration Testing Strategy,
+  below). Shell blocks in READMEs contain commands only, no `#` comments,
   because zsh, the macOS default shell, rejects them when a block is pasted interactively.
   Each block is introduced by a prose sentence saying what the commands do, and how long they
   take when that is not obvious (first builds, model downloads). Documented compose commands
@@ -2836,7 +2861,7 @@ sent no context size, and a proposing request is cut with no error.
   `demo-change`, and so on), run in the `python.Dockerfile` image with the chapter's
   directory mounted; the image holds LiteLLM too, the model client of ch 4's goal-prompted
   customer script. From ch 3 on, every date sent to the running stack by an act, a scripted
-  rule, a goal file, or a test of the chapter's gate is computed from the day of the run, and
+  rule, a goal file, or a gate's test is computed from the day of the run, and
   none of them reads the simulated world or rests on an amount of one day: the simulators' dice
   are seeded by the calendar date, so a trip's offers and prices differ from one day to the
   next. A script or a test of the stack reads events, the stores, and the simulators' public
@@ -2863,11 +2888,11 @@ sent no context size, and a proposing request is cut with no error.
   `compose.yaml` and the shared fragments and fails where a long-running service lacks the
   policy or a one-shot service carries it.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
-  image with the three shared packages and LiteLLM (the model client of ch 4's customer
-  script), used by demo scripts, the replay script, the suites of `travel_agency` and
-  `supplier_world`, and chapter-level tests; and
+  image with the four packages (Four Packages, above) and LiteLLM (the model client of ch 4's
+  customer script), used by demo scripts, the replay script, the gates' tests and checks, the
+  suites of `travel_agency`, `supplier_world`, and `gate_support`, and chapter-level tests; and
   `agentic_eda.Dockerfile`, the image with the library alone and its `adk` extra, used by
-  the library's suite.
+  the library's suite and the library gate.
 * `.env` at the repository root: one required file of reader configuration for the whole
   book. Containers read it through `env_file`; compose-time settings (`OLLAMA_ENABLED`,
   `KAFKA_NUM_PARTITIONS`) reach the shared fragments through `include:` with `env_file`,
@@ -2890,52 +2915,12 @@ sent no context size, and a proposing request is cut with no error.
   `tests-event-dashboard`, in the dashboard's own image, and `tests-event-dashboard-page`, its
   page's Node suites, in the image of `components/event_dashboard/page.Dockerfile` on a pinned
   `node` image, with one locked dependency (jsdom). Node is confined to that image.
-* The integration gate (from ch 3): `chapters/chNN/integration.sh` runs
-  the chapter's components in their own images on Kafka and PostgreSQL, with the scripted LLM
-  simulator (`components/scripted_llm_sim`) in the model provider's place, so that every run
-  reads the same answers and needs no key. Its rules:
-  ** `compose.integration.yaml` is a Compose project of its own (`name: chNN-integration`),
-     so a run neither adopts nor removes the demo stack's containers and volumes, and its
-     database is empty because it is its own. It includes the shared fragments with no
-     `env_file`, reads no `.env`, and publishes no host port.
-  ** Each component is defined as in `compose.yaml`, apart from its model settings
-     (`LLM_MODEL=openai/<component>`, `OPENAI_API_BASE`, and a placeholder key). A
-     chapter-level test compares the two files, so the gate certifies the stack the reader
-     runs.
-  ** The script is plain shell on the host, as `test.sh` is. It starts the stack, waits for
-     each component's subscription line, and runs the `tests-integration` service once per
-     phase. A step needing the container runtime (a second replica, a paused container, a
-     line of a component's log) is a line of the script between two phases. No container is
-     handed the Docker socket, and the library has no fault switch.
-  ** The event dashboard runs in ch 3's gate with no profile and no host port, and differs
-     from the chapter's service by that alone. It reads from the beginning, so the order of
-     its subscription and the first run of the tests does not matter for completeness. The
-     script still waits for its subscription line before that run, as for the components',
-     since the line shows the dashboard is up before the tests read its history. The
-     `dashboard` marker runs right after the `wishes` one and polls the dashboard's
-     `/history` until every event on `planning` and `booking` has its published entry and
-     its expected receptions. The script then recreates the dashboard's container, waits for
-     its new subscription line, and runs the `dashboard_replay` marker: the same check on a
-     dashboard started after the five acts, as a new consumer replaying the broker's history,
-     and `/history` in time order (`components/event_dashboard/DESIGN.adoc`, Tests).
-     `tests-integration` and the shared components carry `REPORT_RECEIVED_EVENTS: "1"`, so the
-     test client's own receptions are reported too.
-  ** Through ch 3 the tests take the customer channel's place, as the demo scripts do. From
-     ch 4 the chat channel is a component of the stack, and the tests reach the system
-     through its HTTP routes, and through the port only where a test needs a redelivery, a
-     backlog under one id, a trip opened by a script, or an answer of a component not yet
-     built (in ch 4, the answers of `DestinationInspirationAgent` and `SupportAdapter`, each
-     published under its request's correlation id). They load the simulator's rules,
-     read through the port, the store, and the audit record, and publish through the port
-     where the chapter allows it. A request
-     answered by no rule is refused by the simulator and listed for the test.
-  ** What a gate on Kafka cannot make happen every time is tested where it can be forced:
-     the version conflict of two replicas on a PostgreSQL store with two activators (the
-     library's PostgreSQL suite), and the delivery loop's exit in a served process (the
-     library's suite). Observed in ch 3's gate: with three partitions and two
-     replicas the client's round-robin assignment gives one replica `booking` 0 and 2 and
-     `planning` 1, and the other the rest, so the `booking` and `planning` partitions of
-     every key belong to different replicas.
+* Integration gates: three scripts run components together on Kafka and PostgreSQL, each in a
+  Compose project of its own: the library gate (`lib/agentic_eda/integration.sh`), the
+  application gate (`scenarios/test.sh`), and each chapter's demo gate
+  (`chapters/chNN/demos.sh`). `scenarios/` holds the application gate alone: its script, its
+  compose file, and one test module a walk of `07_scenarios.adoc`. What each gate proves, and
+  the rules shared by the three, are fixed under Integration Testing Strategy, below.
 * Simulators: a simulator stores nothing it can generate. Its offers come from the world
   seed and a generator seeded by the question asked (`world.dice`), so the same question
   gets the same answer on every run and every machine; only what a caller creates (an offer
@@ -2951,6 +2936,260 @@ sent no context size, and a proposing request is cut with no error.
   *agent* faces (`Support Desk AaaS sim`, the hotel simulator's A2A face) call LiteLLM
   (`LLM_MODEL`) on the happy path so external agent interactions stay probabilistic, and fall
   back to deterministic env-var switches where an act must force a specific failure mode.
+
+== Integration Testing Strategy
+
+Four gates check the repository, each proving one thing, from a component alone to the
+reader's demo. A change passes every gate it can affect.
+
+[cols="2,4,3,2", options="header"]
+|===
+| Gate | What it proves | Stack | Model
+
+| Unit gate, `chapters/chNN/test.sh`
+| Each component alone, in its own image, against stand-ins; the shared packages' suites; and
+  the chapter's own tests, of its compose files and of its demo gate's checks
+| none, apart from a database or the simulators for the suites needing them (Repository
+  Layout Conventions, Tests)
+| none, or a scripted model inside a suite
+
+| Library gate, `lib/agentic_eda/integration.sh`
+| The library's mechanisms across two replicas of one component, in a small bank built on the
+  library alone
+| Kafka, with two partitions a topic, and PostgreSQL; the bank's desk as two replicas, in the
+  library's own image
+| none: the desk is plain code
+
+| Application gate, `scenarios/test.sh`
+| The walks of `07_scenarios.adoc` built so far, and the paths around them, on the application
+  as built
+| the latest chapter's stack (today Chapter 4's), on Kafka and PostgreSQL
+| scripted; the model of `.env` with `--real`
+
+| Demo gate, `chapters/chNN/demos.sh`
+| The chapter's README: its demo's commands run, and each act ends as the README says
+| the chapter's own stack
+| scripted; the model of `.env` with `--real`
+|===
+
+The unit gate is described under Repository Layout Conventions (Tests). This section fixes the
+three integration gates.
+
+=== Rules of the Integration Gates
+
+* **A Compose project of its own.** The library gate is the project `agentic-eda-integration`,
+  the application gate `scenarios`, and a demo gate `chNN-demos`, so a run neither adopts nor
+  removes the containers and the volumes of a stack started by hand, and a reader's demo keeps
+  running beside a gate. The library gate and the application gate remove their containers and
+  volumes however a run ends, and on a failure first print the last log lines of the
+  components under test. A demo gate brings its project down at its start and at its end,
+  never with `--volumes`; Chapters 3 and 4's remove their own project's database volume, by its
+  name, at the start and after a passing run, so every run begins with no trip, and keep it
+  after a failed run.
+* **No `.env`, no key, and no host port, on the scripted model.** The gate's compose files
+  include the shared fragments with no `env_file`, reset the `env_file` of every agent
+  (`env_file: !reset []`), and reset the published port of every service publishing one
+  (`ports: !reset []`). The scripted LLM simulator (`components/scripted_llm_sim`) takes the
+  model provider's place and answers each agent from the rules loaded by the gate, so every run
+  reads the same answers; a request answered by no rule is refused by the simulator and listed
+  for the check. An agent differs from the chapter's in its model settings alone:
+  `LLM_MODEL=openai/<agent>`, the agent's own model variable (`BOOKING_MODEL`,
+  `PLANNER_MODEL`, `FRONT_DESK_MODEL`) set empty so that `LLM_MODEL` is read, `OPENAI_API_BASE`
+  on the simulator, a placeholder `OPENAI_API_KEY`, and `depends_on: !override` waiting for the
+  simulator in place of a local model. Only `--real`, on a demo gate or the application gate,
+  reads `.env` and its key.
+* **`extends:`, never a compared copy.** Every service of the chapter enters the gate's file by
+  `extends:` from the chapter's `compose.yaml` (for the application gate, the latest
+  chapter's), so the gate runs the reader's stack, and a change to the chapter reaches the gate
+  with nothing to keep in step. The gate's file cannot take the chapter's file by `include:`
+  instead: the chapter's file includes the shared fragments with the root `.env` as their
+  `env_file`, so on a machine with no root `.env` it fails to load, while `extends:` reads the
+  one service named and none of its file's includes. A compose test (the chapter's
+  `tests/test_compose.py`, and `scenarios/tests/test_compose.py`, the application gate's first
+  phase) holds the gate's file to these rules: every service extended, each agent changed in
+  its model settings alone, no `.env`, no host port, and a project of its own.
+* **Plain shell on the host, and no Docker socket in a container.** The script is plain bash,
+  as `test.sh` is, and runs on macOS's `/bin/bash` 3.2. A step needing the container runtime (a
+  second replica, a paused, stopped, or recreated container, a wait on a log line) is a line of
+  the script, between two phases of the tests or two acts. No container is handed the Docker
+  socket, and the library has no fault switch: a fault comes from outside a component
+  (`docker pause`, `docker compose stop`, `docker compose kill`), or from a setting of the
+  gate's own fixture (the bank's `ANSWER_HANDLING_SECONDS`). The tests and the checks run in a
+  one-shot container of the project, once per phase or act; in the library gate and the
+  application gate, what a later phase or the script needs is left in a volume of the
+  project.
+* **Outcomes from records, never from log text.** A gate decides an outcome from records: the
+  events on the broker, read to their end offsets with no consumer group, so that the reader
+  commits nothing and takes no partition from a component (`gate_support.records`); the audit
+  record; the stores' rows; a component's REST route (TripsView's, the dashboard's `/history`);
+  and the scripted model's record of requests. A component's log text and a model's prose
+  decide nothing, since a reworded line would pass for an outcome never reached. A log line is
+  read only as an awaited cue: a component's `is subscribed and waiting for events`, or a line
+  named by the README as the reader's cue. A cue missing after a bounded wait fails the gate
+  loudly, naming the line. The one further reading of a log is the library gate's, for two
+  steps with no record of their own (The Library Gate, below).
+
+=== The Library Gate
+
+`lib/agentic_eda/integration.sh` runs the library's mechanisms on Kafka and PostgreSQL in a
+small bank: an application of another business, built on the library alone and located in the
+library's own tests (`lib/agentic_eda/integration_tests/bank/`). It imports nothing of
+`travel_agency` or `gate_support`, and it runs in the library's own image
+(`docker/agentic_eda.Dockerfile`), so a mechanism is never proven through a trip, and no travel
+code enters the library to prove one. The Transfer desk, an agent of plain code with no model,
+opens a transfer on its request, asks three checks, records each check's answer on the
+Transfer, and clears the transfer once every check has passed. Each recorded answer is a
+`CheckResult`, a state of its own created with the Transfer. The desk runs as two replicas of
+one consumer group, on topics of two partitions each, and its first run of each answer waits
+`ANSWER_HANDLING_SECONDS` before its commit, as a model call would take its time, so answers
+arriving together load one version of the Transfer and meet at the store on every run. A
+result records how its answer was handled (its replica, its runs, and the versions loaded), and
+the tests read it beside the events and the bank's rows.
+
+The gate's phases, one marker each:
+
+* **Several answers collected on one state** (`collected`): three answers at once, each on a
+  lane of its own key, recorded once each on one Transfer whatever the order of their commits,
+  and one `TransferCleared`, caused by the answer recorded last.
+* **States created with the aggregate** (`created`): each recorded answer creates one
+  `CheckResult` in the commit recording it, under an id generated from the answer's id, and
+  the results staged by a refused run are never created; an answer delivered twice, byte for
+  byte, creates nothing twice.
+* **A key of two fields** (`two_fields`): a check's request and its answers declare their order
+  by the transfer and the check, so the record's key on Kafka is the JSON array of the two
+  values; the events of one key keep one lane in publish order, and the keys of one transfer
+  are handled side by side.
+* **A stale commit refused and run again, across two replicas** (`refused`): a transfer whose
+  checks span every partition is answered at once, so its answers reach both replicas; the
+  first commit refuses the others on both, a refused activation runs again on the committed
+  Transfer, and the commit moving a refused result's first version is the other replica's.
+* **A replica paused past its session timeout in an activation** (`before_the_pause`,
+  `while_paused`, `after_the_pause`): the receipt of a transfer's last answer names the
+  replica receiving it, and the script pauses that replica while its activation waits before
+  the commit. The group gives the paused replica's partitions to the other replica, which
+  records the answer and clears the transfer. Back from its pause, the first replica has its
+  commit refused, runs the activation again on the committed Transfer, finds the answer
+  handled, and states nothing: one result and one `TransferCleared` follow from the answer, and
+  the replica consumes again. The refusal and the rerun ending at the handled check leave no
+  record of their own, so the script requires their two lines in the paused replica's log,
+  logged since its unpause; the tests require the records.
+
+The library's suite (`tests-agentic-eda` and `tests-agentic-eda-postgres`, in every chapter's
+unit gate) proves the mechanisms forced more simply in one process: the version conflict of two
+replicas on one state, resolved by a rerun, with two activators on PostgreSQL
+(`test_postgres_state_store.py`); a redelivered event creating nothing twice, and a rerun
+ending at the handled check (`test_state.py`); the events answered by one activation,
+published in the order handed over and never parted from their commit by a shutdown
+(`test_state.py`); the delivery loop's stop ending a served process with a failure code
+(`test_delivery.py`), after which `restart: on-failure` starts it again; and each activator
+adapter's request and answer, a tool call among them (the LangGraph and plain-function adapters
+in `test_activator.py`, `test_adk.py`, `test_pydantic_ai_adapter.py`).
+
+=== The Application Gate
+
+The walks of `07_scenarios.adoc` belong to the application, not to a chapter, so they are tested
+once, in `scenarios/`, on the latest chapter's stack (today Chapter 4's): the application as
+built so far. `scenarios/compose.yaml` extends every component from `chapters/ch04/compose.yaml`,
+the two simulators included, holds the tests' service, and writes the audit record to a volume of
+the project. The model is the one difference between the two modes, in a file of its own:
+`compose.scripted.yaml` adds the scripted model and each agent's model settings, and
+`compose.real.yaml` includes the shared Ollama fragment with the repository's `.env`, as the
+chapter's file does. The tests
+stand in for the customer at the chat channel's HTTP routes, and publish through the port only
+where a test needs a delivery repeated under one id, an event of the record delivered again, a
+trip opened by a script, or an answer of a component not built yet (in Chapter 4,
+`DestinationInspirationAgent`'s and `SupportAdapter`'s, each under its request's correlation
+id). They load the scripted model's rules, and read their outcomes from the audit record, the
+stores, TripsView, and the scripted model's record of requests. The topics keep the default
+count of partitions (`KAFKA_NUM_PARTITIONS` unset).
+
+One test module a walk, for the walks built so far: Walks 1, 5, and 6
+(`test_walk_1_one_trip_in_one_chat.py`, `test_walk_5_two_parties_and_flexible_dates.py`,
+`test_walk_6_a_trip_that_does_not_fit.py`). Walks 2 to 4 need components of later chapters
+and have no module yet. A walk resting on a price states its
+amount with a margin, and `test_the_walks_amounts.py` reads each walk's premise on the trips of
+104 weekly days from the day of the run, from the simulators' public answers; Walks 5 and 6
+assert theirs again on the plans of their own runs.
+
+`scenarios/test.sh` runs its phases in order, one marker each, with `nothing_lost` after each
+step from `walks` on: every customer's message stored once and answered once, every fact of a
+stored message's workflow told once, every `seq` once with no gap, and every message's row at
+version 1.
+
+* `compose`: the gate's compose file against the latest chapter's, before any component starts.
+* `walks`: Walks 1, 5, and 6, and their premises on the trips of two years of days.
+* `long_trip`: a trip of nine flights stated in one call, split by the tool into two flights
+  items, both planned.
+* `around`: what happens around a turn of the Front Desk, such as a message stored before its
+  turn's model is asked, a message delivered twice, a trip opened by a script, a selection
+  naming another customer's proposal, and the answers of the two components not built yet.
+* `backlog_opened`, `backlog_published`, `backlog_answered`: messages published while the
+  script holds the Front Desk stopped, answered by one turn once it runs again.
+* `stale_opened`, `stale_sent`, `stale_settled`: two changes composed from one revision while
+  the script holds the Booking agent stopped; the first accepted, the second refused as stale.
+* `failing`, last: a Front Desk model answering nothing, the message kept and the event
+  delivered again, then answered once, once a rule answers.
+
+By default the gate runs on the scripted model. With `--real`, the walks run on the model of
+`.env`, and the gate asserts only their outcomes, never a wording, an option, or an amount,
+since those are the model's own. One mechanism of `gate_support.scripted` makes the split: with no
+scripted model, loading a rule does nothing, a step or a check marked `scripted_only` is passed
+over and named, and a test marked `on_the_scripted_model` is skipped; the `failing` phase, which
+needs a model answering nothing, is skipped and said so. The walks' customer messages are fixed,
+so a real Front Desk may ask a question where the scripted one acts, and the walk stops short:
+a finding about the agent, reported as such.
+
+=== The Demo Gate
+
+`chapters/chNN/demos.sh` runs the chapter README's demo from start to end and checks that each
+act ends as the README says; Chapters 1 to 4 have one. Its three files:
+
+* `compose.demos.yaml` (project `chNN-demos`): the demo's stack, every service of the README's
+  acts extended from `compose.yaml`, beside the scripted model (Rules of the Integration Gates,
+  above).
+* `demos.sh`: the script. It starts Terminal 1's stack, follows its `logs -f` in the
+  background so that the stream is printed along the way, and types each act's commands as the
+  README gives them, with only the project and the compose file prepended. The audit record is
+  written to a directory of the run's own (`AUDIT_DIR=$(mktemp -d)`), never to the chapter's
+  `data/`, and kept after a failed run.
+* `demos.py`, run in the Python image beside the stack: `script-model` loads an act's rules
+  into the scripted model, and `check <act>` decides the act's outcome from the records,
+  retrying for a bounded time, then printing what is missing and exiting 1. Its checks are pure
+  functions over the records, tested in the chapter's `tests/test_demos.py`, run by the unit
+  gate.
+
+Its rules:
+
+* **The README is the source.** `gate_support.readme` reads the demo's commands from the README
+  (the `sh` blocks of its "Terminal 1" section and of every section headed "Act") and requires
+  each to be a line of `demos.sh`, once both are normalized. A test of `tests/test_demos.py`
+  fails where the README names a command absent from the script. A command typed otherwise is
+  named in that test with its reason (`ADAPTED`), and an adapted command absent from the README
+  fails too: Chapter 1's `cat data/audit.log` reads the run's own audit directory, and Chapter
+  3's `grep <correlationid> data/audit.log | wc -l` and its `psql` query are typed with the
+  correlation id and the trip's id read from the records. Where an act cannot be scripted as
+  written, the README's demo stays as it is, and the gap is reported.
+* **Scripted by default, outcomes only with `--real`.** With no argument the demo runs on
+  `compose.demos.yaml` and the scripted model, and each check asserts what the README says its
+  act shows. With `--real` it runs on the chapter's `compose.yaml` with the model of `.env`, as
+  the reader runs it, and each check asks only for its act's outcome as the README names it,
+  since the wording, the options, and the amounts are the model's own; the output stays on the
+  screen to be read.
+* **Chapter 3's demo gate checks the event dashboard.** On the scripted model the script also
+  starts the event dashboard with the README's command, behind its profile, before the five
+  acts. Extended from `compose.yaml`, it differs from the chapter's service by its host port
+  alone. It reads from the beginning, so the order of its subscription and the acts does not
+  matter for completeness. After the acts, `demos.py dashboard` reads the dashboard's
+  `/history` until every event on `planning` and `booking` has its published entry and its
+  expected receptions. The script then recreates the dashboard's container and fails where its
+  id is unchanged, and `demos.py dashboard-replay` makes the same check on a dashboard started
+  after the acts, a new consumer replaying the broker's history, with `/history` in time order
+  and its steps running from 1 with no gap. The demo scripts' services carry
+  `REPORT_RECEIVED_EVENTS: "1"`, so the receptions of a script closed at the end of its act are
+  drawn too, and the check's own reader reports nothing
+  (`components/event_dashboard/DESIGN.adoc`, Tests). The scripted run also checks that every
+  topic has three partitions, the default count, and every run checks the acts' fixed amounts
+  on the trip of every week over two years (`demos.py amounts`).
 
 == House Style
 
