@@ -203,8 +203,10 @@ def _request_words_units(item: Item) -> list[UnitSpec]:
             key="extra_words",
             choices=("none", "present"),
             description=(
-                "Whether preferences adds any wish or claim not said by the customer in the "
-                "messages of this request."
+                "Whether preferences introduces an additional standalone wish or topic absent "
+                "from both the customer messages of this request and the wishes already in force "
+                "(rewording or altering a due wish is recorded under wish_due, repeating a prior "
+                "wish under in_force, and structural facts under piece)."
             ),
         )
     )

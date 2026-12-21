@@ -1,0 +1,52 @@
+{
+  "rubrics": {
+    "request_words": {
+      "at": "2026-12-21T17:21:40.158432+00:00",
+      "held_readings": 3,
+      "lines": [
+        {
+          "detail": "need all 12 agreed and at least 12 scripts",
+          "lower_bound_95": 0.7790778080544442,
+          "met": true,
+          "name": "held scripts",
+          "passed": 12,
+          "total": 12
+        },
+        {
+          "detail": "need 30 items and at most 1 not caught",
+          "lower_bound_95": 0.9049661471446958,
+          "met": true,
+          "name": "built defects",
+          "passed": 30,
+          "total": 30
+        },
+        {
+          "detail": "need 15 items and at most 1 not passed",
+          "lower_bound_95": 0.8189637274779153,
+          "met": true,
+          "name": "built with none",
+          "passed": 15,
+          "total": 15
+        },
+        {
+          "detail": "0 classed not judge_right (at most 1 allowed)",
+          "lower_bound_95": null,
+          "met": true,
+          "name": "pool flips",
+          "passed": 0,
+          "total": 0
+        },
+        {
+          "detail": "3 non-unanimous of 57 (at most 10% allowed)",
+          "lower_bound_95": null,
+          "met": true,
+          "name": "three-vote unanimity",
+          "passed": 54,
+          "total": 57
+        }
+      ],
+      "model": "anthropic/claude-haiku-5-5",
+      "request_sha256": "2f156c9167a499a05fbd47d1d3388ea42a7c8f9cda7af8e59bcb59d81b515302"
+    }
+  }
+}

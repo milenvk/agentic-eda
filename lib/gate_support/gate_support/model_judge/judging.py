@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from collections import Counter
 from collections.abc import Sequence
@@ -99,6 +100,10 @@ async def judge_items(
         is_dev[name] = entry is None or entry.get("request_sha256") != freeze_sha
 
     done = {(prev.item_id, prev.item_sha256) for prev in existing}
+    total = len(items_list)
+    completed = sum(1 for it in items_list if (it.item_id, it.content_sha256()) in done)
+    if completed and completed < total:
+        print(f"Resuming: {completed}/{total} items already judged", file=sys.stderr, flush=True)
 
     for it in items_list:
         sha = it.content_sha256()
@@ -108,31 +113,49 @@ async def judge_items(
         n_votes = rubric.default_votes if votes is None else votes
         call_data = request.request_of(it.rubric, it, model=chosen_model)
         collected: list[items.Vote] = []
-        for _ in range(n_votes):
-            if cap is not None:
-                limit_cost = prices.vote_at_the_limit(chosen_model, rubric.max_tokens)
+        limit_cost = prices.vote_at_the_limit(chosen_model, rubric.max_tokens) if cap is not None else 0.0
+
+        if cap is None or spent + n_votes * limit_cost <= cap:
+            try:
+                results = await asyncio.gather(*(ask(call_data) for _ in range(n_votes)))
+            except UnmeasuredVote as err:
+                print(f"Unmeasured vote: {err}", file=sys.stderr)
+                return UNMEASURED
+            for res in results:
+                if cap is not None:
+                    spent += prices.request_cost(res.model, res.input_tokens, res.output_tokens)
+                collected.append(
+                    items.Vote(
+                        model=res.model,
+                        input_tokens=res.input_tokens,
+                        output_tokens=res.output_tokens,
+                        seconds=res.seconds,
+                        answer=res.answer,
+                    )
+                )
+        else:
+            for _ in range(n_votes):
                 if spent + limit_cost > cap:
                     print(
                         f"Stopped before cap ({spent:.4f} + {limit_cost:.4f} > {cap:.4f} USD)",
                         file=sys.stderr,
                     )
                     return CAPPED
-            try:
-                res = await ask(call_data)
-            except UnmeasuredVote as err:
-                print(f"Unmeasured vote: {err}", file=sys.stderr)
-                return UNMEASURED
-            if cap is not None:
+                try:
+                    res = await ask(call_data)
+                except UnmeasuredVote as err:
+                    print(f"Unmeasured vote: {err}", file=sys.stderr)
+                    return UNMEASURED
                 spent += prices.request_cost(res.model, res.input_tokens, res.output_tokens)
-            collected.append(
-                items.Vote(
-                    model=res.model,
-                    input_tokens=res.input_tokens,
-                    output_tokens=res.output_tokens,
-                    seconds=res.seconds,
-                    answer=res.answer,
+                collected.append(
+                    items.Vote(
+                        model=res.model,
+                        input_tokens=res.input_tokens,
+                        output_tokens=res.output_tokens,
+                        seconds=res.seconds,
+                        answer=res.answer,
+                    )
                 )
-            )
 
         unit_specs = rubric.build_units(it)
         settled, unanimous = settle_votes(unit_specs, collected)
@@ -150,5 +173,8 @@ async def judge_items(
         )
         items.append_jsonl(out, verdict)
         done.add((it.item_id, sha))
+        completed += 1
+        cost_note = f" ({spent:.4f} USD)" if cap is not None else ""
+        print(f"[{completed}/{total}] {it.item_id}{cost_note}", file=sys.stderr, flush=True)
 
     return OK

@@ -586,3 +586,58 @@ def test_request_words_terminal_marking_shows_plain_english_and_supports_clean_s
     assert saved[1].values["in_force_2"] == "not_restated"
     assert saved[1].values["piece_rooms"] == "absent"
     assert saved[1].values["extra_words"] == "none"
+
+
+async def test_judge_items_prints_progress_to_stderr_and_runs_item_votes_concurrently(
+    tmp_path, monkeypatch, capsys
+):
+    it = sample_item(item_id="prog-1", claims=[("c1", "Open daily.")])
+    in_flight = 0
+    peak_in_flight = 0
+
+    async def fake_ask(call_data):
+        nonlocal in_flight, peak_in_flight
+        in_flight += 1
+        peak_in_flight = max(peak_in_flight, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return ask_module.VoteResult(
+            model=call_data["model"],
+            input_tokens=1_000,
+            output_tokens=100,
+            answer={
+                "claim_c1": {"value": "supported", "evidence": "opens daily"},
+                "tone": {"value": "factual", "evidence": "Admission costs nothing"},
+            },
+        )
+
+    import asyncio
+
+    monkeypatch.setattr(judging, "ask", fake_ask)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "f" * 64)
+    out = tmp_path / "prog.jsonl"
+    rc = await judging.judge_items([it], out=out, votes=3, cap=0.50)
+    err = capsys.readouterr().err
+
+    assert rc == 0
+    assert peak_in_flight == 3
+    assert "[1/1] prog-1" in err
+
+
+def test_validated_rubrics_match_recorded_freeze(monkeypatch):
+    val_path = freeze.default_validation_dir() / "validated.json"
+    if not val_path.exists():
+        return
+    recorded = json.loads(val_path.read_text(encoding="utf-8"))
+    entries = recorded.get("rubrics", {})
+    assert entries
+    for rubric_name, entry in entries.items():
+        actual = freeze.capture_freeze_sha256(rubric_name, model=entry["model"])
+        assert actual == entry["request_sha256"], (
+            f"rubric {rubric_name!r} freeze drifted from validated.json"
+        )
+        orig_prompt = request.prompt_text(rubric_name)
+        with monkeypatch.context() as m:
+            m.setattr(request, "prompt_text", lambda name, version="v1": orig_prompt + "\nDrift.\n")
+            assert freeze.capture_freeze_sha256(rubric_name, model=entry["model"]) != entry["request_sha256"]
+
