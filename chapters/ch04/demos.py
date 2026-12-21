@@ -35,7 +35,7 @@ from gate_support.records import read_audit, read_messages
 from gate_support.scripted import (
     BOOKING,
     FRONT_DESK,
-    PROPOSING,
+    PROPOSE_TOOLS,
     answering,
     calls,
     on_message,
@@ -543,7 +543,7 @@ def act_2_rules(first: date) -> list[dict]:
         + planner()
         + [
             {**scoping(wish(AISLE, 1, by=[1], items=3), wish(RIVER_VIEW, 3, by=[1, 2], items=3)), "times": None},  # fmt: skip
-            says(BOOKING, "No option is named here.", contains=[PROPOSING], times=None),
+            says(BOOKING, "No option is named here.", tools=PROPOSE_TOOLS, times=None),
         ]
     )
 

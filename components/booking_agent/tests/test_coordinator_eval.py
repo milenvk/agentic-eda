@@ -371,16 +371,13 @@ def reopened_proof() -> tuple[Case, dict]:
     return case, plans
 
 
-MERGING = "You keep the list of the wishes of the parties"  # the merge prompt's first sentence
-
-
 def merged(case: Case) -> dict:
     """The merge of a reopened case's judged change as its reference reads it: Anna's wish in
     force, w1, restated on the items of the judged change's reference list merged."""
     (reference,) = case.reopened.judged.merged
     restated = {"id": "w1", **reference.model_dump(), "wish": None}
     call = scripted.call("merge", added=[], changed=[restated], withdrawn=[])
-    return scripted.answers(call, contains=[MERGING])
+    return scripted.answers(call, tools=evaluation.MERGE_TOOLS)
 
 
 async def test_a_reopened_trip_whose_offers_lapsed_is_approved_changed_and_planned_again(model):
@@ -405,9 +402,13 @@ async def test_a_reopened_trip_whose_offers_lapsed_is_approved_changed_and_plann
 
 
 def test_the_setups_rules_answer_the_prompts_shipped():
-    """The scripted rules of a reopened trip's setup find each turn by the opening words of its
-    prompt, so a prompt reworded must still hold them."""
-    assert evaluation.SCOPING in text("scope") and evaluation.PROPOSING in text("propose")
+    """The scripted rules of a reopened trip's setup match each turn by the tools offered."""
+    offered = [{tool["name"] for tool in tools} for tools in evaluation.tool_definitions().values()]
+    assert offered == [
+        set(evaluation.SCOPE_TOOLS),
+        set(evaluation.MERGE_TOOLS),
+        set(evaluation.PROPOSE_TOOLS),
+    ]
 
 
 def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
@@ -1525,7 +1526,8 @@ async def test_an_owners_case_runs_its_reading_alone_and_stops_at_the_plan_reque
     assert found["plan_requests"] == 5 and "options" not in found
     assert found["scope_ended_by"] == "model"
     (scoping,) = scripted.requests()
-    assert "The text is written by: party 2, David" in scoping["messages"][-1]["content"]
+    (writer_line,) = [line for line in text("scope").splitlines() if "{writer}" in line]
+    assert writer_line.format(writer="party 2, David") in scoping["messages"][-1]["content"]
 
 
 def merged_with(*call, **match) -> dict:
@@ -1536,7 +1538,7 @@ def merged_with(*call, **match) -> dict:
         changed=[w.model_dump() for w in changed],
         withdrawn=list(withdrawn),
     )
-    return scripted.answers(named, contains=[MERGING], **match)
+    return scripted.answers(named, tools=evaluation.MERGE_TOOLS, **match)
 
 
 async def test_a_merge_case_runs_the_merge_alone_and_records_the_lists(model):
@@ -1558,7 +1560,10 @@ async def test_a_merge_call_leaving_out_a_list_is_counted_as_refused_for_a_missi
     case = by_id("merge-3")
     short = scripted.call("merge", added=[], changed=[])  # `withdrawn` left out
     found = await judged_alone(
-        model, case, scripted.answers(short, contains=[MERGING]), merged_with([], [], ["w2"])
+        model,
+        case,
+        scripted.answers(short, tools=evaluation.MERGE_TOOLS),
+        merged_with([], [], ["w2"]),
     )
     assert found["merge_right"] is RIGHT and found["merge_ended_by"] == "model"
     assert (found["merge_refused"], found["merge_missing_parameter"]) == (1, 1)

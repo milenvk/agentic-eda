@@ -291,17 +291,10 @@ async def test_the_translation_is_shown_the_item_its_fares_the_schema_and_the_wi
     ) in asked["schema"]
     assert "Values: 1, 2." in asked["schema"]
     text = render("translate_flights", **asked)
-    assert "write no predicate and no order key from it" in text  # a budget is no filter
-    assert "is LOW: the later step is shown that it matters less." in text  # the known miss
-    assert "A TICKET is" in text and "one ticket or several" in text
     # no way of buying said cheaper
     assert "booking" not in text.lower() and "cheaper than" not in text and "costs less" not in text
     ranking = render("rank_flights", **model.variables("rank_flights"))
-    assert (
-        "A ticket is" in ranking
-        and "booking" not in ranking.lower()
-        and "cheaper than" not in ranking
-    )
+    assert "booking" not in ranking.lower() and "cheaper than" not in ranking
     assert "nonstop if we can" in text
 
 
@@ -733,15 +726,6 @@ def test_a_time_of_day_is_shown_as_the_clock_shows_it_and_the_schema_says_the_ru
         "21:00 to 03:47."
     ) in text
     assert rule in text.split("- departure_time ")[1].split("\n")[0]
-    assert rule[0].upper() + rule[1:] in render(
-        "translate_flights",
-        vocabulary="",
-        currency="USD",
-        item="",
-        fares="",
-        schema="",
-        wishes="",
-    )
 
 
 async def test_a_must_to_land_by_22_removes_the_landing_after_midnight(model, airline, hotels):

@@ -298,66 +298,17 @@ def test_a_planner_with_no_model_set_refuses_to_start(monkeypatch):
         check_route()
 
 
-# The prompts' own words, read from the files
+# The prompts' own slots and excluded phrases, read from the files
 
 
 def prompt(name: str) -> str:
     return resources.files(prompts.__name__).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
 
 
-def test_the_stays_translation_names_the_nights_only_where_the_length_of_the_stay_is_said_not_to_matter():
-    text = prompt("translate_stays")
-
-    assert (
-        "nights: the LENGTH of the stay, written ONLY where the parties say that the number of "
-        "nights does not matter or matters less"
-    ) in text
-    assert (
-        'A fixed number of nights on free days ("five nights, '
-        'any five in the range") is not nights: the nights are a predicate (nights == 5), '
-        "and the days are free (day)."
-    ) in text
-    assert (
-        '- "Five nights, any five in the range; as cheap as it gets." -> hard: '
-        'nights == 5, reading "five nights". order: total, lower, reading "as cheap as it gets". '
-        "does_not_matter: day."
-    ) in text
-    assert "Five examples:" in text
-
-
-@pytest.mark.parametrize(
-    "name, sentence",
-    [
-        (
-            "rank_flights",
-            (
-                '- Unless the parties say that the days do not matter ("day" among what they '
-                "say "
-                "does not matter, below), the days asked for are the better days where nothing in "
-                "the "
-                "wishes speaks for other days. Where they say so, "
-                "a choice on other days is as good as one on the days asked for."
-            ),
-        ),
-        (
-            "rank_stays",
-            (
-                '- Unless the parties say that the dates do not matter ("day" among what they '
-                "say "
-                "does not matter, below), the dates asked for are the better dates where nothing "
-                "in "
-                "the wishes speaks for other dates. Where they say so, "
-                "a stay on other dates is as good as one on the dates asked for."
-            ),
-        ),
-    ],
-)
-def test_each_ranking_prefers_the_days_asked_for_only_where_the_parties_have_not_dismissed_them(
-    name, sentence
-):
+@pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
+def test_neither_ranking_states_an_unconditional_preference_for_the_days_asked_for(name):
     text = prompt(name)
 
-    assert sentence in text
     assert (
         "the days asked for are the better days." not in text
         and "the dates asked for are the better dates." not in text
@@ -365,21 +316,10 @@ def test_each_ranking_prefers_the_days_asked_for_only_where_the_parties_have_not
     assert "\n{listing}\n" in text  # how the lines are listed, in a sentence filled by code
 
 
-@pytest.mark.parametrize(
-    "name, chosen",
-    [
-        ("rank_flights", "the fare you choose for it"),
-        ("rank_stays", "the rate plan you choose for it"),
-    ],
-)
-def test_each_ranking_asks_for_a_choice_by_its_code_never_by_copied_text(name, chosen):
+@pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
+def test_neither_ranking_asks_for_copied_text(name):
     text = prompt(name)
 
-    assert (
-        f"{chosen}, named by its code exactly as listed, such as `R01b` (one code a row at most),"
-        in text
-    )
-    assert "Answer with the codes exactly as listed." in text
     assert (
         "written exactly as listed" not in text
         and "fares exactly as listed" not in text

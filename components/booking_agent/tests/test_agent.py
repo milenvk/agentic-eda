@@ -242,7 +242,7 @@ async def test_a_proposing_request_holds_the_built_text_and_no_events_json(syste
 
     (record,) = scripted.requests()
     said = "\n".join(str(message.get("content")) for message in record["messages"])
-    assert "The alternatives, item by item:" in said and "1-02a" in said
+    assert heading_of("propose", "catalogue") in said and "1-02a" in said
     recorded = [item.plan.request_id for item in (await stored(system)).items]
     assert len(recorded) == 2 and not [id for id in recorded if id in said]
     assert '"alternatives"' not in said
@@ -403,8 +403,8 @@ async def test_the_proposing_request_after_a_scoping_turn_holds_nothing_of_the_s
     _, proposing = scripted.requests()
     assert [message["role"] for message in proposing["messages"]] == ["system", "user"]
     said = proposing["messages"][1]["content"]
-    assert "The alternatives, item by item:" in said
-    assert "Break the text into separate wishes" not in said
+    assert heading_of("propose", "catalogue") in said
+    assert text("scope").splitlines()[0] not in said
     assert len(system.of_turn(last)) == 1
 
 
@@ -420,9 +420,21 @@ async def test_a_scoping_request_holds_no_budget(system):
     assert scoping["tools"] == ["scope"]
 
 
-SCOPING = "Break the text into separate wishes"
-PROPOSING = "The alternatives, item by item:"
+SCOPE_TOOLS = ["scope"]
+MERGE_TOOLS = ["merge"]
+PROPOSE_TOOLS = ["present", "request_clarification"]
 REFUSED = present(["1-09a", "2-01a"])  # refused by the Trip: no such fare
+
+
+def heading_of(name: str, slot: str) -> str:
+    """The heading introducing `{slot}`: the part before `{slot}` on its line, or the line above
+    where `{slot}` stands alone."""
+    token = f"{{{slot}}}"
+    lines = text(name).splitlines()
+    (index,) = [i for i, each in enumerate(lines) if token in each]
+    if lines[index] == token:
+        return lines[index - 1]
+    return lines[index].split(token)[0]
 
 
 async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_turn_ends_by_codes_rule(
@@ -431,13 +443,13 @@ async def test_a_partys_name_changed_reads_the_wishes_no_more_and_its_proposing_
     """The scoping turn at its most, three refused calls, then a change of a party's name: no
     model reads the wishes again, the change plans nothing, and its proposing turn at its most,
     three refused presents, ends by code's rule in one event and no failed activation."""
-    refused_scope = answers(call("scope", wishes="all of it"), times=None, contains=[SCOPING])
-    scripted.script(refused_scope, answers(present(CHEAPEST), contains=[PROPOSING]))
+    refused_scope = answers(call("scope", wishes="all of it"), times=None, tools=SCOPE_TOOLS)
+    scripted.script(refused_scope, answers(present(CHEAPEST), tools=PROPOSE_TOOLS))
     async with running(system):
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
         plans = requested_plans(system, "request-1")
         await answer_every(system)
-        scripted.script(refused_scope, answers(REFUSED, times=None, contains=[PROPOSING]))
+        scripted.script(refused_scope, answers(REFUSED, times=None, tools=PROPOSE_TOOLS))
         # A party's name changed calls for no merge: the wishes stand, and nothing is planned.
         parties = [
             party.model_copy(update={"name": "Anna"}) if party.party == ANNA else party
@@ -468,9 +480,6 @@ async def test_a_change_of_the_budget_alone_asks_the_model_for_its_proposing_tur
 
 
 # --- a later turn of a trip: its request holds its own lines, never an earlier turn's
-
-
-EARLIER = "The option the parties approved earlier, item by item:"
 
 
 def built_text(record: dict) -> str:
@@ -522,10 +531,11 @@ async def test_a_reopened_trips_turns_each_hold_their_own_lines(system):
         await send(system, rejection, "rejection-1")
         (rejected,) = scripted.requests()
 
-    assert EARLIER not in built_text(first)
-    assert f"{EARLIER}\n  item 1: 1-01a, " in built_text(reopened)
+    earlier = heading_of("propose", "earlier")
+    assert earlier not in built_text(first)
+    assert f"{earlier}\n  item 1: 1-01a, " in built_text(reopened)
     assert "the hotel is too loud" not in built_text(reopened)
-    assert f"{EARLIER}\n  item 1: 1-01a, " in built_text(rejected)
+    assert f"{earlier}\n  item 1: 1-01a, " in built_text(rejected)
     assert "the hotel is too loud" in built_text(rejected)
     assert len({built_text(first), built_text(reopened), built_text(rejected)}) == 3
     assert [len(system.of_turn(cause)) for cause in ("change-1", "rejection-1")] == [1, 1]
@@ -868,7 +878,7 @@ async def test_the_limit_of_model_calls_is_shared_by_the_two_turns_of_an_activat
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
         before = await system.journal.state_store.load(1)
         activator._adapter.max_llm_calls = 5
-        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, contains=[PROPOSING]))
+        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, tools=PROPOSE_TOOLS))
         await send(system, changed(SWAPPED), "change-1")
 
     assert turns() == ["merge"] * 3 + ["propose"] * 2
@@ -881,11 +891,10 @@ async def test_the_limit_of_model_calls_is_shared_by_the_two_turns_of_an_activat
 # --- the merge turn
 
 
-MERGING = "You keep the list of the wishes of the parties"  # the merge prompt's first sentence
 AISLE = "an aisle seat for Party 1"
 ADD_AISLE = merge(added=[wish(AISLE, {1: True, 2: False}, by=[ANNA])])
 NOT_IN_FORCE = "no wish w9 is in force"
-REFUSED_MERGE = answers(merge(withdrawn=["w9"]), times=None, contains=[MERGING])
+REFUSED_MERGE = answers(merge(withdrawn=["w9"]), times=None, tools=MERGE_TOOLS)
 
 # Anna and David each on a ticket of their own, on the same days, and a stay shared by both.
 TRIO = trip_of(
@@ -924,7 +933,7 @@ async def proposed(
     """The trip requested with the parties' words, read as the scope given, planned, and
     proposed with the fares given."""
     scripted.script(
-        answers(scoped, contains=[SCOPING]), answers(present(fares), contains=[PROPOSING])
+        answers(scoped, tools=SCOPE_TOOLS), answers(present(fares), tools=PROPOSE_TOOLS)
     )
     await send(system, requested(requirements, preferences=words), "request-1")
     last = await answer_every(system, found)
@@ -966,7 +975,7 @@ async def test_a_change_stating_new_words_makes_one_merge_request_when_its_first
 ):
     async with running(system):
         await proposed(system)
-        scripted.script(answers(ADD_AISLE, contains=[MERGING]))
+        scripted.script(answers(ADD_AISLE, tools=MERGE_TOOLS))
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
 
     assert turns() == ["merge"]
@@ -986,7 +995,7 @@ async def test_the_merge_request_holds_the_built_text_no_events_json_and_every_w
 ):
     async with running(system):
         await proposed(system)
-        scripted.script(answers(ADD_AISLE, contains=[MERGING]))
+        scripted.script(answers(ADD_AISLE, tools=MERGE_TOOLS))
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
 
     (record,) = scripted.requests()
@@ -995,11 +1004,11 @@ async def test_the_merge_request_holds_the_built_text_no_events_json_and_every_w
     built = built_text(record)
     assert built.startswith(text("merge").splitlines()[0])
     assert (
-        "The wishes in force:\n"
+        f"{heading_of('merge', 'wishes')}\n"
         "  w1 (important; asked by parties 1 and 2, Party 1 and Party 2; scope items: item 2): "
         "a quiet hotel\n"
     ) in built
-    assert built.endswith(f"The parties' new words about their wishes:\n{AISLE}\n")
+    assert built.endswith(f"{heading_of('merge', 'text')}\n{AISLE}\n")
     said = said_in(record)
     assert '"requirements_revision"' not in said and '"withdrawn_wishes"' not in said
 
@@ -1009,18 +1018,20 @@ async def test_a_first_request_never_renders_the_merge_prompt_and_a_change_never
 ):
     async with running(system):
         scripted.script(
-            answers(QUIET, contains=[SCOPING]), answers(present(CHEAPEST), contains=[PROPOSING])
+            answers(QUIET, tools=SCOPE_TOOLS), answers(present(CHEAPEST), tools=PROPOSE_TOOLS)
         )
         await send(system, requested(PAIR_WITH_WISHES, preferences=WORDS), "request-1")
         first = scripted.requests()
-        scripted.script(answers(ADD_AISLE, contains=[MERGING]))
+        scripted.script(answers(ADD_AISLE, tools=MERGE_TOOLS))
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
         later = scripted.requests()
 
-    assert [record["tools"] for record in first] == [["scope"]]
-    assert SCOPING in said_in(first[0]) and MERGING not in said_in(first[0])
-    assert [record["tools"] for record in later] == [["merge"]]
-    assert MERGING in said_in(later[0]) and SCOPING not in said_in(later[0])
+    assert [record["tools"] for record in first] == [SCOPE_TOOLS]
+    assert built_text(first[0]).startswith(text("scope").splitlines()[0])
+    assert text("merge").splitlines()[0] not in said_in(first[0])
+    assert [record["tools"] for record in later] == [MERGE_TOOLS]
+    assert built_text(later[0]).startswith(text("merge").splitlines()[0])
+    assert text("scope").splitlines()[0] not in said_in(later[0])
 
 
 async def test_a_refused_merge_returns_its_reason_to_the_model_and_the_corrected_call_is_accepted(
@@ -1029,8 +1040,8 @@ async def test_a_refused_merge_returns_its_reason_to_the_model_and_the_corrected
     async with running(system):
         await proposed(system)
         scripted.script(
-            answers(merge(withdrawn=["w9"]), contains=[MERGING]),
-            answers(ADD_AISLE, contains=[MERGING], last_contains=[NOT_IN_FORCE]),
+            answers(merge(withdrawn=["w9"]), tools=MERGE_TOOLS),
+            answers(ADD_AISLE, tools=MERGE_TOOLS, last_contains=[NOT_IN_FORCE]),
         )
         await send(system, changed(PAIR_WITH_WISHES, words=AISLE), "change-1")
 
@@ -1066,9 +1077,9 @@ async def test_new_words_a_merge_turn_and_a_proposing_turn_at_their_most_stay_wi
     async with running(system):
         await proposed(system)
         scripted.script(
-            answers(merge(withdrawn=["w9"]), times=2, contains=[MERGING]),
-            answers(merge(), contains=[MERGING]),
-            answers(REFUSED, times=None, contains=[PROPOSING]),
+            answers(merge(withdrawn=["w9"]), times=2, tools=MERGE_TOOLS),
+            answers(merge(), tools=MERGE_TOOLS),
+            answers(REFUSED, times=None, tools=PROPOSE_TOOLS),
         )
         await send(system, changed(PAIR_WITH_WISHES, words="That all sounds fine."), "change-1")
 
@@ -1088,7 +1099,7 @@ async def test_both_turns_at_their_most_end_by_codes_rule_within_the_limit_of_si
     added to either turn fails this test."""
     async with running(system):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
-        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, contains=[PROPOSING]))
+        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, tools=PROPOSE_TOOLS))
         await send(system, changed(SWAPPED), "change-1")
 
     assert MERGING_CALLS + PROPOSING_CALLS == 6
@@ -1114,7 +1125,7 @@ async def test_a_merge_ending_unanswered_on_items_changed_warns_of_the_items_lef
     was, so the log names the items whose wishes were not placed again."""
     async with running(system):
         await proposed(system, TRIO, TRIO_FOUND, TRIO_SCOPE, TRIO_WORDS, TRIO_FARES)
-        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, contains=[PROPOSING]))
+        scripted.script(REFUSED_MERGE, answers(TRIO_REFUSED, times=None, tools=PROPOSE_TOOLS))
         with caplog.at_level(logging.WARNING, logger="BookingAgent"):
             await send(system, changed(SWAPPED), "change-1")
 
@@ -1186,12 +1197,12 @@ async def test_an_item_added_is_shown_to_the_merge_and_each_wish_on_items_says_w
     placed = merge(changed=[restated("w1", {1: False, 2: True, 3: False})])
     async with running(system):
         await proposed(system)
-        scripted.script(answers(placed, contains=[MERGING, "The items new or changed are item 3:"]))
+        scripted.script(answers(placed, tools=MERGE_TOOLS, contains=["item 3"]))
         await send(system, changed(added), "change-1")
 
     assert turns() == ["merge"]
     assert built_text(scripted.requests()[0]).endswith(
-        "The parties' new words about their wishes:\nnone\n"
+        f"{heading_of('merge', 'text')}\nnone\n"
     )
     assert in_force(fact_of(system, "change-1")) == [
         ("w1", "a quiet hotel", [ANNA, DAVID], [2], "important")

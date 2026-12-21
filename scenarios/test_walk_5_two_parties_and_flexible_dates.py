@@ -23,18 +23,15 @@ from walks import ANNA, DAVID, Walk5, fares, week_of_walk_5
 from agentic_eda.contracts import render_key
 from gate_support import days
 from gate_support.scripted import (
-    BOOKING,
-    PLANNER,
-    PROPOSING,
-    TRANSLATE_FLIGHTS,
     also,
     booking_turns,
     flights_later,
-    holding,
+    flights_translated,
     on_message,
     option,
     planner,
     presenting,
+    proposing_requests,
     replies,
     script,
     scoping,
@@ -154,7 +151,7 @@ def test_two_parties_and_flexible_dates_proposed_on_the_dates_asked_for_and_a_ch
 def answer_from_the_plans(walk: Walk5, trip_id: int) -> None:
     """Anna's flights are held; David's flights and the stay are planned, and the proposing
     answer is written from their plans and loaded before the proposing turn asks."""
-    waited(lambda: holding(PLANNER, TRANSLATE_FLIGHTS, AISLE) or None, "Anna's flights held")
+    waited(lambda: flights_translated(AISLE) or None, "Anna's flights held")
     seen = time.monotonic()
     davids, stay = plan_of(trip_id, 2), plan_of(trip_id, 3)
     # The cheapest on the dates asked for, and the cheapest on another day of David's window:
@@ -175,7 +172,7 @@ def answer_from_the_plans(walk: Walk5, trip_id: int) -> None:
     )
     # The premise on the plans of this run: another day costs less.
     assert sum(t for _, t in other) < sum(t for _, t in asked), (asked, other)
-    assert holding(BOOKING, PROPOSING) == [], "the proposing turn asked before its rule was loaded"
+    assert proposing_requests() == [], "the proposing turn asked before its rule was loaded"
     also(
         [
             presenting(
@@ -205,7 +202,7 @@ def check_the_proposal_as_scripted(
     briefs = {e["partitionkey"]: [w["words"] for w in e["data"]["wishes"]] for e in planned}
     assert briefs == {render_key((trip_id, 1)): [AISLE], render_key((trip_id, 2)): [], render_key((trip_id, 3)): [RIVER]}  # fmt: skip
     # The proposing request holds code's two combinations, on the dates asked for and on any.
-    (request,) = holding(BOOKING, PROPOSING)
+    (request,) = proposing_requests()
     sent = "\n".join(str(m.get("content")) for m in request["messages"])
     combinations = computed(sent)
     on_dates = combinations["the cheapest on the dates asked for"]

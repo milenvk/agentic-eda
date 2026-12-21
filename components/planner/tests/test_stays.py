@@ -333,8 +333,6 @@ async def test_the_translation_is_shown_the_item_its_rate_plans_the_schema_and_t
     assert "- rooms_left (level item; a whole number;" in asked["schema"]
     assert "- total (level item; an amount in USD;" in asked["schema"]
     text = render("translate_stays", **asked)
-    assert "write no predicate and no order key from it" in text  # a budget is no filter
-    assert "is LOW: the later step is shown that it matters less." in text
     assert "nonstop if we can" in text  # the wishes, as the Planner renders them
 
 

@@ -210,9 +210,10 @@ def test_a_cases_wish_is_one_wish_judged_on_the_item_and_its_id_is_the_requests_
     from travel_agency.events.planning import Wish
 
     request = planner_eval.request_of(CASES[0])
+    heading = prompts.text("item_wishes").strip().split("\n\n")[0]
     assert request.wishes == [Wish(words=CASES[0].wishes, strength="important", judged="item")]
-    assert prompts.item_wishes(request.wishes) == (
-        f"The parties' wishes that apply to this item:\n  1. {CASES[0].wishes}"
+    assert prompts.item_wishes(request.wishes) == heading.format(
+        applying=f"  1. {CASES[0].wishes}"
     )
     assert request.attributes_.id == CASES[0].id  # the Planner's logs name it so
 

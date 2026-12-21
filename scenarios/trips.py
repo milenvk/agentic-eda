@@ -17,7 +17,7 @@ from walks import DAY, budget, journey, made_by, party, said
 
 from chat import Chat
 from gate_support import days
-from gate_support.scripted import BOOKING, PROPOSING, also, calls, on_message, option, presenting
+from gate_support.scripted import also, on_message, option, presenting
 from travel_agency import event_types as types
 from travel_agency.events.booking import TripRequested
 
@@ -207,12 +207,7 @@ def naming(*options: dict, suggestion: str) -> list[dict]:
     one rule for each possible code (S1 to S12, the most listed): each fits only the request
     listing that suggestion under its code, so the answer names the code listed."""
     return [
-        calls(
-            BOOKING,
-            "present",
-            {"options": list(options), "suggestions": [f"S{n}"]},
-            contains=[PROPOSING, f"S{n}: {suggestion}."],
-        )
+        presenting(*options, suggestions=[f"S{n}"], contains=[f"S{n}: {suggestion}."])
         for n in range(1, 13)
     ]
 

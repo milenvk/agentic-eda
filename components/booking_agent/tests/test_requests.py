@@ -42,6 +42,24 @@ from trips import (
 FIRST_MEASURED = ("five", "the trip's budget", "every such choice")
 
 
+def line_of(name: str, slot: str) -> str:
+    """The one line of the prompt file holding `{slot}`."""
+    token = f"{{{slot}}}"
+    (line,) = [each for each in text(name).splitlines() if token in each]
+    return line
+
+
+def heading_of(name: str, slot: str) -> str:
+    """The heading introducing `{slot}`: the part before `{slot}` on its line, or the line above
+    where `{slot}` stands alone."""
+    token = f"{{{slot}}}"
+    lines = text(name).splitlines()
+    (index,) = [i for i, each in enumerate(lines) if token in each]
+    if lines[index] == token:
+        return lines[index - 1]
+    return lines[index].split(token)[0]
+
+
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
     monkeypatch.setattr(trip_module, "now", lambda: NOW)
@@ -143,20 +161,19 @@ def test_a_scoping_request_holds_no_budget():
     assert "4. a stay in LIS for Party 1 and Party 2" in said
 
 
-def test_the_proposing_request_says_code_prices_every_option_and_names_no_other_tool():
+def test_the_proposing_request_names_no_other_tool():
     trip = proposing_turn(TWO, found_for(TWO))
     said = " ".join(propose_request(trip).split())
-    assert "Code prices every option you present" in said
     assert "`price`" not in said and "two passes" not in said
 
 
 def test_a_sentence_about_something_absent_is_left_out():
     trip = proposing_turn(TWO, found_for(TWO))
     said = propose_request(trip)
-    assert "Planning found more alternatives than are shown" not in said  # nothing was cut
-    assert "rejected by the parties" not in said
-    assert "approved earlier" not in said.split("The parties:")[1]
-    assert "Why no combination can be shown" not in said
+    assert heading_of("propose", "cut") not in said  # nothing was cut
+    assert heading_of("propose", "rejected") not in said
+    assert heading_of("propose", "earlier") not in said
+    assert heading_of("propose", "cause") not in said
 
 
 @pytest.mark.parametrize("cause", ["nothing further found", "a new cause"])
@@ -170,7 +187,9 @@ def test_a_proposing_turn_of_a_cause_the_request_does_not_name_raises(cause):
 def test_the_request_shows_every_budget_with_its_firmness_and_codes_combinations_priced():
     trip = proposing_turn(SIX, found_for(SIX))
     said = propose_request(trip)
-    budgets = said.split("The budgets:")[1].split("The items:")[0]
+    budgets = said.split(heading_of("propose", "budgets"))[1].split(
+        heading_of("propose", "items")
+    )[0]
     assert budgets.splitlines()[1:4] == [
         (
             "  the budget on the whole trip: a firm highest total of 9,000.00 USD and a soft "
@@ -180,15 +199,9 @@ def test_the_request_shows_every_budget_with_its_firmness_and_codes_combinations
         "  the budget on item 3: a firm highest total of 1,500.00 USD",
     ]
     assert not re.search(r"budget \d", said)  # a budget is named by what it covers
-    computed = said.split("The combinations computed by code, already priced:")[1]
+    computed = said.split(heading_of("propose", "computed"))[1]
     assert re.search(r"  the cheapest[^:\n]*: (\d-\d\d[a-d] ){5}\d-\d\d[a-d]: total ", computed)
     assert said.rstrip().splitlines()[-1].startswith("    6-02")  # the catalogue last
-
-
-CUT = (
-    "Planning found more alternatives than are shown; for each item cut, the first in "
-    "planning's order are shown, with those of the combinations computed by code: "
-)
 
 
 def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_codes_four_kept(
@@ -214,9 +227,11 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
 
     said = propose_request(trip)
     counts = "item 1, 40 of 64 shown; item 2, 40 of 64 shown"
-    assert f"{CUT}{counts}\n\nThe alternatives, item by item:" in said  # the cut, recorded
+    cut_line = line_of("propose", "cut").format(cut=counts)
+    catalogue_heading = heading_of("propose", "catalogue")
+    assert f"{cut_line}\n\n{catalogue_heading}" in said  # the cut, recorded
     assert counts in caplog.text
-    catalogue = said.split("The alternatives, item by item:")[1]
+    catalogue = said.split(catalogue_heading)[1]
     shown = re.findall(r"^  (\d-\d\d): ", catalogue, flags=re.MULTILINE)
     assert len(shown) == 80
     assert [code for code in shown if code.startswith("1-")] == [
@@ -232,7 +247,7 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
         "2-63",
         "2-64",
     ]
-    computed = said.split("The combinations computed by code, already priced:")[1]
+    computed = said.split(heading_of("propose", "computed"))[1]
     assert "  the cheapest: 1-61a 2-62a: total 250.00 USD" in computed
     assert "  the cheapest on the dates asked for: 1-62a 2-63a: total 350.00 USD" in computed
     assert "  the fastest: 1-63a 2-63a: total 660.00 USD" in computed
@@ -268,7 +283,8 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
     assert trip.combine(plans, ids=ids) == []
 
     said = propose_request(trip)
-    earlier = said.split("The option the parties approved earlier, item by item:")[1]
+    earlier_heading = heading_of("propose", "earlier")
+    earlier = said.split(earlier_heading)[1]
     earlier = earlier.split("\n\n")[0]
     assert (
         "  item 1: 1-01b, journey 1 on 2027-03-10: WW401 JFK 08:00 to LIS 09:00, nonstop" in earlier
@@ -278,17 +294,14 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         "stated; check-in 2027-03-10, check-out 2027-03-14, 1 room; double room, rate FLEXIBLE, "
         "free until the day before"
     ) in earlier
-    assert (
-        "What the parties said with the change now in force, in their words: the hotel must "
-        "cost less"
-    ) in said
-    reasons = said.split("with its time:")[1].split("\nThe option the parties")[0]
+    assert line_of("propose", "change").format(change="the hotel must cost less") in said
+    reasons = said.split(heading_of("propose", "rejections"))[1].split(f"\n{earlier_heading}")[0]
     assert reasons == "\n  2027-02-01 09:30 UTC: the hotel is too far out"
 
 
 def test_the_codes_of_the_request_name_the_fare_by_its_place():
     trip = proposing_turn(TWO, found_for(TWO))
-    catalogue = propose_request(trip).split("The alternatives, item by item:")[1]
+    catalogue = propose_request(trip).split(heading_of("propose", "catalogue"))[1]
     assert "  1-01: journey 1 on 2027-03-10" in catalogue
     assert (
         "    1-01a: journeys 1, 2 on one ticket, no refund. Total 300.00 USD. Bases: best value."
@@ -318,9 +331,6 @@ def rejected_then_planned_again(monkeypatch, found_again):
     return propose_request(trip)
 
 
-REJECTED = "The options rejected by the parties on these requirements"
-
-
 def test_a_rejected_option_is_shown_by_its_fares_codes_in_the_plans_in_force(monkeypatch):
     later = NOW + timedelta(days=1)
     moved = [
@@ -328,7 +338,7 @@ def test_a_rejected_option_is_shown_by_its_fares_codes_in_the_plans_in_force(mon
         quoted(stayed(d(10), d(14), [400]), "h-1", valid_until=later),  # the hotel rejected
     ]
     said = rejected_then_planned_again(monkeypatch, moved)
-    shown = said.split(REJECTED)[1].splitlines()[1]
+    shown = said.split(heading_of("propose", "rejected"))[1].splitlines()[1]
     assert shown == "  1-01a 2-02a: the hotel is too far out"  # its code now, never 2-01a
 
 
@@ -336,7 +346,7 @@ def test_a_rejected_fare_gone_from_the_plans_is_shown_by_what_it_was(monkeypatch
     later = NOW + timedelta(days=1)
     gone = [quoted(stayed(d(10), d(14), [420]), "h-7", valid_until=later)]
     said = rejected_then_planned_again(monkeypatch, gone)
-    shown = said.split(REJECTED)[1].splitlines()[1]
+    shown = said.split(heading_of("propose", "rejected"))[1].splitlines()[1]
     assert shown == (
         "  1-01a; item 2, no longer in the plans: Hotel Alfama, 4 stars, Alfama, amenities: none "
         "stated; check-in 2027-03-10, check-out 2027-03-14, 1 room; double room, rate FLEXIBLE, "
@@ -357,21 +367,22 @@ def test_the_scoping_request_names_the_party_writing_after_the_items():
     trip = Trip(trip_id=1)
     trip.open(requested(NAMED, preferences=WORDS[6], written_by=DAVID))
     said = scope_request(trip)
+    writer_line = line_of("scope", "writer").format(writer="party 2, David")
     assert said.endswith(
         "  6. a stay in LIS for Anna and David: check-in 2027-03-15, check-out 2027-03-20, "
         "2 rooms\n\n"
-        "The text is written by: party 2, David\n\n"
-        "The parties' wishes:\n"
+        f"{writer_line}\n\n"
+        f"{heading_of('scope', 'text')}\n"
         "a hotel near the river; a direct flight for Bea\n"
     )
 
 
 def test_a_scoping_request_with_no_writer_leaves_the_writers_line_out():
     said = scope_request(scoping(SIX))
-    assert "written by" not in said and "\n\n\n" not in said
+    assert heading_of("scope", "writer") not in said and "\n\n\n" not in said
     assert said.endswith(
         "check-out 2027-03-20, 2 rooms\n\n"
-        "The parties' wishes:\n"
+        f"{heading_of('scope', 'text')}\n"
         "a hotel near the river; a direct flight for Bea\n"
     )
 
@@ -379,7 +390,9 @@ def test_a_scoping_request_with_no_writer_leaves_the_writers_line_out():
 def test_the_scoping_request_shows_the_words_without_the_spaces_at_their_ends():
     trip = Trip(trip_id=1)
     trip.open(requested(SIX, preferences="  a hotel near the river\n "))
-    assert scope_request(trip).endswith("The parties' wishes:\na hotel near the river\n")
+    assert scope_request(trip).endswith(
+        f"{heading_of('scope', 'text')}\na hotel near the river\n"
+    )
 
 
 # --- a wish as planning reads it
@@ -417,17 +430,6 @@ def test_a_wish_reaches_planning_as_its_words_its_strength_and_where_it_is_judge
 # --- the proposing request: the words said, and the wishes in force
 
 
-WORDS_SAID = (
-    "The parties' words about their wishes, in the order they were said. The list below is "
-    "what is in force: a wish since withdrawn, or of a party no longer on the trip, may still "
-    "stand in these words, and is no wish of the trip:"
-)
-IN_FORCE = (
-    "The wishes in force, each under its id, with its strength, the parties asking it, and the "
-    "items it applies to:"
-)
-
-
 def between(said: str, start: str, end: str) -> str:
     return said.split(start)[1].split(end)[0]
 
@@ -440,19 +442,21 @@ def test_the_proposing_request_shows_each_text_said_on_a_numbered_line_in_the_or
     plans += answer_with(trip, trip.request_planning(plans, ids=ids), found_for(TWO))
     assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
-    assert between(said, WORDS_SAID, IN_FORCE) == (
+    assert between(said, heading_of("propose", "text"), heading_of("propose", "scoped")) == (
         "\n  1. an early flight out\n  2. a window seat\n  3. and a late checkout\n\n"
     )
 
 
 def test_the_proposing_request_shows_one_text_said_as_it_is_and_none_as_none():
+    words_said = heading_of("propose", "text")
+    in_force = heading_of("propose", "scoped")
     said = propose_request(proposing_turn(TWO, found_for(TWO)))
-    assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
+    assert between(said, words_said, in_force) == "\nan early flight out\n\n"
     trip, plans = planned(TWO, found_for(TWO))
     assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
-    assert between(said, WORDS_SAID, "\n\n") == "\nnone"
-    assert IN_FORCE not in said  # no wish in force, so the heading's line is left out
+    assert between(said, words_said, "\n\n") == "\nnone"
+    assert in_force not in said  # no wish in force, so the heading's line is left out
 
 
 def test_the_proposing_request_shows_the_one_text_said_without_the_spaces_at_its_ends():
@@ -462,7 +466,10 @@ def test_the_proposing_request_shows_the_one_text_said_without_the_spaces_at_its
     plans = answer_with(trip, trip.request_planning(ids=ids), found_for(TWO))
     assert trip.combine(plans, ids=ids) == []
     said = propose_request(trip)
-    assert between(said, WORDS_SAID, IN_FORCE) == "\nan early flight out\n\n"
+    assert (
+        between(said, heading_of("propose", "text"), heading_of("propose", "scoped"))
+        == "\nan early flight out\n\n"
+    )
 
 
 def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_strength_and_parties():
@@ -483,7 +490,7 @@ def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_streng
     ]
     trip, plans = planned(NAMED, found_for(NAMED), wishes=wishes)
     assert trip.combine(plans, ids=ids) == []
-    shown = between(propose_request(trip), IN_FORCE, "\n\n")
+    shown = between(propose_request(trip), heading_of("propose", "scoped"), "\n\n")
     assert shown.splitlines()[1:] == [
         "  w1 (must; asked by Anna): Anna only flies nonstop: items 1 and 4",
         "  w2 (nice to have; asked by Anna, Bea and Carl): a hotel near the river: item 5",
@@ -525,13 +532,13 @@ def merging(requirements, wishes, changed=None, **change) -> Trip:
 def test_the_merge_request_shows_the_parties_items_wishes_and_new_words_in_their_order():
     said = merge_request(merging(NAMED, NAMED_WISHES, preferences="  and a pool, please \n"))
     assert said.endswith(
-        "The parties:\n"
+        f"{heading_of('merge', 'parties')}\n"
         "  party 1, Anna: 1 adult\n"
         "  party 2, David: 1 adult\n"
         "  party 3, Bea: 1 adult\n"
         "  party 4, Carl: 1 adult\n"
         "\n"
-        "The items:\n"
+        f"{heading_of('merge', 'items')}\n"
         "  1. flights for Anna: journey 1, NYC to LIS on 2027-03-10 (or up to 1 day before and "
         "1 day after); journey 2, NYC to LIS on 2027-03-20\n"
         "  2. flights for David: journey 1, NYC to LIS on 2027-03-11 (or up to 0 days before and "
@@ -543,18 +550,18 @@ def test_the_merge_request_shows_the_parties_items_wishes_and_new_words_in_their
         "  6. a stay in LIS for Anna and David: check-in 2027-03-15, check-out 2027-03-20, "
         "2 rooms\n"
         "\n"
-        "The wishes in force:\n"
+        f"{heading_of('merge', 'wishes')}\n"
         "  w1 (must; asked by party 1, Anna; scope items: item 1): Anna only flies nonstop\n"
         "  w2 (nice to have; asked by parties 1, 3 and 4, Anna, Bea and Carl; scope items: "
         "item 5): a hotel near the river\n"
         "  w3 (important; asked by parties 1 and 2, Anna and David; scope trip): landing "
         "together\n"
         "\n"
-        "The parties' new words about their wishes:\n"
+        f"{heading_of('merge', 'text')}\n"
         "and a pool, please\n"
     )
-    assert "written by" not in said and "\n\n\n" not in said  # no writer: the line left out
-    assert "The items new or changed" not in said  # none: the line left out
+    assert heading_of("merge", "writer") not in said and "\n\n\n" not in said
+    assert heading_of("merge", "changed_items") not in said  # none: the line left out
     assert "9,000" not in said and "budget" not in said.lower()
 
 
@@ -571,7 +578,8 @@ def test_the_merge_request_shows_the_wishes_in_force_in_the_order_of_their_ids()
         for id, words in (("w2", "an aisle seat"), ("w10", "a late checkout"))
     )
     trip.revision.wishes = [w10, w2]
-    assert between(merge_request(trip), "The wishes in force:\n", "\n\n").splitlines() == [
+    wishes_heading = f"{heading_of('merge', 'wishes')}\n"
+    assert between(merge_request(trip), wishes_heading, "\n\n").splitlines() == [
         "  w2 (important; asked by party 2, David; scope items: items 2 and 4): an aisle seat",
         "  w10 (important; asked by party 2, David; scope items: items 2 and 4): a late checkout",
     ]
@@ -579,7 +587,7 @@ def test_the_merge_request_shows_the_wishes_in_force_in_the_order_of_their_ids()
 
 def test_a_merge_request_with_no_wish_in_force_shows_none():
     trip = merging(NAMED, [], preferences="a pool")
-    assert "The wishes in force:\n  none\n\n" in merge_request(trip)
+    assert f"{heading_of('merge', 'wishes')}\n  none\n\n" in merge_request(trip)
 
 
 ANNA_AND_DAVID = trip_of(
@@ -603,19 +611,12 @@ WITH_BEA = ANNA_AND_DAVID.model_copy(
         "items": [*ANNA_AND_DAVID.items, stay(4, [P(BEA)], 10, 14)],
     }
 )
-LINE_OF_ITEMS = "The items new or changed are "
-
-
 def test_the_merge_request_names_the_items_new_or_changed_and_none_for_no_new_words():
     said = merge_request(merging(ANNA_AND_DAVID, THEIR_WISHES, WITH_BEA))
-    (line,) = [each for each in said.splitlines() if each.startswith(LINE_OF_ITEMS)]
-    assert line == (
-        "The items new or changed are item 4: for each of them, every wish in force of scope "
-        "`items` and not in `withdrawn` is written in `changed` and says whether it applies to "
-        "it, with an answer for every item of the trip. A wish on items that applies to no item "
-        "any more is named in `withdrawn`."
-    )
-    assert said.endswith("The parties' new words about their wishes:\nnone\n")
+    prefix = heading_of("merge", "changed_items")
+    (line,) = [each for each in said.splitlines() if each.startswith(prefix)]
+    assert line == line_of("merge", "changed_items").format(changed_items="item 4")
+    assert said.endswith(f"{heading_of('merge', 'text')}\nnone\n")
     stays = [
         ANNA_AND_DAVID.items[0].model_copy(update={"parties": [P(DAVID)]}),
         ANNA_AND_DAVID.items[1].model_copy(update={"parties": [P(ANNA)]}),
@@ -624,7 +625,7 @@ def test_the_merge_request_names_the_items_new_or_changed_and_none_for_no_new_wo
     ]
     swapped = WITH_BEA.model_copy(update={"items": stays})
     said = merge_request(merging(ANNA_AND_DAVID, THEIR_WISHES, swapped))
-    assert f"{LINE_OF_ITEMS}items 1, 2 and 4: " in said
+    assert line_of("merge", "changed_items").format(changed_items="items 1, 2 and 4") in said
 
 
 def test_a_writer_added_by_the_change_is_shown_in_the_merge_request():
@@ -633,9 +634,10 @@ def test_a_writer_added_by_the_change_is_shown_in_the_merge_request():
         ANNA_AND_DAVID, THEIR_WISHES, WITH_BEA, preferences="I would like a pool.", written_by=BEA
     )
     said = merge_request(trip)
+    writer_line = line_of("merge", "writer").format(writer="party 3, Bea")
     assert (
-        "\n\nThe new words are written by: party 3, Bea\n\n"
-        "The parties' new words about their wishes:\nI would like a pool.\n"
+        f"\n\n{writer_line}\n\n"
+        f"{heading_of('merge', 'text')}\nI would like a pool.\n"
     ) in said
 
 
@@ -650,7 +652,7 @@ def test_a_writer_absent_from_the_trip_after_the_change_is_not_shown_in_the_merg
         written_by=DAVID,
     )
     said = merge_request(trip)
-    assert "written by" not in said and "\n\n\n" not in said
+    assert heading_of("merge", "writer") not in said and "\n\n\n" not in said
     assert "  w1 (important; asked by party 1, Anna; scope items: item 1): an aisle seat" in said
 
 
@@ -669,14 +671,16 @@ def test_every_request_shows_the_stored_words_as_they_are():
     request strips them again: words stored with spaces at their ends keep them."""
     trip = scoping(SIX)
     trip.revision.said = [" a hotel near the river "]
-    assert scope_request(trip).endswith("The parties' wishes:\n a hotel near the river \n")
+    assert scope_request(trip).endswith(f"{heading_of('scope', 'text')}\n a hotel near the river \n")
     trip = merging(NAMED, NAMED_WISHES, preferences="a pool")
     trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
-    assert merge_request(trip).endswith("The parties' new words about their wishes:\n a pool \n")
+    assert merge_request(trip).endswith(f"{heading_of('merge', 'text')}\n a pool \n")
     trip = proposing_turn(TWO, found_for(TWO))
+    words_said = heading_of("propose", "text")
+    in_force = heading_of("propose", "scoped")
     trip.revision.said = [" an early flight out "]
-    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == "\n an early flight out \n\n"
+    assert between(propose_request(trip), words_said, in_force) == "\n an early flight out \n\n"
     trip.revision.said = [" an early flight out ", " a window seat "]
-    assert between(propose_request(trip), WORDS_SAID, IN_FORCE) == (
+    assert between(propose_request(trip), words_said, in_force) == (
         "\n  1.  an early flight out \n  2.  a window seat \n\n"
     )

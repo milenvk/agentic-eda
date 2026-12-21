@@ -91,6 +91,7 @@ def test_a_request_no_rule_fits_is_refused_and_recorded(client):
         "model": "booking-agent",
         "last_message": "The cheapest one, please.",
         "tools": [],
+        "answer_schema": None,
         "messages": [{"role": "user", "content": "The cheapest one, please."}],
     }
 
@@ -212,3 +213,49 @@ def test_an_opening_rule_fits_no_request_with_another_role_after_the_users_messa
     body = {"model": "front-desk", "messages": [said, other]}
 
     assert client.post("/v1/chat/completions", json=body).status_code == 500
+
+
+def tool_named(name: str) -> dict:
+    return {"type": "function", "function": {"name": name, "parameters": {}}}
+
+
+def test_a_rule_naming_tools_matches_the_set_offered_in_any_order(client):
+    client.put(
+        "/rules",
+        json=[
+            says("propose", model="booking-agent", tools=["present", "request_clarification"], times=None),
+            says("scope", model="booking-agent", tools=["scope"], times=None),
+            says("no-tools", model="booking-agent", tools=[], times=None),
+        ],
+    )
+
+    reversed_propose = [tool_named("request_clarification"), tool_named("present")]
+    assert ask(client, "booking-agent", "x", tools=reversed_propose).json()["choices"][0]["message"]["content"] == "propose"
+    assert ask(client, "booking-agent", "x", tools=[tool_named("scope")]).json()["choices"][0]["message"]["content"] == "scope"
+    assert ask(client, "booking-agent", "x").json()["choices"][0]["message"]["content"] == "no-tools"
+    assert ask(client, "booking-agent", "x", tools=[tool_named("present")]).status_code == 500
+    assert ask(client, "booking-agent", "x", tools=[*reversed_propose, tool_named("merge")]).status_code == 500
+
+
+def test_a_rule_naming_an_answer_schema_reads_the_schema_name_or_title_and_refuses_none(client):
+    client.put(
+        "/rules",
+        json=[
+            says('{"hard":[]}', model="planner", answer_schema="Translation", times=None),
+            says('{"order":[]}', model="planner", answer_schema="Ranking", times=None),
+        ],
+    )
+    by_name = {"type": "json_schema", "json_schema": {"name": "Translation", "schema": {"title": "Other"}}}
+    by_title = {"type": "json_schema", "json_schema": {"schema": {"title": "Ranking"}}}
+    empty_name = {"type": "json_schema", "json_schema": {"name": "", "schema": {"title": "Ranking"}}}
+    neither = {"type": "json_schema", "json_schema": {"schema": {"type": "object"}}}
+
+    assert ask(client, "planner", "x", response_format=by_name).json()["choices"][0]["message"]["content"] == '{"hard":[]}'
+    assert ask(client, "planner", "x", response_format=by_title).json()["choices"][0]["message"]["content"] == '{"order":[]}'
+    assert ask(client, "planner", "x", response_format=empty_name).json()["choices"][0]["message"]["content"] == '{"order":[]}'
+    assert ask(client, "planner", "x").status_code == 500
+    assert ask(client, "planner", "x", response_format=neither).status_code == 500
+
+    record = client.get("/requests").json()
+    assert [r["answer_schema"] for r in record["answered"]] == ["Translation", "Ranking", "Ranking"]
+    assert [r["answer_schema"] for r in record["unanswered"]] == [None, None]

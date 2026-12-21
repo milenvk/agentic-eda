@@ -652,7 +652,7 @@ async def build_fixture_records() -> list[dict[str, Any]]:
     turns = (
         (
             owners3,
-            ce.SCOPING,
+            ce.SCOPE_TOOLS,
             "scope",
             {
                 "wishes": [
@@ -663,7 +663,7 @@ async def build_fixture_records() -> list[dict[str, Any]]:
         ),
         (
             merge7,
-            ce.MERGING,
+            ce.MERGE_TOOLS,
             "merge",
             {"added": [], "changed": [in_place.model_dump()], "withdrawn": []},
         ),
@@ -686,11 +686,11 @@ async def build_fixture_records() -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     with ce.Scripted() as server:
         chosen_model = server.model(model_name)
-        for case, contains, call_name, arguments in turns:
+        for case, tools, call_name, arguments in turns:
             rule = ce.simulator.Rule.model_validate(
                 {
                     "model": model_name,
-                    "contains": [contains],
+                    "tools": tools,
                     "answer": {"tool_calls": [{"name": call_name, "arguments": arguments}]},
                 }
             )

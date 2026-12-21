@@ -11,10 +11,10 @@ request answered or refused. Each rule matches the request of one component by t
   the customer's message (`read_then_change`). Every rule of the Front Desk answers any number
   of requests (`times` null), so that a turn run again is answered the same and leaves no
   request unanswered;
-- the Planner's four prompts, each answered for every plan: no filter and no order, so code's
-  own order stands;
-- the Booking agent's three prompts, the scoping and merge prompts by their first sentences and
-  the proposing prompt by a sentence of today's text alone. Its answers are written as Chapter
+- the Planner's translation and ranking steps, matched by the typed answer's schema, each
+  answered for every plan with no filter and no order so code's own order stands;
+- the Booking agent's three turns, matched by the tools offered in each (`scope`; `merge`;
+  `present` and `request_clarification`). Its answers are written as Chapter
   3's gate writes them: every wish of a scope states who asks it and how strong it is, an added
   or changed wish gives words, and where an item is new or changed, the merge answer writes
   every wish on items in force into `changed`, with an answer for every item of the trip.
@@ -32,7 +32,7 @@ import functools
 import json
 import os
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 
 FRONT_DESK, BOOKING, PLANNER = "front-desk", "booking-agent", "planner"
@@ -111,12 +111,20 @@ def answered(model: str) -> list[dict]:
     return [r for r in record()["answered"] if r["model"] == model]
 
 
-def holding(model: str, *texts: str) -> list[dict]:
-    """The requests of one component answered so far holding every text given."""
+def holding(
+    model: str,
+    *texts: str,
+    tools: Sequence[str] | None = None,
+    answer_schema: str | None = None,
+) -> list[dict]:
+    """The requests of one component answered so far holding every text given, and, where
+    given, offering the tools named or asking for the answer schema named."""
     return [
         r
         for r in answered(model)
-        if all(any(text in str(m.get("content")) for m in r["messages"]) for text in texts)
+        if (tools is None or set(r["tools"]) == set(tools))
+        and (answer_schema is None or r.get("answer_schema") == answer_schema)
+        and all(any(text in str(m.get("content")) for m in r["messages"]) for text in texts)
     ]
 
 
@@ -208,10 +216,8 @@ def read_then_change(text: str, trip_reference: str, **arguments) -> list[dict]:
 
 # --- the Planner
 
-TRANSLATE_FLIGHTS = "You prepare one item for a travel agency: flights"
-TRANSLATE_STAYS = "You prepare one item for a travel agency: a hotel stay"
-RANK_FLIGHTS = "You plan one item for a travel agency: flights"
-RANK_STAYS = "You plan one item for a travel agency: a hotel stay"
+TRANSLATION_SCHEMA, RANKING_SCHEMA = "Translation", "Ranking"
+FLIGHTS_ITEM = "journey 1: "  # code's line opening a flights item's description
 # A translation naming no filter, no soft requirement and no order, and a ranking naming no row:
 # code's own order stands, and the plan says the rows were not ranked.
 NO_TRANSLATION = {"hard": [], "soft": [], "order": [], "does_not_matter": []}
@@ -220,34 +226,50 @@ NO_TRANSLATION = {"hard": [], "soft": [], "order": [], "does_not_matter": []}
 def planner() -> list[dict]:
     """The Planner's rules, for every item of every trip."""
     return [
-        says(PLANNER, NO_TRANSLATION, contains=[TRANSLATE_FLIGHTS], times=None),
-        says(PLANNER, NO_TRANSLATION, contains=[TRANSLATE_STAYS], times=None),
-        says(PLANNER, {"order": []}, contains=[RANK_FLIGHTS], times=None),
-        says(PLANNER, {"order": []}, contains=[RANK_STAYS], times=None),
+        says(PLANNER, NO_TRANSLATION, answer_schema=TRANSLATION_SCHEMA, times=None),
+        says(PLANNER, {"order": []}, answer_schema=RANKING_SCHEMA, times=None),
     ]
 
 
 def flights_later(seconds: float, *texts: str) -> list[dict]:
     """The translation of a flights item holding the texts given, taking the seconds given: the
     other items are planned first. Loaded ahead of `planner()`."""
-    held = [TRANSLATE_FLIGHTS, *texts]
-    return [says(PLANNER, NO_TRANSLATION, contains=held, times=None, delay_seconds=seconds)]
+    return [
+        says(
+            PLANNER,
+            NO_TRANSLATION,
+            answer_schema=TRANSLATION_SCHEMA,
+            contains=[FLIGHTS_ITEM, *texts],
+            times=None,
+            delay_seconds=seconds,
+        )
+    ]
+
+
+def flights_translated(*texts: str) -> list[dict]:
+    """The flights translations answered so far holding every text given."""
+    return holding(PLANNER, FLIGHTS_ITEM, *texts, answer_schema=TRANSLATION_SCHEMA)
 
 
 # --- the Booking agent
 
-SCOPING = "You read the wishes of the parties of a trip"
-MERGING = "You keep the list of the wishes of the parties of a trip"
-PROPOSING = "A wish held by several parties is each party's own"
+SCOPE_TOOLS = ["scope"]
+MERGE_TOOLS = ["merge"]
+PROPOSE_TOOLS = ["present", "request_clarification"]
 
 # The tools offered by each turn: the proposing turn is one pass, with no tool but its two ends.
 TURNS = {("scope",): "scope", ("merge",): "merge", ("present", "request_clarification"): "propose"}
 
 
 def booking_turns() -> list[str]:
-    """The turn of each request of the Booking agent answered so far, by the tools it offers; a
-    request offering other tools is named by them, and fails every test comparing turns."""
+    """The turn of each request of the Booking agent answered so far, by the tools offered in it;
+    a request offering other tools is named by them, and fails every test comparing turns."""
     return [TURNS.get(tuple(sorted(r["tools"])), f"tools {r['tools']}") for r in answered(BOOKING)]
+
+
+def proposing_requests(*texts: str) -> list[dict]:
+    """The proposing requests of the Booking agent answered so far holding every text given."""
+    return holding(BOOKING, *texts, tools=PROPOSE_TOOLS)
 
 
 def wish(text: str, *applies: int, by: list[int], items: int, strength: str = "important") -> dict:
@@ -265,27 +287,34 @@ def changed(id: str, *applies: int, by: list[int], items: int, strength: str = "
     return {**restated, "id": id, "wish": None}
 
 
-def scoping(*wishes: dict) -> dict:
-    return calls(BOOKING, "scope", {"wishes": list(wishes)}, contains=[SCOPING])
+def scoping(*wishes: dict, times: int | None = 1) -> dict:
+    return calls(BOOKING, "scope", {"wishes": list(wishes)}, tools=SCOPE_TOOLS, times=times)
 
 
 def merging(words: str, added=(), restated=(), withdrawn=()) -> dict:
     """The merge rule for a change stating the words given, once."""
     answer = {"added": list(added), "changed": list(restated), "withdrawn": list(withdrawn)}
-    return calls(BOOKING, "merge", answer, contains=[MERGING, words])
+    return calls(BOOKING, "merge", answer, tools=MERGE_TOOLS, contains=[words])
 
 
 def option(fares: list[str], label: str, gives_up: list[str] = ()) -> dict:
     return {"fares": fares, "label": label, "rationale": "as read", "gives_up": list(gives_up)}
 
 
-def presenting(*options: dict, contains: list[str] = ()) -> dict:
-    """The proposing rule presenting the options given, once."""
-    answer = {"options": list(options), "suggestions": []}
-    return calls(BOOKING, "present", answer, contains=[PROPOSING, *contains])
+def presenting(
+    *options: dict,
+    suggestions: Sequence[str] = (),
+    contains: Sequence[str] = (),
+    times: int | None = 1,
+) -> dict:
+    """The proposing rule presenting the options given."""
+    answer = {"options": list(options), "suggestions": list(suggestions)}
+    extra = {"contains": list(contains)} if contains else {}
+    return calls(BOOKING, "present", answer, tools=PROPOSE_TOOLS, times=times, **extra)
 
 
-def asking(question: str, suggestions: list[str], contains: list[str] = ()) -> dict:
+def asking(question: str, suggestions: list[str], contains: Sequence[str] = ()) -> dict:
     """The proposing rule asking the parties, with the suggestions named by their codes, once."""
     answer = {"question": question, "suggestions": suggestions}
-    return calls(BOOKING, "request_clarification", answer, contains=[PROPOSING, *contains])
+    extra = {"contains": list(contains)} if contains else {}
+    return calls(BOOKING, "request_clarification", answer, tools=PROPOSE_TOOLS, **extra)

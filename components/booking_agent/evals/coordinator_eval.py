@@ -758,18 +758,18 @@ class Scripted:
         return LiteLlm(model=f"openai/{name}", api_base=self.base, api_key="scripted")
 
 
-def _answers(*calls: dict, contains: str) -> dict:
-    return {"model": SETUP, "answer": {"tool_calls": list(calls)}, "contains": [contains]}
+def _answers(*calls: dict, tools: list[str]) -> dict:
+    return {"model": SETUP, "answer": {"tool_calls": list(calls)}, "tools": tools}
 
 
-SCOPING = "You read the wishes of the parties"
-MERGING = "You keep the list of the wishes of the parties"
-PROPOSING = "You choose the trip options"
+SCOPE_TOOLS = ["scope"]
+MERGE_TOOLS = ["merge"]
+PROPOSE_TOOLS = ["present", "request_clarification"]
 
 
 def _scope_rule(reference) -> dict:
     wishes = [wish.model_dump() for wish in reference]
-    return _answers({"name": "scope", "arguments": {"wishes": wishes}}, contains=SCOPING)
+    return _answers({"name": "scope", "arguments": {"wishes": wishes}}, tools=SCOPE_TOOLS)
 
 
 def _merge_rule(call: tuple[list, list, list]) -> dict:
@@ -779,7 +779,7 @@ def _merge_rule(call: tuple[list, list, list]) -> dict:
         "changed": [wish.model_dump() for wish in changed],
         "withdrawn": list(withdrawn),
     }
-    return _answers({"name": "merge", "arguments": arguments}, contains=MERGING)
+    return _answers({"name": "merge", "arguments": arguments}, tools=MERGE_TOOLS)
 
 
 def _rules(*rules: dict) -> None:
@@ -791,14 +791,14 @@ def _present_rules(codes: list[str]) -> list[dict]:
     return [
         _answers(
             {"name": "present", "arguments": {"options": [option], "suggestions": []}},
-            contains=PROPOSING,
+            tools=PROPOSE_TOOLS,
         ),
     ]
 
 
 def _ask_rule() -> dict:
     asked = {"question": "What would you like instead?", "suggestions": []}
-    return _answers({"name": "request_clarification", "arguments": asked}, contains=PROPOSING)
+    return _answers({"name": "request_clarification", "arguments": asked}, tools=PROPOSE_TOOLS)
 
 
 # --- the model calls, recorded

@@ -33,21 +33,18 @@ from walks import ANNA, DAVID, Walk6, beach, budget, fares, gothic_quarter, repl
 
 from gate_support import days
 from gate_support.scripted import (
-    BOOKING,
-    PLANNER,
-    PROPOSING,
-    TRANSLATE_FLIGHTS,
     also,
     asking,
     booking_turns,
     changed,
     flights_later,
-    holding,
+    flights_translated,
     merging,
     on_message,
     option,
     planner,
     presenting,
+    proposing_requests,
     read_then_change,
     replies,
     script,
@@ -153,7 +150,7 @@ def to_the_moved_limit(anna) -> Trip:
 def answer_with_a_wish_given_up(trip_id: int) -> None:
     """The flights are held; the stay's plan is read, and the proposal written from it: a hotel
     on the beach first, then one in the Gothic Quarter, each giving a wish up."""
-    waited(lambda: holding(PLANNER, TRANSLATE_FLIGHTS) or None, "the flights held")
+    waited(lambda: flights_translated() or None, "the flights held")
     (stay,) = waited(lambda: plans(trip_id, 2) or None, "the stay's plan")
     hotels = fares(2, stay)
     # The premise on the plans of this run: no hotel meets both wishes.
@@ -166,7 +163,7 @@ def answer_with_a_wish_given_up(trip_id: int) -> None:
         code, _, _ = min(found, key=lambda h: h[1])
         if code not in [o["fares"][1] for o in options]:
             options.append(option(["1-01a", code], label, given_up(areas[code])))
-    assert holding(BOOKING, PROPOSING) == [], "the proposing turn asked before its rule was loaded"
+    assert proposing_requests() == [], "the proposing turn asked before its rule was loaded"
     also([presenting(*options)])
 
 
@@ -174,7 +171,7 @@ def answer_with_a_wish_given_up(trip_id: int) -> None:
 def answer_with_the_nearest(walk: Walk6, trip_id: int, ref: str) -> Nearest:
     """The nearest combination read from the request asking the parties, and the answers taking
     the suggestion and proposing that combination."""
-    (request,) = holding(BOOKING, PROPOSING, CAUSE)
+    (request,) = proposing_requests(CAUSE)
     sent = "\n".join(str(m.get("content")) for m in request["messages"])
     (codes,) = re.findall(r"the nearest, ((?:\d+-\d{2}[a-z] ?)+), passes", sent)
     nearest = codes.split()
@@ -388,8 +385,10 @@ def answer_the_day_trip(trip: Trip) -> None:
 @scripted_only
 def the_status_while_the_day_trip_is_held(trip_id: int) -> str:
     """The trip's status read from TripsView while the day trip's flights are held."""
-    day_trip = (TRANSLATE_FLIGHTS, NOT_TOO_EARLY, "MAD")
-    waited(lambda: holding(PLANNER, *day_trip) or None, "the day trip's flights held")
+    waited(
+        lambda: flights_translated(NOT_TOO_EARLY, "MAD") or None,
+        "the day trip's flights held",
+    )
     return trip_read(ANNA_ID, trip_id)["status"]
 
 

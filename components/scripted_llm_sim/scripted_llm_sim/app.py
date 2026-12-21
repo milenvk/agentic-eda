@@ -6,10 +6,10 @@ gates put this simulator in the provider's place. It speaks the OpenAI chat-comp
 shape, which every component reaches through LiteLLM with `LLM_MODEL=openai/<name>` and
 `OPENAI_API_BASE`, and it answers from rules loaded by the test.
 
-A rule names the component asking (the model name it was given), texts the request must
-contain, anywhere, in its last message, or in the user's message opening a turn (with no
-message after it but the calls named by the rule), and the answer: text, or the tool calls a model
-would make. The first rule that fits and still has answers left is used. A request no rule
+A rule names the component asking (the model name given to it), the tools offered or the typed
+answer asked for where the turn is told by them, texts that must appear in the request,
+anywhere, in its last message, or in the user's message opening a turn (with no message after
+it but the calls named by the rule), and the answer: text, or the tool calls made by a model. The first rule that fits and still has answers left is used. A request no rule
 fits is refused and recorded, so a test fails on the request it did not expect, and never
 passes on an answer nobody wrote. The record of a request holds its size in bytes and every
 message, so a test can read a component's request whole, and its length.
@@ -60,6 +60,16 @@ class Rule(BaseModel):
     after_opening: list[str] = Field(
         default=[], description="The names of the calls allowed after the user's message."
     )
+    tools: list[str] | None = Field(
+        default=None,
+        description="The names of the tools offered by the request, compared as a set. Null "
+        "matches any request.",
+    )
+    answer_schema: str | None = Field(
+        default=None,
+        description="The name of the typed answer asked for by the request. Null matches any "
+        "request.",
+    )
     answer: Answer
     times: int | None = Field(
         default=1, description="How many requests the rule answers. Null means any number."
@@ -73,6 +83,7 @@ class Record(BaseModel):
     model: str
     last_message: str
     tools: list[str]
+    answer_schema: str | None = None
     size: int = Field(description="The request's body in bytes, as it arrived.")
     messages: list[dict] = Field(description="Every message of the request, as sent.")
 
@@ -114,12 +125,13 @@ async def chat_completions(request: Request) -> dict:
         model=model,
         last_message=_text(messages[-1]) if messages else "",
         tools=[tool["function"]["name"] for tool in body.get("tools") or []],
+        answer_schema=_answer_schema(body),
         size=len(raw),
         messages=messages,
     )
     said = "\n".join(_text(message) for message in messages)
     last = record.last_message
-    rule = next((rule for rule in rules if _fits(rule, model, said, last, messages)), None)
+    rule = next((rule for rule in rules if _fits(rule, record, said, last)), None)
     if rule is None:
         unanswered.append(record)
         raise HTTPException(500, f"no rule answers this request from {model}: {record.last_message[:200]!r}")  # fmt: skip
@@ -130,12 +142,41 @@ async def chat_completions(request: Request) -> dict:
     return _completion(model, rule.answer)
 
 
-def _fits(rule: Rule, model: str, said: str, last: str, messages: list[dict]) -> bool:
+def _answer_schema(body: dict) -> str | None:
+    """The name of the typed answer asked for by the request, from `json_schema.name` or the
+    schema's `title`, or None where the request holds neither."""
+    response_format = body.get("response_format")
+    if not isinstance(response_format, dict):
+        return None
+    json_schema = response_format.get("json_schema")
+    if not isinstance(json_schema, dict):
+        return None
+    if name := json_schema.get("name"):
+        return str(name)
+    schema = json_schema.get("schema")
+    if isinstance(schema, dict) and (title := schema.get("title")):
+        return str(title)
+    return None
+
+
+def _fits(rule: Rule, record: Record, said: str, last: str) -> bool:
     left = rule.times is None or rule.times > 0
+    tools_fit = rule.tools is None or set(record.tools) == set(rule.tools)
+    schema_fits = rule.answer_schema is None or (
+        record.answer_schema is not None and record.answer_schema == rule.answer_schema
+    )
     everywhere = all(text in said for text in rule.contains)
     at_the_end = all(text in last for text in rule.last_contains)
-    opening = not rule.opening or _opens(rule, messages)
-    return left and rule.model == model and everywhere and at_the_end and opening
+    opening = not rule.opening or _opens(rule, record.messages)
+    return (
+        left
+        and rule.model == record.model
+        and tools_fit
+        and schema_fits
+        and everywhere
+        and at_the_end
+        and opening
+    )
 
 
 def _opens(rule: Rule, messages: list[dict]) -> bool:

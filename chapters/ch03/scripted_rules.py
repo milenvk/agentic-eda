@@ -3,22 +3,19 @@
 The Planner's rules answer every item with no filter and no order, so code's own order stands.
 The Booking agent's rules read the scripts' wishes as a careful reader reads them, and present
 one option of the first fare of every item. Each rule is built with the generic builders of
-`gate_support.scripted`, and matches one prompt of today's agents by a sentence of its own.
+`gate_support.scripted`, matching each turn by its tools or its answer schema.
 """
 
 from decimal import Decimal
 
 from customer_channel import LISBON
 from gate_support.scripted import (
-    BOOKING,
-    MERGING,
-    PROPOSING,
-    SCOPING,
-    calls,
     flights_later,
     merging,
     option,
     planner,
+    presenting,
+    scoping,
     wish,
 )
 from second_thoughts import NEW_WORDS
@@ -41,17 +38,11 @@ ANNA_ALONE_ON_ITEM_3 = "Item 3, flights for Anna:"
 FLIGHTS_LATER = 15  # seconds: in Act 2 the flights are planned last, after the Lisbon hotel
 
 
-def present(*options: list[str]) -> dict:
-    """The proposing turn's answer: one option for each list of fares, and no suggestion."""
-    labelled = [option(fares, f"option {n}") for n, fares in enumerate(options, 1)]
-    return {"options": labelled, "suggestions": []}
-
-
 def booking() -> list[dict]:
     """The Booking agent's rules: the scope above, and one option of every item's first fare."""
     return [
-        calls(BOOKING, "scope", {"wishes": SCOPE}, contains=[SCOPING], times=None),
-        calls(BOOKING, "present", present(FIRST_FARES), contains=[PROPOSING], times=None),
+        scoping(*SCOPE, times=None),
+        presenting(option(FIRST_FARES, "option 1"), times=None),
     ]
 
 
@@ -65,7 +56,7 @@ def act_rules(act: int) -> list[dict]:
         rules = flights_later(FLIGHTS_LATER) + rules
     if act == 5:
         four = FIRST_FARES[:1] + FIRST_FARES[2:]
-        alone = calls(BOOKING, "present", present(four), contains=[PROPOSING, ANNA_ALONE_ON_ITEM_3])
+        alone = presenting(option(four, "option 1"), contains=[ANNA_ALONE_ON_ITEM_3])
         rules = [alone, *rules, merging(NEW_WORDS, withdrawn=["w1"])]
     return rules
 
@@ -74,10 +65,9 @@ def pool_in_lisbon(alternative: str, fare: str, hotel: str) -> list[dict]:
     """The Booking agent's proposing rule for Act 2: one option, every item's first fare and the
     hotel with a pool, and two suggestions of the list. It matches the request showing the hotel
     under the code given, read from the hotel's plan, so a wrong code finds no rule."""
-    answer = present([*FIRST_FARES[:-1], alternative + fare])
-    answer["suggestions"] = EARLIER_AND_LATER
+    chosen = option([*FIRST_FARES[:-1], alternative + fare], "option 1")
     showing = f"{alternative}: {hotel},"
-    return [calls(BOOKING, "present", answer, contains=[PROPOSING, showing], times=None)]
+    return [presenting(chosen, suggestions=EARLIER_AND_LATER, contains=[showing], times=None)]
 
 
 def cheapest_with_a_pool(plan: dict) -> tuple[Decimal, str]:

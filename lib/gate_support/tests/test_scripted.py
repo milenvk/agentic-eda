@@ -75,3 +75,80 @@ def test_steps_resting_on_the_script_are_passed_over_on_a_real_model_and_said(mo
     assert the_scripted_answers(1) is None
     assert ran == []
     assert "the_scripted_answers" in capsys.readouterr().out
+
+
+def test_planner_and_booking_rules_name_each_turn_by_its_schema_or_tools_never_prompt_sentences():
+    string_constants = {
+        name for name, value in vars(module).items() if name.isupper() and isinstance(value, str)
+    }
+    assert string_constants == {
+        "FRONT_DESK",
+        "PLANNER",
+        "BOOKING",
+        "REPLY",
+        "TRANSLATION_SCHEMA",
+        "RANKING_SCHEMA",
+        "FLIGHTS_ITEM",
+    }
+
+    translation, ranking = module.planner()
+    assert translation["answer_schema"] == "Translation" and "contains" not in translation
+    assert ranking["answer_schema"] == "Ranking" and "contains" not in ranking
+
+    (delayed,) = module.flights_later(5, "aisle")
+    assert delayed["answer_schema"] == "Translation"
+    assert delayed["contains"] == ["journey 1: ", "aisle"]
+
+    scoped = module.scoping(module.wish("quiet", 2, by=[1], items=2), times=None)
+    assert scoped["tools"] == ["scope"] and scoped["times"] is None and "contains" not in scoped
+
+    merged = module.merging("a pool", withdrawn=["w1"])
+    assert merged["tools"] == ["merge"] and merged["contains"] == ["a pool"]
+
+    presented = module.presenting(
+        module.option(["1-01a"], "first"), suggestions=["S1"], times=None
+    )
+    assert presented["tools"] == ["present", "request_clarification"]
+    assert presented["times"] is None and "contains" not in presented
+    assert presented["answer"]["tool_calls"][0]["arguments"]["suggestions"] == ["S1"]
+
+    asked = module.asking("Which?", ["S1"], ["firm limit"])
+    assert asked["tools"] == ["present", "request_clarification"]
+    assert asked["contains"] == ["firm limit"]
+
+
+def test_holding_filters_recorded_requests_by_tools_and_answer_schema(monkeypatch):
+    monkeypatch.setenv("SCRIPTED_LLM_URL", URL)
+    recorded = [
+        {
+            "model": module.PLANNER,
+            "tools": [],
+            "answer_schema": "Translation",
+            "messages": [{"role": "user", "content": "journey 1: NYC to LIS\naisle"}],
+        },
+        {
+            "model": module.PLANNER,
+            "tools": [],
+            "answer_schema": "Translation",
+            "messages": [{"role": "user", "content": "stay in LIS: asked from"}],
+        },
+        {
+            "model": module.BOOKING,
+            "tools": ["request_clarification", "present"],
+            "answer_schema": None,
+            "messages": [{"role": "user", "content": "1-01a"}],
+        },
+        {
+            "model": module.BOOKING,
+            "tools": ["scope"],
+            "answer_schema": None,
+            "messages": [{"role": "user", "content": "1-01a"}],
+        },
+    ]
+    monkeypatch.setattr(module, "record", lambda: {"answered": recorded, "unanswered": []})
+
+    assert len(module.flights_translated()) == 1
+    assert len(module.flights_translated("aisle")) == 1
+    assert len(module.flights_translated("river")) == 0
+    assert len(module.proposing_requests()) == 1
+    assert len(module.proposing_requests("1-01a")) == 1
