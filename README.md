@@ -41,10 +41,10 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
 - **`lib/supplier_world/`**: the one seeded world the supplier simulators share (cities,
   airports, hotels, routes), installed by the simulators and the tests that build requests
   for them, never by an agent: the suppliers stand for systems outside the agency.
-- **`lib/gate_support/`**: what the gates share (the readers of a run's records, the scripted
-  model's rules for each agent, a run's first day, and the check of a README against its demo
-  script), installed in the image of the demo scripts and the gates' tests, never by a
-  component.
+- **`lib/gate_support/`**: what the gates and the evaluations share (the readers of a run's
+  records, the scripted model's rules for each agent, a run's first day, the check of a README
+  against its demo script, and the model judge of the evaluations' records), installed in the
+  image of the demo scripts and the gates' tests, never by a component.
 - **`starter/`**: a small application of another business on the library alone, to copy
   and make your own.
 - **`chapters/chNN/`**: one directory per chapter, with a README describing what the chapter

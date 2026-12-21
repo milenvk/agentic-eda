@@ -1,1 +1,1 @@
-"""What the gates share: readers of a run's records, and the scripted model's rules."""
+"""What the gates and the evaluations share: readers of a run's records, the scripted model's rules, and the evaluations' model judge."""

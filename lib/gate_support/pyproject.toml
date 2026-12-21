@@ -5,19 +5,24 @@ build-backend = "hatchling.build"
 [project]
 name = "gate-support"
 version = "0.1.0"
-description = "What the gates share: readers of the records a run leaves (the broker's events, the audit record) and the scripted model's rules for each agent. Installed in the image of the demo scripts and the gates' tests, never by a component."
+description = "What the gates and the evaluations share: readers of a run's records, the scripted model's rules for each agent, a run's first day, the check of a README against its demo script, and the model judge of the evaluations' records. Installed in the image of the demo scripts and the gates' tests, never by a component."
 requires-python = ">=3.13"
 dependencies = [
     "agentic-eda==0.1.0",
+    "litellm==1.106.2",
+    "pydantic==2.14.4",
+    "tenacity==9.2.1",  # without it LiteLLM retries nothing, and still reports its retries
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
 ]
 
 [tool.hatch.build.targets.wheel]
 packages = ["gate_support"]
 
 [tool.pytest.ini_options]
+asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"

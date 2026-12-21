@@ -37,4 +37,21 @@ for suite in "${suites[@]}"; do
     docker compose -f compose.tests.yaml run --build --rm "${suite}"
 done
 
+echo "== prices equality across the four evaluation images"
+gate_prices="$(docker compose -f compose.tests.yaml run --rm -T tests-gate-support python -m gate_support.model_judge --prices)"
+for pair in \
+    "tests-planner:evals/planner_eval.py" \
+    "tests-booking-agent:evals/coordinator_eval.py" \
+    "tests-front-desk:evals/front_desk_eval.py"; do
+    service="${pair%%:*}"
+    script="${pair#*:}"
+    image_prices="$(docker compose -f compose.tests.yaml run --rm -T "${service}" python "${script}" --prices)"
+    if [[ "${image_prices}" != "${gate_prices}" ]]; then
+        echo "Price table mismatch between tests-gate-support and ${service}:" >&2
+        echo "  tests-gate-support: ${gate_prices}" >&2
+        echo "  ${service}: ${image_prices}" >&2
+        exit 1
+    fi
+done
+
 echo "All chapter 4 suites passed."

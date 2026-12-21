@@ -1,0 +1,156 @@
+"""Rubric definitions: per-item unit specifications, dynamic strict answer schemas, and rendering."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+from pydantic import Field, create_model
+
+from gate_support.model_judge.items import Item, StrictModel
+from gate_support.model_judge.prices import JudgeRefused
+
+DEFAULT_EVIDENCE_DESCRIPTION = (
+    "Short verbatim quote from the text supporting this reading (empty string when absent)."
+)
+
+
+@dataclass(frozen=True)
+class UnitSpec:
+    """One required key of an item's answer and its closed set of allowed string values."""
+
+    key: str
+    choices: tuple[str, ...]
+    description: str
+
+
+@dataclass(frozen=True)
+class Rubric:
+    """One reading specification: builds an item's units, its answer model, and its rendered text."""
+
+    name: str
+    version: str
+    default_votes: int
+    headings: dict[str, str]
+    units_fn: Callable[[Item], list[UnitSpec]]
+    render_fn: Callable[[Rubric, Item], str]
+    clean_fn: Callable[[Item, dict[str, str]], bool]
+    max_tokens: int = 4000
+    evidence_description: str = DEFAULT_EVIDENCE_DESCRIPTION
+    extra_call_args: dict[str, Any] = field(default_factory=dict)
+    min_held: int = 12
+    has_flips: bool = True
+
+    def build_units(self, item: Item) -> list[UnitSpec]:
+        """Required units for `item`, verified non-empty and unique by key."""
+        specs = self.units_fn(item)
+        if not specs:
+            raise JudgeRefused(f"rubric {self.name} produced no units for item")
+        seen: set[str] = set()
+        for spec in specs:
+            if not spec.key or spec.key in seen:
+                raise JudgeRefused(f"rubric {self.name} produced duplicate or empty key {spec.key!r}")
+            if not spec.choices:
+                raise JudgeRefused(f"rubric {self.name} unit {spec.key!r} has no choices")
+            seen.add(spec.key)
+        return specs
+
+    def build_answer_model(self, item: Item) -> type[StrictModel]:
+        """Strict Pydantic model with one required field per unit of `item`."""
+        specs = self.build_units(item)
+        pascal = "".join(part.capitalize() for part in self.name.split("_"))
+        field_defs: dict[str, Any] = {}
+        for idx, spec in enumerate(specs):
+            literal_type = Literal.__getitem__(spec.choices)
+            unit_cls = create_model(
+                f"{pascal}Unit{idx}",
+                __base__=StrictModel,
+                value=(literal_type, Field(description=spec.description)),
+                evidence=(str, Field(description=self.evidence_description)),
+            )
+            field_defs[spec.key] = (unit_cls, Field(description=spec.description))
+        return create_model(f"{pascal}Answer", __base__=StrictModel, **field_defs)
+
+    def render_item(self, item: Item) -> str:
+        """Render `item.given` and `item.lists` under `self.headings`, omitting `meta` and id."""
+        return self.render_fn(self, item)
+
+    def is_clean(self, item: Item, values: dict[str, str]) -> bool:
+        """True when `values` holds no unsettled unit and reports no defect on `item`."""
+        if "unsettled" in values.values():
+            return False
+        return self.clean_fn(item, values)
+
+
+# --- Built-in test rubric: `statement_check`
+
+
+def _statement_check_units(item: Item) -> list[UnitSpec]:
+    claims = item.lists.get("claims", [])
+    if not claims:
+        raise JudgeRefused("statement_check requires at least one entry in lists['claims']")
+    units = [
+        UnitSpec(
+            key=f"claim_{entry.key}",
+            choices=("supported", "contradicted", "unmentioned"),
+            description=f"Whether the passage supports claim {entry.key} ({entry.text}).",
+        )
+        for entry in claims
+    ]
+    units.append(
+        UnitSpec(
+            key="tone",
+            choices=("factual", "speculative"),
+            description="Overall tone of the passage.",
+        )
+    )
+    return units
+
+
+def _render_statement_check(rubric: Rubric, item: Item) -> str:
+    passage = str(item.given["passage"]).strip()
+    note = str(item.given.get("note", "")).strip()
+    claims = item.lists.get("claims", [])
+    blocks = [f"{rubric.headings['passage']}\n{passage}"]
+    if note:
+        blocks.append(f"{rubric.headings['note']}\n{note}")
+    claim_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in claims)
+    blocks.append(f"{rubric.headings['claims']}\n{claim_lines}")
+    return "\n\n".join(blocks)
+
+
+def _clean_statement_check(item: Item, values: dict[str, str]) -> bool:
+    claims_ok = all(
+        values.get(f"claim_{entry.key}") == "supported" for entry in item.lists.get("claims", [])
+    )
+    return claims_ok and values.get("tone") == "factual"
+
+
+STATEMENT_CHECK = Rubric(
+    name="statement_check",
+    version="v1",
+    default_votes=3,
+    headings={
+        "passage": "Passage:",
+        "note": "Note:",
+        "claims": "Claims to read:",
+    },
+    units_fn=_statement_check_units,
+    render_fn=_render_statement_check,
+    clean_fn=_clean_statement_check,
+    min_held=12,
+    has_flips=True,
+)
+
+
+RUBRICS: dict[str, Rubric] = {
+    STATEMENT_CHECK.name: STATEMENT_CHECK,
+}
+
+
+def get_rubric(name: str) -> Rubric:
+    """Return the registered `Rubric` named `name`, refusing unknown names."""
+    if name not in RUBRICS:
+        raise JudgeRefused(f"unknown rubric {name!r}")
+    return RUBRICS[name]

@@ -30,7 +30,7 @@ services:
       dockerfile: docker/python.Dockerfile
     command: ["pytest", "lib/travel_agency/tests", "-q"]
 
-  # What the gates share: the readers of a run's records, and the scripted model's rules.
+  # What the gates and the evaluations share: the readers of a run's records, the scripted model's rules, and the model judge.
   tests-gate-support:
     build:
       context: ../..

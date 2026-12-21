@@ -15,7 +15,8 @@
 The repository holds four packages. The line between the first two is the line between
 what any agentic event-driven application needs and what only a travel agency needs. The
 other two stand beside the application and are installed by none of its agents: the
-suppliers' world, for the simulators, and the gates' support, for the code checking a run.
+suppliers' world, for the simulators, and the gates' support, for the code checking or
+measuring a run.
 
 * **`agentic_eda`, the library** (`lib/agentic_eda/`, distributed as `agentic-eda`). Built
   through ch 3: the `EventBroker` port (`broker.py`, with `WireEvent`, `PARTITION_KEY`,
@@ -52,26 +53,27 @@ suppliers' world, for the simulators, and the gates' support, for the code check
   deterministic. The suppliers stand for systems outside the agency, so this package holds
   nothing of the agency's and the agency's code holds nothing of it: the simulators and the
   tests that build requests for them install it, and no agent does.
-* **`gate_support`, what the gates share** (`lib/gate_support/`, distributed as
-  `gate-support`): the readers of a run's records (`records`: the events on the broker, read to
-  their end with no consumer group, the reports of events received, the audit record, and a
-  customer's messages as the Front Desk stores them), the scripted model's rules for each agent
-  (`scripted`), the first day of a run's trips (`days`), and the check of a chapter's README
-  against its demo script (`readme`) (Integration Testing Strategy, below). It is installed in
+* **`gate_support`, what the gates and the evaluations share** (`lib/gate_support/`,
+  distributed as `gate-support`): the readers of a run's records (`records`: the events on the
+  broker, read to their end with no consumer group, the reports of events received, the audit
+  record, and a customer's messages as the Front Desk stores them), the scripted model's rules
+  for each agent (`scripted`), the first day of a run's trips (`days`), the check of a
+  chapter's README against its demo script (`readme`), and the model judge of the evaluations'
+  records (`model_judge`) (Integration Testing Strategy, below). It is installed in
   `docker/python.Dockerfile`, the image of the demo scripts and the gates' tests, and by no
-  component, so nothing written to check a run reaches a component's image. It imports the
-  library, and the library imports nothing of it: the library gate runs in the library's own
-  image.
+  component, so nothing written to check or measure a run reaches a component's image; an
+  evaluation reaches the model judge through files. It imports the library, and the library
+  imports nothing of it: the library gate runs in the library's own image.
 
 The test for where a module goes: a team building a different business would use it
 unchanged, or it names something of this business (a trip, a supplier, an event type). The
 first kind is the library's, the second the application's, and a module that is both is
 split. Two questions come before that test. Does the module stand for a system outside the
-agency? Then it is the suppliers' world's. Does it serve only the checking of a run (reading
-its records, scripting a model, choosing its days, holding a README against a script), and
-would two gates or demo scripts otherwise each hold a copy? Then it is `gate_support`'s,
-whether or not it names this business; a check needed by one gate alone stays beside that
-gate.
+agency? Then it is the suppliers' world's. Does it serve only the checking or the measuring of
+a run (reading its records, scripting a model, choosing its days, holding a README against a
+script, judging an evaluation's records), and would two gates, demo scripts, or evaluations
+otherwise each hold a copy? Then it is `gate_support`'s, whether or not it names this business;
+a check needed by one gate or one evaluation alone stays beside that gate or evaluation.
 
 The application's code has a line of its own, between what its components share and what
 one component keeps. `travel_agency` holds only what two or more
@@ -2867,7 +2869,7 @@ sent no context size, and a proposing request is cut with no error.
   script is a service of its own under the `demo` profile, one per act (`demo`,
   `demo-change`, and so on), run in the `python.Dockerfile` image with the chapter's
   directory mounted; the image holds LiteLLM too, the model client of ch 4's goal-prompted
-  customer script. From ch 3 on, every date sent to the running stack by an act, a scripted
+  customer script and of the evaluations' model judge. From ch 3 on, every date sent to the running stack by an act, a scripted
   rule, a goal file, or a gate's test is computed from the day of the run, and
   none of them reads the simulated world or rests on an amount of one day: the simulators' dice
   are seeded by the calendar date, so a trip's offers and prices differ from one day to the
@@ -2896,8 +2898,9 @@ sent no context size, and a proposing request is cut with no error.
   policy or a one-shot service carries it.
 * `docker/`: shared Dockerfiles, named by what they build: `python.Dockerfile`, the Python
   image with the four packages (Four Packages, above) and LiteLLM (the model client of ch 4's
-  customer script), used by demo scripts, the replay script, the gates' tests and checks, the
-  suites of `travel_agency`, `supplier_world`, and `gate_support`, and chapter-level tests; and
+  customer script and of the evaluations' model judge), used by demo scripts, the replay
+  script, the gates' tests and checks, the model judge, the suites of `travel_agency`,
+  `supplier_world`, and `gate_support`, and chapter-level tests; and
   `agentic_eda.Dockerfile`, the image with the library alone and its `adk` extra, used by
   the library's suite and the library gate.
 * `.env` at the repository root: one required file of reader configuration for the whole

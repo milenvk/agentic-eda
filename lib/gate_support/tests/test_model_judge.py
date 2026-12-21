@@ -1,0 +1,539 @@
+"""Unit tests for the evaluation model judge core in `gate_support.model_judge`."""
+
+from __future__ import annotations
+
+import copy
+import dataclasses
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from pydantic import ValidationError
+
+from gate_support.model_judge import (
+    __main__ as cli,
+    agreement,
+    ask as ask_module,
+    freeze,
+    items,
+    judging,
+    mark,
+    prices,
+    request,
+    rubrics,
+)
+
+
+def sample_item(
+    *,
+    item_id: str = "s1",
+    note: str = "",
+    claims: list[tuple[str, str]] | None = None,
+    meta: dict | None = None,
+) -> items.Item:
+    entries = [
+        items.ListEntry(key=k, text=t)
+        for k, t in (claims if claims is not None else [("c1", "Open on Sundays."), ("c2", "Entry is free.")])
+    ]
+    return items.Item(
+        item_id=item_id,
+        rubric="statement_check",
+        given={"passage": "The conservatory opens daily at nine. Admission costs nothing.", "note": note},
+        lists={"claims": entries},
+        meta={"script": "S1", "run": 1} if meta is None else meta,
+    )
+
+
+# --- 1. Items, Verdicts, Marks, and request_of
+
+
+def test_undeclared_fields_are_refused_on_item_verdict_and_mark():
+    base = sample_item().model_dump()
+    with pytest.raises(ValidationError):
+        items.Item.model_validate({**base, "secret_hint": "right"})
+    with pytest.raises(ValidationError):
+        items.ListEntry.model_validate({"key": "c1", "text": "x", "extra": 1})
+    with pytest.raises(ValidationError):
+        items.Mark.model_validate(
+            {
+                "item_id": "s1",
+                "rubric": "statement_check",
+                "item_sha256": "a" * 64,
+                "marked_by": "hand",
+                "at": "2026-12-20T00:00:00+00:00",
+                "values": {"claim_c1": "supported"},
+                "unexpected": True,
+            }
+        )
+
+
+def test_two_items_differing_in_meta_or_id_give_the_same_sha256_and_request_and_leak_no_meta():
+    first = sample_item(
+        item_id="first-id",
+        meta={"script": "SECRET_SCRIPT_99", "run": 7, "verdict_hint": "MARKER_NEVER_SENT"},
+    )
+    second = sample_item(
+        item_id="second-id",
+        meta={"script": "OTHER_SCRIPT_42", "run": 2, "verdict_hint": "DIFFERENT_HINT"},
+    )
+    assert first.content_sha256() == second.content_sha256()
+
+    req1 = request.request_of("statement_check", first)
+    req2 = request.request_of("statement_check", second)
+    assert req1["messages"] == req2["messages"]
+    assert req1["max_tokens"] == req2["max_tokens"] == 4000
+    assert req1["model"] == req2["model"]
+    assert req1["response_format"].model_json_schema() == req2["response_format"].model_json_schema()
+    assert "temperature" not in req1 and "fallbacks" not in req1
+
+    rendered = json.dumps(req1["messages"]) + json.dumps(req1["response_format"].model_json_schema())
+    for forbidden in ("SECRET_SCRIPT_99", "MARKER_NEVER_SENT", "first-id", "verdict_hint"):
+        assert forbidden not in rendered
+
+
+async def test_ask_hands_request_ofs_value_whole_to_litellm_and_reads_typed_answer_and_usage(
+    monkeypatch,
+):
+    item = sample_item(claims=[("c1", "Open daily.")])
+    call_data = request.request_of("statement_check", item)
+    seen = []
+
+    async def fake_acompletion(**kwargs):
+        seen.append(kwargs)
+        payload = {
+            "claim_c1": {"value": "supported", "evidence": "opens daily"},
+            "tone": {"value": "factual", "evidence": "Admission costs nothing"},
+        }
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(payload)))],
+            usage=SimpleNamespace(prompt_tokens=210, completion_tokens=34),
+        )
+
+    monkeypatch.setattr(ask_module.litellm, "acompletion", fake_acompletion)
+    vote = await ask_module.ask(call_data)
+
+    assert seen == [call_data]
+    assert (vote.input_tokens, vote.output_tokens) == (210, 34)
+    assert vote.answer["claim_c1"]["value"] == "supported"
+    assert vote.answer["tone"]["value"] == "factual"
+
+
+# --- 2. Prices
+
+
+def test_unpriced_model_is_refused_and_two_models_sum_at_their_own_tier_prices(capsys):
+    with pytest.raises(prices.JudgeRefused, match="unknown/model"):
+        prices.priced("unknown/model")
+
+    # Haiku <= 100k vs > 100k, and Sonnet
+    haiku_low = prices.request_cost("anthropic/claude-haiku-5-5", 10_000, 1_000)
+    haiku_high = prices.request_cost("anthropic/claude-haiku-5-5", 120_000, 1_000)
+    sonnet = prices.request_cost("anthropic/claude-sonnet-5-5", 10_000, 1_000)
+    assert haiku_low == pytest.approx((10_000 * 0.10 + 1_000 * 0.50) / 1_000_000)
+    assert haiku_high == pytest.approx((120_000 * 0.50 + 1_000 * 2.50) / 1_000_000)
+    assert sonnet == pytest.approx((10_000 * 2.00 + 1_000 * 10.00) / 1_000_000)
+
+    v1 = items.Vote(model="anthropic/claude-haiku-5-5", input_tokens=10_000, output_tokens=1_000, answer={})
+    v2 = items.Vote(model="anthropic/claude-sonnet-5-5", input_tokens=10_000, output_tokens=1_000, answer={})
+    verdict = items.Verdict(
+        item_id="s1",
+        rubric="statement_check",
+        item_sha256="a" * 64,
+        request_sha256="b" * 64,
+        development=True,
+        at="2026-12-20T00:00:00+00:00",
+        votes_asked=2,
+        votes=[v1, v2],
+        settled={},
+        unanimous=True,
+    )
+    assert prices.spent_on([verdict], "test") == pytest.approx(haiku_low + sonnet)
+
+    assert cli.main(["--prices"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert set(printed) == {"anthropic/claude-haiku-5-5", "anthropic/claude-sonnet-5-5"}
+
+
+# --- 3. Majority, 3-way split, resume, cap, no usage, freeze mismatch
+
+
+async def test_majority_and_three_way_split_settle_by_unit(tmp_path, monkeypatch):
+    it = sample_item(claims=[("c1", "Claim one."), ("c2", "Claim two.")])
+    scripted_answers = iter(
+        [
+            {
+                "claim_c1": {"value": "supported", "evidence": "a"},
+                "claim_c2": {"value": "supported", "evidence": "b"},
+                "tone": {"value": "factual", "evidence": "c"},
+            },
+            {
+                "claim_c1": {"value": "supported", "evidence": "a"},
+                "claim_c2": {"value": "contradicted", "evidence": "b"},
+                "tone": {"value": "factual", "evidence": "c"},
+            },
+            {
+                "claim_c1": {"value": "contradicted", "evidence": "a"},
+                "claim_c2": {"value": "unmentioned", "evidence": "b"},
+                "tone": {"value": "factual", "evidence": "c"},
+            },
+        ]
+    )
+
+    async def fake_ask(call_data):
+        return ask_module.VoteResult(
+            model=call_data["model"],
+            input_tokens=500,
+            output_tokens=80,
+            answer=next(scripted_answers),
+        )
+
+    monkeypatch.setattr(judging, "ask", fake_ask)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "f" * 64)
+    out = tmp_path / "verdicts.jsonl"
+    code = await judging.judge_items([it], out=out, votes=3)
+
+    assert code == 0
+    (verdict,) = items.read_verdicts(out)
+    assert verdict.settled == {
+        "claim_c1": "supported",
+        "claim_c2": "unsettled",
+        "tone": "factual",
+    }
+    assert verdict.unanimous is False
+
+
+async def test_resume_skips_judged_items_and_refuses_another_freeze(tmp_path, monkeypatch):
+    it1 = sample_item(item_id="s1", claims=[("c1", "One.")])
+    it2 = sample_item(item_id="s2", claims=[("c1", "Two.")])
+    calls = 0
+
+    async def fake_ask(call_data):
+        nonlocal calls
+        calls += 1
+        return ask_module.VoteResult(
+            model=call_data["model"],
+            input_tokens=100,
+            output_tokens=20,
+            answer={
+                "claim_c1": {"value": "supported", "evidence": "q"},
+                "tone": {"value": "factual", "evidence": "q"},
+            },
+        )
+
+    monkeypatch.setattr(judging, "ask", fake_ask)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "1" * 64)
+    out = tmp_path / "verdicts.jsonl"
+
+    assert await judging.judge_items([it1], out=out, votes=1) == 0
+    assert calls == 1
+    assert await judging.judge_items([it1, it2], out=out, votes=1) == 0
+    assert calls == 2  # it1 was not asked again
+
+    # Changing the freeze refuses to resume on `out` before any request
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "2" * 64)
+    assert await judging.judge_items([it1, it2], out=out, votes=1) == 2
+    assert calls == 2
+
+
+async def test_cap_stops_with_exit_3_and_dearer_model_stops_at_same_usd_and_unpriced_or_no_usage_refuses(
+    tmp_path, monkeypatch
+):
+    pool = [sample_item(item_id=f"s{n}", claims=[("c1", f"Claim {n}.")]) for n in range(1, 6)]
+    asked = []
+
+    async def fake_ask(call_data):
+        asked.append(call_data["model"])
+        return ask_module.VoteResult(
+            model=call_data["model"],
+            input_tokens=20_000,
+            output_tokens=1_000,
+            answer={
+                "claim_c1": {"value": "supported", "evidence": "q"},
+                "tone": {"value": "factual", "evidence": "q"},
+            },
+        )
+
+    monkeypatch.setattr(judging, "ask", fake_ask)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "f" * 64)
+
+    # Unpriced model refused with no request made (exit 2)
+    assert (
+        await judging.judge_items(pool, out=tmp_path / "u.jsonl", model="local/unpriced", cap=1.0)
+        == 2
+    )
+    assert asked == []
+
+    # Same USD cap (0.04 USD): Haiku runs multiple votes before cap, Sonnet stops before first vote (20x dearer)
+    out_haiku = tmp_path / "haiku.jsonl"
+    rc_h = await judging.judge_items(
+        pool, out=out_haiku, model="anthropic/claude-haiku-5-5", votes=3, cap=0.04
+    )
+    haiku_calls = len(asked)
+    asked.clear()
+    out_sonnet = tmp_path / "sonnet.jsonl"
+    rc_s = await judging.judge_items(
+        pool, out=out_sonnet, model="anthropic/claude-sonnet-5-5", votes=3, cap=0.04
+    )
+    assert rc_h == 3 and haiku_calls >= 3
+    assert rc_s == 3 and len(asked) < haiku_calls
+
+    # Missing usage -> exit 5
+    async def no_usage_ask(call_data):
+        raise ask_module.UnmeasuredVote("answered with no usage")
+
+    monkeypatch.setattr(judging, "ask", no_usage_ask)
+    assert await judging.judge_items([pool[0]], out=tmp_path / "nu.jsonl", votes=1, cap=1.0) == 5
+
+
+# --- 4. Freeze capture (no network) and all seven mutants
+
+
+def test_fixtures_cover_optional_parts_and_list_lengths_and_freeze_catches_all_seven_mutants(
+    monkeypatch,
+):
+    fixture_items = freeze.load_fixtures("statement_check")
+    notes = [bool(it.given.get("note")) for it in fixture_items]
+    lengths = [len(it.lists["claims"]) for it in fixture_items]
+    assert True in notes and False in notes
+    assert 1 in lengths and any(n > 1 for n in lengths)
+
+    baseline = freeze.capture_freeze_sha256("statement_check")
+    assert len(baseline) == 64
+    assert freeze.capture_freeze_sha256("statement_check") == baseline  # deterministic
+
+    orig_rubric = rubrics.RUBRICS["statement_check"]
+
+    def with_rubric(mutated: rubrics.Rubric) -> str:
+        with monkeypatch.context() as m:
+            m.setitem(rubrics.RUBRICS, "statement_check", mutated)
+            return freeze.capture_freeze_sha256("statement_check")
+
+    # Mutant 1: a line of the prompt
+    with monkeypatch.context() as m:
+        orig_prompt = request.prompt_text("statement_check")
+        m.setattr(request, "prompt_text", lambda name, version="v1": orig_prompt + "\nCheck carefully.\n")
+        assert freeze.capture_freeze_sha256("statement_check") != baseline
+
+    # Mutant 2: a heading of the renderer
+    assert (
+        with_rubric(
+            dataclasses.replace(
+                orig_rubric,
+                headings={**orig_rubric.headings, "passage": "Source text:"},
+            )
+        )
+        != baseline
+    )
+
+    # Mutant 3: a field's description
+    assert (
+        with_rubric(
+            dataclasses.replace(orig_rubric, evidence_description="Exact words copied verbatim.")
+        )
+        != baseline
+    )
+
+    # Mutant 4: the schema builder (closed-set choices)
+    def alt_units(it: items.Item) -> list[rubrics.UnitSpec]:
+        built = orig_rubric.build_units(it)
+        return [
+            dataclasses.replace(u, choices=(*u.choices, "uncertain")) if i == 0 else u
+            for i, u in enumerate(built)
+        ]
+
+    assert with_rubric(dataclasses.replace(orig_rubric, units_fn=alt_units)) != baseline
+
+    # Mutant 5: max_tokens
+    assert with_rubric(dataclasses.replace(orig_rubric, max_tokens=2048)) != baseline
+
+    # Mutant 6: an added call argument
+    assert (
+        with_rubric(dataclasses.replace(orig_rubric, extra_call_args={"stop": ["END_JUDGE"]}))
+        != baseline
+    )
+
+    # Mutant 7: the model's name
+    assert (
+        freeze.capture_freeze_sha256("statement_check", model="anthropic/claude-sonnet-5-5")
+        != baseline
+    )
+
+
+# --- 5. `check --specimen`, `sample`, `agreement`, and `mark`
+
+
+def test_check_builds_specimen_verdicts_without_model(tmp_path):
+    items_path = tmp_path / "items.jsonl"
+    specimen_path = tmp_path / "specimen.jsonl"
+    it = sample_item(claims=[("c1", "First."), ("c2", "Second.")])
+    items.write_jsonl(items_path, [it])
+
+    assert cli.main(["check", str(items_path), "--specimen", str(specimen_path)]) == 0
+    (verdict,) = items.read_verdicts(specimen_path)
+    assert set(verdict.settled) == {"claim_c1", "claim_c2", "tone"}
+    assert verdict.item_sha256 == it.content_sha256()
+
+
+def test_sampler_puts_at_most_one_item_per_script_and_no_script_in_two_sets():
+    pool = [
+        sample_item(
+            item_id=f"S{s}-r{r}",
+            claims=[("c1", f"Claim {s}-{r}")],
+            meta={"script": f"S{s}", "run": r, "bucket": "a" if s % 2 == 0 else "b"},
+        )
+        for s in range(1, 21)
+        for r in (1, 2, 3)
+    ]
+    dev, held = agreement.sample_pool(
+        pool, dev_count=6, held_count=12, seed=20261220, stratify_by="bucket", must_include_held=["S3-r2"]
+    )
+    dev_scripts = {it.meta["script"] for it in dev}
+    held_scripts = {it.meta["script"] for it in held}
+    assert len(dev) == len(dev_scripts) == 6
+    assert len(held) == len(held_scripts) == 12
+    assert dev_scripts.isdisjoint(held_scripts)
+    assert "S3-r2" in {it.item_id for it in held}
+
+
+def test_exact_bounds_match_design_table_and_bar_evaluates_all_five_lines():
+    expected = [
+        (12, 12, 77.9),
+        (18, 18, 84.7),
+        (10, 10, 74.1),
+        (14, 14, 80.7),
+        (24, 24, 88.3),
+        (29, 30, 85.1),
+        (30, 30, 90.5),
+        (14, 15, 72.1),
+        (15, 15, 81.9),
+    ]
+    for k, n, pct in expected:
+        assert round(agreement.clopper_pearson_lower(k, n) * 100, 1) == pct
+
+    # Build a synthetic rubric validation dataset (12 held, 30 built defects, 15 built clean)
+    held_items = [sample_item(item_id=f"h{i}", claims=[("c1", f"H{i}")], meta={"script": f"H{i}"}) for i in range(12)]
+    defect_items = [sample_item(item_id=f"d{i}", claims=[("c1", f"D{i}")], meta={"script": f"D{i}"}) for i in range(30)]
+    clean_items = [sample_item(item_id=f"c{i}", claims=[("c1", f"C{i}")], meta={"script": f"C{i}"}) for i in range(15)]
+
+    clean_vals = {"claim_c1": "supported", "tone": "factual"}
+    defect_vals = {"claim_c1": "contradicted", "tone": "factual"}
+
+    marks = [
+        *(
+            items.Mark(
+                item_id=it.item_id,
+                rubric="statement_check",
+                item_sha256=it.content_sha256(),
+                marked_by="hand",
+                at="2026-12-20T00:00:00+00:00",
+                values=clean_vals,
+            )
+            for it in held_items
+        ),
+        *(
+            items.Mark(
+                item_id=it.item_id,
+                rubric="statement_check",
+                item_sha256=it.content_sha256(),
+                marked_by="built",
+                at="2026-12-20T00:00:00+00:00",
+                values=defect_vals,
+                expected_defect=True,
+                operator="contradiction",
+            )
+            for it in defect_items
+        ),
+        *(
+            items.Mark(
+                item_id=it.item_id,
+                rubric="statement_check",
+                item_sha256=it.content_sha256(),
+                marked_by="built",
+                at="2026-12-20T00:00:00+00:00",
+                values=clean_vals,
+                expected_defect=False,
+            )
+            for it in clean_items
+        ),
+    ]
+
+    def make_verdict(it: items.Item, settled: dict[str, str], unanimous: bool = True) -> items.Verdict:
+        return items.Verdict(
+            item_id=it.item_id,
+            rubric="statement_check",
+            item_sha256=it.content_sha256(),
+            request_sha256="f" * 64,
+            development=True,
+            at="2026-12-20T00:00:00+00:00",
+            votes_asked=3,
+            votes=[],
+            settled=settled,
+            unanimous=unanimous,
+        )
+
+    verdicts = [
+        *(make_verdict(it, clean_vals) for it in held_items),
+        *(make_verdict(it, defect_vals) for it in defect_items),
+        *(make_verdict(it, clean_vals) for it in clean_items),
+    ]
+    report = agreement.evaluate_bar(
+        "statement_check",
+        held_items=held_items,
+        built_items=[*defect_items, *clean_items],
+        marks=marks,
+        verdicts=verdicts,
+        flips=[],
+        min_held=12,
+        has_flips=True,
+    )
+    assert report.met is True
+
+    # Two unsettled built defects -> 2 not caught -> bar missed!
+    bad_verdicts = copy.deepcopy(verdicts)
+    bad_verdicts[12].settled["claim_c1"] = "unsettled"
+    bad_verdicts[13].settled["claim_c1"] = "unsettled"
+    bad_report = agreement.evaluate_bar(
+        "statement_check",
+        held_items=held_items,
+        built_items=[*defect_items, *clean_items],
+        marks=marks,
+        verdicts=bad_verdicts,
+        flips=[],
+        min_held=12,
+        has_flips=True,
+    )
+    assert bad_report.met is False
+
+
+def test_terminal_marking_supports_single_key_undo_and_resume_without_showing_meta(tmp_path):
+    it1 = sample_item(
+        item_id="m1",
+        claims=[("c1", "First.")],
+        meta={"script": "HIDDEN_META_SCRIPT", "pattern": "HIDDEN_PATTERN"},
+    )
+    it2 = sample_item(item_id="m2", claims=[("c1", "Second.")])
+    marks_path = tmp_path / "marks.jsonl"
+    shown = []
+
+    # On it1: choose 2 ("contradicted"), then 'u' (undo), then 1 ("supported"), then 1 ("factual"), then 'q'
+    keys = iter(["2", "u", "1", "1", "q"])
+    mark.mark_items(
+        [it1, it2],
+        marks_path,
+        read_key=lambda: next(keys),
+        write_out=shown.append,
+    )
+    screen = "".join(shown)
+    assert "HIDDEN_META_SCRIPT" not in screen and "HIDDEN_PATTERN" not in screen
+    saved = items.read_marks(marks_path)
+    assert len(saved) == 1 and saved[0].item_id == "m1"
+    assert saved[0].values == {"claim_c1": "supported", "tone": "factual"}
+    assert saved[0].marked_by == "hand"
+
+    # Resume marks only it2
+    keys2 = iter(["3", "2"])
+    mark.mark_items([it1, it2], marks_path, read_key=lambda: next(keys2), write_out=lambda _: None)
+    saved2 = items.read_marks(marks_path)
+    assert [m.item_id for m in saved2] == ["m1", "m2"]
+    assert saved2[1].values == {"claim_c1": "unmentioned", "tone": "speculative"}
