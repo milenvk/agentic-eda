@@ -1311,6 +1311,9 @@ async def evaluate(arguments: argparse.Namespace, cases: list[Case], part: bool)
     if cap is not None:
         priced(model)
         spent = spent_on(earlier, str(out))
+        for path in arguments.spent_in:
+            if not path.is_file():
+                raise Refused(f"--spent-in file {path} does not exist")
         spent += sum(spent_on(records_in(path), str(path)) for path in arguments.spent_in)
     out.parent.mkdir(parents=True, exist_ok=True)
 

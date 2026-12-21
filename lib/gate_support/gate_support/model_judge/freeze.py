@@ -68,15 +68,24 @@ def _capture_sync(rubric_name: str, chosen_model: str) -> str:
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+    prefix = chosen_model.split("/", 1)[0] if "/" in chosen_model else ""
+    if prefix not in ("anthropic", "openai"):
+        raise JudgeRefused(
+            f"offline freeze capture supports anthropic/* and openai/* routes, not {chosen_model!r}"
+        )
+
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
 
-    old_base = os.environ.get("ANTHROPIC_API_BASE")
-    old_key = os.environ.get("ANTHROPIC_API_KEY")
-    os.environ["ANTHROPIC_API_BASE"] = f"http://127.0.0.1:{port}"
-    os.environ["ANTHROPIC_API_KEY"] = "stand-in-freeze-capture"
+    base_var = "ANTHROPIC_API_BASE" if prefix == "anthropic" else "OPENAI_API_BASE"
+    key_var = "ANTHROPIC_API_KEY" if prefix == "anthropic" else "OPENAI_API_KEY"
+    base_url = f"http://127.0.0.1:{port}" if prefix == "anthropic" else f"http://127.0.0.1:{port}/v1"
+    old_base = os.environ.get(base_var)
+    old_key = os.environ.get(key_var)
+    os.environ[base_var] = base_url
+    os.environ[key_var] = "stand-in-freeze-capture"
 
     async def _run_all() -> None:
         nonlocal next_reply_payload
@@ -85,16 +94,32 @@ def _capture_sync(rubric_name: str, chosen_model: str) -> str:
         for fixture_item in fixture_items:
             call_data = request.request_of(rubric_name, fixture_item, model=chosen_model)
             dummy = _specimen_answer(rubric_name, fixture_item)
-            next_reply_payload = {
-                "id": "msg_freeze",
-                "type": "message",
-                "role": "assistant",
-                "model": provider_model,
-                "content": [{"type": "text", "text": json.dumps(dummy)}],
-                "stop_reason": "end_turn",
-                "stop_sequence": None,
-                "usage": {"input_tokens": 10, "output_tokens": 10},
-            }
+            if prefix == "anthropic":
+                next_reply_payload = {
+                    "id": "msg_freeze",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": provider_model,
+                    "content": [{"type": "text", "text": json.dumps(dummy)}],
+                    "stop_reason": "end_turn",
+                    "stop_sequence": None,
+                    "usage": {"input_tokens": 10, "output_tokens": 10},
+                }
+            else:
+                next_reply_payload = {
+                    "id": "chatcmpl_freeze",
+                    "object": "chat.completion",
+                    "created": 0,
+                    "model": provider_model,
+                    "choices": [
+                        {
+                            "index": 0,
+                            "message": {"role": "assistant", "content": json.dumps(dummy)},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+                }
             await ask_module.ask(call_data)
         litellm.module_level_aclient = None
 
@@ -102,13 +127,13 @@ def _capture_sync(rubric_name: str, chosen_model: str) -> str:
         asyncio.run(_run_all())
     finally:
         if old_base is None:
-            os.environ.pop("ANTHROPIC_API_BASE", None)
+            os.environ.pop(base_var, None)
         else:
-            os.environ["ANTHROPIC_API_BASE"] = old_base
+            os.environ[base_var] = old_base
         if old_key is None:
-            os.environ.pop("ANTHROPIC_API_KEY", None)
+            os.environ.pop(key_var, None)
         else:
-            os.environ["ANTHROPIC_API_KEY"] = old_key
+            os.environ[key_var] = old_key
         server.shutdown()
         server.server_close()
 

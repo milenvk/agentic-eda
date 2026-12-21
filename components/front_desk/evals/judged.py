@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -14,6 +15,7 @@ import checks
 from checks import Outcome
 from front_desk_cases import (
     EVENT_TYPES,
+    REF,
     REQUEST_PIECE_KINDS,
     Case,
     Expected,
@@ -209,6 +211,13 @@ def reference_preferences(case: Case, expected: Expected) -> str:
         for made in response
         if made["name"] == want_name
     ]
+    if want_name == "change_trip" and expected.trip and expected.trip in REF:
+        trip_ref = REF[expected.trip]
+        matched = [
+            made for made in found if made["arguments"].get("trip_reference") == trip_ref
+        ]
+        if matched:
+            found = matched
     if not found:
         return ""
     arguments = found[-1]["arguments"]
@@ -277,8 +286,6 @@ def _build_turn_items(
     shortcut: bool,
 ) -> list[dict[str, Any]]:
     if turn_rec.get("ended") or turn_rec.get("unjudged") or turn_rec.get("staged_early"):
-        return []
-    if turn_rec.get("refusal_met") is False:
         return []
     msgs = list(messages)
     if turn_rec.get("asked_first") and case_obj.if_asked is not None:
@@ -414,7 +421,7 @@ def items_of_records(
 
 
 def read_verdicts_map(path: Path) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Read verdicts JSONL keyed by `item_sha256`, returning `(by_sha, all_rows)`."""
+    """Read verdicts JSONL keyed by `item_sha256`, refusing conflicting duplicate sha entries."""
     rows = [
         json.loads(line)
         for line in path.read_text(encoding="utf-8").splitlines()
@@ -423,7 +430,16 @@ def read_verdicts_map(path: Path) -> tuple[dict[str, dict[str, Any]], list[dict[
     by_sha: dict[str, dict[str, Any]] = {}
     for row in rows:
         VerdictLine.model_validate(row)
-        by_sha[row["item_sha256"]] = row
+        sha = row["item_sha256"]
+        prev = by_sha.get(sha)
+        if prev is not None and (
+            prev["settled"] != row["settled"]
+            or prev["development"] != row["development"]
+            or prev["request_sha256"] != row["request_sha256"]
+            or prev["votes_asked"] != row["votes_asked"]
+        ):
+            raise ValueError(f"conflicting duplicate verdicts for item_sha256 {sha[:12]}")
+        by_sha[sha] = row
     return by_sha, rows
 
 
@@ -452,7 +468,12 @@ def _part_c_from_verdict(
     raw_verdict = verdicts_by_sha.get(sha)
     if raw_verdict is None:
         if prefs == ref_prefs:
-            return Outcome.RIGHT, [], [Finding.CLEAR for _ in due]
+            lowered = prefs.lower()
+            shortcut_findings = [
+                Finding.CLEAR if span.strip().lower() in lowered else Finding.FOUND
+                for span in due
+            ]
+            return Outcome.RIGHT, [], shortcut_findings
         return (
             Outcome.AWAITING,
             [],
@@ -551,9 +572,12 @@ def _apply_to_turn(
     c_outcomes: list[Outcome] = []
     c_reasons: list[str] = []
     all_findings: list[str] = []
+    other_outcomes: list[Outcome] = []
+    staged = updated.get("staged", [])
     for idx, expected in enumerate(trip_expects):
-        found = checks.staged_for(expected, updated.get("staged", []), reads)
+        found = checks.staged_for(expected, staged, reads)
         if len(found) != 1:
+            other_outcomes.append(Outcome.WRONG)
             continue
         prefs = found[0]["data"].get("preferences") or ""
         ref_prefs = reference_preferences(case_obj, expected)
@@ -564,11 +588,29 @@ def _apply_to_turn(
         c_reasons.extend(reasons)
         all_findings.extend(f.value for f in findings)
 
+    for expected in case_obj.expects:
+        if expected.type in checks.TRIP_REQUESTS:
+            continue
+        found_non_trip = [e for e in staged if e["type"] == EVENT_TYPES[expected.type]]
+        if len(found_non_trip) != 1:
+            other_outcomes.append(Outcome.WRONG)
+        else:
+            other_outcomes.append(checks.content_of(expected, found_non_trip[0], reads).right)
+
+    prior_parts = counts["content_parts"]
+    if (
+        counts["content"] is Outcome.WRONG
+        and prior_parts["a"] is Outcome.RIGHT
+        and prior_parts["b"] is Outcome.RIGHT
+        and prior_parts["c"] is Outcome.RIGHT
+    ):
+        other_outcomes.append(Outcome.WRONG)
+
     if c_outcomes:
-        parts = dict(counts["content_parts"])
+        parts = dict(prior_parts)
         parts["c"] = checks.all_of(*c_outcomes)
         counts["content_parts"] = parts
-        counts["content"] = checks.all_of(parts["a"], parts["b"], parts["c"])
+        counts["content"] = checks.all_of(parts["a"], parts["b"], parts["c"], *other_outcomes)
         diffs = [
             d
             for d in updated.get("differences", [])
@@ -665,7 +707,22 @@ def verdicts_issue_for_counted(verdict_rows: Sequence[Mapping[str, Any]]) -> str
         return "development verdicts joined to a counted run."
     by_rubric: dict[str, set[str]] = {}
     for row in verdict_rows:
-        by_rubric.setdefault(str(row["rubric"]), set()).add(str(row["request_sha256"]))
+        rubric_name = str(row["rubric"])
+        by_rubric.setdefault(rubric_name, set()).add(str(row["request_sha256"]))
+        if rubric_name == "request_words":
+            votes = row.get("votes") or []
+            if row.get("votes_asked") != 3 or len(votes) != 3:
+                return "verdicts for request_words lack three recorded votes."
+            settled = row.get("settled") or {}
+            for key, expected_settled in settled.items():
+                try:
+                    chosen = [str(v["answer"][key]["value"]) for v in votes]
+                except (KeyError, TypeError):
+                    return f"verdict {row.get('item_id')} lacks vote answers for {key}."
+                top_val, top_count = Counter(chosen).most_common(1)[0]
+                majority = top_val if top_count >= 2 else "unsettled"
+                if expected_settled != majority:
+                    return f"verdict {row.get('item_id')} settled {key} does not match vote majority."
     mixed = [r for r, freezes in by_rubric.items() if len(freezes) > 1]
     if mixed:
         return f"verdicts of more than one freeze for {', '.join(sorted(mixed))}."

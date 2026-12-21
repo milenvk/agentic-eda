@@ -2068,10 +2068,12 @@ class Read(StrEnum):
 
 def read_limit(limit: Limit, found: Counted) -> tuple[Read, str]:
     """A threshold read on its line: not read where a run of the line awaits a reading, or
-    where the runs judged are not the threshold's own number; else met or missed, a run
-    unsettled counting as not right."""
+    where no run is judged or the runs judged are not the threshold's own number; else met or
+    missed, a run unsettled counting as not right."""
     if found.awaiting:
         return Read.NOT_READ, f"not read: {len(found.awaiting)} awaiting"
+    if found.judged == 0:
+        return Read.NOT_READ, "not read: 0 runs judged"
     if limit.of is not None and found.judged != limit.of:
         return Read.NOT_READ, f"not read: {found.judged} runs, the threshold is of {limit.of}"
     if found.right >= limit.needed(found.judged):
@@ -2188,6 +2190,8 @@ def exit_of(records: list[dict], label: str) -> int:
     """The exit of a counted run of every case: 7 where a threshold is not read, else 6 where
     one is missed, else 0."""
     runs = [loaded(r) for r in records if r["model"] == label]
+    if any(r.get(key) is Outcome.AWAITING for r in runs for key in VERDICTS):
+        return NOT_READ
     reads = [read_limit(LIMITS[key], found)[0] for key, found in limited(runs).items()]
     if Read.NOT_READ in reads:
         return NOT_READ
@@ -2370,6 +2374,9 @@ async def main(argv: list[str]) -> int:
     try:
         spent = 0.0
         if arguments.cap is not None:
+            for path in arguments.spent_in:
+                if not path.is_file():
+                    raise Refused(f"--spent-in file {path} does not exist")
             spent = sum(spent_on(_records_in(path), str(path)) for path in arguments.spent_in)
         records = await evaluate(
             cases,

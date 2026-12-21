@@ -59,7 +59,13 @@ echo "== Front Desk committed items check and specimen verdict reading"
 docker compose -f compose.tests.yaml run --rm -T \
     -v "$PWD/../../components/front_desk/evals/items_fixture.jsonl:/items/front_desk.jsonl:ro" \
     -v "${tmp_judge}:/out" \
-    tests-gate-support python -m gate_support.model_judge check /items/front_desk.jsonl --specimen /out/front_desk_specimen.jsonl
+    tests-gate-support sh -c 'python -m gate_support.model_judge check /items/front_desk.jsonl --specimen /out/front_desk_specimen.jsonl && python -c "
+from pathlib import Path
+from gate_support.model_judge import freeze, items
+fd_items = items.read_items(Path(\"/items/front_desk.jsonl\"))
+rw_fixtures = freeze.load_fixtures(\"request_words\")
+assert [it.lists[\"pieces\"] for it in fd_items if it.rubric == \"request_words\"] == [rw_fixtures[0].lists[\"pieces\"]] * sum(it.rubric == \"request_words\" for it in fd_items)
+"'
 docker compose -f compose.tests.yaml run --rm -T \
     -v "${tmp_judge}:/out" \
     tests-front-desk python evals/front_desk_eval.py --scripted --runs 1 --cases A2,B10 --out /out/front_desk_records.jsonl

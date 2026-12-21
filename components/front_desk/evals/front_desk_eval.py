@@ -2678,7 +2678,7 @@ def tally_lines(named: list[tuple[str, dict]], unit: str) -> list[str]:
     return lines
 
 
-def summary(records: list[dict]) -> str:
+def summary(records: list[dict], *, threshold_issue: str | None = None) -> str:
     """The table by case, the seven counts beside their thresholds, a line of each group's
     counts (`group_lines`), what each count supports, and the reports beside them, over every
     run of a case; the conversations' own summary after them, where any ran; and what the
@@ -2693,7 +2693,11 @@ def summary(records: list[dict]) -> str:
     for record in cases:
         held(record, RUN_KEYS)
         held(read(record, "counts"), COUNT_KEYS)
-    read_as = thresholds(records).said
+    read_as = (
+        f"Thresholds: not read: {threshold_issue}"
+        if threshold_issue
+        else thresholds(records).said
+    )
     if conversations and not cases:
         conv_lines = [
             conversations_summary(conversations),
@@ -3267,7 +3271,10 @@ def awaits(record: dict) -> bool:
     conversation's."""
     turns = read(record, "turns") if kind_of(record) == "conversation" else [record]
     return any(
-        count(turn, key) is checks.Outcome.AWAITING for turn in turns for key in checks.COUNTS
+        count(turn, key) is checks.Outcome.AWAITING
+        or (turn.get("counts", {}).get("content_parts") or {}).get("c") is checks.Outcome.AWAITING
+        for turn in turns
+        for key in checks.COUNTS
     )
 
 
@@ -3436,16 +3443,48 @@ async def main(argv: list[str]) -> int:
         return 2
     if arguments.read:
         try:
-            records = read_in(arguments.read)
+            raw_records = read_in(arguments.read)
+            raw_loaded = [checks.loaded(r) for r in raw_records]
+            if raw_loaded:
+                one_kind(raw_loaded)
+            is_counted_file = (
+                bool(raw_loaded)
+                and not read(raw_loaded[0], "development")
+                and read(raw_loaded[0], "commit") is not None
+                and not any(kind_of(r) == "case" and read(r, "probe") for r in raw_loaded)
+            )
+            raw_cases = [r for r in raw_loaded if kind_of(r) == "case"]
+            raw_convs = [r for r in raw_loaded if kind_of(r) == "conversation"]
+            is_counted_whole = is_counted_file and all(
+                {(read(r, "script"), read(r, "run")) for r in found}
+                == {(s.id, n) for s in every for n in range(1, THRESHOLD_RUNS + 1)}
+                and len(found) == len(every) * THRESHOLD_RUNS
+                for found, every in ((raw_cases, CASES), (raw_convs, CONVERSATIONS))
+                if found
+            )
+            records = raw_records
             verdict_issue = None
             changed_on_read: list[str] = []
             if arguments.verdicts:
                 by_sha, verdict_rows = model_judged.read_verdicts_map(arguments.verdicts)
                 records, changed_on_read = model_judged.join_verdicts(
-                    records, all_scripts_by_id(), by_sha
+                    raw_records, all_scripts_by_id(), by_sha
                 )
                 verdict_issue = model_judged.verdicts_issue_for_counted(verdict_rows)
-            shown = summary(records) if records else "No records read."
+            refusal_issue = None
+            if is_counted_file and verdict_issue:
+                refusal_issue = verdict_issue
+            elif is_counted_whole and changed_on_read:
+                refusal_issue = f"{len(changed_on_read)} runs skipped for changed scripts."
+            shown = (
+                summary(records, threshold_issue=refusal_issue)
+                if records
+                else (
+                    f"Thresholds: not read: {refusal_issue}"
+                    if refusal_issue
+                    else "No records read."
+                )
+            )
         except (Refused, ValueError, KeyError) as refused:
             print(f"refused: {refused}", file=sys.stderr)
             return 2
@@ -3455,21 +3494,12 @@ async def main(argv: list[str]) -> int:
                 f"Changed scripts skipped and not read ({len(changed_on_read)}): "
                 f"{', '.join(changed_on_read)}.\n"
             )
-        if not records:
-            print(shown)
-            return 0
-        verdict_state = thresholds(records)
-        is_counted_whole = (
-            not read(records[0], "development")
-            and read(records[0], "commit") is not None
-            and verdict_state.state != "not read"
-        )
-        if verdict_issue and is_counted_whole:
-            print(shown)
-            print(f"Thresholds refused: {verdict_issue}")
-            return 7
         print(shown)
-        return verdict_state.exit
+        if refusal_issue:
+            return 7
+        if not records:
+            return 0
+        return thresholds(records).exit
     if arguments.summary_of:
         try:
             across = [r for path in arguments.summary_of for r in read_in(path)]
@@ -3487,11 +3517,13 @@ async def main(argv: list[str]) -> int:
     out = arguments.out or RUNS / f"{re.sub(r'[^A-Za-z0-9._-]+', '_', label)}.jsonl"
     out.parent.mkdir(parents=True, exist_ok=True)
     try:
-        spent = (
-            sum(spent_on(records_in(path), str(path)) for path in arguments.spent_in)
-            if arguments.cap is not None
-            else 0.0
-        )
+        if arguments.cap is not None:
+            for path in arguments.spent_in:
+                if not path.is_file():
+                    raise Refused(f"--spent-in file {path} does not exist")
+            spent = sum(spent_on(records_in(path), str(path)) for path in arguments.spent_in)
+        else:
+            spent = 0.0
         records = await evaluate(
             scripts,
             out,

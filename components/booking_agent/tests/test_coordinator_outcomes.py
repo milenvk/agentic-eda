@@ -11,7 +11,7 @@ met (0), one was missed (6), or one could not be read (7).
 import coordinator_eval as evaluation
 import pytest
 from coordinator_cases import CASES, by_id
-from judged import Outcome, is_judged, is_right
+from judged import Outcome, all_of, is_judged, is_right
 
 RIGHT, WRONG, NOT_JUDGED = Outcome.RIGHT, Outcome.WRONG, Outcome.NOT_JUDGED
 AWAITING, UNSETTLED = Outcome.AWAITING, Outcome.UNSETTLED
@@ -276,3 +276,31 @@ def test_a_run_not_counted_reads_no_threshold_says_why_and_exits_0():
     assert "Thresholds not read: a development run." in text
     found = line_of(text, "First option right in the base and hard cases")
     assert "at least 34 of 36" in found and not found.endswith(("met.", "missed."))
+
+
+def test_awaiting_precedes_unsettled_in_all_of_and_zero_judged_base_runs_are_not_read():
+    assert all_of() is NOT_JUDGED
+    assert all_of(RIGHT, UNSETTLED, AWAITING) is AWAITING
+
+    # An owners run holding both UNSETTLED and AWAITING must keep AWAITING visible and exit 7
+    owners_awaiting = whole(
+        **{"owners-1 1": {"applies_to_right": UNSETTLED, "asked_by_right": AWAITING}}
+    )
+    text_oa, code_oa = read(owners_awaiting)
+    assert code_oa == 7
+    assert "not read" in line_of(text_oa, "The owners cases right by all three verdicts")
+
+    # All base runs failing applies_to_right -> 0 of 0 judged on asked_by/strength -> NOT_READ (7)
+    all_base_wrong = {
+        f"{case} {run}": {
+            "applies_to_right": WRONG,
+            "asked_by_right": NOT_JUDGED,
+            "strength_right": NOT_JUDGED,
+        }
+        for case in BASE
+        for run in (1, 2, 3)
+    }
+    text_zero, code_zero = read(whole(**all_base_wrong))
+    assert code_zero == 7
+    assert "not read: 0 runs judged" in line_of(text_zero, "Asked by right")
+    assert "not read: 0 runs judged" in line_of(text_zero, "Strength right")

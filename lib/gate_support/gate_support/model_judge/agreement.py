@@ -131,21 +131,32 @@ class BarReport:
         return "\n".join(body)
 
 
+def _valid_three_vote_verdict(verdict: items.Verdict | None) -> bool:
+    return verdict is not None and verdict.votes_asked == 3 and len(verdict.votes) == 3
+
+
 def _built_defect_caught(
     rubric: rubrics.Rubric, item: items.Item, mark: items.Mark, verdict: items.Verdict
 ) -> bool:
+    if not _valid_three_vote_verdict(verdict):
+        return False
     if "unsettled" in verdict.settled.values():
         return False
     if rubric.is_clean(item, verdict.settled):
         return False
-    # Every unit where the construction mark differs from a clean reading must not be unsettled
-    # and must match the defect or be flagged as non-clean.
+    baseline = {spec.key: spec.choices[0] for spec in rubric.build_units(item)}
+    if not rubric.is_clean(item, baseline):
+        return verdict.settled == mark.values
     for key, expected_val in mark.values.items():
         actual_val = verdict.settled.get(key)
         if actual_val is None or actual_val == "unsettled":
             return False
-        trial = {**mark.values, key: actual_val}
-        if not rubric.is_clean(item, mark.values) and rubric.is_clean(item, trial):
+        expected_clean = rubric.is_clean(item, {**baseline, key: expected_val})
+        actual_clean = rubric.is_clean(item, {**baseline, key: actual_val})
+        if not expected_clean:
+            if actual_val != expected_val:
+                return False
+        elif not actual_clean:
             return False
     return True
 
@@ -167,17 +178,32 @@ def evaluate_bar(
     req_held = rubric.min_held if min_held is None else min_held
     check_flips = rubric.has_flips if has_flips is None else has_flips
 
-    verdict_by_key = {(v.item_id, v.item_sha256): v for v in verdicts if v.rubric == rubric_name}
+    verdict_by_sha: dict[str, items.Verdict] = {}
+    for v in verdicts:
+        if v.rubric != rubric_name:
+            continue
+        prev = verdict_by_sha.get(v.item_sha256)
+        if prev is not None and (
+            prev.settled != v.settled
+            or prev.votes_asked != v.votes_asked
+            or prev.request_sha256 != v.request_sha256
+        ):
+            raise JudgeRefused(
+                f"conflicting verdicts for {rubric_name!r} item_sha256 {v.item_sha256[:12]}"
+            )
+        verdict_by_sha[v.item_sha256] = v
+
     mark_by_key = {(m.item_id, m.item_sha256): m for m in marks if m.rubric == rubric_name}
 
     # 1. Held scripts
     held_agreed = 0
     for it in held_items:
-        key = (it.item_id, it.content_sha256())
-        mark = mark_by_key.get(key)
-        verdict = verdict_by_key.get(key)
-        if mark is None or mark.marked_by != "hand" or verdict is None:
+        sha = it.content_sha256()
+        mark = mark_by_key.get((it.item_id, sha))
+        verdict = verdict_by_sha.get(sha)
+        if mark is None or mark.marked_by != "hand" or not _valid_three_vote_verdict(verdict):
             continue
+        assert verdict is not None
         if "unsettled" in verdict.settled.values():
             continue
         if mark.adjudication == "judge_wrong":
@@ -213,7 +239,7 @@ def evaluate_bar(
 
     caught = 0
     for it, mark in defect_items:
-        verdict = verdict_by_key.get((it.item_id, it.content_sha256()))
+        verdict = verdict_by_sha.get(it.content_sha256())
         if verdict is not None and _built_defect_caught(rubric, it, mark, verdict):
             caught += 1
     n_defects = len(defect_items)
@@ -231,8 +257,8 @@ def evaluate_bar(
 
     clean_passed = 0
     for it, mark in clean_items:
-        verdict = verdict_by_key.get((it.item_id, it.content_sha256()))
-        if verdict is not None and rubric.is_clean(it, verdict.settled):
+        verdict = verdict_by_sha.get(it.content_sha256())
+        if _valid_three_vote_verdict(verdict) and rubric.is_clean(it, verdict.settled):  # type: ignore[union-attr]
             clean_passed += 1
     n_clean = len(clean_items)
     clean_met = n_clean == 15 and (n_clean - clean_passed) <= 1
@@ -249,8 +275,20 @@ def evaluate_bar(
 
     # 4. Flips against earlier pattern (where the rubric replaces one)
     if check_flips:
-        judge_wrong_flips = sum(1 for f in flips if f.adjudication != "judge_right")
-        n_flips = len(flips)
+        dedup_flips: dict[tuple[str, str], items.FlipMark] = {}
+        for f in flips:
+            if f.rubric != rubric_name:
+                continue
+            fkey = (f.item_id, f.item_sha256)
+            prev_f = dedup_flips.get(fkey)
+            if prev_f is not None and prev_f.adjudication != f.adjudication:
+                raise JudgeRefused(
+                    f"conflicting flip adjudications for {f.item_id!r} ({f.item_sha256[:12]})"
+                )
+            dedup_flips[fkey] = f
+        rubric_flips = list(dedup_flips.values())
+        judge_wrong_flips = sum(1 for f in rubric_flips if f.adjudication != "judge_right")
+        n_flips = len(rubric_flips)
         flips_ok = n_flips - judge_wrong_flips
         flips_met = judge_wrong_flips <= 1
         lines.append(
@@ -269,8 +307,8 @@ def evaluate_bar(
     n_all = len(all_eval_items)
     unanimous_count = 0
     for it in all_eval_items:
-        verdict = verdict_by_key.get((it.item_id, it.content_sha256()))
-        if verdict is not None and verdict.unanimous:
+        verdict = verdict_by_sha.get(it.content_sha256())
+        if _valid_three_vote_verdict(verdict) and verdict.unanimous:  # type: ignore[union-attr]
             unanimous_count += 1
     non_unanimous = n_all - unanimous_count
     unanimity_met = n_all > 0 and non_unanimous <= math.floor(0.10 * n_all + 1e-9)

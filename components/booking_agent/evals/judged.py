@@ -54,10 +54,12 @@ def is_judged(outcome: Outcome) -> bool:
 
 def all_of(*outcomes: Outcome) -> Outcome:
     """The outcome of several counts read together: right where every one is right; else
-    wrong where any is wrong; else unsettled, awaiting or not judged, the first held in that
+    wrong where any is wrong; else awaiting, unsettled or not judged, the first held in that
     order."""
+    if not outcomes:
+        return Outcome.NOT_JUDGED
     held = {_outcome(each) for each in outcomes}
-    for outcome in (Outcome.WRONG, Outcome.UNSETTLED, Outcome.AWAITING, Outcome.NOT_JUDGED):
+    for outcome in (Outcome.WRONG, Outcome.AWAITING, Outcome.UNSETTLED, Outcome.NOT_JUDGED):
         if outcome in held:
             return outcome
     return Outcome.RIGHT

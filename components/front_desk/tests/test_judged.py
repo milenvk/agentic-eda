@@ -73,8 +73,42 @@ def _make_verdict(
     *,
     development: bool = False,
     request_sha256: str = "a" * 64,
+    votes_asked: int = 3,
 ) -> dict:
     sha = judged.item_sha256(item)
+
+    def vote_answer(v_idx: int) -> dict:
+        ans = {}
+        for k, val in settled.items():
+            if val == "unsettled":
+                if k.startswith("wish_due_"):
+                    choices = ("as_said", "reworded", "altered")
+                elif k.startswith("in_force_"):
+                    choices = ("not_restated", "restated", "not_restated")
+                elif k.startswith("piece_"):
+                    choices = ("absent", "present", "absent")
+                else:
+                    choices = ("none", "present", "none")
+                chosen = choices[v_idx % 3]
+                if v_idx == 2 and choices[0] == choices[2]:
+                    # 2-choice unit cannot 3-way split on 3 votes; only 2-vote tie can
+                    chosen = choices[1]
+                ans[k] = {"value": chosen, "evidence": ""}
+            else:
+                ans[k] = {"value": val, "evidence": "quote" if val not in ("absent", "not_restated", "none") else ""}
+        return ans
+
+    n_recorded = 2 if ("unsettled" in settled.values() and any(not k.startswith("wish_due_") and val == "unsettled" for k, val in settled.items())) else votes_asked
+    votes = [
+        {
+            "model": "anthropic/claude-haiku-5-5",
+            "input_tokens": 100,
+            "output_tokens": 20,
+            "seconds": 0.1,
+            "answer": vote_answer(i),
+        }
+        for i in range(n_recorded)
+    ]
     return {
         "item_id": item["item_id"],
         "rubric": "request_words",
@@ -82,8 +116,8 @@ def _make_verdict(
         "request_sha256": request_sha256,
         "development": development,
         "at": "2026-12-20T00:00:00+00:00",
-        "votes_asked": 3,
-        "votes": [],
+        "votes_asked": n_recorded,
+        "votes": votes,
         "settled": settled,
         "unanimous": "unsettled" not in settled.values(),
     }
@@ -269,3 +303,103 @@ async def test_committed_items_fixture_equals_fresh_generation_and_holds_request
     assert any(it["rubric"] == "request_words" for it in generated)
     expected_text = "".join(judged.canonical_json(it) + "\n" for it in generated)
     assert fixture_path.read_text(encoding="utf-8") == expected_text
+
+
+async def test_counted_read_guards_multi_expect_refusal_met_and_duplicate_verdicts(
+    tmp_path, capsys
+):
+    # refusal_met=False still emits request_words item and never raises StopIteration;
+    # non-part-(c) WRONG on counts["content"] is never overwritten to RIGHT by judged.final.
+    case_b10 = fdc.by_id("B10")
+    rec_b10 = await fde.run_case(case_b10, run=1, label="scripted", dry=True)
+    rec_b10["staged"][0]["data"]["preferences"] = "A hotel with a rooftop terrace, please."
+    rec_b10["refusal_met"] = False
+    items_rm = judged.items_of(rec_b10, case_b10)
+    assert len(items_rm) == 1
+    v_clean = _make_verdict(items_rm[0], _clean_settled(items_rm[0]))
+    joined_rm = judged.final(rec_b10, case_b10, {v_clean["item_sha256"]: v_clean})
+    assert joined_rm["counts"]["content_parts"]["c"] is Outcome.RIGHT
+
+    # Dual-Expected case where SupportRequested is missing -> counts["content"] must stay WRONG!
+    dual_case = case_b10.model_copy(
+        update={"expects": [*case_b10.expects, fdc.Expected(type="SupportRequested")]}
+    )
+    rec_dual = copy.deepcopy(rec_b10)
+    rec_dual["refusal_met"] = None
+    rec_dual["counts"]["content"] = Outcome.WRONG
+    joined_dual = judged.final(rec_dual, dual_case, {v_clean["item_sha256"]: v_clean})
+    assert joined_dual["counts"]["content_parts"]["c"] is Outcome.RIGHT
+    assert joined_dual["counts"]["content"] is Outcome.WRONG
+
+    # awaits() detects content_parts["c"] == AWAITING even when part (a) is WRONG
+    rec_await_c = copy.deepcopy(rec_b10)
+    rec_await_c["refusal_met"] = None
+    rec_await_c["counts"]["content_parts"] = {
+        "a": Outcome.WRONG,
+        "b": Outcome.RIGHT,
+        "c": Outcome.AWAITING,
+    }
+    rec_await_c["counts"]["content"] = Outcome.WRONG
+    assert fde.awaits(rec_await_c) is True
+
+    # Conflicting duplicate item_sha256 in verdicts file refused;
+    # 1-vote or forged-majority verdicts refused in verdicts_issue_for_counted.
+    v_alt = copy.deepcopy(v_clean)
+    v_alt["settled"]["wish_due_1"] = "altered"
+    dup_path = tmp_path / "dup_verdicts.jsonl"
+    dup_path.write_text(
+        json.dumps(v_clean) + "\n" + json.dumps(v_alt) + "\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="conflicting duplicate verdicts"):
+        judged.read_verdicts_map(dup_path)
+
+    v_one_vote = copy.deepcopy(v_clean)
+    v_one_vote["votes_asked"] = 1
+    v_one_vote["votes"] = v_one_vote["votes"][:1]
+    assert "three recorded votes" in (judged.verdicts_issue_for_counted([v_one_vote]) or "")
+    assert "does not match vote majority" in (judged.verdicts_issue_for_counted([v_alt]) or "")
+
+    # Counted whole conversation file with 1 changed script OR
+    # development verdicts exits 7 and prints `Thresholds: not read:` (never `Thresholds: met` or 0).
+    conv_recs = []
+    for conv in fdconv.CONVERSATIONS:
+        for run_no in (1, 2, 3):
+            r = await fde.run_conversation(conv, run=run_no, label="counted", dry=True)
+            r["commit"] = "a" * 40
+            r["development"] = False
+            conv_recs.append(r)
+    conv_recs[0]["rows"][0]["content"] = "Edited customer message after run."
+    conv_path = tmp_path / "counted_convs.jsonl"
+    conv_path.write_text("".join(json.dumps(r) + "\n" for r in conv_recs), encoding="utf-8")
+    good_verdicts_path = tmp_path / "good_v.jsonl"
+    good_verdicts_path.write_text(json.dumps(v_clean) + "\n", encoding="utf-8")
+
+    capsys.readouterr()
+    rc_changed = await fde.main(
+        ["--read", str(conv_path), "--verdicts", str(good_verdicts_path)]
+    )
+    out_changed = capsys.readouterr().out
+    assert rc_changed == 7
+    assert "Thresholds: not read:" in out_changed
+    assert "Thresholds: met" not in out_changed
+
+    # Restore message, pass development=True verdict -> exits 7 and never prints `Thresholds: met`
+    conv_recs2 = []
+    for conv in fdconv.CONVERSATIONS:
+        for run_no in (1, 2, 3):
+            r = await fde.run_conversation(conv, run=run_no, label="counted", dry=True)
+            r["commit"] = "a" * 40
+            r["development"] = False
+            conv_recs2.append(r)
+    conv_path.write_text("".join(json.dumps(r) + "\n" for r in conv_recs2), encoding="utf-8")
+    v_dev = _make_verdict(items_rm[0], _clean_settled(items_rm[0]), development=True)
+    good_verdicts_path.write_text(json.dumps(v_dev) + "\n", encoding="utf-8")
+
+    capsys.readouterr()
+    rc_dev = await fde.main(
+        ["--read", str(conv_path), "--verdicts", str(good_verdicts_path)]
+    )
+    out_dev = capsys.readouterr().out
+    assert rc_dev == 7
+    assert "Thresholds: not read: development verdicts" in out_dev
+    assert "Thresholds: met" not in out_dev

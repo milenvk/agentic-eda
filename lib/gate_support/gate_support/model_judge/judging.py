@@ -50,6 +50,10 @@ async def judge_items(
     validation_dir: Path | None = None,
 ) -> int:
     """Run the model judge over `items_list`, writing each `Verdict` to `out` as it finishes."""
+    if votes is not None and votes < 1:
+        print(f"Refused: votes must be at least 1, got {votes}", file=sys.stderr)
+        return REFUSED
+
     chosen_model = request.configured_model(model)
     spent = 0.0
     if cap is not None:
@@ -59,6 +63,9 @@ async def judge_items(
         except prices.JudgeRefused as err:
             print(f"Refused: {err}", file=sys.stderr)
             return REFUSED
+        except prices.UnmeasuredSpend as err:
+            print(f"Unmeasured spend: {err}", file=sys.stderr)
+            return UNMEASURED
 
     try:
         rubric_names = {it.rubric for it in items_list}
@@ -70,6 +77,7 @@ async def judge_items(
         return REFUSED
 
     existing = items.read_verdicts(out) if out.exists() else []
+    by_content: dict[tuple[str, str], items.Verdict] = {}
     for prev in existing:
         expected_freeze = freezes.get(prev.rubric)
         if expected_freeze is None:
@@ -86,6 +94,26 @@ async def judge_items(
                 file=sys.stderr,
             )
             return REFUSED
+        prev_rubric = rubrics.get_rubric(prev.rubric)
+        expected_votes = prev_rubric.default_votes if votes is None else votes
+        if prev.votes_asked != expected_votes or len(prev.votes) != expected_votes:
+            print(
+                f"Refused: {out} holds {prev.votes_asked}-vote verdicts ({len(prev.votes)} recorded), "
+                f"not {expected_votes}",
+                file=sys.stderr,
+            )
+            return REFUSED
+        ckey = (prev.rubric, prev.item_sha256)
+        earlier = by_content.get(ckey)
+        if earlier is not None and (
+            earlier.settled != prev.settled or earlier.development != prev.development
+        ):
+            print(
+                f"Refused: {out} holds conflicting verdicts for item_sha256 {prev.item_sha256[:12]}",
+                file=sys.stderr,
+            )
+            return REFUSED
+        by_content[ckey] = prev
 
     if cap is not None and existing and all(p.resolve() != out.resolve() for p in spent_in if p.exists()):
         try:
@@ -94,20 +122,37 @@ async def judge_items(
             print(f"Refused: {err}", file=sys.stderr)
             return REFUSED
 
-    is_dev = {}
+    validated_models: dict[str, str | None] = {}
+    is_dev: dict[str, bool] = {}
     for name, freeze_sha in freezes.items():
+        rubric_obj = rubrics.get_rubric(name)
+        n_votes = rubric_obj.default_votes if votes is None else votes
         entry = freeze.validated_entry(name, validation_dir)
-        is_dev[name] = entry is None or entry.get("request_sha256") != freeze_sha
+        val_model = None if entry is None else str(entry.get("model") or "")
+        validated_models[name] = val_model
+        is_dev[name] = (
+            entry is None
+            or entry.get("request_sha256") != freeze_sha
+            or chosen_model != val_model
+            or n_votes != rubric_obj.default_votes
+        )
 
-    done = {(prev.item_id, prev.item_sha256) for prev in existing}
-    total = len(items_list)
-    completed = sum(1 for it in items_list if (it.item_id, it.content_sha256()) in done)
-    if completed and completed < total:
-        print(f"Resuming: {completed}/{total} items already judged", file=sys.stderr, flush=True)
+    done_shas = set(by_content)
+    unique_total = len({(it.rubric, it.content_sha256()) for it in items_list})
+    completed = sum(
+        1 for key in {(it.rubric, it.content_sha256()) for it in items_list} if key in done_shas
+    )
+    if completed and completed < unique_total:
+        print(
+            f"Resuming: {completed}/{unique_total} unique items already judged",
+            file=sys.stderr,
+            flush=True,
+        )
 
     for it in items_list:
         sha = it.content_sha256()
-        if (it.item_id, sha) in done:
+        ckey = (it.rubric, sha)
+        if ckey in done_shas:
             continue
         rubric = rubrics.get_rubric(it.rubric)
         n_votes = rubric.default_votes if votes is None else votes
@@ -159,12 +204,14 @@ async def judge_items(
 
         unit_specs = rubric.build_units(it)
         settled, unanimous = settle_votes(unit_specs, collected)
+        val_model = validated_models[it.rubric]
+        verdict_dev = is_dev[it.rubric] or any(v.model != val_model for v in collected)
         verdict = items.Verdict(
             item_id=it.item_id,
             rubric=it.rubric,
             item_sha256=sha,
             request_sha256=freezes[it.rubric],
-            development=is_dev[it.rubric],
+            development=verdict_dev,
             at=datetime.now(UTC).isoformat(),
             votes_asked=n_votes,
             votes=collected,
@@ -172,9 +219,10 @@ async def judge_items(
             unanimous=unanimous,
         )
         items.append_jsonl(out, verdict)
-        done.add((it.item_id, sha))
+        done_shas.add(ckey)
+        by_content[ckey] = verdict
         completed += 1
         cost_note = f" ({spent:.4f} USD)" if cap is not None else ""
-        print(f"[{completed}/{total}] {it.item_id}{cost_note}", file=sys.stderr, flush=True)
+        print(f"[{completed}/{unique_total}] {it.item_id}{cost_note}", file=sys.stderr, flush=True)
 
     return OK

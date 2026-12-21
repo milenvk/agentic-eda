@@ -459,6 +459,25 @@ def test_exact_bounds_match_design_table_and_bar_evaluates_all_five_lines():
     ]
 
     def make_verdict(it: items.Item, settled: dict[str, str], unanimous: bool = True) -> items.Verdict:
+        def vote_answer(v_idx: int) -> dict:
+            ans = {}
+            for k, val in settled.items():
+                if val == "unsettled":
+                    choices = ("supported", "contradicted", "unmentioned")
+                    ans[k] = {"value": choices[v_idx % 3], "evidence": ""}
+                else:
+                    ans[k] = {"value": val, "evidence": "e" if val != "unmentioned" else ""}
+            return ans
+
+        votes = [
+            items.Vote(
+                model="anthropic/claude-haiku-5-5",
+                input_tokens=100,
+                output_tokens=20,
+                answer=vote_answer(i),
+            )
+            for i in range(3)
+        ]
         return items.Verdict(
             item_id=it.item_id,
             rubric="statement_check",
@@ -467,7 +486,7 @@ def test_exact_bounds_match_design_table_and_bar_evaluates_all_five_lines():
             development=True,
             at="2026-12-20T00:00:00+00:00",
             votes_asked=3,
-            votes=[],
+            votes=votes,
             settled=settled,
             unanimous=unanimous,
         )
@@ -640,4 +659,214 @@ def test_validated_rubrics_match_recorded_freeze(monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(request, "prompt_text", lambda name, version="v1": orig_prompt + "\nDrift.\n")
             assert freeze.capture_freeze_sha256(rubric_name, model=entry["model"]) != entry["request_sha256"]
+
+
+async def test_built_defect_strictness_vote_counts_content_dedup_and_flips(
+    tmp_path, monkeypatch
+):
+    # All-defective dummy judge fails built defects, and a 2-defect partial miss fails.
+    it2 = sample_item(item_id="d-two", claims=[("c1", "One."), ("c2", "Two.")])
+    mark_two = items.Mark(
+        item_id=it2.item_id,
+        rubric="statement_check",
+        item_sha256=it2.content_sha256(),
+        marked_by="built",
+        at="2026-12-20T00:00:00+00:00",
+        values={"claim_c1": "contradicted", "claim_c2": "unmentioned", "tone": "factual"},
+        expected_defect=True,
+        operator="two_defects",
+    )
+    r_sc = rubrics.get_rubric("statement_check")
+
+    def v3(settled: dict[str, str], n_votes: int = 3) -> items.Verdict:
+        v_list = [
+            items.Vote(
+                model="anthropic/claude-haiku-5-5",
+                input_tokens=100,
+                output_tokens=20,
+                answer={k: {"value": val, "evidence": ""} for k, val in settled.items()},
+            )
+            for _ in range(n_votes)
+        ]
+        return items.Verdict(
+            item_id=it2.item_id,
+            rubric="statement_check",
+            item_sha256=it2.content_sha256(),
+            request_sha256="f" * 64,
+            development=False,
+            at="2026-12-20T00:00:00+00:00",
+            votes_asked=n_votes,
+            votes=v_list,
+            settled=settled,
+            unanimous=True,
+        )
+
+    # All-defective dummy judge (flags clean `tone` as `speculative`, misclasses `claim_c2`) -> False
+    assert not agreement._built_defect_caught(
+        r_sc,
+        it2,
+        mark_two,
+        v3({"claim_c1": "contradicted", "claim_c2": "contradicted", "tone": "speculative"}),
+    )
+    # 2-defect item where c1 is missed ("supported") and c2 is caught -> False
+    assert not agreement._built_defect_caught(
+        r_sc,
+        it2,
+        mark_two,
+        v3({"claim_c1": "supported", "claim_c2": "unmentioned", "tone": "factual"}),
+    )
+    # Exact match -> True, unless votes_asked != 3
+    assert agreement._built_defect_caught(r_sc, it2, mark_two, v3(mark_two.values, n_votes=3))
+    assert not agreement._built_defect_caught(r_sc, it2, mark_two, v3(mark_two.values, n_votes=1))
+
+    # votes < 1 refused, 1-vote stamps development=True & blocks 3-vote resume,
+    # and identical-content items across runs call `ask` once.
+    dup1 = sample_item(item_id="G3-r1", claims=[("c1", "Same.")], meta={"script": "G3", "run": 1})
+    dup2 = sample_item(item_id="G3-r2", claims=[("c1", "Same.")], meta={"script": "G3", "run": 2})
+    calls = 0
+
+    async def fake_ask(call_data):
+        nonlocal calls
+        calls += 1
+        return ask_module.VoteResult(
+            model=call_data["model"],
+            input_tokens=100,
+            output_tokens=20,
+            answer={
+                "claim_c1": {"value": "supported", "evidence": "opens"},
+                "tone": {"value": "factual", "evidence": "opens"},
+            },
+        )
+
+    monkeypatch.setattr(judging, "ask", fake_ask)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "e" * 64)
+    val_dir = tmp_path / "val"
+    freeze.record_validated(
+        "statement_check",
+        {"model": "anthropic/claude-haiku-5-5", "request_sha256": "e" * 64},
+        val_dir,
+    )
+
+    out_zero = tmp_path / "zero.jsonl"
+    assert await judging.judge_items([dup1], out=out_zero, votes=0) == 2
+
+    out_one = tmp_path / "one.jsonl"
+    assert await judging.judge_items([dup1, dup2], out=out_one, votes=1, validation_dir=val_dir) == 0
+    assert calls == 1  # dup2 shared content_sha256 with dup1 -> asked once
+    (v_one,) = items.read_verdicts(out_one)
+    assert v_one.development is True and v_one.votes_asked == 1
+    # Resuming a 3-vote pass onto a 1-vote file refuses (exit 2)
+    assert await judging.judge_items([dup1], out=out_one, votes=3, validation_dir=val_dir) == 2
+
+    # Flips filtered by rubric and conflicting duplicate flips refused
+    f_other = items.FlipMark(
+        item_id="o1",
+        rubric="request_words",
+        item_sha256="1" * 64,
+        at="2026-12-20T00:00:00+00:00",
+        adjudication="judge_wrong",
+    )
+    rep = agreement.evaluate_bar(
+        "statement_check",
+        held_items=[],
+        built_items=[],
+        marks=[],
+        verdicts=[],
+        flips=[f_other],
+        min_held=0,
+        has_flips=True,
+    )
+    flips_line = next(line for line in rep.lines if line.name == "pool flips")
+    assert flips_line.total == 0 and flips_line.met is True
+
+    f_a = items.FlipMark(
+        item_id="s1",
+        rubric="statement_check",
+        item_sha256="2" * 64,
+        at="2026-12-20T00:00:00+00:00",
+        adjudication="judge_right",
+    )
+    f_b = f_a.model_copy(update={"adjudication": "judge_wrong"})
+    with pytest.raises(prices.JudgeRefused, match="conflicting flip"):
+        agreement.evaluate_bar(
+            "statement_check",
+            held_items=[],
+            built_items=[],
+            marks=[],
+            verdicts=[],
+            flips=[f_a, f_b],
+            min_held=0,
+            has_flips=True,
+        )
+
+
+def test_spent_in_files_handles_all_eval_shapes_and_openai_freeze(tmp_path):
+    # Missing --spent-in path refused
+    with pytest.raises(prices.JudgeRefused, match="does not exist"):
+        prices.spent_in_files([tmp_path / "missing.jsonl"])
+
+    # Multi-request Front Desk turn (4 x 30k = 120k cumulative, each <= 100k -> low tier!)
+    fd_file = tmp_path / "fd.jsonl"
+    fd_row = {
+        "script": "A1",
+        "run": 1,
+        "model": "anthropic/claude-haiku-5-5",
+        "input_tokens": 120_000,
+        "output_tokens": 400,
+        "unmeasured": 0,
+        "counts": {},
+        "request_tokens": [{"input_tokens": 30_000, "output_tokens": 100}] * 4,
+    }
+    fd_file.write_text(json.dumps(fd_row) + "\n", encoding="utf-8")
+    assert prices.spent_in_files([fd_file]) == pytest.approx(
+        4 * prices.request_cost("anthropic/claude-haiku-5-5", 30_000, 100)
+    )
+
+    # Booking file with `"model": "rule"` + real usage rows
+    bk_file = tmp_path / "bk.jsonl"
+    bk_rows = [
+        {"case": "base-1", "run": 0, "model": "rule"},
+        {
+            "case": "base-1",
+            "run": 1,
+            "model": "custom-label",
+            "input_tokens": 120_000,
+            "output_tokens": 200,
+            "usage": [
+                {
+                    "model": "anthropic/claude-haiku-5-5",
+                    "input_tokens": 60_000,
+                    "output_tokens": 100,
+                    "failed": False,
+                }
+            ]
+            * 2,
+        },
+    ]
+    bk_file.write_text("".join(json.dumps(r) + "\n" for r in bk_rows), encoding="utf-8")
+    assert prices.spent_in_files([bk_file]) == pytest.approx(
+        2 * prices.request_cost("anthropic/claude-haiku-5-5", 60_000, 100)
+    )
+
+    # Planner unmeasured call raises UnmeasuredSpend (exit 5 in judge_items), never 0.0 USD
+    pl_file = tmp_path / "pl.jsonl"
+    pl_row = {
+        "case": "f1",
+        "run": 1,
+        "commit": "a" * 40,
+        "development": False,
+        "model": "anthropic/claude-haiku-5-5",
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "requests": [{"usage_read": False, "failed": False, "input_tokens": None, "output_tokens": None}],
+    }
+    pl_file.write_text(json.dumps(pl_row) + "\n", encoding="utf-8")
+    with pytest.raises(prices.UnmeasuredSpend):
+        prices.spent_in_files([pl_file])
+
+    # OpenAI offline freeze capture works without network; unknown provider refuses cleanly
+    oa_sha = freeze.capture_freeze_sha256("statement_check", model="openai/gpt-4o-mini")
+    assert len(oa_sha) == 64
+    with pytest.raises(prices.JudgeRefused, match="offline freeze capture"):
+        freeze.capture_freeze_sha256("statement_check", model="ollama_chat/local")
 

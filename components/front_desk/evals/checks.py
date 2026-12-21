@@ -1260,6 +1260,7 @@ def judge(
     own_word_in = None
     if judged_content:
         rights = []
+        parts_list = []
         for expected in case.expects:
             if expected.type in TRIP_REQUESTS:
                 found = staged_for(expected, staged, reads)
@@ -1279,7 +1280,7 @@ def judge(
             fields += measured.fields
             not_judged = not_judged or measured.not_judged
             if measured.parts is not None:
-                parts = measured.parts
+                parts_list.append(measured.parts)
                 said = (measured.preferences or "").strip()
                 if not expected.present and said:
                     words_outside = said
@@ -1299,6 +1300,11 @@ def judge(
                     written_by_customer = right_writer
                 if case.own_word is not None:
                     own_word_in = words_stand(said, [word_of(case)])
+        if parts_list:
+            parts = {
+                key: all_of(*(each[key] for each in parts_list))
+                for key in ("a", "b", "c")
+            }
         if isinstance(case.selection_after, Selection):
             chosen = _selection_right(case, before, after, reads)
             rights.append(Outcome.of(chosen))

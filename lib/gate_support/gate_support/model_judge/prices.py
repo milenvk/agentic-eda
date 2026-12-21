@@ -14,6 +14,10 @@ class JudgeRefused(Exception):
     """A pass refused before any request: unpriced route, unknown rubric, or mismatched freeze."""
 
 
+class UnmeasuredSpend(Exception):
+    """A `--spent-in` record holds a call answered without token usage (exit 5)."""
+
+
 @dataclass(frozen=True)
 class Tier:
     """A price tier of a model, in USD per million input and output tokens, for a request of at
@@ -79,31 +83,89 @@ def spent_on(verdicts: Iterable[Verdict], source_name: str) -> float:
     return total
 
 
+def _front_desk_turn_cost(turn: dict, model: str, where: str) -> float:
+    if "request_tokens" not in turn:
+        raise JudgeRefused(f"{where} holds a Front Desk turn without per-request request_tokens")
+    if turn.get("unmeasured"):
+        raise UnmeasuredSpend(f"{where} holds a Front Desk turn answered with no usage")
+    if turn.get("input_tokens") is None:
+        first = turn.get("first")
+        first_cost = 0.0 if first is None else _front_desk_turn_cost(first, model, where)
+        return 10 * request_cost(model, 35_000, 4_000) + first_cost
+    return sum(
+        request_cost(model, int(each["input_tokens"]), int(each["output_tokens"]))
+        for each in turn["request_tokens"]
+    )
+
+
 def spent_in_files(paths: Iterable[Path]) -> float:
     """Sum of recorded USD spent across verdict or evaluation record JSONL files."""
     total = 0.0
     for path in paths:
-        if not path.exists():
-            continue
+        if not path.is_file():
+            raise JudgeRefused(f"spent-in file {path} does not exist")
         for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
             if not line.strip():
                 continue
+            where = f"{path}:{line_no}"
             row = json.loads(line)
             if "votes" in row:
                 for vote in row["votes"]:
+                    if vote.get("input_tokens") is None or vote.get("output_tokens") is None:
+                        raise UnmeasuredSpend(f"{where} holds a vote with no usage")
                     total += request_cost(
                         vote["model"], int(vote["input_tokens"]), int(vote["output_tokens"])
                     )
-            elif "model" in row and "input_tokens" in row and "output_tokens" in row:
-                total += request_cost(
-                    row["model"], int(row["input_tokens"]), int(row["output_tokens"])
-                )
+            elif "turns" in row or "request_tokens" in row or ("counts" in row and "unmeasured" in row):
+                model = str(row.get("model") or "")
+                turns = row["turns"] if "turns" in row else [row]
+                for turn in turns:
+                    total += _front_desk_turn_cost(turn, model, where)
+            elif "usage" in row or row.get("model") == "rule":
+                if row.get("model") == "rule":
+                    continue
+                if "usage" not in row:
+                    raise JudgeRefused(f"{where} holds a Booking record with no per-call usage")
+                for call in row["usage"]:
+                    if call.get("failed"):
+                        total += request_cost(call["model"], 45_000, 16_000)
+                    elif call.get("input_tokens") is None or call.get("output_tokens") is None:
+                        raise UnmeasuredSpend(f"{where} holds a Booking call answered with no usage")
+                    else:
+                        total += request_cost(
+                            call["model"], int(call["input_tokens"]), int(call["output_tokens"])
+                        )
+            elif "reused" in row or ("calls" in row and "revision" in row):
+                calls = row.get("calls") or []
+                if "reused" not in row or any("usage_read" not in each for each in calls):
+                    raise JudgeRefused(f"{where} holds a plan record with no per-call usage_read")
+                if row["reused"] or row.get("model") == "no model":
+                    continue
+                model = str(row["model"])
+                for call in calls:
+                    if call["usage_read"]:
+                        total += request_cost(
+                            model, int(call["input_tokens"]), int(call["output_tokens"])
+                        )
+                    elif call.get("failed"):
+                        total += request_cost(model, 50_000, 8_000)
+                    else:
+                        raise UnmeasuredSpend(f"{where} holds a plan call answered with no usage")
             elif "requests" in row and isinstance(row["requests"], list):
-                model = row["model"]
+                if "commit" not in row or "development" not in row:
+                    raise JudgeRefused(f"{where} holds an unstamped Planner record")
+                if row.get("model") == "perfect":
+                    continue
+                model = str(row["model"])
                 for req in row["requests"]:
-                    total += request_cost(
-                        model, int(req["input_tokens"]), int(req["output_tokens"])
-                    )
+                    if req.get("usage_read"):
+                        total += request_cost(
+                            model, int(req["input_tokens"]), int(req["output_tokens"])
+                        )
+                    elif req.get("failed"):
+                        total += request_cost(model, 50_000, 8_000)
+                    else:
+                        raise UnmeasuredSpend(f"{where} holds a Planner call answered with no usage")
             else:
-                raise JudgeRefused(f"{path}:{line_no} holds no readable token usage")
+                raise JudgeRefused(f"{where} holds no readable per-request token usage")
     return total
