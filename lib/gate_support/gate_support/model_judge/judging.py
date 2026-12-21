@@ -160,9 +160,16 @@ async def judge_items(
         collected: list[items.Vote] = []
         limit_cost = prices.vote_at_the_limit(chosen_model, rubric.max_tokens) if cap is not None else 0.0
 
-        if cap is None or spent + n_votes * limit_cost <= cap:
+        max_retries = 3 if rubric.array_unit_prefix else 1
+
+        def _invoke_ask(attempts: int):
+            if attempts > 1 and ask is ask_module.ask:
+                return ask(call_data, max_validation_attempts=attempts)
+            return ask(call_data)
+
+        if cap is None or spent + max_retries * n_votes * limit_cost <= cap:
             try:
-                results = await asyncio.gather(*(ask(call_data) for _ in range(n_votes)))
+                results = await asyncio.gather(*(_invoke_ask(max_retries) for _ in range(n_votes)))
             except UnmeasuredVote as err:
                 print(f"Unmeasured vote: {err}", file=sys.stderr)
                 return UNMEASURED
@@ -186,8 +193,13 @@ async def judge_items(
                         file=sys.stderr,
                     )
                     return CAPPED
+                affordable_attempts = (
+                    min(max_retries, max(1, int((cap - spent) // limit_cost)))
+                    if limit_cost > 0
+                    else max_retries
+                )
                 try:
-                    res = await ask(call_data)
+                    res = await _invoke_ask(affordable_attempts)
                 except UnmeasuredVote as err:
                     print(f"Unmeasured vote: {err}", file=sys.stderr)
                     return UNMEASURED

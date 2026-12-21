@@ -971,3 +971,97 @@ def test_option_words_and_same_ask_fixtures_freeze_clean_rules_and_marking_short
     }
 
 
+async def test_compact_array_schema_enforces_complete_unique_keys_and_sums_retry_tokens(
+    monkeypatch,
+):
+    sa_fx2 = freeze.load_fixtures("same_ask")[1]
+    call_data = request.request_of("same_ask", sa_fx2)
+    ans_cls = call_data["response_format"]
+
+    # Missing key refused
+    with pytest.raises(ValidationError, match="missing required unit keys"):
+        ans_cls.model_validate(
+            {
+                "units": [
+                    {"key": "written_1_ref_1", "value": "states", "evidence": "x"},
+                ]
+            }
+        )
+    # Duplicate key refused
+    with pytest.raises(ValidationError, match="duplicate unit key"):
+        ans_cls.model_validate(
+            {
+                "units": [
+                    {"key": "written_1_ref_1", "value": "states", "evidence": "x"},
+                    {"key": "written_1_ref_1", "value": "states", "evidence": "x"},
+                    {"key": "written_1_ref_2", "value": "does_not_state", "evidence": ""},
+                    {"key": "written_2_ref_1", "value": "does_not_state", "evidence": ""},
+                    {"key": "written_2_ref_2", "value": "states", "evidence": "y"},
+                ]
+            }
+        )
+
+    # First attempt omits a key (ValidationError), second attempt succeeds -> tokens summed!
+    replies = iter(
+        [
+            {"units": [{"key": "written_1_ref_1", "value": "states", "evidence": "x"}]},
+            {
+                "units": [
+                    {"key": "written_1_ref_1", "value": "states", "evidence": "x"},
+                    {"key": "written_1_ref_2", "value": "does_not_state", "evidence": ""},
+                    {"key": "written_2_ref_1", "value": "does_not_state", "evidence": ""},
+                    {"key": "written_2_ref_2", "value": "states", "evidence": "y"},
+                ]
+            },
+        ]
+    )
+
+    async def fake_acompletion(**kwargs):
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(next(replies))))],
+            usage=SimpleNamespace(prompt_tokens=300, completion_tokens=50),
+        )
+
+    monkeypatch.setattr(ask_module.litellm, "acompletion", fake_acompletion)
+    vote = await ask_module.ask(call_data, max_validation_attempts=3)
+    assert (vote.input_tokens, vote.output_tokens) == (600, 100)
+    assert vote.answer == {
+        "written_1_ref_1": {"value": "states", "evidence": "x"},
+        "written_1_ref_2": {"value": "does_not_state", "evidence": ""},
+        "written_2_ref_1": {"value": "does_not_state", "evidence": ""},
+        "written_2_ref_2": {"value": "states", "evidence": "y"},
+    }
+
+    # And when cap only affords 1 limit_cost, judge_items bounds max_validation_attempts to 1
+    limit_one = prices.vote_at_the_limit(request.DEFAULT_JUDGE_MODEL, rubrics.SAME_ASK.max_tokens)
+    calls = 0
+
+    async def always_bad_acompletion(**kwargs):
+        nonlocal calls
+        calls += 1
+        return SimpleNamespace(
+            choices=[
+                SimpleNamespace(
+                    message=SimpleNamespace(
+                        content=json.dumps(
+                            {"units": [{"key": "written_1_ref_1", "value": "states", "evidence": "x"}]}
+                        )
+                    )
+                )
+            ],
+            usage=SimpleNamespace(prompt_tokens=300, completion_tokens=50),
+        )
+
+    monkeypatch.setattr(ask_module.litellm, "acompletion", always_bad_acompletion)
+    monkeypatch.setattr(judging, "capture_freeze_sha256", lambda *a, **kw: "f" * 64)
+    with pytest.raises(ValidationError):
+        await judging.judge_items(
+            [sa_fx2],
+            out=Path("/tmp/unused_compact_cap.jsonl"),
+            votes=1,
+            model=request.DEFAULT_JUDGE_MODEL,
+            cap=limit_one * 1.2,
+        )
+    assert calls == 1
+
+

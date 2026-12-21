@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
-from pydantic import Field, create_model
+from pydantic import Field, create_model, model_validator
 
 from gate_support.model_judge.items import Item, StrictModel
 from gate_support.model_judge.prices import JudgeRefused
@@ -41,6 +41,7 @@ class Rubric:
     extra_call_args: dict[str, Any] = field(default_factory=dict)
     min_held: int = 12
     has_flips: bool = True
+    array_unit_prefix: tuple[str, ...] = ()
 
     def build_units(self, item: Item) -> list[UnitSpec]:
         """Required units for `item`, verified non-empty and unique by key."""
@@ -57,20 +58,95 @@ class Rubric:
         return specs
 
     def build_answer_model(self, item: Item) -> type[StrictModel]:
-        """Strict Pydantic model with one required field per unit of `item`."""
+        """Strict Pydantic model requiring every unit of `item`."""
         specs = self.build_units(item)
         pascal = "".join(part.capitalize() for part in self.name.split("_"))
-        field_defs: dict[str, Any] = {}
-        for idx, spec in enumerate(specs):
+        if not self.array_unit_prefix:
+            field_defs: dict[str, Any] = {}
+            for idx, spec in enumerate(specs):
+                literal_type = Literal.__getitem__(spec.choices)
+                unit_cls = create_model(
+                    f"{pascal}Unit{idx}",
+                    __base__=StrictModel,
+                    value=(literal_type, Field(description=spec.description)),
+                    evidence=(str, Field(description=self.evidence_description)),
+                )
+                field_defs[spec.key] = (unit_cls, Field(description=spec.description))
+            return create_model(f"{pascal}Answer", __base__=StrictModel, **field_defs)
+
+        array_specs = [
+            spec for spec in specs if spec.key.startswith(self.array_unit_prefix)
+        ]
+        direct_specs = [
+            spec for spec in specs if not spec.key.startswith(self.array_unit_prefix)
+        ]
+        compact_fields: dict[str, Any] = {}
+        expected_array_keys = tuple(spec.key for spec in array_specs)
+        if array_specs:
+            choice_sets = {spec.choices for spec in array_specs}
+            if len(choice_sets) != 1:
+                raise JudgeRefused(
+                    f"rubric {self.name} array units must share one closed choice set"
+                )
+            shared_choices = next(iter(choice_sets))
+            key_lit = Literal.__getitem__(expected_array_keys)
+            val_lit = Literal.__getitem__(shared_choices)
+            row_cls = create_model(
+                f"{pascal}UnitRow",
+                __base__=StrictModel,
+                key=(
+                    key_lit,
+                    Field(description="Unit key from the required closed set, each key once."),
+                ),
+                value=(val_lit, Field(description="Selected reading for this unit key.")),
+                evidence=(str, Field(description=self.evidence_description)),
+            )
+            compact_fields["units"] = (
+                list[row_cls],  # type: ignore[valid-type]
+                Field(
+                    description=(
+                        f"Exactly {len(expected_array_keys)} entries, one for each required "
+                        f"unit key ({expected_array_keys[0]} .. {expected_array_keys[-1]})."
+                    )
+                ),
+            )
+        for idx, spec in enumerate(direct_specs):
             literal_type = Literal.__getitem__(spec.choices)
             unit_cls = create_model(
-                f"{pascal}Unit{idx}",
+                f"{pascal}DirectUnit{idx}",
                 __base__=StrictModel,
                 value=(literal_type, Field(description=spec.description)),
                 evidence=(str, Field(description=self.evidence_description)),
             )
-            field_defs[spec.key] = (unit_cls, Field(description=spec.description))
-        return create_model(f"{pascal}Answer", __base__=StrictModel, **field_defs)
+            compact_fields[spec.key] = (unit_cls, Field(description=spec.description))
+
+        ordered_keys = tuple(spec.key for spec in specs)
+        direct_key_set = frozenset(spec.key for spec in direct_specs)
+
+        class _CompactBase(StrictModel):
+            @model_validator(mode="after")
+            def _check_complete_unique_units(self) -> _CompactBase:
+                if expected_array_keys:
+                    rows = getattr(self, "units", [])
+                    got = [row.key for row in rows]
+                    if len(got) != len(set(got)):
+                        raise ValueError("duplicate unit key in units list")
+                    missing = [k for k in expected_array_keys if k not in set(got)]
+                    if missing:
+                        raise ValueError(f"missing required unit keys: {missing[:5]}")
+                return self
+
+            def to_unit_dict(self) -> dict[str, dict[str, str]]:
+                by_key: dict[str, dict[str, str]] = {}
+                if expected_array_keys:
+                    for row in getattr(self, "units", []):
+                        by_key[row.key] = {"value": row.value, "evidence": row.evidence}
+                for d_key in direct_key_set:
+                    d_obj = getattr(self, d_key)
+                    by_key[d_key] = {"value": d_obj.value, "evidence": d_obj.evidence}
+                return {k: by_key[k] for k in ordered_keys}
+
+        return create_model(f"{pascal}Answer", __base__=_CompactBase, **compact_fields)
 
     def render_item(self, item: Item) -> str:
         """Render `item.given` and `item.lists` under `self.headings`, omitting `meta` and id."""
@@ -401,8 +477,10 @@ OPTION_WORDS = Rubric(
     units_fn=_option_words_units,
     render_fn=_render_option_words,
     clean_fn=_clean_option_words,
+    max_tokens=6000,
     min_held=18,
     has_flips=True,
+    array_unit_prefix=("entry_",),
 )
 
 
@@ -490,8 +568,10 @@ SAME_ASK = Rubric(
     units_fn=_same_ask_units,
     render_fn=_render_same_ask,
     clean_fn=_clean_same_ask,
+    max_tokens=8192,
     min_held=10,
     has_flips=True,
+    array_unit_prefix=("written_",),
 )
 
 
