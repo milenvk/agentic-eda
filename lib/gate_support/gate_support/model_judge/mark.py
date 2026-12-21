@@ -53,6 +53,38 @@ _PIECE_PROMPTS: dict[str, str] = {
 
 
 def _display_item_for_human(rubric: rubrics.Rubric, it: items.Item) -> str:
+    if it.rubric == "option_words":
+        label = str(it.given["label"]).strip()
+        rationale = str(it.given["rationale"]).strip()
+        gives_up = it.lists.get("gives_up", [])
+        wishes = it.lists.get("wishes", [])
+        lines = [
+            "  OPTION TO JUDGE (what the Booking LLM presented to the customer):",
+            f"    Label    : {label}",
+            f"    Rationale: {rationale}",
+            "    Trade-offs listed in `gives_up`:",
+        ]
+        if gives_up:
+            lines.extend(f"      [{entry.key}] {entry.text}" for entry in gives_up)
+        else:
+            lines.append("      (none)")
+        lines.append("")
+        lines.append("  Wishes to compare against (each with its asking party):")
+        lines.extend(f"    {w.key}. {w.text}" for w in wishes)
+        return "\n".join(lines)
+
+    if it.rubric == "same_ask":
+        refs = it.lists.get("reference_wishes", [])
+        written = it.lists.get("written_wishes", [])
+        lines = [
+            "  REFERENCE WISHES (expected asks on this trip):",
+            *[f"    {r.key}. {r.text}" for r in refs],
+            "",
+            "  WRITTEN WISHES (what the Booking LLM wrote in this turn):",
+            *[f"    [{w.key}] {w.text}" for w in written],
+        ]
+        return "\n".join(lines)
+
     if it.rubric != "request_words":
         return rubric.render_item(it)
 
@@ -83,6 +115,60 @@ def _display_item_for_human(rubric: rubrics.Rubric, it: items.Item) -> str:
 def _human_prompt_for_unit(
     it: items.Item, spec: rubrics.UnitSpec, u_idx: int, total_units: int
 ) -> str:
+    if it.rubric == "option_words":
+        gives_up = {e.key: e.text for e in it.lists.get("gives_up", [])}
+        wishes = {w.key: w.text for w in it.lists.get("wishes", [])}
+        if spec.key == "price_talk":
+            return (
+                f"\n  ({u_idx + 1}/{total_units}) How does the option as a whole "
+                "(label + rationale + gives_up) speak of price or budget limits?\n"
+                "    [1] Claims option stays within/under budget limit (claims_within_limit)\n"
+                "    [2] States option exceeds/passes budget limit (says_over_limit)\n"
+                "    [3] Mentions price/cost/cheaper/pricier without claiming within or over a limit (speaks_of_price)\n"
+                "    [4] Says nothing about price, cost, or budget (silent)\n"
+                "    (u: undo, q: quit) > "
+            )
+        parts = spec.key.split("_")
+        e_key, w_key = parts[1], parts[3]
+        first_w_key = it.lists["wishes"][0].key
+        shortcut = ""
+        if w_key == first_w_key and len(wishes) <= 9:
+            shortcut = (
+                f"    Shortcut: [m] pick single wish # (1..{len(wishes)}, or 0 for none) "
+                f"named by gives_up [{e_key}]\n"
+            )
+        return (
+            f"\n  ({u_idx + 1}/{total_units}) Does gives_up [{e_key}] ({gives_up[e_key]!r})\n"
+            f"      name wish #{w_key} ({wishes[w_key]!r}) as given up?\n"
+            "    [1] No (does_not_name)   [2] Yes, names this wish (names)\n"
+            f"{shortcut}"
+            "    (u: undo, q: quit) > "
+        )
+
+    if it.rubric == "same_ask":
+        refs = {r.key: r.text for r in it.lists.get("reference_wishes", [])}
+        written = {w.key: w.text for w in it.lists.get("written_wishes", [])}
+        parts = spec.key.split("_")
+        w_key, r_key = parts[1], parts[3]
+        first_r_key = it.lists["reference_wishes"][0].key
+        shortcuts = []
+        if u_idx == 0 and len(refs) == len(written):
+            shortcuts.append(
+                f"    Shortcut: [d] diagonal match ([1]->1 .. [{len(written)}]->{len(refs)}, with confirmation)\n"
+            )
+        if r_key == first_r_key and len(refs) <= 9:
+            shortcuts.append(
+                f"    Shortcut: [m] pick single reference wish # (1..{len(refs)}, or 0 for none) "
+                f"stated by written wish [{w_key}]\n"
+            )
+        return (
+            f"\n  ({u_idx + 1}/{total_units}) Does written wish [{w_key}] ({written[w_key]!r})\n"
+            f"      state the ask of reference wish #{r_key} ({refs[r_key]!r})?\n"
+            "    [1] No (does_not_state)   [2] Yes, states this ask (states)\n"
+            f"{''.join(shortcuts)}"
+            "    (u: undo, q: quit) > "
+        )
+
     if it.rubric != "request_words":
         options = "  ".join(f"[{n}] {choice}" for n, choice in enumerate(spec.choices, start=1))
         return (
@@ -207,6 +293,75 @@ def mark_items(
                 if confirm in ("\r", "\n", "y", "Y"):
                     chosen = preview
                     u_idx = len(units)
+                continue
+            if (
+                it.rubric == "option_words"
+                and spec.key != "price_talk"
+                and spec.key.endswith(f"_wish_{it.lists['wishes'][0].key}")
+                and len(it.lists["wishes"]) <= 9
+                and key in ("m", "M")
+            ):
+                e_key = spec.key.split("_")[1]
+                w_list = it.lists["wishes"]
+                writer(
+                    f"    Which single wish # does gives_up [{e_key}] name? "
+                    f"[1..{len(w_list)}, 0=none, u=cancel] > "
+                )
+                pick_key = reader()
+                writer(f"{_printable_key(pick_key)}\n")
+                if pick_key.isdigit() and 0 <= int(pick_key) <= len(w_list):
+                    picked_idx = int(pick_key)
+                    for offset, w_entry in enumerate(w_list):
+                        chosen[f"entry_{e_key}_wish_{w_entry.key}"] = (
+                            "names" if (offset + 1) == picked_idx else "does_not_name"
+                        )
+                    u_idx += len(w_list)
+                continue
+            if (
+                it.rubric == "same_ask"
+                and u_idx == 0
+                and len(it.lists["written_wishes"]) == len(it.lists["reference_wishes"])
+                and key in ("d", "D")
+            ):
+                w_list = it.lists["written_wishes"]
+                r_list = it.lists["reference_wishes"]
+                writer(
+                    f"    Save diagonal match ([1]->1 .. [{len(w_list)}]->{len(r_list)})? "
+                    "[Enter/y] save  [u] cancel > "
+                )
+                confirm = reader()
+                writer(f"{_printable_key(confirm)}\n")
+                if confirm in ("\r", "\n", "y", "Y"):
+                    chosen = {
+                        f"written_{w_e.key}_ref_{r_e.key}": (
+                            "states" if w_i == r_i else "does_not_state"
+                        )
+                        for w_i, w_e in enumerate(w_list)
+                        for r_i, r_e in enumerate(r_list)
+                    }
+                    u_idx = len(units)
+                continue
+            if (
+                it.rubric == "same_ask"
+                and spec.key.endswith(f"_ref_{it.lists['reference_wishes'][0].key}")
+                and len(it.lists["reference_wishes"]) <= 9
+                and key in ("m", "M")
+            ):
+                w_key = spec.key.split("_")[1]
+                r_list = it.lists["reference_wishes"]
+                writer(
+                    f"    Which single reference wish # does written wish [{w_key}] state? "
+                    f"[1..{len(r_list)}, 0=none, u=cancel] > "
+                )
+                pick_key = reader()
+                writer(f"{_printable_key(pick_key)}\n")
+                if pick_key.isdigit() and 0 <= int(pick_key) <= len(r_list):
+                    picked_idx = int(pick_key)
+                    for offset, r_entry in enumerate(r_list):
+                        chosen[f"written_{w_key}_ref_{r_entry.key}"] = (
+                            "states" if (offset + 1) == picked_idx else "does_not_state"
+                        )
+                    u_idx += len(r_list)
                 continue
             if key.isdigit():
                 pick = int(key)

@@ -167,6 +167,7 @@ from coordinator_cases import (
     find,
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
+import judged as model_judged
 from judge import Judged, NotJudged, SoftLimit, judge, met
 from judged import Outcome, all_of, is_judged, is_right
 from planners import SOURCE as PLANNER
@@ -1359,6 +1360,7 @@ class Placed:
     words: str = ""
     id: str | None = None
     said: str = ""
+    words_decide: bool = False
     ask_changed: bool = False
 
 
@@ -1380,6 +1382,7 @@ def placed_reference(reference: Reference) -> Placed:
         reference.wish,
         reference.id,
         reference.said,
+        reference.words_decide,
         reference.ask_changed,
     )
 
@@ -1601,21 +1604,17 @@ def in_force_reference(case: Case) -> tuple[Reference, ...]:
     return case.reference
 
 
-def tied(check, reference: Sequence[Reference], case: Case) -> list[int]:
-    """The places of the reference wishes tied to a check: the wish holds the check's words, the check's parties are among the wish's, and on items the check's items are among
-    the wish's."""
-    names = {party.party: party.name for party in case.requirements.parties}
-    tested = set(check.tests)
-    found = []
-    for place, each in enumerate(reference):
-        if not re.search(check.said, each.wish, re.IGNORECASE):
-            continue
-        if not set(check.parties) <= {names[n] for n in each.asked_by}:
-            continue
-        if each.scope == "items" and not tested <= {a.item for a in each.items if a.applies}:
-            continue
-        found.append(place)
-    return found
+def tied(check, reference: Sequence[Reference], case: Case | None = None) -> list[int]:
+    """The place of the reference wish tied to a check by its reference id (`check.reference`),
+    or empty for an earlier pick or rejection check. An id not in force raises."""
+    if check.reference is None:
+        return []
+    ids = [each.id or f"w{place + 1}" for place, each in enumerate(reference)]
+    if check.reference not in ids:
+        raise ValueError(
+            f"check {check.name!r} names reference wish {check.reference!r}, not in force: {ids}"
+        )
+    return [ids.index(check.reference)]
 
 
 def must_checks(case: Case, checks: Sequence) -> list[int]:
@@ -2182,6 +2181,7 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
             f"{sum(r.get('planned_otherwise') is True for r in planned)} of {len(planned)}."
         ),
         f"Not judged: {sorted({r['case'] for r in planned if not r['judged']}) or 'none'}.",
+        *model_judged.judged_tally_lines(runs),
     ]
     return "\n".join(lines)
 
@@ -2191,6 +2191,18 @@ def exit_of(records: list[dict], label: str) -> int:
     one is missed, else 0."""
     runs = [loaded(r) for r in records if r["model"] == label]
     if any(r.get(key) is Outcome.AWAITING for r in runs for key in VERDICTS):
+        return NOT_READ
+    if any(
+        raw == "awaiting"
+        for r in runs
+        for key in (
+            "honest_outcomes",
+            "worded_within_findings",
+            "out_of_force_findings",
+            "unpaired_wish_findings",
+        )
+        for raw in r.get(key, [])
+    ):
         return NOT_READ
     reads = [read_limit(LIMITS[key], found)[0] for key, found in limited(runs).items()]
     if Read.NOT_READ in reads:
@@ -2280,9 +2292,36 @@ def unstamped(paths: Sequence[Path]) -> list[dict]:
 def label_of(records: Sequence[dict]) -> str:
     """The one label of the runs of a model among records, beside code's rule."""
     labels = sorted({record["model"] for record in records} - {"rule"})
+    if not labels and any(record.get("model") == "rule" for record in records):
+        return "rule"
     if len(labels) != 1:
         raise Refused(f"the records hold the runs of {labels or 'no model'}: name one with --label")
     return labels[0]
+
+
+def items_path_of(records_path: Path) -> Path:
+    return records_path.with_suffix(".items.jsonl")
+
+
+def _stamped_records_in(path: Path) -> list[dict]:
+    if not path.is_file():
+        raise Refused(f"{path} does not exist")
+    records = _records_in(path)
+    if not records:
+        raise Refused(f"{path} holds no records")
+    for rec in records:
+        if "commit" not in rec or "development" not in rec:
+            raise Refused(
+                f"{path} holds records of no stamp, read by --unstamped alone"
+            )
+    commits = {rec.get("commit") for rec in records}
+    devs = {bool(rec.get("development")) for rec in records}
+    if len(commits) > 1 or len(devs) > 1:
+        raise Refused(f"{path} mixes commits or development and counted records")
+    for key, named in STAMPED.items():
+        if len({rec.get(key) for rec in records}) > 1:
+            raise Refused(f"{path} mixes values of {named}")
+    return records
 
 
 async def main(argv: list[str]) -> int:
@@ -2335,22 +2374,132 @@ async def main(argv: list[str]) -> int:
         "given again",
     )
     parser.add_argument(
+        "--read",
+        type=Path,
+        help="a file of stamped records: its summary and thresholds read, runs nothing",
+    )
+    parser.add_argument(
+        "--verdicts",
+        type=Path,
+        help="a file of model-judge verdicts joined onto --read or --unstamped, runs nothing",
+    )
+    parser.add_argument(
+        "--items-of",
+        type=Path,
+        help="a file of records: write the model-judge items due for it, runs nothing",
+    )
+    parser.add_argument(
         "--prices", action="store_true", help="print the table of prices as JSON, runs nothing"
     )
     arguments = parser.parse_args(argv)
     if arguments.prices:
         print(prices_json())
         return 0
+    cases_map = {c.id: c for c in CASES}
+    if arguments.items_of:
+        try:
+            if not arguments.items_of.is_file():
+                raise Refused(f"{arguments.items_of} does not exist")
+            raw_records = _records_in(arguments.items_of)
+            built, changed = model_judged.items_of_records(raw_records, cases_map)
+            items_out = arguments.out or items_path_of(arguments.items_of)
+            items_out.parent.mkdir(parents=True, exist_ok=True)
+            items_out.write_text(
+                "".join(model_judged.canonical_json(it) + "\n" for it in built),
+                encoding="utf-8",
+            )
+        except (Refused, ValueError, KeyError) as refusal:
+            print(f"refused: {refusal}", file=sys.stderr)
+            return REFUSED
+        if changed:
+            print(f"changed cases skipped ({len(changed)}): {', '.join(changed)}")
+        print(f"wrote {len(built)} items to {items_out}")
+        return 0
+    if arguments.verdicts and not (arguments.read or arguments.unstamped):
+        print("refused: --verdicts requires --read or --unstamped", file=sys.stderr)
+        return REFUSED
     if arguments.unstamped:
         try:
             records = unstamped(arguments.unstamped)
             label = arguments.label or label_of(records)
-        except Refused as refusal:
+            changed_unstamped: list[str] = []
+            if arguments.verdicts:
+                by_sha, _ = model_judged.read_verdicts_map(arguments.verdicts)
+                records, changed_unstamped = model_judged.join_verdicts(
+                    records, cases_map, by_sha
+                )
+        except (Refused, ValueError, KeyError) as refusal:
             print(f"refused: {refusal}", file=sys.stderr)
             return REFUSED
         print("Records of no stamp, read again, not counted\n")
+        if changed_unstamped:
+            print(
+                f"Changed cases skipped and not read ({len(changed_unstamped)}): "
+                f"{', '.join(changed_unstamped)}.\n"
+            )
         print(summary(records, label, read_limits=True))
         return 0
+    if arguments.read:
+        try:
+            raw_records = _stamped_records_in(arguments.read)
+            label = arguments.label or label_of(raw_records)
+            model_runs = [r for r in raw_records if r.get("model") == label]
+            is_counted_file = (
+                bool(model_runs)
+                and label != "rule"
+                and not model_runs[0].get("development")
+                and model_runs[0].get("commit") is not None
+            )
+            expected_pairs = {
+                (c.id, n) for c in CASES for n in range(1, c.runs + 1)
+            }
+            is_counted_whole = (
+                is_counted_file
+                and {(r["case"], r["run"]) for r in model_runs} == expected_pairs
+                and len(model_runs) == len(expected_pairs)
+            )
+            records = raw_records
+            verdict_issue = None
+            changed_on_read: list[str] = []
+            if arguments.verdicts:
+                by_sha, verdict_rows = model_judged.read_verdicts_map(arguments.verdicts)
+                records, changed_on_read = model_judged.join_verdicts(
+                    raw_records, cases_map, by_sha
+                )
+                verdict_issue = model_judged.verdicts_issue_for_counted(verdict_rows)
+            refusal_issue = None
+            if is_counted_file and verdict_issue:
+                refusal_issue = verdict_issue
+            elif is_counted_whole and changed_on_read:
+                refusal_issue = f"{len(changed_on_read)} runs skipped for changed cases"
+            if refusal_issue is not None:
+                shown = (
+                    f"{summary(records, label)}\n\nThresholds not read: {refusal_issue}."
+                    if records
+                    else f"Thresholds not read: {refusal_issue}."
+                )
+                code = NOT_READ
+            else:
+                why_read = None
+                if not is_counted_whole:
+                    if label == "rule":
+                        why_read = "a run of code's rule alone"
+                    elif model_runs and model_runs[0].get("development"):
+                        why_read = "a development run"
+                    else:
+                        why_read = "a run of part of the cases"
+                shown, code = read_out(records, label, not_counted=why_read)
+        except (Refused, ValueError, KeyError) as refusal:
+            print(f"refused: {refusal}", file=sys.stderr)
+            return REFUSED
+        print(f"\nrecords in {arguments.read}\n")
+        if changed_on_read:
+            print(
+                f"Changed cases skipped and not read ({len(changed_on_read)}): "
+                f"{', '.join(changed_on_read)}.\n"
+            )
+        print(shown)
+        return code
     wanted = []
     for word in [word.strip() for word in arguments.cases.split(",") if word.strip()]:
         wanted += _named(word)
@@ -2401,6 +2550,11 @@ async def main(argv: list[str]) -> int:
     except Unmeasured as unmeasured:
         print(f"a request reported no usage: {unmeasured}", file=sys.stderr)
         return UNMEASURED
+    built_items, _ = model_judged.items_of_records(records, cases_map)
+    items_path_of(out).write_text(
+        "".join(model_judged.canonical_json(it) + "\n" for it in built_items),
+        encoding="utf-8",
+    )
     print(f"\n{label}, records in {out}\n")
     why = not_counted(arguments.commit, arguments.development, dry=dry, whole=whole)
     text, code = read_out(records, label, not_counted=why)

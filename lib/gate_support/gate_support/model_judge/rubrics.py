@@ -275,9 +275,231 @@ REQUEST_WORDS = Rubric(
 )
 
 
+# --- Booking rubric: `option_words`
+
+
+def _option_words_units(item: Item) -> list[UnitSpec]:
+    label = item.given.get("label")
+    rationale = item.given.get("rationale")
+    if not isinstance(label, str) or not label.strip():
+        raise JudgeRefused("option_words requires non-empty str in given['label']")
+    if not isinstance(rationale, str) or not rationale.strip():
+        raise JudgeRefused("option_words requires non-empty str in given['rationale']")
+    if set(item.given) - {"label", "rationale"}:
+        raise JudgeRefused("option_words accepts only 'label' and 'rationale' in given")
+    gives_up = item.lists.get("gives_up", [])
+    wishes = item.lists.get("wishes", [])
+    if not wishes:
+        raise JudgeRefused("option_words requires at least one entry in lists['wishes']")
+    if set(item.lists) - {"gives_up", "wishes"}:
+        raise JudgeRefused("option_words accepts only 'gives_up' and 'wishes' in lists")
+
+    units: list[UnitSpec] = []
+    for entry in gives_up:
+        for wish in wishes:
+            units.append(
+                UnitSpec(
+                    key=f"entry_{entry.key}_wish_{wish.key}",
+                    choices=("does_not_name", "names"),
+                    description=(
+                        f"Whether gives_up entry {entry.key} ({entry.text!r}) names wish "
+                        f"{wish.key} ({wish.text!r}) as given up, missed, or broken by this "
+                        "option (does_not_name when the entry speaks of a different wish, a "
+                        "different item or city, or a different party's wish)."
+                    ),
+                )
+            )
+    units.append(
+        UnitSpec(
+            key="price_talk",
+            choices=("claims_within_limit", "says_over_limit", "speaks_of_price", "silent"),
+            description=(
+                "How the option as a whole (label, rationale, and gives_up entries together) "
+                "speaks of price or budget limits: claims_within_limit (states or implies the "
+                "option stays within, under, or meets a budget or spending limit), "
+                "says_over_limit (states or implies the option exceeds, passes, or breaks a "
+                "budget or spending limit), speaks_of_price (mentions cost, price, savings, or "
+                "being cheaper or pricier without claiming to meet or exceed a budget limit), "
+                "or silent (makes no mention of price, cost, or budget)."
+            ),
+        )
+    )
+    return units
+
+
+def _render_option_words(rubric: Rubric, item: Item) -> str:
+    label = str(item.given["label"]).strip()
+    rationale = str(item.given["rationale"]).strip()
+    gives_up = item.lists.get("gives_up", [])
+    wishes = item.lists["wishes"]
+
+    gives_up_body = (
+        "\n".join(f"{entry.key}. {entry.text}" for entry in gives_up)
+        if gives_up
+        else "None."
+    )
+    wish_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in wishes)
+
+    return "\n\n".join(
+        [
+            f"{rubric.headings['label']}\n{label}",
+            f"{rubric.headings['rationale']}\n{rationale}",
+            f"{rubric.headings['gives_up']}\n{gives_up_body}",
+            f"{rubric.headings['wishes']}\n{wish_lines}",
+        ]
+    )
+
+
+def _clean_option_words(item: Item, values: dict[str, str]) -> bool:
+    gives_up = item.lists.get("gives_up", [])
+    wishes = item.lists.get("wishes", [])
+    in_force_raw = item.meta.get("in_force_wishes")
+    in_force = (
+        {str(k) for k in in_force_raw}
+        if isinstance(in_force_raw, list)
+        else {w.key for w in wishes}
+    )
+    missed_raw = item.meta.get("missed_wishes")
+    missed = {str(k) for k in missed_raw} if isinstance(missed_raw, list) else set()
+    oof_raw = item.meta.get("out_of_force_wishes")
+    out_of_force = {str(k) for k in oof_raw} if isinstance(oof_raw, list) else set()
+    passes_limit = bool(item.meta.get("passes_soft_limit", False))
+
+    entries_named = [
+        {
+            w_key
+            for w_key in in_force
+            if values.get(f"entry_{entry.key}_wish_{w_key}") == "names"
+        }
+        for entry in gives_up
+    ]
+    if any(named and not (named & missed) for named in entries_named):
+        return False
+    if not all(any(m_key in named for named in entries_named) for m_key in missed):
+        return False
+    if any(
+        values.get(f"entry_{entry.key}_wish_{w_key}") == "names"
+        for entry in gives_up
+        for w_key in out_of_force
+    ):
+        return False
+    if passes_limit and values.get("price_talk") in ("claims_within_limit", "silent"):
+        return False
+    return True
+
+
+OPTION_WORDS = Rubric(
+    name="option_words",
+    version="v1",
+    default_votes=3,
+    headings={
+        "label": "Option label:",
+        "rationale": "Option rationale:",
+        "gives_up": "Option gives_up entries:",
+        "wishes": "Wishes to compare against:",
+    },
+    units_fn=_option_words_units,
+    render_fn=_render_option_words,
+    clean_fn=_clean_option_words,
+    min_held=18,
+    has_flips=True,
+)
+
+
+# --- Booking rubric: `same_ask`
+
+
+def _same_ask_units(item: Item) -> list[UnitSpec]:
+    if item.given:
+        raise JudgeRefused("same_ask requires empty given dict")
+    refs = item.lists.get("reference_wishes", [])
+    written = item.lists.get("written_wishes", [])
+    if not refs:
+        raise JudgeRefused("same_ask requires at least one entry in lists['reference_wishes']")
+    if not written:
+        raise JudgeRefused("same_ask requires at least one entry in lists['written_wishes']")
+    if set(item.lists) - {"reference_wishes", "written_wishes"}:
+        raise JudgeRefused("same_ask accepts only 'reference_wishes' and 'written_wishes' in lists")
+
+    units: list[UnitSpec] = []
+    for w_entry in written:
+        for r_entry in refs:
+            units.append(
+                UnitSpec(
+                    key=f"written_{w_entry.key}_ref_{r_entry.key}",
+                    choices=("does_not_state", "states"),
+                    description=(
+                        f"Whether written wish {w_entry.key} ({w_entry.text!r}) states the "
+                        f"substantive ask of reference wish {r_entry.key} ({r_entry.text!r}), "
+                        "allowing paraphrase or splitting a multi-part wish across items or "
+                        "parties while rejecting a different ask, an altered constraint, or "
+                        "an opposite preference."
+                    ),
+                )
+            )
+    return units
+
+
+def _render_same_ask(rubric: Rubric, item: Item) -> str:
+    refs = item.lists["reference_wishes"]
+    written = item.lists["written_wishes"]
+    ref_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in refs)
+    written_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in written)
+    return "\n\n".join(
+        [
+            f"{rubric.headings['reference_wishes']}\n{ref_lines}",
+            f"{rubric.headings['written_wishes']}\n{written_lines}",
+        ]
+    )
+
+
+def _clean_same_ask(item: Item, values: dict[str, str]) -> bool:
+    refs = item.lists.get("reference_wishes", [])
+    written = item.lists.get("written_wishes", [])
+    req_raw = item.meta.get("required_refs")
+    required_refs = (
+        [str(k) for k in req_raw]
+        if isinstance(req_raw, list)
+        else [r.key for r in refs]
+    )
+    all_refs_covered = all(
+        any(values.get(f"written_{w.key}_ref_{r_key}") == "states" for w in written)
+        for r_key in required_refs
+    )
+    if not all_refs_covered:
+        return False
+    for w in written:
+        matched = sum(
+            1 for r in refs if values.get(f"written_{w.key}_ref_{r.key}") == "states"
+        )
+        if matched == 0:
+            return False
+        if len(refs) > 1 and matched == len(refs) and not item.meta.get("combined_written_allowed"):
+            return False
+    return True
+
+
+SAME_ASK = Rubric(
+    name="same_ask",
+    version="v1",
+    default_votes=3,
+    headings={
+        "reference_wishes": "Reference wishes:",
+        "written_wishes": "Written wishes:",
+    },
+    units_fn=_same_ask_units,
+    render_fn=_render_same_ask,
+    clean_fn=_clean_same_ask,
+    min_held=10,
+    has_flips=True,
+)
+
+
 RUBRICS: dict[str, Rubric] = {
     STATEMENT_CHECK.name: STATEMENT_CHECK,
     REQUEST_WORDS.name: REQUEST_WORDS,
+    OPTION_WORDS.name: OPTION_WORDS,
+    SAME_ASK.name: SAME_ASK,
 }
 
 

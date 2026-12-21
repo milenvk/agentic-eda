@@ -51,13 +51,16 @@ FareTest = Callable[[object, Fare], bool]
 class ItemTest:
     """A test of one item's chosen fare. `said` holds the words naming it in an option's
     `gives_up`, as a regular expression read with no regard to case; `parties` holds the names
-    of the parties holding the wish, none for a wish judged across the trip."""
+    of the parties holding the wish, none for a wish judged across the trip; `reference` names
+    its reference wish in force by id, or None for an earlier pick or rejection check."""
 
     name: str
     item: int
     test: FareTest = field(compare=False)
     said: str = ""
     parties: tuple[str, ...] = ()
+    reference: str | None = None
+    words: str = ""
 
     @property
     def tests(self) -> dict[int, FareTest]:
@@ -66,13 +69,15 @@ class ItemTest:
 
 @dataclass(frozen=True)
 class Wish:
-    """A wish over several items: it holds when each named item's fare passes its test. `said`
-    and `parties` are as for `ItemTest`."""
+    """A wish over several items: it holds when each named item's fare passes its test. `said`,
+    `parties` and `reference` are as for `ItemTest`."""
 
     name: str
     tests: Mapping[int, FareTest] = field(compare=False)
     said: str = ""
     parties: tuple[str, ...] = ()
+    reference: str | None = None
+    words: str = ""
 
 
 @dataclass(frozen=True)

@@ -55,6 +55,15 @@ for pair in \
     fi
 done
 
+echo "== Booking committed items check and specimen verdict reading"
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "$PWD/../../components/booking_agent/evals/items_fixture.jsonl:/items/booking.jsonl:ro" \
+    -v "${tmp_judge}:/out" \
+    tests-gate-support python -m gate_support.model_judge check /items/booking.jsonl --specimen /out/booking_specimen.jsonl
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "${tmp_judge}:/out" \
+    tests-booking-agent sh -c 'PYTHONPATH=evals python evals/judged.py --write-fixture-records /out/booking_records.jsonl && python evals/coordinator_eval.py --read /out/booking_records.jsonl --verdicts /out/booking_specimen.jsonl'
+
 echo "== Front Desk committed items check and specimen verdict reading"
 docker compose -f compose.tests.yaml run --rm -T \
     -v "$PWD/../../components/front_desk/evals/items_fixture.jsonl:/items/front_desk.jsonl:ro" \

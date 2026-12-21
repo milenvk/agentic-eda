@@ -123,8 +123,8 @@ CASE = Case(
         wish("We want a quiet hotel.", 2, of=(1, 2), by=[ANNA], strength="important"),
     ),
     checks=lambda c: [
-        ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID),
-        ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID),
+        ItemTest("Anna nonstop", 1, nonstop, NONSTOP_SAID, reference="w1"),
+        ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, reference="w2"),
         SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
     ],
     expected=scope({1}, {2}),
@@ -1536,7 +1536,7 @@ def after_proof() -> tuple[Case, dict]:
         words=WORDS,
         reference=reference,
         checks=lambda c: [
-            ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID),
+            ItemTest("a quiet hotel", 2, area_says("quiet"), QUIET_SAID, reference="w2"),
             SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
         ],
         change=Change(REQUIREMENTS, "Anna is fine with a stop.", (kept,), withdrawn=("w1",)),

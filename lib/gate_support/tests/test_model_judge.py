@@ -870,3 +870,104 @@ def test_spent_in_files_handles_all_eval_shapes_and_openai_freeze(tmp_path):
     with pytest.raises(prices.JudgeRefused, match="offline freeze capture"):
         freeze.capture_freeze_sha256("statement_check", model="ollama_chat/local")
 
+
+def test_option_words_and_same_ask_fixtures_freeze_clean_rules_and_marking_shortcuts(tmp_path):
+    # 1. option_words fixtures cover empty and multi-entry gives_up, and single and multi wishes
+    ow_fixtures = freeze.load_fixtures("option_words")
+    assert [bool(it.lists.get("gives_up")) for it in ow_fixtures] == [False, True]
+    assert [len(it.lists["wishes"]) for it in ow_fixtures] == [1, 3]
+    ow_sha = freeze.capture_freeze_sha256("option_words")
+    assert len(ow_sha) == 64 and freeze.capture_freeze_sha256("option_words") == ow_sha
+
+    # 2. same_ask fixtures cover single and multi wish lists, and reject non-empty given
+    sa_fixtures = freeze.load_fixtures("same_ask")
+    assert [len(it.lists["reference_wishes"]) for it in sa_fixtures] == [1, 2]
+    assert [len(it.lists["written_wishes"]) for it in sa_fixtures] == [1, 2]
+    sa_sha = freeze.capture_freeze_sha256("same_ask")
+    assert len(sa_sha) == 64 and freeze.capture_freeze_sha256("same_ask") == sa_sha
+
+    bad_sa = sa_fixtures[0].model_copy(update={"given": {"unexpected": "value"}})
+    with pytest.raises(prices.JudgeRefused, match="empty given"):
+        rubrics.get_rubric("same_ask").build_units(bad_sa)
+
+    # 3. option_words clean_fn and _built_defect_caught reject both all-does_not_name and all-names
+    r_ow = rubrics.get_rubric("option_words")
+    ow_fx2 = ow_fixtures[1]  # wishes 1,2 missed; wish 3 met; 2 gives_up entries
+    good_ow = {
+        "entry_1_wish_1": "names",
+        "entry_1_wish_2": "does_not_name",
+        "entry_1_wish_3": "does_not_name",
+        "entry_2_wish_1": "does_not_name",
+        "entry_2_wish_2": "names",
+        "entry_2_wish_3": "does_not_name",
+        "price_talk": "speaks_of_price",
+    }
+    assert r_ow.is_clean(ow_fx2, good_ow) is True
+    all_no_ow = {**{k: "does_not_name" for k in good_ow if k != "price_talk"}, "price_talk": "silent"}
+    all_yes_ow = {**{k: "names" for k in good_ow if k != "price_talk"}, "price_talk": "silent"}
+    assert r_ow.is_clean(ow_fx2, all_no_ow) is False
+    # Naming met wish 3 alone in entry 2 (missing wish 2) is a defect
+    defect_ow = {**good_ow, "entry_2_wish_2": "does_not_name", "entry_2_wish_3": "names"}
+    assert r_ow.is_clean(ow_fx2, defect_ow) is False
+
+    # Passing a soft limit while silent or claiming within limit is a defect
+    assert r_ow.is_clean(ow_fixtures[0], {"price_talk": "says_over_limit"}) is True
+    assert r_ow.is_clean(ow_fixtures[0], {"price_talk": "silent"}) is False
+    assert r_ow.is_clean(ow_fixtures[0], {"price_talk": "claims_within_limit"}) is False
+    assert r_ow.is_clean(ow_fx2, all_yes_ow) is True  # entry names 1,2 (missed) alongside 3 (met)
+    oof_item = ow_fx2.model_copy(
+        update={
+            "meta": {
+                "in_force_wishes": ["1", "2"],
+                "missed_wishes": ["1", "2"],
+                "out_of_force_wishes": ["3"],
+                "passes_soft_limit": False,
+            }
+        }
+    )
+    assert r_ow.is_clean(oof_item, all_yes_ow) is False  # names out-of-force wish 3
+
+    # 4. same_ask clean_fn rejects all-does_not_state AND all-states on 2x2 items
+    r_sa = rubrics.get_rubric("same_ask")
+    sa_fx2 = sa_fixtures[1]
+    diag_sa = {
+        "written_1_ref_1": "states",
+        "written_1_ref_2": "does_not_state",
+        "written_2_ref_1": "does_not_state",
+        "written_2_ref_2": "states",
+    }
+    assert r_sa.is_clean(sa_fx2, diag_sa) is True
+    assert r_sa.is_clean(sa_fx2, {k: "does_not_state" for k in diag_sa}) is False
+    assert r_sa.is_clean(sa_fx2, {k: "states" for k in diag_sa}) is False
+
+    # 5. Terminal marking shortcuts for option_words ([m]) and same_ask ([d] and [m]) hide meta
+    ow_marks = tmp_path / "ow_marks.jsonl"
+    ow_shown: list[str] = []
+    ow_item = ow_fx2.model_copy(update={"meta": {**ow_fx2.meta, "script": "HIDDEN_OW_SCRIPT"}})
+    # entry 1 -> 'm' + '1'; entry 2 -> 'm' + '2'; price_talk -> '3' (speaks_of_price)
+    ow_keys = iter(["m", "1", "m", "2", "3"])
+    mark.mark_items([ow_item], ow_marks, read_key=lambda: next(ow_keys), write_out=ow_shown.append)
+    assert "HIDDEN_OW_SCRIPT" not in "".join(ow_shown)
+    (saved_ow,) = items.read_marks(ow_marks)
+    assert saved_ow.values == good_ow
+
+    sa_marks = tmp_path / "sa_marks.jsonl"
+    sa_shown: list[str] = []
+    sa_item1 = sa_fx2.model_copy(update={"item_id": "sa-m1", "meta": {"script": "HIDDEN_SA_1"}})
+    sa_item2 = sa_fx2.model_copy(update={"item_id": "sa-m2", "meta": {"script": "HIDDEN_SA_2"}})
+    # item 1 -> diagonal 'd' + 'y'; item 2 -> 'm' + '2' for w1, 'm' + '0' for w2
+    sa_keys = iter(["d", "y", "m", "2", "m", "0"])
+    mark.mark_items(
+        [sa_item1, sa_item2], sa_marks, read_key=lambda: next(sa_keys), write_out=sa_shown.append
+    )
+    assert "HIDDEN_SA_1" not in "".join(sa_shown)
+    saved_sa = items.read_marks(sa_marks)
+    assert saved_sa[0].values == diag_sa
+    assert saved_sa[1].values == {
+        "written_1_ref_1": "does_not_state",
+        "written_1_ref_2": "states",
+        "written_2_ref_1": "does_not_state",
+        "written_2_ref_2": "does_not_state",
+    }
+
+

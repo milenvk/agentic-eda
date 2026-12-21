@@ -23,11 +23,21 @@ suites=(
 )
 
 # One suite starts a database; stop it however the run ends.
-trap 'docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
+tmp_judge="$(mktemp -d)"
+trap 'rm -rf "${tmp_judge}"; docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
 
 for suite in "${suites[@]}"; do
     echo "== ${suite}"
     docker compose -f compose.tests.yaml run --build --rm "${suite}"
 done
+
+echo "== Booking committed items check and specimen verdict reading"
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "$PWD/../../components/booking_agent/evals/items_fixture.jsonl:/items/booking.jsonl:ro" \
+    -v "${tmp_judge}:/out" \
+    tests-gate-support python -m gate_support.model_judge check /items/booking.jsonl --specimen /out/booking_specimen.jsonl
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "${tmp_judge}:/out" \
+    tests-booking-agent sh -c 'PYTHONPATH=evals python evals/judged.py --write-fixture-records /out/booking_records.jsonl && python evals/coordinator_eval.py --read /out/booking_records.jsonl --verdicts /out/booking_specimen.jsonl'
 
 echo "All chapter 3 suites passed."
