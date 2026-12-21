@@ -551,3 +551,38 @@ def test_request_words_fixtures_cover_optional_parts_and_freeze_is_deterministic
     digest = freeze.capture_freeze_sha256("request_words")
     assert len(digest) == 64
     assert freeze.capture_freeze_sha256("request_words") == digest
+
+
+def test_request_words_terminal_marking_shows_plain_english_and_supports_clean_shortcuts(tmp_path):
+    fx1, fx2 = freeze.load_fixtures("request_words")
+    fx1 = fx1.model_copy(update={"meta": {"script": "SECRET_RW_1"}})
+    fx2 = fx2.model_copy(update={"meta": {"script": "SECRET_RW_2"}})
+    marks_path = tmp_path / "rw_marks.jsonl"
+    shown: list[str] = []
+
+    # On fx1: try 'a' then 'u' (cancel shortcut), then 'a' + '\r' (confirm all-clean verbatim).
+    # On fx2 (2 wishes due): mark wish 1 as '2' (reworded), wish 2 as '1' (as_said), then 'c' + 'y'
+    # to mark all remaining in_force / structural-piece / extra_words checks clean.
+    keys = iter(["a", "u", "a", "\r", "2", "1", "c", "y"])
+    mark.mark_items(
+        [fx1, fx2],
+        marks_path,
+        read_key=lambda: next(keys),
+        write_out=shown.append,
+    )
+    screen = "".join(shown)
+    assert "SECRET_RW_1" not in screen and "SECRET_RW_2" not in screen
+    assert "TEXT TO JUDGE" in screen
+    assert "Structural pieces that belong in typed fields" not in screen
+
+    saved = items.read_marks(marks_path)
+    assert [m.item_id for m in saved] == ["rw-fx-1", "rw-fx-2"]
+    assert saved[0].values["wish_due_1"] == "as_said"
+    assert saved[0].values["piece_money"] == "absent"
+    assert saved[0].values["extra_words"] == "none"
+    assert saved[1].values["wish_due_1"] == "reworded"
+    assert saved[1].values["wish_due_2"] == "as_said"
+    assert saved[1].values["in_force_1"] == "not_restated"
+    assert saved[1].values["in_force_2"] == "not_restated"
+    assert saved[1].values["piece_rooms"] == "absent"
+    assert saved[1].values["extra_words"] == "none"
