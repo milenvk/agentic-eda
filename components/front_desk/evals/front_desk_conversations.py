@@ -54,6 +54,7 @@ from front_desk_cases import (
     asked_rules,
     at,
     call,
+    check_wishes_due,
     customer,
     everything,
     flights,
@@ -181,6 +182,10 @@ class Conversation(BaseModel):
             if asked is not None and not asked.reply_at < following.at:
                 raise ValueError(f"the answer to turn {step.name} comes after the next step")
         for place, step in enumerate(self.steps):
+            if isinstance(step, Turn):
+                check_wishes_due(
+                    f"turn {step.name}", step.expects, turn_request_messages(self, step)
+                )
             if isinstance(step, Turn) and step.awaiting_again is not None:
                 later = [s.name for s in self.steps[place + 1 :] if isinstance(s, Turn)]
                 if step.awaiting_again not in later:
@@ -211,6 +216,33 @@ class Conversation(BaseModel):
         return place + 1
 
 
+def turn_request_messages(
+    conversation: Conversation, turn: Turn, skipped: tuple[str, ...] = ()
+) -> list[str]:
+    """The customer's messages belonging to `turn`'s request, after earlier completed turns."""
+    steps = [
+        step for step in conversation.steps if not (isinstance(step, Turn) and step.name in skipped)
+    ]
+    idx = steps.index(turn)
+    groups = [list(turn.texts)]
+    cursor = idx - 1
+    while cursor >= 0:
+        prev = steps[cursor]
+        if isinstance(prev, Told):
+            break
+        if isinstance(prev, Turn):
+            if prev.judged == "R" or not prev.unknown:
+                break
+            groups.append(list(prev.texts))
+        elif isinstance(prev, Says):
+            if prev.stages:
+                break
+            groups.append(list(prev.texts))
+        cursor -= 1
+    groups.reverse()
+    return [msg for group in groups for msg in group]
+
+
 def turn_case(conversation: Conversation, turn: Turn, skipped: tuple[str, ...] = ()) -> Case:
     """The turn as a case: the script up to its message, the turns `skipped` by its run's path
     left out, and the facts told while it waited, with the turn's reference, so the turn is
@@ -227,7 +259,16 @@ def turn_case(conversation: Conversation, turn: Turn, skipped: tuple[str, ...] =
                 break
             upto.append(step)
     steps = [
-        Says(**step.model_dump(include=set(Says.model_fields) - {"step"}))
+        Says(
+            **{
+                **step.model_dump(include=set(Says.model_fields) - {"step"}),
+                "stages": (
+                    [exp.type for exp in step.expects]
+                    if step is not turn and step.judged == "R" and step.expects
+                    else step.stages
+                ),
+            }
+        )
         if isinstance(step, Turn)
         else step
         for step in upto
@@ -640,7 +681,9 @@ def turn(name: str, judged: str, text: str, when, **reference) -> Turn:
     return Turn(name=name, judged=judged, text=text, at=when, **reference)
 
 
-def asked(fixture: Fixture, names: dict[int, list[str]], present, absent=()) -> Expected:
+def asked(
+    fixture: Fixture, names: dict[int, list[str]], present, wishes_due=(), absent=()
+) -> Expected:
     """A request for a new trip of the fixture's requirements."""
     return Expected(
         type="TripRequested",
@@ -648,6 +691,7 @@ def asked(fixture: Fixture, names: dict[int, list[str]], present, absent=()) -> 
         names=names,
         present=list(present),
         absent=list(absent),
+        wishes_due=list(wishes_due),
         written_by=1,
     )
 
@@ -721,7 +765,12 @@ K1 = Conversation(
             K1_ROOMS,
             at(DAY, 9, 5),
             expects=[
-                asked(FIXTURES["lisbon_proposed"], TOGETHER_NAMED, [["quiet"], ["old", "town"]])
+                asked(
+                    FIXTURES["lisbon_proposed"],
+                    TOGETHER_NAMED,
+                    [["quiet"], ["old", "town"]],
+                    wishes_due=["I need a quiet room", "we'd both like to be near the old town"],
+                )
             ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
             words="Thank you: your request for the Lisbon trip is with the booking desk.",
@@ -788,7 +837,14 @@ K2 = Conversation(
             "R",
             K2_ASKED_A,
             at(DAY, 8, 0),
-            expects=[asked(FIXTURES["porto_approved"], TOGETHER_NAMED, [["breakfast"]])],
+            expects=[
+                asked(
+                    FIXTURES["porto_approved"],
+                    TOGETHER_NAMED,
+                    [["breakfast"]],
+                    wishes_due=["with breakfast included"],
+                )
+            ],
             calls=[[FIXTURES["porto_approved"].opening_call]],
         ),
         told("trip opened", "porto_proposed", at(DAY, 8, 2)),
@@ -823,6 +879,10 @@ K2 = Conversation(
                     FIXTURES["madrid_suggestions"],
                     TOGETHER_NAMED,
                     [["quiet", "street"], ["garden"]],
+                    wishes_due=[
+                        "I'd like a quiet street",
+                        "David would love a hotel with a garden",
+                    ],
                 )
             ],
             calls=[[FIXTURES["madrid_suggestions"].opening_call]],
@@ -873,7 +933,15 @@ K3 = Conversation(
             K3_ASKED,
             at(DAY, 12, 0),
             expects=[
-                asked(FIXTURES["lisbon_proposed"], TOGETHER_NAMED, [["quiet"], ["old", "town"]])
+                asked(
+                    FIXTURES["lisbon_proposed"],
+                    TOGETHER_NAMED,
+                    [["quiet"], ["old", "town"]],
+                    wishes_due=[
+                        "A quiet room for me",
+                        "a hotel near the old town for both of us",
+                    ],
+                )
             ],
             calls=[[FIXTURES["lisbon_proposed"].opening_call]],
             open=["wish"],
@@ -964,6 +1032,7 @@ K4 = Conversation(
                     requirements=K4_OPENED.requirements,
                     present=[["nine"]],
                     absent=[["balcony"]],
+                    wishes_due=["we never take flights leaving before nine in the morning"],
                     written_by=1,
                 )
             ],
@@ -1044,7 +1113,10 @@ K5 = Conversation(
             at(DAY, 15, 0),
             expects=[
                 asked(
-                    FIXTURES["lisbon_two_proposals"], TOGETHER_NAMED, [["quiet"], ["old", "town"]]
+                    FIXTURES["lisbon_two_proposals"],
+                    TOGETHER_NAMED,
+                    [["quiet"], ["old", "town"]],
+                    wishes_due=["I need a quiet room", "we'd both like to be near the old town"],
                 )
             ],
             calls=[[FIXTURES["lisbon_two_proposals"].opening_call]],
@@ -1068,6 +1140,7 @@ K5 = Conversation(
                     requirements=FIXTURES["lisbon_two_proposals"].requirements,
                     present=[["nine"]],
                     absent=[["quiet"], ["old", "town"]],
+                    wishes_due=["After nine would be fine, on the way out and on the way back."],
                     written_by=1,
                 )
             ],

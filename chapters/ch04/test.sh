@@ -30,7 +30,8 @@ suites=(
 
 # Four suites start the database, and one of them TripsView beside it; stop them however
 # the run ends.
-trap 'docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
+tmp_judge="$(mktemp -d)"
+trap 'rm -rf "${tmp_judge}"; docker compose -f compose.tests.yaml down --volumes --remove-orphans' EXIT
 
 for suite in "${suites[@]}"; do
     echo "== ${suite}"
@@ -53,5 +54,17 @@ for pair in \
         exit 1
     fi
 done
+
+echo "== Front Desk committed items check and specimen verdict reading"
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "$PWD/../../components/front_desk/evals/items_fixture.jsonl:/items/front_desk.jsonl:ro" \
+    -v "${tmp_judge}:/out" \
+    tests-gate-support python -m gate_support.model_judge check /items/front_desk.jsonl --specimen /out/front_desk_specimen.jsonl
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "${tmp_judge}:/out" \
+    tests-front-desk python evals/front_desk_eval.py --scripted --runs 1 --cases A2,B10 --out /out/front_desk_records.jsonl
+docker compose -f compose.tests.yaml run --rm -T \
+    -v "${tmp_judge}:/out" \
+    tests-front-desk python evals/front_desk_eval.py --read /out/front_desk_records.jsonl --verdicts /out/front_desk_specimen.jsonl
 
 echo "All chapter 4 suites passed."

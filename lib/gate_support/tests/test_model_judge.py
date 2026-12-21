@@ -537,3 +537,17 @@ def test_terminal_marking_supports_single_key_undo_and_resume_without_showing_me
     saved2 = items.read_marks(marks_path)
     assert [m.item_id for m in saved2] == ["m1", "m2"]
     assert saved2[1].values == {"claim_c1": "unmentioned", "tone": "speculative"}
+
+
+def test_request_words_fixtures_cover_optional_parts_and_freeze_is_deterministic():
+    fixture_items = freeze.load_fixtures("request_words")
+    in_force_states = [bool(it.lists.get("wishes_in_force")) for it in fixture_items]
+    due_lengths = [len(it.lists["wishes_due"]) for it in fixture_items]
+    msg_lengths = [len(it.given["messages"]) for it in fixture_items]
+    assert True in in_force_states and False in in_force_states
+    assert 1 in due_lengths and any(n > 1 for n in due_lengths)
+    assert 1 in msg_lengths and any(n > 1 for n in msg_lengths)
+
+    digest = freeze.capture_freeze_sha256("request_words")
+    assert len(digest) == 64
+    assert freeze.capture_freeze_sha256("request_words") == digest

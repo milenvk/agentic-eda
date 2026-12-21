@@ -1502,6 +1502,7 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
                     }
                 ),
                 present=[["rooftop"]],
+                wishes_due=["we'd love one with a rooftop terrace"],
                 written_by=1,
             )
         ],

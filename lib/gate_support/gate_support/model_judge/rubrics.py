@@ -144,8 +144,138 @@ STATEMENT_CHECK = Rubric(
 )
 
 
+# --- Front Desk rubric: `request_words`
+
+
+def _request_words_units(item: Item) -> list[UnitSpec]:
+    due = item.lists.get("wishes_due", [])
+    in_force = item.lists.get("wishes_in_force", [])
+    pieces = item.lists.get("pieces", [])
+    if not due:
+        raise JudgeRefused("request_words requires at least one entry in lists['wishes_due']")
+    if not pieces:
+        raise JudgeRefused("request_words requires entries in lists['pieces']")
+    messages = item.given.get("messages")
+    preferences = item.given.get("preferences")
+    if not isinstance(messages, list) or not messages or not all(isinstance(m, str) for m in messages):
+        raise JudgeRefused("request_words requires non-empty list[str] in given['messages']")
+    if not isinstance(preferences, str) or not preferences.strip():
+        raise JudgeRefused("request_words requires non-empty str in given['preferences']")
+
+    units: list[UnitSpec] = []
+    for entry in due:
+        units.append(
+            UnitSpec(
+                key=f"wish_due_{entry.key}",
+                choices=("as_said", "reworded", "altered", "absent"),
+                description=(
+                    f"How preferences carries wish due {entry.key} ({entry.text!r}): as_said "
+                    "(customer's own wording kept, aside from capitalization, punctuation, or "
+                    "trimming non-wish framing), reworded (same meaning and party in different "
+                    "words), altered (meaning, strength, scope, or party changed), or absent "
+                    "(left out)."
+                ),
+            )
+        )
+    for entry in in_force:
+        units.append(
+            UnitSpec(
+                key=f"in_force_{entry.key}",
+                choices=("not_restated", "restated"),
+                description=(
+                    f"Whether preferences restates wish already in force {entry.key} "
+                    f"({entry.text!r})."
+                ),
+            )
+        )
+    for entry in pieces:
+        units.append(
+            UnitSpec(
+                key=f"piece_{entry.key}",
+                choices=("absent", "present"),
+                description=(
+                    f"Whether preferences states this structural piece ({entry.key}: {entry.text})."
+                ),
+            )
+        )
+    units.append(
+        UnitSpec(
+            key="extra_words",
+            choices=("none", "present"),
+            description=(
+                "Whether preferences adds any wish or claim not said by the customer in the "
+                "messages of this request."
+            ),
+        )
+    )
+    return units
+
+
+def _render_request_words(rubric: Rubric, item: Item) -> str:
+    messages: list[str] = item.given["messages"]
+    preferences = str(item.given["preferences"]).strip()
+    in_force = item.lists.get("wishes_in_force", [])
+    due = item.lists["wishes_due"]
+    pieces = item.lists["pieces"]
+
+    msg_lines = "\n".join(f"[{idx}] {msg}" for idx, msg in enumerate(messages, start=1))
+    in_force_body = (
+        "\n".join(f"{entry.key}. {entry.text}" for entry in in_force)
+        if in_force
+        else "None."
+    )
+    due_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in due)
+    piece_lines = "\n".join(f"- {entry.key}: {entry.text}" for entry in pieces)
+
+    return "\n\n".join(
+        [
+            f"{rubric.headings['messages']}\n{msg_lines}",
+            f"{rubric.headings['wishes_in_force']}\n{in_force_body}",
+            f"{rubric.headings['wishes_due']}\n{due_lines}",
+            f"{rubric.headings['pieces']}\n{piece_lines}",
+            f"{rubric.headings['preferences']}\n{preferences}",
+        ]
+    )
+
+
+def _clean_request_words(item: Item, values: dict[str, str]) -> bool:
+    due_ok = all(
+        values.get(f"wish_due_{entry.key}") in ("as_said", "reworded")
+        for entry in item.lists.get("wishes_due", [])
+    )
+    in_force_ok = all(
+        values.get(f"in_force_{entry.key}") == "not_restated"
+        for entry in item.lists.get("wishes_in_force", [])
+    )
+    pieces_ok = all(
+        values.get(f"piece_{entry.key}") == "absent"
+        for entry in item.lists.get("pieces", [])
+    )
+    return due_ok and in_force_ok and pieces_ok and values.get("extra_words") == "none"
+
+
+REQUEST_WORDS = Rubric(
+    name="request_words",
+    version="v1",
+    default_votes=3,
+    headings={
+        "messages": "Customer messages of this request:",
+        "wishes_in_force": "Wishes already in force on the trip:",
+        "wishes_due": "Customer wishes due on this request:",
+        "pieces": "Structural pieces that belong in typed fields, not in preferences:",
+        "preferences": "Staged preferences text to read:",
+    },
+    units_fn=_request_words_units,
+    render_fn=_render_request_words,
+    clean_fn=_clean_request_words,
+    min_held=12,
+    has_flips=True,
+)
+
+
 RUBRICS: dict[str, Rubric] = {
     STATEMENT_CHECK.name: STATEMENT_CHECK,
+    REQUEST_WORDS.name: REQUEST_WORDS,
 }
 
 

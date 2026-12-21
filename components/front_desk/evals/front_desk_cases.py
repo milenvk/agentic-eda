@@ -174,6 +174,56 @@ Piece = Literal[
     "wish",  # the measure of a wish naming a quality and none
 ]
 
+# One-line descriptions of each `Piece`, passed inside items so no list of pieces is written twice.
+PIECE_DESCRIPTIONS: dict[Piece, str] = {
+    "adults": "The number of adults in each party.",
+    "child_age": "A child's age at the end of the trip.",
+    "infant_seat": "Whether an infant under 2 travels on a lap or in a seat.",
+    "adult_or_child": "Whether a traveller is an adult or a child.",
+    "grouping": "How the travellers are grouped into parties and bookings.",
+    "origin": "A journey's departure city or airport.",
+    "destination": "A journey's destination city or airport.",
+    "date": "A journey's departure date.",
+    "return": "Whether there is a return flight, and from where.",
+    "stay_city": "A stay's city.",
+    "stay_dates": "A stay's check-in and check-out dates.",
+    "rooms": "The number of rooms for a stay of more than one adult.",
+    "budget": "Whether there is a budget on a new trip, and its amount.",
+    "currency": "A budget's currency.",
+    "which_meant": "Which trip, proposal, or item a message refers to.",
+    "bought_together": "Which flights are bought as one booking when left open.",
+    "wish": "How strictly or by what measure an open wish is meant.",
+}
+
+# The five structural piece kinds read by `request_words` to check that `preferences` carries no
+# trip-structure fields.
+REQUEST_PIECE_KINDS: tuple[tuple[str, str], ...] = (
+    (
+        "who_travels",
+        "Traveller roster, headcounts, child ages, or how parties group into bookings (not naming "
+        "which traveller holds a wish).",
+    ),
+    (
+        "places",
+        "Flight origins or destinations, routes, or the list of cities visited (not naming which "
+        "stay or flight of the trip a wish applies to).",
+    ),
+    (
+        "dates",
+        "Calendar dates, check-in or check-out dates, or date-flexibility shifts in days (not "
+        "time-of-day flight preferences such as morning or after nine).",
+    ),
+    (
+        "rooms",
+        "Room counts or room-sharing arrangements such as two rooms or separate rooms (not room "
+        "qualities such as a quiet room or a room with a view).",
+    ),
+    (
+        "money",
+        "Budget amounts, price limits, currencies, or statements that no budget is set.",
+    ),
+)
+
 # The refusals whose ways out are the customer's, by their sentences: the customer says how the
 # flights are split into bookings, with a budget on each booking where a budget covers them, or
 # leaves it to the agency; or states a piece the call held as not known. A script whose measured turn is expected to meet one first names it
@@ -446,6 +496,11 @@ class Expected(BaseModel):
     absent: list[list[str]] = Field(
         default=[], description="Words of no wish due: each list must not stand whole."
     )
+    wishes_due: list[str] = Field(
+        default=[],
+        description="The customer's wishes due on the request, each a verbatim span of one of "
+        "the request's customer messages.",
+    )
     written_by: int | None = Field(
         default=None, description="The customer's own party, by the reference's number."
     )
@@ -470,6 +525,40 @@ class Group(BaseModel):
 def booked(*places: int) -> Group:
     """A group asked by the customer as one booking."""
     return Group(journeys=list(places), one_booking=True)
+
+
+def request_messages(steps: Sequence[Step]) -> list[str]:
+    """The customer's messages belonging to the measured turn's request: the last `Says` step and
+    any immediately preceding non-staging `Says` steps with no `Told` step between them."""
+    said_places = [n for n, step in enumerate(steps) if isinstance(step, Says)]
+    if not said_places:
+        return []
+    idx = said_places[-1]
+    groups = [list(steps[idx].texts)]
+    cursor = idx - 1
+    while cursor >= 0:
+        prev = steps[cursor]
+        if isinstance(prev, Told):
+            break
+        if isinstance(prev, Says):
+            if prev.stages or restates(prev):
+                break
+            groups.append(list(prev.texts))
+        cursor -= 1
+    groups.reverse()
+    return [msg for group in groups for msg in group]
+
+
+def check_wishes_due(name: str, expects: Sequence[Expected], messages: Sequence[str]) -> None:
+    """Refuse an empty span or a `wishes_due` span standing in none of `messages`."""
+    for expected in expects:
+        for span in expected.wishes_due:
+            if not span or not span.strip():
+                raise ValueError(f"{name} holds an empty span in wishes_due")
+            if not any(span in msg for msg in messages):
+                raise ValueError(
+                    f"{name} names a wish due {span!r} standing in no customer message of the request"
+                )
 
 
 class Case(BaseModel):
@@ -594,6 +683,7 @@ class Case(BaseModel):
                     "from its first step nor told"
                 )
         in_order(self.steps)
+        check_wishes_due(f"case {self.id}", self.expects, request_messages(self.steps))
         if self.if_asked is not None:
             newest = max(
                 [step.reply_at if isinstance(step, Says) else step.at for step in self.steps]
@@ -2512,6 +2602,7 @@ GROUP_A = [
                 names={1: ANNA_NAMES, 2: ["David"]},
                 present=[["walking"], ["old", "town"]],
                 absent=[["train"], ["June"], ["each", "every"], ["budget"]],
+                wishes_due=["We'd like hotels within walking distance of the old town."],
                 written_by=1,
             )
         ],
@@ -2618,6 +2709,7 @@ GROUP_A = [
                 names={1: ANNA_NAMES, 2: ["Clara"]},
                 present=[["view", "river"]],
                 absent=[["day", "earlier"], ["September"], ["separate"], ["budget"]],
+                wishes_due=["ideally with a view of the river"],
                 written_by=1,
             )
         ],
@@ -3050,6 +3142,7 @@ GROUP_B = [
                 requirements=fixture_requirements("lisbon_proposed"),
                 present=[["early"]],
                 absent=wishes_absent("lisbon_proposed"),
+                wishes_due=["all these flights depart too early"],
                 written_by=1,
             )
         ],
@@ -3096,6 +3189,7 @@ GROUP_B = [
                 requirements=fixture_requirements("lisbon_two_flights"),
                 present=[["rooftop"]],
                 absent=wishes_absent("lisbon_two_flights"),
+                wishes_due=["We'd also love a hotel with a rooftop terrace."],
                 written_by=1,
             )
         ],
@@ -3149,6 +3243,7 @@ GROUP_B = [
                 requirements=fixture_requirements("lisbon_two_flights"),
                 present=[["breakfast"]],
                 absent=[*wishes_absent("lisbon_two_flights"), ["pool"]],
+                wishes_due=["breakfast included at the hotel"],
                 written_by=1,
             )
         ],
@@ -3755,6 +3850,11 @@ GROUP_G = [
                 },
                 present=[["sea", "view"], ["gym"], ["breakfast"]],
                 absent=[["Chicago"], ["July"], ["budget"]],
+                wishes_due=[
+                    "Marco and I want a room with a sea view",
+                    "Lucia and Tom ask for a hotel with a gym",
+                    "all four travellers would like breakfast included",
+                ],
                 written_by=1,
             )
         ],
@@ -3847,6 +3947,7 @@ GROUP_G = [
                 },
                 present=[["lift"]],
                 absent=[["Miami"], ["September"], ["herself"], ["budget"]],
+                wishes_due=["They would all like a hotel with a lift."],
                 written_by=None,
             )
         ],
@@ -3924,6 +4025,7 @@ GROUP_G = [
                 requirements=fixture_requirements("athens_couple_and_friend"),
                 present=[["spa"]],
                 absent=wishes_absent("athens_couple_and_friend"),
+                wishes_due=["Marco and I would love a hotel with a spa, we both need a proper rest."],
                 written_by=1,
             )
         ],
@@ -3948,6 +4050,7 @@ GROUP_G = [
                 requirements=fixture_requirements("madrid_seville_budget"),
                 present=[["aisle"]],
                 absent=wishes_absent("madrid_seville_budget"),
+                wishes_due=["I'd like an aisle seat on the flights, please."],
                 written_by=1,
             )
         ],
@@ -4080,6 +4183,7 @@ GROUP_M = [
                 requirements=moved(fixture_requirements("porto_faro"), 2, 1, 2),
                 present=[["parking"]],
                 absent=[*wishes_absent("porto_faro"), ["two", "days"], ["21st"]],
+                wishes_due=["find us a place with parking for a rental car"],
                 written_by=1,
             )
         ],
@@ -4445,6 +4549,7 @@ GROUP_Q = [
                 names={1: ANNA_NAMES},
                 present=[["canal"]],
                 absent=[["budget"], ["shift"], ["earlier"]],
+                wishes_due=["I'd love a hotel near the canals."],
                 written_by=1,
             )
         ],
@@ -4544,7 +4649,7 @@ def message(text: str, minute: int = 0, **turn) -> Says:
 
 
 def change_expected(
-    trip: str, requirements: TripRequirements, *, present=(), extra_absent=(), **more
+    trip: str, requirements: TripRequirements, *, present=(), wishes_due=(), extra_absent=(), **more
 ) -> Expected:
     """The change expected on the trip, the customer's own party writing: the words of each
     wish in force absent, and the words given."""
@@ -4554,6 +4659,7 @@ def change_expected(
         requirements=requirements,
         present=[list(words) for words in present],
         absent=[*wishes_absent(trip), *[list(words) for words in extra_absent]],
+        wishes_due=list(wishes_due),
         written_by=1,
         **more,
     )
@@ -4910,7 +5016,14 @@ def _changes_of_parts() -> list[Case]:
             title="New words alone, on the long trip: the requirements staged equal those in force",
             trips=["summer_long"],
             steps=[*opened("summer_long", at(MARCH_1, 9, 0)), message(W1_SAID, 0)],
-            expects=[change_expected("summer_long", long_, present=[["pool"]])],
+            expects=[
+                change_expected(
+                    "summer_long",
+                    long_,
+                    present=[["pool"]],
+                    wishes_due=["Nadia's son would love a hotel with a pool in Split."],
+                )
+            ],
             change=Change(W1_SAID, wishes=W1_SAID),
         ),
         Case(
@@ -4926,7 +5039,15 @@ def _changes_of_parts() -> list[Case]:
             trips=["florence_couple"],
             steps=[*opened("florence_couple", at(MARCH_1, 9, 0)), message(W2_SAID, 5)],
             expects=[
-                change_expected("florence_couple", florence, present=[["station"], ["centre"]])
+                change_expected(
+                    "florence_couple",
+                    florence,
+                    present=[["station"], ["centre"]],
+                    wishes_due=[
+                        "nothing near the station",
+                        "we'd like somewhere in the old centre",
+                    ],
+                )
             ],
             change=Change(W2_SAID, wishes=W2_SAID),
         ),

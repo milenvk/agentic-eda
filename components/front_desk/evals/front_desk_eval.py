@@ -177,6 +177,7 @@ from pathlib import Path
 from typing import Literal, get_args
 
 import checks
+import judged as model_judged
 import litellm
 import uvicorn
 from agentic_eda import connect, eda
@@ -2694,7 +2695,11 @@ def summary(records: list[dict]) -> str:
         held(read(record, "counts"), COUNT_KEYS)
     read_as = thresholds(records).said
     if conversations and not cases:
-        return "\n".join([conversations_summary(conversations), "", read_as])
+        conv_lines = [
+            conversations_summary(conversations),
+            *model_judged.as_said_lines(conversations),
+        ]
+        return "\n".join([*conv_lines, "", read_as])
     lines = [*earlier_lines(cases, "runs"), *case_table(cases)]
     records = cases
     for key, (threshold, of) in checks.THRESHOLDS.items():
@@ -2779,6 +2784,7 @@ def summary(records: list[dict]) -> str:
         if read(r, "own_word_in_preferences") is not None
     ]
     lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
+    lines += model_judged.as_said_lines(records)
     lines.append(
         f"Where the choice is to end: {sum(read(r, 'ended_as') == 'none' for r in records)} runs "
         f"with none held after the turn, "
@@ -3293,6 +3299,33 @@ async def right_answer(case: Case) -> bool:
     return checks.is_right(checks.right_run(record))
 
 
+# Cases exercised to generate the committed `items_fixture.jsonl` (one new trip, one change).
+FIXTURE_CASES: tuple[str, ...] = ("A2", "B10")
+
+
+def items_path_of(out: Path) -> Path:
+    """Companion items JSONL path written beside a records JSONL file."""
+    return out.with_name(f"{out.stem}.items.jsonl")
+
+
+def all_scripts_by_id() -> dict[str, Case | Conversation]:
+    """Every known case and conversation keyed by its id."""
+    return {script.id: script for script in (*CASES, *CONVERSATIONS)}
+
+
+async def generate_fixture_items() -> list[dict]:
+    """Generate the dry-run `request_words` items committed in `items_fixture.jsonl`."""
+    scripts_map = all_scripts_by_id()
+    records = [
+        await run_case(scripts_map[cid], run=1, label="scripted", dry=True)  # type: ignore[arg-type]
+        for cid in FIXTURE_CASES
+    ]
+    built, changed = model_judged.items_of_records(records, scripts_map, shortcut=False)
+    if changed:
+        raise ValueError(f"fixture scripts changed unexpectedly: {changed}")
+    return built
+
+
 def chosen(words: str, scripts: Sequence[Script]) -> list[Script]:
     """The scripts named by ids or by groups, separated by commas; every script where none is."""
     named = [word.strip() for word in words.split(",") if word.strip()]
@@ -3358,22 +3391,85 @@ async def main(argv: list[str]) -> int:
         help="a file of records: its summary and its thresholds read, runs nothing",
     )
     parser.add_argument(
+        "--verdicts",
+        type=Path,
+        help="a file of model-judge verdicts joined onto --read, runs nothing",
+    )
+    parser.add_argument(
+        "--items-of",
+        type=Path,
+        help="a file of records: write the model-judge items due for it, runs nothing",
+    )
+    parser.add_argument(
+        "--no-shortcut",
+        action="store_true",
+        help="with --items-of, also emit items where preferences equal the reference call's string",
+    )
+    parser.add_argument(
         "--prices", action="store_true", help="the table of prices as canonical JSON, runs nothing"
     )
     arguments = parser.parse_args(argv)
     if arguments.prices:
         print(prices_json())
         return 0
+    if arguments.items_of:
+        try:
+            records = read_in(arguments.items_of)
+            built, changed = model_judged.items_of_records(
+                records, all_scripts_by_id(), shortcut=not arguments.no_shortcut
+            )
+            items_out = arguments.out or items_path_of(arguments.items_of)
+            items_out.parent.mkdir(parents=True, exist_ok=True)
+            items_out.write_text(
+                "".join(model_judged.canonical_json(it) + "\n" for it in built),
+                encoding="utf-8",
+            )
+        except (Refused, ValueError, KeyError) as refused:
+            print(f"refused: {refused}", file=sys.stderr)
+            return 2
+        if changed:
+            print(f"changed scripts skipped ({len(changed)}): {', '.join(changed)}")
+        print(f"wrote {len(built)} items to {items_out}")
+        return 0
+    if arguments.verdicts and not arguments.read:
+        print("refused: --verdicts requires --read", file=sys.stderr)
+        return 2
     if arguments.read:
         try:
             records = read_in(arguments.read)
-            shown = summary(records)
+            verdict_issue = None
+            changed_on_read: list[str] = []
+            if arguments.verdicts:
+                by_sha, verdict_rows = model_judged.read_verdicts_map(arguments.verdicts)
+                records, changed_on_read = model_judged.join_verdicts(
+                    records, all_scripts_by_id(), by_sha
+                )
+                verdict_issue = model_judged.verdicts_issue_for_counted(verdict_rows)
+            shown = summary(records) if records else "No records read."
         except (Refused, ValueError, KeyError) as refused:
             print(f"refused: {refused}", file=sys.stderr)
             return 2
         print(f"\nrecords in {arguments.read}\n")
+        if changed_on_read:
+            print(
+                f"Changed scripts skipped and not read ({len(changed_on_read)}): "
+                f"{', '.join(changed_on_read)}.\n"
+            )
+        if not records:
+            print(shown)
+            return 0
+        verdict_state = thresholds(records)
+        is_counted_whole = (
+            not read(records[0], "development")
+            and read(records[0], "commit") is not None
+            and verdict_state.state != "not read"
+        )
+        if verdict_issue and is_counted_whole:
+            print(shown)
+            print(f"Thresholds refused: {verdict_issue}")
+            return 7
         print(shown)
-        return thresholds(records).exit
+        return verdict_state.exit
     if arguments.summary_of:
         try:
             across = [r for path in arguments.summary_of for r in read_in(path)]
@@ -3421,6 +3517,11 @@ async def main(argv: list[str]) -> int:
     except Unmeasured as unmeasured:
         print(f"a request reported no usage: {unmeasured}", file=sys.stderr)
         return 5
+    built_items, _ = model_judged.items_of_records(records, all_scripts_by_id(), shortcut=True)
+    items_path_of(out).write_text(
+        "".join(model_judged.canonical_json(it) + "\n" for it in built_items),
+        encoding="utf-8",
+    )
     print(f"\n{label}, records in {out}\n")
     print(summary(records))
     return thresholds(records).exit
