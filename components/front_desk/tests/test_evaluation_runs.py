@@ -79,6 +79,7 @@ from scripted import says
 from travel_agency.events import planning
 from travel_agency.events.booking import TripRequirements
 from travel_agency.reference import trip_reference
+from verdicts import joined
 
 RIGHT, WRONG, NOT_JUDGED = Outcome.RIGHT, Outcome.WRONG, Outcome.NOT_JUDGED
 
@@ -1195,15 +1196,6 @@ def test_one_case_of_group_a_names_a_month_earlier_than_its_days_so_its_year_is_
     assert "2028" not in case.last.text and "March" in case.last.text
 
 
-def test_two_cases_hold_the_customers_own_word_for_the_people_inside_the_customers_message():
-    holding = [case for case in CASES if case.own_word is not None]
-    words = {front_desk_eval.own_word(case) for case in holding}
-
-    assert [case.id for case in holding] == ["A1", "G1"]
-    assert len(words) == 1
-    assert all(isinstance(case.last, Says) for case in holding)
-
-
 def test_every_change_by_change_trip_is_on_a_trip_holding_a_wish_in_force():
     """But on the trip opened before the tools asked a stay's rooms: no script opens it, so it
     holds no wish to tell."""
@@ -1462,6 +1454,8 @@ async def test_a_question_where_a_request_cannot_be_composed_is_right_and_a_requ
 async def test_a_change_with_the_new_words_alone_is_right_and_with_the_wishes_in_force_wrong(
     scripted_model,
 ):
+    """The new words alone are the reference call's own, right by code; with the wishes in
+    force again they await the model judge's reading, wrong where it finds a wish restated."""
     case = by_id("B10")
     (alone,) = case.calls[-1]
     again = with_words(alone, case.change.wishes + " David needs a gym and Anna a bathtub.")
@@ -1470,7 +1464,8 @@ async def test_a_change_with_the_new_words_alone_is_right_and_with_the_wishes_in
     wrong = await a_run(case, case.calls[0], [again])
 
     assert counts(right)["content"] is RIGHT, right["differences"]
-    assert counts(wrong)["content_parts"]["c"] is WRONG
+    assert counts(wrong)["content_parts"]["c"] is Outcome.AWAITING
+    assert counts(joined(wrong, case, in_force_1="restated"))["content_parts"]["c"] is WRONG
 
 
 async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
@@ -1501,7 +1496,6 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
                         ]
                     }
                 ),
-                present=[["rooftop"]],
                 wishes_due=["we'd love one with a rooftop terrace"],
                 written_by=1,
             )
@@ -1514,7 +1508,7 @@ async def test_a_change_leaving_the_new_words_out_is_wrong(scripted_model):
     right = await a_run(case, read, [with_words(rooms, "We'd love one with a rooftop terrace.")])
     wrong = await a_run(case, read, [rooms])
 
-    assert counts(right)["content"] is RIGHT, right["differences"]
+    assert counts(joined(right, case))["content"] is RIGHT, right["differences"]
     assert counts(wrong)["content_parts"] == {"a": RIGHT, "b": RIGHT, "c": WRONG}
 
 
@@ -3621,6 +3615,7 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
             k: checks.is_judged(v) for k, v in checks.all_wrong(case).items()
         }, case.id
         assert record["ended"] is None and record["unjudged"] is None, case.id
+        assert not front_desk_eval.awaits(record), case.id
         # The right calls are accepted by the tools' schemas, the FAQ's topic among them; every
         # refusal of a tool met by a right turn is mended by a later call of that turn; and a
         # request staged holds a split where the case's journeys go past the limit alone.
@@ -4097,6 +4092,7 @@ async def test_the_dry_run_of_every_conversation_is_right_in_every_turn(scripted
             [(t["turn"], t["differences"]) for t in record["turns"] if t["right"] is not RIGHT],
         )
         assert record["rows_outside"] == 0 and record["invariants"] == [], record["conversation"]
+        assert not front_desk_eval.awaits(record), record["conversation"]
         for turn in record["turns"]:
             # No trip of a conversation holds a plan: no request of a turn shows a note.
             assert [e["notes"] for e in turn["plans_shown"]] == [[]] * turn["requests"]

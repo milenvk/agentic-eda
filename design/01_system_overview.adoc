@@ -29,7 +29,10 @@ decisions:
   book names a standard only where it explains a design choice. See "Realism kept as
   texture" below.
 * **Realism split:** agents only where non-deterministic reasoning is genuinely needed;
-  deterministic work is done by deterministic code and simulated vendor services.
+  deterministic work is done by deterministic code and simulated vendor services. The
+  evaluations score by the same split: code decides each count where it can, and a model judge
+  reads an LLM's words only where code cannot (`04_implementation_design.adoc`, the model
+  judge).
 * **Front door:** every entry into the *system* is a published event. Four channel components
   in Customer Relations terminate external transports without LLM dependencies: `ChatChannel`
   (ch 4, Web Chat), `WebPortal` (ch 5, self-service trip pages publishing

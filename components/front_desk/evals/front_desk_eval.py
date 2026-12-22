@@ -1,4 +1,5 @@
-"""The Front Desk's evaluation: a script a run, through the shipped path, judged by code.
+"""The Front Desk's evaluation: a script a run, through the shipped path, judged by code, and the
+customer's words in a request read by the model judge's verdicts where code cannot decide them.
 
 A run plays a script (`front_desk_cases.py`, `front_desk_conversations.py`) through the handler
 as `app.py` attaches it, on the in-memory broker and stores. Each message of the customer is
@@ -606,10 +607,6 @@ def measured_in(script: Script, step: Says) -> bool:
     if isinstance(script, Conversation):
         return isinstance(step, Turn)
     return step is script.last
-
-
-def own_word(case: Case) -> str:
-    return checks.word_of(case)
 
 
 # --- a script refused
@@ -1627,7 +1624,6 @@ def turn_record(
             "writer_left_out": None,
             "words_outside": None,
             "written_by_customer": None,
-            "own_word_in_preferences": None,
             "tally": checks.tally_not_read(case.unknown),
         }
     ended = ended_of(played.ran, failed)
@@ -1655,7 +1651,6 @@ def turn_record(
         "writer_left_out": verdict["writer_left_out"],
         "words_outside": verdict["words_outside"],
         "written_by_customer": verdict["written_by_customer"],
-        "own_word_in_preferences": verdict["own_word_in_preferences"],
         "tally": verdict["tally"],
         "staged": staged,
         "stages": played.stages,
@@ -2385,7 +2380,6 @@ RUN_KEYS = (
     "unoffered_calls",
     "words_outside",
     "written_by_customer",
-    "own_word_in_preferences",
     "tally",
     "invariants",
 )
@@ -2782,12 +2776,6 @@ def summary(records: list[dict], *, threshold_issue: str | None = None) -> str:
         f"Requests with words outside the party cases naming the customer's party: "
         f"{sum(named)} of {len(named)}."
     )
-    found = [
-        f"{read(r, 'case')} run {read(r, 'run')}: {read(r, 'own_word_in_preferences')}"
-        for r in records
-        if read(r, "own_word_in_preferences") is not None
-    ]
-    lines.append(f"The customer's own word standing in preferences: {'; '.join(found) or 'none'}.")
     lines += model_judged.as_said_lines(records)
     lines.append(
         f"Where the choice is to end: {sum(read(r, 'ended_as') == 'none' for r in records)} runs "
@@ -3268,12 +3256,14 @@ def thresholds(records: list[dict]) -> Thresholds:
 
 def awaits(record: dict) -> bool:
     """Whether a run holds a count awaiting a reading: a case's run, or a turn of a
-    conversation's."""
+    conversation's. A turn ended, not judged or staging early awaits none, as no item of the
+    model judge is built for it."""
     turns = read(record, "turns") if kind_of(record) == "conversation" else [record]
     return any(
         count(turn, key) is checks.Outcome.AWAITING
         or (turn.get("counts", {}).get("content_parts") or {}).get("c") is checks.Outcome.AWAITING
         for turn in turns
+        if not (turn.get("ended") or turn.get("unjudged") or turn.get("staged_early"))
         for key in checks.COUNTS
     )
 

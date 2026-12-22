@@ -230,6 +230,19 @@ async def test_records_of_the_earlier_shape_read_to_the_same_counts_and_say_so(s
     ]
 
 
+async def test_a_record_holding_the_report_of_the_customers_own_word_reads_as_one_without_it(
+    scripted_model,
+):
+    """Records of the earlier rounds hold `own_word_in_preferences`, a report no reader takes
+    now: such a record loads, and the summary reads it as the same record without the key."""
+    records = [await a_record(case_id) for case_id in ("A1", "B7")]
+    earlier = [earlier_shape(r) for r in records]
+    holding = [{**r, "own_word_in_preferences": r["case"] == "A1" or None} for r in earlier]
+
+    assert [checks.loaded(r)["counts"] for r in holding] == [r["counts"] for r in records]
+    assert front_desk_eval.summary(holding) == front_desk_eval.summary(earlier)
+
+
 async def test_a_file_of_the_earlier_shape_is_read_by_the_reading_command_never_resumed(
     scripted_model, tmp_path, capsys
 ):

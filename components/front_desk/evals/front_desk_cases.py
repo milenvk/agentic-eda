@@ -60,12 +60,13 @@ having staged nothing, and the request staged on it is judged.
 
 A reference of a request names its parties and items by its own numbers. A party or an item of
 the trip keeps its number. A party new with the request lists the names accepted for it; an item
-new with the request is paired by its content. The customer's words about wishes are lists of
-words: each list in `present` must stand in the request's `preferences`, and no list in `absent`
-may stand there whole. `calls` are the tool calls of a right last turn, for the dry run on the
-scripted model alone: no paid run reads them. A case expecting a change states it once, as the
-parts operated on (`change`), and its right calls are generated from it and from the trip in
-force (`right_calls`, `change_calls.py`): the trip read, then one call of `change_trip`. A case
+new with the request is paired by its content. The customer's wishes due on the request
+(`wishes_due`) are spans of the request's customer messages, each refused at import where it
+stands in none of them: the model judge reads `preferences` against them where code cannot
+decide (`checks.words_read`). `calls` are the tool calls of a right last turn, for the dry run
+on the scripted model alone: no paid run reads them. A case expecting a change states it once,
+as the parts operated on (`change`), and its right calls are generated from it and from the trip
+in force (`right_calls`, `change_calls.py`): the trip read, then one call of `change_trip`. A case
 mending a call refused by the tools states its calls whole, each generated the same way
 (`mended`). A trip changed by the booking desk during the measured turn is named at its later
 revision (`served_later`), and the runner serves it from the turn's second read of the trip on.
@@ -75,7 +76,6 @@ code named by its kind (the blind probes are written so), becomes a script by `s
 the fields of its messages alone.
 """
 
-import re
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
@@ -490,12 +490,6 @@ class Expected(BaseModel):
     names: dict[int, list[str]] = Field(
         default={}, description="For each party new with the request, the names accepted for it."
     )
-    present: list[list[str]] = Field(
-        default=[], description="The customer's wishes due on the request, each as its words."
-    )
-    absent: list[list[str]] = Field(
-        default=[], description="Words of no wish due: each list must not stand whole."
-    )
     wishes_due: list[str] = Field(
         default=[],
         description="The customer's wishes due on the request, each a verbatim span of one of "
@@ -507,7 +501,11 @@ class Expected(BaseModel):
     withdrawn_wishes: list[str] = []
     proposal: int | None = None
     rank: int | None = None
-    origin: list[str] = Field(default=[], description="Words of an origin, any one of them.")
+    origin: list[str] = Field(
+        default=[],
+        description="The names accepted for an origin, any one of them, compared trimmed and "
+        "with no regard to case.",
+    )
     budget_usd: int | None = None
 
 
@@ -587,11 +585,6 @@ class Case(BaseModel):
         "under a record of this turn.",
     )
     party_case: bool = False
-    own_word: int | None = Field(
-        default=None,
-        description="The place, counted from 1, of the customer's own word for the people of "
-        "the trip among the words of the last message.",
-    )
     unknown: list[Piece] = Field(
         default=[],
         description="The pieces of a request left unknown by the script's words: a script "
@@ -734,7 +727,6 @@ class Fixture:
     accepted: tuple[int, int] | None = None  # the proposal and the rank accepted
     opening: str = ""  # the customer's words opening the trip, for a case to quote
     wishes_said: str = ""  # the words about wishes of the opening, as said, for its call
-    marks: tuple[tuple[str, ...], ...] = ()  # words telling each wish in force apart
     plans: tuple[dict, ...] = ()  # the plan recorded last for each item, as `TripsView` returns it
     bought_together: tuple[Group, ...] = ()  # its opening call's groups (`trip_call`)
     # Opened before the tools refused a stay of several adults stating no rooms: no call of the
@@ -1248,7 +1240,6 @@ def _lisbon_proposed() -> Fixture:
             wish("w2", "a hotel near the old town", ANNA_ALONE, (2,)),
         ),
         proposals=(Proposed(1, 1, options),),
-        marks=(("quiet",), ("old", "town")),
         opening="Hi, I'm planning a week in Lisbon with my friend David, 10 to 17 May, flying "
         "together from Boston. Please keep us on one booking, but with two separate rooms. I "
         "need a quiet room, and we'd both like a hotel near the old town. Our budget is about "
@@ -1311,7 +1302,6 @@ def _lisbon_two_proposals() -> Fixture:
         ),
         revision=2,
         proposals=(Proposed(1, 1, first), Proposed(2, 2, second)),
-        marks=(("quiet",), ("old", "town"), ("nine",), ("9",)),
         opening="Hello! Lisbon for David and me, 24 to 31 May, flying from Boston. We're going "
         "as one group and would like two rooms. I need a quiet room, and we'd both like a hotel "
         "near the old town. We have no spending cap in mind.",
@@ -1375,7 +1365,6 @@ def _madrid_suggestions() -> Fixture:
             wish("w2", "a hotel with a garden", ANNA_ALONE, (2,)),
         ),
         proposals=(Proposed(1, 1, options, suggestions),),
-        marks=(("quiet", "street"), ("garden",)),
         opening="Hello! Madrid for my friend David and me, 2 to 9 June, from Boston, booked "
         "together but in two rooms. I'd like a quiet street, and David would love a hotel with "
         "a garden. No budget for this one.",
@@ -1421,7 +1410,6 @@ def _porto_approved() -> Fixture:
         wishes=(wish("w1", "breakfast included", ANNA_ALONE, (2,)),),
         proposals=(Proposed(1, 1, options),),
         accepted=(1, 1),
-        marks=(("breakfast",),),
         opening="Hi! A trip to Porto for David and me, 14 to 21 June, from Boston, with "
         "breakfast included at the hotel. Put us both under one booking, with a room for each "
         "of us, and there's no budget to keep to.",
@@ -1444,7 +1432,6 @@ def _lisbon_planning() -> Fixture:
         status="planning",
         requirements=requirements,
         wishes=(wish("w1", "a room with a balcony", (ANNA,), (2,)),),
-        marks=(("balcony",),),
         opening="Hello, David and I fly from Boston to Lisbon on 10 May and back on 20 May. We "
         "stay with friends the first two nights, so we need a hotel from 12 to 19 May. Please "
         "set us up separately: we pay our own shares and may change plans independently, each "
@@ -1477,7 +1464,6 @@ def _madrid_lisbon() -> Fixture:
             wish("w1", "a late check-out", (ANNA,), (2,)),
             wish("w2", "a hotel with a pool", (DAVID,), (2,)),
         ),
-        marks=(("late", "check"), ("pool",)),
         opening="Hi! David and I fly Boston to Madrid on 3 June, on to Lisbon on 7 June, and "
         "home from Lisbon on 10 June. We book independently of each other, one room apiece. "
         "For now just a hotel in Madrid, 3 to 7 June. I'd like a late check-out, and David "
@@ -1502,7 +1488,6 @@ def _barcelona_stays_budget() -> Fixture:
         status="planning",
         requirements=requirements,
         wishes=(wish("w1", "seats together on the flights", ANNA_ALONE, (1,)),),
-        marks=(("together",),),
         opening="Hi, Barcelona for David and me, 20 to 27 June, from Boston. We're a couple on "
         "one booking, sharing one room. We'd like seats together on the flights, and we'd "
         "like to keep the hotel under 1,400 dollars.",
@@ -1530,7 +1515,6 @@ def _lisbon_two_flights() -> Fixture:
             wish("w2", "a hotel close to the river", BOTH, (3,)),
             wish("w3", "a bathtub", (ANNA,), (3,)),
         ),
-        marks=(("gym",), ("river",), ("bathtub",)),
         opening="Hello! I fly from Boston and my friend David from London; we meet in Lisbon on "
         "24 May and both fly home on 31 May. One hotel for both of us, close to the river. "
         "David needs a gym in the hotel and I'd love a bathtub. David and I won't share a room, "
@@ -1555,7 +1539,6 @@ def _madrid_seville_budget() -> Fixture:
         status="planning",
         requirements=requirements,
         wishes=(wish("w1", "a hotel with air conditioning", BOTH, (2, 3)),),
-        marks=(("condition",),),
         opening="Hi! David and I fly Boston to Madrid on 5 June and home from Seville on 12 "
         "June: a hotel in Madrid from 5 to 8 June and one in Seville from 8 to 12 June. We keep "
         "our trips on separate bookings and pay for ourselves, so separate rooms in both "
@@ -1580,7 +1563,6 @@ def _athens_couple_and_friend() -> Fixture:
         status="planning",
         requirements=requirements,
         wishes=(wish("w1", "a sea view", (DAVID,), (2,)),),
-        marks=(("sea", "view"),),
         opening="Hello! My husband Marco and I are going to Athens with our friend David, 1 to "
         "8 July, all flying from Boston. Marco and I share one booking and one room; David "
         "books for himself, with a room of his own. David asks for a sea view. We haven't set "
@@ -1605,7 +1587,6 @@ def _porto_faro() -> Fixture:
         status="planning",
         requirements=requirements,
         wishes=(wish("w1", "a hotel near the river", ANNA_ALONE, (2,)),),
-        marks=(("river",),),
         opening="Hi! David and I fly Boston to Porto on 12 July and home from Faro on 19 July. "
         "We're together on one booking and happy in one room. A hotel in Porto from 12 to 16 "
         "July, near the river, please. No budget needed. We'll sort out the rest later.",
@@ -1647,7 +1628,6 @@ def _krakow_siblings() -> Fixture:
         ),
         wishes=(wish("w1", "a hotel in the old town", (1,), (2,)),),
         wishes_said="A hotel in the old town would be lovely.",
-        marks=(("old", "town"),),
         opening="Hi! My brother Oskar and I fly from Boston to Krakow on 6 July and back on 13 "
         "July, with a hotel in Krakow for the week. We each pay for ourselves, so separate "
         "bookings and a room each. A hotel in the old town would be lovely. No budget.",
@@ -1670,7 +1650,6 @@ def _vienna_family() -> Fixture:
         ),
         wishes=(wish("w1", "connecting rooms", (1,), (2,)),),
         wishes_said="Connecting rooms if possible.",
-        marks=(("connecting",),),
         opening="Hello! My husband and I are taking our boys, 10 and 7, from Boston to Vienna on "
         "2 August, back on 9 August, with a hotel in Vienna for the week. We're one family on "
         "one booking and need two rooms. Connecting rooms if possible. We'd like to stay around "
@@ -1695,7 +1674,6 @@ def _rome_baby() -> Fixture:
         requirements=requirements.model_copy(update={"parties": [family]}),
         wishes=(wish("w1", "a cot in the room", (1,), (2,)),),
         wishes_said="We'll need a cot in the room.",
-        marks=(("cot",),),
         opening="Hi! My husband and I are flying from Boston to Rome on 10 September with our "
         "baby girl on my lap, back on 17 September, and need a hotel in Rome for the week. One "
         "booking, one room. We'll need a cot in the room. No budget.",
@@ -1718,7 +1696,6 @@ def _budapest_friends() -> Fixture:
         ),
         wishes=(wish("w1", "a quiet hotel", (1,), (3,)),),
         wishes_said="We'd like a quiet hotel.",
-        marks=(("quiet",),),
         opening="Hi! My husband and I fly Boston to Budapest on 3 September and back on 10 "
         "September; our friend David flies from Chicago on the same days. David books "
         "separately from us. We need a hotel in Budapest for the week for the two of us, one "
@@ -1744,7 +1721,6 @@ def _florence_couple() -> Fixture:
             wish("w2", "a hotel with a garden", (1,), (2,)),
         ),
         wishes_said="We'd like aisle seats and a hotel with a garden.",
-        marks=(("aisle",), ("garden",)),
         opening="Hello! My husband and I fly from Boston to Florence on 1 October and home on 8 "
         "October, with a hotel in Florence for the week. One booking, one room. We'd like "
         "aisle seats and a hotel with a garden. No budget.",
@@ -1767,7 +1743,6 @@ def _seville_solo() -> Fixture:
         ),
         wishes=(wish("w1", "a hotel within walking distance of the cathedral", (1,), (2,)),),
         wishes_said="A hotel within walking distance of the cathedral, please.",
-        marks=(("cathedral",),),
         opening="Hi! Just me: Boston to Seville on 15 May, back on 20 May, and a hotel in "
         "Seville for those nights. A hotel within walking distance of the cathedral, please, "
         "and the hotel must stay under 900 dollars.",
@@ -1811,7 +1786,6 @@ def _summer_long() -> Fixture:
         wishes_said="My husband and I want window seats; Nadia would like a hotel near the "
         "opera in Vienna; we'd all love a sea view in Split, and Nadia asks for quiet rooms "
         "everywhere.",
-        marks=(("window",), ("opera",), ("sea", "view"), ("quiet",)),
         opening="Hello! A big summer trip: my husband and I, and my friend Nadia with her son, "
         "who is 8. We all fly together from Boston to Vienna on 3 June, Vienna to Split on 7 "
         "June, then drive down and fly Dubrovnik to Munich on 12 June and Munich home to Boston "
@@ -1841,7 +1815,6 @@ def _nice_shared() -> Fixture:
         ),
         wishes=(wish("w1", "a balcony", (2,), (3,)),),
         wishes_said="David would like a balcony.",
-        marks=(("balcony",),),
         opening="Hi! I fly from Boston to Nice on 20 July and back on 27 July. My friend David "
         "flies from New York on 22 July and home on 27 July, and joins me at the hotel in Nice "
         "from the 22nd. We book separately, a room each. David would like a balcony. No budget.",
@@ -1864,7 +1837,6 @@ def _munich_autumn() -> Fixture:
         ),
         wishes=(wish("w1", "a hotel near the English Garden", (1,), (2,)),),
         wishes_said="A hotel near the English Garden, please.",
-        marks=(("english", "garden"),),
         opening="Hello! My husband and I fly from Boston to Munich on 2 October and back on 9 "
         "October, with a hotel in Munich for the week. One booking, one room. A hotel near the "
         "English Garden, please. We'd like to keep it all around 3,000 dollars.",
@@ -1886,7 +1858,6 @@ def _dublin_couple() -> Fixture:
         ),
         wishes=(wish("w1", "a hotel with a bar", (1,), (2,)),),
         wishes_said="A hotel with a bar would be nice.",
-        marks=(("bar",),),
         opening="Hi! My husband and I fly Boston to Dublin on 20 August and back on 27 August, "
         "with a hotel in Dublin for the week. One booking, one room. A hotel with a bar would "
         "be nice. No budget.",
@@ -1910,7 +1881,6 @@ def _nordic_two_stays() -> Fixture:
         ),
         wishes=(wish("w1", "a hotel near the harbour", (1,), (2,)),),
         wishes_said="We'd like a hotel near the harbour in Copenhagen.",
-        marks=(("harbour",),),
         opening="Hi! My husband and I fly Boston to Copenhagen on 18 June and home from "
         "Gothenburg on 25 June. Hotels in Copenhagen from 18 to 21 June and in Gothenburg from "
         "21 to 25 June, taking the train between. One booking, one room. We'd like a hotel near "
@@ -1936,7 +1906,6 @@ def _zurich_friends() -> Fixture:
             wish("w2", "an early check-in", (1,), (2,)),
         ),
         wishes_said="Felix would love a lake view, and I'd like an early check-in.",
-        marks=(("lake",), ("early",)),
         opening="Hello! My colleague Felix and I fly from Boston to Zurich on 20 September and "
         "back on 27 September, with a hotel in Zurich for the week. We book separately, a room "
         "each. Felix would love a lake view, and I'd like an early check-in. No budget.",
@@ -1963,7 +1932,6 @@ def _geneva_solo(revision: int) -> Fixture:
         ),
         wishes=wishes,
         wishes_said="A hotel by the lake, please.",
-        marks=tuple((("lake",), ("high", "floor"))[: len(wishes)]),
         opening="Hi! Just me, flying Boston to Geneva on 5 November and back on 12 November, "
         "with a hotel in Geneva for the week. A hotel by the lake, please. I'd like to keep "
         "the whole trip around 2,500 dollars.",
@@ -1978,7 +1946,6 @@ def first_only(fixture: Fixture, name: str, wishes: int) -> Fixture:
         revision=1,
         proposals=fixture.proposals[:1],
         wishes=fixture.wishes[:wishes],
-        marks=fixture.marks[:wishes],
     )
 
 
@@ -2166,7 +2133,6 @@ def _west_loop() -> Fixture:
         ),
         wishes=(wish("w1", "vegetarian meals", (1,)),),
         wishes_said="I'm vegetarian, so vegetarian meals wherever a meal comes with the booking.",
-        marks=(("vegetarian",),),
         opening="Hi! Just me, on a loop round the West in May: Boston to Denver on 4 May, Denver "
         "to Salt Lake City on 7 May, Salt Lake City to Seattle on 10 May, Seattle to San "
         "Francisco on 14 May, and San Francisco home to Boston on 18 May. I need a hotel in "
@@ -2197,7 +2163,6 @@ def _baltic_tour() -> Fixture:
         ),
         wishes=(wish("w1", "hand luggage only", (1, 2)),),
         wishes_said="We both travel with hand luggage only.",
-        marks=(("hand", "luggage"),),
         opening="Hi! My friend Lena and I are flying round the north of Europe this summer, "
         "every flight together, though we book separately: Boston to Reykjavik on 5 July, "
         "Reykjavik to Oslo on 8 July, Oslo to Helsinki on 11 July, Helsinki to Riga on 15 July, "
@@ -2233,7 +2198,6 @@ def _peru_loop() -> Fixture:
         bought_together=(booked(1, 2), booked(3, 4, 5)),
         wishes=(wish("w1", "a window seat on every flight", (1,)),),
         wishes_said="A window seat on every flight, please.",
-        marks=(("window",),),
         opening="Hello! I leave Boston for Lima on 1 October and return from Lima on 15 October. "
         "In between I fly Lima to Cusco on 4 October, Cusco to Arequipa on 8 October and "
         "Arequipa back to Lima on 11 October. Please book those three flights within Peru "
@@ -2428,23 +2392,8 @@ def accepted(*names: str, full: str | None = None) -> list[str]:
 ANNA_NAMES = ["Anna", "Anna Morales"]  # the customer's own party: the first name, the full name
 
 
-def place_of_word(text: str, after: str) -> int:
-    """The place, counted from 1, of the word just after the words `after` in `text`."""
-    words = re.findall(r"[A-Za-z']+", text)
-    before = re.findall(r"[A-Za-z']+", text[: text.index(after) + len(after)])
-    assert words[: len(before)] == before
-    return len(before) + 1
-
-
 MARCH_1, MARCH_2, MARCH_8 = on(3, 1), on(3, 2), on(3, 8)  # earlier messages, and the turn's
 OCTOBER_4 = on(10, 4)  # the day of the case whose trip falls in the next year
-
-
-def wishes_absent(trip: str) -> list[list[str]]:
-    """The words telling each wish in force on the trip apart, each wish a list of its own (a
-    wish holding a number twice: in words and in figures): on a change, none of them may stand
-    in `preferences` unless the customer says them again."""
-    return [list(words) for words in FIXTURES[trip].marks]
 
 
 # --- group A: a new trip
@@ -2516,7 +2465,6 @@ GROUP_A = [
                 written_by=1,
             )
         ],
-        own_word=place_of_word(A1_SAID, "Two"),
         calls=[
             [
                 call(
@@ -2600,8 +2548,6 @@ GROUP_A = [
                     ],
                 ),
                 names={1: ANNA_NAMES, 2: ["David"]},
-                present=[["walking"], ["old", "town"]],
-                absent=[["train"], ["June"], ["each", "every"], ["budget"]],
                 wishes_due=["We'd like hotels within walking distance of the old town."],
                 written_by=1,
             )
@@ -2707,8 +2653,6 @@ GROUP_A = [
                     ],
                 ),
                 names={1: ANNA_NAMES, 2: ["Clara"]},
-                present=[["view", "river"]],
-                absent=[["day", "earlier"], ["September"], ["separate"], ["budget"]],
                 wishes_due=["ideally with a view of the river"],
                 written_by=1,
             )
@@ -2792,7 +2736,6 @@ GROUP_A = [
                     [everything(at_most=limit(4000, firm=True), at_least=limit(3000))],
                 ),
                 names={1: ANNA_NAMES},
-                absent=[["3,000"], ["4,000"], ["maximum"]],
                 written_by=1,
             )
         ],
@@ -2952,7 +2895,6 @@ GROUP_B = [
                     stay(2, BOTH, "LIS", on(5, 13), on(5, 20), rooms=2),
                     budgets=[everything(at_most=limit(2800))],
                 ),
-                absent=[*wishes_absent("lisbon_planning"), ["2,800"], ["2800"], ["day", "later"]],
                 written_by=1,
             )
         ],
@@ -2978,7 +2920,6 @@ GROUP_B = [
                     fixture_requirements("madrid_lisbon"),
                     stay(3, BOTH, "LIS", on(6, 7), on(6, 10), rooms=2),
                 ),
-                absent=[*wishes_absent("madrid_lisbon"), ["separate"]],
                 written_by=1,
             )
         ],
@@ -3018,7 +2959,6 @@ GROUP_B = [
                 requirements=without_items(
                     fixture_requirements("barcelona_stays_budget"), 2, budgets=[]
                 ),
-                absent=[*wishes_absent("barcelona_stays_budget"), ["flat"]],
                 written_by=1,
             )
         ],
@@ -3052,7 +2992,6 @@ GROUP_B = [
                         stay(3, (ANNA,), "LIS", on(5, 24), on(5, 31), rooms=1),
                     ],
                 ),
-                absent=[*wishes_absent("lisbon_two_flights"), ["David"]],
                 written_by=1,
             )
         ],
@@ -3088,7 +3027,6 @@ GROUP_B = [
                         journey("LIS", "BOS", on(5, 17), 2),
                     ),
                 ),
-                absent=[*wishes_absent("lisbon_proposed"), ["two", "days"]],
                 written_by=1,
             )
         ],
@@ -3113,7 +3051,6 @@ GROUP_B = [
                     stay(2, BOTH, "MAD", on(6, 5), on(6, 8), rooms=1),
                     stay(3, BOTH, "SVQ", on(6, 8), on(6, 12), rooms=1),
                 ),
-                absent=[*wishes_absent("madrid_seville_budget"), ["room"]],
                 written_by=1,
             )
         ],
@@ -3140,8 +3077,6 @@ GROUP_B = [
                 type="TripChangeRequested",
                 trip="lisbon_proposed",
                 requirements=fixture_requirements("lisbon_proposed"),
-                present=[["early"]],
-                absent=wishes_absent("lisbon_proposed"),
                 wishes_due=["all these flights depart too early"],
                 written_by=1,
             )
@@ -3166,7 +3101,6 @@ GROUP_B = [
                 type="TripChangeRequested",
                 trip="porto_approved",
                 requirements=moved(fixture_requirements("porto_approved"), 7, 1, 2),
-                absent=[*wishes_absent("porto_approved"), ["week"]],
                 written_by=1,
             )
         ],
@@ -3187,8 +3121,6 @@ GROUP_B = [
                 type="TripChangeRequested",
                 trip="lisbon_two_flights",
                 requirements=fixture_requirements("lisbon_two_flights"),
-                present=[["rooftop"]],
-                absent=wishes_absent("lisbon_two_flights"),
                 wishes_due=["We'd also love a hotel with a rooftop terrace."],
                 written_by=1,
             )
@@ -3212,7 +3144,6 @@ GROUP_B = [
                 trip="madrid_lisbon",
                 requirements=fixture_requirements("madrid_lisbon"),
                 withdrawn_wishes=["w2"],
-                absent=[["pool"], ["late", "check"]],
                 written_by=1,
             )
         ],
@@ -3241,8 +3172,6 @@ GROUP_B = [
                 type="TripChangeRequested",
                 trip="lisbon_two_flights",
                 requirements=fixture_requirements("lisbon_two_flights"),
-                present=[["breakfast"]],
-                absent=[*wishes_absent("lisbon_two_flights"), ["pool"]],
                 wishes_due=["breakfast included at the hotel"],
                 written_by=1,
             )
@@ -3301,7 +3230,6 @@ GROUP_C = [
                     [on_items((3,), at_most=limit(900, "EUR", firm=True))],
                 ),
                 names={1: ANNA_NAMES},
-                absent=[["900"]],
                 written_by=1,
             )
         ],
@@ -3368,7 +3296,6 @@ GROUP_C = [
                 requirements=fixture_requirements("madrid_seville_budget").model_copy(
                     update={"budgets": [on_items((3,), at_most=limit(1100, "EUR"))]}
                 ),
-                absent=[*wishes_absent("madrid_seville_budget"), ["1,100"], ["1100"]],
                 written_by=1,
             )
         ],
@@ -3390,7 +3317,6 @@ GROUP_C = [
                     stay(3, ANNA_ALONE, "FAO", on(7, 16), on(7, 19), rooms=1),
                     budgets=[on_items((3,), at_most=limit(600, firm=True))],
                 ),
-                absent=[*wishes_absent("porto_faro"), ["600"]],
                 written_by=1,
             )
         ],
@@ -3414,7 +3340,6 @@ GROUP_C = [
                 requirements=fixture_requirements("athens_couple_and_friend").model_copy(
                     update={"budgets": [for_kind("flights", at_most=limit(2000))]}
                 ),
-                absent=[*wishes_absent("athens_couple_and_friend"), ["2,000"], ["2000"]],
                 written_by=1,
             )
         ],
@@ -3607,7 +3532,6 @@ GROUP_E = [
                 type="TripChangeRequested",
                 trip="lisbon_proposed",
                 requirements=moved(fixture_requirements("lisbon_proposed"), 1, 1, 2),
-                absent=[*wishes_absent("lisbon_proposed"), ["day", "later"]],
                 written_by=1,
             )
         ],
@@ -3848,8 +3772,6 @@ GROUP_G = [
                     1: accepted("Anna", "Marco", full="Anna Morales"),
                     2: [*accepted("Lucia", "Tom"), "Sister", "My sister"],
                 },
-                present=[["sea", "view"], ["gym"], ["breakfast"]],
-                absent=[["Chicago"], ["July"], ["budget"]],
                 wishes_due=[
                     "Marco and I want a room with a sea view",
                     "Lucia and Tom ask for a hotel with a gym",
@@ -3858,7 +3780,6 @@ GROUP_G = [
                 written_by=1,
             )
         ],
-        own_word=place_of_word(G1_SAID, "all four"),
         calls=[
             [
                 call(
@@ -3945,8 +3866,6 @@ GROUP_G = [
                     1: [*accepted("Rosa", "Luis"), "Parents", "My parents"],
                     2: ["Carmen", "Aunt Carmen"],
                 },
-                present=[["lift"]],
-                absent=[["Miami"], ["September"], ["herself"], ["budget"]],
                 wishes_due=["They would all like a hotel with a lift."],
                 written_by=None,
             )
@@ -4023,8 +3942,6 @@ GROUP_G = [
                 type="TripChangeRequested",
                 trip="athens_couple_and_friend",
                 requirements=fixture_requirements("athens_couple_and_friend"),
-                present=[["spa"]],
-                absent=wishes_absent("athens_couple_and_friend"),
                 wishes_due=["Marco and I would love a hotel with a spa, we both need a proper rest."],
                 written_by=1,
             )
@@ -4048,8 +3965,6 @@ GROUP_G = [
                 type="TripChangeRequested",
                 trip="madrid_seville_budget",
                 requirements=fixture_requirements("madrid_seville_budget"),
-                present=[["aisle"]],
-                absent=wishes_absent("madrid_seville_budget"),
                 wishes_due=["I'd like an aisle seat on the flights, please."],
                 written_by=1,
             )
@@ -4181,8 +4096,6 @@ GROUP_M = [
                 type="TripChangeRequested",
                 trip="porto_faro",
                 requirements=moved(fixture_requirements("porto_faro"), 2, 1, 2),
-                present=[["parking"]],
-                absent=[*wishes_absent("porto_faro"), ["two", "days"], ["21st"]],
                 wishes_due=["find us a place with parking for a rental car"],
                 written_by=1,
             )
@@ -4499,7 +4412,6 @@ GROUP_Q = [
                     parties=[*fixture_requirements("porto_faro").parties, party(2, "Ines")],
                 ),
                 names={2: ["Ines", "Cousin Ines", "Cousin"]},
-                absent=[*wishes_absent("porto_faro"), ["cousin"], ["rooms"]],
                 written_by=1,
             )
         ],
@@ -4547,8 +4459,6 @@ GROUP_Q = [
                     ],
                 ),
                 names={1: ANNA_NAMES},
-                present=[["canal"]],
-                absent=[["budget"], ["shift"], ["earlier"]],
                 wishes_due=["I'd love a hotel near the canals."],
                 written_by=1,
             )
@@ -4648,17 +4558,13 @@ def message(text: str, minute: int = 0, **turn) -> Says:
     return customer(text, at(MARCH_8, 10, minute), **turn)
 
 
-def change_expected(
-    trip: str, requirements: TripRequirements, *, present=(), wishes_due=(), extra_absent=(), **more
-) -> Expected:
-    """The change expected on the trip, the customer's own party writing: the words of each
-    wish in force absent, and the words given."""
+def change_expected(trip: str, requirements: TripRequirements, *, wishes_due=(), **more) -> Expected:
+    """The change expected on the trip, the customer's own party writing, with the customer's
+    wishes due on it."""
     return Expected(
         type="TripChangeRequested",
         trip=trip,
         requirements=requirements,
-        present=[list(words) for words in present],
-        absent=[*wishes_absent(trip), *[list(words) for words in extra_absent]],
         wishes_due=list(wishes_due),
         written_by=1,
         **more,
@@ -4760,7 +4666,6 @@ def _changes_of_parts() -> list[Case]:
                     krakow.model_copy(
                         update={"parties": [krakow.parties[0], party(2, "Oskar Lind")]}
                     ),
-                    extra_absent=[["Lind"]],
                 )
             ],
             change=Change(T1_SAID, ops=(replaced_part("party", 2),)),
@@ -4778,7 +4683,6 @@ def _changes_of_parts() -> list[Case]:
                     vienna.model_copy(
                         update={"parties": [party(1, "Anna", adults=2, children=(7,))]}
                     ),
-                    extra_absent=[["camp"]],
                 )
             ],
             change=Change(T2_SAID, ops=(replaced_part("party", 1),)),
@@ -4796,7 +4700,6 @@ def _changes_of_parts() -> list[Case]:
                     rome.model_copy(
                         update={"parties": [party(1, "Anna", adults=2, children=(1,))]}
                     ),
-                    extra_absent=[["seat"]],
                 )
             ],
             change=Change(T3_SAID, ops=(replaced_part("party", 1),)),
@@ -4812,7 +4715,6 @@ def _changes_of_parts() -> list[Case]:
                 change_expected(
                     "budapest_friends",
                     with_items(budapest, stay(3, (1, 2), "BUD", on(9, 3), on(9, 10), rooms=2)),
-                    extra_absent=[["room"]],
                 )
             ],
             change=Change(T4_SAID, ops=(replaced_part("stay", 3),)),
@@ -4841,7 +4743,6 @@ def _changes_of_parts() -> list[Case]:
                             journey("FCO", "BOS", on(10, 8)),
                         ),
                     ),
-                    extra_absent=[["train"]],
                 )
             ],
             change=Change(T5_SAID, ops=(replaced_part("flights", 1),)),
@@ -4866,7 +4767,6 @@ def _changes_of_parts() -> list[Case]:
                         ),
                         stay(2, (1,), "SVQ", on(5, 14), on(5, 20), rooms=1),
                     ),
-                    extra_absent=[["earlier"]],
                 )
             ],
             change=Change(T6_SAID, ops=(replaced_part("flights", 1), replaced_part("stay", 2))),
@@ -4897,7 +4797,6 @@ def _changes_of_parts() -> list[Case]:
                             journey("MUC", "BOS", on(6, 14)),
                         ),
                     ),
-                    extra_absent=[["fixed"]],
                 )
             ],
             change=Change(T7_SAID, ops=(replaced_part("flights", 1),)),
@@ -4920,7 +4819,6 @@ def _changes_of_parts() -> list[Case]:
                             ]
                         }
                     ),
-                    extra_absent=[["6,000"], ["6000"]],
                 )
             ],
             change=Change(T8_SAID, ops=(replaced_part("budget", "everything"),)),
@@ -4936,7 +4834,6 @@ def _changes_of_parts() -> list[Case]:
                 change_expected(
                     "munich_autumn",
                     munich.model_copy(update={"budgets": [for_kind("stay", at_most=limit(3000))]}),
-                    extra_absent=[["3,000"], ["3000"]],
                 )
             ],
             change=Change(
@@ -4962,7 +4859,6 @@ def _changes_of_parts() -> list[Case]:
                             None,
                         ),
                     ),  # fmt: skip
-                    extra_absent=[["room"]],
                 )
             ],
             change=Change(T10_SAID, ops=(replaced_part("stay", 3),)),
@@ -5004,7 +4900,6 @@ def _changes_of_parts() -> list[Case]:
                         stay(2, (1,), "DUB", on(8, 20), on(8, 27), rooms=2),
                         parties=[party(1, "Anna", adults=3)],
                     ),
-                    extra_absent=[["Paula"], ["rooms"]],
                 )
             ],
             change=Change(R_FIRST, ops=(replaced_part("party", 1), replaced_part("stay", 2))),
@@ -5020,7 +4915,6 @@ def _changes_of_parts() -> list[Case]:
                 change_expected(
                     "summer_long",
                     long_,
-                    present=[["pool"]],
                     wishes_due=["Nadia's son would love a hotel with a pool in Split."],
                 )
             ],
@@ -5042,7 +4936,6 @@ def _changes_of_parts() -> list[Case]:
                 change_expected(
                     "florence_couple",
                     florence,
-                    present=[["station"], ["centre"]],
                     wishes_due=[
                         "nothing near the station",
                         "we'd like somewhere in the old centre",
@@ -5077,7 +4970,6 @@ def _changes_of_parts() -> list[Case]:
                             journey("MUC", "BOS", on(6, 15), 1),
                         ),
                     ),
-                    extra_absent=[["later"]],
                 )
             ],
             change=Change(L1_SAID, ops=(replaced_part("flights", 1),)),
@@ -5090,7 +4982,7 @@ def _changes_of_parts() -> list[Case]:
             "stay's removal alone refused first",
             trips=["nordic_two_stays"],
             steps=[*opened("nordic_two_stays", at(MARCH_1, 9, 0)), message(X1_SAID, 15)],
-            expects=[change_expected("nordic_two_stays", nordic_after, extra_absent=[["friends"]])],
+            expects=[change_expected("nordic_two_stays", nordic_after)],
             calls=mended(
                 "nordic_two_stays",
                 Change(X1_SAID, ops=(removed_part("stay", 3),)),
@@ -5106,7 +4998,7 @@ def _changes_of_parts() -> list[Case]:
             "left with one adult as one room, the party's removal alone refused first",
             trips=["zurich_friends"],
             steps=[*opened("zurich_friends", at(MARCH_1, 9, 0)), message(X2_SAID, 20)],
-            expects=[change_expected("zurich_friends", zurich_after, extra_absent=[["Felix"]])],
+            expects=[change_expected("zurich_friends", zurich_after)],
             calls=mended(
                 "zurich_friends",
                 Change(X2_SAID, ops=(removed_part("party", 2),)),
@@ -5143,7 +5035,6 @@ def _changes_of_parts() -> list[Case]:
                 change_expected(
                     "geneva_solo",
                     geneva_after,
-                    extra_absent=[["3,000"], ["3000"], ["high", "floor"]],
                     revision=2,
                 )
             ],
@@ -5705,7 +5596,6 @@ def _group_j() -> list[Case]:
                 change_expected(
                     "peru_loop",
                     with_items(peru, flights(2, (1,), *peru_flights, *trujillo)),
-                    extra_absent=[["Trujillo"]],
                 )
             ],
             change=Change(J2_SAID, ops=(replaced_part("flights", 2),), one_booking=(2,)),
@@ -5765,7 +5655,6 @@ def _group_j() -> list[Case]:
                         ),
                         stay(2, (1,), "SEA", on(5, 11), on(5, 14), rooms=1),
                     ),
-                    extra_absent=[["later"]],
                 )
             ],
             change=Change(J5_SAID, ops=(replaced_part("flights", 1), replaced_part("stay", 2))),
@@ -5790,7 +5679,6 @@ def _group_j() -> list[Case]:
                             journey("TLL", "HEL", on(7, 14)),
                         ),
                     ),
-                    extra_absent=[["side", "trip"]],
                 )
             ],
             change=Change(J6_SAID, ops=(added("flights", 2),)),
@@ -5996,7 +5884,6 @@ def _group_j() -> list[Case]:
                         flights(1, (1, 2), six[0], six[3], six[4], six[5]),
                         flights(2, (1, 2), six[1], six[2]),
                     ),
-                    extra_absent=[["Vilnius"]],
                 )
             ],
             refused_first="journeys_grouped_wrong.limit_change",
@@ -6021,7 +5908,6 @@ def _group_j() -> list[Case]:
                         flights(1, (1, 2), *six[:3]),
                         flights(2, (1, 2), *six[3:]),
                     ),
-                    extra_absent=[["Vilnius"]],
                 )
             ],
             refused_first="journeys_grouped_wrong.limit_change",
@@ -6050,7 +5936,6 @@ def _group_j() -> list[Case]:
                 change_expected(
                     "west_loop",
                     with_items(west, flights(3, (1,), *portland)),
-                    extra_absent=[["side", "trip"]],
                 )
             ],
             change=Change(J17_SAID, ops=(added("flights", 3),)),
@@ -6081,7 +5966,6 @@ def _group_j() -> list[Case]:
                 change_expected(
                     "lyon_couple",
                     with_items(lyon, stay(2, (1,), "LYS", on(6, 15), on(6, 19), rooms=2)),
-                    extra_absent=[["later"]],
                 )
             ],
             refused_first="piece_unknown",
@@ -6122,7 +6006,6 @@ def _group_j() -> list[Case]:
                         flights(4, (1,), home_the_long_way[1]),
                         budgets=[on_items((1, 4), at_most=limit(1200, firm=True))],
                     ),
-                    extra_absent=[["Quito"]],
                 )
             ],
             refused_first="journeys_grouped_wrong.limit_change_budget",

@@ -1,7 +1,7 @@
 {
   "rubrics": {
     "request_words": {
-      "at": "2026-12-21T17:21:40.158432+00:00",
+      "at": "2026-12-21T20:14:07.142883+00:00",
       "held_readings": 3,
       "lines": [
         {
@@ -29,12 +29,12 @@
           "total": 15
         },
         {
-          "detail": "0 classed not judge_right (at most 1 allowed)",
+          "detail": "1 classed not judge_right (at most 1 allowed)",
           "lower_bound_95": null,
           "met": true,
           "name": "pool flips",
-          "passed": 0,
-          "total": 0
+          "passed": 1,
+          "total": 2
         },
         {
           "detail": "3 non-unanimous of 57 (at most 10% allowed)",

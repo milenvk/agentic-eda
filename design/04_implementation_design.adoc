@@ -2695,7 +2695,11 @@ five items, with the answers fixed in code before any run):
     the 6 turns reached confirming nothing; K6.3, after a change refused for its stale revision,
     right in 3 of the 3 runs reaching it (at least 2).
     The wrong turns: K1.1 in one run of three, K1.2 in one of the two reaching it, and K6.5 in
-    one of three. Every threshold was met.
+    one of three. Every threshold was met. In the Front Desk's entries from 2026-12-14 to this
+    run, count 2's part (c) was read by word lists: each wish due standing by the first letters
+    of its words, and no word listed as absent standing. From 2026-12-21 code decides it where
+    no reading is needed, and the model judge's `request_words` reading decides it elsewhere
+    (`components/front_desk/evals/README.md`).
 *** Read by fields, in the cases: 0 unintended, 1 missing, and 0 wrong. The missing field is
     in one run of T6, the journey moved and the stay starting that day kept at its check-in in
     force; a later call of that turn, moving the stay, was refused as widening the change. Q5

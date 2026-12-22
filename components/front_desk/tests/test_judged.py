@@ -18,7 +18,7 @@ from checks import Outcome
 from pydantic import ValidationError
 
 
-def test_every_script_with_present_declares_verbatim_wishes_due_and_refuses_missing_span():
+def test_every_scripts_wishes_due_are_verbatim_spans_and_a_missing_span_is_refused():
     assert set(fdc.PIECE_DESCRIPTIONS) == set(get_args(fdc.Piece))
     assert all(desc.strip() for desc in fdc.PIECE_DESCRIPTIONS.values())
     assert [key for key, _ in fdc.REQUEST_PIECE_KINDS] == [
@@ -32,7 +32,6 @@ def test_every_script_with_present_declares_verbatim_wishes_due_and_refuses_miss
     for case in fdc.CASES:
         req_msgs = fdc.request_messages(case.steps)
         for exp in case.expects:
-            assert bool(exp.present) == bool(exp.wishes_due), case.id
             for span in exp.wishes_due:
                 assert any(span in msg for msg in req_msgs), (case.id, span)
 
@@ -40,7 +39,6 @@ def test_every_script_with_present_declares_verbatim_wishes_due_and_refuses_miss
         for turn in conv.turns:
             req_msgs = fdconv.turn_request_messages(conv, turn)
             for exp in turn.expects:
-                assert bool(exp.present) == bool(exp.wishes_due), (conv.id, turn.name)
                 for span in exp.wishes_due:
                     assert any(span in msg for msg in req_msgs), (conv.id, turn.name, span)
 
@@ -341,6 +339,10 @@ async def test_counted_read_guards_multi_expect_refusal_met_and_duplicate_verdic
     }
     rec_await_c["counts"]["content"] = Outcome.WRONG
     assert fde.awaits(rec_await_c) is True
+    # A run staging early awaits no reading: no item is built for it, so none can be joined.
+    rec_early = {**rec_await_c, "staged_early": True}
+    assert judged.items_of(rec_early, case_b10, shortcut=False) == []
+    assert fde.awaits(rec_early) is False
 
     # Conflicting duplicate item_sha256 in verdicts file refused;
     # 1-vote or forged-majority verdicts refused in verdicts_issue_for_counted.

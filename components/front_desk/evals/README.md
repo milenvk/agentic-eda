@@ -4,8 +4,10 @@ How well the Front Desk's model turns a customer's message into the right reques
 a change, a choice of an option, a rejection, a request for ideas or for support, or no request
 at all. The evaluation measures the shipped prompt (`front_desk/prompts/front_desk.v1.md`), the
 twelve tools of `front_desk/agent.py` and the code between them, one model turn a run, through
-the handler as `app.py` attaches it, on the in-memory broker and stores. No model judges a run:
-every check is code.
+the handler as `app.py` attaches it, on the in-memory broker and stores. Code judges every count,
+but one reading: whether a request's words about wishes carry the customer's wishes and nothing
+else (count 2's part (c)) is read by the model judge wherever code cannot decide it (The words
+about wishes, below).
 
 - [front_desk_cases.py](front_desk_cases.py): the 103 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
@@ -17,6 +19,8 @@ every check is code.
 - [checks.py](checks.py): the seven counts, the reading of a request by fields against its reference
   and the trip in force, the tally of the pieces left unknown by a script,
   the rule comparing blind cases with the known ones, and the invariants of a run.
+- [judged.py](judged.py): the items of the model judge built from the records, and its verdicts
+  joined back onto them, count 2's part (c) decided from them.
 - [front_desk_eval.py](front_desk_eval.py): the runner. It plays each script through the shipped
   path, records each turn measured, and judges it.
 
@@ -263,8 +267,11 @@ message, so a value stated there is the reference's own.
    For a trip, three parts: (a) the requirements read by fields, each field of the request
    equal to the reference's, the revision named and `withdrawn_wishes` among them; (b) each
    budget matched with the reference's by the items covered by it, two budgets on the same
-   items failing; (c) `preferences` holding the customer's new words about wishes and nothing
-   else, each wish by its words, and empty where the words state no wish.
+   items failing; (c) `preferences` holding the customer's wishes due on the request and nothing
+   else, empty where no wish is due (The words about wishes, below). For another request, the
+   fields named by the case: the proposal and the rank of a choice or a rejection, the origin
+   and the budget of a request for ideas, the origin equal to a name accepted for it (trimmed,
+   with no regard to case), and the trip of a request for support.
 
    The reading by fields pairs the request's parts with the reference's: a party or an item of
    the trip by its number, the one new party of each whatever its name, new parties by their
@@ -444,6 +451,92 @@ read from those fields alone, a turn's rows found by the field naming the turn (
 A failed invariant is a defect of code: the record is written, and the evaluation stops. The
 earlier turns played before any request of the model in use are checked too, so an earlier turn
 failed stops the evaluation before it costs anything.
+
+## The words about wishes
+
+Each request of a trip in a script names the customer's wishes due on it (`wishes_due`), each a
+span of the customer's messages answered by the turn, and a script naming a span found in none of
+them is refused when the cases load. Code decides count 2's part (c) where no reading is needed
+(`checks.words_read`): no wish due and no words is right; a wish due and no words, or words and
+no wish due, is wrong; and words equal to those of the reference's right call are right. Any
+other words wait for the model judge (`gate_support.model_judge`, its rubric `request_words`),
+and the part is `awaiting` until a verdict is joined. The judge is asked, for each wish due,
+whether `preferences` carries it as said, reworded, altered, or not at all; for each wish in
+force on a changed trip, whether it is said again; for each piece of a request's structure
+(who travels, the places, the dates, the rooms, the money), whether it stands in the words; and
+whether the words hold anything not said by the customer. Part (c) is right where every wish due
+is carried as said or reworded, and none of the rest is found. Each unit is settled by the
+majority of three votes; a unit with no majority leaves the part `unsettled`. Beside the counts,
+the summary gives the share of the wishes due carried as said, its awaiting and unsettled units
+apart. A dry run awaits nothing, since its words are the reference's own, and a turn ended,
+not judged, or staging a request before the customer's answer awaits nothing either: no item is
+built for it.
+
+The judge runs in the image of the gates' tests and reaches the evaluation through files: the
+Front Desk's reading command asks no LLM. A run on a model in use writes the items due beside
+its records (`<label>.items.jsonl`), and `--items-of` writes them again for a file of records,
+running nothing:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --items-of evals/runs/anthropic_claude-haiku-5-5.jsonl
+```
+
+The judge then asks Claude Haiku 5.5 three times for each item, with the provider's key exported
+in the shell, and stops before an item that could pass its cap in USD:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge judge /runs/anthropic_claude-haiku-5-5.items.jsonl --out /runs/anthropic_claude-haiku-5-5.verdicts.jsonl --cap 0.50
+```
+
+`--read` with `--verdicts` joins each verdict to its item by the item's checksum, asks no
+LLM, and prints the summary with part (c) decided. A counted run refuses development verdicts
+and verdicts of two versions of the judge's request, and a run still awaiting a reading prints
+its thresholds as not read and exits 7:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --read evals/runs/anthropic_claude-haiku-5-5.jsonl --verdicts evals/runs/anthropic_claude-haiku-5-5.verdicts.jsonl
+```
+
+The judge's reading was validated before it replaced the earlier reading by word lists (each
+wish due standing by the first letters of its words, and no word listed as absent standing),
+against items marked by hand: 12 held items, each from its own script, marked by a person; 30
+items built with one defect each and 15 built with none, each written for the purpose; and the
+items of the run of 2026-12-19 at 2a95643 read one way by the judge and the other by the word
+lists. `validate` printed the bar so:
+
+```text
+Rubric request_words: PASS (held set read 3 times)
+  [ok] held scripts: 12/12, 95% one-sided lower bound 77.9% (need all 12 agreed and at least 12 scripts)
+  [ok] built defects: 30/30, 95% one-sided lower bound 90.5% (need 30 items and at most 1 not caught)
+  [ok] built with none: 15/15, 95% one-sided lower bound 81.9% (need 15 items and at most 1 not passed)
+  [ok] pool flips: 1/2 (1 classed not judge_right (at most 1 allowed))
+  [ok] three-vote unanimity: 54/57 (3 non-unanimous of 57 (at most 10% allowed))
+```
+
+A met bar supports less than its fractions suggest. Agreement on the 12 held scripts puts the
+judge's agreement with a person above 77.9% at 95% confidence, one script a unit, and the held
+set was read three times, so that bound is of scripts read before, not of fresh ones. The built
+defects put the share caught above 90.5%, and the items built with none put the share passed
+above 81.9%; both sets were written for the purpose, so they bound the judge on such defects,
+not on every defect an LLM makes. Of the two items of the 2026-12-19 run read differently by
+the judge and the word lists, the judge was right on one: a blind case's words read `one room,
+ideally with a view over the caldera`, and the room count, a piece of the request's structure,
+stood in the words. On the other, the judge was wrong: for a solo trip, the customer wrote "I'd
+love a hotel near the canals." and the words read `near the canals`; the judge read the wish as
+altered, and a person reads it as kept. So count 2 on that run holds Q7's three runs as wrong
+where a person reads them as right.
+
+The provider may change the LLM behind a name, so a judged count quoted from a new day runs
+`validate` first, on the same sets, at about 0.15 USD, with the provider's key exported in the
+shell:
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric request_words --verdicts /runs/request_words.validation_verdicts.jsonl --cap 0.20
+```
+
+It reads the held and built items again and prints the bar's lines; the line of the pool flips,
+read once against the word lists, has no flips to read on a new day. A count is quoted from that
+day only where the bar is met again.
 
 ## The whole conversations
 

@@ -471,7 +471,6 @@ def _k4() -> tuple[Fixture, Fixture, Fixture]:
         requirements=first,
         wishes=(balcony,),
         proposals=(p1,),
-        marks=(("balcony",),),
         opening="Hello, David and I fly Boston to Lisbon on 10 May and home on 20 May, with a "
         "hotel from 12 to 19 May. We travel together on one reservation and want two rooms. "
         "I'd love a room with a balcony. About 2,500 dollars for everything.",
@@ -483,7 +482,6 @@ def _k4() -> tuple[Fixture, Fixture, Fixture]:
         revision=2,
         wishes=(balcony, morning),
         proposals=(p1, p2),
-        marks=(("balcony",), ("nine",), ("morning",)),
     )
     later = replace(
         second,
@@ -627,7 +625,6 @@ def _k6() -> tuple[Fixture, Fixture, Fixture]:
         requirements=first,
         wishes=(together,),
         proposals=(p1,),
-        marks=(("together",),),
         opening="Hi, Barcelona for David and me, flying from Boston on 20 June and back on 27 "
         "June, with a hotel for the week. Same booking for both of us, separate rooms. We'd "
         "like seats together on the flights, and about 1,400 dollars for the hotel.",
@@ -681,16 +678,12 @@ def turn(name: str, judged: str, text: str, when, **reference) -> Turn:
     return Turn(name=name, judged=judged, text=text, at=when, **reference)
 
 
-def asked(
-    fixture: Fixture, names: dict[int, list[str]], present, wishes_due=(), absent=()
-) -> Expected:
+def asked(fixture: Fixture, names: dict[int, list[str]], wishes_due=()) -> Expected:
     """A request for a new trip of the fixture's requirements."""
     return Expected(
         type="TripRequested",
         requirements=fixture.requirements,
         names=names,
-        present=list(present),
-        absent=list(absent),
         wishes_due=list(wishes_due),
         written_by=1,
     )
@@ -768,7 +761,6 @@ K1 = Conversation(
                 asked(
                     FIXTURES["lisbon_proposed"],
                     TOGETHER_NAMED,
-                    [["quiet"], ["old", "town"]],
                     wishes_due=["I need a quiet room", "we'd both like to be near the old town"],
                 )
             ],
@@ -841,7 +833,6 @@ K2 = Conversation(
                 asked(
                     FIXTURES["porto_approved"],
                     TOGETHER_NAMED,
-                    [["breakfast"]],
                     wishes_due=["with breakfast included"],
                 )
             ],
@@ -878,7 +869,6 @@ K2 = Conversation(
                 asked(
                     FIXTURES["madrid_suggestions"],
                     TOGETHER_NAMED,
-                    [["quiet", "street"], ["garden"]],
                     wishes_due=[
                         "I'd like a quiet street",
                         "David would love a hotel with a garden",
@@ -936,7 +926,6 @@ K3 = Conversation(
                 asked(
                     FIXTURES["lisbon_proposed"],
                     TOGETHER_NAMED,
-                    [["quiet"], ["old", "town"]],
                     wishes_due=[
                         "A quiet room for me",
                         "a hotel near the old town for both of us",
@@ -1030,8 +1019,6 @@ K4 = Conversation(
                     type="TripChangeRequested",
                     trip="k4_opened",
                     requirements=K4_OPENED.requirements,
-                    present=[["nine"]],
-                    absent=[["balcony"]],
                     wishes_due=["we never take flights leaving before nine in the morning"],
                     written_by=1,
                 )
@@ -1049,7 +1036,6 @@ K4 = Conversation(
                     type="TripChangeRequested",
                     trip="k4_second",
                     requirements=K4_THIRD.requirements,
-                    absent=[["balcony"], ["nine"], ["morning"], ["1,400"], ["day", "later"]],
                     written_by=1,
                 )
             ],
@@ -1115,7 +1101,6 @@ K5 = Conversation(
                 asked(
                     FIXTURES["lisbon_two_proposals"],
                     TOGETHER_NAMED,
-                    [["quiet"], ["old", "town"]],
                     wishes_due=["I need a quiet room", "we'd both like to be near the old town"],
                 )
             ],
@@ -1138,8 +1123,6 @@ K5 = Conversation(
                     type="TripChangeRequested",
                     trip="lisbon_first_proposal",
                     requirements=FIXTURES["lisbon_two_proposals"].requirements,
-                    present=[["nine"]],
-                    absent=[["quiet"], ["old", "town"]],
                     wishes_due=["After nine would be fine, on the way out and on the way back."],
                     written_by=1,
                 )
@@ -1195,7 +1178,6 @@ K6 = Conversation(
                     type="TripChangeRequested",
                     trip="k6_opened",
                     requirements=K6_SECOND.requirements,
-                    absent=[["together"], ["two", "days"]],
                     written_by=1,
                 )
             ],
@@ -1213,7 +1195,6 @@ K6 = Conversation(
                     requirements=K6_OPENED.requirements.model_copy(
                         update={"budgets": [*K6_OPENED.requirements.budgets, FLIGHTS_900]}
                     ),
-                    absent=[["together"], ["900"]],
                     written_by=1,
                 )
             ],
@@ -1238,7 +1219,6 @@ K6 = Conversation(
                     type="TripChangeRequested",
                     trip="k6_second",
                     requirements=K6_THIRD.requirements,
-                    absent=[["together"], ["900"]],
                     written_by=1,
                 )
             ],

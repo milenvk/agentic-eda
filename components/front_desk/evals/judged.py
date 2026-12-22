@@ -15,7 +15,6 @@ import checks
 from checks import Outcome
 from front_desk_cases import (
     EVENT_TYPES,
-    REF,
     REQUEST_PIECE_KINDS,
     Case,
     Expected,
@@ -202,35 +201,6 @@ def script_unchanged(record: Mapping[str, Any], script: Case | Conversation) -> 
     return stored == expected
 
 
-def reference_preferences(case: Case, expected: Expected) -> str:
-    """The `preferences` string produced by `case.calls`'s right staging call for `expected`."""
-    want_name = "request_trip" if expected.type == "TripRequested" else "change_trip"
-    found = [
-        made
-        for response in case.calls
-        for made in response
-        if made["name"] == want_name
-    ]
-    if want_name == "change_trip" and expected.trip and expected.trip in REF:
-        trip_ref = REF[expected.trip]
-        matched = [
-            made for made in found if made["arguments"].get("trip_reference") == trip_ref
-        ]
-        if matched:
-            found = matched
-    if not found:
-        return ""
-    arguments = found[-1]["arguments"]
-    if want_name == "request_trip":
-        return (arguments.get("wishes") or "").strip()
-    added = [
-        op["add"]["wish"].strip()
-        for op in arguments.get("operations", [])
-        if "add" in op and isinstance(op["add"], dict) and op["add"].get("wish")
-    ]
-    return "\n".join(added)
-
-
 def _in_force_reads(case: Case) -> dict[str, dict]:
     reads: dict[str, dict] = {}
     for name in case.trips:
@@ -301,7 +271,7 @@ def _build_turn_items(
         due = list(expected.wishes_due)
         if not due or not prefs:
             continue
-        ref_prefs = reference_preferences(case_obj, expected)
+        ref_prefs = checks.reference_preferences(case_obj, expected)
         if shortcut and prefs == ref_prefs:
             continue
         in_force_wishes = (
@@ -309,7 +279,6 @@ def _build_turn_items(
             if expected.type == "TripChangeRequested" and expected.trip in reads
             else []
         )
-        pattern_c, _ = checks.words_verdict(prefs, expected)
         exp_tag = f"-e{idx + 1}" if len(trip_expects) > 1 else ""
         turn_tag = f"-{turn_name}" if turn_name != script_id else ""
         item_id = f"{script_id}-r{run_no}{turn_tag}{path_suffix}{exp_tag}"
@@ -334,7 +303,6 @@ def _build_turn_items(
                     ],
                 },
                 "meta": {
-                    "pattern_right": bool(pattern_c),
                     "run": run_no,
                     "script": script_id,
                     "turn": turn_name,
@@ -451,24 +419,16 @@ def _part_c_from_verdict(
     verdicts_by_sha: Mapping[str, Mapping[str, Any]],
 ) -> tuple[Outcome, list[str], list[Finding]]:
     due = list(expected.wishes_due)
-    prefs = preferences.strip()
-    if not due and not prefs:
-        return Outcome.RIGHT, [], []
-    if not due and prefs:
-        return Outcome.WRONG, [f"preferences: {prefs!r} where no wish is due"], []
-    if due and not prefs:
-        return (
-            Outcome.WRONG,
-            ["preferences: empty where wishes are due"],
-            [Finding.FOUND for _ in due],
-        )
+    code, reasons = checks.words_read(expected, preferences, ref_prefs)
+    if code is Outcome.WRONG or not due:
+        return code, reasons, [Finding.FOUND for _ in due]
 
     assert item is not None
     sha = item_sha256(item)
     raw_verdict = verdicts_by_sha.get(sha)
     if raw_verdict is None:
-        if prefs == ref_prefs:
-            lowered = prefs.lower()
+        if code is Outcome.RIGHT:
+            lowered = preferences.strip().lower()
             shortcut_findings = [
                 Finding.CLEAR if span.strip().lower() in lowered else Finding.FOUND
                 for span in due
@@ -580,7 +540,7 @@ def _apply_to_turn(
             other_outcomes.append(Outcome.WRONG)
             continue
         prefs = found[0]["data"].get("preferences") or ""
-        ref_prefs = reference_preferences(case_obj, expected)
+        ref_prefs = checks.reference_preferences(case_obj, expected)
         outcome_c, reasons, findings = _part_c_from_verdict(
             expected, prefs, ref_prefs, items_by_exp.get(idx), verdicts_by_sha
         )
@@ -598,11 +558,13 @@ def _apply_to_turn(
             other_outcomes.append(checks.content_of(expected, found_non_trip[0], reads).right)
 
     prior_parts = counts["content_parts"]
+    # A wrong count 2 whose parts (a) and (b) are right and whose part (c) is not wrong is wrong
+    # by another of its reads: the pending selection after the turn, or a request expected beside.
     if (
         counts["content"] is Outcome.WRONG
         and prior_parts["a"] is Outcome.RIGHT
         and prior_parts["b"] is Outcome.RIGHT
-        and prior_parts["c"] is Outcome.RIGHT
+        and prior_parts["c"] is not Outcome.WRONG
     ):
         other_outcomes.append(Outcome.WRONG)
 

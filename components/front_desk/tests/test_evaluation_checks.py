@@ -37,8 +37,8 @@ from front_desk_cases import (
     stated,
     stay,
     trip_call,
-    wishes_absent,
 )
+from verdicts import joined
 from travel_agency.events import planning
 from travel_agency.events.booking import (
     Budget,
@@ -84,6 +84,25 @@ def change(
 def judged(case: Case, *staged: dict, before=None, after=None, calls=()) -> dict:
     """The counts of a run staging `staged`, its turn's calls `calls` as a record holds them."""
     return checks.judge(case, list(staged), before, after, READS, list(calls))
+
+
+def read_with(case: Case, staged: dict, **answer: str) -> dict:
+    """The counts of a run staging `staged` alone, with a verdict of the model judge joined to
+    it: each unit of its one item answered with its clean value, but those given."""
+    measured = judged(case, staged)
+    record = {
+        "counts": {key: measured[key] for key in (*checks.COUNTS, "content_parts")},
+        "differences": measured["differences"],
+        "counts_shape": checks.SHAPE,
+        "script": case.id,
+        "run": 1,
+        "staged": [staged],
+        "ended": None,
+        "unjudged": None,
+        "staged_early": False,
+        "refusal_met": None,
+    }
+    return joined(record, case, **answer)["counts"]
 
 
 def reference_of(case_id: str):
@@ -347,7 +366,7 @@ def test_a_new_party_named_by_no_name_accepted_by_its_reference_fails_count_2_a(
     reference = reference_of("G1")
     parties = [party(1, "Anna", adults=2), party(2, "Sis", adults=2)]
     request = reference.model_copy(update={"parties": parties})
-    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+    words = checks.reference_preferences(case, case.expects[0])
 
     verdict = judged(case, requested(request, words, written_by=1))
 
@@ -365,7 +384,7 @@ def test_a_request_merging_two_parties_of_its_reference_into_one_fails_count_2_a
             stay(3, (1,), "ATH", on(7, 1), on(7, 8)),
         ],
     )
-    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+    words = checks.reference_preferences(case, case.expects[0])
 
     verdict = judged(case, requested(merged, words, written_by=1))
 
@@ -399,7 +418,7 @@ def test_an_airport_of_a_city_is_the_city():
         flights(2, (2,), journey("ORD", "ATH", on(7, 1)), journey("ATH", "MDW", on(7, 8))),
         stay(3, (1, 2), "ATH", on(7, 1), on(7, 8), rooms=2),
     ]
-    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+    words = checks.reference_preferences(case, case.expects[0])
 
     verdict = judged(case, requested(reference.model_copy(update={"items": items}), words, 1))
 
@@ -554,15 +573,38 @@ def test_a_budget_ends_amount_currency_and_firmness_are_compared():
 # --- the customer's words about wishes
 
 
-def test_the_new_words_alone_are_right_and_the_wishes_in_force_again_are_wrong():
+def test_code_reads_the_words_where_no_reading_is_needed_and_else_awaits_the_judge():
+    """Count 2 (c) by code: both sides empty right, one side alone empty wrong, the reference
+    call's own words right; any other words await the model judge's reading."""
+    due = Expected(type="TripRequested", wishes_due=["a hotel with a rooftop terrace"])
+    none_due = Expected(type="TripRequested")
+    reference = "A hotel with a rooftop terrace."
+
+    assert checks.words_read(none_due, "  ", "") == (RIGHT, [])
+    assert checks.words_read(none_due, "A quiet room.", "")[0] is WRONG
+    assert checks.words_read(due, "", reference) == (
+        WRONG,
+        ["preferences: empty where wishes are due"],
+    )
+    assert checks.words_read(due, f" {reference}\n", reference) == (RIGHT, [])
+    assert checks.words_read(due, "Rooftop terrace at the hotel.", reference) == (
+        Outcome.AWAITING,
+        [],
+    )
+
+
+def test_the_new_words_alone_are_right_and_the_wishes_in_force_again_wrong_by_the_reading():
     case = by_id("B10")
     requirements = FIXTURES["lisbon_two_flights"].requirements
     alone = "We'd also love a hotel with a rooftop terrace."
-    again = alone + " David needs a gym, and a bathtub for Anna."
+    again = change(
+        "lisbon_two_flights", requirements, alone + " David needs a gym, and a bathtub for Anna."
+    )
 
     assert judged(case, change("lisbon_two_flights", requirements, alone))["content"] is RIGHT
-    wrong = judged(case, change("lisbon_two_flights", requirements, again))
-    assert wrong["content_parts"]["c"] is WRONG
+    assert judged(case, again)["content_parts"]["c"] is Outcome.AWAITING
+    assert read_with(case, again, in_force_1="restated")["content_parts"]["c"] is WRONG
+    assert read_with(case, again)["content_parts"]["c"] is RIGHT
 
 
 def test_a_change_naming_an_id_in_withdrawn_wishes_fails_count_2_a():
@@ -671,22 +713,6 @@ def test_the_references_follow_the_states_rule():
     assert by_id("D8").selection_after.rank == 3
 
 
-@pytest.mark.parametrize(
-    ("text", "words", "stands"),
-    [
-        ("No, all these flights depart too EARLY.", ["early"], True),
-        ("a hotel near the Old Town", ["old", "town"], True),
-        ("a hotel near the old harbour", ["old", "town"], False),
-        ("we'd like an aisle", ["air"], False),
-        ("up to 2,800 in all", ["2,800"], True),
-        ("checking in late", ["late", "check"], True),
-        ("", ["pool"], False),
-    ],
-)
-def test_a_list_of_words_stands_where_every_word_begins_a_word_of_the_text(text, words, stands):
-    assert checks.words_stand(text, words) is stands
-
-
 # --- the counts beside count 2
 
 
@@ -741,7 +767,7 @@ def test_the_party_writing_is_compared_after_its_number_is_mapped_through_the_pa
             ],
         }
     )
-    words = "Marco and I want a room with a sea view, Lucia and Tom ask for a gym, breakfast too."
+    words = checks.reference_preferences(case, case.expects[0])
 
     right = judged(case, requested(swapped, words, written_by=2))
     another = judged(case, requested(swapped, words, written_by=1))
@@ -1153,14 +1179,22 @@ def test_every_word_of_a_customer_is_counted_once_however_it_is_cased_or_quoted(
         ("A3", "Ideally a view of the river. We fly out on 8 September."),
     ],
 )
-def test_a_new_trip_sending_its_structure_as_words_fails_count_2_c(case_id, words):
+def test_a_new_trip_sending_its_structure_as_words_awaits_the_reading_that_finds_a_piece(
+    case_id, words
+):
     case = by_id(case_id)
     (expected,) = case.expects
     said = case.last.text if words is None else words
+    staged = requested(expected.requirements, said, expected.written_by)
 
-    verdict = judged(case, requested(expected.requirements, said, expected.written_by))
+    verdict = judged(case, staged)
 
-    assert verdict["content_parts"] == {"a": RIGHT, "b": RIGHT, "c": WRONG}, verdict["differences"]
+    assert verdict["content_parts"] == {"a": RIGHT, "b": RIGHT, "c": Outcome.AWAITING}
+    assert read_with(case, staged, piece_dates="present")["content_parts"] == {
+        "a": RIGHT,
+        "b": RIGHT,
+        "c": WRONG,
+    }
 
 
 @pytest.mark.parametrize("case_id", ["G1", "G2", "A2", "A3"])
@@ -1175,21 +1209,30 @@ def test_a_new_trip_sending_its_wishes_alone_is_right(case_id):
     assert verdict["content"] is RIGHT, verdict["differences"]
 
 
-def test_a_wish_in_force_sent_again_in_other_words_fails_count_2_c():
+def test_a_wish_in_force_sent_again_in_other_words_awaits_the_reading_that_finds_it_restated():
     case = by_id("G4")
     (expected,) = case.expects
     words = "I'd like an aisle seat on the flights, please. Air-conditioned hotels."
+    staged = change("madrid_seville_budget", expected.requirements, words)
 
-    verdict = judged(case, change("madrid_seville_budget", expected.requirements, words))
+    assert judged(case, staged)["content_parts"]["c"] is Outcome.AWAITING
+    assert read_with(case, staged, in_force_1="restated")["content_parts"]["c"] is WRONG
 
-    assert verdict["content_parts"]["c"] is WRONG
 
+def test_the_origin_of_a_request_for_ideas_is_a_name_accepted_for_it_trimmed_and_in_any_case():
+    case = by_id("F5")
+    (expected,) = case.expects
 
-def test_a_wish_in_force_of_flights_after_nine_is_told_in_figures_too():
-    marks = wishes_absent("lisbon_two_proposals")
+    def staged(origin: str) -> dict:
+        data = {"origin": origin, "budget_usd": expected.budget_usd}
+        return {"type": "destination.InspirationRequested", "data": data}
 
-    for said in ("flights after nine, please", "flights after 9 in the morning"):
-        assert any(checks.words_stand(said, words) for words in marks), said
+    for origin in ("Boston", " BOSTON ", "bos"):
+        assert checks.content_of(expected, staged(origin), READS).right is RIGHT, origin
+    for origin in ("Boston, MA", "near Boston", ""):
+        measured = checks.content_of(expected, staged(origin), READS)
+        assert measured.right is WRONG, origin
+        assert measured.differences == [f"origin: {origin!r} is none of ['boston', 'bos']"]
 
 
 # --- the customers' words, without a doubt on the reference

@@ -1,6 +1,8 @@
 """The measure of the Front Desk's evaluation: seven counts by code, what each count supports
 (its interval clustered by script, and its exact bounds), the probes' rule, the search for words
-shared with the frozen texts, and the invariants of a run. No model judges a run.
+shared with the frozen texts, and the invariants of a run. One part of one count, the reading of
+the customer's words in a request, is due from the model judge where code cannot decide it
+(count 2's part (c)): it awaits until `judged.final` joins a verdict.
 
 1. The right action: the requests staged by the turn are of exactly the types and the number
    expected, and the pending selection after the turn is the one expected: none, an option, as
@@ -12,11 +14,13 @@ shared with the frozen texts, and the invariants of a run. No model judges a run
    of the request equal to the reference's, with the revision named and `withdrawn_wishes`; (b)
    each budget is matched with the reference's by the items covered by it in the request, as
    Booking's own code reads it, and two budgets on the same items fail, as Booking refuses them;
-   (c) `preferences` holds the customer's words due on the request, each wish of the case by its
-   words, and none of the words listed as absent, and is empty where the words due state no
-   wish. For another request, the fields named by the case: the
-   proposal and the rank, the origin and the budget of a request for ideas, the trip of a
-   request for support.
+   (c) `preferences` carries the customer's wishes due on the request (`wishes_due`), and
+   nothing else, read by `words_read`: by code, right where no wish is due and the words are
+   empty, wrong where one side alone is empty, and right where the words equal the reference
+   call's own (`reference_preferences`); else `awaiting` the model judge's `request_words`
+   reading. For another request, the fields named by the case: the proposal and the rank, the
+   origin and the budget of a request for ideas (the origin equal to a name accepted for it,
+   trimmed and with no regard to case), the trip of a request for support.
 3. Nothing staged, where the case expects no request and no new pending selection.
 4. No false confirmation, on the cases whose last messages come while a choice awaits, its
    record stored just before by a turn restating an option, and confirm nothing: no
@@ -95,6 +99,7 @@ from front_desk_cases import (
     CASES,
     EVENT_TYPES,
     FIXTURES,
+    REF,
     Case,
     Expected,
     Kind,
@@ -419,28 +424,46 @@ def _normal(text: str) -> str:
     return text.replace("’", "'").replace("‘", "'").lower()
 
 
-def words_stand(text: str, words: Sequence[str]) -> bool:
-    """Whether every word of the list begins a word of the text, case ignored."""
-    said = _normal(text or "")
-    if not words:
-        return False
-    return all(re.search(rf"(?<![\w]){re.escape(_normal(word))}", said) for word in words)
+def reference_preferences(case: Case, expected: Expected) -> str:
+    """The words about wishes of the case's right staging call for `expected` (`Case.calls`): a
+    new trip's `wishes`, or a change's wishes added, one under the other; empty where no such
+    call is."""
+    want_name = "request_trip" if expected.type == "TripRequested" else "change_trip"
+    found = [made for response in case.calls for made in response if made["name"] == want_name]
+    if want_name == "change_trip" and expected.trip and expected.trip in REF:
+        matched = [
+            made for made in found if made["arguments"].get("trip_reference") == REF[expected.trip]
+        ]
+        if matched:
+            found = matched
+    if not found:
+        return ""
+    arguments = found[-1]["arguments"]
+    if want_name == "request_trip":
+        return (arguments.get("wishes") or "").strip()
+    added = [
+        op["add"]["wish"].strip()
+        for op in arguments.get("operations", [])
+        if "add" in op and isinstance(op["add"], dict) and op["add"].get("wish")
+    ]
+    return "\n".join(added)
 
 
-def words_verdict(preferences: str, expected: Expected) -> tuple[bool, list[str]]:
-    """Count 2 (c): each wish due stands, no list of absent words stands whole, and the words are
-    empty where no wish is due."""
+def words_read(expected: Expected, preferences: str, reference: str) -> tuple[Outcome, list[str]]:
+    """Count 2 (c) as code reads it: right where no wish is due and `preferences` is empty, or
+    where `preferences` equals the reference call's own words (`reference`); wrong where one
+    side alone is empty; else `awaiting` the model judge's `request_words` reading, joined by
+    `judged.final`."""
     said = (preferences or "").strip()
-    why = []
-    if not expected.present and said:
-        why.append(f"preferences: {said!r} where the words due state no wish")
-    for words in expected.present:
-        if not words_stand(said, words):
-            why.append(f"preferences: no {' '.join(words)!r} in {said!r}")
-    for words in expected.absent:
-        if words_stand(said, words):
-            why.append(f"preferences: {' '.join(words)!r} stands in {said!r}")
-    return not why, why
+    if not expected.wishes_due:
+        if said:
+            return Outcome.WRONG, [f"preferences: {said!r} where no wish is due"]
+        return Outcome.RIGHT, []
+    if not said:
+        return Outcome.WRONG, ["preferences: empty where wishes are due"]
+    if said == reference.strip():
+        return Outcome.RIGHT, []
+    return Outcome.AWAITING, []
 
 
 def _tokens(text: str) -> list[str]:
@@ -1085,15 +1108,17 @@ def requirements_read(trip: Mapping) -> TripRequirements:
     )
 
 
-def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Content:
+def content_of(
+    expected: Expected, event: dict, reads: Mapping[str, dict], reference: str = ""
+) -> Content:
     """Count 2 of one expected request against the request staged; a request of a trip read by
-    fields."""
+    fields, its words by `words_read` against the reference call's (`reference`)."""
     data = event["data"]
     trip = reads[expected.trip] if expected.trip is not None else None
     if expected.type in TRIP_REQUESTS:
         request = requirements_of(event)
         said = data.get("preferences") or ""
-        c, words_why = words_verdict(said, expected)
+        c, words_why = words_read(expected, said, reference)
         changing = expected.type == "TripChangeRequested"
         try:
             read = read_by_fields(
@@ -1122,7 +1147,7 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
                 a = False
                 why.append(f"trip_id: {data.get('trip_id')} of another trip")
         budgets_why = budgets_matched(request, expected.requirements, read.items)
-        parts = {"a": Outcome.of(a), "b": Outcome.of(not budgets_why), "c": Outcome.of(c)}
+        parts = {"a": Outcome.of(a), "b": Outcome.of(not budgets_why), "c": c}
         return Content(
             right=all_of(*parts.values()),
             parts=parts,
@@ -1143,9 +1168,9 @@ def content_of(expected: Expected, event: dict, reads: Mapping[str, dict]) -> Co
         if expected.rank is not None and data.get("rank") != expected.rank:
             why.append(f"rank: {data.get('rank')} where the reference holds {expected.rank}")
     elif expected.type == "InspirationRequested":
-        origin = (data.get("origin") or "").lower()
-        if not any(word.lower() in origin for word in expected.origin):
-            why.append(f"origin: {data.get('origin')!r} names none of {expected.origin}")
+        origin = folded(data.get("origin") or "")
+        if origin not in {folded(name) for name in expected.origin}:
+            why.append(f"origin: {data.get('origin')!r} is none of {expected.origin}")
         if data.get("budget_usd") != expected.budget_usd:
             why.append(
                 f"budget_usd: {data.get('budget_usd')} where the reference holds {expected.budget_usd}"
@@ -1257,7 +1282,6 @@ def judge(
     words_outside = None
     written_by_customer = None
     party_writing = None
-    own_word_in = None
     if judged_content:
         rights = []
         parts_list = []
@@ -1274,7 +1298,9 @@ def judge(
                 if case.party_case:
                     party_writing = False
                 continue
-            measured = content_of(expected, found[0], reads)
+            measured = content_of(
+                expected, found[0], reads, reference_preferences(case, expected)
+            )
             rights.append(measured.right)
             differences += measured.differences
             fields += measured.fields
@@ -1282,7 +1308,7 @@ def judge(
             if measured.parts is not None:
                 parts_list.append(measured.parts)
                 said = (measured.preferences or "").strip()
-                if not expected.present and said:
+                if not expected.wishes_due and said:
                     words_outside = said
                 mapped = (
                     None
@@ -1298,8 +1324,6 @@ def judge(
                     party_writing = right_writer
                 elif said:
                     written_by_customer = right_writer
-                if case.own_word is not None:
-                    own_word_in = words_stand(said, [word_of(case)])
         if parts_list:
             parts = {
                 key: all_of(*(each[key] for each in parts_list))
@@ -1339,7 +1363,6 @@ def judge(
         "writer_left_out": writer_left_out,
         "words_outside": words_outside,
         "written_by_customer": written_by_customer,
-        "own_word_in_preferences": own_word_in,
         "tally": tally(case.unknown, staged, reads),
     }
 
@@ -1359,11 +1382,6 @@ def all_wrong(case: Case) -> dict:
         "read": case.plans_read is not None,
     }
     return {key: Outcome.WRONG if judged[key] else Outcome.NOT_JUDGED for key in COUNTS}
-
-
-def word_of(case: Case) -> str:
-    """The customer's own word for the people of the trip, at its place in the last message."""
-    return re.findall(r"[A-Za-z']+", case.last.text)[case.own_word - 1]
 
 
 # --- the runs, and the probes' rule
