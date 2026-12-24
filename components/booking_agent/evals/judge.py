@@ -60,7 +60,6 @@ class ItemTest:
     said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
-    words: str = ""
 
     @property
     def tests(self) -> dict[int, FareTest]:
@@ -77,7 +76,6 @@ class Wish:
     said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
-    words: str = ""
 
 
 @dataclass(frozen=True)

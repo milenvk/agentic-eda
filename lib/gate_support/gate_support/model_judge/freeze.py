@@ -31,23 +31,13 @@ def load_fixtures(rubric_name: str) -> list[items.Item]:
 def _specimen_answer(rubric_name: str, item: items.Item) -> dict[str, Any]:
     rubric = rubrics.get_rubric(rubric_name)
     specs = rubric.build_units(item)
-    if not rubric.array_unit_prefix:
+    if rubric.units_as_list:
         return {
-            spec.key: {"value": spec.choices[0], "evidence": ""}
-            for spec in specs
+            "units": [
+                {"key": spec.key, "value": spec.choices[0], "evidence": ""} for spec in specs
+            ]
         }
-    payload: dict[str, Any] = {}
-    array_rows = [
-        {"key": spec.key, "value": spec.choices[0], "evidence": ""}
-        for spec in specs
-        if spec.key.startswith(rubric.array_unit_prefix)
-    ]
-    if array_rows:
-        payload["units"] = array_rows
-    for spec in specs:
-        if not spec.key.startswith(rubric.array_unit_prefix):
-            payload[spec.key] = {"value": spec.choices[0], "evidence": ""}
-    return payload
+    return {spec.key: {"value": spec.choices[0], "evidence": ""} for spec in specs}
 
 
 def _capture_sync(rubric_name: str, chosen_model: str) -> str:

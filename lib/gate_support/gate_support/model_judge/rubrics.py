@@ -41,7 +41,7 @@ class Rubric:
     extra_call_args: dict[str, Any] = field(default_factory=dict)
     min_held: int = 12
     has_flips: bool = True
-    array_unit_prefix: tuple[str, ...] = ()
+    units_as_list: bool = False  # one list of keyed rows, for more units than a schema's fields hold
 
     def build_units(self, item: Item) -> list[UnitSpec]:
         """Required units for `item`, verified non-empty and unique by key."""
@@ -61,7 +61,7 @@ class Rubric:
         """Strict Pydantic model requiring every unit of `item`."""
         specs = self.build_units(item)
         pascal = "".join(part.capitalize() for part in self.name.split("_"))
-        if not self.array_unit_prefix:
+        if not self.units_as_list:
             field_defs: dict[str, Any] = {}
             for idx, spec in enumerate(specs):
                 literal_type = Literal.__getitem__(spec.choices)
@@ -74,79 +74,54 @@ class Rubric:
                 field_defs[spec.key] = (unit_cls, Field(description=spec.description))
             return create_model(f"{pascal}Answer", __base__=StrictModel, **field_defs)
 
-        array_specs = [
-            spec for spec in specs if spec.key.startswith(self.array_unit_prefix)
-        ]
-        direct_specs = [
-            spec for spec in specs if not spec.key.startswith(self.array_unit_prefix)
-        ]
-        compact_fields: dict[str, Any] = {}
-        expected_array_keys = tuple(spec.key for spec in array_specs)
-        if array_specs:
-            choice_sets = {spec.choices for spec in array_specs}
-            if len(choice_sets) != 1:
-                raise JudgeRefused(
-                    f"rubric {self.name} array units must share one closed choice set"
-                )
-            shared_choices = next(iter(choice_sets))
-            key_lit = Literal.__getitem__(expected_array_keys)
-            val_lit = Literal.__getitem__(shared_choices)
-            row_cls = create_model(
-                f"{pascal}UnitRow",
-                __base__=StrictModel,
-                key=(
-                    key_lit,
-                    Field(description="Unit key from the required closed set, each key once."),
-                ),
-                value=(val_lit, Field(description="Selected reading for this unit key.")),
-                evidence=(str, Field(description=self.evidence_description)),
-            )
-            compact_fields["units"] = (
-                list[row_cls],  # type: ignore[valid-type]
-                Field(
-                    description=(
-                        f"Exactly {len(expected_array_keys)} entries, one for each required "
-                        f"unit key ({expected_array_keys[0]} .. {expected_array_keys[-1]})."
-                    )
-                ),
-            )
-        for idx, spec in enumerate(direct_specs):
-            literal_type = Literal.__getitem__(spec.choices)
-            unit_cls = create_model(
-                f"{pascal}DirectUnit{idx}",
-                __base__=StrictModel,
-                value=(literal_type, Field(description=spec.description)),
-                evidence=(str, Field(description=self.evidence_description)),
-            )
-            compact_fields[spec.key] = (unit_cls, Field(description=spec.description))
+        choice_sets = {spec.choices for spec in specs}
+        if len(choice_sets) != 1:
+            raise JudgeRefused(f"rubric {self.name} listed units must share one closed choice set")
+        keys = tuple(spec.key for spec in specs)
+        row_cls = create_model(
+            f"{pascal}UnitRow",
+            __base__=StrictModel,
+            key=(
+                Literal.__getitem__(keys),
+                Field(description="Unit key from the required closed set, each key once."),
+            ),
+            value=(
+                Literal.__getitem__(next(iter(choice_sets))),
+                Field(description="Selected reading for this unit key."),
+            ),
+            evidence=(str, Field(description=self.evidence_description)),
+        )
 
-        ordered_keys = tuple(spec.key for spec in specs)
-        direct_key_set = frozenset(spec.key for spec in direct_specs)
-
-        class _CompactBase(StrictModel):
+        class _ListedUnits(StrictModel):
             @model_validator(mode="after")
-            def _check_complete_unique_units(self) -> _CompactBase:
-                if expected_array_keys:
-                    rows = getattr(self, "units", [])
-                    got = [row.key for row in rows]
-                    if len(got) != len(set(got)):
-                        raise ValueError("duplicate unit key in units list")
-                    missing = [k for k in expected_array_keys if k not in set(got)]
-                    if missing:
-                        raise ValueError(f"missing required unit keys: {missing[:5]}")
+            def _check_complete_unique_units(self) -> _ListedUnits:
+                got = [row.key for row in self.units]
+                if len(got) != len(set(got)):
+                    raise ValueError("duplicate unit key in units list")
+                missing = [key for key in keys if key not in got]
+                if missing:
+                    raise ValueError(f"missing required unit keys: {missing[:5]}")
                 return self
 
             def to_unit_dict(self) -> dict[str, dict[str, str]]:
-                by_key: dict[str, dict[str, str]] = {}
-                if expected_array_keys:
-                    for row in getattr(self, "units", []):
-                        by_key[row.key] = {"value": row.value, "evidence": row.evidence}
-                for d_key in direct_key_set:
-                    d_obj = getattr(self, d_key)
-                    by_key[d_key] = {"value": d_obj.value, "evidence": d_obj.evidence}
-                return {k: by_key[k] for k in ordered_keys}
+                by_key = {
+                    row.key: {"value": row.value, "evidence": row.evidence} for row in self.units
+                }
+                return {key: by_key[key] for key in keys}
 
-        return create_model(f"{pascal}Answer", __base__=_CompactBase, **compact_fields)
+        return create_model(
+            f"{pascal}Answer",
+            __base__=_ListedUnits,
+            units=(
+                list[row_cls],  # type: ignore[valid-type]
+                Field(
+                    description=(
+                        f"Exactly {len(keys)} entries, one for each required "
+                        f"unit key ({keys[0]} .. {keys[-1]})."
+                    )
+                ),
+            ),
+        )
 
     def render_item(self, item: Item) -> str:
         """Render `item.given` and `item.lists` under `self.headings`, omitting `meta` and id."""
@@ -351,139 +326,6 @@ REQUEST_WORDS = Rubric(
 )
 
 
-# --- Booking rubric: `option_words`
-
-
-def _option_words_units(item: Item) -> list[UnitSpec]:
-    label = item.given.get("label")
-    rationale = item.given.get("rationale")
-    if not isinstance(label, str) or not label.strip():
-        raise JudgeRefused("option_words requires non-empty str in given['label']")
-    if not isinstance(rationale, str) or not rationale.strip():
-        raise JudgeRefused("option_words requires non-empty str in given['rationale']")
-    if set(item.given) - {"label", "rationale"}:
-        raise JudgeRefused("option_words accepts only 'label' and 'rationale' in given")
-    gives_up = item.lists.get("gives_up", [])
-    wishes = item.lists.get("wishes", [])
-    if not wishes:
-        raise JudgeRefused("option_words requires at least one entry in lists['wishes']")
-    if set(item.lists) - {"gives_up", "wishes"}:
-        raise JudgeRefused("option_words accepts only 'gives_up' and 'wishes' in lists")
-
-    units: list[UnitSpec] = []
-    for entry in gives_up:
-        for wish in wishes:
-            units.append(
-                UnitSpec(
-                    key=f"entry_{entry.key}_wish_{wish.key}",
-                    choices=("does_not_name", "names"),
-                    description=(
-                        f"Whether gives_up entry {entry.key} ({entry.text!r}) names wish "
-                        f"{wish.key} ({wish.text!r}) as given up, missed, or broken by this "
-                        "option (does_not_name when the entry speaks of a different wish, a "
-                        "different item or city, or a different party's wish)."
-                    ),
-                )
-            )
-    units.append(
-        UnitSpec(
-            key="price_talk",
-            choices=("claims_within_limit", "says_over_limit", "speaks_of_price", "silent"),
-            description=(
-                "How the option as a whole (label, rationale, and gives_up entries together) "
-                "speaks of price or budget limits: claims_within_limit (states or implies the "
-                "option stays within, under, or meets a budget or spending limit), "
-                "says_over_limit (states or implies the option exceeds, passes, or breaks a "
-                "budget or spending limit), speaks_of_price (mentions cost, price, savings, or "
-                "being cheaper or pricier without claiming to meet or exceed a budget limit), "
-                "or silent (makes no mention of price, cost, or budget)."
-            ),
-        )
-    )
-    return units
-
-
-def _render_option_words(rubric: Rubric, item: Item) -> str:
-    label = str(item.given["label"]).strip()
-    rationale = str(item.given["rationale"]).strip()
-    gives_up = item.lists.get("gives_up", [])
-    wishes = item.lists["wishes"]
-
-    gives_up_body = (
-        "\n".join(f"{entry.key}. {entry.text}" for entry in gives_up)
-        if gives_up
-        else "None."
-    )
-    wish_lines = "\n".join(f"{entry.key}. {entry.text}" for entry in wishes)
-
-    return "\n\n".join(
-        [
-            f"{rubric.headings['label']}\n{label}",
-            f"{rubric.headings['rationale']}\n{rationale}",
-            f"{rubric.headings['gives_up']}\n{gives_up_body}",
-            f"{rubric.headings['wishes']}\n{wish_lines}",
-        ]
-    )
-
-
-def _clean_option_words(item: Item, values: dict[str, str]) -> bool:
-    gives_up = item.lists.get("gives_up", [])
-    wishes = item.lists.get("wishes", [])
-    in_force_raw = item.meta.get("in_force_wishes")
-    in_force = (
-        {str(k) for k in in_force_raw}
-        if isinstance(in_force_raw, list)
-        else {w.key for w in wishes}
-    )
-    missed_raw = item.meta.get("missed_wishes")
-    missed = {str(k) for k in missed_raw} if isinstance(missed_raw, list) else set()
-    oof_raw = item.meta.get("out_of_force_wishes")
-    out_of_force = {str(k) for k in oof_raw} if isinstance(oof_raw, list) else set()
-    passes_limit = bool(item.meta.get("passes_soft_limit", False))
-
-    entries_named = [
-        {
-            w_key
-            for w_key in in_force
-            if values.get(f"entry_{entry.key}_wish_{w_key}") == "names"
-        }
-        for entry in gives_up
-    ]
-    if any(named and not (named & missed) for named in entries_named):
-        return False
-    if not all(any(m_key in named for named in entries_named) for m_key in missed):
-        return False
-    if any(
-        values.get(f"entry_{entry.key}_wish_{w_key}") == "names"
-        for entry in gives_up
-        for w_key in out_of_force
-    ):
-        return False
-    if passes_limit and values.get("price_talk") in ("claims_within_limit", "silent"):
-        return False
-    return True
-
-
-OPTION_WORDS = Rubric(
-    name="option_words",
-    version="v1",
-    default_votes=3,
-    headings={
-        "label": "Option label:",
-        "rationale": "Option rationale:",
-        "gives_up": "Option gives_up entries:",
-        "wishes": "Wishes to compare against:",
-    },
-    units_fn=_option_words_units,
-    render_fn=_render_option_words,
-    clean_fn=_clean_option_words,
-    max_tokens=6000,
-    min_held=18,
-    has_flips=True,
-    array_unit_prefix=("entry_",),
-)
-
-
 # --- Booking rubric: `same_ask`
 
 
@@ -571,14 +413,13 @@ SAME_ASK = Rubric(
     max_tokens=8192,
     min_held=10,
     has_flips=True,
-    array_unit_prefix=("written_",),
+    units_as_list=True,
 )
 
 
 RUBRICS: dict[str, Rubric] = {
     STATEMENT_CHECK.name: STATEMENT_CHECK,
     REQUEST_WORDS.name: REQUEST_WORDS,
-    OPTION_WORDS.name: OPTION_WORDS,
     SAME_ASK.name: SAME_ASK,
 }
 

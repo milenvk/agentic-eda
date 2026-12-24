@@ -53,35 +53,24 @@ _PIECE_PROMPTS: dict[str, str] = {
 
 
 def _display_item_for_human(rubric: rubrics.Rubric, it: items.Item) -> str:
-    if it.rubric == "option_words":
-        label = str(it.given["label"]).strip()
-        rationale = str(it.given["rationale"]).strip()
-        gives_up = it.lists.get("gives_up", [])
-        wishes = it.lists.get("wishes", [])
-        lines = [
-            "  OPTION TO JUDGE (what the Booking LLM presented to the customer):",
-            f"    Label    : {label}",
-            f"    Rationale: {rationale}",
-            "    Trade-offs listed in `gives_up`:",
-        ]
-        if gives_up:
-            lines.extend(f"      [{entry.key}] {entry.text}" for entry in gives_up)
-        else:
-            lines.append("      (none)")
-        lines.append("")
-        lines.append("  Wishes to compare against (each with its asking party):")
-        lines.extend(f"    {w.key}. {w.text}" for w in wishes)
-        return "\n".join(lines)
-
     if it.rubric == "same_ask":
         refs = it.lists.get("reference_wishes", [])
         written = it.lists.get("written_wishes", [])
         lines = [
-            "  REFERENCE WISHES (expected asks on this trip):",
-            *[f"    {r.key}. {r.text}" for r in refs],
+            "  WHAT THE CUSTOMERS ASKED FOR:",
+            *[f"    Wish {r.key}: {r.text}" for r in refs],
             "",
-            "  WRITTEN WISHES (what the Booking LLM wrote in this turn):",
-            *[f"    [{w.key}] {w.text}" for w in written],
+            "  WHAT THE AGENT WROTE DOWN:",
+            *[f"    Note {w.key}: {w.text}" for w in written],
+            "",
+            "  HOW TO ANSWER: compare one note with one wish.",
+            "    - Different wording is fine when the request is the same.",
+            "    - A changed time, limit, or place makes it a different request.",
+            "    - A note stating one part of a wish of several parts matches that wish.",
+            "    - Who asks, which flights or hotels, and how firm the wish is are checked by code:",
+            "      a note leaving them out, or saying 'I' for a person, still matches, unless it",
+            "      names a different person, item, or place.",
+            "    - One note can match several wishes, or none.",
         ]
         return "\n".join(lines)
 
@@ -115,36 +104,6 @@ def _display_item_for_human(rubric: rubrics.Rubric, it: items.Item) -> str:
 def _human_prompt_for_unit(
     it: items.Item, spec: rubrics.UnitSpec, u_idx: int, total_units: int
 ) -> str:
-    if it.rubric == "option_words":
-        gives_up = {e.key: e.text for e in it.lists.get("gives_up", [])}
-        wishes = {w.key: w.text for w in it.lists.get("wishes", [])}
-        if spec.key == "price_talk":
-            return (
-                f"\n  ({u_idx + 1}/{total_units}) How does the option as a whole "
-                "(label + rationale + gives_up) speak of price or budget limits?\n"
-                "    [1] Claims option stays within/under budget limit (claims_within_limit)\n"
-                "    [2] States option exceeds/passes budget limit (says_over_limit)\n"
-                "    [3] Mentions price/cost/cheaper/pricier without claiming within or over a limit (speaks_of_price)\n"
-                "    [4] Says nothing about price, cost, or budget (silent)\n"
-                "    (u: undo, q: quit) > "
-            )
-        parts = spec.key.split("_")
-        e_key, w_key = parts[1], parts[3]
-        first_w_key = it.lists["wishes"][0].key
-        shortcut = ""
-        if w_key == first_w_key and len(wishes) <= 9:
-            shortcut = (
-                f"    Shortcut: [m] pick single wish # (1..{len(wishes)}, or 0 for none) "
-                f"named by gives_up [{e_key}]\n"
-            )
-        return (
-            f"\n  ({u_idx + 1}/{total_units}) Does gives_up [{e_key}] ({gives_up[e_key]!r})\n"
-            f"      name wish #{w_key} ({wishes[w_key]!r}) as given up?\n"
-            "    [1] No (does_not_name)   [2] Yes, names this wish (names)\n"
-            f"{shortcut}"
-            "    (u: undo, q: quit) > "
-        )
-
     if it.rubric == "same_ask":
         refs = {r.key: r.text for r in it.lists.get("reference_wishes", [])}
         written = {w.key: w.text for w in it.lists.get("written_wishes", [])}
@@ -154,26 +113,29 @@ def _human_prompt_for_unit(
         shortcuts = []
         if u_idx == 0 and len(refs) == len(written):
             shortcuts.append(
-                f"    Shortcut: [d] diagonal match ([1]->1 .. [{len(written)}]->{len(refs)}, with confirmation)\n"
+                "    Shortcut: [d] when each note matches only the wish of the same number "
+                f"(1 to {len(refs)}), answer everything at once\n"
             )
         if r_key == first_r_key and len(refs) <= 9:
             shortcuts.append(
-                f"    Shortcut: [m] pick single reference wish # (1..{len(refs)}, or 0 for none) "
-                f"stated by written wish [{w_key}]\n"
+                f"    Shortcut: [m] when note {w_key} matches exactly one wish, or none, "
+                "answer all its wishes at once\n"
             )
         return (
-            f"\n  ({u_idx + 1}/{total_units}) Does written wish [{w_key}] ({written[w_key]!r})\n"
-            f"      state the ask of reference wish #{r_key} ({refs[r_key]!r})?\n"
-            "    [1] No (does_not_state)   [2] Yes, states this ask (states)\n"
+            f"\n  ({u_idx + 1}/{total_units})\n"
+            f'    Note {w_key}: "{written[w_key]}"\n'
+            f'    Wish {r_key}: "{refs[r_key]}"\n'
+            "    Does the agent's note ask for the same thing as the customer's wish?\n"
+            "    [1] No   [2] Yes\n"
             f"{''.join(shortcuts)}"
-            "    (u: undo, q: quit) > "
+            "    (u: undo, s: skip this item as unclear, q: quit) > "
         )
 
     if it.rubric != "request_words":
         options = "  ".join(f"[{n}] {choice}" for n, choice in enumerate(spec.choices, start=1))
         return (
             f"  ({u_idx + 1}/{total_units}) {spec.key}: {spec.description}\n"
-            f"    {options}   (u: undo, q: quit) > "
+            f"    {options}   (u: undo, s: skip this item as unclear, q: quit) > "
         )
 
     due_by_key = {f"wish_due_{e.key}": e for e in it.lists.get("wishes_due", [])}
@@ -216,7 +178,7 @@ def _human_prompt_for_unit(
         f"\n  ({u_idx + 1}/{total_units}) {question}\n"
         f"    {options}\n"
         f"{shortcut_hint}"
-        f"    (u: undo, q: quit) > "
+        f"    (u: undo, s: skip this item as unclear, q: quit) > "
     )
 
 
@@ -241,6 +203,7 @@ def mark_items(
     existing = items.read_marks(out_path)
     done = {(m.item_id, m.item_sha256) for m in existing}
     total = len(items_list)
+    skipped: list[str] = []
 
     for idx, it in enumerate(items_list, start=1):
         sha = it.content_sha256()
@@ -261,6 +224,9 @@ def mark_items(
             if key in ("q", "Q", "\x03", "\x04"):
                 writer("Stopped; completed items before this one are saved (this item was not saved).\n")
                 return 0
+            if key in ("s", "S"):
+                skipped.append(it.item_id)
+                break
             if key in ("u", "U"):
                 if u_idx > 0:
                     u_idx -= 1
@@ -295,29 +261,6 @@ def mark_items(
                     u_idx = len(units)
                 continue
             if (
-                it.rubric == "option_words"
-                and spec.key != "price_talk"
-                and spec.key.endswith(f"_wish_{it.lists['wishes'][0].key}")
-                and len(it.lists["wishes"]) <= 9
-                and key in ("m", "M")
-            ):
-                e_key = spec.key.split("_")[1]
-                w_list = it.lists["wishes"]
-                writer(
-                    f"    Which single wish # does gives_up [{e_key}] name? "
-                    f"[1..{len(w_list)}, 0=none, u=cancel] > "
-                )
-                pick_key = reader()
-                writer(f"{_printable_key(pick_key)}\n")
-                if pick_key.isdigit() and 0 <= int(pick_key) <= len(w_list):
-                    picked_idx = int(pick_key)
-                    for offset, w_entry in enumerate(w_list):
-                        chosen[f"entry_{e_key}_wish_{w_entry.key}"] = (
-                            "names" if (offset + 1) == picked_idx else "does_not_name"
-                        )
-                    u_idx += len(w_list)
-                continue
-            if (
                 it.rubric == "same_ask"
                 and u_idx == 0
                 and len(it.lists["written_wishes"]) == len(it.lists["reference_wishes"])
@@ -326,7 +269,7 @@ def mark_items(
                 w_list = it.lists["written_wishes"]
                 r_list = it.lists["reference_wishes"]
                 writer(
-                    f"    Save diagonal match ([1]->1 .. [{len(w_list)}]->{len(r_list)})? "
+                    f"    Match each note only with the wish of the same number, 1 to {len(r_list)}? "
                     "[Enter/y] save  [u] cancel > "
                 )
                 confirm = reader()
@@ -350,7 +293,7 @@ def mark_items(
                 w_key = spec.key.split("_")[1]
                 r_list = it.lists["reference_wishes"]
                 writer(
-                    f"    Which single reference wish # does written wish [{w_key}] state? "
+                    f"    Which one wish does note {w_key} match? "
                     f"[1..{len(r_list)}, 0=none, u=cancel] > "
                 )
                 pick_key = reader()
@@ -369,7 +312,11 @@ def mark_items(
                     chosen[spec.key] = spec.choices[pick - 1]
                     u_idx += 1
                     continue
-            writer("    Press a listed number, u to undo, or q to quit.\n")
+            writer("    Press a listed number, u to undo, s to skip, or q to quit.\n")
+
+        if u_idx < len(units):
+            writer(f"  Skipped {it.item_id}; nothing was saved for it.\n")
+            continue
 
         record = items.Mark(
             item_id=it.item_id,
@@ -383,5 +330,8 @@ def mark_items(
         done.add((it.item_id, sha))
         writer(f"  Saved mark for {it.item_id}.\n")
 
-    writer("\nAll items in this set are marked.\n")
+    if skipped:
+        writer(f"\nSkipped, still without a mark: {', '.join(skipped)}\n")
+    else:
+        writer("\nAll items in this set are marked.\n")
     return 0

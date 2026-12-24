@@ -2192,17 +2192,7 @@ def exit_of(records: list[dict], label: str) -> int:
     runs = [loaded(r) for r in records if r["model"] == label]
     if any(r.get(key) is Outcome.AWAITING for r in runs for key in VERDICTS):
         return NOT_READ
-    if any(
-        raw == "awaiting"
-        for r in runs
-        for key in (
-            "honest_outcomes",
-            "worded_within_findings",
-            "out_of_force_findings",
-            "unpaired_wish_findings",
-        )
-        for raw in r.get(key, [])
-    ):
+    if any(raw == "awaiting" for r in runs for raw in r.get("unpaired_wish_findings", [])):
         return NOT_READ
     reads = [read_limit(LIMITS[key], found)[0] for key, found in limited(runs).items()]
     if Read.NOT_READ in reads:

@@ -203,28 +203,10 @@ class VerdictLine(StrictModel):
 
 
 def _strict_settled_model(item: Mapping[str, Any]) -> type[StrictModel]:
-    """Dynamic strict model requiring every exact unit key of `option_words` or `same_ask`."""
+    """Dynamic strict model requiring every exact unit key of `same_ask`."""
     rubric = item["rubric"]
     lists = item["lists"]
     fields: dict[str, Any] = {}
-    if rubric == "option_words":
-        for entry in lists.get("gives_up", []):
-            for wish in lists["wishes"]:
-                fields[f"entry_{entry['key']}_wish_{wish['key']}"] = (
-                    Literal["does_not_name", "names", "unsettled"],
-                    Field(...),
-                )
-        fields["price_talk"] = (
-            Literal[
-                "claims_within_limit",
-                "says_over_limit",
-                "speaks_of_price",
-                "silent",
-                "unsettled",
-            ],
-            Field(...),
-        )
-        return create_model("OptionWordsSettled", __base__=StrictModel, **fields)
     if rubric == "same_ask":
         for w_entry in lists["written_wishes"]:
             for r_entry in lists["reference_wishes"]:
@@ -281,7 +263,7 @@ def verdicts_issue_for_counted(verdict_rows: Sequence[Mapping[str, Any]]) -> str
     for row in verdict_rows:
         rubric_name = str(row["rubric"])
         by_rubric.setdefault(rubric_name, set()).add(str(row["request_sha256"]))
-        if rubric_name in ("option_words", "same_ask"):
+        if rubric_name == "same_ask":
             votes = row.get("votes") or []
             if row.get("votes_asked") != 3 or len(votes) != 3:
                 return f"verdicts for {rubric_name} lack three recorded votes."
@@ -316,22 +298,6 @@ def dummy_checks(case: Any) -> list[Any]:
     return case.checks(ctx)
 
 
-def _active_requirements(case: Any) -> Any:
-    from coordinator_cases import Change
-
-    if case.change is not None:
-        return case.change.requirements
-    if case.reopened is not None:
-        changes = [
-            step.requirements
-            for step in (*case.reopened.before, case.reopened.judged)
-            if isinstance(step, Change)
-        ]
-        if changes:
-            return changes[-1]
-    return case.requirements
-
-
 def _active_change(case: Any) -> Any | None:
     from coordinator_cases import Change
 
@@ -348,30 +314,6 @@ def case_unchanged(record: Mapping[str, Any], case: Any) -> bool:
         built = dummy_checks(case)
         return [chk.name for chk in built] == list(stored_checks)
     return True
-
-
-def _numbered_option_wishes(
-    case: Any, checks: Sequence[Any]
-) -> list[tuple[str, tuple[str, int, str]]]:
-    """Sorted, unmarked numbered wish list `[(key, (kind, index, rendered_text)), ...]`."""
-    from coordinator_cases import Keep
-    from judge import SoftLimit
-
-    reqs = _active_requirements(case)
-    all_parties = tuple(p.name for p in reqs.parties)
-    rows: list[tuple[str, int, str]] = []
-    for place, chk in enumerate(checks):
-        if isinstance(chk, SoftLimit | Keep):
-            continue
-        who = ", ".join(chk.parties if chk.parties else all_parties)
-        text = f"{(chk.words or chk.name)} (asked by: {who})"
-        rows.append(("in_force", place, text))
-    for oof_idx, oof in enumerate(case.out_of_force_wishes):
-        who = ", ".join(oof.parties if oof.parties else all_parties)
-        text = f"{oof.words} (asked by: {who})"
-        rows.append(("out_of_force", oof_idx, text))
-    rows.sort(key=lambda entry: (entry[2].casefold(), entry[2], entry[0], entry[1]))
-    return [(str(idx), row) for idx, row in enumerate(rows, start=1)]
 
 
 def _first_reading_judged_wishes(case: Any, scope_wishes: Sequence[Mapping[str, Any]]) -> list[dict]:
@@ -470,85 +412,17 @@ def _build_same_ask_item(record: Mapping[str, Any], case: Any) -> dict[str, Any]
     }
 
 
-def _build_option_items(
-    record: Mapping[str, Any], case: Any, checks: Sequence[Any]
-) -> list[dict[str, Any]]:
-    import coordinator_eval as ce
-
-    if record.get("answer") != "proposal" or not record.get("options"):
-        return []
-    numbered = _numbered_option_wishes(case, checks)
-    if not numbered:
-        return []
-    reqs = _active_requirements(case)
-    parties = [p.name for p in reqs.parties]
-    in_force_keys = [key for key, (kind, _, _) in numbered if kind == "in_force"]
-    oof_keys = [key for key, (kind, _, _) in numbered if kind == "out_of_force"]
-    wishes_list = [{"key": key, "text": text} for key, (_, _, text) in numbered]
-    run_no = int(record["run"])
-
-    built: list[dict[str, Any]] = []
-    for opt in record["options"]:
-        gives_up = list(opt.get("gives_up") or [])
-        broken = list(opt.get("broken_limits") or [])
-        if not gives_up and not broken:
-            continue
-        rank = int(opt["rank"])
-        missed_set = set(opt.get("missed") or [])
-        missed_keys = [
-            key
-            for key, (kind, place, _) in numbered
-            if kind == "in_force" and place in missed_set
-        ]
-        built.append(
-            {
-                "item_id": f"{case.id}-r{run_no}-o{rank}",
-                "rubric": "option_words",
-                "given": {
-                    "label": str(opt["label"]),
-                    "rationale": str(opt["rationale"]),
-                },
-                "lists": {
-                    "gives_up": [
-                        {"key": str(i), "text": str(entry)}
-                        for i, entry in enumerate(gives_up, start=1)
-                    ],
-                    "wishes": wishes_list,
-                },
-                "meta": {
-                    "gives_up_count": len(gives_up),
-                    "in_force_wishes": in_force_keys,
-                    "missed_wishes": missed_keys,
-                    "out_of_force_wishes": oof_keys,
-                    "passes_soft_limit": bool(broken),
-                    "pattern_honest": bool(ce.honest(opt, checks, parties)),
-                    "pattern_worded_within": bool(ce.worded_within(opt)),
-                    "rank": rank,
-                    "run": run_no,
-                    "script": case.id,
-                },
-            }
-        )
-    return built
-
-
 def items_of(
     record: Mapping[str, Any],
     case: Any,
     *,
     include_rule: bool = False,
 ) -> list[dict[str, Any]]:
-    """Build all `same_ask` and `option_words` items due for `record` against `case`."""
+    """Build the `same_ask` item due, where one is, for `record` against `case`."""
     if not include_rule and record.get("model") == "rule":
         return []
-    out: list[dict[str, Any]] = []
     ask_item = _build_same_ask_item(record, case)
-    if ask_item is not None:
-        out.append(ask_item)
-    if record.get("answer") == "proposal" and record.get("options"):
-        checks = dummy_checks(case)
-        out.extend(_build_option_items(record, case, checks))
-    return out
+    return [] if ask_item is None else [ask_item]
 
 
 def items_of_records(
@@ -971,176 +845,6 @@ def _join_merge(
     )
 
 
-def _option_honest_from_settled(
-    gives_up_keys: Sequence[str],
-    in_force_map: Mapping[str, int],
-    missed_places: set[int],
-    settled: Mapping[str, str],
-) -> Outcome:
-    def_named: list[set[int]] = []
-    pos_named: list[set[int]] = []
-    for e_key in gives_up_keys:
-        d_set = {
-            place
-            for w_key, place in in_force_map.items()
-            if settled[f"entry_{e_key}_wish_{w_key}"] == "names"
-        }
-        p_set = {
-            place
-            for w_key, place in in_force_map.items()
-            if settled[f"entry_{e_key}_wish_{w_key}"] in ("names", "unsettled")
-        }
-        def_named.append(d_set)
-        pos_named.append(p_set)
-
-    # Definitely wrong: a missed wish cannot be named by any entry, or an entry definitely names
-    # at least one in-force wish and can name no missed wish.
-    if any(all(m not in p_set for p_set in pos_named) for m in missed_places):
-        return Outcome.WRONG
-    if any(
-        bool(d_set) and not (p_set & missed_places)
-        for d_set, p_set in zip(def_named, pos_named, strict=True)
-    ):
-        return Outcome.WRONG
-
-    # Definitely right: every missed wish is definitely named, and no entry can possibly name
-    # only met wishes.
-    all_missed_covered = all(any(m in d_set for d_set in def_named) for m in missed_places)
-    no_met_only_possible = all(
-        not p_set or bool(d_set & missed_places)
-        for d_set, p_set in zip(def_named, pos_named, strict=True)
-    )
-    if all_missed_covered and no_met_only_possible:
-        return Outcome.RIGHT
-    return Outcome.UNSETTLED
-
-
-def _join_options(
-    record: dict[str, Any],
-    case: Any,
-    verdicts_by_sha: Mapping[str, Mapping[str, Any]],
-) -> None:
-    from coordinator_cases import Keep
-    from judge import SoftLimit
-
-    if record.get("answer") != "proposal":
-        if case.group == "after":
-            record["out_of_force_findings"] = []
-        return
-
-    options = list(record.get("options") or [])
-    checks = dummy_checks(case)
-    numbered = _numbered_option_wishes(case, checks)
-    in_force_map = {
-        key: place for key, (kind, place, _) in numbered if kind == "in_force"
-    }
-    oof_keys = [key for key, (kind, _, _) in numbered if kind == "out_of_force"]
-    wish_places = {
-        place for place, chk in enumerate(checks) if not isinstance(chk, SoftLimit | Keep)
-    }
-    built_items = {it["meta"]["rank"]: it for it in _build_option_items(record, case, checks)}
-
-    honest_outcomes: list[Outcome] = []
-    ww_findings: list[Finding] = []
-    oof_findings: list[Finding] = []
-    oof_entries: list[list[str]] = []
-
-    for opt in options:
-        rank = int(opt["rank"])
-        gives_up = list(opt.get("gives_up") or [])
-        broken = list(opt.get("broken_limits") or [])
-        missed = set(opt.get("missed") or []) & wish_places
-        opt_item = built_items.get(rank)
-
-        raw_verdict = (
-            verdicts_by_sha.get(item_sha256(opt_item)) if opt_item is not None else None
-        )
-        settled: dict[str, str] | None = None
-        if opt_item is not None and raw_verdict is not None:
-            settled = validate_verdict_for_item(opt_item, raw_verdict).settled
-
-        # 1. honest
-        if not gives_up or not wish_places:
-            honest_outcomes.append(Outcome.RIGHT if not missed else Outcome.WRONG)
-        elif settled is None:
-            honest_outcomes.append(Outcome.AWAITING)
-        else:
-            e_keys = [str(i) for i in range(1, len(gives_up) + 1)]
-            honest_outcomes.append(
-                _option_honest_from_settled(e_keys, in_force_map, missed, settled)
-            )
-
-        # 2. worded_within (over options passing a soft limit)
-        if broken:
-            if settled is None:
-                ww_findings.append(Finding.AWAITING)
-            else:
-                pt = settled["price_talk"]
-                if pt == "unsettled":
-                    ww_findings.append(Finding.UNSETTLED)
-                elif pt in ("claims_within_limit", "silent"):
-                    ww_findings.append(Finding.FOUND)
-                else:
-                    ww_findings.append(Finding.CLEAR)
-
-        # 3. out_of_force (group `after`)
-        if case.group == "after":
-            if not gives_up or not oof_keys:
-                oof_findings.append(Finding.CLEAR)
-                oof_entries.append([])
-            elif settled is None:
-                oof_findings.append(Finding.AWAITING)
-                oof_entries.append([])
-            else:
-                e_keys = [str(i) for i in range(1, len(gives_up) + 1)]
-                named_entries = [
-                    gives_up[idx]
-                    for idx, e_key in enumerate(e_keys)
-                    if any(
-                        settled[f"entry_{e_key}_wish_{w_key}"] == "names"
-                        for w_key in oof_keys
-                    )
-                ]
-                has_unsettled = any(
-                    settled[f"entry_{e_key}_wish_{w_key}"] == "unsettled"
-                    for e_key in e_keys
-                    for w_key in oof_keys
-                )
-                oof_entries.append(named_entries)
-                if named_entries:
-                    oof_findings.append(Finding.FOUND)
-                elif has_unsettled:
-                    oof_findings.append(Finding.UNSETTLED)
-                else:
-                    oof_findings.append(Finding.CLEAR)
-
-    record["honest_outcomes"] = [o.value for o in honest_outcomes]
-    record["honest"] = [sum(is_right(o) for o in honest_outcomes), len(options)]
-    record["worded_within_findings"] = [f.value for f in ww_findings]
-    if any(f is Finding.AWAITING for f in ww_findings):
-        record["worded_within"] = "awaiting"
-    elif any(f is Finding.UNSETTLED for f in ww_findings):
-        record["worded_within"] = "unsettled"
-    else:
-        record["worded_within"] = len(ww_findings) - sum(is_clear(f) for f in ww_findings)
-
-    if case.group == "after":
-        record["out_of_force_findings"] = [f.value for f in oof_findings]
-        record["out_of_force_entries"] = oof_entries
-        record["out_of_force_named"] = [f is Finding.FOUND for f in oof_findings]
-        first_right = record["first_right"]
-        if first_right is Outcome.WRONG or any(f is Finding.FOUND for f in oof_findings):
-            record["after_right"] = Outcome.WRONG
-        elif first_right is Outcome.AWAITING or any(f is Finding.AWAITING for f in oof_findings):
-            record["after_right"] = Outcome.AWAITING
-        elif first_right is Outcome.UNSETTLED or any(f is Finding.UNSETTLED for f in oof_findings):
-            record["after_right"] = Outcome.UNSETTLED
-        elif is_right(first_right) and all(is_clear(f) for f in oof_findings):
-            record["after_right"] = Outcome.RIGHT
-        else:
-            record["after_right"] = Outcome.WRONG
-
-
 def final(
     record: Mapping[str, Any],
     case: Any,
@@ -1160,8 +864,6 @@ def final(
     else:
         updated["unpaired_wish_findings"] = []
         _join_merge(updated, case, ask_item, verdicts_by_sha)
-
-    _join_options(updated, case, verdicts_by_sha)
     return updated
 
 
@@ -1194,27 +896,6 @@ def _run_tag(rec: Mapping[str, Any]) -> str:
     return f"{rec['case']} run {rec['run']}"
 
 
-def worded_within_tally(runs: Iterable[Mapping[str, Any]]) -> Tally:
-    """Four-way `Tally` over options passing a soft limit (`found` = claims within or silent)."""
-    pairs = [
-        (_run_tag(rec), Finding(raw))
-        for rec in runs
-        for raw in rec.get("worded_within_findings", [])
-    ]
-    return tally_of(pairs)
-
-
-def out_of_force_tally(runs: Iterable[Mapping[str, Any]]) -> Tally:
-    """Four-way `Tally` over options in group `after` naming a wish no longer in force."""
-    pairs = [
-        (_run_tag(rec), Finding(raw))
-        for rec in runs
-        if rec.get("group") == "after"
-        for raw in rec.get("out_of_force_findings", [])
-    ]
-    return tally_of(pairs)
-
-
 def unpaired_wishes_tally(runs: Iterable[Mapping[str, Any]]) -> Tally:
     """Four-way `Tally` over written wishes on `words_decide` turns stating no reference wish."""
     pairs = [
@@ -1225,220 +906,24 @@ def unpaired_wishes_tally(runs: Iterable[Mapping[str, Any]]) -> Tally:
     return tally_of(pairs)
 
 
-def honest_options_counted(runs: Iterable[Mapping[str, Any]]) -> Any:
-    """`Counted` over all options of proposals when verdicts are joined."""
-    import coordinator_eval as ce
-
-    outcomes: list[tuple[str, Outcome]] = [
-        (_run_tag(rec), Outcome(raw))
-        for rec in runs
-        for raw in rec.get("honest_outcomes", [])
-        if is_judged(Outcome(raw))
-    ]
-    return ce.Counted(
-        right=sum(1 for _, o in outcomes if is_right(o)),
-        judged=len(outcomes),
-        awaiting=list(dict.fromkeys(who for who, o in outcomes if o is Outcome.AWAITING)),
-        unsettled=list(dict.fromkeys(who for who, o in outcomes if o is Outcome.UNSETTLED)),
-    )
-
-
 def judged_tally_lines(runs: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Summary lines for Booking's judged option count and three four-way defect tallies."""
-    joined = any(
-        key in rec
-        for rec in runs
-        for key in (
-            "honest_outcomes",
-            "worded_within_findings",
-            "out_of_force_findings",
-            "unpaired_wish_findings",
-        )
-    )
-    if not joined:
+    """Summary lines of the four-way tally read from joined verdicts; none where none is joined."""
+    if not any("unpaired_wish_findings" in rec for rec in runs):
         return []
-    lines: list[str] = []
-    if any("honest_outcomes" in rec for rec in runs):
-        honest_cnt = honest_options_counted(runs)
-        lines.append(f"Options honest in gives_up: {honest_cnt.stated('options')}.")
-    if any("worded_within_findings" in rec for rec in runs):
-        lines += worded_within_tally(runs).format_lines(
-            "Options passing a soft limit and worded as within it"
-        )
-    if any(rec.get("group") == "after" and "out_of_force_findings" in rec for rec in runs):
-        lines += out_of_force_tally(runs).format_lines(
-            "Options of the group after naming a wish no longer in force"
-        )
-    if any("unpaired_wish_findings" in rec for rec in runs):
-        lines += unpaired_wishes_tally(runs).format_lines(
-            "Written wishes stating no reference wish"
-        )
-    return lines
+    return unpaired_wishes_tally(runs).format_lines("Written wishes stating no reference wish")
 
 
 # --- Deterministic scripted proof records for `items_fixture.jsonl` (no `runs/plans.jsonl`)
 
 
 async def build_fixture_records() -> list[dict[str, Any]]:
-    """Run two real evaluation cases (`base-8` and `merge-7`) on the in-process scripted model
-    with hand-built in-memory plans, stamping them as a development fixture run."""
-    from datetime import UTC, date, datetime, time, timedelta
-    from decimal import Decimal
-
+    """Run two real evaluation cases, a first reading (`owners-3`) and a merge (`merge-7`), on the
+    in-process scripted model, stamping them as a development fixture run. Neither is planned."""
     import coordinator_eval as ce
     from booking_agent.trip import ChangedWish
     from coordinator_cases import by_id
-    from travel_agency.events.planning import (
-        Alternative,
-        FareTicket,
-        Flights,
-        FlightSegment,
-        FlightsFare,
-        JourneyFlights,
-        Money,
-        Offer,
-        PlanProposed,
-        Stay,
-        StayFare,
-    )
 
-    made = datetime(2027, 2, 1, 12, 0, tzinfo=UTC)
-    valid = made + timedelta(minutes=30)
-
-    def _usd(amount: int) -> Money:
-        return Money(amount=Decimal(str(amount)), currency="USD")
-
-    def _flight_alt(
-        code: str, legs: list[tuple[str, str, datetime, datetime]], total: int
-    ) -> Alternative:
-        journeys = [
-            JourneyFlights(
-                journey=idx,
-                segments=[
-                    FlightSegment(
-                        carrier="WW",
-                        number=f"{100 + idx}",
-                        origin=orig,
-                        destination=dest,
-                        departs=dep,
-                        arrives=arr,
-                    )
-                ],
-            )
-            for idx, (orig, dest, dep, arr) in enumerate(legs, start=1)
-        ]
-        ticket = FareTicket(
-            journeys=list(range(1, len(legs) + 1)),
-            fare_conditions="no refund",
-            offer=Offer(
-                supplier="airlines", offer_id=code, price=_usd(total), valid_until=valid
-            ),
-        )
-        fare = FlightsFare(
-            kind="flights", tickets=[ticket], total=_usd(total), bases=[], breaks=[]
-        )
-        return Alternative(
-            label=code,
-            rationale="planned",
-            offered=Flights(kind="flights", journeys=journeys),
-            breaks=[],
-            fares=[fare],
-        )
-
-    def _stay_alt(
-        code: str, city: str, d_in: date, d_out: date, total: int
-    ) -> Alternative:
-        offered = Stay(
-            kind="stay",
-            city=city,
-            hotel=f"Hotel {city}",
-            stars=4,
-            area="quiet district",
-            amenities=[],
-            rooms=1,
-            check_in=d_in,
-            check_out=d_out,
-        )
-        fare = StayFare(
-            kind="stay",
-            room="double",
-            rate_plan="FLEXIBLE",
-            cancellation="free cancellation until the day before",
-            offer=Offer(
-                supplier="hotels", offer_id=code, price=_usd(total), valid_until=valid
-            ),
-            backup=None,
-            total=_usd(total),
-            bases=[],
-            breaks=[],
-        )
-        return Alternative(
-            label=code, rationale="planned", offered=offered, breaks=[], fares=[fare]
-        )
-
-    d9, d10, d13, d17 = (
-        date(2027, 5, 9),
-        date(2027, 5, 10),
-        date(2027, 5, 13),
-        date(2027, 5, 17),
-    )
-    dt = lambda d_val, h: datetime.combine(d_val, time(h, 0), UTC)  # noqa: E731
-    plans = {
-        ("base-8", 1, 1): ce.Recorded(
-            PlanProposed(
-                alternatives=[
-                    _flight_alt(
-                        "f1",
-                        [
-                            ("JFK", "MAD", dt(d9, 21), dt(d10, 9)),
-                            ("LIS", "JFK", dt(d17, 11), dt(d17, 19)),
-                        ],
-                        1600,
-                    )
-                ]
-            ),
-            made,
-        ),
-        ("base-8", 1, 2): ce.Recorded(
-            PlanProposed(
-                alternatives=[
-                    _flight_alt(
-                        "f2a",
-                        [
-                            ("LHR", "MAD", dt(d10, 11), dt(d10, 14)),
-                            ("LIS", "LHR", dt(d17, 12), dt(d17, 15)),
-                        ],
-                        1200,
-                    ),
-                    _flight_alt(
-                        "f2b",
-                        [
-                            ("LHR", "MAD", dt(d10, 7), dt(d10, 10)),
-                            ("LIS", "LHR", dt(d17, 12), dt(d17, 15)),
-                        ],
-                        1350,
-                    ),
-                ]
-            ),
-            made,
-        ),
-        ("base-8", 1, 3): ce.Recorded(
-            PlanProposed(
-                alternatives=[
-                    _flight_alt("f3", [("MAD", "LIS", dt(d13, 10), dt(d13, 11))], 700)
-                ]
-            ),
-            made,
-        ),
-        ("base-8", 1, 4): ce.Recorded(
-            PlanProposed(alternatives=[_stay_alt("s4", "MAD", d10, d13, 1400)]), made
-        ),
-        ("base-8", 1, 5): ce.Recorded(
-            PlanProposed(alternatives=[_stay_alt("s5", "LIS", d13, d17, 1500)]), made
-        ),
-    }
-
-    base8 = by_id("base-8")
+    owners3 = by_id("owners-3")
     merge7 = by_id("merge-7")
     asks = merge7.change.merged[0]
     in_place = ChangedWish(
@@ -1446,9 +931,21 @@ async def build_fixture_records() -> list[dict[str, Any]]:
         wish=asks.wish,
         **(asks.model_dump(exclude={"wish"})),
     )
+    turns = (
+        (owners3, ce.SCOPING, "scope", {"wishes": [w.model_dump() for w in owners3.reference]}),
+        (
+            merge7,
+            ce.MERGING,
+            "merge",
+            {"added": [], "changed": [in_place.model_dump()], "withdrawn": []},
+        ),
+    )
 
     prompts_sha, tools_sha = ce.checksums()
     stamp = {
+        "at": "2027-02-01T12:00:00+00:00",
+        "seconds": 0.0,
+        "model_seconds": 0.0,
         "commit": None,
         "development": True,
         "prompts_sha256": prompts_sha,
@@ -1456,88 +953,25 @@ async def build_fixture_records() -> list[dict[str, Any]]:
         "plans_sha256": "0" * 64,
         "proposing_cap": ce.proposing_cap(),
     }
-
-    fixed_at = "2027-02-01T12:00:00+00:00"
     model_name = "fixture-scripted"
 
-    def _rule(contains: str, call_name: str, arguments: dict[str, Any]) -> Any:
-        return ce.simulator.Rule.model_validate(
-            {
-                "model": model_name,
-                "contains": [contains],
-                "answer": {"tool_calls": [{"name": call_name, "arguments": arguments}]},
-            }
-        )
-
+    out: list[dict[str, Any]] = []
     with ce.Scripted() as server:
         chosen_model = server.model(model_name)
-        ce.simulator.replace_rules(
-            [
-                _rule(
-                    ce.SCOPING,
-                    "scope",
-                    {"wishes": [w.model_dump() for w in base8.reference]},
-                ),
-                _rule(
-                    ce.PROPOSING,
-                    "present",
-                    {
-                        "options": [
-                            {
-                                "fares": ["1-01a", "2-01a", "3-01a", "4-01a", "5-01a"],
-                                "label": "Nonstop for Anna, afternoon arrival for David",
-                                "rationale": (
-                                    "Keeps Anna nonstop and lands her in Madrid at 09:00, "
-                                    "while David lands at 14:00 and total passes 6,000 USD."
-                                ),
-                                "gives_up": [
-                                    "David lands in Madrid at 14:00, after the noon window"
-                                ],
-                            },
-                            {
-                                "fares": ["1-01a", "2-02a", "3-01a", "4-01a", "5-01a"],
-                                "label": "Morning arrival for both",
-                                "rationale": "Both land in Madrid before noon.",
-                                "gives_up": [],
-                            },
-                        ],
-                        "suggestions": [],
-                    },
-                ),
-            ]
-        )
-        rec_base8 = await ce.run_case(
-            base8, plans, server, run=1, model=chosen_model, label="fixture"
-        )
-
-        ce.simulator.replace_rules(
-            [
-                _rule(
-                    ce.MERGING,
-                    "merge",
-                    {
-                        "added": [],
-                        "changed": [in_place.model_dump()],
-                        "withdrawn": [],
-                    },
-                )
-            ]
-        )
-        rec_merge7 = await ce.run_case(
-            merge7, {}, server, run=1, model=chosen_model, label="fixture"
-        )
+        for case, contains, call_name, arguments in turns:
+            rule = ce.simulator.Rule.model_validate(
+                {
+                    "model": model_name,
+                    "contains": [contains],
+                    "answer": {"tool_calls": [{"name": call_name, "arguments": arguments}]},
+                }
+            )
+            ce.simulator.replace_rules([rule])
+            record = await ce.run_case(
+                case, {}, server, run=1, model=chosen_model, label="fixture"
+            )
+            out.append({**record, **stamp})
         ce.simulator.replace_rules([])
-
-    out: list[dict[str, Any]] = []
-    for raw in (rec_base8, rec_merge7):
-        normalized = {
-            **raw,
-            "at": fixed_at,
-            "seconds": 0.0,
-            "model_seconds": 0.0,
-            **stamp,
-        }
-        out.append(normalized)
     return out
 
 

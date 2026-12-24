@@ -160,7 +160,7 @@ async def judge_items(
         collected: list[items.Vote] = []
         limit_cost = prices.vote_at_the_limit(chosen_model, rubric.max_tokens) if cap is not None else 0.0
 
-        max_retries = 3 if rubric.array_unit_prefix else 1
+        max_retries = 3 if rubric.units_as_list else 1
 
         def _invoke_ask(attempts: int):
             if attempts > 1 and ask is ask_module.ask:

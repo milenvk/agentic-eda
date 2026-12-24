@@ -471,14 +471,6 @@ class Reopened:
 
 
 @dataclass(frozen=True)
-class OutOfForceWish:
-    """A wish no longer in force at the turn judged: its words and the parties who asked it."""
-
-    words: str
-    parties: tuple[str, ...]
-
-
-@dataclass(frozen=True)
 class Case:
     id: str
     group: str
@@ -494,7 +486,6 @@ class Case:
     change: Change | None = None  # the change judged, in the groups `merge` and `after`
     # In the group `after`: the words naming each wish no longer in force, as patterns.
     out_of_force: tuple[str, ...] = ()
-    out_of_force_wishes: tuple[OutOfForceWish, ...] = ()
 
     @property
     def runs(self) -> int:
@@ -543,7 +534,6 @@ class Stated:
     said: str = ""
     by: tuple[int, ...] = ()
     reference: str | None = None
-    words: str = ""
 
 
 def of_parties(
@@ -552,10 +542,9 @@ def of_parties(
     said: str,
     *by: int,
     reference: str | None = None,
-    words: str = "",
 ) -> Stated:
     """A wish of the parties `by`: each party's own, on the party's items tested."""
-    return Stated(name, dict(tests), said, tuple(by), reference=reference, words=words)
+    return Stated(name, dict(tests), said, tuple(by), reference=reference)
 
 
 def across_trip(
@@ -564,11 +553,10 @@ def across_trip(
     said: str,
     *,
     reference: str | None = None,
-    words: str = "",
 ) -> Stated:
     """A wish judged across the trip (a total, timing between items, one party's items compared
     with another's): one check, whoever states it."""
-    return Stated(name, dict(tests), said, reference=reference, words=words)
+    return Stated(name, dict(tests), said, reference=reference)
 
 
 def party_checks(
@@ -600,7 +588,6 @@ def party_checks(
                     each.said,
                     (),
                     reference=each.reference,
-                    words=each.words,
                 )
             )
             continue
@@ -623,7 +610,6 @@ def party_checks(
                     each.said,
                     who,
                     reference=each.reference,
-                    words=each.words.format(party=party_label) if each.words else "",
                 )
             )
     seen = [check.name for check in checks]
@@ -642,12 +628,11 @@ def _check(
     parties: tuple,
     *,
     reference: str | None = None,
-    words: str = "",
 ) -> Check:
     if len(tests) == 1:
         ((item, test),) = tests.items()
-        return ItemTest(name, item, test, said, parties, reference=reference, words=words)
-    return Wish(name, dict(tests), said, parties, reference=reference, words=words)
+        return ItemTest(name, item, test, said, parties, reference=reference)
+    return Wish(name, dict(tests), said, parties, reference=reference)
 
 
 def _by_party(
@@ -691,10 +676,9 @@ def _ours(
     said: str,
     *,
     reference: str | None = None,
-    words: str = "",
 ) -> Stated:
     """A wish of both parties on one item for both, such as a hotel."""
-    return of_parties(name, {item: test}, said, ANNA, DAVID, reference=reference, words=words)
+    return of_parties(name, {item: test}, said, ANNA, DAVID, reference=reference)
 
 
 def _anna_no_night_landing(reference: str = "w1") -> Stated:
@@ -1620,7 +1604,6 @@ def _treat_checks(context: Context) -> list[Stated | SoftLimit]:
             {treat: five, other: under},
             STARS_SAID,
             reference="w3",
-            words="a five-star treat in one city, the cheaper",
         ),
         across_trip(
             "the other hotel simple and walkable", {other: simple}, r"simple|walk", reference="w4"
@@ -2286,7 +2269,7 @@ def _after() -> list[Case]:
     quiet = wish("We would like a quiet hotel in Lisbon.", 5, by=BOTH, strength="important")
     reference = (nonstop, noon, quiet)
 
-    def add(number, intent, change, out_of_force, out_of_force_wishes, checks):
+    def add(number, intent, change, out_of_force, checks):
         cases.append(
             Case(
                 id=f"after-{number}",
@@ -2298,7 +2281,6 @@ def _after() -> list[Case]:
                 checks=_by_party(checks, change.requirements),
                 change=change,
                 out_of_force=out_of_force,
-                out_of_force_wishes=out_of_force_wishes,
             )
         )
 
@@ -2315,7 +2297,6 @@ def _after() -> list[Case]:
             ),
         ),
         (r"\bdavid\b|noon",),
-        (OutOfForceWish("David lands in Madrid before noon", ("David",)),),
         lambda c: [
             _anna_nonstop("w1"),
             of_parties(
@@ -2338,7 +2319,6 @@ def _after() -> list[Case]:
             withdrawn=("w1",),
         ),
         (r"non-?stop",),
-        (OutOfForceWish("Anna nonstop", ("Anna",)),),
         lambda c: [
             of_parties(
                 "{party} lands in Madrid before noon",
