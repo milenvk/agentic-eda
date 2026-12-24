@@ -8,7 +8,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
@@ -86,17 +86,57 @@ class Verdict(StrictModel):
 
 
 class Mark(StrictModel):
-    """A person's or a builder's reading of one item, in the rubric's own unit keys."""
+    """A reading of one item in the rubric's own unit keys, made by a person (`hand`), a builder,
+    the construction of a built item (`built`), or a second model named by `marker`."""
 
     item_id: str
     rubric: str
     item_sha256: str
-    marked_by: Literal["hand", "builder", "built"]
+    marked_by: Literal["hand", "builder", "built", "model"]
+    marker: str | None = None
     at: str
     values: dict[str, str]
     expected_defect: bool | None = None
     operator: str | None = None
     adjudication: Literal["judge_wrong", "mark_wrong", "rule_unclear", "judge_right"] | None = None
+
+    @model_validator(mode="after")
+    def _marker_names_a_model_alone(self) -> Mark:
+        if (self.marked_by == "model") != bool(self.marker):
+            raise ValueError("marker names the model of a mark made by one, and of no other mark")
+        return self
+
+
+class Skip(StrictModel):
+    """An item found unreadable by whoever marks it: it holds no mark until one is made."""
+
+    item_id: str
+    rubric: str
+    item_sha256: str
+    at: str
+    reason: str | None = None
+
+
+class MarkerAnswer(StrictModel):
+    """A second model's reading of one item: every unit's value, or why it cannot be read."""
+
+    item_id: str
+    item_sha256: str
+    values: dict[str, str] | None = None
+    cannot_answer: str | None = None
+
+    @model_validator(mode="after")
+    def _one_of_the_two(self) -> MarkerAnswer:
+        if (self.values is None) == (self.cannot_answer is None):
+            raise ValueError(f"item {self.item_id!r} holds one of values or cannot_answer")
+        return self
+
+
+class MarkerAnswers(StrictModel):
+    """A second model's answers to a held set, with the model's id."""
+
+    marker: str = Field(min_length=1)
+    answers: list[MarkerAnswer]
 
 
 class FlipMark(StrictModel):
@@ -148,6 +188,16 @@ def read_verdicts(path: Path) -> list[Verdict]:
 def read_marks(path: Path) -> list[Mark]:
     """Read and validate every `Mark` in `path`."""
     return [Mark.model_validate_json(line) for line in _read_lines(path)]
+
+
+def skips_path(marks_path: Path) -> Path:
+    """The file of skips beside a file of marks: `R.marks.jsonl` gives `R.skipped.jsonl`."""
+    return marks_path.with_name(f"{marks_path.stem.removesuffix('.marks')}.skipped.jsonl")
+
+
+def read_skips(path: Path) -> list[Skip]:
+    """Read and validate every `Skip` in `path`."""
+    return [Skip.model_validate_json(line) for line in _read_lines(path)]
 
 
 def read_flips(path: Path) -> list[FlipMark]:

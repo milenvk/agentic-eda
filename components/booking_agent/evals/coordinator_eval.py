@@ -1251,7 +1251,8 @@ def loaded(record: dict) -> dict:
     """A record with its counts as outcomes: the one reader of a record's counts. A record of
     the counts' shape holds each count by its value; a record of the earlier shape holds true,
     false or null, read as right, wrong and not judged, a count left out read as not judged.
-    Any other value, or another shape, is refused."""
+    Any other value, or another shape, is refused. The record returned is of the counts' shape,
+    so it loads again to itself."""
     shape = record.get("counts_shape")
     if shape == COUNTS_SHAPE:
         counts = {key: Outcome(record[key]) for key in COUNTS}
@@ -1259,7 +1260,7 @@ def loaded(record: dict) -> dict:
         counts = {key: Outcome.of(record.get(key)) for key in COUNTS}
     else:
         raise ValueError(f"a record of the counts' shape {shape}, read by no loader")
-    return {**record, **counts}
+    return {**record, **counts, "counts_shape": COUNTS_SHAPE}
 
 
 def _described(offered, fare) -> str:
@@ -2414,7 +2415,9 @@ async def main(argv: list[str]) -> int:
             label = arguments.label or label_of(records)
             changed_unstamped: list[str] = []
             if arguments.verdicts:
-                by_sha, _ = model_judged.read_verdicts_map(arguments.verdicts)
+                by_sha, verdict_rows = model_judged.read_verdicts_map(arguments.verdicts)
+                if issue := model_judged.verdicts_issue_for_counted(verdict_rows):
+                    raise Refused(issue)
                 records, changed_unstamped = model_judged.join_verdicts(
                     records, cases_map, by_sha
                 )

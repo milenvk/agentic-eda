@@ -80,7 +80,17 @@ def _cmd_sample(args: argparse.Namespace) -> int:
 
 def _cmd_mark(args: argparse.Namespace) -> int:
     loaded = items.read_items(Path(args.items))
-    return mark.mark_items(loaded, Path(args.out), marked_by=args.marked_by)
+    if args.from_answers is None:
+        return mark.mark_items(loaded, Path(args.out), marked_by=args.marked_by)
+    try:
+        answers = Path(args.from_answers).read_text(encoding="utf-8")
+        mark.mark_from_answers(
+            loaded, items.MarkerAnswers.model_validate_json(answers), Path(args.out)
+        )
+    except (prices.JudgeRefused, ValueError) as err:
+        print(f"Mark refused: {err}", file=sys.stderr)
+        return judging.REFUSED
+    return judging.OK
 
 
 def _cmd_validate(args: argparse.Namespace) -> int:
@@ -90,10 +100,19 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         rubrics.get_rubric(name)
         held_items = items.read_items(val_dir / f"{name}.held.jsonl")
         built_items = items.read_items(val_dir / f"{name}.built.jsonl")
-        marks = items.read_marks(val_dir / f"{name}.marks.jsonl")
+        marks_path = val_dir / f"{name}.marks.jsonl"
+        marks = items.read_marks(marks_path)
+        skips = items.read_skips(items.skips_path(marks_path))
         flips = items.read_flips(Path(args.flips)) if args.flips else []
     except Exception as err:
         print(f"Validate refused: {err}", file=sys.stderr)
+        return judging.REFUSED
+
+    refusals = agreement.held_set_refusals(
+        name, held_items, marks, skips, request.configured_model(args.model)
+    )
+    if refusals:
+        print(f"Validate refused: {'; '.join(refusals)}", file=sys.stderr)
         return judging.REFUSED
 
     verdicts_path = (
@@ -114,6 +133,15 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         return rc
 
     verdicts = items.read_verdicts(verdicts_path)
+    differing = agreement.items_to_mark_by_hand(name, held_items, marks, verdicts)
+    if differing:
+        print(
+            f"The bar is not read: the second model and the judge differ on {len(differing)} of "
+            f"{len(held_items)} held items, each to be marked by hand (at most "
+            f"{agreement.most_marked_by_hand(len(held_items))} in all for the bar to be met):"
+        )
+        print("\n".join(f"  {item_id}" for item_id in differing))
+        return judging.MISSED
     report = agreement.evaluate_bar(
         name,
         held_items=held_items,
@@ -175,6 +203,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_mark.add_argument("items")
     p_mark.add_argument("--out", required=True)
     p_mark.add_argument("--marked-by", choices=("hand", "builder"), default="hand")
+    p_mark.add_argument(
+        "--from-answers", default=None, help="Make a second model's JSON answers the marks"
+    )
 
     p_val = sub.add_parser("validate", help="Evaluate a rubric's validation bar on its sets")
     p_val.add_argument("--rubric", required=True)

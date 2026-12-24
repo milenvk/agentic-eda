@@ -5,12 +5,14 @@ from __future__ import annotations
 import sys
 import termios
 import tty
+from collections import Counter
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from gate_support.model_judge import items, rubrics
+from gate_support.model_judge.prices import JudgeRefused
 
 
 def _default_read_key() -> str:
@@ -188,6 +190,79 @@ def _printable_key(key: str) -> str:
     return key
 
 
+def _replace_skips(
+    marks_path: Path, of: Sequence[items.Item], skips: Sequence[items.Skip]
+) -> None:
+    """Put `skips` in place of every skip recorded for the items `of`."""
+    path = items.skips_path(marks_path)
+    before = items.read_skips(path)
+    named = {it.item_id for it in of}
+    after = [*(skip for skip in before if skip.item_id not in named), *skips]
+    if after:
+        items.write_jsonl(path, after)
+    elif before:
+        path.unlink()
+
+
+def _refusals_of_answer(it: items.Item, answer: items.MarkerAnswer) -> list[str]:
+    if answer.item_sha256 != it.content_sha256():
+        return [f"{it.item_id}: the checksum answered is not the item's: the set changed since"]
+    if answer.values is None:
+        return []
+    choices = {spec.key: spec.choices for spec in rubrics.get_rubric(it.rubric).build_units(it)}
+    found = [f"{it.item_id}: the unit {key} is missing" for key in choices.keys() - answer.values]
+    for key, value in answer.values.items():
+        if key not in choices:
+            found.append(f"{it.item_id}: {key} is no unit of the item")
+        elif value not in choices[key]:
+            found.append(f"{it.item_id}: {value!r} is outside the closed set of {key}")
+    return found
+
+
+def mark_from_answers(
+    items_list: Sequence[items.Item], given: items.MarkerAnswers, out_path: Path
+) -> None:
+    """Make a second model's answers the marks of `items_list`, and an item it could not answer a
+    skip. Anything wrong refuses the whole file, with nothing written."""
+    by_hand = {it.rubric for it in items_list if rubrics.get_rubric(it.rubric).held_marked_by == "hand"}
+    if by_hand:
+        raise JudgeRefused(f"the held set of {', '.join(sorted(by_hand))} is marked by hand")
+    by_id = {it.item_id: it for it in items_list}
+    marked = {
+        (m.item_id, m.item_sha256) for m in items.read_marks(out_path) if m.marked_by == "model"
+    }
+    answered = Counter(answer.item_id for answer in given.answers)
+    refusals = [f"{each}: answered twice" for each, times in answered.items() if times > 1]
+    refusals += [f"{each}: no item of the set" for each in answered if each not in by_id]
+    refusals += [
+        f"{each}: neither answered nor skipped" for each in by_id if each not in answered
+    ]
+    refusals += [
+        f"{it.item_id}: already marked by a model"
+        for it in items_list
+        if (it.item_id, it.content_sha256()) in marked
+    ]
+    for answer in given.answers:
+        if answer.item_id in by_id:
+            refusals += _refusals_of_answer(by_id[answer.item_id], answer)
+    if refusals:
+        raise JudgeRefused("; ".join(refusals))
+
+    at = datetime.now(UTC).isoformat()
+    skips = []
+    for answer in given.answers:
+        it = by_id[answer.item_id]
+        about = {
+            "item_id": it.item_id, "rubric": it.rubric, "item_sha256": answer.item_sha256, "at": at
+        }
+        if answer.values is None:
+            skips.append(items.Skip(**about, reason=answer.cannot_answer))
+        else:
+            mark = items.Mark(**about, marked_by="model", marker=given.marker, values=answer.values)
+            items.append_jsonl(out_path, mark)
+    _replace_skips(out_path, items_list, skips)
+
+
 def mark_items(
     items_list: Sequence[items.Item],
     out_path: Path,
@@ -201,7 +276,7 @@ def mark_items(
     writer = _default_write_out if write_out is None else write_out
 
     existing = items.read_marks(out_path)
-    done = {(m.item_id, m.item_sha256) for m in existing}
+    done = {(m.item_id, m.item_sha256) for m in existing if m.marked_by == marked_by}
     total = len(items_list)
     skipped: list[str] = []
 
@@ -223,6 +298,8 @@ def mark_items(
             writer(f"{_printable_key(key)}\n")
             if key in ("q", "Q", "\x03", "\x04"):
                 writer("Stopped; completed items before this one are saved (this item was not saved).\n")
+                if skipped:
+                    writer(f"Skipped, still without a mark: {', '.join(skipped)}\n")
                 return 0
             if key in ("s", "S"):
                 skipped.append(it.item_id)
@@ -315,7 +392,14 @@ def mark_items(
             writer("    Press a listed number, u to undo, s to skip, or q to quit.\n")
 
         if u_idx < len(units):
-            writer(f"  Skipped {it.item_id}; nothing was saved for it.\n")
+            skip = items.Skip(
+                item_id=it.item_id,
+                rubric=it.rubric,
+                item_sha256=sha,
+                at=datetime.now(UTC).isoformat(),
+            )
+            _replace_skips(out_path, [it], [skip])
+            writer(f"  Skipped {it.item_id}; no mark was saved for it.\n")
             continue
 
         record = items.Mark(
@@ -327,6 +411,7 @@ def mark_items(
             values=chosen,
         )
         items.append_jsonl(out_path, record)
+        _replace_skips(out_path, [it], [])
         done.add((it.item_id, sha))
         writer(f"  Saved mark for {it.item_id}.\n")
 

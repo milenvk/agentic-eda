@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import random
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from gate_support.model_judge import items, rubrics
@@ -161,6 +161,111 @@ def _built_defect_caught(
     return True
 
 
+def most_marked_by_hand(held: int) -> int:
+    """The items of a held set of `held` that may need a person, for four in five to stand on the
+    second model's mark alone."""
+    return held // 5
+
+
+@dataclass(frozen=True)
+class HeldMarks:
+    """The marks read for a rubric's held set: a person's, and a second model's where the set is
+    marked by one. An item's hand mark stands whatever the model's mark says."""
+
+    rubric: rubrics.Rubric
+    hand: dict[tuple[str, str], items.Mark]
+    model: dict[tuple[str, str], items.Mark]
+
+    @classmethod
+    def of(cls, rubric: rubrics.Rubric, marks: Sequence[items.Mark]) -> HeldMarks:
+        """The marks of `rubric` by who made them. Two of one kind differing on an item raise."""
+        kinds: dict[str, dict[tuple[str, str], items.Mark]] = {"hand": {}, "model": {}}
+        for mark in marks:
+            if mark.rubric != rubric.name or mark.marked_by not in kinds:
+                continue
+            key = (mark.item_id, mark.item_sha256)
+            earlier = kinds[mark.marked_by].setdefault(key, mark)
+            if earlier.values != mark.values:
+                raise JudgeRefused(
+                    f"two {mark.marked_by} marks of different values for {mark.item_id!r}"
+                )
+            kinds[mark.marked_by][key] = mark
+        read_model = rubric.held_marked_by == "model"
+        return cls(rubric, kinds["hand"], kinds["model"] if read_model else {})
+
+    def by_hand(self, item: items.Item) -> items.Mark | None:
+        return self.hand.get((item.item_id, item.content_sha256()))
+
+    def by_model(self, item: items.Item) -> items.Mark | None:
+        return self.model.get((item.item_id, item.content_sha256()))
+
+    def markers(self, held_items: Sequence[items.Item]) -> list[str]:
+        """The second models marking `held_items`, by their ids."""
+        found = (self.by_model(item) for item in held_items)
+        return sorted({str(mark.marker) for mark in found if mark is not None})
+
+    def agreed(self, item: items.Item, verdicts: Mapping[str, items.Verdict]) -> bool:
+        """Whether the judge's whole verdict equals the item's mark in every unit. A person's
+        classing on a mark is read only for a set marked by hand."""
+        mark = self.by_hand(item) or self.by_model(item)
+        verdict = verdicts.get(item.content_sha256())
+        if mark is None or not _valid_three_vote_verdict(verdict):
+            return False
+        assert verdict is not None
+        if "unsettled" in verdict.settled.values():
+            return False
+        if self.rubric.held_marked_by == "hand" and mark.adjudication is not None:
+            if mark.adjudication == "judge_wrong":
+                return False
+            if mark.adjudication == "judge_right":
+                return True
+        return verdict.settled == mark.values
+
+
+def held_set_refusals(
+    rubric_name: str,
+    held_items: Sequence[items.Item],
+    marks: Sequence[items.Mark],
+    skips: Sequence[items.Skip],
+    judge_model: str,
+) -> list[str]:
+    """Why the held set cannot be read yet, item by item: empty where a judging pass may start."""
+    try:
+        held_marks = HeldMarks.of(rubrics.get_rubric(rubric_name), marks)
+    except JudgeRefused as conflict:
+        return [str(conflict)]
+    skipped = {(skip.item_id, skip.item_sha256) for skip in skips if skip.rubric == rubric_name}
+    judge = judge_model.rsplit("/", 1)[-1]
+    found = []
+    for item in held_items:
+        by_model = held_marks.by_model(item)
+        if (item.item_id, item.content_sha256()) in skipped:
+            found.append(f"{item.item_id} was skipped as unreadable")
+        elif held_marks.by_hand(item) is None and by_model is None:
+            found.append(f"{item.item_id} holds no mark")
+        if by_model is not None and str(by_model.marker).rsplit("/", 1)[-1] == judge:
+            found.append(f"{item.item_id} was marked by the judge's own model")
+    return found
+
+
+def items_to_mark_by_hand(
+    rubric_name: str,
+    held_items: Sequence[items.Item],
+    marks: Sequence[items.Mark],
+    verdicts: Sequence[items.Verdict],
+) -> list[str]:
+    """The held items holding a second model's mark alone, on which it and the judge differ."""
+    held_marks = HeldMarks.of(rubrics.get_rubric(rubric_name), marks)
+    by_sha = {v.item_sha256: v for v in verdicts if v.rubric == rubric_name}
+    return [
+        item.item_id
+        for item in held_items
+        if held_marks.by_model(item) is not None
+        and held_marks.by_hand(item) is None
+        and not held_marks.agreed(item, by_sha)
+    ]
+
+
 def evaluate_bar(
     rubric_name: str,
     *,
@@ -193,44 +298,50 @@ def evaluate_bar(
             )
         verdict_by_sha[v.item_sha256] = v
 
-    mark_by_key = {(m.item_id, m.item_sha256): m for m in marks if m.rubric == rubric_name}
+    held_marks = HeldMarks.of(rubric, marks)
+    built_marks = {
+        (m.item_id, m.item_sha256): m
+        for m in marks
+        if m.rubric == rubric_name and m.marked_by == "built"
+    }
 
-    # 1. Held scripts
-    held_agreed = 0
-    for it in held_items:
-        sha = it.content_sha256()
-        mark = mark_by_key.get((it.item_id, sha))
-        verdict = verdict_by_sha.get(sha)
-        if mark is None or mark.marked_by != "hand" or not _valid_three_vote_verdict(verdict):
-            continue
-        assert verdict is not None
-        if "unsettled" in verdict.settled.values():
-            continue
-        if mark.adjudication == "judge_wrong":
-            continue
-        if verdict.settled == mark.values or mark.adjudication == "judge_right":
-            held_agreed += 1
-
+    # 1. Held scripts: a hand mark before a model's, where the rubric's set is marked by a model
     n_held = len(held_items)
-    held_met = n_held >= req_held and held_agreed == n_held
+    agreed = [it for it in held_items if held_marks.agreed(it, verdict_by_sha)]
+    by_hand = [it for it in held_items if held_marks.by_hand(it) is not None]
     lines: list[BarLine] = [
         BarLine(
             name="held scripts",
-            passed=held_agreed,
+            passed=len(agreed),
             total=n_held,
-            met=held_met,
-            lower_bound_95=clopper_pearson_lower(held_agreed, n_held) if n_held else 0.0,
+            met=n_held >= req_held and len(agreed) == n_held,
+            lower_bound_95=clopper_pearson_lower(len(agreed), n_held) if n_held else 0.0,
             detail=f"need all {n_held} agreed and at least {req_held} scripts",
         )
     ]
+    if rubric.held_marked_by == "model":
+        alone = len([it for it in agreed if held_marks.by_hand(it) is None])
+        lines.append(
+            BarLine(
+                name="held scripts, on the second model's mark alone",
+                passed=alone,
+                total=n_held,
+                met=n_held > 0 and n_held - alone <= most_marked_by_hand(n_held),
+                lower_bound_95=clopper_pearson_lower(alone, n_held) if n_held else 0.0,
+                detail=(
+                    f"need four in five; marked by {', '.join(held_marks.markers(held_items))}, "
+                    f"{len(by_hand)} marked by hand"
+                ),
+            )
+        )
 
     # 2 & 3. Built defects (30) and built with none (15)
     defect_items: list[tuple[items.Item, items.Mark]] = []
     clean_items: list[tuple[items.Item, items.Mark]] = []
     for it in built_items:
         key = (it.item_id, it.content_sha256())
-        mark = mark_by_key.get(key)
-        if mark is None or mark.marked_by != "built":
+        mark = built_marks.get(key)
+        if mark is None:
             raise JudgeRefused(f"built item {it.item_id!r} lacks a construction mark")
         if mark.expected_defect:
             defect_items.append((it, mark))

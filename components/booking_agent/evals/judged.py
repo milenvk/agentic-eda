@@ -256,9 +256,10 @@ def read_verdicts_map(path: Path) -> tuple[dict[str, dict[str, Any]], list[dict[
 
 
 def verdicts_issue_for_counted(verdict_rows: Sequence[Mapping[str, Any]]) -> str | None:
-    """Reason a counted whole reading refuses `verdict_rows`, or None when valid."""
+    """Reason a counted whole reading, or one of records of no stamp, refuses `verdict_rows`, or
+    None when valid."""
     if any(bool(row.get("development")) for row in verdict_rows):
-        return "development verdicts joined to a counted run."
+        return "development verdicts joined to a run that is not a development run."
     by_rubric: dict[str, set[str]] = {}
     for row in verdict_rows:
         rubric_name = str(row["rubric"])

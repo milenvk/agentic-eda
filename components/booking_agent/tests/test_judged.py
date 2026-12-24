@@ -315,4 +315,38 @@ async def test_fixture_items_match_committed_file_and_read_command_starts_no_req
         )
         == 7
     )
-    assert "Thresholds not read: development verdicts joined to a counted run." in capsys.readouterr().out
+    assert "Thresholds not read: development verdicts joined to a run that is not a development run." in capsys.readouterr().out
+
+
+async def test_records_of_no_stamp_refuse_the_verdicts_of_a_rubric_not_validated(tmp_path, capsys):
+    """Development verdicts give no figure to a reading outside a development run."""
+    records = await judged.build_fixture_records()
+    built, _ = judged.items_of_records(records, CASES_MAP)
+    earlier = {"right": True, "wrong": False, "not_judged": None}
+    stamp = {"commit", "development", "counts_shape", *evaluation.STAMPED}
+    unstamped = [
+        {k: earlier[v] if k in evaluation.COUNTS else v for k, v in r.items() if k not in stamp}
+        for r in records
+    ]
+    record_file = tmp_path / "old.jsonl"
+    record_file.write_text("".join(json.dumps(r) + "\n" for r in unstamped), encoding="utf-8")
+    for development, code in ((True, 2), (False, 0)):
+        rows = [
+            _make_verdict_row(
+                it,
+                {
+                    f"written_{w['key']}_ref_{r['key']}": "states" if w["key"] == r["key"] else "does_not_state"
+                    for w in it["lists"]["written_wishes"]
+                    for r in it["lists"]["reference_wishes"]
+                },
+                development=development,
+            )
+            for it in built
+        ]
+        verdict_file = tmp_path / "verdicts.jsonl"
+        verdict_file.write_text("".join(json.dumps(v) + "\n" for v in rows), encoding="utf-8")
+        given = ["--unstamped", str(record_file), "--verdicts", str(verdict_file)]
+        assert await evaluation.main(given) == code
+        said = capsys.readouterr()
+        assert ("development verdicts" in said.err) is development
+        assert ("Records of no stamp" in said.out) is not development

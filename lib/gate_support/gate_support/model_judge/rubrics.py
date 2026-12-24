@@ -40,6 +40,7 @@ class Rubric:
     evidence_description: str = DEFAULT_EVIDENCE_DESCRIPTION
     extra_call_args: dict[str, Any] = field(default_factory=dict)
     min_held: int = 12
+    held_marked_by: Literal["hand", "model"] = "hand"
     has_flips: bool = True
     units_as_list: bool = False  # one list of keyed rows, for more units than a schema's fields hold
 
@@ -412,6 +413,7 @@ SAME_ASK = Rubric(
     clean_fn=_clean_same_ask,
     max_tokens=8192,
     min_held=10,
+    held_marked_by="model",
     has_flips=True,
     units_as_list=True,
 )
