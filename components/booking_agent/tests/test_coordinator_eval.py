@@ -43,13 +43,12 @@ from coordinator_cases import (
     by_id,
     lands_before,
     nonstop,
-    same_hotel,
     scope,
     stars,
     wish,
 )
 from coordinator_cases import budget as case_budget
-from judge import ItemTest, Judged, SoftLimit, Wish
+from judge import ItemTest, Judged, SoftLimit, Wish, same_thing
 from judged import Outcome, WordsRead
 from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
@@ -325,7 +324,7 @@ def reopened_proof() -> tuple[Case, dict]:
         reference=reference,
         checks=lambda c: [
             Keep("keep the flights", 1, lambda o, f: f.tickets[0].offer.offer_id == "f-nonstop"),
-            ItemTest("the same hotel", 2, same_hotel(c.earlier[2]), "hotel"),
+            Keep("the same hotel", 2, same_thing(c.earlier[2])),
             SoftLimit("the budget", coverage(EVERYTHING), "at_most"),
         ],
         reopened=Reopened(
@@ -393,6 +392,8 @@ async def test_a_reopened_trip_whose_offers_lapsed_is_approved_changed_and_plann
     assert found["revision"] == 2 and found["best"] == 3
     (first_option,) = found["options"]
     assert first_option["met"] == [0, 1, 2] and first_option["keep_missed"] == 0
+    # Both picks kept; the hotel on another rate, since the rate approved is gone.
+    assert found["first_closeness"] == found["closest"] == {"wishes": 1, "things": 2, "terms": 1}
     # The change adds an item with a wish on items in force: the merge is due, and its one
     # request places the wish on the item added. No change is read again from the start.
     assert found["merge_requests"] == 1 and found["proposing_requests"] == 1
@@ -428,15 +429,19 @@ def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
         "lapsed-4": [1, 2, 3, 4, 5],
         "after-1": [3, 4, 5],
         "after-2": [1, 3],
+        "kept-3": [1],
+        "kept-4": [1, 2, 3, 4, 5],
     }
-    assert len(CASES) == 49
-    assert sum(case.runs for case in CASES) == 135
+    assert len(CASES) == 54
+    assert sum(case.runs for case in CASES) == 150
     # The groups judged on the reading or the merge alone ask for no plan.
     assert not {line["case"] for line in lines} & {
         case.id for case in CASES if case.group in ("owners", "merge")
     }
-    older = [line for line in lines if by_id(line["case"]).group not in ("after",)]
-    assert (len(older), len(lines) - len(older)) == (179, 15)
+    # The group kept asks for what the plans recorded for other cases answer.
+    older = [line for line in lines if by_id(line["case"]).group not in ("after", "kept")]
+    after = [line for line in lines if by_id(line["case"]).group == "after"]
+    assert (len(older), len(after), len(lines) - len(older) - len(after)) == (179, 15, 31)
 
 
 def test_each_line_written_holds_its_item_and_the_request_as_booking_publishes_it():
@@ -639,7 +644,7 @@ class _Earlier(dict):
     """An earlier choice for any item: flights flown and a hotel, at a fare with an offer."""
 
     def __missing__(self, item):
-        offered = SimpleNamespace(hotel="The Copper Botijo", journeys=[])
+        offered = SimpleNamespace(kind="flights", hotel="The Copper Botijo", journeys=[])
         return (offered, FLIGHTS[0].fares[0])
 
 
@@ -669,7 +674,8 @@ def test_a_judged_change_keeps_the_budget_before_it_unless_it_changes_the_budget
             budget_changes.add(case.id)
             continue
         assert case.reopened.judged.requirements.budgets == before.budgets, case.id
-    assert budget_changes == {"reopened-3", "reopened-4", "lapsed-3"}
+    lowered = {"reopened-4", "lapsed-3", "kept-1", "kept-2", "kept-3", "kept-4"}
+    assert budget_changes == {"reopened-3", *lowered}
 
 
 def flown_at(*hours: int):
@@ -763,7 +769,8 @@ def test_every_reference_reading_with_a_strict_judge_passes_it():
 
 def changes_of(case: Case) -> list[Change]:
     """The changes of a case in their order: those before the turn judged, and the change
-    judged."""
+    judged, a budget stated by its distance computed from some earlier choice."""
+    case = case.stated(evaluation.ANY_TOTAL)
     if case.change is not None:
         return [case.change]
     if case.reopened is None:
@@ -800,7 +807,8 @@ def test_every_list_merged_by_a_change_is_the_list_the_trip_holds_after_it():
                     each = each.model_copy(update={"id": f"w{n}"})
                 numbered.append(each)
             assert listed(trip.revision.wishes) == listed(numbered), case.id
-    assert merged_lists == 9 + 2 + 6  # the groups merge and after; six reopened and lapsed
+    # The groups merge and after; six reopened and lapsed; one kept.
+    assert merged_lists == 9 + 2 + 6 + 1
 
 
 def test_a_change_of_the_group_after_calls_for_no_merge_and_its_wishes_are_of_ordinary_strength():

@@ -27,9 +27,18 @@ each met by a valid combination, and none held within another.
 From them, a case's right answer (an option meeting as many checks as the largest set), and
 the smallest sets of checks given up by a valid trip (each the checks outside one largest set). A
 build past its limits raises `NotJudged`: such a case is reported as not judged.
+
+On a trip approved earlier and changed since, the first option is judged in two steps
+(`closeness`, `closest`): first the wishes, then the nearness to the option approved. The checks
+of the wishes are every check but a `Keep`, which states a pick of the earlier choice kept and
+nothing asked by the parties. Among the valid combinations meeting the most of them, the right
+ones keep the flights or the hotel of the most items of the earlier choice (`same_thing`), and
+among those the terms of the most items (`same_terms`). A total is no part of it. Both facts are
+read here from the fields of a pick and its fare, sharing no code with the agent's own answers.
 """
 
 import time
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -64,6 +73,13 @@ class ItemTest:
     @property
     def tests(self) -> dict[int, FareTest]:
         return {self.item: self.test}
+
+
+@dataclass(frozen=True)
+class Keep(ItemTest):
+    """A pick of the earlier choice kept, on a reopened trip: the fare approved, or, where that
+    fare is gone, its flights or its hotel. It is reported apart from the wishes, with no words
+    naming it in `gives_up`, and is no wish in the verdict of the first option (`closest`)."""
 
 
 @dataclass(frozen=True)
@@ -268,6 +284,100 @@ def judge(
                         raise NotJudged(f"more than {limits.seconds} seconds")
         kept = [partial for rivals in grouped.values() for partial in rivals]
     return Judged(tuple(checks), largest(_as_set(partial.met) for partial in kept))
+
+
+# --- a first option on a reopened trip: the wishes, then the earlier choice kept
+
+
+@dataclass(frozen=True, order=True)
+class Closeness:
+    """The measure of one combination against the earlier choice, compared field by field in this
+    order: the checks of the wishes met, the items keeping their flights or their hotel, and the
+    items keeping their terms."""
+
+    wishes: int
+    things: int
+    terms: int
+
+
+def same_thing(earlier: tuple[object, Fare]) -> FareTest:
+    """The flights or the hotel of an earlier pick, at any fare: the same flight numbers on the
+    same days for every journey, or the same hotel on the same dates with the same rooms."""
+    thing = _thing(earlier[0])
+    return lambda offered, fare: _thing(offered) == thing
+
+
+def same_terms(earlier: tuple[object, Fare]) -> FareTest:
+    """The terms of an earlier pick, on whatever flights or hotel: for each journey the fare
+    conditions of its ticket, or the stay's rate plan."""
+    terms = _terms(earlier[1])
+    return lambda offered, fare: _terms(fare) == terms
+
+
+def _thing(offered) -> tuple:
+    if offered.kind == "flights":
+        return tuple(
+            tuple((s.carrier, s.number, s.departs.date()) for s in journey.segments)
+            for journey in offered.journeys
+        )
+    return offered.hotel, offered.check_in, offered.check_out, offered.rooms
+
+
+def _terms(fare: Fare) -> dict[int, str] | str:
+    if fare.kind == "flights":
+        return {n: ticket.fare_conditions for ticket in fare.tickets for n in ticket.journeys}
+    return fare.rate_plan
+
+
+def closeness(
+    requirements: TripRequirements,
+    checks: Sequence[Check],
+    earlier: Mapping[int, tuple[object, Fare]],
+    picks: Mapping[int, tuple[object, Fare]],
+) -> Closeness:
+    """The measure of one whole choice, `earlier` and `picks` holding for each item what is
+    offered and the fare."""
+    measured = _measured(requirements, checks, earlier)
+    return _closeness(measured, met(requirements, [check for _, check in measured], picks))
+
+
+def closest(
+    requirements: TripRequirements,
+    plans: Mapping[int, Sequence[Alternative]],
+    checks: Sequence[Check],
+    earlier: Mapping[int, tuple[object, Fare]],
+    *,
+    limits: Limits | None = LIMITS,
+) -> Closeness | None:
+    """The measure of the right first options: the greatest of any valid combination, None where
+    none is valid. An option is right when its own measure (`closeness`) equals it. Raises
+    `NotJudged` past a limit.
+
+    The largest sets of checks met are enough to find it, since a set holding another measures no
+    less in any of the three counts."""
+    measured = _measured(requirements, checks, earlier)
+    judged = judge(requirements, plans, [check for _, check in measured], limits=limits)
+    return max((_closeness(measured, found) for found in judged.sets), default=None)
+
+
+def _measured(
+    requirements: TripRequirements,
+    checks: Sequence[Check],
+    earlier: Mapping[int, tuple[object, Fare]],
+) -> list[tuple[str, Check]]:
+    """The checks counted, each beside the field of `Closeness` counting it: those of the
+    wishes, and for each item of the earlier choice still in the trip its thing and its terms."""
+    kept = sorted({item.item for item in requirements.items} & set(earlier))
+    return [
+        *(("wishes", check) for check in checks if not isinstance(check, Keep)),
+        *(("things", ItemTest(f"thing {n}", n, same_thing(earlier[n]))) for n in kept),
+        *(("terms", ItemTest(f"terms {n}", n, same_terms(earlier[n]))) for n in kept),
+    ]
+
+
+def _closeness(measured: Sequence[tuple[str, Check]], found: frozenset[int]) -> Closeness:
+    counts = Counter(measured[place][0] for place in found)
+    return Closeness(counts["wishes"], counts["things"], counts["terms"])
 
 
 def _budget(budget, trip: _Trip, requirements: TripRequirements) -> _Budget:

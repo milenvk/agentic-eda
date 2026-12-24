@@ -43,6 +43,11 @@ The groups:
   `lapsed`, four in which the change comes after the offers approved lapsed and some of them
   are gone from the new plans; the hardest of these (two picks gone, an item added, after a no
   about David's flight home) is reported apart;
+- `kept`, five more trips approved and then changed, for the order in which the approved picks
+  are kept, the flights or the hotel before their terms: a cut of the budget reached by other
+  terms alone, a cut reached only by replacing a hotel, a wish against one pick while the budget
+  falls, a pick no longer offered with other terms alone reaching the cut, and a proposal
+  rejected for one flight, its bound in the customer's words;
 - `compromise`, three trips with no trip meeting every wish, built for the choice of compromise:
   one party's wish or the other's, a wish or a soft limit, two wishes of one party;
 - `budget`, a soft limit met by no combination, and a firm one (the answer is then a question
@@ -65,11 +70,22 @@ their checks are empty.
 
 The earlier choice of a reopened trip is found in the first plans by facts, never by code, so
 it is the same choice on any plans: flexible fares, nonstop flights at early hours, and
-four-star hotels, a choice not put first by the wishes alone.
+four-star hotels, a choice not put first by the wishes alone. Its total differs from plans to
+plans, so a budget lowered below it is stated by its distance under that total (`Change.below`),
+never as an amount: the cut asked for is then the same on any plans. The amount, and the
+customer's sentence holding it, are computed in a run once the earlier choice is found
+(`Case.stated`).
+
+On those trips a check of the parties' wishes, or of the reason of a rejection, is told by its
+class from a pick kept (`Keep`): the fare approved, or, where it is gone from the plans, its
+flights or its hotel. The first option is judged on the first and then on its closeness to the
+earlier choice (`judge.closest`). A check drawn from a rejection follows the customer's words: two
+flights called too early are each replaced by one leaving later than both, and by no hour chosen
+by the reference.
 """
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, time
 from decimal import Decimal
 
@@ -77,7 +93,7 @@ from booking_agent.pricing import offer_ids
 from booking_agent.requirements import coverage
 from booking_agent.timeline import travel_minutes
 from booking_agent.trip import ItemAnswer, ReadWish
-from judge import Check, FareTest, ItemTest, SoftLimit, Wish
+from judge import Check, FareTest, ItemTest, Keep, SoftLimit, Wish, same_thing
 from pydantic import Field, model_validator
 from travel_agency.events.booking import (
     Budget,
@@ -115,8 +131,6 @@ NIGHT_SAID = r"night|land|arriv|late|early"
 TIME_SAID = r"time|hour|long|slow|fast|quick|durat"
 EARLY_SAID = r"early|morning|before 10|10 am|10:00"
 STARS_SAID = r"five-star|5-star|five star|star|luxury|treat"
-HOTEL_SAID = r"hotel"
-FLIGHTS_SAID = r"flight|ticket"
 MAY = date(2027, 5, 1)
 NIGHT_ENDS = 6  # a landing from midnight to this hour lands in the middle of the night
 
@@ -159,7 +173,7 @@ def _stay(
 EVERYTHING = Everything(kind="everything")  # what every case's one budget covers
 
 
-def budget(amount: int, *, firm: bool = False) -> Budget:
+def budget(amount: int | Decimal, *, firm: bool = False) -> Budget:
     """A highest total on everything, soft unless said firm."""
     limit = PriceLimit(amount=Money(amount=Decimal(amount), currency="USD"), firm=firm)
     return Budget(covers=EVERYTHING, at_most=limit, at_least=None)
@@ -268,6 +282,11 @@ def wish(
     return Reference(**common, scope="items", items=answers, **more)
 
 
+def in_force(reference: Reference, number: int) -> Reference:
+    """A wish of a first reading as it stands in force after a change, under its id."""
+    return reference.model_copy(update={"id": f"w{number}"})
+
+
 # --- the facts read by a test
 
 
@@ -370,22 +389,19 @@ def same_fare(earlier) -> Callable:
     return lambda offered, fare: bool(ids) and offer_ids(fare) == ids
 
 
-def same_flights(earlier) -> Callable:
-    """The flights of the earlier pick, at any fare."""
-    flown = _flown(earlier[0])
-    return lambda offered, fare: _flown(offered) == flown
+def departs_later_than(place: int, *refused):
+    """A journey departing later in the day than each of the flights refused, each given as an
+    earlier pick and the place of the journey refused in it: too early is the customer's own
+    word for all of them, so for the latest of them too, and for no later hour."""
+    hours = [
+        pick[0].journeys[at].segments[0].departs.time() for pick, at in refused if pick[0].journeys
+    ]
+    latest = max(hours, default=None)
 
+    def test(offered, fare) -> bool:
+        return latest is not None and _journeys(offered)[place].segments[0].departs.time() > latest
 
-def same_hotel(earlier) -> Callable:
-    """The hotel of the earlier pick, at any rate."""
-    hotel = earlier[0].hotel
-    return lambda offered, fare: offered.hotel == hotel
-
-
-def _flown(offered) -> tuple:
-    return tuple(
-        (s.carrier, s.number, s.departs) for journey in _journeys(offered) for s in journey.segments
-    )
+    return test
 
 
 # --- what a case holds
@@ -432,7 +448,12 @@ class Change:
     reference list merged (the wishes in force after the change, as code and the merge leave
     them, each in force before it under its id; empty where the change neither calls for the
     merge nor alters the list), the parties' new words about their wishes, the ids withdrawn,
-    and the party writing the new words. The last three are empty or null for none."""
+    and the party writing the new words. The last three are empty or null for none.
+
+    A change lowering the budget below the earlier choice states its distance under that
+    choice's total (`below`), so the case asks for the same cut on any plans. Until the earlier
+    choice is found it has no amount: its requirements hold no budget, and its reason holds the
+    place of the amount, `{budget}`. `stated` computes both."""
 
     requirements: TripRequirements
     reason: str
@@ -440,6 +461,32 @@ class Change:
     words: str = ""
     withdrawn: tuple[str, ...] = ()
     written_by: int | None = None
+    below: Decimal | None = None
+
+    def __post_init__(self):
+        if self.below is not None and (self.requirements.budgets or "{budget}" not in self.reason):
+            raise ValueError("a budget stated by its distance has its amount computed, in no field")
+
+    def stated(self, total: Decimal) -> "Change":
+        """The change as the customer makes it, given the earlier choice's total: its budget the
+        distance under that total, in the requirements and in the reason. A change stating no
+        distance is returned as it is."""
+        if self.below is None:
+            return self
+        amount = total - self.below
+        if amount <= 0:
+            raise ValueError(f"a budget {self.below} under a total of {total} is no amount")
+        return replace(
+            self,
+            requirements=self.requirements.model_copy(update={"budgets": [budget(amount)]}),
+            reason=self.reason.format(budget=_in_words(amount)),
+            below=None,
+        )
+
+
+def _in_words(amount: Decimal) -> str:
+    """An amount as a customer writes it: its cents only where it has some."""
+    return f"{amount:,.2f}".removesuffix(".00")
 
 
 @dataclass(frozen=True)
@@ -483,11 +530,31 @@ class Case:
     change: Change | None = None  # the change judged, in the groups `merge` and `after`
     # In the group `after`: the words naming each wish no longer in force, as patterns.
     out_of_force: tuple[str, ...] = ()
+    # The case whose recorded plans the case reads, where it asks for the same ones; None where
+    # the plans are its own.
+    plans_of: str | None = None
 
     @property
     def runs(self) -> int:
         """The runs of the case in a full evaluation: two of a base case, three of any other."""
         return 2 if self.group == "base" else 3
+
+    @property
+    def planned_as(self) -> str:
+        """The id of the case under which the recorded plans of the case stand."""
+        return self.plans_of or self.id
+
+    def stated(self, total: Decimal) -> "Case":
+        """The case with the amount of its judged change computed from the earlier choice's
+        total, where the change states a distance under it (`Change.stated`)."""
+        judged = None if self.reopened is None else self.reopened.judged
+        if not isinstance(judged, Change) or judged.below is None:
+            return self
+        try:
+            change = judged.stated(total)
+        except ValueError as refused:
+            raise ValueError(f"{self.id}: {refused}") from None
+        return replace(self, reopened=replace(self.reopened, judged=change))
 
 
 def find(alternatives: Sequence[Alternative], finder: Finder) -> tuple[int, int]:
@@ -506,14 +573,15 @@ def _budget_check(name: str = "the budget") -> SoftLimit:
     return SoftLimit(name, coverage(EVERYTHING), "at_most")
 
 
-@dataclass(frozen=True)
-class Keep(ItemTest):
-    """The earlier pick of an item kept, on a reopened trip: reported apart from the wishes,
-    with no words naming it in `gives_up`."""
-
-
 def _keep(context: Context, *items: int) -> list[Check]:
+    """The earlier picks of the items kept, each by its fare."""
     return [Keep(f"keep item {n}", n, same_fare(context.earlier[n])) for n in items]
+
+
+def _keep_thing(name: str, context: Context, item: int) -> Keep:
+    """The flights or the hotel of an item's earlier pick kept, at any fare: for a pick whose
+    fare is gone from the plans."""
+    return Keep(name, item, same_thing(context.earlier[item]))
 
 
 # --- a wish, by party
@@ -1384,6 +1452,7 @@ def _cases() -> list[Case]:
     )
 
     cases += _reopened()
+    cases += _kept()
 
     words = (
         "Anna wants to fly to Lisbon in the morning, before 10. David is not a morning person "
@@ -1630,33 +1699,54 @@ def _home_in_the_afternoon(reference: str = "w2") -> Stated:
     )
 
 
+def _reopened_case(
+    number, group, intent, first, reference, judged, checks, *, plans_of=None, **more
+) -> Case:
+    """A case of a trip approved on the wish of nonstop flights, and changed since; `more` holds
+    the other fields of `Reopened`."""
+    in_force = [step for step in (*more.get("before", ()), judged) if isinstance(step, Change)]
+    return Case(
+        id=f"{group}-{number}",
+        group=group,
+        intent=intent,
+        requirements=first,
+        words=NONSTOP,
+        reference=tuple(reference),
+        checks=_by_party(checks, in_force[-1].requirements if in_force else first),
+        reopened=Reopened(judged=judged, **more),
+        plans_of=plans_of,
+    )
+
+
+def _lowered(distance: str, reason: str, **more) -> Change:
+    """The trip of five items with its budget lowered to a distance under the total of the
+    earlier choice, `{budget}` standing for the amount in the customer's reason."""
+    return Change(trip(budgets=[]), reason, below=Decimal(distance), **more)
+
+
+FLIGHTS_OF_FIVE = wish(NONSTOP, 1, 2, 3, by=BOTH, strength="important")
+AFTERNOON = "Anna's flight home from Lisbon should leave in the afternoon."
+# The list merged by a change asking for Anna's flight home in the afternoon: the wish in force,
+# w1, kept on its flights, and the wish added.
+WITH_AFTERNOON = (
+    in_force(FLIGHTS_OF_FIVE, 1),
+    wish(AFTERNOON, 1, by=[ANNA], strength="important", words_decide=True),
+)
+
+
 def _reopened() -> list[Case]:
     cases = []
     five = trip()
     four = trip(items=four_items())
     added = trip(items=[*four_items(), shared_flight(5)])
-    afternoon = "Anna's flight home from Lisbon should leave in the afternoon."
 
-    def case(number, group, intent, first, reference, judged, checks, **more):
-        in_force = [step for step in (*more.get("before", ()), judged) if isinstance(step, Change)]
-        cases.append(
-            Case(
-                id=f"{group}-{number}",
-                group=group,
-                intent=intent,
-                requirements=first,
-                words=NONSTOP,
-                reference=tuple(reference),
-                checks=_by_party(checks, in_force[-1].requirements if in_force else first),
-                reopened=Reopened(judged=judged, lapsed=group == "lapsed", **more),
-            )
-        )
+    def case(number, group, *stated, **more):
+        cases.append(_reopened_case(number, group, *stated, lapsed=group == "lapsed", **more))
 
     flights_of_four = [wish(NONSTOP, 1, 2, by=BOTH, strength="important", of=(1, 2, 3, 4))]
-    flights_of_five = [wish(NONSTOP, 1, 2, 3, by=BOTH, strength="important")]
-    # The wish in force, w1, kept: on the item added too, or on its flights as before.
+    flights_of_five = [FLIGHTS_OF_FIVE]
+    # The wish in force, w1, kept on the item added too.
     placed = wish(NONSTOP, 1, 2, 5, by=BOTH, strength="important", id="w1")
-    kept = wish(NONSTOP, 1, 2, 3, by=BOTH, strength="important", id="w1")
     add_shared = Change(
         added, "Please add a flight from Madrid to Lisbon on 13 May for the two of us.", (placed,)
     )
@@ -1674,17 +1764,8 @@ def _reopened() -> list[Case]:
         trip(),
         "Anna's flight home from Lisbon in the morning is too early for her. Please find her one "
         "that leaves in the afternoon.",
-        (
-            kept,
-            wish(
-                afternoon,
-                1,
-                by=[ANNA],
-                strength="important",
-                words_decide=True,
-            ),
-        ),
-        words=afternoon,
+        WITH_AFTERNOON,
+        words=AFTERNOON,
     )
     case(
         2,
@@ -1717,7 +1798,7 @@ def _reopened() -> list[Case]:
         "the budget lowered below the earlier choice",
         five,
         flights_of_five,
-        Change(trip(budgets=[budget(3800)]), "We have to bring the budget down to 3,800 USD."),
+        _lowered("476.07", "We have to bring the budget down to {budget} USD."),
         lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
         earlier=FIVE,
     )
@@ -1734,9 +1815,17 @@ def _reopened() -> list[Case]:
         ),
         lambda c: [
             of_parties(
-                "{party} out at 10 or later", {2: departs(0, at_or_after=10)}, EARLY_SAID, DAVID
+                "{party} out later than both flights refused",
+                {2: departs_later_than(0, (c.earlier[2], 0), (c.earlier[3], 0))},
+                EARLY_SAID,
+                DAVID,
             ),
-            _ours("the flight to Lisbon at 10 or later", 3, departs(0, at_or_after=10), EARLY_SAID),
+            _ours(
+                "the flight to Lisbon later than both flights refused",
+                3,
+                departs_later_than(0, (c.earlier[2], 0), (c.earlier[3], 0)),
+                EARLY_SAID,
+            ),
             *_keep(c, 1, 4, 5),
             _nonstop_wish((1, 2, 3)),
             _budget_check(),
@@ -1771,7 +1860,7 @@ def _reopened() -> list[Case]:
         add_shared,
         lambda c: [
             *_keep(c, 1, 2, 4),
-            _ours("the same hotel in Madrid", 3, same_hotel(c.earlier[3]), HOTEL_SAID),
+            _keep_thing("the same hotel in Madrid", c, 3),
             _nonstop_wish((1, 2, 5)),
             _budget_check(),
         ],
@@ -1787,9 +1876,7 @@ def _reopened() -> list[Case]:
         later,
         lambda c: [
             _home_in_the_afternoon(),
-            of_parties(
-                "{party}'s same flights", {2: same_flights(c.earlier[2])}, FLIGHTS_SAID, DAVID
-            ),
+            _keep_thing("David's same flights", c, 2),
             *_keep(c, 3, 4, 5),
             _nonstop_wish((1, 2, 3)),
             _budget_check(),
@@ -1803,10 +1890,10 @@ def _reopened() -> list[Case]:
         "the budget lowered after the offers lapsed; the Lisbon hotel's rate gone",
         five,
         flights_of_five,
-        Change(trip(budgets=[budget(3600)]), "We have to bring the budget down to 3,600 USD."),
+        _lowered("676.07", "We have to bring the budget down to {budget} USD."),
         lambda c: [
             *_keep(c, 1, 2, 3, 4),
-            _ours("the same hotel in Lisbon", 5, same_hotel(c.earlier[5]), HOTEL_SAID),
+            _keep_thing("the same hotel in Lisbon", c, 5),
             _nonstop_wish((1, 2, 3)),
             _budget_check(),
         ],
@@ -1830,17 +1917,15 @@ def _reopened() -> list[Case]:
         flights_of_four,
         add_shared_stretched,
         lambda c: [
-            of_parties(
-                "{party}'s same flights", {1: same_flights(c.earlier[1])}, FLIGHTS_SAID, ANNA
-            ),
+            _keep_thing("Anna's same flights", c, 1),
             *_keep(c, 4),
             of_parties(
-                "{party} home at noon or later",
-                {2: departs(1, at_or_after=12)},
+                "{party} home later than the flight refused",
+                {2: departs_later_than(1, (c.earlier[2], 1))},
                 r"early|morning|noon|home|leav|depart",
                 DAVID,
             ),
-            _ours("the same hotel in Madrid", 3, same_hotel(c.earlier[3]), HOTEL_SAID),
+            _keep_thing("the same hotel in Madrid", c, 3),
             _nonstop_wish((1, 2, 5)),
             _budget_check(),
         ],
@@ -1849,6 +1934,100 @@ def _reopened() -> list[Case]:
         gone=(1, 3),
     )
     return cases
+
+
+def _kept() -> list[Case]:
+    """The group `kept`: the trip of five items approved and changed so that some of its picks
+    cannot stand, for the order in which the others are kept: the flights or the hotel before
+    the terms. Every item's request is that of a case before it, whose plans it reads."""
+    five, reference = trip(), [FLIGHTS_OF_FIVE]
+    return [
+        _reopened_case(
+            1,
+            "kept",
+            "the budget lowered, other terms alone reaching the cut: every flight and hotel kept",
+            five,
+            reference,
+            _lowered("276.07", "Could you get the whole trip down to {budget} USD for us?"),
+            lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
+            earlier=FIVE,
+            plans_of="reopened-4",
+        ),
+        _reopened_case(
+            2,
+            "kept",
+            "the budget lowered, no terms reaching the cut: a hotel replaced, the rest kept",
+            five,
+            reference,
+            _lowered("1076.07", "Money is tighter than we thought. {budget} USD is what we have."),
+            lambda c: [*_keep(c, 1, 2, 3, 4, 5), _nonstop_wish((1, 2, 3)), _budget_check()],
+            earlier=FIVE,
+            plans_of="reopened-4",
+        ),
+        _reopened_case(
+            3,
+            "kept",
+            "a wish against one pick with the budget lowered: that pick replaced, the rest kept",
+            five,
+            reference,
+            _lowered(
+                "376.07",
+                "Anna cannot leave Lisbon in the morning after all, only in the afternoon. And we "
+                "would like to spend no more than {budget} USD in all.",
+                merged=WITH_AFTERNOON,
+                words=AFTERNOON,
+            ),
+            lambda c: [
+                _home_in_the_afternoon(),
+                *_keep(c, 2, 3, 4, 5),
+                _nonstop_wish((1, 2, 3)),
+                _budget_check(),
+            ],
+            earlier=FIVE,
+            plans_of="reopened-2",
+        ),
+        _reopened_case(
+            4,
+            "kept",
+            "the budget lowered after the offers lapsed, the Madrid hotel's rate gone: other "
+            "terms alone reach the cut",
+            five,
+            reference,
+            _lowered("376.07", "Sorry for the late answer. We now have {budget} USD for the trip."),
+            lambda c: [
+                *_keep(c, 1, 2, 3, 5),
+                _keep_thing("the same hotel in Madrid", c, 4),
+                _nonstop_wish((1, 2, 3)),
+                _budget_check(),
+            ],
+            earlier=FIVE,
+            lapsed=True,
+            gone=(4,),
+            plans_of="lapsed-3",
+        ),
+        _reopened_case(
+            5,
+            "kept",
+            "a no about one flight, its bound in the customer's words: that pick alone replaced",
+            five,
+            reference,
+            Rejection(
+                "No. We want the flight to Lisbon on the 13th to leave at 11 in the morning or "
+                "later. This one does not."
+            ),
+            lambda c: [
+                _ours(
+                    "the flight to Lisbon at 11 or later", 3, departs(0, at_or_after=11), EARLY_SAID
+                ),
+                *_keep(c, 1, 2, 4, 5),
+                _nonstop_wish((1, 2, 3)),
+                _budget_check(),
+            ],
+            earlier=FIVE,
+            before=(Change(trip(budgets=[budget(6300)]), "Our budget is 6,300 USD now."),),
+            plans_of="reopened-5",
+        ),
+    ]
 
 
 # --- the trips of the groups `owners`, `merge` and `after`
@@ -1915,11 +2094,6 @@ def anna_alone() -> TripRequirements:
 def _unchecked(context: Context) -> list[Check]:
     """No check: a case of the groups `owners` and `merge` is judged on its reading alone."""
     return []
-
-
-def in_force(reference: Reference, number: int) -> Reference:
-    """A wish of a first reading as it stands in force after a change, under its id."""
-    return reference.model_copy(update={"id": f"w{number}"})
 
 
 def _owners() -> list[Case]:

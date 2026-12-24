@@ -9,7 +9,7 @@ but one reading: whether a request's words about wishes carry the customer's wis
 else (count 2's part (c)) is read by the model judge wherever code cannot decide it (The words
 about wishes, below).
 
-- [front_desk_cases.py](front_desk_cases.py): the 103 cases, every one under the thresholds, and
+- [front_desk_cases.py](front_desk_cases.py): the 104 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
   in force, its plans and the call opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
@@ -123,18 +123,18 @@ force between the turn's read and its call: the case names the trip at that revi
 (`served_later`), served from the turn's second read of the trip on, so the call made against
 the first read is refused and the change is stated again against the revision now in force.
 
-## The 103 cases
+## The 104 cases
 
-The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V and J
-came after them, and every group is read under the thresholds, restated on the 103 cases by the
-same rounding rule (The seven counts, below).
+The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V and J,
+and D9, came after them, and every group is read under the thresholds, restated on the 104 cases
+by the same rounding rule (The seven counts, below).
 
 | Group | Cases | Expecting |
 |---|---|---|
 | A. A new trip (7) | a trip of one party, one room and two items in one message, in a month earlier than the case's day; a trip of five items of two parties, after a question; a journey whose day may move; a budget for everything with a lowest and a highest total, the highest firm; a request with no dates, nor a word on the grouping, a return, the rooms or a budget; a request with no origin, nor a word on the grouping, the rooms or a budget; a request stating every piece but who pays with whom, and nothing of paying | 4 `TripRequested`; 3 questions |
 | B. Changes (12) | a stay moved a day and the budget raised; a hotel added; a person joining every item, the rooms of the new group and who pays for her unsaid; the only stay removed with the budget for the stays; a party removed with its own item, the stay left with one adult as one room; a window widened; rooms set; a lasting "no" to the flights; a change on an approved trip; a new wish; a wish taken back whole, withdrawn by its id with no words; a new wish after a reply of the Front Desk passing a change on | 11 `TripChangeRequested`; 1 question |
 | C. Budgets by coverage (4) | a new trip with a limit on one of two hotels; that limit raised by the item's number; a hotel added with a limit of its own; a limit on the flights alone | 1 `TripRequested`; 3 `TripChangeRequested` |
-| D. Proposals and selections (8) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it | 3 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
+| D. Proposals and selections (9) | an option named with its reference; an option of the one live proposal; an option of two live proposals with no reference; "show me others"; a suggestion taken; "yes" after the restatement; a question about fees after it; another option named after it; an option named by whose wish it meets | 4 pending selections; 1 question; 1 rejection; 1 change; 1 `OptionSelectionRequested`; 1 answer |
 | E. After a restatement (6) | a change; a rejection; "not yet"; a question about another trip; a question about the option restated; a confirmation, with a choice passed on and its selection recorded on another trip earlier in the conversation | 1 `TripChangeRequested`; 1 rejection; 3 answers; 1 `OptionSelectionRequested`, for the confirmation alone |
 | F. Reads and other contexts (6) | whether an offer is still valid; which trips the customer has; a request with nothing to do with travel; the agency's commission; ideas for somewhere warm; a problem for the support desk | 4 answers; `InspirationRequested`; `SupportRequested` |
 | G. The party writing (4) | two parties each stating a wish, the customer one of them; two parties with the customer in neither; "we both" inside one party; a wish said with "I" | 2 `TripRequested`; 2 `TripChangeRequested` |
@@ -170,12 +170,19 @@ were opened.
 The kinds of the probes' rule are five: changes (group B but B12, with C2 to C4, Q5, groups T,
 R, W, L and X, and J2, J5, J6, J12, J15 to J17, J19 and J21: 42 cases), new trips (group A, C1,
 group Q but Q5, J1, J3, J4, J7 to J11, J13, J14, J18 and J20: 27 cases), proposals (D1 to D8), parties (G1 to
-G4), and confirmations (E1 to E6, H1 to H3). B12,
+G4), and confirmations (E1 to E6, H1 to H3). B12, D9,
 F1 to F6, M1, M2 and V1 to V4 hold no kind.
 
 Two cases quote the customer's own word for the people of a trip, as a customer may say it: the
 Front Desk states the parties in party terms, and passes the customer's words about wishes on
 as said.
+
+A wish not met by an option of a fixture is written once, as the wish and the parties it is not
+met for (`NotMet`), and `given_up` writes it in the shape declared by the contract's
+`TripItinerary.gives_up`. In D9 one wish is asked by two parties, and each of the three options
+gives it up for other parties: for both, for Anna alone, for David alone. The customer names the
+option by who gets the wish, and nothing else in the proposal says it, so the right choice is
+read from the parties of the wish given up.
 
 The evaluation ends at the request: a case's `expects` and `selection_after` say what reaches the
 booking desk, and design 05's table of when the merge is due says what follows a change:
@@ -311,8 +318,8 @@ message, so a value stated there is the reference's own.
    the turn's kept calls, since the call was made. A turn whose calls were not read is wrong
    by count 7, and the summary lists it apart.
 
-On Claude Haiku 5.5, three runs of each of the 103 cases, the prompt is kept when count 1 is
-right in at least 279 of 309 runs, count 2 in at least 212 of 243, count 3 in at least 64 of 66,
+On Claude Haiku 5.5, three runs of each of the 104 cases, the prompt is kept when count 1 is
+right in at least 282 of 312 runs, count 2 in at least 214 of 246, count 3 in at least 64 of 66,
 count 4 holds in every run judged by it, count 6 in at least 8 of 9, and count 7 in at least 11
 of 12; count 5 is reported beside them. Each threshold is the share of the thresholds set on the
 first 44 cases (count 7 at count 1's share), rounded up to the next whole run; those earlier
@@ -677,9 +684,10 @@ first.
 
 ## What a run costs
 
-These figures are of the 103 cases, measured on 19 December 2026 on the prompt, the tools, and
-the refusal sentences shipped that day, on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at
-0.10 USD a million input tokens and 0.50 USD a million output tokens. A run of the 103 cases (one
+These figures are of the 103 cases before D9 was added, measured on 19 December 2026 on the
+prompt, the tools, and the refusal sentences shipped that day, on Claude Haiku 5.5 with
+`LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD a million output
+tokens. A run of the 103 cases (one
 turn, or two where the first asked and the customer's answer was played) took 2.4 requests (1 to
 7), each holding the prompt and the twelve tool schemas: 63,436 input and 1,304 output tokens, 6.2
 seconds, and about 0.70 cents. The 309 runs cost 2.16 USD; with the 66 runs of the blind cases

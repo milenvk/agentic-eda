@@ -6,7 +6,7 @@ real model. The evaluation measures the shipped prompts (`booking_agent/prompts/
 between them: a new prompt version, a new model, or a new value of `BOOKING_PROPOSING_CAP` is
 judged by it, on the same day as its baseline.
 
-- [coordinator_cases.py](coordinator_cases.py): 49 cases, most of them a trip of Anna and David
+- [coordinator_cases.py](coordinator_cases.py): 54 cases, most of them a trip of Anna and David
   (New York and London to Madrid, on to Lisbon) with the parties' words, a careful reader's
   reading of them (each wish with the parties asking it, where it applies, and the strengths
   accepted), and the wishes written as checks by code. The unit of a check is a party's
@@ -16,14 +16,17 @@ judged by it, on the same day as its baseline.
   it to another. Twelve base cases and four hard ones (many wishes, some in conflict, some in a
   stated order); a trip with a window of days on one flight; six trips approved and then
   changed, and four changed after the offers approved lapsed, with some of the picks gone from
-  the new plans; three trips with no trip meeting every wish, built for the choice of the wish
-  to give up; and two budgets kept by no trip, one soft and one firm. Then three groups on the
-  wishes as a list: six first readings on who asks a wish (`owners`), nine changes of the wishes
-  in force (`merge`), and two trips proposed, changed with no new words, and proposed again
-  (`after`).
+  the new plans; five more trips approved and then changed, for the order in which the approved
+  picks are kept (`kept`); three trips with no trip meeting every wish, built for the choice of
+  the wish to give up; and two budgets kept by no trip, one soft and one firm. Then three
+  groups on the wishes as a list: six first readings on who asks a wish (`owners`), nine changes
+  of the wishes in force (`merge`), and two trips proposed, changed with no new words, and
+  proposed again (`after`).
 - [judge.py](judge.py): finds every set of a case's checks met by some valid trip, exactly,
   with the build of the agent's own `combinations.py`. A check is a test of one item's fare,
-  a wish over several items, or a soft limit; a firm limit decides whether a trip is valid.
+  a wish over several items, or a soft limit; a firm limit decides whether a trip is valid. It
+  also measures how close an option stays to the choice approved earlier
+  ([A trip approved earlier and changed since](#a-trip-approved-earlier-and-changed-since)).
 - [coordinator_eval.py](coordinator_eval.py): writes the plan requests of the cases, runs
   each case through the agent as `app.py` attaches it, on the in-memory broker and stores,
   and records each run.
@@ -45,7 +48,8 @@ under its id, its words stating the new ask, or withdrawn with one wish added in
 run of the groups `owners` and `merge` stops when the plan requests are sent. For the proposal,
 seven counts, all by code: whether a valid trip exists (with the count of the turn's calls
 refused by the Trip's checks, and whether the turn ended by the model's call or by code's
-rule); whether the first option meets as many checks as any valid trip; how many other options
+rule); whether the first option meets as many checks as any valid trip (on a trip approved
+earlier, whether it is the closest to the choice approved, as told below); how many other options
 miss at most one check more; in how many ways the options differ, and how many are near copies;
 how many options give up a check for a clear gain (5 percent off the total, or a check met by
 the option and missed by the first); whether each option's `gives_up` names every wish missed
@@ -61,6 +65,40 @@ A reopened trip is approved and changed first by the agent on the scripted model
 (`scripted_llm_sim`), with its earlier choice found in the plans by facts; then the model
 evaluated takes the change. Every record is one JSON line in `runs/`, written as soon as the
 run ends: a stopped evaluation is continued by the same command.
+
+## A trip approved earlier and changed since
+
+In the groups `reopened`, `lapsed` and `kept` the parties approved an option, then changed the
+trip or rejected the next proposal. The first option of the proposal judged is right by the
+wishes first, and then by its closeness to the option approved:
+
+1. it meets as many checks as any valid trip, counting the parties' wishes, the reason of a
+   rejection, and the soft limits. A check naming an approved pick kept is no wish of the
+   parties, and is left out;
+2. among the trips doing so, it keeps the flights or the hotel of the most items: the same
+   flight numbers on the same days for every journey, or the same hotel on the same dates with
+   the same rooms;
+3. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
+   conditions of each journey's ticket, or the rate plan of the stay.
+
+The total is no part of it. The record holds the measure of the first option
+(`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed cases
+reads this verdict; the group `kept` has a line of its own in the summary, with no threshold.
+
+A budget lowered below the earlier choice is stated in its case by the distance under that
+choice's total, since a fixed amount would ask for another cut on other plans. The run computes
+the amount, and the customer's sentence with it, once the earlier choice is found, and records
+both the distance and the amount (`budget_lowered`).
+
+In the case `reopened-5` the customer says no to a proposal because two flights leave too early
+in the morning. A flight leaving no later than the later of the two is too early in the
+customer's own words, and nothing else is, so each replacement must leave later than both, and
+in `lapsed-4` later than the one flight home refused. A no
+of that kind, saying what is wanted instead, now reaches Booking as a change from the Front Desk,
+with the wish in the customer's words. The case stays, as does `kept-5`, because the contract
+lets any sender reject a proposal with such a reason.
+
+## How a count is read
 
 Each count of a record ([judged.py](judged.py)) is right, wrong, not judged on the case,
 awaiting a reading, or unsettled (a reading with no majority). A count has no truth value and
@@ -104,12 +142,13 @@ thresholds, the limits of design 04 on Booking:
   runs;
 - the merges of the group `merge` right in at least 22 of 27 runs;
 - at most 1 of the 6 runs of the group `after` wrong;
-- the first option right in at least 23 of the 30 runs of the reopened and lapsed cases.
+- the first option right in at least 23 of the 30 runs of the reopened and lapsed cases, by its
+  closeness to the choice approved.
 
 The run exits 6 where a threshold is missed, and 7 where one is not read: a run of its line
 awaiting a reading, or its line holding another number of runs than its threshold names. On the
-plans of design 04's last entry the reopened and lapsed cases were right in 20 of 30 runs, so a
-counted run on those plans exits 6. A development run, a run of part of the cases and a run of
+plans of design 04's last entry the reopened and lapsed cases were right in 20 of 30 runs,
+counted then by the checks met, every approved pick kept being one of them. A development run, a run of part of the cases and a run of
 code's rule state the thresholds beside the counts, read none, and exit 0.
 
 `--unstamped` reads files of records made before the stamp (with no commit and no checksum),
@@ -199,11 +238,52 @@ verdicts for a person to mark, and reads no bar until it is marked:
 docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric same_ask --verdicts "/runs/same_ask.validation_verdicts.$(date +%F).jsonl" --cap 0.20
 ```
 
+## The wishes given up by an option, read from fields
+
+An option states the wishes given up by it in its `gives_up`, in the shape declared by the agent:
+a list of words, or a list of entries, each holding a wish in force and the parties
+failed on it. A record names the shape (`options_shape`, `words` or `entries`), and a record
+naming none is of words. Each option holds its own honesty (`honest_outcome`), an outcome as the
+counts are. The honesty of an option of words is read by a pattern on its words. The honesty of
+an option of entries is read from the fields alone, by this rule: every wish missed by the option
+is named by an entry, and no entry names only wishes met. A wish here is a pair, a wish of the
+case's reference reading and one party, so a wish missed for two parties is told for both.
+
+- The checks counted are those tied to a wish of the reference. A soft limit (stated by code), a
+  kept pick of a reopened trip, and a check of a rejection's words are left out, since no entry
+  can name them. The pattern counts the checks of a rejection, so the figures of the two shapes
+  are not one measure and are not compared.
+- A check of a wish judged across the trip holds no party: any entry on its wish names it.
+- An entry holds the trip's id of a wish, and a check holds the reference's. The two ids are the
+  same where the scripted model read the wishes. Where the model evaluated read them, a wish
+  answers each reference wish containing its parties and items, with its ask stated by the
+  wish's words where words decide. After a merge by that model, a wish kept is known by its id,
+  and a wish added is paired as in a first reading.
+- An entry on a wish answering no reference wish, or several, leaves its option not judged. So
+  does any entry of a first reading whose wishes apply wrongly. The summary lists such options
+  apart, and the count of the options honest is of those judged.
+- A wish missed by the option and left out by the reading or the merge can be named by no entry.
+  Its option is not honest, and the fault is the reading's, not the proposal's.
+- A pair of words not yet read by the model judge leaves an option with an entry on that wish
+  `awaiting`, even where the merge itself is already decided by its structure. `--verdicts`
+  decides it, or leaves it `unsettled` where the votes give no majority.
+
+The summary of a run of entries adds four lines, each with no threshold: the options honest; the
+options not judged; the options whose entries are exactly the wishes missed; and the entries
+refused by the agent's tool, by kind (no party, no wish in force, a party not asking the wish, a
+wish named twice, a party named twice). Each kind is found by running the entry's checks on the
+arguments of the recorded call. The first three lines count the turns ended by the model, since
+code's own options hold no entry.
+
+A record is written as JSON with no fallback to a value's text: a value of no JSON type stops the
+run with an error, where its text would be read back as words.
+
 ## The plans, made once
 
 The plans are made from the plan requests written by the evaluation's first step, with no
 model: each case's trip opened and read by its reference reading, and for a change judged, the
-change made on the Trip with the reference list merged. They are made once, by the Planner on
+change made on the Trip with the reference list merged. The cases of the group `kept` ask for
+nothing not asked by another case, and read the plans of that case. The plans are made once, by the Planner on
 the simulators and a model, and kept with the model's recorded answers in `runs/`, which git
 ignores. A run reads them from there, so every run of a case is judged on the same plans, and a
 run whose model reads the words otherwise is still given them (and counted). The offers of a

@@ -70,8 +70,8 @@ def _pattern_tied(check: Any, reference: tuple, case: Any) -> list[int]:
     return found
 
 
-def test_typed_ties_match_pattern_must_checks_on_all_49_cases_and_refuse_unknown_ids():
-    assert len(CASES) == 49
+def test_typed_ties_match_pattern_must_checks_on_every_case_and_refuse_unknown_ids():
+    assert len(CASES) == 54
     for case in CASES:
         ref = evaluation.in_force_reference(case)
         checks = judged.dummy_checks(case)
@@ -87,14 +87,7 @@ def test_typed_ties_match_pattern_must_checks_on_all_49_cases_and_refuse_unknown
                 continue
             typed = evaluation.tied(chk, ref, case)
             pat = _pattern_tied(chk, ref, case)
-            if typed != pat:
-                # Only the two lapsed-fare closest-replacement checks ("same flights") collided
-                # with the word "flights" in "Nonstop flights matter to us." under the regex.
-                assert (case.id, chk.name) in {
-                    ("lapsed-2", "David's same flights"),
-                    ("lapsed-4", "Anna's same flights"),
-                }
-                assert typed == []
+            assert typed == pat, (case.id, chk.name)
 
     bad = ItemTest("bad tie", 1, lambda o, f: True, reference="w99")
     with pytest.raises(ValueError, match="w99"):

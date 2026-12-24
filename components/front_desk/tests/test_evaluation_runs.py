@@ -87,7 +87,7 @@ RIGHT, WRONG, NOT_JUDGED = Outcome.RIGHT, Outcome.WRONG, Outcome.NOT_JUDGED
 RETIRED = ("model_words",)
 
 GROUPS = {
-    "A": 7, "B": 12, "C": 4, "D": 8, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
+    "A": 7, "B": 12, "C": 4, "D": 9, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
     "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 4, "J": 21,
 }  # fmt: skip
 
@@ -339,12 +339,12 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_103_cases_in_seventeen_groups_every_case_under_the_thresholds():
-    assert len(CASES) == 103 and len({case.id for case in CASES}) == 103
+def test_the_104_cases_in_seventeen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 104 and len({case.id for case in CASES}) == 104
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert sum(GROUPS.values()) == 103 and {case.group for case in CASES} == set(GROUPS)
+    assert sum(GROUPS.values()) == 104 and {case.group for case in CASES} == set(GROUPS)
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
-    assert [case.id for case in CASES[60:]] == [
+    assert [case.id for case in CASES[61:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
         "V1", "V2", "V3", "V4",
@@ -353,11 +353,11 @@ def test_the_103_cases_in_seventeen_groups_every_case_under_the_thresholds():
     ]  # fmt: skip
 
 
-def test_81_cases_expect_a_request_or_a_pending_selection_and_22_none():
+def test_82_cases_expect_a_request_or_a_pending_selection_and_22_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 81 and len(none) == 22
+    assert len(expecting) == 82 and len(none) == 22
     assert none == [
         "A5", "A6", "A7", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
         "Q3", "Q6", "R1", "V1", "V2", "V3",
@@ -401,6 +401,7 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
     ]  # fmt: skip
     assert [c.id for c in CASES if c.kind is None] == [
         "B12",
+        "D9",
         "F1",
         "F2",
         "F3",
@@ -4705,7 +4706,7 @@ async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each
         ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
         ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    assert "Count 1, action: 4 of 6 (threshold: at least 279 of 309)." in shown
+    assert "Count 1, action: 4 of 6 (threshold: at least 282 of 312)." in shown
     assert "Count 3, nothing: 4 of 5 (threshold: at least 64 of 66)." in shown
     assert "Count 7, read: 2 of 3 (threshold: at least 11 of 12)." in shown
     groups = [line for line in shown if line.startswith("Group ")]

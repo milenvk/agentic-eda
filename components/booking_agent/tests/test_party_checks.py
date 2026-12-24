@@ -304,6 +304,11 @@ COUNTS = {
     "lapsed-2": 8,
     "lapsed-3": 8,
     "lapsed-4": 7,
+    "kept-1": 8,
+    "kept-2": 8,
+    "kept-3": 8,
+    "kept-4": 8,
+    "kept-5": 8,
     "compromise-1": 3,
     "compromise-2": 2,
     "compromise-3": 3,
@@ -318,7 +323,7 @@ COUNTS = {
 
 def test_every_case_has_its_number_of_checks_by_the_rule():
     assert {case.id: len(checks_of(case.id)) for case in CASES} == COUNTS
-    assert sum(COUNTS.values()) == 165
+    assert sum(COUNTS.values()) == 205
 
 
 def test_every_check_of_a_party_tests_the_items_of_its_parties_alone():

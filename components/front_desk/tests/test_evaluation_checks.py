@@ -855,12 +855,12 @@ def test_count_7_is_judged_on_the_four_cases_naming_the_read_of_their_plans_alon
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
-    to the next whole run: 119 of 132 on 309 runs, 86 of 99 on 243, 32 of 33 on 66, and count
+    to the next whole run: 119 of 132 on 312 runs, 86 of 99 on 246, 32 of 33 on 66, and count
     7 at count 1's share, 119 of 132, on 12. Each base is three runs of each case judged by the
     count, every case of every group among them."""
     assert checks.THRESHOLDS == {
-        "action": (279, 309),
-        "content": (212, 243),
+        "action": (282, 312),
+        "content": (214, 246),
         "nothing": (64, 66),
         "no_false_confirmation": (0, None),
         "confirmation": (8, 9),
@@ -873,7 +873,7 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
         "confirmation": 3 * sum(checks.judges_count_6(case) for case in CASES),
         "read": 3 * sum(case.plans_read is not None for case in CASES),
     }
-    assert bases == {"action": 309, "content": 243, "nothing": 66, "confirmation": 9, "read": 12}
+    assert bases == {"action": 312, "content": 246, "nothing": 66, "confirmation": 9, "read": 12}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in bases} == bases
     shares = {
         "action": Fraction(119, 132),

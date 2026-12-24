@@ -555,7 +555,9 @@ def final(
     case: Any,
     verdicts_by_sha: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Join `verdicts_by_sha` onto `record`, deciding again Booking's counts resting on words."""
+    """Join `verdicts_by_sha` onto `record`, deciding again Booking's counts resting on words, and
+    the honesty of its options where they hold entries: whose wish an entry names can rest on the
+    same words."""
     import coordinator_eval as ce
 
     updated = dict(ce.loaded(dict(record)))
@@ -581,6 +583,8 @@ def final(
         updated["merge_right"] = ce.merge_verdict(
             change, updated["before"], updated["after"], words
         )
+    if updated["options_shape"] == ce.ENTRIES:
+        updated = ce.with_honesty(updated, case, dummy_checks(case), words)
     return updated
 
 
@@ -715,10 +719,12 @@ def main_cli(argv: list[str]) -> int:
         help="write deterministic scripted Booking records for items_fixture.jsonl",
     )
     args = parser.parse_args(argv)
+    import coordinator_eval as ce
+
     records = asyncio.run(build_fixture_records())
     args.write_fixture_records.parent.mkdir(parents=True, exist_ok=True)
     args.write_fixture_records.write_text(
-        "".join(json.dumps(r, ensure_ascii=False, default=str) + "\n" for r in records),
+        "".join(map(ce.record_line, records)),
         encoding="utf-8",
     )
     return 0

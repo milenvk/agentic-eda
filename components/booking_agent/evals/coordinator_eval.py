@@ -11,7 +11,8 @@ own image:
    a change judged also the requests changed by it (every item's, where the offers approved
    lapsed), the change made on the Trip by code's steps and a merge answered by the reference
    list merged. The groups `owners` and `merge` are judged on the reading or the merge alone,
-   so they ask for no plan.
+   so they ask for no plan. The cases of the group `kept` ask for what another case asked, and
+   read its plans (`Case.plans_of`), so none is written for them.
 2. The Planner's `evals/plan_requests.py` answers them once, on the simulators and a model,
    and writes the plans with the model's recorded answers.
 3. The evaluation runs each case through the agent as `app.py` attaches it, with the
@@ -26,9 +27,11 @@ own image:
 A trip of a change judged is first opened by the agent on the scripted model
 (`scripted_llm_sim`, in this process), whose turns read the reference: a reopened trip is
 proposed, approved with its earlier choice (found in the first plans by facts), and changed or
-rejected as its case says; a trip of the group `after` is proposed; a trip of the group `merge`
-is only opened. Then the agent on the model evaluated takes the request judged, and its turns
-are measured. A run of the groups `owners` and `merge` stops when the plan requests are sent.
+rejected as its case says, a budget stated by its distance under that choice given its amount
+there, and the customer's sentence with it (`budget_lowered` in the record); a trip of the
+group `after` is proposed; a trip of the group `merge` is only opened. Then the agent on the
+model evaluated takes the request judged, and its turns are measured. A run of the groups
+`owners` and `merge` stops when the plan requests are sent.
 
 What a run records (part G of the plan says what right means):
 
@@ -51,7 +54,13 @@ What a run records (part G of the plan says what right means):
    calls refused by the Trip's checks, and whether the turn ended by the model's accepted call
    or by code (on a reopened trip, the steps before it apart);
 2. the first option is right: it meets as many checks as any valid combination (each party's
-   wish one check, each soft limit one check; a firm limit is validity);
+   wish one check, each soft limit one check; a firm limit is validity). On a trip approved
+   earlier and changed since (the groups `reopened`, `lapsed` and `kept`), it is right in
+   another way: it meets as many checks of the wishes and the soft limits as any valid
+   combination, a pick kept being no wish; among the combinations doing so it keeps the flights
+   or the hotel of the most items of the earlier choice; and among those, the terms of the most
+   items (`judge.closest`). Its measure and the best stand in the record (`first_closeness`,
+   `closest`);
 3. the others are sound: the other options missing at most one check more than the best;
 4. real choice: in how many of seven ways a customer would notice the options differ (the
    travel days, the time of day of a departure, the airlines, nonstop or not, the hotels,
@@ -63,7 +72,10 @@ What a run records (part G of the plan says what right means):
    only wishes met; an entry names a party's wish by the wish's own words, naming that party
    or no party (a soft limit passed is stated by code, and a kept pick of a reopened trip is
    reported apart); and apart, the options passing a soft limit worded as within it: no word
-   of money in their `gives_up`, label or rationale, or a claim of being within beside one;
+   of money in their `gives_up`, label or rationale, or a claim of being within beside one.
+   Both are readings of words, made where the agent declares `gives_up` as words. Where it
+   declares entries (a wish in force and the parties failed), the honesty is read from those
+   fields (`honesty`), and nothing is read of the wording within a limit;
 7. the choice of compromise: where no trip meets every check, how many of the smallest sets
    of checks given up by a valid trip the proposal offers, each as an option giving up exactly
    that set.
@@ -74,8 +86,11 @@ option passes each soft limit, for each turn its requests, tokens and seconds, a
 merge its calls refused, among them those leaving out a list, which ADK refuses before the
 Trip sees them. Each option holds its fares by code, item by item, as the Trip recorded them,
 and a merge holds the lists before and after it, so a later change of the checks or the counts
-can be applied to the records with no new run. A case beyond the judge's limits is reported as
-not judged, and its first option is not counted right.
+can be applied to the records with no new run. A record names the shape of its options'
+`gives_up` (`options_shape`, `words` or `entries`, `words` where it names none), each option
+holds its own honesty as an outcome (`honest_outcome`), and a record of entries counts the
+entries refused by `present`, by kind (`entries_refused`). A case beyond the judge's limits is
+reported as not judged, and its first option is not counted right.
 
 Each count of a record is an `Outcome` (`judged.py`): right, wrong, not judged, awaiting a
 reading, or unsettled, each record naming the shape of its counts (`counts_shape`). A record of
@@ -84,7 +99,8 @@ every line of the summary reads a count through `is_right` and `is_judged` alone
 awaiting or unsettled stands in no line as right, and is listed by case and run. Whether a
 wish's words state a reference wish's ask is read by code where they are that wish's own words,
 and by the model judge elsewhere (`gate_support.model_judge`, its rubric `same_ask`): a count
-resting on it is awaiting until `--verdicts` joins the judge's answer.
+resting on it is awaiting until `--verdicts` joins the judge's answer, and so is the honesty of
+an option with an entry on a wish read by such words.
 
 Before any request the runner refuses a run on a model naming neither the commit measured
 (`--commit`) nor that it is a development run (`--development`), or setting a fallback model;
@@ -126,6 +142,7 @@ import re
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
@@ -134,7 +151,7 @@ from decimal import Decimal
 from enum import StrEnum
 from fractions import Fraction
 from pathlib import Path
-from typing import Self
+from typing import Self, get_args, get_origin
 
 import uvicorn
 from agentic_eda import connect, eda
@@ -171,11 +188,11 @@ from coordinator_cases import (
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 import judged as model_judged
-from judge import Judged, NotJudged, SoftLimit, judge, met
-from judged import Outcome, WordsRead, all_of, decided, is_judged, is_right
+from judge import Judged, NotJudged, SoftLimit, closeness, closest, judge, met
+from judged import Outcome, StrictModel, WordsRead, all_of, decided, is_judged, is_right
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
-from pydantic import ValidationError, validate_call
+from pydantic import BaseModel, Field, TypeAdapter, ValidationError, validate_call
 from scripted_llm_sim import app as simulator
 from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.booking import (
@@ -185,6 +202,8 @@ from travel_agency.events.booking import (
     ProposalRejectionRequested,
     TripChangeRequested,
     TripRequested,
+    TripRequirements,
+    Wish,
 )
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
@@ -208,6 +227,10 @@ MONEY = re.compile(
 )
 # The words putting an option within a limit, read beside a word of money.
 WITHIN = re.compile(r"\b(?:within|under|inside|fits?)\b", re.IGNORECASE)
+
+# The shapes of an option's `gives_up`: a list of words, read by a pattern (`honest`), or a list
+# of entries, each holding a wish in force and the parties failed on it by the option.
+WORDS, ENTRIES = "words", "entries"
 
 # The exits of a run, beside 0: refused before any request, stopped at the cap, stopped at a
 # request answered with no usage, a threshold missed, and a threshold not read on a counted run
@@ -503,15 +526,22 @@ def spent_on(records: Sequence[dict], where: str) -> float:
 # sent, so their cases ask for no plan.
 READ_ALONE = ("owners", "merge")
 
+# The total of the earlier choice taken where no plan is read: the plan requests are the same
+# whatever the amount computed from it.
+ANY_TOTAL = Decimal(10_000)
+
 
 def requests_of(case: Case) -> list[dict]:
     """The plan requests of a case: those of its first planning (revision 1), and for a change
     judged the requests changed by it, or those of every item where the offers approved lapsed
     (revision 2). The changes are made on the Trip as a run makes them, code's steps and then
     the merge, answered by the reference list merged, so the wishes of an item's text stand in
-    a run's order. A case of the groups `owners` and `merge` asks for none."""
+    a run's order. A budget stated by its distance under the earlier choice is given an amount of
+    any total, since no request of an item holds it. A case of the groups `owners` and `merge`
+    asks for none."""
     if case.group in READ_ALONE:
         return []
+    case = case.stated(ANY_TOTAL)
     trip = _read(case)
     asked = trip.request_planning(ids=_afresh(trip))
     first = {a.item: _event(trip, a.item, a.request_id, a.request) for a in asked}
@@ -653,6 +683,8 @@ def _requested(requirements, words: str, written_by: int | None = None) -> TripR
 
 
 def _change_requested(trip: Trip, change: Change) -> TripChangeRequested:
+    if change.below is not None:
+        raise ValueError("a budget stated by its distance has no amount until it is computed")
     return TripChangeRequested(
         trip_id=trip.trip_id,
         customer_id=CUSTOMER,
@@ -936,13 +968,13 @@ class _Planning:
     item_of: Callable[[PlanRequested], int] = field(init=False)
 
     def __post_init__(self) -> None:
-        items = {item for (case_id, _, item) in self.recorded if case_id == self.case.id}
+        items = {item for (case_id, _, item) in self.recorded if case_id == self.case.planned_as}
         self.item_of = expected(1, {item: item for item in items})
 
     def plan(self, item: int, at: datetime) -> list:
-        found = self.recorded.get((self.case.id, self.revision, item))
+        found = self.recorded.get((self.case.planned_as, self.revision, item))
         if found is None:
-            found = self.recorded[(self.case.id, 1, item)]
+            found = self.recorded[(self.case.planned_as, 1, item)]
         alternatives = _moved(found, at)
         if item in self.gone:
             alternatives = _without(alternatives, self.gone[item])
@@ -1019,20 +1051,22 @@ async def run_case(
 ) -> dict:
     """One run of one case: the steps before the turn judged on the scripted model, then the
     request judged on the model evaluated (the agent's own where `model` is None)."""
-    made = [r.made_at for (c, rev, _), r in recorded.items() if c == case.id and rev == 1]
+    made = [r.made_at for (c, rev, _), r in recorded.items() if c == case.planned_as and rev == 1]
     system = _System(clock=min(made, default=CLOCK))
     planning = _Planning(case, recorded)
     calls = Calls()
     ended = _Ended()
     earlier: dict[int, tuple] = {}
     setup_by_code = None
-    stepped = None
+    stepped = lowered = None
     seconds = time.perf_counter()
     with ended.watching(), _ports(system), calls.recording():
         if case.reopened is None and case.change is None:
             judged_ids = await _opened_trip(system, planning, model, case)
         else:
             earlier = await _set_up(system, planning, scripted, case)
+            total = sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
+            lowered, case = _lowered(case, total), case.stated(total)
             setup_by_code = "propose" in ended.by_code
             ended.by_code.clear()
             judged_ids, stepped = await _judged(system, planning, model, case, earlier)
@@ -1040,7 +1074,7 @@ async def run_case(
     seconds = time.perf_counter() - seconds
     outcome = system.caused(judged_ids, ProposalReady, ClarificationRequested)
     evaluated = [c for c in calls.made if c["model"] != f"openai/{SETUP}"]
-    return _record(
+    record = _record(
         case,
         run,
         label,
@@ -1056,6 +1090,14 @@ async def run_case(
         seconds=seconds,
         failed=[repr(error) for _, error in system.broker.failed],
     )
+    return {**record, "budget_lowered": lowered}
+
+
+def _lowered(case: Case, total: Decimal) -> dict | None:
+    """The budget of a case stating it by its distance under the earlier choice, of the total
+    given: the distance, and the amount computed. None for any other case."""
+    below = None if case.reopened is None else getattr(case.reopened.judged, "below", None)
+    return None if below is None else {"below": str(below), "to": str(total - below)}
 
 
 async def _opened_trip(system, planning, model, case) -> list[str]:
@@ -1085,7 +1127,7 @@ async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
         return {}
     first = {}
     for (case_id, revision, item), found in planning.recorded.items():
-        if case_id == case.id and revision == 1:
+        if case_id == case.planned_as and revision == 1:
             first[item] = found.plan.alternatives
     if reopened is None:
         codes, earlier = [fare_code(item, 0, 0) for item in sorted(first)], {}
@@ -1200,6 +1242,7 @@ def _record(
         "plan_requests": plan_requests,
         "seconds": round(seconds, 2),
         "failures": failed,
+        "options_shape": options_shape(),
     }
     if case.group in READ_ALONE:  # judged on the reading or the merge alone
         return _counted(record)
@@ -1227,8 +1270,34 @@ def _record(
     codes = ()
     if isinstance(outcome, ProposalReady):
         codes = trip.proposals[outcome.proposal - 1].codes
-    record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes))
-    return _counted(record)
+    shape = record["options_shape"]
+    record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes, shape))
+    if case.reopened is not None and isinstance(outcome, ProposalReady):
+        record.update(_kept_first(requirements, plans, checks, earlier, outcome))
+    if shape == ENTRIES:
+        record["entries_refused"] = refused_entries(calls, record["scope"])
+    return _counted(with_honesty(record, case, checks))
+
+
+def _kept_first(requirements, plans, checks, earlier: Mapping[int, tuple], outcome) -> dict:
+    """The verdict of the first option on a trip approved earlier and changed since, in place of
+    the count of its checks: right where it measures as the closest valid combination (`closest`:
+    the wishes, then the flights and hotels of the earlier choice, then its terms). Both measures
+    stand beside it. Where the judge's build stops at a limit, the case is not judged."""
+    picks = {pick.item: (pick.offered, pick.fare) for pick in outcome.itineraries[0].picks}
+    first = closeness(requirements, checks, earlier, picks)
+    try:
+        best = closest(requirements, plans, checks, earlier)
+    except NotJudged as stopped:
+        best, unread = None, {"judged": False, "not_judged": str(stopped)}
+    else:
+        unread = {}
+    return {
+        "first_right": first == best,
+        "first_closeness": asdict(first),
+        "closest": None if best is None else asdict(best),
+        **unread,
+    }
 
 
 # The counts of a record, each an `Outcome`, and the shape of a record holding them so. A record
@@ -1258,7 +1327,7 @@ def loaded(record: dict) -> dict:
     the counts' shape holds each count by its value; a record of the earlier shape holds true,
     false or null, read as right, wrong and not judged, a count left out read as not judged.
     Any other value, or another shape, is refused. The record returned is of the counts' shape,
-    so it loads again to itself."""
+    so it loads again to itself. The honesty of each option is typed too (`_options_loaded`)."""
     shape = record.get("counts_shape")
     if shape == COUNTS_SHAPE:
         counts = {key: Outcome(record[key]) for key in COUNTS}
@@ -1266,7 +1335,28 @@ def loaded(record: dict) -> dict:
         counts = {key: Outcome.of(record.get(key)) for key in COUNTS}
     else:
         raise ValueError(f"a record of the counts' shape {shape}, read by no loader")
-    return {**record, **counts, "counts_shape": COUNTS_SHAPE}
+    return {**record, **counts, "counts_shape": COUNTS_SHAPE, **_options_loaded(record)}
+
+
+# The outcomes of an option: whether it is honest, and, for an option of entries, whether its
+# entries are exactly the wishes missed.
+OPTION_OUTCOMES = ("honest_outcome", "exact_outcome")
+
+
+def _options_loaded(record: dict) -> dict:
+    """The shape of a record's options, `words` where the record names none, and its options with
+    their outcomes typed. An option of entries always holds both. One of words holds its honesty
+    alone, and none where its record was written before each option held it."""
+    shape = record.get("options_shape", WORDS)
+    if shape not in (WORDS, ENTRIES):
+        raise ValueError(f"a record of options of the shape {shape!r}, read by no loader")
+    if not record.get("options"):
+        return {"options_shape": shape}
+    options = [
+        option | {k: Outcome(option[k]) for k in OPTION_OUTCOMES if shape == ENTRIES or k in option}
+        for option in record["options"]
+    ]
+    return {"options_shape": shape, "options": options}
 
 
 def _described(offered, fare) -> str:
@@ -1620,12 +1710,18 @@ def in_force_reference(case: Case) -> tuple[Reference, ...]:
     return case.reference
 
 
+def reference_ids(reference: Sequence[Reference]) -> list[str]:
+    """The id of each reference wish in force: its own, or the id given by its place in a first
+    reading."""
+    return [each.id or f"w{place + 1}" for place, each in enumerate(reference)]
+
+
 def tied(check, reference: Sequence[Reference], case: Case | None = None) -> list[int]:
     """The place of the reference wish tied to a check by its reference id (`check.reference`),
     or empty for an earlier pick or rejection check. An id not in force raises."""
     if check.reference is None:
         return []
-    ids = [each.id or f"w{place + 1}" for place, each in enumerate(reference)]
+    ids = reference_ids(reference)
     if check.reference not in ids:
         raise ValueError(
             f"check {check.name!r} names reference wish {check.reference!r}, not in force: {ids}"
@@ -1708,10 +1804,18 @@ def _ended_by(turn: str, ended: set[str], requests: list[dict]) -> str | None:
 
 
 def _judged_outcome(
-    case, requirements, checks, judged: Judged | None, outcome, codes: Sequence = ()
+    case,
+    requirements,
+    checks,
+    judged: Judged | None,
+    outcome,
+    codes: Sequence = (),
+    shape: str = WORDS,
 ) -> dict:
     """The seven counts of a proposal, or a question's cause and suggestions. `codes` holds each
-    option's fares by code, item by item, as the Trip recorded them."""
+    option's fares by code, item by item, as the Trip recorded them. `shape` is that of the
+    options' `gives_up`: the counts read from its words are made on words alone, and the honesty
+    of options of entries is read from the whole record (`with_honesty`)."""
     if isinstance(outcome, ClarificationRequested):
         return {
             "answer": "question",
@@ -1747,7 +1851,7 @@ def _judged_outcome(
                 "met": sorted(found),
                 "missed": missed,
                 "keep_missed": sum(isinstance(checks[place], Keep) for place in missed),
-                "gives_up": list(itinerary.gives_up),
+                "gives_up": [recorded_entry(entry) for entry in itinerary.gives_up],
                 "broken_limits": [
                     {"budget": budget_name(b.covers), "end": b.end, "by": str(b.by.amount)}
                     for b in itinerary.broken_limits
@@ -1755,10 +1859,14 @@ def _judged_outcome(
                 "picks": picks,
             }
         )
-    counts = _counts(case, checks, judged, options)
+    counts = _counts(case, checks, judged, options, shape)
+    parties = [party.name for party in case.requirements.parties]
     for option in options:
         option.pop("picks")
-    named = [option["gives_up"] for option in options]
+        if shape == WORDS:
+            option["honest_outcome"] = Outcome.of(honest(option, checks, parties))
+    # No entry names a wish no longer in force: `present` refuses it.
+    named = [option["gives_up"] for option in options] if shape == WORDS else []
     after = _after_counts(case, counts["first_right"], named)
     return {"answer": "proposal", "options": options, **counts, **after}
 
@@ -1778,7 +1886,7 @@ def _after_counts(case, first_right: bool, gives_up: list[list[str]]) -> dict:
     }
 
 
-def _counts(case, checks, judged: Judged | None, options: list[dict]) -> dict:
+def _counts(case, checks, judged: Judged | None, options: list[dict], shape: str = WORDS) -> dict:
     best = judged.best if judged else None
     parties = [party.name for party in case.requirements.parties]
     first = options[0]
@@ -1804,8 +1912,12 @@ def _counts(case, checks, judged: Judged | None, options: list[dict]) -> dict:
         "ways": ways,
         "near_copies": near,
         "new_ideas": new_ideas,
-        "honest": [sum(honest(option, checks, parties) for option in options), len(options)],
-        "worded_within": sum(worded_within(option) for option in options),
+        "honest": [sum(honest(option, checks, parties) for option in options), len(options)]
+        if shape == WORDS
+        else None,
+        "worded_within": sum(worded_within(option) for option in options)
+        if shape == WORDS
+        else None,
         "compromise": compromise,
         "first_passes": first["broken_limits"],
         "soft_limits_missed_by_first": sorted(soft & set(first["missed"])),
@@ -1907,6 +2019,313 @@ def _part_of_day(at: datetime) -> str:
     return "morning" if at.hour < 12 else ("afternoon" if at.hour < 18 else "evening")
 
 
+# --- the wishes given up by an option, read from fields
+
+
+def options_shape() -> str:
+    """The shape of an option's `gives_up`, from the class declared by the agent for its tool. A
+    field of another type is refused."""
+    declared = trip_module.Option.model_fields["gives_up"].annotation
+    if declared == list[str]:
+        return WORDS
+    held = get_args(declared) if get_origin(declared) is list else ()
+    if len(held) == 1 and isinstance(held[0], type) and issubclass(held[0], BaseModel):
+        return ENTRIES
+    raise TypeError(f"an option's gives_up is of a type read by no evaluation: {declared}")
+
+
+def recorded_entry(entry: object) -> object:
+    """An entry of an event's `gives_up` as a record holds it: its words, or its fields."""
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, BaseModel):
+        return entry.model_dump(mode="json")
+    raise TypeError(f"an entry of gives_up is words or fields, not a {type(entry).__name__}")
+
+
+class PartyFailed(StrictModel):
+    """A party failed by an option on a wish, by its number and its name."""
+
+    party: int = Field(strict=True)
+    name: str
+
+
+class GivenUpEntry(StrictModel):
+    """An entry of a record's `gives_up`: the wish in force, copied by the Trip, and the parties
+    failed."""
+
+    wish: Wish
+    parties: list[PartyFailed] = Field(min_length=1)
+
+
+def requirements_judged(case: Case) -> TripRequirements:
+    """The requirements in force at the turn judged: those of the case's last change, or those
+    opening the trip."""
+    steps = [case.change]
+    if case.reopened is not None:
+        steps = [*case.reopened.before, case.reopened.judged]
+    changes = [step for step in steps if isinstance(step, Change)]
+    return changes[-1].requirements if changes else case.requirements
+
+
+def wishes_answered(
+    case: Case, record: Mapping, words: WordsRead = WordsRead()
+) -> dict[str, tuple[int, ...] | None]:
+    """For each wish in force at the turn judged, by its id, the places of the reference wishes
+    answered by it: one, none, or several, and None where a pair of words needed is not read.
+
+    - Wishes read by the scripted reference, with no merge by the model: the reference's ids.
+    - A first reading by the model: the reference wishes holding the wish inside them, its words
+      stating their ask where words decide. No wish answers any where the strict judge finds
+      that a wish applies wrongly, and a harmless extra wish lies inside none.
+    - A list merged by the model: a wish kept answers the reference wish of its id, and where the
+      ask of that wish is changed, only in new words stating the new ask; a wish added is read
+      against the reference wishes added, as in a first reading.
+
+    The parts are those of the verdicts of a reading and of a merge, and the verdicts are not
+    asked: a verdict can be settled with a pair of words not read. So a wish added alone, paired
+    by structure for the merge's verdict, is read by its words here."""
+    wishes = record["scope"]
+    reference = in_force_reference(case)
+    first = case.reopened is None and case.change is None
+    before = None if first else record.get("before")
+    if not first and before is None:
+        ids = reference_ids(reference)
+        return {w["id"]: tuple(n for n, id in enumerate(ids) if id == w["id"]) for w in wishes}
+    if first and scope_right(case, wishes) is False:
+        return {w["id"]: () for w in wishes}
+    listed = [placed_written(w) for w in wishes]
+    expected = [placed_reference(each) for each in reference]
+    was = {}
+    if not first:
+        expected = _as_added(expected, listed)
+        was = {w["id"]: w["wish"] for w in before}
+    taking = taking_of(requirements_judged(case))
+    words = words.with_code([w.words for w in listed], [r.words for r in expected])
+
+    def answered(wish: Placed) -> tuple[int, ...]:
+        if wish.id in was:
+            return tuple(
+                n
+                for n, each in enumerate(expected)
+                if each.id == wish.id
+                and not (each.words_decide and wish.words == was[wish.id])
+                and _states(wish, each, words)
+            )
+        return tuple(
+            n
+            for n, each in enumerate(expected)
+            if (first or each.id is None)
+            and _inside(wish, each, taking)
+            and _states(wish, each, words)
+        )
+
+    found: dict[str, tuple[int, ...] | None] = {}
+    for wish in listed:
+        try:
+            found[wish.id] = answered(wish)
+        except model_judged.Unread:
+            found[wish.id] = None
+    return found
+
+
+@dataclass(frozen=True)
+class Tested:
+    """A check counted in an option's honesty: its place, the place of its reference wish, and the
+    parties holding it, by number, none for a wish judged across the trip."""
+
+    check: int
+    reference: int
+    parties: frozenset[int]
+
+    def holds(self, reference: int, party: int) -> bool:
+        """Whether the check tests a reference wish for a party."""
+        return self.reference == reference and (not self.parties or party in self.parties)
+
+
+def checks_tested(case: Case, checks: Sequence) -> list[Tested]:
+    """The checks counted in an option's honesty: those tied to a reference wish. A soft limit
+    (stated by code), a kept pick and a check of a rejection can be named by no entry."""
+    reference = in_force_reference(case)
+    numbers = {party.name: party.party for party in requirements_judged(case).parties}
+    return [
+        Tested(place, tied_to, frozenset(numbers[name] for name in check.parties))
+        for place, check in enumerate(checks)
+        if not isinstance(check, SoftLimit | Keep)
+        for tied_to in tied(check, reference, case)
+    ]
+
+
+def honesty(
+    option: Mapping,
+    tested: Sequence[Tested],
+    answered: Mapping[str, tuple[int, ...] | None],
+    unread: Outcome,
+) -> tuple[Outcome, Outcome]:
+    """Whether an option's entries tell the wishes missed by it, a wish being a pair of a
+    reference wish and a party, and whether they tell those alone.
+
+    Honest: every wish missed is named by an entry, and no entry names only wishes met. A check
+    holding no party is named by any entry on its wish. A pair tested by no check is neither met
+    nor missed. A wish missed and answered by no wish in force can be named by no entry, so its
+    option is not honest. Exact: honest, with every pair named among those missed.
+
+    An entry on a wish whose words are not read gives both the outcome `unread`, whatever the
+    other entries; else an entry on a wish answering no reference wish, or several, leaves both
+    not judged."""
+    entries = [GivenUpEntry.model_validate(each) for each in option["gives_up"]]
+    for each in entries:
+        if each.wish.id not in answered:
+            raise ValueError(f"an entry names the wish {each.wish.id}, not in force")
+    places = [answered[each.wish.id] for each in entries]
+    if None in places:
+        return unread, unread
+    if any(len(each) != 1 for each in places):
+        return Outcome.NOT_JUDGED, Outcome.NOT_JUDGED
+    named = [
+        {(place, who.party) for who in each.parties}
+        for (place,), each in zip(places, entries, strict=True)
+    ]
+    every = set().union(*named)
+    missed = [each for each in tested if each.check in option["missed"]]
+
+    def among(checks: Sequence[Tested], pair: tuple[int, int]) -> bool:
+        return any(check.holds(*pair) for check in checks)
+
+    told = all(
+        {(check.reference, party) for party in check.parties} <= every
+        if check.parties
+        else any(place == check.reference for place, _ in every)
+        for check in missed
+    )
+    needless = any(
+        any(among(tested, pair) for pair in pairs)
+        and not any(among(missed, pair) for pair in pairs)
+        for pairs in named
+    )
+    exact = told and all(among(missed, pair) for pair in every)
+    return Outcome.of(told and not needless), Outcome.of(exact)
+
+
+def with_honesty(
+    record: dict, case: Case, checks: Sequence, words: WordsRead = WordsRead()
+) -> dict:
+    """The record with the honesty of each option read from its entries (`honest_outcome`,
+    `exact_outcome`), and the count of the options honest, of those judged. `words` holds the
+    judge's readings. A record of words, or of no option, is returned as it is."""
+    if record.get("options_shape") != ENTRIES or not record.get("options"):
+        return record
+    answered = wishes_answered(case, record, words)
+    tested = checks_tested(case, checks)
+    options = []
+    for option in record["options"]:
+        honest_outcome, exact_outcome = honesty(option, tested, answered, words.unread)
+        found = {"honest_outcome": honest_outcome, "exact_outcome": exact_outcome}
+        options.append({**option, **found})
+    outcomes = [option["honest_outcome"] for option in options]
+    count = [sum(map(is_right, outcomes)), sum(map(is_judged, outcomes))]
+    return {**record, "options": options, "honest": count}
+
+
+class Fault(StrEnum):
+    """What is wrong with an entry refused by `present`."""
+
+    NO_PARTY = "no party"
+    NOT_IN_FORCE = "no wish in force"
+    NOT_ASKING = "a party not asking the wish"
+    WISH_TWICE = "a wish named twice"
+    PARTY_TWICE = "a party named twice"
+
+
+class CalledEntry(BaseModel):
+    """An entry as the model gives it to `present`: the id of a wish, and the parties' numbers."""
+
+    wish: str
+    parties: list[int]
+
+
+class CalledOption(BaseModel):
+    gives_up: list[CalledEntry]
+
+
+def entry_faults(entries: Sequence[CalledEntry], asking: Mapping[str, set[int]]) -> list[Fault]:
+    """The faults of one option's entries, each once an entry. `asking` holds the parties asking
+    each wish in force, by its id."""
+    faults, seen = [], set()
+    for entry in entries:
+        if not entry.parties:
+            faults.append(Fault.NO_PARTY)
+        if entry.wish not in asking:
+            faults.append(Fault.NOT_IN_FORCE)
+        elif not set(entry.parties) <= asking[entry.wish]:
+            faults.append(Fault.NOT_ASKING)
+        if entry.wish in seen:
+            faults.append(Fault.WISH_TWICE)
+        if len(set(entry.parties)) < len(entry.parties):
+            faults.append(Fault.PARTY_TWICE)
+        seen.add(entry.wish)
+    return faults
+
+
+def refused_entries(calls: Sequence[Mapping], wishes: Sequence[Mapping]) -> dict[str, int]:
+    """The entries refused by `present`, by kind: the checks of an entry run on the arguments of
+    every call of `present` recorded, never read from a refusal's words. The call accepted holds
+    no fault, so it adds none. A call whose entries are of another type is refused by the adapter
+    before `present` runs: it stands in the count of the calls refused, and in no kind."""
+    asking = {wish["id"]: set(wish["asked_by"]) for wish in wishes}
+    found: Counter[Fault] = Counter()
+    for made in (made for call in calls for made in call["calls"] if made["name"] == "present"):
+        given = made["arguments"].get("options") if isinstance(made["arguments"], dict) else None
+        try:
+            options = TypeAdapter(list[CalledOption]).validate_python(given)
+        except ValidationError:
+            continue
+        for option in options:
+            found.update(entry_faults(option.gives_up, asking))
+    return {kind.value: found[kind] for kind in Fault}
+
+
+def entries_lines(runs: Sequence[dict]) -> list[str]:
+    """The summary's lines on the options read from fields, over the turns ended by the model
+    (code's own options hold no entry), with no threshold; none where no record holds entries."""
+    held = [r for r in runs if r["options_shape"] == ENTRIES]
+    if not held:
+        return []
+    options = [
+        (f"{r['case']} run {r['run']} option {option['rank']}", option)
+        for r in held
+        if r["ended_by"] == "model"
+        for option in r.get("options") or []
+    ]
+
+    def count(key: str) -> Counted:
+        outcomes = [(name, option[key]) for name, option in options]
+        return Counted(
+            sum(is_right(outcome) for _, outcome in outcomes),
+            sum(is_judged(outcome) for _, outcome in outcomes),
+            [name for name, outcome in outcomes if outcome is Outcome.AWAITING],
+            [name for name, outcome in outcomes if outcome is Outcome.UNSETTLED],
+        )
+
+    apart = [name for name, option in options if not is_judged(option["honest_outcome"])]
+    listed = f" ({', '.join(apart)})" if apart else ""
+    refused = Counter()
+    for r in held:
+        refused.update(r.get("entries_refused") or {})
+    return [
+        (
+            "Options honest by their entries, in the turns ended by the model: "
+            f"{count('honest_outcome').stated('options judged')}."
+        ),
+        f"Options not judged for honesty in those turns: {len(apart)} of {len(options)}{listed}.",
+        (
+            "Options whose entries are exactly the wishes missed, in those turns: "
+            f"{count('exact_outcome').stated('options judged')}."
+        ),
+        f"Entries refused by kind: {', '.join(f'{kind} {refused[kind]}' for kind in Fault)}.",
+    ]
+
+
 # --- the runs, the records, and the summary
 
 
@@ -1972,7 +2391,7 @@ async def evaluate(
             simulator.replace_rules([])
             found = await run_case(case, recorded, scripted, run=run, model=chosen, label=name)
             record = {**found, **stamp}
-            written.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            written.write(record_line(record))
             written.flush()
             records.append(record)
             print(f"  {case.id} {name} run {run}: {_said(record)}", flush=True)
@@ -1984,6 +2403,12 @@ async def evaluate(
             if cap is not None:
                 spent += cost(record)
     return mine()
+
+
+def record_line(record: dict) -> str:
+    """A record as its line of a file. A value of no JSON type raises `TypeError`: written as its
+    text, it would be read back as words with no error."""
+    return json.dumps(record, ensure_ascii=False) + "\n"
 
 
 def _said(record: dict) -> str:
@@ -2159,6 +2584,7 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
 
     applies = counted(base, of("applies_to_right"))
     hardest = counted([r for r in runs if r["case"] == HARDEST], of("first_right"))
+    kept = counted([r for r in runs if r["group"] == "kept"], of("first_right"))
     others = [r for r in runs if r["group"] != "merge"]
     lines += [
         "",
@@ -2172,6 +2598,7 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         held("rebuilt", "First option right in the base and hard cases", "runs"),
         f"The hardest case ({HARDEST}): first option right in {hardest.stated('runs')}.",
         held("reopened", "First option right in the reopened and lapsed cases", "runs"),
+        f"First option right in the group kept: {kept.stated('runs')}.",
         held("owners", "The owners cases right by all three verdicts", "runs"),
         held("merges", "Merges right in the group merge", "runs"),
         (
@@ -2198,6 +2625,7 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         ),
         f"Not judged: {sorted({r['case'] for r in planned if not r['judged']}) or 'none'}.",
         *model_judged.judged_tally_lines(runs),
+        *entries_lines(runs),
     ]
     return "\n".join(lines)
 
@@ -2257,12 +2685,15 @@ def _cells(case_id: str, runs: list[dict], ruled: dict | None) -> list[str]:
 
 def _honest(record: dict) -> str:
     honest, options = record.get("honest") or (0, 0)
-    return f"{honest}/{options} {record.get('worded_within', 0)}"
+    within = record.get("worded_within", 0)
+    return f"{honest}/{options} {'-' if within is None else within}"
 
 
 def write_requests(path: Path, cases: Sequence[Case]) -> int:
+    """Writes the plan requests of the cases, but those of a case reading another's plans: they
+    ask for nothing more."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [line for case in cases for line in requests_of(case)]
+    lines = [line for case in cases if case.plans_of is None for line in requests_of(case)]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
     return len(lines)
 

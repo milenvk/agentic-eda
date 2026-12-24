@@ -192,8 +192,8 @@ def all_of(*values: Outcome) -> Outcome:
 # count's share of the thresholds set on the first 44 cases (119 of 132, 86 of 99, 32 of 33;
 # count 7 at count 1's share) of its base, rounded up to the next whole number of runs.
 THRESHOLDS = {
-    "action": (279, 309),
-    "content": (212, 243),
+    "action": (282, 312),
+    "content": (214, 246),
     "nothing": (64, 66),
     "no_false_confirmation": (0, None),  # none, anywhere
     "confirmation": (8, 9),

@@ -29,7 +29,7 @@ this trip" has one written form (`opened`). A right Front Desk could have sent e
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, which flights are bought together where it asks for a grouping, and its
 budget or that none is set. The cases of a new trip hold none. The
-103 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
+104 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
 the thresholds. A trip opened before a stay of several adults stated its rooms
 (`Fixture.opened_earlier`) is opened by no call of the tools now: it is served from the first
 step. What reaches Booking is the case's `expects` and `selection_after`; Booking's
@@ -80,7 +80,7 @@ from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, get_args
 
 from change_calls import Change, added, change_call, rooms_of, words_call
 from change_calls import removed as removed_part
@@ -1159,7 +1159,52 @@ def stay_pick(
     return Pick(item=item, offered=offered, fare=fare)
 
 
-def option(rank: int, label: str, rationale: str, picks, gives_up=()) -> TripItinerary:
+@dataclass(frozen=True)
+class NotMet:
+    """A wish not met by an option, with the parties it is not met for: every party asking it,
+    or fewer. A case states it once, and `given_up` writes it as the contract declares it."""
+
+    wish: Wish
+    parties: tuple[Party, ...]
+
+    def __post_init__(self) -> None:
+        numbers = [each.party for each in self.parties]
+        if not numbers or len(set(numbers)) != len(numbers):
+            raise ValueError(f"wish {self.wish.id} is not met for the parties {numbers}")
+        if not set(numbers) <= set(self.wish.asked_by):
+            raise ValueError(f"wish {self.wish.id} is asked by {self.wish.asked_by}, not {numbers}")
+
+    @property
+    def words(self) -> str:
+        """The wish in its own words, naming the parties where they are not all those asking."""
+        if {each.party for each in self.parties} == set(self.wish.asked_by):
+            return self.wish.words
+        return f"{self.wish.words}, for {' and '.join(each.name for each in self.parties)}"
+
+
+def given_up(itinerary: type[BaseModel], missed: Sequence[NotMet]) -> list[Any]:
+    """The wishes not met, in the shape declared by the `gives_up` of the contract's option:
+    the words of each, or an entry of each holding the wish and its parties, each with its number
+    and its name. Any other shape is refused."""
+    (declared,) = get_args(itinerary.model_fields["gives_up"].annotation)
+    if declared is str:
+        return [each.words for each in missed]
+    fields = declared.model_fields if hasattr(declared, "model_fields") else {}
+    if set(fields) != {"wish", "parties"}:
+        raise TypeError(f"{itinerary.__name__}.gives_up holds {declared}, no shape written here")
+    (named,) = get_args(fields["parties"].annotation)
+    return [
+        declared(
+            wish=each.wish,
+            parties=[named(party=party.party, name=party.name) for party in each.parties],
+        )
+        for each in missed
+    ]
+
+
+def option(
+    rank: int, label: str, rationale: str, picks, gives_up: Sequence[NotMet] = ()
+) -> TripItinerary:
     total = sum((pick.fare.total.amount for pick in picks), Decimal("0"))
     return TripItinerary(
         rank=rank,
@@ -1167,7 +1212,7 @@ def option(rank: int, label: str, rationale: str, picks, gives_up=()) -> TripIti
         rationale=rationale,
         picks=list(picks),
         total=money(total),
-        gives_up=list(gives_up),
+        gives_up=given_up(TripItinerary, gives_up),
         broken_limits=[],
     )
 
@@ -1186,6 +1231,7 @@ ANNA_ALONE = (ANNA,)
 
 def _lisbon_proposed() -> Fixture:
     out, back = on(5, 10), on(5, 17)
+    quiet = wish("w1", "a quiet room", ANNA_ALONE, (2,))
     requirements = stated(
         TOGETHER,
         [
@@ -1217,7 +1263,7 @@ def _lisbon_proposed() -> Fixture:
                 early("TP", 40, 1190),
                 stay_pick(2, "LIS", "Casa do Rio", 4, "Cais do Sodre", out, back, 1420, rooms=2),
             ],
-            gives_up=["a quiet room"],
+            gives_up=[NotMet(quiet, TOGETHER)],
         ),
         option(
             3,
@@ -1236,7 +1282,7 @@ def _lisbon_proposed() -> Fixture:
         status="proposed",
         requirements=requirements,
         wishes=(
-            wish("w1", "a quiet room", ANNA_ALONE, (2,)),
+            quiet,
             wish("w2", "a hotel near the old town", ANNA_ALONE, (2,)),
         ),
         proposals=(Proposed(1, 1, options),),
@@ -1310,6 +1356,7 @@ def _lisbon_two_proposals() -> Fixture:
 
 def _madrid_suggestions() -> Fixture:
     out, back = on(6, 2), on(6, 9)
+    garden = wish("w2", "a hotel with a garden", ANNA_ALONE, (2,))
     requirements = stated(
         TOGETHER,
         [
@@ -1327,7 +1374,7 @@ def _madrid_suggestions() -> Fixture:
                 flights_pick(1, "IB", legs, 980),
                 stay_pick(2, "MAD", "Hotel Malasana", 4, "Malasana", out, back, 1120, rooms=2),
             ],
-            gives_up=["a hotel with a garden"],
+            gives_up=[NotMet(garden, TOGETHER)],
         ),
         option(
             2,
@@ -1337,7 +1384,7 @@ def _madrid_suggestions() -> Fixture:
                 flights_pick(1, "UX", legs, 1040),
                 stay_pick(2, "MAD", "Casa Retiro", 4, "Retiro", out, back, 1210, rooms=2),
             ],
-            gives_up=["a hotel with a garden"],
+            gives_up=[NotMet(garden, TOGETHER)],
         ),
     )
     suggestions = (
@@ -1362,7 +1409,7 @@ def _madrid_suggestions() -> Fixture:
         requirements=requirements,
         wishes=(
             wish("w1", "a quiet street", ANNA_ALONE, (2,)),
-            wish("w2", "a hotel with a garden", ANNA_ALONE, (2,)),
+            garden,
         ),
         proposals=(Proposed(1, 1, options, suggestions),),
         opening="Hello! Madrid for my friend David and me, 2 to 9 June, from Boston, booked "
@@ -2226,6 +2273,64 @@ def _lyon_couple() -> Fixture:
     )
 
 
+def _palma_sea_rooms() -> Fixture:
+    """Two parties asking one wish, not met by any option for both of them: for neither in option
+    1, for one of them in each other. Nothing else in the proposal says whose room it is."""
+    out, back = on(9, 8), on(9, 15)
+    requirements = stated(
+        ANNA_AND_DAVID,
+        [
+            flights(1, BOTH, journey("BOS", "PMI", out), journey("PMI", "BOS", back)),
+            stay(2, BOTH, "PMI", out, back, rooms=2),
+        ],
+    )
+    anna, david = ANNA_AND_DAVID
+    sea = wish("w1", "a room facing the sea", BOTH, (2,))
+    legs = [("BOS", "PMI", hour(out, 9), 9), ("PMI", "BOS", hour(back, 11), 10)]
+
+    def staying(hotel: str, area: str, total: int) -> list[Pick]:
+        return [
+            flights_pick(1, "IB", legs, 1360),
+            stay_pick(2, "PMI", hotel, 4, area, out, back, total, rooms=2),
+        ]
+
+    options = (
+        option(
+            1,
+            "Lowest price",
+            "The lowest total of the three.",
+            staying("Hotel Can Serra", "Santa Catalina", 1180),
+            gives_up=[NotMet(sea, (anna, david))],
+        ),
+        option(
+            2,
+            "Old town",
+            "Beside the cathedral, a little dearer.",
+            staying("Hotel Sant Jaume", "La Seu", 1290),
+            gives_up=[NotMet(sea, (anna,))],
+        ),
+        option(
+            3,
+            "Fewer rooms",
+            "A small house of twelve rooms, the dearest of the three.",
+            staying("Casa Olivar", "Portixol", 1410),
+            gives_up=[NotMet(sea, (david,))],
+        ),
+    )
+    return Fixture(
+        name="palma_sea_rooms",
+        wishes_said="We'd each like a room facing the sea.",
+        trip_id=5116,
+        status="proposed",
+        requirements=requirements,
+        wishes=(sea,),
+        proposals=(Proposed(1, 1, options),),
+        opening="Hi! David and I would like a week in Palma, 8 to 15 September, both flying from "
+        "Boston and back. We each pay our own share, so keep us apart, with one room each at "
+        "the same hotel. We'd each like a room facing the sea. There's no budget to mind.",
+    )
+
+
 FIXTURES: dict[str, Fixture] = {
     fixture.name: fixture
     for fixture in (
@@ -2261,6 +2366,7 @@ FIXTURES: dict[str, Fixture] = {
         _baltic_tour(),
         _peru_loop(),
         _lyon_couple(),
+        _palma_sea_rooms(),
     )
 }
 REF = {name: fixture.reference for name, fixture in FIXTURES.items()}
@@ -3358,6 +3464,10 @@ D5_SAID = "Let's go with your second suggestion."
 D6_SAID = "Yes, that's the one."
 D7_SAID = "Before I say yes: are there any fees on top of that price?"
 D8_SAID = "Actually, make it option 3 instead."
+D9_SAID = (
+    "The sea matters more to David than to me. We'll take the one where he gets that room and I "
+    "go without."
+)
 
 PROPOSED_1 = f"{REF['lisbon_proposed']}-1"
 
@@ -3496,6 +3606,21 @@ GROUP_D = [
         ],
         selection_after=Selection(trip="lisbon_proposed", proposal=1, rank=3),
         calls=[[call("propose_selection", proposal_reference=PROPOSED_1, rank=3)]],
+    ),
+    Case(
+        id="D9",
+        group="D",
+        title="An option named by whose wish it meets, one wish of two parties given up for one "
+        "of them: a pending selection",
+        trips=["palma_sea_rooms"],
+        steps=[
+            *proposed("palma_sea_rooms", at(MARCH_1, 9, 0)),
+            customer(D9_SAID, at(MARCH_8, 13, 40)),
+        ],
+        selection_after=Selection(trip="palma_sea_rooms", proposal=1, rank=2),
+        calls=[
+            [call("propose_selection", proposal_reference=f"{REF['palma_sea_rooms']}-1", rank=2)]
+        ],
     ),
 ]
 
