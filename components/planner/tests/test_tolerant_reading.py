@@ -3,21 +3,22 @@ consumed event's data, the Planner holding no state.
 
 The library reads an inbound event with every field unknown to its class ignored, and that
 reading also drops the undeclared fields of a nested class declaring ``extra="allow"``. The
-walk names every such class reached from each class of the Planner's declarations, read from
-``wiring.declarations()``, so a class consumed later is walked with no edit here. A consumed
-class's own ``attributes_`` is left out: the activator hands it whole.
+walk names every such class reached from each class handed by the app to ``eda.attach``,
+recorded where ``planner.app`` is imported, so a class consumed later is walked with no edit
+here. A consumed class's own ``attributes_`` is left out: the activator hands it whole.
 """
 
 import pytest
+from conftest import declarations
+
 from agentic_eda import eda
 from agentic_eda.envelope import ContextAttributes
-from planner import wiring
 from travel_agency.events.planning import PriceLimit
 
 
 @pytest.fixture
-def declared() -> dict:
-    return wiring.declarations()
+def declared(monkeypatch) -> dict:
+    return declarations(monkeypatch)
 
 
 def test_nothing_read_by_the_planner_holds_a_class_keeping_undeclared_fields(declared):

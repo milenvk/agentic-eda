@@ -23,10 +23,9 @@ Where to read the code, in the chapter's order:
 
 - [agent.py](../../components/planner/planner/agent.py): the LangGraph
   graph, knowing nothing of events.
-- [wiring.py](../../components/planner/planner/wiring.py): the one block declaring the
-  events the agent consumes and produces, and the attributes its answers copy from a request.
 - [app.py](../../components/planner/planner/app.py): the app hosting the agent, attaching
-  the activator with those declarations.
+  the activator with the events consumed and produced and the attributes echoed from each
+  request onto its plan.
 - [events/planning.py](../../lib/travel_agency/travel_agency/events/planning.py): the two contracts, as code.
 - [graph.py](../../components/planner/planner/graph.py): the agent
   itself, with no event, broker, or attribute anywhere in it.

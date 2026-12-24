@@ -2808,11 +2808,12 @@ sent no context size, and a proposing request is cut with no error.
   `litellm` 1.106.2 and `mcp` 2.3.0 beside it: ADK's extras cap `litellm` below 1.106.3, a
   cap tied by ADK's change log to a compromised `litellm` release, and `litellm`'s tool path
   imports `mcp`. Wherever `litellm` is pinned, it is pinned at 1.106.2, the newest release
-  under that cap. The Booking agent and the Planner each declare their attachment once, in a
-  module with no side effects, `wiring.py` (the events consumed and produced, the state, and
-  the modifiers at the component), read by the component's app, tests, and evaluation alike:
-  the Booking agent's from ch 3, and the Planner's from ch 2, holding the Planner's echo of
-  `subject` and `partitionkey` (Attributes, above).
+  under that cap. The Planner attaches its activator directly in `app.py` (declaring `consumes`,
+  `produces`, and the component-level echo of `subject` and `partitionkey`, with `check_route()`
+  in FastAPI's lifespan), as `FrontDesk` does from ch 4. The Booking agent declares its
+  attachment once in a module with no side effects, `wiring.py` (the events consumed and
+  produced, the state, the created plans, and the adapter), read by its app, tests, and
+  evaluation alike from ch 3.
 * `components/event_dashboard/`: the event dashboard, a tool of the repository and not a
   component of the application, located beside the components because it is built and run
   like one. It consumes the `EventBroker` port, imports `agentic_eda` and never

@@ -6,14 +6,17 @@ and what the plan carries.
 """
 
 import asyncio
+import importlib
 import itertools
 import re
+import sys
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
+from agentic_eda import console, eda
 from agentic_eda.envelope import ContextAttributes
 from planner.graph import build_graph
 from planner.ranking import Ranked, Ranking
@@ -498,6 +501,24 @@ def graph(model, airline, hotels, rank_rows: int | None = None):
     """The Planner's graph on the fakes; `rank_rows` None reads PLANNER_RANK_ROWS, 60 where
     unset, as the Planner does."""
     return build_graph(ask=model, airline=airline, hotels=hotels, rank_rows=rank_rows)
+
+
+def declarations(monkeypatch) -> dict:
+    """The keyword arguments handed by `planner.app` to `eda.attach`."""
+    attached = []
+    attach = eda.attach
+
+    def recorded(app, agent, **declared):
+        attached.append(declared)
+        return attach(app, agent, **declared)
+
+    monkeypatch.setattr(eda, "attach", recorded)
+    monkeypatch.setattr(console, "configure_logging", lambda: None)  # the tests' logging kept
+    monkeypatch.setenv("COMPONENT_NAME", "PlannerAgent")
+    monkeypatch.delitem(sys.modules, "planner.app", raising=False)
+    importlib.import_module("planner.app")
+    (declared,) = attached
+    return declared
 
 
 async def planned(compiled, asked: PlanRequested, thread: str = "[1,1]"):

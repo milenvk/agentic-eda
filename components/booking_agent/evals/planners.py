@@ -5,7 +5,7 @@ answer is written by hand.
 A stand-in answers a plan request with the alternatives expected under the request's key,
 compared whole with the keys rendered by the library for the trip and the items expected; a key
 not expected raises. It echoes the request's `subject` and key at the component, as the
-Planner's own wiring does. Its delivery is stepped, in one of two modes:
+Planner's own attachment does. Its delivery is stepped, in one of two modes:
 
 - immediate: each request is answered in the `settled()` of the publish causing it, in the order
   published;
@@ -34,7 +34,7 @@ from travel_agency.events.planning import Alternative, PlanProposed, PlanRequest
 SOURCE = "PlannerAgent"  # the Planner's client name, as its image names it
 ECHO = eda.echo(
     "subject", "partitionkey"
-)  # the Planner's echo at the component, as in its `wiring.py`
+)  # the Planner's echo at the component, as in its `app.py`
 UNAVAILABLE = "nothing was found"  # planning's reason for an item found with nothing
 
 

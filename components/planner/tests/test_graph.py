@@ -17,6 +17,7 @@ from conftest import (
     EVERYTHING,
     ROUND_TRIP,
     bases_of,
+    declarations,
     flights,
     graph,
     journey,
@@ -45,7 +46,7 @@ from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
 from planner import plan as planner_plan
-from planner import prompts, wiring
+from planner import prompts
 from planner.plan import CAP
 from planner.prompts import render
 from planner.ranking import Ranking, ranking_for
@@ -547,7 +548,7 @@ def test_the_agent_module_knows_nothing_of_events():
     from planner import agent
 
     assert hasattr(agent.agent, "ainvoke")  # a compiled graph, as its developer built it
-    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in wiring.py
+    assert not hasattr(agent, "eda")  # its events consumed and produced are declared in app.py
 
 
 def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(monkeypatch):
@@ -560,12 +561,6 @@ def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(mon
 
     monkeypatch.setattr(eda, "attach", recorded)
     monkeypatch.setattr(console, "configure_logging", lambda: None)  # the tests' logging kept
-    monkeypatch.setattr(
-        prompts.litellm,
-        "get_supported_openai_params",
-        lambda **_: ["response_format", "max_tokens"],
-    )
-    monkeypatch.setenv("PLANNER_MODEL", "some/model")
     monkeypatch.setenv("COMPONENT_NAME", "PlannerAgent")
     monkeypatch.delitem(sys.modules, "planner.app", raising=False)
 
@@ -574,16 +569,39 @@ def test_the_app_hosting_the_agent_declares_the_events_consumed_and_produced(mon
     from planner import agent
 
     assert attached["app"] is hosting.app and attached["agent"] is agent.agent
-    assert {name: attached[name] for name in wiring.declarations()} == wiring.declarations()
+    assert isinstance(hosting.activator, Activator)
     assert attached["consumes"].classes == (PlanRequested,)
     assert attached["produces"] is PlanProposed
     # every plan about its request's subject, and in its request's lane
     assert attached["echo"] == eda.echo("subject", "partitionkey")
 
 
+async def test_the_app_checks_the_model_route_before_the_activator_starts(monkeypatch):
+    opened = []
+
+    @asynccontextmanager
+    async def never_opened(client_name, start="now"):
+        opened.append(client_name)
+        yield None
+
+    monkeypatch.setattr(connect, "event_broker", never_opened)
+    monkeypatch.setattr(console, "configure_logging", lambda: None)
+    monkeypatch.delenv("PLANNER_MODEL", raising=False)
+    monkeypatch.delenv("LLM_MODEL", raising=False)
+    monkeypatch.setenv("COMPONENT_NAME", "PlannerAgent")
+    monkeypatch.delitem(sys.modules, "planner.app", raising=False)
+
+    hosting = importlib.import_module("planner.app")
+
+    with pytest.raises(RuntimeError, match="PLANNER_MODEL or LLM_MODEL"):
+        async with hosting.app.router.lifespan_context(hosting.app):
+            pass
+    assert opened == []
+
+
 def hosted(model, airline, hotels, monkeypatch, published: list | None = None):
-    """The Planner's graph on the fakes, behind an activator built with its own wiring on a stub
-    broker: the handlers subscribed, by type, and the activator."""
+    """The Planner's graph on the fakes, behind an activator built with the app's declarations on a
+    stub broker: the handlers subscribed, by type, and the activator."""
     handlers = {}
 
     class StubBroker:
@@ -607,7 +625,7 @@ def hosted(model, airline, hotels, monkeypatch, published: list | None = None):
         yield StubBroker()
 
     monkeypatch.setattr(connect, "event_broker", fake_event_broker)
-    activator = Activator(graph(model, airline, hotels), **wiring.declarations(), source="PlannerAgent")  # fmt: skip
+    activator = Activator(graph(model, airline, hotels), **declarations(monkeypatch), source="PlannerAgent")  # fmt: skip
     return handlers, activator
 
 

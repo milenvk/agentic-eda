@@ -653,7 +653,7 @@ def partitions_found(counts: dict[str, int]) -> list[str]:
 # The types consumed by each agent, under its client name (`COMPONENT_NAME` in its Dockerfile).
 # The image of the customer's scripts holds no component package, so the lists are written out.
 CONSUMED = {
-    # components/planner/planner/wiring.py: eda.consumes(PlanRequested)
+    # components/planner/planner/app.py: eda.consumes(PlanRequested)
     PLANNER: {types.PLAN_REQUESTED},
     # components/booking_agent/booking_agent/wiring.py: eda.consumes(TripRequested, ...)
     BOOKING: {
