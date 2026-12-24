@@ -216,7 +216,8 @@ class Reference(ReadWish):
     with it only where the written words state its ask, as code or the model judge reads them
     (`judged.py`). On a list after a change, a wish in force before it holds its id, and a wish
     whose words are new (added, or in force with what it asks changed) is marked
-    `words_decide`. A wish in force with what it asks changed is marked `ask_changed`: it is right
+    `words_decide`; the merge's verdict reads the words of a wish added only where the change
+    adds more than one, and the summary reads them everywhere. A wish in force with what it asks changed is marked `ask_changed`: it is right
     changed in place under its id, or withdrawn with one wish added holding its new ask. None
     of the four is sent to the model, so a reference reading answers the scoping tool as it
     is."""

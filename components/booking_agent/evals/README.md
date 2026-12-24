@@ -36,8 +36,9 @@ Who asks and how strong are judged only on a run passing the strict judge, so an
 a wish applies counts once. A wish may be split by party or by item, never widened, and every
 wish of the reference reading must be covered. Where two wishes of the reference reading share
 an item, a wish written is paired with one of them only when its words state the ask of that
-one ([The wishes read by a model judge](#the-wishes-read-by-a-model-judge)). Every wish paired with a reference wish needs a strength accepted by it, so a
-wish written twice passes only when both copies are of such a strength. For a change with new
+one ([The wishes read by a model judge](#the-wishes-read-by-a-model-judge)). Every wish paired
+with a reference wish needs a strength accepted by it, so a wish written twice passes only when
+both copies are of such a strength. For a change with new
 words, the whole list after the merge is compared with the reference list: a wish said again in
 other words is no change, so its words must stand. A wish asking something new may be changed
 under its id, its words stating the new ask, or withdrawn with one wish added in its place. A
@@ -118,15 +119,21 @@ counted. A stamped record among them is refused.
 
 ## The wishes read by a model judge
 
-Whether a wish written states the ask of a reference wish is a reading of words, needed where
-two reference wishes share an item, where a merge adds a wish or changes what one asks, and
-nowhere else: on every other run, the parties, the items and the strength decide. Code reads a
-wish written in a reference wish's own words. The model judge reads the rest (`gate_support.model_judge`, its rubric `same_ask`): for each wish written
-and each reference wish, whether the first states the ask of the second, settled by the
-majority of three votes. The judge sees the two lists of words alone, and never which answer is
-expected. A count is decided without the judge where no answer could change it, is `awaiting`
-until a verdict is joined, and is `unsettled` where the votes on a pair it needs give no
-majority. Beside the counts, the summary tells how many wishes written state no reference wish.
+Whether a wish written states the ask of a reference wish is a reading of words. The counts
+need it where two reference wishes share an item, and where a merge changes what a wish asks or
+adds more than one wish; elsewhere the parties, the items and the strength decide. Code reads a
+wish written in a reference wish's own words. The model judge reads the rest
+(`gate_support.model_judge`, its rubric `same_ask`): for each wish written and each reference
+wish, whether the first states the ask of the second, settled by the majority of three votes.
+The judge sees the two lists of words alone, and never the answer expected. A count is decided
+without the judge where no answer could change it (tried on up to ten pairs of words), is
+`awaiting` until a verdict is joined, and is `unsettled` where the votes on a pair needed by it
+give no majority.
+
+With verdicts joined, the summary also tells how many wishes written state no reference wish,
+with no threshold. That line reads one case more than the counts: a merge adding one wish is
+right by its parties, items and strength alone, so a wish added with another ask counts right
+there, and is found in this line. None was found in the runs recorded so far.
 
 The judge runs in the image of the gates' tests and reaches the evaluation through files. A run
 on a model writes the items due beside its records (`<label>.items.jsonl`), and `--items-of`
@@ -137,8 +144,8 @@ docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -v "$PWD/
 ```
 
 The judge then asks Claude Haiku 5.5 three times for each item, with the provider's key exported
-in the shell, and stops before an item that could pass its cap in USD. The items of the run of
-2026-12-17 cost 0.07 USD:
+in the shell, and stops before a request that could pass its cap in USD. The items of the run
+of 2026-12-17 cost 0.07 USD:
 
 ```sh
 docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge judge /runs/anthropic_claude-haiku-5-5.items.jsonl --out /runs/anthropic_claude-haiku-5-5.verdicts.jsonl --cap 0.30
@@ -183,10 +190,13 @@ three counts on each of the 51, so the figures of that run stand as they were.
 
 The provider may change the LLM behind a name, so a judged count quoted from a new day runs
 `validate` first, on the same sets, at about 0.08 USD, and is quoted only where the bar is met
-again:
+again. Each day has a verdicts file of its own, since a file already whole is read again with
+no request made; `validate` prints when its verdicts were made. Where the judge and the second
+LLM differ on an item, `validate` names it, writes it to `same_ask.to_mark.jsonl` beside the
+verdicts for a person to mark, and reads no bar until it is marked:
 
 ```sh
-docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric same_ask --verdicts /runs/same_ask.validation_verdicts.jsonl --cap 0.20
+docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric same_ask --verdicts "/runs/same_ask.validation_verdicts.$(date +%F).jsonl" --cap 0.20
 ```
 
 ## The plans, made once

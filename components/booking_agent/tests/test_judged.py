@@ -348,6 +348,46 @@ async def test_fixture_items_match_committed_file_and_read_command_starts_no_req
     assert "Thresholds not read: development verdicts joined to a run that is not a development run." in capsys.readouterr().out
 
 
+def test_a_wish_added_alone_is_judged_by_structure_and_its_words_reported_beside_the_count():
+    """`merge-1` adds one wish: the merge's count compares its parties, items and strength, and
+    the reading of its words stands in the summary's tally and exits no counted run."""
+    case = by_id("merge-1")
+    added = case.change.merged[-1]
+    kept = [
+        {
+            "id": each.id,
+            "scope": each.scope,
+            "items": [a.item for a in each.items if a.applies],
+            "wish": each.wish,
+            "asked_by": list(each.asked_by),
+            "strength": each.strength,
+        }
+        for each in case.change.merged[:-1]
+    ]
+    late = "David would like to land in Madrid late at night, after 22:00."
+    new = {
+        "id": "w9",
+        "scope": added.scope,
+        "items": [a.item for a in added.items if a.applies],
+        "wish": late,
+        "asked_by": list(added.asked_by),
+        "strength": added.strength,
+    }
+    counts = dict.fromkeys(evaluation.COUNTS, "not_judged") | {"counts_shape": 2}
+    record = {"case": "merge-1", "group": "merge", "run": 1, "model": "m", **counts}
+    record |= {"before": kept, "after": [*kept, new]}
+    waiting = judged.final(record, case, {})
+    assert waiting["merge_right"] is Outcome.RIGHT
+    assert waiting["unpaired_wish_findings"] == ["awaiting"]
+    (item,) = judged.items_of(record, case)
+    nothing = {f"written_1_ref_{r['key']}": "does_not_state" for r in item["lists"]["reference_wishes"]}
+    row = _make_verdict_row(item, nothing)
+    read = judged.final(record, case, {row["item_sha256"]: row})
+    assert read["merge_right"] is Outcome.RIGHT and read["unpaired_wish_findings"] == ["found"]
+    # a record holding no list before the merge is left as recorded
+    assert judged.final({**record, "before": None}, case, {})["merge_right"] is Outcome.NOT_JUDGED
+
+
 async def test_records_of_no_stamp_refuse_the_verdicts_of_a_rubric_not_validated(tmp_path, capsys):
     """Development verdicts give no figure to a reading outside a development run."""
     records = await judged.build_fixture_records()

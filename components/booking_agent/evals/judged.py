@@ -329,8 +329,8 @@ def _merge_written_wishes(
 
 @dataclass(frozen=True)
 class AskLists:
-    """The two lists of a turn whose reference marks that words decide: the wishes the turn wrote,
-    and the reference wishes, each as its words."""
+    """The two lists of a turn whose reference marks that words decide: the wishes written in the
+    turn, and the reference wishes, each as its words."""
 
     kind: Literal["first_reading", "merge"]
     written: tuple[str, ...]
@@ -484,14 +484,14 @@ def words_judged(item: Mapping[str, Any], settled: Mapping[str, str]) -> WordsRe
     return WordsRead(pairs, Outcome.UNSETTLED)
 
 
-MOST_ASSUMED = 10  # the pairs not read that a count is tried both ways on
+MOST_ASSUMED = 10  # the most pairs not read to be tried both ways for one count
 
 
 def _readings(
     evaluate: Callable[[WordsRead], Mapping[str, Any]], words: WordsRead, left: int
 ) -> Iterator[Mapping[str, Any] | None]:
-    """The results of `evaluate` under every reading of the pairs it asks for and finds not read;
-    None in place of the results beyond `left` such pairs."""
+    """The results of `evaluate` under every reading of the pairs asked for and not read; None in
+    place of the results beyond `left` such pairs."""
     try:
         result = evaluate(words)
     except Unread as unread:
@@ -531,7 +531,7 @@ def decided(
 def _unpaired_findings(
     lists: AskLists, item: Mapping[str, Any] | None, settled: Mapping[str, str] | None
 ) -> list[Finding]:
-    """For each wish the turn wrote, whether it states no reference wish (`found`)."""
+    """For each wish written in the turn, whether it states no reference wish (`found`)."""
     findings = []
     for w_no, words in enumerate(lists.written, start=1):
         if words in lists.reference:
@@ -574,7 +574,10 @@ def final(
 
     if case.reopened is None and case.change is None:
         updated.update(ce.first_reading(case, list(updated.get("scope") or []), words))
-    elif (change := _active_change(case)) is not None and updated.get("after") is not None:
+    elif (change := _active_change(case)) is not None and None not in (
+        updated.get("before"),
+        updated.get("after"),
+    ):
         updated["merge_right"] = ce.merge_verdict(
             change, updated["before"], updated["after"], words
         )

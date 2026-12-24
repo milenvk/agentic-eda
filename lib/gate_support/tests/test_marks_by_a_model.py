@@ -383,6 +383,10 @@ def test_validate_names_the_items_to_mark_by_hand_and_shows_no_answer(tmp_path, 
     for word in ("states", "does_not_state", "written_", MARKER, "PASS", "FAIL"):
         assert word not in text
     assert not (folder / "validated.json").exists()
+    # the items to mark stand in a file of their own, for the marking screen
+    to_mark = folder / "same_ask.to_mark.jsonl"
+    assert str(to_mark) in text
+    assert [item.item_id for item in items.read_items(to_mark)] == [first.item_id]
 
     items.append_jsonl(folder / "same_ask.marks.jsonl", marked(first, invented(first), "hand"))
     assert validate(folder, "--record") == judging.OK
@@ -393,6 +397,15 @@ def test_validate_names_the_items_to_mark_by_hand_and_shows_no_answer(tmp_path, 
     assert lines["held scripts"]["passed"] == 10
     alone = lines["held scripts, on the second model's mark alone"]
     assert alone["passed"] == 9 and MARKER in alone["detail"]
+
+
+def test_validate_says_when_the_verdicts_it_reads_were_made(tmp_path, judged, capsys):
+    folder = validation_copy(tmp_path, [marked(item, invented(item)) for item in HELD])
+    older = [verdict(item, invented(item)) for item in HELD]
+    older[0] = older[0].model_copy(update={"at": "2026-01-02T03:04:05+00:00"})
+    judged([*older, *built_verdicts()])
+    assert validate(folder) == judging.OK
+    assert f"Verdicts made from 2026-01-02T03:04:05+00:00 to {AT}." in capsys.readouterr().out
 
 
 def test_a_hand_mark_against_the_judge_is_a_missed_line_and_is_not_asked_again(

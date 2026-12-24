@@ -2604,7 +2604,10 @@ five items, with the answers fixed in code before any run):
    20 of 24; no first option giving up a must kept by some valid combination, in 87 runs with a
    proposal. The reopened and lapsed cases: the first option right in 20 of 30 runs, below the
    limit of 23 (reopened-4 and reopened-5 0 of 3, lapsed-1 1 of 3, lapsed-2 and lapsed-3 2 of 3,
-   the others 3 of 3). The evaluation cost 0.79 USD.
+   the others 3 of 3). The evaluation cost 0.79 USD. In this entry and the earlier ones, where
+   words decide which reference wish a written wish answers, a pattern of deciding words read
+   them; the model judge read the same runs on 2026-12-24 and gave the same counts (The
+   evaluations' model judge, below).
 ** *Booking at fa55397 on the earlier plans.* The entries of 2026-12-12 and 2026-12-13/14 judged
    Booking on one sample of plans, made on 2026-12-12 and kept, with the plans of the new cases
    added for the entry of 2026-12-13/14; the plans above are another sample, since the Planner's
@@ -2753,6 +2756,34 @@ five items, with the answers fixed in code before any run):
 **** A field left as in force where the change asks for another value (`missing`), as in T6
      and P22 above, is sent as the trip in force holds it, and shown in the record of what was
      sent.
+* *The evaluations' model judge* (2026-12-20 to 2026-12-24, Claude Haiku 5.5, three votes an
+  item, each unit settled by their majority). Two counts rest on a reading of words where code
+  cannot decide: count 2's part (c) of the Front Desk (`request_words`: whether a request's
+  preferences carry each wish due, and nothing else), and Booking's pairing of a written wish
+  with a reference wish (`same_ask`: whether the first states the ask of the second). Each
+  reading was validated, on limits fixed before, and only then replaced the patterns:
+** `request_words`: 12 of 12 held items agreed with a person's marks, the set read three times;
+   30 of 30 built defects caught and 15 of 15 clean items passed; 54 of 57 items unanimous. Of
+   the 74 items of the run at 2a95643, two were read otherwise than by the word lists, one
+   rightly and one wrongly.
+** `same_ask`: 10 of 10 held items agreed with the marks of a second, stronger LLM (Claude Fable
+   5.2), which marked them without sight of the judge; 30 of 30 built defects caught and 15 of 15
+   clean items passed; 55 of 55 items unanimous. The 51 recorded runs of Booking whose pairing
+   rests on words (45 of the run at fa55397, 6 on the earlier plans) gave the same three counts
+   by the judge as by the patterns.
+** What a met limit supports, at 95 percent confidence and one script a unit: agreement on the
+   held items above 77.9 percent for `request_words` and above 74.1 percent for `same_ask`; built
+   defects caught above 90.5 percent, and clean items passed above 81.9 percent, for each. The
+   marks of `same_ask` are an LLM's: a person marks an item only where the two LLMs differ, and
+   they differed on none, so an error shared by both is seen by the built items alone.
+** A third reading, of the wishes given up by an option (Booking's `gives_up`), was built and
+   dropped before its validation: an entry of free words may state the wish or what stands in its
+   place, with nothing telling which, and a person could not mark it. A fact held by the writer
+   of a text is asked for as a field, not read back from its words; the patterns over `gives_up`
+   stay until it is one.
+** The cost: a validation of `same_ask` 0.08 USD and one of `request_words` 0.13 to 0.16; reading
+   the runs again 0.07 USD for Booking and 0.17 for the Front Desk, beside 0.79 and 3.07 for the
+   runs themselves.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

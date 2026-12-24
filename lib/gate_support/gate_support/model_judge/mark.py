@@ -222,7 +222,7 @@ def _refusals_of_answer(it: items.Item, answer: items.MarkerAnswer) -> list[str]
 def mark_from_answers(
     items_list: Sequence[items.Item], given: items.MarkerAnswers, out_path: Path
 ) -> None:
-    """Make a second model's answers the marks of `items_list`, and an item it could not answer a
+    """Make a second model's answers the marks of `items_list`, and an item left unanswered a
     skip. Anything wrong refuses the whole file, with nothing written."""
     by_hand = {it.rubric for it in items_list if rubrics.get_rubric(it.rubric).held_marked_by == "hand"}
     if by_hand:

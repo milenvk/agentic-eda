@@ -531,10 +531,11 @@ The provider may change the LLM behind a name, so a judged count quoted from a n
 shell:
 
 ```sh
-docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric request_words --verdicts /runs/request_words.validation_verdicts.jsonl --cap 0.20
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric request_words --verdicts "/runs/request_words.validation_verdicts.$(date +%F).jsonl" --cap 0.20
 ```
 
-It reads the held and built items again and prints the bar's lines; the line of the pool flips,
+It reads the held and built items again, into a verdicts file of the day (a file already whole
+is read again with no request made), and prints when its verdicts were made and the bar's lines; the line of the pool flips,
 read once against the word lists, has no flips to read on a new day. A count is quoted from that
 day only where the bar is met again.
 

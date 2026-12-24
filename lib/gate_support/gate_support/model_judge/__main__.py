@@ -133,6 +133,8 @@ def _cmd_validate(args: argparse.Namespace) -> int:
         return rc
 
     verdicts = items.read_verdicts(verdicts_path)
+    made = sorted(verdict.at for verdict in verdicts)
+    print(f"Verdicts made from {made[0]} to {made[-1]}.")
     differing = agreement.items_to_mark_by_hand(name, held_items, marks, verdicts)
     if differing:
         print(
@@ -141,6 +143,9 @@ def _cmd_validate(args: argparse.Namespace) -> int:
             f"{agreement.most_marked_by_hand(len(held_items))} in all for the bar to be met):"
         )
         print("\n".join(f"  {item_id}" for item_id in differing))
+        to_mark = verdicts_path.with_name(f"{name}.to_mark.jsonl")
+        items.write_jsonl(to_mark, [it for it in held_items if it.item_id in differing])
+        print(f"They stand in {to_mark}, for `mark` with --out {marks_path}")
         return judging.MISSED
     report = agreement.evaluate_bar(
         name,

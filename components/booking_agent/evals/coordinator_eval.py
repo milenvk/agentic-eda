@@ -1,6 +1,6 @@
-"""Booking's evaluation: the Booking agent's turns on a model, judged by code: the reading of
-the parties' words, the merge of new words into the wishes in force, and the proposal, on plans
-made once by the real Planner.
+"""Booking's evaluation: the Booking agent's turns on a model, judged by code, with a model judge
+reading words where code cannot: the reading of the parties' words, the merge of new words into
+the wishes in force, and the proposal, on plans made once by the real Planner.
 
 Each case of `coordinator_cases.py` is a trip with the parties' words, its reference reading,
 and the wishes written as checks. The evaluation has three steps, each run in its component's
@@ -1358,7 +1358,7 @@ class Placed:
     reference, its own first. Beside them its words and its id, and for a reference wish whether
     words decide (`words_decide`): on a first reading, where two reference wishes share items, so
     a wish written is paired with one of them by its words; on a list after a change, where its
-    words are new. A reference wish whose ask is changed (`ask_changed`) is right in either form
+    words are new (a wish added alone is paired by structure, its words read for the summary). A reference wish whose ask is changed (`ask_changed`) is right in either form
     of a changed ask (`merge_right`)."""
 
     parties: frozenset[int]
@@ -1445,7 +1445,8 @@ def reading_verdicts(
     A reference wish decided by words holds only the wishes written whose words state its ask;
     a pair of words not read raises `judged.Unread`. Strength: every reference wish is covered
     by the wishes inside it of an accepted strength, and every wish inside it is of an accepted
-    strength, so a wish written twice passes only where both are. With each, the verdict of each reference wish, in order."""
+    strength, so a wish written twice passes only where both are. With each, the verdict of each
+    reference wish, in order."""
     inside = [
         {
             place
@@ -1531,7 +1532,7 @@ def merge_right(
     and items exactly, an accepted strength, and its words as before; where the reference
     marks that words decide, they differ from before and state its ask. A wish
     restated as it stands is kept. Each new wish is paired with a reference wish added: by
-    structure where the reference adds one, by the ask its words state where it adds more; then
+    structure where the reference adds one, by the ask stated in its words where it adds more; then
     judged as a first reading against it, so it may be split by party or by item, never
     widened, and its words are not compared. A new wish paired with none is wrong, and so is a
     reference wish added with none paired. A changed ask is right in either form: the wish
@@ -2206,8 +2207,6 @@ def exit_of(records: list[dict], label: str) -> int:
     one is missed, else 0."""
     runs = [loaded(r) for r in records if r["model"] == label]
     if any(r.get(key) is Outcome.AWAITING for r in runs for key in VERDICTS):
-        return NOT_READ
-    if any(raw == "awaiting" for r in runs for raw in r.get("unpaired_wish_findings", [])):
         return NOT_READ
     reads = [read_limit(LIMITS[key], found)[0] for key, found in limited(runs).items()]
     if Read.NOT_READ in reads:
