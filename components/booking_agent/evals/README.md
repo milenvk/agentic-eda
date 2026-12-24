@@ -35,12 +35,12 @@ a strict judge for the base cases and the `owners` cases; who asks it; and how s
 Who asks and how strong are judged only on a run passing the strict judge, so an error of where
 a wish applies counts once. A wish may be split by party or by item, never widened, and every
 wish of the reference reading must be covered. Where two wishes of the reference reading share
-an item, each names its deciding words, and a wish written is paired with it only when its
-words hold them. Every wish paired with a reference wish needs a strength accepted by it, so a
+an item, a wish written is paired with one of them only when its words state the ask of that
+one ([The wishes read by a model judge](#the-wishes-read-by-a-model-judge)). Every wish paired with a reference wish needs a strength accepted by it, so a
 wish written twice passes only when both copies are of such a strength. For a change with new
 words, the whole list after the merge is compared with the reference list: a wish said again in
 other words is no change, so its words must stand. A wish asking something new may be changed
-under its id, its words holding the new ask, or withdrawn with one wish added in its place. A
+under its id, its words stating the new ask, or withdrawn with one wish added in its place. A
 run of the groups `owners` and `merge` stops when the plan requests are sent. For the proposal,
 seven counts, all by code: whether a valid trip exists (with the count of the turn's calls
 refused by the Trip's checks, and whether the turn ended by the model's call or by code's
@@ -65,7 +65,8 @@ Each count of a record ([judged.py](judged.py)) is right, wrong, not judged on t
 awaiting a reading, or unsettled (a reading with no majority). A count has no truth value and
 no number, so every line of the summary reads it as right where it is right alone: a run
 awaiting a reading or unsettled stands among a line's runs, never among those right, and is
-listed by case and run. Today code decides every count, so no run awaits a reading. A record
+listed by case and run. Three counts can await the model judge: who asks a wish, its strength,
+and a merge. Code decides every other. A record
 written before the counts had these values holds them as true, false and null, read as right,
 wrong and not judged.
 
@@ -114,6 +115,79 @@ code's rule state the thresholds beside the counts, read none, and exit 0.
 runs nothing, heads its summary "Records of no stamp, read again, not counted", states each
 threshold met or missed beside its count, and exits 0: such records are read again, never
 counted. A stamped record among them is refused.
+
+## The wishes read by a model judge
+
+Whether a wish written states the ask of a reference wish is a reading of words, needed where
+two reference wishes share an item, where a merge adds a wish or changes what one asks, and
+nowhere else: on every other run, the parties, the items and the strength decide. Code reads a
+wish written in a reference wish's own words. The model judge reads the rest (`gate_support.model_judge`, its rubric `same_ask`): for each wish written
+and each reference wish, whether the first states the ask of the second, settled by the
+majority of three votes. The judge sees the two lists of words alone, and never which answer is
+expected. A count is decided without the judge where no answer could change it, is `awaiting`
+until a verdict is joined, and is `unsettled` where the votes on a pair it needs give no
+majority. Beside the counts, the summary tells how many wishes written state no reference wish.
+
+The judge runs in the image of the gates' tests and reaches the evaluation through files. A run
+on a model writes the items due beside its records (`<label>.items.jsonl`), and `--items-of`
+writes them again for a file of records, running nothing:
+
+```sh
+docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py --items-of evals/runs/anthropic_claude-haiku-5-5.jsonl
+```
+
+The judge then asks Claude Haiku 5.5 three times for each item, with the provider's key exported
+in the shell, and stops before an item that could pass its cap in USD. The items of the run of
+2026-12-17 cost 0.07 USD:
+
+```sh
+docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge judge /runs/anthropic_claude-haiku-5-5.items.jsonl --out /runs/anthropic_claude-haiku-5-5.verdicts.jsonl --cap 0.30
+```
+
+`--read` with `--verdicts` joins each verdict to its item by the item's checksum, asks no LLM,
+and prints the summary with those counts decided. A counted run refuses development verdicts
+and verdicts of two versions of the judge's request, and a run still awaiting a reading prints
+its thresholds as not read and exits 7:
+
+```sh
+docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py --read evals/runs/anthropic_claude-haiku-5-5.jsonl --verdicts evals/runs/anthropic_claude-haiku-5-5.verdicts.jsonl
+```
+
+Until 2026-12-24 each reference wish named its deciding words as a pattern, and a wish written
+was paired with it where the pattern matched. The judge's reading was validated before it
+replaced that one, on 10 held items, each from its own case, and on 45 items built for the
+purpose, 30 with one defect each and 15 with none. `validate` printed the bar so:
+
+```text
+Rubric same_ask: PASS
+  [ok] held scripts: 10/10, 95% one-sided lower bound 74.1% (need all 10 agreed and at least 10 scripts)
+  [ok] held scripts, on the second model's mark alone: 10/10, 95% one-sided lower bound 74.1% (need four in five; marked by anthropic/claude-fable-5-2, 0 marked by hand)
+  [ok] built defects: 30/30, 95% one-sided lower bound 90.5% (need 30 items and at most 1 not caught)
+  [ok] built with none: 15/15, 95% one-sided lower bound 81.9% (need 15 items and at most 1 not passed)
+  [ok] pool flips: 0/0 (0 classed not judge_right (at most 1 allowed))
+  [ok] three-vote unanimity: 55/55 (0 non-unanimous of 55 (at most 10% allowed))
+```
+
+A met bar supports less than its fractions suggest. The held items were marked by a second,
+stronger LLM (Claude Fable 5.2), given the items and the rubric's rules and nothing of the
+judge. A person marks an item only where the two differ, and they differed on none, so no
+person has read these ten. The line therefore bounds the agreement of two LLMs, above 74.1% at
+95% confidence, one case a unit, and an error shared by both stands in no line of it. The built
+items are the check resting on no second LLM, since their answers are known by construction:
+they put the share of defects caught above 90.5% and the share of clean items passed above
+81.9%, on such defects, not on every one made by an LLM.
+
+The judge and the patterns were then compared on every recorded run whose reference marks that
+words decide (45 of the run of 2026-12-17, and 6 on the plans before it): they gave the same
+three counts on each of the 51, so the figures of that run stand as they were.
+
+The provider may change the LLM behind a name, so a judged count quoted from a new day runs
+`validate` first, on the same sets, at about 0.08 USD, and is quoted only where the bar is met
+again:
+
+```sh
+docker compose -f chapters/ch03/compose.tests.yaml run --build -T --rm -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/runs" tests-gate-support python -m gate_support.model_judge validate --rubric same_ask --verdicts /runs/same_ask.validation_verdicts.jsonl --cap 0.20
+```
 
 ## The plans, made once
 

@@ -178,6 +178,36 @@ def test_joining_leaves_the_counts_read_from_an_options_words_as_recorded():
         assert joined[key] == record[key]
 
 
+def test_wishes_written_in_the_references_own_words_await_no_judge():
+    # `owners-3`, each wish as its reference wish words it: no item, and every count decided
+    owners3 = by_id("owners-3")
+    scope = [
+        {
+            "id": f"w{n}",
+            "scope": "items",
+            "items": [3],
+            "wish": each.wish,
+            "asked_by": list(each.asked_by),
+            "strength": each.strength,
+        }
+        for n, each in enumerate(owners3.reference, start=1)
+    ]
+    counts = dict.fromkeys(evaluation.COUNTS, "not_judged")
+    record = {"case": "owners-3", "group": "owners", "run": 1, "model": "m", "scope": scope}
+    record |= counts | {"counts_shape": 2}
+    assert judged.items_of(record, owners3) == []
+    joined = judged.final(record, owners3, {})
+    assert joined["asked_by_right"] is joined["strength_right"] is Outcome.RIGHT
+    assert joined["unpaired_wish_findings"] == ["clear", "clear"]
+    # one of them in other words: the item holds both, and only the other's reading is awaited
+    record["scope"][1]["wish"] = "A balcony for Lena's room."
+    (item,) = judged.items_of(record, owners3)
+    assert len(item["lists"]["written_wishes"]) == 2
+    waiting = judged.final(record, owners3, {})
+    assert waiting["asked_by_right"] is Outcome.AWAITING
+    assert waiting["unpaired_wish_findings"] == ["clear", "awaiting"]
+
+
 def test_same_ask_first_reading_merge_unpaired_tally_and_strict_schema():
     # First reading on `owners-3` (2 reference wishes on item 3, both `words_decide=True`:
     # 1 = swimming pool for Okafors, 2 = balcony for Lena).
@@ -322,7 +352,8 @@ async def test_records_of_no_stamp_refuse_the_verdicts_of_a_rubric_not_validated
     """Development verdicts give no figure to a reading outside a development run."""
     records = await judged.build_fixture_records()
     built, _ = judged.items_of_records(records, CASES_MAP)
-    earlier = {"right": True, "wrong": False, "not_judged": None}
+    # an earlier record holds a verdict of its own day where this one awaits a reading
+    earlier = {"right": True, "wrong": False, "not_judged": None, "awaiting": False}
     stamp = {"commit", "development", "counts_shape", *evaluation.STAMPED}
     unstamped = [
         {k: earlier[v] if k in evaluation.COUNTS else v for k, v in r.items() if k not in stamp}

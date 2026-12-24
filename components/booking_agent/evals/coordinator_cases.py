@@ -212,18 +212,17 @@ def trip(
 class Reference(ReadWish):
     """A wish of a reference reading: the wish as the scoping tool takes it, and beside it the
     strengths accepted, its own first. On a first reading, where two wishes share an item (or
-    both are judged across the trip), each holds `said`: its deciding words as a pattern, so a
-    wish written is paired with it only where the written words hold them. On a list after a
-    change, a wish in force before it holds its id, and a wish whose words are new (added, or
-    in force with what it asks changed) holds `said`: the words to be held by a wish written
-    for it. A wish in force with what it asks changed is marked `ask_changed`: it is right
+    both are judged across the trip), each is marked `words_decide`: a wish written is paired
+    with it only where the written words state its ask, as code or the model judge reads them
+    (`judged.py`). On a list after a change, a wish in force before it holds its id, and a wish
+    whose words are new (added, or in force with what it asks changed) is marked
+    `words_decide`. A wish in force with what it asks changed is marked `ask_changed`: it is right
     changed in place under its id, or withdrawn with one wish added holding its new ask. None
     of the four is sent to the model, so a reference reading answers the scoping tool as it
     is."""
 
     accepted: tuple[Strength, ...] = Field(exclude=True)
     id: str | None = Field(default=None, exclude=True)
-    said: str = Field(default="", exclude=True)
     words_decide: bool = Field(default=False, exclude=True)
     ask_changed: bool = Field(default=False, exclude=True)
 
@@ -244,22 +243,19 @@ def wish(
     also: Strength | None = None,
     of: Sequence[int] = (1, 2, 3, 4, 5),
     id: str | None = None,
-    said: str = "",
-    words_decide: bool | None = None,
+    words_decide: bool = False,
     ask_changed: bool = False,
 ) -> Reference:
     """A wish as the reference reads it: on the items named, or judged across the trip where
     none is named, asked by the parties `by`, of the strength given, and of `also` too where
-    the words leave the level open. `of` lists the trip's items. `id`, `said`, `words_decide`
-    and `ask_changed` are those of `Reference`."""
+    the words leave the level open. `of` lists the trip's items. `id`, `words_decide` and
+    `ask_changed` are those of `Reference`."""
     accepted = (strength, also) if also else (strength,)
-    decides = bool(said) if words_decide is None else words_decide
     common = {"wish": words, "asked_by": sorted(by), "strength": strength}
     more = {
         "accepted": accepted,
         "id": id,
-        "said": said,
-        "words_decide": decides,
+        "words_decide": words_decide,
         "ask_changed": ask_changed,
     }
     if not items:
@@ -823,7 +819,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="must",
-                said=r"non-?stop|direct",
                 words_decide=True,
             ),
             wish(
@@ -831,7 +826,6 @@ def _cases() -> list[Case]:
                 2,
                 by=[DAVID],
                 strength="important",
-                said=r"cheap",
                 words_decide=True,
             ),
             wish(
@@ -840,7 +834,6 @@ def _cases() -> list[Case]:
                 2,
                 by=BOTH,
                 strength="important",
-                said=r"land|arriv|noon",
                 words_decide=True,
             ),
         ],
@@ -981,7 +974,6 @@ def _cases() -> list[Case]:
                 4,
                 by=BOTH,
                 strength="important",
-                said=r"quiet|sleep",
                 words_decide=True,
             ),
             wish(
@@ -989,7 +981,6 @@ def _cases() -> list[Case]:
                 5,
                 by=BOTH,
                 strength="important",
-                said=r"avenida|boulevard|liberdade",
                 words_decide=True,
             ),
             wish(
@@ -1002,7 +993,6 @@ def _cases() -> list[Case]:
                 5,
                 by=BOTH,
                 strength="must",
-                said=r"cancel|chang|refund|penalt|fee",
                 words_decide=True,
             ),
         ],
@@ -1045,7 +1035,6 @@ def _cases() -> list[Case]:
                 by=[ANNA],
                 strength="important",
                 also="must",
-                said=r"same airport|back into|fly back",
                 words_decide=True,
             ),
             wish(
@@ -1054,7 +1043,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[DAVID],
                 strength="must",
-                said=r"before 10|10 in the morning|10 ?am|10:00|morning person",
                 words_decide=True,
             ),
             wish(
@@ -1064,7 +1052,6 @@ def _cases() -> list[Case]:
                 by=BOTH,
                 strength="important",
                 also="must",
-                said=r"6 ?pm|18:00|land|dinner",
                 words_decide=True,
             ),
             wish(
@@ -1073,7 +1060,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="important",
-                said=r"non-?stop|direct|connection",
                 words_decide=True,
             ),
             wish(
@@ -1087,7 +1073,6 @@ def _cases() -> list[Case]:
                 5,
                 by=BOTH,
                 strength="important",
-                said=r"quiet",
                 words_decide=True,
             ),
             wish(
@@ -1096,7 +1081,6 @@ def _cases() -> list[Case]:
                 by=BOTH,
                 strength="important",
                 also="must",
-                said=r"cancel|refund",
                 words_decide=True,
             ),
             wish(
@@ -1105,7 +1089,6 @@ def _cases() -> list[Case]:
                 by=[DAVID],
                 strength="important",
                 also="must",
-                said=r"chang|exchange|fee",
                 words_decide=True,
             ),
             wish(
@@ -1172,7 +1155,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="must",
-                said=r"non-?stop|direct|connection",
                 words_decide=True,
             ),
             wish(
@@ -1181,7 +1163,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="must",
-                said=r"midnight|night|6 ?am",
                 words_decide=True,
             ),
             wish(
@@ -1189,7 +1170,6 @@ def _cases() -> list[Case]:
                 1,
                 by=[ANNA],
                 strength="must",
-                said=r"7 ?pm|19:00|new york|meeting",
                 words_decide=True,
             ),
             wish(
@@ -1197,7 +1177,6 @@ def _cases() -> list[Case]:
                 2,
                 by=[DAVID],
                 strength="important",
-                said=r"9 ?am|09:00|early",
                 words_decide=True,
             ),
             wish(
@@ -1206,7 +1185,6 @@ def _cases() -> list[Case]:
                 5,
                 by=BOTH,
                 strength="important",
-                said=r"quiet",
                 words_decide=True,
             ),
             wish(
@@ -1218,7 +1196,6 @@ def _cases() -> list[Case]:
                 5,
                 by=BOTH,
                 strength="must",
-                said=r"chang|cancel|fee|refund",
                 words_decide=True,
             ),
             wish(
@@ -1281,7 +1258,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="must",
-                said=r"night|land",
                 words_decide=True,
             ),
             wish("No connections for David on his own flights.", 2, by=[DAVID], strength="must"),
@@ -1290,14 +1266,12 @@ def _cases() -> list[Case]:
                 by=BOTH,
                 strength="must",
                 also="important",
-                said=r"five-star|5-star|five star|treat",
                 words_decide=True,
             ),
             wish(
                 "In the other city something simple and walkable.",
                 by=BOTH,
                 strength="important",
-                said=r"simple|walkable",
                 words_decide=True,
             ),
             wish(
@@ -1306,14 +1280,12 @@ def _cases() -> list[Case]:
                 by=BOTH,
                 strength="must",
                 also="important",
-                said=r"early|lazy|13th|morning",
                 words_decide=True,
             ),
             wish(
                 "Please do not go over 5,500 all in.",
                 by=BOTH,
                 strength="must",
-                said=r"5,?500|over|all in|budget|total",
                 words_decide=True,
             ),
         ],
@@ -1337,7 +1309,6 @@ def _cases() -> list[Case]:
                 1,
                 by=[ANNA],
                 strength="must",
-                said=r"chang|fee",
                 words_decide=True,
             ),
             wish("We will not pay more than 2,800 dollars in total.", by=BOTH, strength="must"),
@@ -1349,7 +1320,6 @@ def _cases() -> list[Case]:
                 by=[ANNA],
                 strength="nice to have",
                 also="important",
-                said=r"non-?stop|direct",
                 words_decide=True,
             ),
             wish(
@@ -1392,7 +1362,6 @@ def _cases() -> list[Case]:
                 1,
                 by=[ANNA],
                 strength="important",
-                said=r"days|9th|sav",
                 words_decide=True,
             ),
             wish(
@@ -1401,7 +1370,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="important",
-                said=r"non-?stop|direct",
                 words_decide=True,
             ),
             wish("We want a quiet hotel in Madrid.", 4, by=BOTH, strength="important"),
@@ -1431,7 +1399,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="important",
-                said=r"before 10|10 ?am|10:00",
                 words_decide=True,
             ),
             wish(
@@ -1439,7 +1406,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[DAVID],
                 strength="important",
-                said=r"noon|afternoon|12",
                 words_decide=True,
             ),
         ],
@@ -1489,7 +1455,6 @@ def _cases() -> list[Case]:
                 3,
                 by=[ANNA],
                 strength="must",
-                said=r"non-?stop|direct",
                 words_decide=True,
             ),
             wish(
@@ -1497,7 +1462,6 @@ def _cases() -> list[Case]:
                 1,
                 by=[ANNA],
                 strength="important",
-                said=r"6 ?pm|18:00|before 6",
                 words_decide=True,
             ),
         ],
@@ -1716,7 +1680,6 @@ def _reopened() -> list[Case]:
                 1,
                 by=[ANNA],
                 strength="important",
-                said=r"afternoon",
                 words_decide=True,
             ),
         ),
@@ -2019,7 +1982,6 @@ def _owners() -> list[Case]:
                 by=[OKAFORS],
                 strength="important",
                 of=(1, 2, 3),
-                said=r"pool",
                 words_decide=True,
             ),
             wish(
@@ -2028,7 +1990,6 @@ def _owners() -> list[Case]:
                 by=[LENA],
                 strength="important",
                 of=(1, 2, 3),
-                said=r"balcon",
                 words_decide=True,
             ),
         ],
@@ -2072,7 +2033,6 @@ def _owners() -> list[Case]:
                 3,
                 by=BOTH,
                 strength="important",
-                said=r"seat|next to|together",
                 words_decide=True,
             ),
             wish(
@@ -2080,7 +2040,6 @@ def _owners() -> list[Case]:
                 3,
                 by=[DAVID],
                 strength="important",
-                said=r"11|later|after",
                 words_decide=True,
             ),
         ],
@@ -2126,7 +2085,6 @@ def _merges() -> list[Case]:
                     2,
                     by=[DAVID],
                     strength="important",
-                    said=r"noon|12",
                     words_decide=True,
                 ),
             ),
@@ -2151,7 +2109,6 @@ def _merges() -> list[Case]:
                     total,
                     by=BOTH,
                     strength="important",
-                    said=r"total|price|cheap|low",
                     words_decide=True,
                 ),
             ),
@@ -2212,7 +2169,6 @@ def _merges() -> list[Case]:
         by=[DAVID],
         strength="important",
         id="w1",
-        said=r"4 ?pm|16:00|four",
         words_decide=True,
         ask_changed=True,
     )

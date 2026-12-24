@@ -14,11 +14,10 @@ also raise.
 from __future__ import annotations
 
 import hashlib
-import itertools
 import json
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
@@ -317,15 +316,6 @@ def case_unchanged(record: Mapping[str, Any], case: Any) -> bool:
     return True
 
 
-def _first_reading_judged_wishes(case: Any, scope_wishes: Sequence[Mapping[str, Any]]) -> list[dict]:
-    optional = set(case.expected.optional) if case.expected else set()
-    return [
-        dict(w)
-        for w in scope_wishes
-        if not (w["scope"] == "items" and frozenset(w["items"]) in optional)
-    ]
-
-
 def _merge_written_wishes(
     before: Sequence[Mapping[str, Any]], after: Sequence[Mapping[str, Any]]
 ) -> list[dict]:
@@ -337,76 +327,67 @@ def _merge_written_wishes(
     ]
 
 
-def _build_same_ask_item(record: Mapping[str, Any], case: Any) -> dict[str, Any] | None:
+@dataclass(frozen=True)
+class AskLists:
+    """The two lists of a turn whose reference marks that words decide: the wishes the turn wrote,
+    and the reference wishes, each as its words."""
+
+    kind: Literal["first_reading", "merge"]
+    written: tuple[str, ...]
+    reference: tuple[str, ...]
+    deciding: tuple[int, ...]  # the places of the reference wishes decided by words
+
+    @property
+    def for_the_judge(self) -> bool:
+        """Whether a wish is written in words other than a reference wish's own."""
+        return any(words not in self.reference for words in self.written)
+
+
+def ask_lists(record: Mapping[str, Any], case: Any) -> AskLists | None:
+    """The lists of the turn judged, or None where no reference wish is decided by words, where
+    a wish applies wrongly, or where the turn wrote no wish."""
     import coordinator_eval as ce
 
-    run_no = int(record["run"])
-    first = case.reopened is None and case.change is None
-    if first:
-        if not any(ref.words_decide for ref in case.reference):
+    if case.reopened is None and case.change is None:
+        kind, reference = "first_reading", case.reference
+        wishes = list(record.get("scope") or [])
+        if ce.scope_right(case, wishes) is False:
             return None
-        scope_wishes = record.get("scope") or []
-        if ce.scope_right(case, list(scope_wishes)) is False:
+        written = ce.wishes_judged(case, wishes)
+    else:
+        change, before, after = _active_change(case), record.get("before"), record.get("after")
+        if change is None or before is None or after is None:
             return None
-        judged_wishes = _first_reading_judged_wishes(case, scope_wishes)
-        if not judged_wishes:
-            return None
-        return {
-            "item_id": f"{case.id}-r{run_no}-ask",
-            "rubric": "same_ask",
-            "given": {},
-            "lists": {
-                "reference_wishes": [
-                    {"key": str(i), "text": ref.wish}
-                    for i, ref in enumerate(case.reference, start=1)
-                ],
-                "written_wishes": [
-                    {"key": str(i), "text": str(w["wish"])}
-                    for i, w in enumerate(judged_wishes, start=1)
-                ],
-            },
-            "meta": {
-                "kind": "first_reading",
-                "pattern_asked_by": record.get("asked_by_right") in (True, "right", Outcome.RIGHT),
-                "pattern_strength": record.get("strength_right") in (True, "right", Outcome.RIGHT),
-                "required_refs": [
-                    str(i) for i, ref in enumerate(case.reference, start=1) if ref.words_decide
-                ],
-                "run": run_no,
-                "script": case.id,
-            },
-        }
+        kind, reference = "merge", change.merged
+        written = _merge_written_wishes(before, after)
+    deciding = tuple(place for place, each in enumerate(reference) if each.words_decide)
+    if not deciding or not written:
+        return None
+    return AskLists(
+        kind, tuple(w["wish"] for w in written), tuple(each.wish for each in reference), deciding
+    )
 
-    change = _active_change(case)
-    before = record.get("before")
-    after = record.get("after")
-    if change is None or before is None or after is None:
+
+def _build_same_ask_item(record: Mapping[str, Any], case: Any) -> dict[str, Any] | None:
+    lists = ask_lists(record, case)
+    if lists is None or not lists.for_the_judge:
         return None
-    if not any(ref.words_decide for ref in change.merged):
-        return None
-    written_new = _merge_written_wishes(before, after)
-    if not written_new:
-        return None
+    run_no = int(record["run"])
     return {
-        "item_id": f"{case.id}-r{run_no}-merge",
+        "item_id": f"{case.id}-r{run_no}-{'ask' if lists.kind == 'first_reading' else 'merge'}",
         "rubric": "same_ask",
         "given": {},
         "lists": {
             "reference_wishes": [
-                {"key": str(i), "text": ref.wish}
-                for i, ref in enumerate(change.merged, start=1)
+                {"key": str(i), "text": words} for i, words in enumerate(lists.reference, start=1)
             ],
             "written_wishes": [
-                {"key": str(i), "text": str(w["wish"])}
-                for i, w in enumerate(written_new, start=1)
+                {"key": str(i), "text": words} for i, words in enumerate(lists.written, start=1)
             ],
         },
         "meta": {
-            "kind": "merge",
-            "pattern_merge": record.get("merge_right") in (True, "right", Outcome.RIGHT),
-            "required_refs": [
-                str(i) for i, ref in enumerate(change.merged, start=1) if ref.words_decide
-            ],
+            "kind": lists.kind,
+            "required_refs": [str(place + 1) for place in lists.deciding],
             "run": run_no,
             "script": case.id,
         },
@@ -448,402 +429,125 @@ def items_of_records(
     return built, changed
 
 
-# --- Exact logic over settled / unsettled units
+# --- Which written words state which reference wish's ask
 
 
-def _unsettled_findings_from_same_ask(
-    item: Mapping[str, Any], settled: Mapping[str, str] | None
-) -> list[Finding]:
-    written = item["lists"]["written_wishes"]
-    refs = item["lists"]["reference_wishes"]
-    if settled is None:
-        return [Finding.AWAITING for _ in written]
-    findings: list[Finding] = []
-    for w_entry in written:
-        vals = [settled[f"written_{w_entry['key']}_ref_{r_entry['key']}"] for r_entry in refs]
-        if "states" in vals:
-            findings.append(Finding.CLEAR)
-        elif "unsettled" in vals:
-            findings.append(Finding.UNSETTLED)
-        else:
-            findings.append(Finding.FOUND)
-    return findings
+class Unread(Exception):
+    """A count asked for a pair of words not read."""
+
+    def __init__(self, pair: tuple[str, str]) -> None:
+        super().__init__(f"{pair[0]!r} is not read against {pair[1]!r}")
+        self.pair = pair
 
 
-def _evaluate_first_reading_with_map(
-    written: Sequence[Any],
-    reference: Sequence[Any],
-    taking: Mapping[int, frozenset[int]],
-    states_map: Mapping[tuple[int, int], bool],
-) -> tuple[bool, bool, list[bool], list[bool]]:
-    import coordinator_eval as ce
+@dataclass(frozen=True)
+class WordsRead:
+    """Which written words state the ask of which reference words, as far as they are read. Code
+    reads words equal to a reference wish's own: they state that wish and no other of its list.
+    The model judge reads the rest. `unread` is the outcome of a count resting on a pair not
+    read: `awaiting` with no verdict, `unsettled` where the judge's votes gave no majority."""
 
-    inside = [
-        {
-            r_idx
-            for r_idx, each in enumerate(reference)
-            if ce._inside(wish, each, taking)
-            and (not each.words_decide or states_map.get((w_idx, r_idx), False))
+    pairs: Mapping[tuple[str, str], bool] = field(default_factory=dict)
+    unread: Outcome = Outcome.AWAITING
+
+    def states(self, written: str, reference: str) -> bool:
+        if (written, reference) not in self.pairs:
+            raise Unread((written, reference))
+        return self.pairs[written, reference]
+
+    def assuming(self, pair: tuple[str, str], states: bool) -> WordsRead:
+        return replace(self, pairs={**self.pairs, pair: states})
+
+    def with_code(self, written: Iterable[str], reference: Sequence[str]) -> WordsRead:
+        """These readings with code's own over them."""
+        own = {
+            (words, each): words == each
+            for words in written
+            if words in reference
+            for each in reference
         }
-        for w_idx, wish in enumerate(written)
-    ]
-
-    def paired(place: int) -> list[Any]:
-        return [wish for wish, places in zip(written, inside, strict=True) if place in places]
-
-    def strong(place: int) -> bool:
-        accepted = reference[place].strengths
-        wishes = paired(place)
-        return all(wish.strengths[0] in accepted for wish in wishes) and ce._covers(
-            wishes, reference[place], taking
-        )
-
-    asked = [ce._covers(paired(place), each, taking) for place, each in enumerate(reference)]
-    strength = [strong(place) for place in range(len(reference))]
-    return (all(inside) and all(asked)), all(strength), asked, strength
+        return replace(self, pairs={**self.pairs, **own})
 
 
-def _join_first_reading(
-    record: dict[str, Any],
-    case: Any,
-    ask_item: dict[str, Any] | None,
-    verdicts_by_sha: Mapping[str, Mapping[str, Any]],
-) -> None:
-    import coordinator_eval as ce
-
-    scope_wishes = list(record.get("scope") or [])
-    applies = ce.scope_right(case, scope_wishes)
-    record["applies_to_right"] = Outcome.of(applies)
-    if applies is False:
-        record["asked_by_right"] = Outcome.NOT_JUDGED
-        record["strength_right"] = Outcome.NOT_JUDGED
-        record["asked_by_wishes"] = None
-        record["strength_wishes"] = None
-        record["unpaired_wish_findings"] = []
-        return
-
-    reference = [ce.placed_reference(each) for each in case.reference]
-    if not any(each.words_decide for each in reference):
-        judged_p = [
-            ce.placed_written(w) for w in _first_reading_judged_wishes(case, scope_wishes)
-        ]
-        taking = ce.taking_of(case.requirements)
-        asked_ok, strength_ok, asked_list, strength_list = _evaluate_first_reading_with_map(
-            judged_p, reference, taking, {}
-        )
-        record["asked_by_right"] = Outcome.of(asked_ok)
-        record["strength_right"] = Outcome.of(strength_ok)
-        record["asked_by_wishes"] = asked_list
-        record["strength_wishes"] = strength_list
-        record["unpaired_wish_findings"] = []
-        return
-
-    judged_raw = _first_reading_judged_wishes(case, scope_wishes)
-    if not judged_raw:
-        record["asked_by_right"] = Outcome.WRONG
-        record["strength_right"] = Outcome.WRONG
-        record["asked_by_wishes"] = [False for _ in reference]
-        record["strength_wishes"] = [False for _ in reference]
-        record["unpaired_wish_findings"] = []
-        return
-
-    assert ask_item is not None
-    raw_verdict = verdicts_by_sha.get(item_sha256(ask_item))
-    if raw_verdict is None:
-        record["asked_by_right"] = Outcome.AWAITING
-        record["strength_right"] = Outcome.AWAITING
-        record["asked_by_wishes"] = None
-        record["strength_wishes"] = None
-        record["unpaired_wish_findings"] = [
-            f.value for f in _unsettled_findings_from_same_ask(ask_item, None)
-        ]
-        return
-
-    verdict = validate_verdict_for_item(ask_item, raw_verdict)
-    settled = verdict.settled
-    record["unpaired_wish_findings"] = [
-        f.value for f in _unsettled_findings_from_same_ask(ask_item, settled)
-    ]
-
-    judged_p = [ce.placed_written(w) for w in judged_raw]
-    taking = ce.taking_of(case.requirements)
-    fixed: dict[tuple[int, int], bool] = {}
-    unsettled_pairs: list[tuple[int, int]] = []
-    for w_idx, wish in enumerate(judged_p):
-        for r_idx, each in enumerate(reference):
-            if not each.words_decide or not ce._inside(wish, each, taking):
-                continue
-            val = settled[f"written_{w_idx + 1}_ref_{r_idx + 1}"]
-            if val == "unsettled":
-                unsettled_pairs.append((w_idx, r_idx))
-            else:
-                fixed[(w_idx, r_idx)] = val == "states"
-
-    if not unsettled_pairs:
-        asked_ok, strength_ok, asked_list, strength_list = _evaluate_first_reading_with_map(
-            judged_p, reference, taking, fixed
-        )
-        record["asked_by_right"] = Outcome.of(asked_ok)
-        record["strength_right"] = Outcome.of(strength_ok)
-        record["asked_by_wishes"] = asked_list
-        record["strength_wishes"] = strength_list
-        return
-
-    if len(unsettled_pairs) > 12:
-        record["asked_by_right"] = Outcome.UNSETTLED
-        record["strength_right"] = Outcome.UNSETTLED
-        record["asked_by_wishes"] = None
-        record["strength_wishes"] = None
-        return
-
-    asked_vals: set[bool] = set()
-    strength_vals: set[bool] = set()
-    for bits in itertools.product((False, True), repeat=len(unsettled_pairs)):
-        trial = {**fixed, **dict(zip(unsettled_pairs, bits, strict=True))}
-        a_ok, s_ok, _, _ = _evaluate_first_reading_with_map(judged_p, reference, taking, trial)
-        asked_vals.add(a_ok)
-        strength_vals.add(s_ok)
-    record["asked_by_right"] = (
-        Outcome.UNSETTLED if len(asked_vals) > 1 else Outcome.of(next(iter(asked_vals)))
-    )
-    record["strength_right"] = (
-        Outcome.UNSETTLED if len(strength_vals) > 1 else Outcome.of(next(iter(strength_vals)))
-    )
-    record["asked_by_wishes"] = None
-    record["strength_wishes"] = None
-
-
-def _evaluate_merge_with_map(
-    expected_orig: Sequence[Any],
-    before_p: Sequence[Any],
-    after_p: Sequence[Any],
-    taking: Mapping[int, frozenset[int]],
-    written_index_by_after_pos: Mapping[int, int],
-    states_map: Mapping[tuple[int, int], bool],
-) -> bool:
-    import coordinator_eval as ce
-
-    ids_after = {wish.id for wish in after_p}
-    indexed_expected = [
-        (
-            r_idx,
-            replace(each, id=None, words="")
-            if each.ask_changed and each.id not in ids_after
-            else each,
-        )
-        for r_idx, each in enumerate(expected_orig)
-    ]
-    was = {wish.id: wish for wish in before_p}
-    kept = {each.id: (r_idx, each) for r_idx, each in indexed_expected if each.id is not None}
-    added = [(r_idx, each) for r_idx, each in indexed_expected if each.id is None]
-    now = {
-        wish.id: (a_pos, wish)
-        for a_pos, wish in enumerate(after_p)
-        if wish.id in was
+def words_judged(item: Mapping[str, Any], settled: Mapping[str, str]) -> WordsRead:
+    """The judge's settled reading of an item, by words. A pair with no majority, or read two
+    ways where the turn wrote the same words twice, is left unread."""
+    found: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for w in item["lists"]["written_wishes"]:
+        for r in item["lists"]["reference_wishes"]:
+            found[w["text"], r["text"]].add(settled[f"written_{w['key']}_ref_{r['key']}"])
+    pairs = {
+        pair: values == {"states"}
+        for pair, values in found.items()
+        if len(values) == 1 and "unsettled" not in values
     }
-    if set(now) != set(kept):
-        return False
-    for wish_id, (r_idx, each) in kept.items():
-        a_pos, wish = now[wish_id]
-        if (wish.parties, wish.items) != (each.parties, each.items):
-            return False
-        if wish.strengths[0] not in each.strengths:
-            return False
-        same = wish.words == was[wish_id].words
-        if each.words_decide:
-            if same:
-                return False
-            w_idx = written_index_by_after_pos[a_pos]
-            if not states_map.get((w_idx, r_idx), False):
-                return False
-        elif not same:
-            return False
-
-    paired: list[list[Any]] = [[] for _ in added]
-    for a_pos, wish in enumerate(after_p):
-        if wish.id in was:
-            continue
-        w_idx = written_index_by_after_pos[a_pos]
-        matching = list(range(len(added)))
-        if len(added) > 1:
-            matching = [
-                n
-                for n, (r_idx, each) in enumerate(added)
-                if not each.words_decide or states_map.get((w_idx, r_idx), False)
-            ]
-        matching = [
-            n
-            for n in matching
-            if not added[n][1].ask_changed
-            or not added[n][1].words_decide
-            or states_map.get((w_idx, added[n][0]), False)
-        ]
-        if not matching:
-            return False
-        inside = [n for n in matching if ce._inside(wish, added[n][1], taking)]
-        paired[(inside or matching)[0]].append(wish)
-
-    for (_, each), wishes in zip(added, paired, strict=True):
-        if each.ask_changed and len(wishes) != 1:
-            return False
-        by_structure = replace(each, said="", words_decide=False)
-        asked_ok, strength_ok, _, _ = _evaluate_first_reading_with_map(
-            wishes, [by_structure], taking, {}
-        )
-        if not (asked_ok and strength_ok):
-            return False
-    return True
+    return WordsRead(pairs, Outcome.UNSETTLED)
 
 
-def _merge_needed_word_pairs(
-    expected_orig: Sequence[Any],
-    before_p: Sequence[Any],
-    after_p: Sequence[Any],
-    written_index_by_after_pos: Mapping[int, int],
-) -> tuple[bool | None, list[tuple[int, int]]]:
-    """Return `(immediate_verdict, needed_pairs)`: if structure alone settles `merge_right`,
-    `immediate_verdict` is `True` or `False` and `needed_pairs` is empty; else `immediate_verdict`
-    is `None` and `needed_pairs` lists `(w_idx, r_idx)` consulted."""
-    ids_after = {wish.id for wish in after_p}
-    indexed_expected = [
-        (
-            r_idx,
-            replace(each, id=None, words="")
-            if each.ask_changed and each.id not in ids_after
-            else each,
-        )
-        for r_idx, each in enumerate(expected_orig)
-    ]
-    was = {wish.id: wish for wish in before_p}
-    kept = {each.id: (r_idx, each) for r_idx, each in indexed_expected if each.id is not None}
-    added = [(r_idx, each) for r_idx, each in indexed_expected if each.id is None]
-    now = {
-        wish.id: (a_pos, wish)
-        for a_pos, wish in enumerate(after_p)
-        if wish.id in was
-    }
-    if set(now) != set(kept):
-        return False, []
-    needed: list[tuple[int, int]] = []
-    for wish_id, (r_idx, each) in kept.items():
-        a_pos, wish = now[wish_id]
-        if (wish.parties, wish.items) != (each.parties, each.items):
-            return False, []
-        if wish.strengths[0] not in each.strengths:
-            return False, []
-        same = wish.words == was[wish_id].words
-        if each.words_decide:
-            if same:
-                return False, []
-            needed.append((written_index_by_after_pos[a_pos], r_idx))
-        elif not same:
-            return False, []
-
-    new_after = [(a_pos, wish) for a_pos, wish in enumerate(after_p) if wish.id not in was]
-    if not added and new_after:
-        return False, []
-    for a_pos, _ in new_after:
-        w_idx = written_index_by_after_pos[a_pos]
-        for r_idx, each in added:
-            if each.words_decide and (len(added) > 1 or each.ask_changed):
-                needed.append((w_idx, r_idx))
-    deduped = list(dict.fromkeys(needed))
-    return None, deduped
+MOST_ASSUMED = 10  # the pairs not read that a count is tried both ways on
 
 
-def _join_merge(
-    record: dict[str, Any],
-    case: Any,
-    ask_item: dict[str, Any] | None,
-    verdicts_by_sha: Mapping[str, Mapping[str, Any]],
-) -> None:
-    import coordinator_eval as ce
-
-    change = _active_change(case)
-    before = record.get("before")
-    after = record.get("after")
-    if change is None or before is None or after is None:
-        return
-
-    expected_orig = [ce.placed_reference(each) for each in change.merged]
-    before_p = [ce.placed_written(w) for w in before]
-    after_p = [ce.placed_written(w) for w in after]
-    taking = ce.taking_of(change.requirements)
-
-    was_words = {w["id"]: w["wish"] for w in before}
-    written_index_by_after_pos: dict[int, int] = {}
-    next_w = 0
-    for a_pos, w in enumerate(after):
-        if w.get("id") not in was_words or w["wish"] != was_words[w["id"]]:
-            written_index_by_after_pos[a_pos] = next_w
-            next_w += 1
-
-    if ask_item is not None:
-        raw_verdict = verdicts_by_sha.get(item_sha256(ask_item))
-        if raw_verdict is None:
-            record["unpaired_wish_findings"] = [
-                f.value for f in _unsettled_findings_from_same_ask(ask_item, None)
-            ]
-        else:
-            verdict = validate_verdict_for_item(ask_item, raw_verdict)
-            record["unpaired_wish_findings"] = [
-                f.value for f in _unsettled_findings_from_same_ask(ask_item, verdict.settled)
-            ]
+def _readings(
+    evaluate: Callable[[WordsRead], Mapping[str, Any]], words: WordsRead, left: int
+) -> Iterator[Mapping[str, Any] | None]:
+    """The results of `evaluate` under every reading of the pairs it asks for and finds not read;
+    None in place of the results beyond `left` such pairs."""
+    try:
+        result = evaluate(words)
+    except Unread as unread:
+        if left == 0:
+            yield None
+            return
+        for states in (True, False):
+            yield from _readings(evaluate, words.assuming(unread.pair, states), left - 1)
     else:
-        record.setdefault("unpaired_wish_findings", [])
+        yield result
 
-    immediate, needed_pairs = _merge_needed_word_pairs(
-        expected_orig, before_p, after_p, written_index_by_after_pos
-    )
-    if immediate is not None:
-        record["merge_right"] = Outcome.of(immediate)
-        return
-    if not needed_pairs:
-        ok = _evaluate_merge_with_map(
-            expected_orig, before_p, after_p, taking, written_index_by_after_pos, {}
-        )
-        record["merge_right"] = Outcome.of(ok)
-        return
 
-    assert ask_item is not None
-    raw_verdict = verdicts_by_sha.get(item_sha256(ask_item))
-    if raw_verdict is None:
-        record["merge_right"] = Outcome.AWAITING
-        return
+def decided(
+    evaluate: Callable[[WordsRead], Mapping[str, Any]], words: WordsRead, counts: Sequence[str]
+) -> tuple[dict[str, Outcome], Mapping[str, Any] | None]:
+    """The results of `evaluate` named in `counts`, as outcomes: right or wrong where every
+    reading of the pairs not read gives it so, and `words.unread` otherwise. Beside them, the
+    whole result where no pair was missing."""
+    results = 0
+    found: dict[str, set[bool]] = {key: set() for key in counts}
+    for result in _readings(evaluate, words, MOST_ASSUMED):
+        results += 1
+        for key, values in found.items():
+            values |= {True, False} if result is None else {result[key]}
+        if all(len(values) == 2 for values in found.values()):
+            break
+    outcomes = {
+        key: Outcome.of(next(iter(values))) if len(values) == 1 else words.unread
+        for key, values in found.items()
+    }
+    return outcomes, result if results == 1 else None
 
-    verdict = validate_verdict_for_item(ask_item, raw_verdict)
-    settled = verdict.settled
-    fixed: dict[tuple[int, int], bool] = {}
-    unsettled_pairs: list[tuple[int, int]] = []
-    for w_idx, r_idx in needed_pairs:
-        val = settled[f"written_{w_idx + 1}_ref_{r_idx + 1}"]
-        if val == "unsettled":
-            unsettled_pairs.append((w_idx, r_idx))
+
+# --- Joining a verdict to a record
+
+
+def _unpaired_findings(
+    lists: AskLists, item: Mapping[str, Any] | None, settled: Mapping[str, str] | None
+) -> list[Finding]:
+    """For each wish the turn wrote, whether it states no reference wish (`found`)."""
+    findings = []
+    for w_no, words in enumerate(lists.written, start=1):
+        if words in lists.reference:
+            findings.append(Finding.CLEAR)
+            continue
+        if item is None or settled is None:
+            findings.append(Finding.AWAITING)
+            continue
+        read = {
+            settled[f"written_{w_no}_ref_{r_no}"] for r_no in range(1, len(lists.reference) + 1)
+        }
+        if "states" in read:
+            findings.append(Finding.CLEAR)
         else:
-            fixed[(w_idx, r_idx)] = val == "states"
-
-    if not unsettled_pairs:
-        ok = _evaluate_merge_with_map(
-            expected_orig, before_p, after_p, taking, written_index_by_after_pos, fixed
-        )
-        record["merge_right"] = Outcome.of(ok)
-        return
-
-    if len(unsettled_pairs) > 12:
-        record["merge_right"] = Outcome.UNSETTLED
-        return
-
-    outcomes: set[bool] = set()
-    for bits in itertools.product((False, True), repeat=len(unsettled_pairs)):
-        trial = {**fixed, **dict(zip(unsettled_pairs, bits, strict=True))}
-        outcomes.add(
-            _evaluate_merge_with_map(
-                expected_orig, before_p, after_p, taking, written_index_by_after_pos, trial
-            )
-        )
-    record["merge_right"] = (
-        Outcome.UNSETTLED if len(outcomes) > 1 else Outcome.of(next(iter(outcomes)))
-    )
+            findings.append(Finding.UNSETTLED if "unsettled" in read else Finding.FOUND)
+    return findings
 
 
 def final(
@@ -851,20 +555,29 @@ def final(
     case: Any,
     verdicts_by_sha: Mapping[str, Mapping[str, Any]],
 ) -> dict[str, Any]:
-    """Join `verdicts_by_sha` onto `record`, recomputing Booking's judged counts and tallies."""
+    """Join `verdicts_by_sha` onto `record`, deciding again Booking's counts resting on words."""
     import coordinator_eval as ce
 
     updated = dict(ce.loaded(dict(record)))
     if updated.get("model") == "rule":
         return updated
 
-    ask_item = _build_same_ask_item(updated, case)
-    first = case.reopened is None and case.change is None
-    if first:
-        _join_first_reading(updated, case, ask_item, verdicts_by_sha)
-    else:
-        updated["unpaired_wish_findings"] = []
-        _join_merge(updated, case, ask_item, verdicts_by_sha)
+    lists = ask_lists(updated, case)
+    item = _build_same_ask_item(updated, case)
+    words, settled = WordsRead(), None
+    if item is not None and (raw := verdicts_by_sha.get(item_sha256(item))) is not None:
+        settled = validate_verdict_for_item(item, raw).settled
+        words = words_judged(item, settled)
+    updated["unpaired_wish_findings"] = (
+        [] if lists is None else [f.value for f in _unpaired_findings(lists, item, settled)]
+    )
+
+    if case.reopened is None and case.change is None:
+        updated.update(ce.first_reading(case, list(updated.get("scope") or []), words))
+    elif (change := _active_change(case)) is not None and updated.get("after") is not None:
+        updated["merge_right"] = ce.merge_verdict(
+            change, updated["before"], updated["after"], words
+        )
     return updated
 
 
@@ -919,21 +632,32 @@ def judged_tally_lines(runs: Sequence[Mapping[str, Any]]) -> list[str]:
 
 async def build_fixture_records() -> list[dict[str, Any]]:
     """Run two real evaluation cases, a first reading (`owners-3`) and a merge (`merge-7`), on the
-    in-process scripted model, stamping them as a development fixture run. Neither is planned."""
+    in-process scripted model, stamping them as a development fixture run. Neither is planned,
+    and each writes its wishes in words of its own, so each is read by the judge."""
     import coordinator_eval as ce
     from booking_agent.trip import ChangedWish
     from coordinator_cases import by_id
 
     owners3 = by_id("owners-3")
     merge7 = by_id("merge-7")
+    pool, balcony = (each.model_dump() for each in owners3.reference)
     asks = merge7.change.merged[0]
     in_place = ChangedWish(
         id=asks.id,
-        wish=asks.wish,
-        **(asks.model_dump(exclude={"wish"})),
+        **(asks.model_dump() | {"wish": "David can arrive in Madrid on the 10th until 4 pm."}),
     )
     turns = (
-        (owners3, ce.SCOPING, "scope", {"wishes": [w.model_dump() for w in owners3.reference]}),
+        (
+            owners3,
+            ce.SCOPING,
+            "scope",
+            {
+                "wishes": [
+                    pool | {"wish": "A pool at the hotel, for the children."},
+                    balcony | {"wish": "A balcony for Lena's room."},
+                ]
+            },
+        ),
         (
             merge7,
             ce.MERGING,

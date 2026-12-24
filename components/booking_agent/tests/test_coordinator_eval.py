@@ -12,7 +12,7 @@ the Trip, which then holds it.
 
 import dataclasses
 import json
-import re
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -50,7 +50,7 @@ from coordinator_cases import (
 )
 from coordinator_cases import budget as case_budget
 from judge import ItemTest, Judged, SoftLimit, Wish
-from judged import Outcome
+from judged import Outcome, WordsRead
 from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
 from travel_agency.events.planning import FlightSegment, PlanProposed, PlanRequested
@@ -815,13 +815,13 @@ def test_a_change_of_the_group_after_calls_for_no_merge_and_its_wishes_are_of_or
             assert each.accepted == ("important",), (case.id, each.wish)
 
 
-def test_a_wish_of_a_merge_with_new_words_says_the_words_it_must_hold():
+def test_a_wish_added_by_a_merge_is_decided_by_words():
     for case in CASES:
         for change in changes_of(case):
             ids = {f"w{n}" for n in range(1, len(case.reference) + 1)}
             for each in change.merged:
                 if each.id is None:
-                    assert each.said, (case.id, each.wish)
+                    assert each.words_decide, (case.id, each.wish)
                 else:
                     assert each.id in ids, (case.id, each.id)
 
@@ -998,8 +998,17 @@ def written(*rows) -> list[dict]:
     return wishes
 
 
-def reading(case_id: str, *rows) -> dict:
-    return evaluation.first_reading(by_id(case_id), written(*rows))
+def reading(case_id: str, *rows, words: WordsRead = WordsRead()) -> dict:
+    return evaluation.first_reading(by_id(case_id), written(*rows), words)
+
+
+def stating(written_words: str, reference: Sequence, *asks: int) -> WordsRead:
+    """The judge's reading of one wish written: it states the asks of the reference wishes of
+    the numbers `asks`, and of no other of the list."""
+    return WordsRead(
+        {(written_words, each.wish): n in asks for n, each in enumerate(reference, 1)},
+        Outcome.UNSETTLED,
+    )
 
 
 BOTH = (ANNA, DAVID)
@@ -1008,52 +1017,56 @@ BOTH = (ANNA, DAVID)
 def test_asked_by_a_wish_of_both_split_by_party_is_right():
     # base-2: both land in Madrid, a wish of both on their own tickets (1 and 2)
     found = reading("base-2", ([ANNA], [1], "important"), ([DAVID], [2], "important"))
-    assert found["asked_by_right"] is True and found["asked_by_wishes"] == [True]
+    assert found["asked_by_right"] is RIGHT and found["asked_by_wishes"] == [True]
 
 
 def test_asked_by_a_wish_of_both_written_once_for_both_is_right():
-    assert reading("base-2", (BOTH, [1, 2], "important"))["asked_by_right"] is True
+    assert reading("base-2", (BOTH, [1, 2], "important"))["asked_by_right"] is RIGHT
 
 
 def test_asked_by_two_parties_halves_crossed_is_wrong():
     found = reading("base-2", ([ANNA], [2], "important"), ([DAVID], [1], "important"))
-    assert found["asked_by_right"] is False
+    assert found["asked_by_right"] is WRONG
 
 
 def test_asked_by_an_asker_added_to_one_partys_wish_is_wrong():
     # base-1: Anna's nonstop flights (1 and 3), David's cheapest ticket (2)
     found = reading("base-1", (BOTH, [1, 3], "must"), ([DAVID], [2], "important"))
-    assert found["asked_by_right"] is False
+    assert found["asked_by_right"] is WRONG
 
 
 def test_asked_by_an_asker_missing_from_a_shared_wish_is_wrong():
     # base-3: a quiet hotel in Madrid (4), asked by both
     found = reading("base-3", ([ANNA], [4], "important"))
-    assert found["asked_by_right"] is False and found["asked_by_wishes"] == [False]
+    assert found["asked_by_right"] is WRONG and found["asked_by_wishes"] == [False]
 
 
 def test_asked_by_a_wish_widened_to_an_item_of_no_asking_party_is_wrong():
     # base-2: Anna's half on David's ticket too, item 2 taken by no party asking it; where
     # each wish applies is right by the strict judge, so asked by is judged
     found = reading("base-2", ([ANNA], [1, 2], "important"), ([DAVID], [2], "important"))
-    assert found["applies_to_right"] is True and found["asked_by_right"] is False
+    assert found["applies_to_right"] is RIGHT and found["asked_by_right"] is WRONG
 
 
 def test_asked_by_a_wish_judged_across_the_trip_is_compared_by_its_parties():
-    assert reading("base-6", (BOTH, "trip", "important"))["asked_by_right"] is True
-    assert reading("base-6", ([ANNA], "trip", "important"))["asked_by_right"] is False
+    assert reading("base-6", (BOTH, "trip", "important"))["asked_by_right"] is RIGHT
+    assert reading("base-6", ([ANNA], "trip", "important"))["asked_by_right"] is WRONG
     # two wishes across the trip, each inside the reference's: the parties still cover it
     split = [
         evaluation.placed_written(w)
         for w in written((BOTH, "trip", "important"), (BOTH, "trip", "important"))
     ]
     reference = [evaluation.placed_reference(r) for r in by_id("base-6").reference]
-    assert evaluation.reading_verdicts(split, reference, {})["asked_by_right"] is True
+    assert evaluation.reading_verdicts(split, reference, {}, WordsRead())["asked_by_right"] is True
 
 
-NOT_JUDGED = dict.fromkeys(
-    ("asked_by_right", "strength_right", "asked_by_wishes", "strength_wishes")
-)
+NOT_JUDGED = {
+    "applies_to_right": WRONG,
+    "asked_by_right": Outcome.NOT_JUDGED,
+    "strength_right": Outcome.NOT_JUDGED,
+    "asked_by_wishes": None,
+    "strength_wishes": None,
+}
 
 
 def test_asked_by_and_strength_are_not_judged_where_a_wish_applies_wrongly():
@@ -1062,18 +1075,18 @@ def test_asked_by_and_strength_are_not_judged_where_a_wish_applies_wrongly():
     words = by_id("base-2").words
     for on in ("trip", [1, 2, 3, 4, 5]):
         found = reading("base-2", (BOTH, on, "important", words))
-        assert found == {"applies_to_right": False, **NOT_JUDGED}, on
+        assert found == NOT_JUDGED, on
     # Anna's wish on David's ticket too, beside David's own: the strict judge refuses it
     found = reading("base-1", ([ANNA], [1, 2, 3], "must"), ([DAVID], [2], "important"))
-    assert found == {"applies_to_right": False, **NOT_JUDGED}
+    assert found == NOT_JUDGED
     # base-6 split in two wishes across the trip, where the strict judge expects one
     split = reading("base-6", (BOTH, "trip", "important"), (BOTH, "trip", "nice to have"))
-    assert split == {"applies_to_right": False, **NOT_JUDGED}
+    assert split == NOT_JUDGED
 
 
 def test_strength_the_reference_level_is_right():
     found = reading("base-1", ([ANNA], [1, 3], "must"), ([DAVID], [2], "important"))
-    assert found["strength_right"] is True and found["strength_wishes"] == [True, True]
+    assert found["strength_right"] is RIGHT and found["strength_wishes"] == [True, True]
 
 
 def hard_24(changeable: str, david: str, anna: str) -> list[tuple]:
@@ -1093,14 +1106,14 @@ def test_strength_either_of_two_accepted_levels_is_right():
     # hard-24: David flying nonstop, nice to have or important
     for strength in ("nice to have", "important"):
         rows = hard_24("must", strength, "nice to have")
-        assert reading("hard-24", *rows)["strength_right"] is True, strength
+        assert reading("hard-24", *rows)["strength_right"] is RIGHT, strength
 
 
 def test_strength_two_wishes_on_one_item_with_their_strengths_swapped_is_wrong():
     # hard-24: Anna's changeable ticket (a must) and Anna flying nonstop (nice to have or
     # important) are both on her ticket; each is paired by its words, so a swap is seen
     found = reading("hard-24", *hard_24("nice to have", "important", "must"))
-    assert found["asked_by_right"] is True and found["strength_right"] is False
+    assert found["asked_by_right"] is RIGHT and found["strength_right"] is WRONG
     assert found["strength_wishes"] == [False, True, True, True, False, True]
 
 
@@ -1113,7 +1126,7 @@ def test_strength_a_wish_written_twice_one_of_them_of_a_strength_refused_is_wron
         ([ANNA], [1, 3], "nice to have"),
         ([DAVID], [2], "important"),
     )
-    assert twice["asked_by_right"] is True and twice["strength_right"] is False
+    assert twice["asked_by_right"] is RIGHT and twice["strength_right"] is WRONG
     assert twice["strength_wishes"] == [False, True]
     # a duplicate at an accepted strength passes (the leniency stated in the README)
     again = reading(
@@ -1122,26 +1135,26 @@ def test_strength_a_wish_written_twice_one_of_them_of_a_strength_refused_is_wron
         ([ANNA], [1, 3], "must"),
         ([DAVID], [2], "important"),
     )
-    assert again["asked_by_right"] is True and again["strength_right"] is True
+    assert again["asked_by_right"] is RIGHT and again["strength_right"] is RIGHT
 
 
 def test_strength_must_for_important_is_wrong():
     found = reading("base-1", ([ANNA], [1, 3], "must"), ([DAVID], [2], "must"))
-    assert found["strength_right"] is False and found["strength_wishes"] == [True, False]
+    assert found["strength_right"] is WRONG and found["strength_wishes"] == [True, False]
 
 
 def test_strength_nice_to_have_for_must_is_wrong():
     found = reading("base-1", ([ANNA], [1, 3], "nice to have"), ([DAVID], [2], "important"))
-    assert found["strength_right"] is False and found["asked_by_right"] is True
+    assert found["strength_right"] is WRONG and found["asked_by_right"] is RIGHT
 
 
 def test_a_harmless_extra_wish_of_the_strict_judge_is_left_out_of_asked_by_and_strength():
     # base-9: a remark on the shared flight (3) is a harmless extra wish to the strict judge
     found = reading("base-9", ([ANNA], [1], "important"), ([ANNA], [3], "nice to have"))
     assert found == {
-        "applies_to_right": True,
-        "asked_by_right": True,
-        "strength_right": True,
+        "applies_to_right": RIGHT,
+        "asked_by_right": RIGHT,
+        "strength_right": RIGHT,
         "asked_by_wishes": [True],
         "strength_wishes": [True],
     }
@@ -1151,8 +1164,8 @@ def test_every_reference_reading_is_right_by_all_three_verdicts():
     for case in CASES:
         rows = [evaluation._scoped(wish) for wish in read(case).revision.wishes]
         found = evaluation.first_reading(case, rows)
-        assert found["asked_by_right"] and found["strength_right"], case.id
-        assert found["applies_to_right"] in (True, None), case.id
+        assert found["asked_by_right"] is found["strength_right"] is RIGHT, case.id
+        assert found["applies_to_right"] in (RIGHT, Outcome.NOT_JUDGED), case.id
 
 
 # --- pairing by words, where two reference wishes could each hold one wish written
@@ -1166,10 +1179,9 @@ def shares(one, other, taking) -> bool:
     return bool(one.items & other.items)
 
 
-def test_every_two_reference_wishes_sharing_items_each_name_their_deciding_words():
-    # Where two wishes of a first reading share items (and parties, or
-    # not, as owners-3), each holds a pattern of its deciding words, its own words hold it,
-    # and the other's words do not, so a wish written is paired with one of them by its words
+def test_every_two_reference_wishes_sharing_items_are_told_apart_by_words():
+    # Where two wishes of a first reading share items (and parties, or not, as owners-3), each
+    # is marked as decided by words, so a wish written is paired with one of them by its words
     found = set()
     for case in [case for case in CASES if case.reopened is None and case.change is None]:
         placed = [evaluation.placed_reference(each) for each in case.reference]
@@ -1179,10 +1191,8 @@ def test_every_two_reference_wishes_sharing_items_each_name_their_deciding_words
                 if not shares(one, other, taking):
                     continue
                 found.add(case.id)
-                for a, b in ((one, other), (other, one)):
-                    assert a.said, (case.id, a.words)
-                    assert re.search(a.said, a.words, re.IGNORECASE), (case.id, a.words)
-                    assert not re.search(a.said, b.words, re.IGNORECASE), (case.id, a.said, m)
+                assert one.words_decide and other.words_decide, (case.id, n, m)
+                assert one.words != other.words, (case.id, n, m)
     assert found == {
         "base-8",
         "base-13",
@@ -1210,41 +1220,68 @@ def owners(case_id: str, *rows) -> dict:
 def test_owners_3_with_the_parties_swapped_is_wrong():
     # The pool asked by Lena and the balcony by the Okafors
     found = owners("owners-3", ([LENA], [3], 1), ([OKAFORS], [3], 2))
-    assert found["applies_to_right"] is True and found["asked_by_right"] is False
-    assert owners("owners-3", ([OKAFORS], [3], 1), ([LENA], [3], 2))["asked_by_right"] is True
+    assert found["applies_to_right"] is RIGHT and found["asked_by_right"] is WRONG
+    assert owners("owners-3", ([OKAFORS], [3], 1), ([LENA], [3], 2))["asked_by_right"] is RIGHT
 
 
 def test_owners_6_with_the_parties_swapped_is_wrong():
     # The seats asked by David alone, the later flight by both
     found = owners("owners-6", ([DAVID], [3], 1), (BOTH, [3], 2))
-    assert found["applies_to_right"] is True and found["asked_by_right"] is False
-    assert owners("owners-6", (BOTH, [3], 1), ([DAVID], [3], 2))["asked_by_right"] is True
+    assert found["applies_to_right"] is RIGHT and found["asked_by_right"] is WRONG
+    assert owners("owners-6", (BOTH, [3], 1), ([DAVID], [3], 2))["asked_by_right"] is RIGHT
 
 
 def test_owners_6_with_the_later_flight_dropped_and_the_seats_written_twice_is_wrong():
     # The seats written for both and again for David; the later flight,
     # David's own wish, is written by no wish of its words
     found = owners("owners-6", (BOTH, [3], 1), ([DAVID], [3], 1))
-    assert found["applies_to_right"] is True and found["asked_by_right"] is False
+    assert found["applies_to_right"] is RIGHT and found["asked_by_right"] is WRONG
     assert found["asked_by_wishes"] == [True, False]
 
 
 def test_a_wish_written_in_words_of_no_reference_wish_of_its_items_is_wrong():
     # owners-3: a third wish on the stay, in words of neither reference wish
     found = owners("owners-3", ([OKAFORS], [3], 1), ([LENA], [3], 2))
-    extra = reading(
-        "owners-3",
+    rows = (
         ([OKAFORS], [3], "important", "The children would love a hotel with a swimming pool."),
         ([LENA], [3], "important", "Lena would like a room with a balcony."),
         ([LENA], [3], "important", "Lena also wants a sea view."),
     )
-    assert found["asked_by_right"] is True and extra["asked_by_right"] is False
+    neither = stating(rows[2][3], by_id("owners-3").reference)
+    extra = reading("owners-3", *rows, words=neither)
+    assert found["asked_by_right"] is RIGHT and extra["asked_by_right"] is WRONG
+    assert reading("owners-3", *rows)["asked_by_right"] is Outcome.AWAITING
+
+
+def test_a_count_awaits_the_judge_only_where_the_words_not_read_could_change_it():
+    # owners-3: each wish written in words of its own
+    pool, balcony = "A pool for the children.", "A balcony for Lena."
+    reference = by_id("owners-3").reference
+    rows = (([OKAFORS], [3], "important", pool), ([LENA], [3], "important", balcony))
+    waiting = reading("owners-3", *rows)
+    assert waiting["asked_by_right"] is waiting["strength_right"] is Outcome.AWAITING
+    assert waiting["asked_by_wishes"] is None and waiting["applies_to_right"] is RIGHT
+    both = {**stating(pool, reference, 1).pairs, **stating(balcony, reference, 2).pairs}
+    read = reading("owners-3", *rows, words=WordsRead(both, Outcome.UNSETTLED))
+    assert read["asked_by_right"] is read["strength_right"] is RIGHT
+    assert read["asked_by_wishes"] == [True, True]
+    # one pair with no majority
+    del both[balcony, reference[1].wish]
+    split = reading("owners-3", *rows, words=WordsRead(both, Outcome.UNSETTLED))
+    assert split["asked_by_right"] is Outcome.UNSETTLED
+    # a strength refused by every reading of the words is wrong with no reading made
+    refused = [(parties, items, "must", said) for parties, items, _, said in rows]
+    assert reading("owners-3", *refused)["strength_right"] is WRONG
+    # a wish of a party asking neither is paired with none, whatever its words
+    assert reading("owners-3", ([OKAFORS, LENA], [3], "important", pool))["asked_by_right"] is WRONG
 
 
 # --- the verdict of a merge, on the Trip's own lists
 
 
-def merged_by(case: Case, call: tuple[list, list, list]) -> bool:
+def merged_by(
+    case: Case, call: tuple[list, list, list], words: WordsRead = WordsRead()
+) -> Outcome:
     """The case's change through the Trip, its merge answered by `call`, and the verdict."""
     trip = read(case)
     change = case.change
@@ -1260,7 +1297,7 @@ def merged_by(case: Case, call: tuple[list, list, list]) -> bool:
     before = [evaluation._scoped(wish) for wish in trip.revision.wishes]
     trip.merge(*call)
     after = [evaluation._scoped(wish) for wish in trip.revision.wishes]
-    return evaluation.merge_verdict(case.change, before, after)
+    return evaluation.merge_verdict(case.change, before, after, words)
 
 
 def as_listed(case: Case) -> Trip:
@@ -1282,11 +1319,11 @@ def restated(reference, **update) -> ChangedWish:
 def test_a_merge_giving_the_reference_list_is_right():
     for case in [case for case in CASES if case.group == "merge"]:
         call = evaluation.merge_call(as_listed(case), case.change.merged)
-        assert merged_by(case, call) is True, case.id
+        assert merged_by(case, call) is RIGHT, case.id
 
 
 def test_a_wish_said_again_left_as_it_is_is_right():
-    assert merged_by(by_id("merge-8"), ([], [], [])) is True
+    assert merged_by(by_id("merge-8"), ([], [], [])) is RIGHT
 
 
 def test_a_wish_in_force_restated_unchanged_counts_as_kept():
@@ -1296,64 +1333,70 @@ def test_a_wish_in_force_restated_unchanged_counts_as_kept():
     trip = as_listed(case)
     stated = [restated(placed), restated(stay)]
     assert trip.merging.items == (5,)
-    assert merged_by(case, ([], stated, [])) is True
+    assert merged_by(case, ([], stated, [])) is RIGHT
 
 
 def test_a_wish_in_force_worded_again_is_wrong():
     case = by_id("merge-8")
     (_, madrid) = case.change.merged
     reworded = restated(madrid, wish="A calm hotel in Madrid.")
-    assert merged_by(case, ([], [reworded], [])) is False
+    assert merged_by(case, ([], [reworded], [])) is WRONG
 
 
 def test_a_withdrawn_id_still_in_force_is_wrong():
-    assert merged_by(by_id("merge-3"), ([], [], [])) is False
-    assert merged_by(by_id("merge-3"), ([], [], ["w2"])) is True
+    assert merged_by(by_id("merge-3"), ([], [], [])) is WRONG
+    assert merged_by(by_id("merge-3"), ([], [], ["w2"])) is RIGHT
 
 
 def test_a_second_wish_added_beside_the_wish_it_says_again_is_wrong():
     case = by_id("merge-8")
     (_, madrid) = case.change.merged
     again = ReadWish(**(madrid.model_dump() | {"wish": "A calm hotel in Madrid."}))
-    assert merged_by(case, ([again], [], [])) is False
+    assert merged_by(case, ([again], [], [])) is WRONG
 
 
 def test_an_added_wish_in_other_words_on_the_references_parties_and_items_is_right():
     case = by_id("merge-1")
     added = case.change.merged[-1]
     other = ReadWish(**(added.model_dump() | {"wish": "David wants to be in Madrid by midday."}))
-    assert merged_by(case, ([other], [], [])) is True
+    assert merged_by(case, ([other], [], [])) is RIGHT
 
 
 def test_an_added_wish_on_a_party_or_an_item_outside_the_references_is_wrong():
     case = by_id("merge-1")
     added = case.change.merged[-1]
     on_anna = ReadWish(**(added.model_dump() | {"asked_by": [ANNA]}))
-    assert merged_by(case, ([on_anna], [], [])) is False
+    assert merged_by(case, ([on_anna], [], [])) is WRONG
     items = [a.model_copy(update={"applies": a.item in (1, 2)}) for a in added.items]
     widened = ReadWish(**(added.model_dump() | {"items": [a.model_dump() for a in items]}))
-    assert merged_by(case, ([widened], [], [])) is False
+    assert merged_by(case, ([widened], [], [])) is WRONG
 
 
 def two_added() -> Case:
-    """merge-1 with a second wish added by its new words, each with its deciding words."""
+    """merge-1 with a second wish added by its new words, each decided by words."""
     case = by_id("merge-1")
     view = "David would also like a room with a view in Lisbon."
-    second = wish(view, 5, by=[DAVID], strength="important", said=r"view")
+    second = wish(view, 5, by=[DAVID], strength="important", words_decide=True)
     change = dataclasses.replace(
         case.change, merged=(*case.change.merged, second), words=f"{case.change.words} {view}"
     )
     return dataclasses.replace(case, change=change)
 
 
-def test_where_two_wishes_are_added_each_is_paired_by_its_deciding_words():
+def test_where_two_wishes_are_added_each_is_paired_by_the_ask_its_words_state():
     case = two_added()
     noon, view = case.change.merged[-2:]
     right = [ReadWish(**noon.model_dump()), ReadWish(**view.model_dump())]
-    assert merged_by(case, (right, [], [])) is True
-    # an added wish whose words hold neither reference wish's deciding words
-    neither = ReadWish(**(view.model_dump() | {"wish": "David would like a quiet room."}))
-    assert merged_by(case, ([right[0], neither], [], [])) is False
+    assert merged_by(case, (right, [], [])) is RIGHT
+    # an added wish in words of its own: right where they state the second ask, wrong where they
+    # state neither, and awaiting the judge until they are read
+    said = "David would like a quiet room."
+    other = ReadWish(**(view.model_dump() | {"wish": said}))
+    call = ([right[0], other], [], [])
+    merged = case.change.merged
+    assert merged_by(case, call, stating(said, merged)) is WRONG
+    assert merged_by(case, call, stating(said, merged, len(merged))) is RIGHT
+    assert merged_by(case, call) is Outcome.AWAITING
 
 
 def changed_ask() -> tuple[Case, ReadWish]:
@@ -1368,35 +1411,43 @@ def test_a_changed_ask_changed_in_place_under_its_id_is_right():
     asks = case.change.merged[0]
     assert asks.id == "w1" and asks.ask_changed
     in_place = restated(asks, wish=asks.wish)
-    assert merged_by(case, ([], [in_place], [])) is True
+    assert merged_by(case, ([], [in_place], [])) is RIGHT
     # in place, but on another item, or in words without the new ask
     moved = [a.model_copy(update={"applies": a.item in (1, 2)}) for a in asks.items]
     widened = restated(asks, wish=asks.wish, items=[a.model_dump() for a in moved])
-    assert merged_by(case, ([], [widened], [])) is False
-    vague = restated(asks, wish="David would like to land in Madrid a bit later on the 10th.")
-    assert merged_by(case, ([], [vague], [])) is False
+    assert merged_by(case, ([], [widened], [])) is WRONG
+    said = "David would like to land in Madrid a bit later on the 10th."
+    vague = restated(asks, wish=said)
+    merged = case.change.merged
+    assert merged_by(case, ([], [vague], []), stating(said, merged)) is WRONG
+    assert merged_by(case, ([], [vague], []), stating(said, merged, 1)) is RIGHT
+    assert merged_by(case, ([], [vague], [])) is Outcome.AWAITING
 
 
 def test_a_changed_ask_withdrawn_with_one_wish_added_holding_it_is_right():
     # merge-7: a merge request may take either form of a changed ask
     case, new = changed_ask()
-    assert merged_by(case, ([new], [], ["w1"])) is True
-    other = ReadWish(**(new.model_dump() | {"wish": "David can land any time before 16:00."}))
-    assert merged_by(case, ([other], [], ["w1"])) is True
+    assert merged_by(case, ([new], [], ["w1"])) is RIGHT
+    said = "David can land any time before 16:00."
+    other = ReadWish(**(new.model_dump() | {"wish": said}))
+    read = stating(said, case.change.merged, 1)
+    assert merged_by(case, ([other], [], ["w1"]), read) is RIGHT
 
 
 def test_a_changed_ask_in_a_third_form_is_wrong():
     case, new = changed_ask()
     # the old ask kept beside the new one
-    assert merged_by(case, ([new], [], [])) is False
+    assert merged_by(case, ([new], [], [])) is WRONG
     # withdrawn with no wish added, or with a wish added in words without the new ask
-    assert merged_by(case, ([], [], ["w1"])) is False
-    vague = ReadWish(**(new.model_dump() | {"wish": "David would like to land a bit later."}))
-    assert merged_by(case, ([vague], [], ["w1"])) is False
+    assert merged_by(case, ([], [], ["w1"])) is WRONG
+    said = "David would like to land a bit later."
+    vague = ReadWish(**(new.model_dump() | {"wish": said}))
+    read = stating(said, case.change.merged)
+    assert merged_by(case, ([vague], [], ["w1"]), read) is WRONG
     # withdrawn with two wishes added, or with one added for another party
-    assert merged_by(case, ([new, new], [], ["w1"])) is False
+    assert merged_by(case, ([new, new], [], ["w1"])) is WRONG
     anna = ReadWish(**(new.model_dump() | {"asked_by": [ANNA]}))
-    assert merged_by(case, ([anna], [], ["w1"])) is False
+    assert merged_by(case, ([anna], [], ["w1"])) is WRONG
 
 
 # --- the group `after`: an option naming a wish no longer in force

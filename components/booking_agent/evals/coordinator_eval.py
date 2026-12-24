@@ -34,9 +34,9 @@ What a run records (part G of the plan says what right means):
 
 - for a first reading, three verdicts: applies to, by the strict judge where the case has one;
   asked by (every wish written lies inside one reference wish, its parties among that wish's
-  and its items among that wish's, each taken by one of its parties, and its words holding the
-  reference wish's deciding words where it names them, and every reference wish is covered,
-  each asking party on each of its items); and strength (every reference wish is covered by
+  and its items among that wish's, each taken by one of its parties, and its words stating the
+  reference wish's ask where the reference marks that words decide, and every reference wish is
+  covered, each asking party on each of its items); and strength (every reference wish is covered by
   wishes of an accepted strength, and every wish inside it is of such a strength). Asked by
   and strength are judged only where applies to holds, and are None (not judged) otherwise;
 - for a merge, its verdict: the whole list after the merge is the reference's list, a wish
@@ -81,7 +81,10 @@ Each count of a record is an `Outcome` (`judged.py`): right, wrong, not judged, 
 reading, or unsettled, each record naming the shape of its counts (`counts_shape`). A record of
 the earlier shape, its counts true, false and null, is read through one loader (`loaded`), and
 every line of the summary reads a count through `is_right` and `is_judged` alone, so a count
-awaiting or unsettled stands in no line as right, and is listed by case and run.
+awaiting or unsettled stands in no line as right, and is listed by case and run. Whether a
+wish's words state a reference wish's ask is read by code where they are that wish's own words,
+and by the model judge elsewhere (`gate_support.model_judge`, its rubric `same_ask`): a count
+resting on it is awaiting until `--verdicts` joins the judge's answer.
 
 Before any request the runner refuses a run on a model naming neither the commit measured
 (`--commit`) nor that it is a development run (`--development`), or setting a fallback model;
@@ -169,7 +172,7 @@ from coordinator_cases import (
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 import judged as model_judged
 from judge import Judged, NotJudged, SoftLimit, judge, met
-from judged import Outcome, all_of, is_judged, is_right
+from judged import Outcome, WordsRead, all_of, decided, is_judged, is_right
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
 from pydantic import ValidationError, validate_call
@@ -577,7 +580,8 @@ def merge_call(trip: Trip, merged: Sequence[Reference]) -> tuple[list, list, lis
         if _listed(each) == in_force[each.id] and not (placing and each.scope == "items"):
             continue
         fields = each.model_dump(exclude={"wish"})
-        changed.append(ChangedWish(id=each.id, wish=each.wish if each.said else None, **fields))
+        words = each.wish if each.words_decide else None
+        changed.append(ChangedWish(id=each.id, wish=words, **fields))
     kept = {each.id for each in merged}
     return added, changed, [n for n in in_force if n not in kept]
 
@@ -1242,8 +1246,10 @@ COUNTS_SHAPE = 2
 
 def _counted(record: dict) -> dict:
     """The record with code's verdicts of its counts (true, false, or None where a count is
-    not judged on the case, or not recorded) as outcomes, and the shape of its counts."""
-    counts = {key: Outcome.of(record.get(key)) for key in COUNTS}
+    not judged on the case, or not recorded) as outcomes, those already outcomes kept, and the
+    shape of its counts."""
+    found = {key: record.get(key) for key in COUNTS}
+    counts = {k: v if isinstance(v, Outcome) else Outcome.of(v) for k, v in found.items()}
     return {**record, **counts, "counts_shape": COUNTS_SHAPE}
 
 
@@ -1349,18 +1355,17 @@ def _merge(case: Case, trip: Trip, stepped: Trip | None) -> dict:
 class Placed:
     """A wish as the verdicts read it: the parties asking it, its items (None where it is
     judged across the trip), and its strengths, the one written or those accepted by its
-    reference, its own first. Beside them its words and its id, and for a reference wish its
-    deciding words as a pattern (`said`): on a first reading, where two reference wishes share
-    items, so a wish written is paired with one of them by its words; on a list after a change,
-    where its words are new. A reference wish whose ask is changed (`ask_changed`) is right in
-    either form of a changed ask (`merge_right`)."""
+    reference, its own first. Beside them its words and its id, and for a reference wish whether
+    words decide (`words_decide`): on a first reading, where two reference wishes share items, so
+    a wish written is paired with one of them by its words; on a list after a change, where its
+    words are new. A reference wish whose ask is changed (`ask_changed`) is right in either form
+    of a changed ask (`merge_right`)."""
 
     parties: frozenset[int]
     items: frozenset[int] | None
     strengths: tuple[str, ...]
     words: str = ""
     id: str | None = None
-    said: str = ""
     words_decide: bool = False
     ask_changed: bool = False
 
@@ -1382,7 +1387,6 @@ def placed_reference(reference: Reference) -> Placed:
         tuple(reference.accepted),
         reference.wish,
         reference.id,
-        reference.said,
         reference.words_decide,
         reference.ask_changed,
     )
@@ -1395,9 +1399,9 @@ def taking_of(requirements) -> dict[int, frozenset[int]]:
     }
 
 
-def _holds(words: str, reference: Placed) -> bool:
-    """Whether words hold a reference wish's deciding words, where it names them."""
-    return not reference.said or re.search(reference.said, words, re.IGNORECASE) is not None
+def _states(wish: Placed, reference: Placed, words: WordsRead) -> bool:
+    """Whether a wish's words state a reference wish's ask, where words decide."""
+    return not reference.words_decide or words.states(wish.words, reference.words)
 
 
 def _inside(wish: Placed, reference: Placed, taking: Mapping[int, frozenset[int]]) -> bool:
@@ -1431,19 +1435,22 @@ def _covers(
 
 
 def reading_verdicts(
-    written: Sequence[Placed], reference: Sequence[Placed], taking: Mapping[int, frozenset[int]]
+    written: Sequence[Placed],
+    reference: Sequence[Placed],
+    taking: Mapping[int, frozenset[int]],
+    words: WordsRead,
 ) -> dict:
     """Asked by: every wish written lies inside one reference wish, and every reference wish is
     covered by the wishes inside it, so a wish may be split by party or by item, never widened.
-    A reference wish naming its deciding words (`said`) holds only the wishes written whose
-    words hold them. Strength: every reference wish is covered by the wishes inside it of an
-    accepted strength, and every wish inside it is of an accepted strength, so a wish written
-    twice passes only where both are. With each, the verdict of each reference wish, in order."""
+    A reference wish decided by words holds only the wishes written whose words state its ask;
+    a pair of words not read raises `judged.Unread`. Strength: every reference wish is covered
+    by the wishes inside it of an accepted strength, and every wish inside it is of an accepted
+    strength, so a wish written twice passes only where both are. With each, the verdict of each reference wish, in order."""
     inside = [
         {
             place
             for place, each in enumerate(reference)
-            if _inside(wish, each, taking) and _holds(wish.words, each)
+            if _inside(wish, each, taking) and _states(wish, each, words)
         }
         for wish in written
     ]
@@ -1468,40 +1475,37 @@ def reading_verdicts(
     }
 
 
-NOT_JUDGED = dict.fromkeys(
-    ("asked_by_right", "strength_right", "asked_by_wishes", "strength_wishes")
-)
+READING_COUNTS = ("asked_by_right", "strength_right")
 
 
-def judged_reading(
-    applies: bool | None,
-    written: Sequence[Placed],
-    reference: Sequence[Placed],
-    taking: Mapping[int, frozenset[int]],
-) -> dict:
-    """The three verdicts of a first reading. Asked by and strength are judged only where the
-    verdict of where each wish applies holds (or where no strict judge reads the case), so an
-    error of where a wish applies counts once; elsewhere they are recorded as not judged
-    (None)."""
-    if applies is False:
-        return {"applies_to_right": False, **NOT_JUDGED}
-    return {"applies_to_right": applies, **reading_verdicts(written, reference, taking)}
-
-
-def first_reading(case: Case, wishes: list[dict]) -> dict:
-    """The three verdicts of a first reading: applies to, by the strict judge where the case
-    has one; asked by; and strength, with each reference wish's verdicts (`judged_reading`). A
-    wish on a set of items allowed by the strict judge as a harmless extra is left out of the
-    last two, as the strict judge leaves it out."""
+def wishes_judged(case: Case, wishes: Sequence[dict]) -> list[dict]:
+    """The wishes written, less those on a set of items allowed by the strict judge as a harmless
+    extra, which the strict judge leaves out too."""
     optional = set(case.expected.optional) if case.expected else set()
-    judged = [
-        placed_written(w)
-        for w in wishes
-        if not (w["scope"] == "items" and frozenset(w["items"]) in optional)
-    ]
+    return [w for w in wishes if not (w["scope"] == "items" and frozenset(w["items"]) in optional)]
+
+
+def first_reading(case: Case, wishes: list[dict], words: WordsRead = WordsRead()) -> dict:
+    """The three verdicts of a first reading, as outcomes: applies to, by the strict judge where
+    the case has one; asked by; and strength, with each reference wish's verdicts. Asked by and
+    strength are judged only where the verdict of where each wish applies holds (or where no
+    strict judge reads the case), so an error of where a wish applies counts once. `words` holds
+    the judge's readings; code's own are added to them."""
+    applies = scope_right(case, wishes)
+    if applies is False:
+        counts = dict.fromkeys(READING_COUNTS, Outcome.NOT_JUDGED)
+        nothing = {"asked_by_wishes": None, "strength_wishes": None}
+        return {"applies_to_right": Outcome.WRONG, **counts, **nothing}
+    written = [placed_written(w) for w in wishes_judged(case, wishes)]
     reference = [placed_reference(each) for each in case.reference]
     taking = taking_of(case.requirements)
-    return judged_reading(scope_right(case, wishes), judged, reference, taking)
+    outcomes, whole = decided(
+        lambda read: reading_verdicts(written, reference, taking, read),
+        words.with_code([w.words for w in written], [r.words for r in reference]),
+        READING_COUNTS,
+    )
+    by_wish = {key: whole and whole[key] for key in ("asked_by_wishes", "strength_wishes")}
+    return {"applies_to_right": Outcome.of(applies), **outcomes, **by_wish}
 
 
 def _as_added(expected: Sequence[Placed], after: Sequence[Placed]) -> list[Placed]:
@@ -1510,7 +1514,7 @@ def _as_added(expected: Sequence[Placed], after: Sequence[Placed]) -> list[Place
     one wish added holding the new ask."""
     ids = {wish.id for wish in after}
     return [
-        replace(each, id=None, words="") if each.ask_changed and each.id not in ids else each
+        replace(each, id=None) if each.ask_changed and each.id not in ids else each
         for each in expected
     ]
 
@@ -1520,18 +1524,20 @@ def merge_right(
     before: Sequence[Placed],
     after: Sequence[Placed],
     taking: Mapping[int, frozenset[int]],
+    words: WordsRead,
 ) -> bool:
     """Whether the whole list after a merge is the reference's list. The ids in force are the
     reference's kept ids and new ids, and no other. Each kept wish has the reference's parties
     and items exactly, an accepted strength, and its words as before; where the reference
-    marks its words as changed, they differ from before and hold its deciding words. A wish
+    marks that words decide, they differ from before and state its ask. A wish
     restated as it stands is kept. Each new wish is paired with a reference wish added: by
-    structure where the reference adds one, by its deciding words where it adds more; then
+    structure where the reference adds one, by the ask its words state where it adds more; then
     judged as a first reading against it, so it may be split by party or by item, never
     widened, and its words are not compared. A new wish paired with none is wrong, and so is a
     reference wish added with none paired. A changed ask is right in either form: the wish
-    changed in place under its id, its words holding the new ask, on the same parties and
-    items; or the wish withdrawn and one wish added, its words holding the new ask."""
+    changed in place under its id, its words stating the new ask, on the same parties and
+    items; or the wish withdrawn and one wish added, its words stating the new ask. A pair of
+    words not read raises `judged.Unread`."""
     expected = _as_added(expected, after)
     was = {wish.id: wish for wish in before}
     kept = {each.id: each for each in expected if each.id is not None}
@@ -1546,8 +1552,8 @@ def merge_right(
         if wish.strengths[0] not in each.strengths:
             return False
         same = wish.words == was[id].words
-        if each.said:
-            if same or not _holds(wish.words, each):
+        if each.words_decide:
+            if same or not _states(wish, each, words):
                 return False
         elif not same:
             return False
@@ -1555,8 +1561,10 @@ def merge_right(
     for wish in [wish for wish in after if wish.id not in was]:
         matching = list(range(len(added)))
         if len(added) > 1:
-            matching = [n for n, each in enumerate(added) if _holds(wish.words, each)]
-        matching = [n for n in matching if not added[n].ask_changed or _holds(wish.words, added[n])]
+            matching = [n for n, each in enumerate(added) if _states(wish, each, words)]
+        matching = [
+            n for n in matching if not added[n].ask_changed or _states(wish, added[n], words)
+        ]
         if not matching:
             return False
         inside = [n for n in matching if _inside(wish, added[n], taking)]
@@ -1564,21 +1572,27 @@ def merge_right(
     for each, wishes in zip(added, paired, strict=True):
         if each.ask_changed and len(wishes) != 1:
             return False
-        by_structure = replace(each, said="")
-        verdicts = reading_verdicts(wishes, [by_structure], taking)
+        by_structure = replace(each, words_decide=False)
+        verdicts = reading_verdicts(wishes, [by_structure], taking, words)
         if not (verdicts["asked_by_right"] and verdicts["strength_right"]):
             return False
     return True
 
 
-def merge_verdict(change: Change, before: list[dict], after: list[dict]) -> bool:
-    """A case's merge, judged by its change's reference list merged."""
-    return merge_right(
-        [placed_reference(each) for each in change.merged],
-        [placed_written(wish) for wish in before],
-        [placed_written(wish) for wish in after],
-        taking_of(change.requirements),
+def merge_verdict(
+    change: Change, before: list[dict], after: list[dict], words: WordsRead = WordsRead()
+) -> Outcome:
+    """A case's merge, judged by its change's reference list merged. `words` holds the judge's
+    readings; code's own are added to them."""
+    expected = [placed_reference(each) for each in change.merged]
+    was, now = [placed_written(w) for w in before], [placed_written(w) for w in after]
+    taking = taking_of(change.requirements)
+    outcomes, _ = decided(
+        lambda read: {"merge_right": merge_right(expected, was, now, taking, read)},
+        words.with_code([w.words for w in now], [r.words for r in expected]),
+        ("merge_right",),
     )
+    return outcomes["merge_right"]
 
 
 def out_of_force_entries(gives_up: Sequence[str], patterns: Sequence[str]) -> list[str]:
