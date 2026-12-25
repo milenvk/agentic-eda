@@ -1,7 +1,7 @@
 """The chat page's script, run in V8 (`mini-racer`) on a stand-in for the browser (`dom.js`).
 
 The script is the one served: the text between the page's `<script>` tags, with its tables of
-markers and sources filled in. It runs whole, so it opens a socket on the stand-in, and a frame
+markers and marks filled in. It runs whole, so it opens a socket on the stand-in, and a frame
 reaches it through that socket's `onmessage`, as in a browser. The test stands in for the
 server and the clock: it opens and closes the socket, answers each fetch, lets time pass, and
 types in the page's box.

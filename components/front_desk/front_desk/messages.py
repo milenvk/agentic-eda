@@ -43,7 +43,7 @@ from pydantic import (
     model_validator,
 )
 
-from travel_agency.events.customer import Desk, RequestSent, Source
+from travel_agency.events.customer import Desk, RequestSent, Source, WishShown
 from travel_agency.reference import proposal_reference, trip_reference
 
 from .causes import SentBack
@@ -88,14 +88,12 @@ def placed(row: dict) -> Placement:
 # own and ends a pending selection held over (`turns.stage`).
 CUSTOMER_FACING = frozenset(kind for kind in Kind.__args__ if PLACEMENTS[kind].faces_customer)
 
-# Code's label for each source of a quoted part, in a record's whole text, read by the model in
-# the history.
-LABELS = {
-    "booking_desk": "From the booking desk",
-    "destination_desk": "From the destination desk",
-    "support_desk": "From the support desk",
-    "request": "Name",
-}
+# How a quoted part stands in a record's whole text, read by the model in the history: a party's
+# name after code's label, a wish not met after code's mark, and any other text of a desk in
+# quotation marks. The desk itself is named once, by a line of code's above its texts
+# (`notifications.Told.from_desk`).
+NAME = "Name"
+WISH_MARKS: dict[WishShown, str] = {"not_met": "\N{CROSS MARK}"}
 
 
 class Part(BaseModel):
@@ -108,11 +106,17 @@ class Part(BaseModel):
         default=None,
         description="The desk of the fact holding the text, or the request; None for code's own.",
     )
+    wish: WishShown | None = Field(
+        default=None,
+        description="What the part says of a wish: not met. None for a part of no such wish.",
+    )
 
     @model_validator(mode="after")
     def _a_quoted_part_holds_one_line(self):
         if self.quoted_from is not None and len(self.text.splitlines()) > 1:
             raise ValueError("a quoted part holds one line")
+        if self.wish is not None and self.quoted_from in (None, "request"):
+            raise ValueError("a wish not met is quoted from a desk")
         return self
 
 
@@ -132,12 +136,19 @@ class SentRequest(BaseModel):
 
 
 def joined(parts: list[Part]) -> str:
-    """A record's whole text: its parts one under the other, each quoted part on its own line
-    after code's label for its source."""
-    return "\n".join(
-        part.text if part.quoted_from is None else f"{LABELS[part.quoted_from]}: {part.text}"
-        for part in parts
-    )
+    """A record's whole text: its parts one under the other, each quoted part on its own line, in
+    a form no line of code's has (`NAME`, `WISH_MARKS`)."""
+    return "\n".join(map(_as_text, parts))
+
+
+def _as_text(part: Part) -> str:
+    if part.quoted_from is None:
+        return part.text
+    if part.quoted_from == "request":
+        return f"{NAME}: {part.text}"
+    if part.wish is not None:
+        return f"  {WISH_MARKS[part.wish]} {part.text}"
+    return f'  "{part.text}"'
 
 
 # The class of a tool, by the agent's two lists: its answers kept, or a read, never kept.

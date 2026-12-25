@@ -6,16 +6,17 @@ by its `seq`, and both the first load of the stored entries and every frame of t
 through it. A message sent from the page shows at once, with no `seq` yet, after every entry
 shown so far, until the stored entries are loaded again.
 
-Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each kind shown by
-the channel): the customer's words, the front desk's words, or a record. An entry of any other
-kind is logged to the browser's console, by its kind, and not shown. Each part of a record is
-an element of its own, and a quoted part stands in a `blockquote` marked by its `quoted_from`,
-under the page's label for its source (`SOURCES`): a desk, or the request, for a party's name in
-the record of what was sent, shown as every record is. Under the front desk's words, each `sent`
-item gets one marker, worded from the page's table by the item's `desk` and `request`, with its
-`reference` (`MARKERS`). The channel refuses a frame holding a desk, a request or a source of
-no row in these tables, so the page holds no default. The script reads fields and tests no
-text, and sets every text as text, never as HTML.
+Each entry's element is chosen from its `kind` alone (`ELEMENTS`, one for each kind shown by the
+channel): the customer's words, the front desk's words, or a record. An entry of any other kind is
+logged to the browser's console, by its kind, and not shown. Each part of a record is an element
+of its own, and a quoted part stands in a `blockquote` marked by its `quoted_from`: a desk's text
+in quotation marks, a wish not met (`wish`) after the page's mark for it (`WISH_MARKS`), and a
+party's name in the record of what was sent under the page's label (`NAMED`). A desk is named by a
+line of the record's own, above its texts. Under the front desk's words, each `sent` item gets one
+marker, worded from the page's table by the item's `desk` and `request`, with its `reference`
+(`MARKERS`). The channel refuses a frame holding a desk, a request, a source or a mark outside the
+contracts, so the page holds no default. The script reads fields and tests no text, and sets every
+text as text, never as HTML.
 
 The socket opens first, and the stored entries are loaded once it is open, so no entry falls
 between the two. When the socket closes, the page loads the entries: a 404 means the account
@@ -26,13 +27,10 @@ box, under a status line.
 
 import json
 
-# The page's label for each source of a quoted part.
-SOURCES = {
-    "booking_desk": "From the booking desk",
-    "destination_desk": "From the destination desk",
-    "support_desk": "From the support desk",
-    "request": "As named in the request",
-}
+# The page's label of a party's name quoted from the request, and its mark of a wish by what the
+# part says of it.
+NAMED = "As named in the request"
+WISH_MARKS = {"not_met": "\N{CROSS MARK}"}
 
 # The marker of each request sent, by its desk and its request: its words, and the words joining
 # the item's reference to them where the item holds one.
@@ -78,6 +76,9 @@ PAGE = """<!DOCTYPE html>
   li.record { border: 1px solid #d1d5db; margin-right: 4rem; font-size: 0.95rem; }
   p.marker { margin-top: 0.4rem; font-size: 0.85rem; color: #047857; }
   blockquote.quoted { margin: 0.3rem 0 0.3rem 1rem; padding-left: 0.5rem; border-left: 3px solid #9ca3af; }
+  blockquote.wish { display: flex; gap: 0.4rem; }
+  blockquote.said p.words::before { content: open-quote; }
+  blockquote.said p.words::after { content: close-quote; }
   cite.source { display: block; font-size: 0.8rem; color: #6b7280; }
   form { display: flex; gap: 0.5rem; }
   input { flex: 1; padding: 0.5rem; }
@@ -97,7 +98,8 @@ const list = document.getElementById("messages");
 const typing = document.getElementById("typing");
 const notice = document.getElementById("status");
 const MARKERS = __MARKERS__;
-const SOURCES = __SOURCES__;
+const NAMED = __NAMED__;
+const WISH_MARKS = __WISH_MARKS__;
 let socket;
 document.getElementById("account").textContent = account;
 
@@ -113,11 +115,17 @@ function marker(sent) {
   return sent.reference ? `${row.words}${row.before_reference}${sent.reference}` : row.words;
 }
 
+function formOf(part) {
+  if (part.wish) return "wish";
+  return part.quoted_from === "request" ? "named" : "said";
+}
+
 function partOf(part) {
   if (!part.quoted_from) return element("p", "own", part.text);
-  const quoted = element("blockquote", "quoted", "");
+  const quoted = element("blockquote", `quoted ${formOf(part)}`, "");
   quoted.dataset.quotedFrom = part.quoted_from;
-  quoted.appendChild(element("cite", "source", SOURCES[part.quoted_from]));
+  if (part.wish) quoted.appendChild(element("span", "mark", WISH_MARKS[part.wish]));
+  if (part.quoted_from === "request") quoted.appendChild(element("cite", "source", NAMED));
   quoted.appendChild(element("p", "words", part.text));
   return quoted;
 }
@@ -206,4 +214,4 @@ start();
 </script>
 </body>
 </html>
-""".replace("__MARKERS__", json.dumps(MARKERS)).replace("__SOURCES__", json.dumps(SOURCES))
+""".replace("__MARKERS__", json.dumps(MARKERS)).replace("__NAMED__", json.dumps(NAMED)).replace("__WISH_MARKS__", json.dumps(WISH_MARKS))

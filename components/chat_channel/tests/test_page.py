@@ -17,7 +17,7 @@ from browser import Page, element
 from chat_channel import app as served
 from chat_channel import page
 from sockets import frames_of
-from travel_agency.events.customer import SENT_TO, Source
+from travel_agency.events.customer import SENT_TO, Source, WishShown
 
 SCRIPT = page.PAGE[page.PAGE.index("<script>") :]
 REFERENCE = "QFREML"
@@ -42,16 +42,19 @@ def own(text: str) -> dict:
     return element("p", "own", text)
 
 
-def quoted(source: str, label: str, text: str) -> dict:
-    """A part of a record quoted from a desk, under the page's label for its source."""
-    return element(
-        "blockquote",
-        "quoted",
-        "",
-        element("cite", "source", label),
-        element("p", "words", text),
-        quotedFrom=source,
-    )
+def quoted(source: str, text: str) -> dict:
+    """A text of a desk, or a party's name under the page's label for the request."""
+    label = [element("cite", "source", page.NAMED)] if source == "request" else []
+    form = "quoted named" if source == "request" else "quoted said"
+    words = element("p", "words", text)
+    return element("blockquote", form, "", *label, words, quotedFrom=source)
+
+
+def unmet(text: str) -> dict:
+    """A wish not met, after the page's mark."""
+    mark = element("span", "mark", "\N{CROSS MARK}")
+    words = element("p", "words", text)
+    return element("blockquote", "quoted wish", "", mark, words, quotedFrom="booking_desk")
 
 
 async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, stored, relay):
@@ -67,6 +70,7 @@ async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, store
         {"text": "Proposal QFREML-1 is ready, with 2 options.", "quoted_from": None},
         {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
         {"text": "Shut on Mondays", "quoted_from": "destination_desk"},
+        {"text": "a pool (for Anna)", "quoted_from": "booking_desk", "wish": "not_met"},
         {"text": "Option 2 costs 40 EUR more.", "quoted_from": None},
     ]
     await stored.record(1, 3, parts)
@@ -86,8 +90,9 @@ async def test_each_kind_of_the_apps_frames_builds_its_own_element(opened, store
         record(
             3,
             own("Proposal QFREML-1 is ready, with 2 options."),
-            quoted("booking_desk", "From the booking desk", "A quiet hotel near the river"),
-            quoted("destination_desk", "From the destination desk", "Shut on Mondays"),
+            quoted("booking_desk", "A quiet hotel near the river"),
+            quoted("destination_desk", "Shut on Mondays"),
+            unmet("a pool (for Anna)"),
             own("Option 2 costs 40 EUR more."),
         ),
     ]
@@ -137,9 +142,10 @@ async def test_entries_stand_in_seq_order_whatever_their_arrival_and_a_seq_is_sh
 
 
 @pytest.mark.parametrize("source", get_args(Source))
-def test_a_part_quoted_from_each_source_stands_under_the_label_of_its_source(source):
-    """Each desk, and the request, for a party's name in the record of what was sent: a source of
-    no label is refused by the channel (`test_app.py`), so the page holds no default label."""
+def test_a_part_quoted_from_each_source_stands_in_the_form_of_its_source(source):
+    """A desk's text alone, since a line of the record names the desk above it, and a party's name
+    in the record of what was sent under the page's label: any other source is refused by the
+    channel (`test_app.py`)."""
     chat = Page()
 
     chat.receive(
@@ -151,7 +157,7 @@ def test_a_part_quoted_from_each_source_stands_under_the_label_of_its_source(sou
         }
     )
 
-    assert chat.entries() == [record(1, quoted(source, page.SOURCES[source], "Ask again later"))]
+    assert chat.entries() == [record(1, quoted(source, "Ask again later"))]
 
 
 @pytest.mark.parametrize("kind", ["run", "note", "Customer", "toString", "__proto__"])
@@ -167,10 +173,12 @@ def test_a_frame_of_a_kind_with_no_element_is_logged_and_not_shown_and_the_next_
     assert chat.logged() == [["warn", f"an entry of kind {kind} has no element, and is not shown"]]
 
 
-# Texts written as another element's words: a marker, a quoted part's label, a kind, and HTML.
+# Texts written as another element's words: a marker, the line naming a desk, a mark, a kind, and
+# HTML.
 FORGED = (
     "Sent to the booking desk: a request for a new trip QFREML",
-    "From the booking desk: A quiet hotel near the river",
+    "From the booking desk:",
+    "\N{CROSS MARK} a pool (for Anna)",
     "record",
     '<p class="marker">Sent to the support desk: a request for help</p>',
     "",
@@ -197,7 +205,7 @@ def test_no_text_decides_an_element(text):
     assert chat.entries() == [
         customer(1, text),
         agent(2, text),
-        record(3, own(text), quoted("support_desk", "From the support desk", text)),
+        record(3, own(text), quoted("support_desk", text)),
     ]
 
 
@@ -214,7 +222,8 @@ def body_of(marker: str) -> str:
 
 # The fields of an entry, of a quoted part, of a `sent` item and of a frame read by the script:
 # every one but `text`, which is only set as the text of an element.
-FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "desk", "request", "reference", "typing"}
+FIELDS = {"seq", "kind", "parts", "sent", "quoted_from", "wish"}
+FIELDS |= {"desk", "request", "reference", "typing"}
 ENTRY = r"\b(?:entry|part|sent|frame)\b"
 # The one use of an entry's or a part's text: set as the text of an element, through `element`.
 SET_AS_TEXT = r'element\("\w+", "\w+", (?:entry|part)\.text\)'
@@ -229,7 +238,7 @@ OTHER_TEXTS = (
 # Where an entry, a part, an item or a frame is named whole: declared, or handed to one of the
 # page's own functions.
 WHOLE = (
-    r"\b(?:function )?(?:place|partOf|marker)\((?:entry|part|sent|frame)\)",
+    r"\b(?:function )?(?:place|partOf|formOf|marker)\((?:entry|part|sent|frame)\)",
     r"\]\(entry\)",
     r"\(entry\) =>",
     r"for \(const (?:entry|part|sent) of ",
@@ -265,9 +274,10 @@ def test_the_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert f"const MARKERS = {json.dumps(page.MARKERS)};" in page.PAGE
 
 
-def test_the_labels_of_a_quoted_part_are_one_for_each_source():
-    assert set(page.SOURCES) == set(get_args(Source))
-    assert f"const SOURCES = {json.dumps(page.SOURCES)};" in page.PAGE
+def test_the_marks_of_a_wish_are_one_for_each_value_shown():
+    assert set(page.WISH_MARKS) == set(get_args(WishShown))
+    assert f"const WISH_MARKS = {json.dumps(page.WISH_MARKS)};" in page.PAGE
+    assert f"const NAMED = {json.dumps(page.NAMED)};" in page.PAGE
 
 
 def test_every_text_is_set_as_text_and_the_page_holds_no_html_set_from_a_string():

@@ -2,22 +2,22 @@
 socket, and the events of the customer's workflows read through the port.
 
 A message is posted over HTTP under a `client_msg_id` generated for it in this run, holding the
-customer's web account, so that no id generated here is shared by two customers, and a message
-of a second run is never taken for one of the first run's delivered again. The chat channel
-generates the event's id from the customer and that value, and answers with it: it is also the
-correlation id of the workflow started by the message, so every fact of that workflow holds it.
-The Front Desk's entries reach the customer on the socket, each as a frame of the stored row's
-fields: `{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items. `shown`
-writes an entry as the page shows it, by those fields alone: the front desk's words or a record
-under a label chosen by `kind`, a record's quoted part after the label of its source (a desk, or
-the request, for a party's name in the record of what was sent), and one marker for each request
-sent, from the page's words. A terminal has no element, so `shown`
-gives the script's own text a place of its own: every line of an entry's text is indented, and
-column 0 holds the script's labels and markers alone. The markers stand there, under a label of
-their own, so words of the model copying a marker stand indented as words. Of an entry's text,
-`shown` prints a printable character as itself and the line feed as a new indented line, and
-any other character in its escaped form, so no character of the text moves the cursor, brings
-a line back to column 0 or reorders a line, and none is hidden.
+customer's web account, so that no id generated here is shared by two customers, and a message of
+a second run is never taken for one of the first run's delivered again. The chat channel generates
+the event's id from the customer and that value, and answers with it: it is also the correlation
+id of the workflow started by the message, so every fact of that workflow holds it. The Front
+Desk's entries reach the customer on the socket, each as a frame of the stored row's fields:
+`{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items. `shown` writes an
+entry as the page shows it, by those fields alone: the front desk's words or a record under a
+label chosen by `kind`, a record's quoted part in the page's form (a desk's text in quotation
+marks, a wish not met after its mark, and a party's name in the record of what was sent after its
+label), and one marker for each request sent, from the page's words. A terminal has no element, so
+`shown` gives the script's own text a place of its own: every line of an entry's text is indented,
+and column 0 holds the script's labels and markers alone. The markers stand there, under a label
+of their own, so words of the model copying a marker stand indented as words. Of an entry's text,
+`shown` prints a printable character as itself and the line feed as a new indented line, and any
+other character in its escaped form, so no character of the text moves the cursor, brings a line
+back to column 0 or reorders a line, and none is hidden.
 
 The scripts read the events of their workflows through the port, as Chapter 3's scripts do,
 from the start of the broker's history for a new reader, and keep only those holding the id of
@@ -86,15 +86,12 @@ LABELS = {
 }
 # The label of the markers of the front desk's words, at column 0 under the words.
 SENT = "The requests sent:"
-# The label of each source of a quoted part, and the marker of each request sent by its desk and
-# its request (its words, and the words joining the item's reference), as the chat page writes
-# them (components/chat_channel/chat_channel/page.py).
-SOURCES = {
-    "booking_desk": "From the booking desk",
-    "destination_desk": "From the destination desk",
-    "support_desk": "From the support desk",
-    "request": "As named in the request",
-}
+# The label of a party's name quoted from the request, the mark of a wish by what its part says of
+# it, and the marker of each request sent by its desk and its request (its words, and the words
+# joining the item's reference), as the chat page writes them
+# (components/chat_channel/chat_channel/page.py).
+NAMED = "As named in the request"
+WISH_MARKS = {"not_met": "\N{CROSS MARK}"}
 MARKERS = {
     ("booking_desk", "new_trip"): ("Sent to the booking desk: a request for a new trip", " "),
     ("booking_desk", "trip_change"): ("Sent to the booking desk: a change of trip", " "),
@@ -182,27 +179,34 @@ class WebChat:
 
 def shown(entry: dict) -> str:
     """An entry of the chat, as the page shows it, chosen by its fields alone: its label by
-    `kind`; a record's parts, each quoted one after the label of its source; the front desk's
+    `kind`; a record's parts, each quoted one in its form (`part_text`); the front desk's
     words, then, under a label of their own, one marker for each request sent. Every line of
     the entry's text is indented, and every character of it is printed as `printed` prints it,
     so column 0 holds the labels and the markers alone, and nothing of the text moves the
-    cursor. An entry of a kind of no label, or of a source of no label, raises."""
+    cursor. An entry of a kind of no label, or a part of a mark of no row, raises."""
     kind = entry.get("kind")
     if kind not in LABELS:
         raise ValueError(f"no label for an entry of kind {kind!r}")
     if kind == "record":
-        texts = [
-            part["text"]
-            if part.get("quoted_from") is None
-            else f"{SOURCES[part['quoted_from']]}: {part['text']}"
-            for part in entry["parts"]
-        ]
+        texts = [part_text(part) for part in entry["parts"]]
     else:
         texts = [entry["text"]]
     lines = [LABELS[kind], *(f"  {printed(line)}" for text in texts for line in lines_of(text))]
     if kind == "agent" and (sent := entry.get("sent")):
         lines += [SENT, *(f"[{marker(item)}]" for item in sent)]
     return "\n".join(lines)
+
+
+def part_text(part: dict) -> str:
+    """A record's part: code's own text as it stands, a party's name after its label, a wish not
+    met after its mark, and any other text of a desk in quotation marks."""
+    if part.get("quoted_from") is None:
+        return part["text"]
+    if part["quoted_from"] == "request":
+        return f"{NAMED}: {part['text']}"
+    if part.get("wish") is not None:
+        return f"  {WISH_MARKS[part['wish']]} {part['text']}"
+    return f'  "{part["text"]}"'
 
 
 def lines_of(text: str) -> list[str]:

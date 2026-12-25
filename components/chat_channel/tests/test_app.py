@@ -222,6 +222,7 @@ IDEAS = {
 PARTS = [
     {"text": "Proposal QFREML-1 is ready, with 1 option.", "quoted_from": None},
     {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
+    {"text": "a pool (for Anna)", "quoted_from": "booking_desk", "wish": "not_met"},
 ]
 FACT = {
     "record_type": "fact_received",
@@ -257,10 +258,12 @@ ENTRIES = [
         "seq": 3,
         "kind": "record",
         "text": "Proposal QFREML-1 is ready, with 1 option.\n"
-        "From the booking desk: A quiet hotel near the river",
+        '  "A quiet hotel near the river"\n'
+        "  \N{CROSS MARK} a pool (for Anna)",
         "parts": [
             {"text": "Proposal QFREML-1 is ready, with 1 option."},
             {"text": "A quiet hotel near the river", "quoted_from": "booking_desk"},
+            {"text": "a pool (for Anna)", "quoted_from": "booking_desk", "wish": "not_met"},
         ],
     },
 ]
@@ -315,17 +318,18 @@ def test_a_row_of_no_kind_or_of_a_kind_in_neither_list_raises(kind):
 
 
 # Rows naming a value outside the customer context's contracts: a desk, a request, a pair of
-# them not set by the Front Desk, and a source of a quoted part.
+# them not set by the Front Desk, and a source and a mark of a quoted part.
 UNKNOWN_VALUES = {
     "desk": {"kind": "agent", "sent": [{"desk": "front_desk", "request": "help"}]},
     "request": {"kind": "agent", "sent": [{"desk": "booking_desk", "request": "refund"}]},
     "pair": {"kind": "agent", "sent": [{"desk": "support_desk", "request": "new_trip"}]},
     "source": {"kind": "record", "parts": [{"text": "Hi", "quoted_from": "front_desk"}]},
+    "wish": {"kind": "record", "parts": [{"text": "Hi", "quoted_from": "booking_desk", "wish": "met"}]},
 }
 
 
 @pytest.mark.parametrize("fields", UNKNOWN_VALUES.values(), ids=UNKNOWN_VALUES)
-def test_a_row_naming_a_desk_a_request_a_pair_or_a_source_unknown_to_the_contracts_raises(fields):
+def test_a_row_naming_a_desk_a_request_a_pair_a_source_or_a_mark_unknown_to_the_contracts_raises(fields):
     """The page's tables hold a row for each value of the contracts, so a frame holding any
     other value is never built."""
     with pytest.raises(ValidationError):

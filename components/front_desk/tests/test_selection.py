@@ -126,21 +126,22 @@ CLOSING = (
 )
 
 # Option 1 of the trip's first proposal, as code restates it.
-B = "From the booking desk: "  # code's label of a quoted part of the booking desk
+B = "From the booking desk:"  # code's line naming the desk, once above its texts
 RESTATED_1 = f"""\
 Please confirm your choice: option 1 of proposal {FIRST}.
 
 Option 1: 1,490.00 USD.
-{B}Lowest price
-{B}The lowest total, with both stays near the river.
-  item 1: flights for 620.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 15:00 UTC, nonstop \
+{B}
+  "Lowest price"
+  "The lowest total, with both stays near the river."
+  - item 1: flights for 620.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 15:00 UTC, nonstop \
 (WW401); LIS 17 March 08:00 UTC to JFK 17 March 15:00 UTC, nonstop (WW402)
-  item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
+  - item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 480.00 USD
-  item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 1 double room, \
+  - item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 390.00 USD
-    does not meet:
-{B}a quiet room
+  item 3 does not meet:
+  \N{CROSS MARK} a quiet room
   Prices held until 3 February 2027 at 12:00 UTC.
 
 {CLOSING}"""
@@ -2166,10 +2167,10 @@ def test_the_restatement_tells_each_pick_under_its_items_number_as_the_notificat
     text = restated_text(OPTION_2)
 
     option_lines = told_lines(OPTION_1, OPTION_2)[-len(option_text(OPTION_2).splitlines()) :]
-    assert option_lines[:2] == ["Option 2: 1,280.00 USD.", f"{B}Most flexible"]
+    assert option_lines[:3] == ["Option 2: 1,280.00 USD.", B, '  "Most flexible"']
     assert "\n".join(option_lines) in text
     for pick in OPTION_2.picks:
-        assert f"  item {pick.item}: " in text
+        assert f"  - item {pick.item}: " in text
 
 
 @pytest.mark.parametrize(

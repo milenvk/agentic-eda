@@ -236,8 +236,8 @@ Observe in the watch terminal. What every run shows:
    the trip on the chat in a record written by code: `Your trip is open, under the reference
    ...`, then the wishes as the Booking agent read them, each with where it applies, its
    strength where it is a must or nice to have, and the parties asking it. Each text carried
-   in the Booking agent's fact (a wish's words, a party's name) stands on a line of its own,
-   after `From the booking desk:`, while an item's city and airports, held by the contract to
+   in the Booking agent's fact (a wish's words, a party's name) stands on a line of its own, in
+   quotation marks, below the one line `From the booking desk:`, while an item's city and airports, held by the contract to
    their codes, stand in code's own line. `demo-1` prints the record under
    `The agency's record:`, chosen by the entry's kind and never by its words, and the list of
    wishes under the card of `booking.TripCreated`, after `The wishes as booking read them:`.
@@ -247,8 +247,10 @@ Observe in the watch terminal. What every run shows:
    soft limit passed, under the proposal's reference, and the Booking agent's suggestions under
    `Suggestions:`, where it makes any. The codes and the values of a supplier's offer (a hotel,
    a city, an airport, a flight, a room, a rate plan and its terms, each amount's currency)
-   stand in code's own lines; an option's label, its rationale and each wish not met stand on
-   lines of their own, after `From the booking desk:`. The answers of the two
+   stand in code's own lines. Each option names the desk once, in the line
+   `From the booking desk:`; below it, the option's label and rationale, written by the Booking
+   agent's model, stand in quotation marks, and each wish not met stands after a red cross. No
+   line says that a wish is met: the Booking agent names the wishes not met alone. The answers of the two
    items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5. `front-desk-1` logs the same for
@@ -398,7 +400,7 @@ orders the messages by their `seq`, since the agency's messages of one customer 
 published out of order. Each entry stands in the element of its kind, read from a field of the
 stored row: the customer's words, the front desk's words, or a record written by code. A
 record's text from another desk (an option's label, a wish's words) stands in a quoted block of
-its own under `From the booking desk`, and under the front desk's words a green line marks each
+its own, below the record's line `From the booking desk:`, and under the front desk's words a green line marks each
 request sent by the turn, such as `Sent to the booking desk: a change of trip QFREML`, written
 by the page from the request's fields. After them, a new trip or a change sent has its record
 of what was sent, written by code, each party's name in a quoted block of its own under the

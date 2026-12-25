@@ -10,7 +10,7 @@ and the in-memory broker in Kafka's place.
 - The customer's model call: the reader's model, the two tools, and each of the two settings of
   every model call only when it is set.
 - The agency's entries, as the scripts show them and hand them to the customer's model: by the
-  frame's `kind` alone, a record's quoted parts under the label of their source, and one marker
+  frame's `kind` alone, a record's quoted parts each in the form of its fields, and one marker
   for each `sent` item, from the scripts' table of the page's words. Every line of an entry's
   text is indented, so a line at column 0 is the script's own (a label or a marker), and words
   of the model holding a whole marker line, with nothing sent, print as words. Over every code
@@ -49,7 +49,7 @@ from agentic_eda.broker import WireEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
-from travel_agency.events.customer import SENT_TO, Source
+from travel_agency.events.customer import SENT_TO, WishShown
 
 GOALS = Path(__file__).parent.parent / "goals"
 ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
@@ -586,19 +586,21 @@ def test_a_record_is_told_from_words_by_the_frames_kind_alone():
     assert web_chat.shown(as_record) == "The agency's record:\n  Thank you."
 
 
-def test_a_records_quoted_part_stands_under_the_label_of_its_source():
+def test_a_desks_text_stands_in_quotation_marks_and_a_wish_not_met_after_its_mark():
     entry = {
         "seq": 3,
         "kind": "record",
-        "text": "Proposal AB12CD-1 is ready.\nFrom the booking desk: A quiet hotel",
+        "text": "",
         "parts": [
-            {"text": "Proposal AB12CD-1 is ready."},
+            {"text": "Proposal AB12CD-1 is ready.\nFrom the booking desk:"},
             {"text": "A quiet hotel", "quoted_from": "booking_desk"},
+            {"text": "a pool (for Anna)", "quoted_from": "booking_desk", "wish": "not_met"},
         ],
     }
 
     assert web_chat.shown(entry) == (
-        "The agency's record:\n  Proposal AB12CD-1 is ready.\n  From the booking desk: A quiet hotel"
+        "The agency's record:\n  Proposal AB12CD-1 is ready.\n  From the booking desk:\n"
+        '    "A quiet hotel"\n    \N{CROSS MARK} a pool (for Anna)'
     )
 
 
@@ -614,7 +616,7 @@ def test_a_record_of_what_was_sent_prints_each_partys_name_under_the_requests_la
 
     assert web_chat.shown(entry) == (
         "The agency's record:\n  A new trip:\n  Party 1:\n"
-        f"  {web_chat.SOURCES['request']}: Anna"
+        f"  {web_chat.NAMED}: Anna"
     )
 
 
@@ -703,10 +705,12 @@ def test_every_character_printed_from_an_entrys_text_is_printable_or_the_line_fe
     label, *lines = printed.split("\n")
     assert all(character.isprintable() for line in lines for character in line)
     assert len(lines) == len(CODE_POINTS)
-    first = "From the booking desk: " if where == "a quoted part" else ""
+    opening, closing = ('  "', '"') if where == "a quoted part" else ("", "")
+    last = len(CODE_POINTS) - 1
     for n, (line, character) in enumerate(zip(lines, CODE_POINTS)):
         shown = character if character.isprintable() else escaped(character)
-        assert line == f"  {first if n == 0 else ''}a{shown}b", hex(ord(character))
+        words = f"{opening if n == 0 else ''}a{shown}b{closing if n == last else ''}"
+        assert line == f"  {words}", hex(ord(character))
 
 
 def test_the_escaped_form_is_visible_for_each_kind_of_character_moving_the_cursor():
@@ -756,8 +760,8 @@ def test_the_marker_of_a_pair_not_set_by_the_front_desk_raises(item):
         web_chat.marker(item)
 
 
-def test_a_part_quoted_from_a_source_of_no_label_raises():
-    entry = {"seq": 3, "kind": "record", "text": "", "parts": [{"text": "Hi", "quoted_from": "front_desk"}]}  # fmt: skip
+def test_a_part_of_a_mark_of_no_row_raises():
+    entry = {"seq": 3, "kind": "record", "text": "", "parts": [{"text": "Hi", "quoted_from": "booking_desk", "wish": "met"}]}  # fmt: skip
 
     with pytest.raises(KeyError):
         web_chat.shown(entry)
@@ -765,7 +769,7 @@ def test_a_part_quoted_from_a_source_of_no_label_raises():
 
 def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert set(web_chat.MARKERS) == {(desk, request) for request, desk in SENT_TO.items()}
-    assert set(web_chat.SOURCES) == set(get_args(Source))
+    assert set(web_chat.WISH_MARKS) == set(get_args(WishShown))
 
 
 # --- the fixed acts: Act 3

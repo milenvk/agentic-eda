@@ -36,9 +36,12 @@ SENT_TO: dict[RequestSent, Desk] = {
 
 # The source of a quoted part of a record of the Front Desk, written beside the part by code:
 # the desk of the fact holding the text, or the request, for a party's name in the record of
-# what was sent. Read by the Front Desk for its records and by the chat channel for its page's
-# labels.
+# what was sent. Read by the Front Desk for its records and by the chat channel for its page.
 Source = Literal[Desk, "request"]
+
+# What a quoted part says of a wish, written beside the part by code: the wish is not met. Each
+# reader shows its own mark for it, from this value and never from the part's text.
+WishShown = Literal["not_met"]
 
 
 @event(CHAT_CUSTOMER_SENT, order_per="customer_id")

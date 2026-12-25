@@ -9,9 +9,11 @@ line (`one_line`). Every text of a model or a customer shown (a wish's words, a 
 option's label and rationale, the likings broken, a suggestion's label and summary, a
 question, a reason, an idea, a resolution) is a part of its own, on one line, or, for a wish
 not met by an option, one part with the names of the parties left without it, naming the desk
-sending the fact: the desk is set here from the fact's class, never from words.
-Code's line before such parts names them, in order. `records.SHOWN` classifies each `str` field
-of the facts.
+sending the fact: the desk is set here from the fact's class, never from words. A line of
+code's names the desk once, above its texts (`Told.from_desk`): once in a record, and in a
+proposal once in each option and once above the suggestions. A wish or a liking not met holds
+its mark in a field of its part (`wish`), its words as the fact holds them. `records.SHOWN`
+classifies each `str` field of the facts.
 
 A text names a trip by its reference and a proposal by its proposal reference, written from the
 fact's trip id and proposal number, and holds no id: no trip's, request's, ticket's or wish's.
@@ -46,6 +48,7 @@ from travel_agency.events.booking import (
     TripRequestRejected,
     Wish,
 )
+from travel_agency.events.customer import WishShown
 from travel_agency.events.destination import SuggestionPackReady
 from travel_agency.events.planning import JourneyFlights, Money
 from travel_agency.events.support import SupportTicketResolved
@@ -68,6 +71,13 @@ DESKS: dict[type, Desk] = {
     TripActionRefused: "booking_desk",
     SuggestionPackReady: "destination_desk",
     SupportTicketResolved: "support_desk",
+}
+
+# Code's line naming the desk of the texts below it.
+FROM: dict[Desk, str] = {
+    "booking_desk": "From the booking desk:",
+    "destination_desk": "From the destination desk:",
+    "support_desk": "From the support desk:",
 }
 
 # The request refused, in a refusal's record, by the refusal's `request_type`: none for a
@@ -97,10 +107,15 @@ class Told:
                 self.parts.append(Part(text=each))
         return self
 
-    def quoted(self, *texts: str) -> "Told":
-        """Each text of the desk's, on one line, as a part of its own."""
+    def from_desk(self) -> "Told":
+        """Code's line naming the desk, once above the desk's texts."""
+        return self.line(FROM[self.desk])
+
+    def quoted(self, *texts: str, wish: WishShown | None = None) -> "Told":
+        """Each text of the desk's, on one line, as a part of its own; with `wish`, the words of
+        a wish not met."""
         for text in texts:
-            self.parts.append(Part(text=one_line(text), quoted_from=self.desk))
+            self.parts.append(Part(text=one_line(text), quoted_from=self.desk, wish=wish))
         return self
 
 
@@ -135,14 +150,14 @@ def _(fact: TripCreated, writing: Told) -> None:
     if fact.wishes:
         names = {party.party: party.name for party in fact.requirements.parties}
         items = {item.item: item for item in fact.requirements.items}
-        writing.line("The wishes as we read them:")
+        writing.line("The wishes as we read them:").from_desk()
         for wish in fact.wishes:
             wish_parts(wish, names, items, writing)
 
 
 @tell.register
 def _(fact: TripRequestRejected, writing: Told) -> None:
-    writing.line("Your trip could not be opened:").quoted(fact.reason)
+    writing.line("Your trip could not be opened:").from_desk().quoted(fact.reason)
 
 
 @tell.register
@@ -156,13 +171,13 @@ def _(fact: ProposalReady, writing: Told) -> None:
         writing.line("")
         option_parts(option, writing)
     if fact.suggestions:
-        writing.line("")
+        writing.line("").from_desk()
         suggestion_parts(fact.suggestions, writing)
 
 
 @tell.register
 def _(fact: ClarificationRequested, writing: Told) -> None:
-    writing.line("A question about your trip:").quoted(fact.question)
+    writing.line("A question about your trip:").from_desk().quoted(fact.question)
     if fact.suggestions:
         suggestion_parts(fact.suggestions, writing)
 
@@ -181,7 +196,7 @@ def _(fact: TripActionRefused, writing: Told) -> None:
     """The trip by its reference and the request refused, by the refusal's own fields."""
     refused = REFUSED[fact.request_type]
     writing.line(f"Your {refused} {trip_reference(fact.trip_id)} was refused:")
-    writing.quoted(fact.reason)
+    writing.from_desk().quoted(fact.reason)
 
 
 @tell.register
@@ -189,7 +204,7 @@ def _(fact: SuggestionPackReady, writing: Told) -> None:
     if not fact.themes:
         writing.line("No destination ideas were found this time.")
         return
-    writing.line("Some ideas for your trip:")
+    writing.line("Some ideas for your trip:").from_desk()
     for theme in fact.themes:
         writing.line(f"- An idea, about {theme.estimated_budget_usd:,} USD:")
         writing.quoted(theme.title, theme.destination, theme.highlights)
@@ -197,7 +212,7 @@ def _(fact: SuggestionPackReady, writing: Told) -> None:
 
 @tell.register
 def _(fact: SupportTicketResolved, writing: Told) -> None:
-    writing.line("Support answered your request:").quoted(fact.resolution)
+    writing.line("Support answered your request:").from_desk().quoted(fact.resolution)
 
 
 # --- a new trip's wishes
@@ -248,15 +263,17 @@ def an_item(item: TripItem) -> str:
 
 
 def option_parts(option: TripItinerary, writing: Told) -> None:
-    """An option: its total, its label and its rationale, each pick under its item's number with
-    the likings not met by its fare, the wishes given up, every soft limit passed, and the
-    validity of its offers, naming the items quoted where an item has no quote."""
+    """An option: its total, then, under one line naming the desk, its label and its rationale,
+    each pick under its item's number with the likings not met by its fare, the wishes given up,
+    every soft limit passed, and the validity of its offers, naming the items quoted where an
+    item has no quote."""
     writing.line(f"Option {option.rank}: {money(option.total)}.")
-    writing.quoted(option.label, option.rationale)
+    writing.from_desk().quoted(option.label, option.rationale)
     for pick in option.picks:
-        writing.line(f"  {pick_words(pick)}")
+        writing.line(f"  - {pick_words(pick)}")
         if pick.fare.breaks:
-            writing.line("    does not meet:").quoted(*pick.fare.breaks)
+            writing.line(f"  item {pick.item} does not meet:")
+            writing.quoted(*pick.fare.breaks, wish="not_met")
     given_up_parts(option.gives_up, writing)
     for broken in option.broken_limits:
         side, end = ENDS[broken.end]
@@ -279,7 +296,7 @@ def given_up_parts(entries: Sequence[GivenUp], writing: Told) -> None:
         writing.line("  Wishes not met by this option:")
     for entry in entries:
         names = joined([party.name for party in entry.parties])
-        writing.quoted(f"{entry.wish.words} (for {names})")
+        writing.quoted(f"{entry.wish.words} (for {names})", wish="not_met")
 
 
 def pick_words(pick: Pick) -> str:

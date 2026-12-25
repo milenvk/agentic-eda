@@ -108,7 +108,7 @@ def test_the_second_change_is_refused_and_anna_is_told(anna):
     ref = trip_reference(trip_id)
     assert record["reference"] == ref
     assert [(p["text"], p.get("quoted_from")) for p in record["parts"]] == [
-        (f"Your change of trip {ref} was refused:", None),
+        (f"Your change of trip {ref} was refused:\nFrom the booking desk:", None),
         (reason, "booking_desk"),
     ]
     # The requirements in force hold the first change and nothing of the second.

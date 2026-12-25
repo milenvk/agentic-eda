@@ -2,7 +2,7 @@
 customer's message starting its workflow, found by the routing lookup, as one record and one
 `ChatFrontDeskSent`, its own text written by code from typed values and a supplier's values,
 with references and never an id, and each free text of the fact a part of its own, quoted from
-the desk sending it, on a line after code's label for that desk. A fact of a workflow started
+the desk sending it, below one line of code's naming that desk. A fact of a workflow started
 by no stored message is told on no channel; a fact naming a customer missing from the store is
 a poison pill.
 """
@@ -40,28 +40,30 @@ from front_desk import notifications, records, selection, turns
 from travel_agency.events.customer import ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
-B = "From the booking desk: "  # code's label of a free text of the booking desk
-D = "From the destination desk: "
+B = "From the booking desk:"  # code's line naming the desk, once above its texts
+D = "From the destination desk:"
+X = "\N{CROSS MARK}"  # code's mark of a wish not met
 
 PROPOSAL = f"""\
 Proposal 79K4LU-1 is ready, with 1 option.
 
 Option 1: 1,490.00 USD.
-{B}Lowest price
-{B}The lowest total, with both stays near the river.
-  item 1: flights for 620.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 15:00 UTC, nonstop \
+{B}
+  "Lowest price"
+  "The lowest total, with both stays near the river."
+  - item 1: flights for 620.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 15:00 UTC, nonstop \
 (WW401); LIS 17 March 08:00 UTC to JFK 17 March 15:00 UTC, nonstop (WW402)
-  item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
+  - item 2: Hotel Alfama, 4 stars, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 480.00 USD
-  item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 1 double room, \
+  - item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 390.00 USD
-    does not meet:
-{B}a quiet room
+  item 3 does not meet:
+  {X} a quiet room
   Prices held until 3 February 2027 at 12:00 UTC."""
 
 QUESTION = (
     "A question about your trip:\n"
-    f"{B}No hotel in Lisbon has a room from 14 to 17 March. Would other dates do?"
+    f'{B}\n  "No hotel in Lisbon has a room from 14 to 17 March. Would other dates do?"'
 )
 
 # Each of the eight facts, and its text as told.
@@ -73,7 +75,7 @@ TOLD_TEXTS = {
     ),
     "booking.TripRequestRejected": (
         trip_request_rejected(),
-        f"Your trip could not be opened:\n{B}the stay ends before it starts",
+        f'Your trip could not be opened:\n{B}\n  "the stay ends before it starts"',
     ),
     "booking.ProposalReady": (proposal_ready(), PROPOSAL),
     "booking.ClarificationRequested": (clarification_requested(), QUESTION),
@@ -83,21 +85,21 @@ TOLD_TEXTS = {
     ),
     "booking.TripActionRefused": (
         trip_action_refused(),
-        f"Your choice of an option for trip 79K4LU was refused:\n{B}the offers of option 2 have "
-        "expired",
+        f"Your choice of an option for trip 79K4LU was refused:\n{B}\n"
+        '  "the offers of option 2 have expired"',
     ),
     "destination.SuggestionPackReady": (
         suggestion_pack_ready(),
-        "Some ideas for your trip:\n"
-        f"- An idea, about 2,400 USD:\n{D}Old towns by the sea\n{D}Lisbon\n"
-        f"{D}Trams, tiled streets and the river at sunset.\n"
-        f"- An idea, about 3,100 USD:\n{D}Islands\n{D}Madeira\n{D}Mountain walks above the "
-        "Atlantic.",
+        f"Some ideas for your trip:\n{D}\n"
+        '- An idea, about 2,400 USD:\n  "Old towns by the sea"\n  "Lisbon"\n'
+        '  "Trams, tiled streets and the river at sunset."\n'
+        '- An idea, about 3,100 USD:\n  "Islands"\n  "Madeira"\n'
+        '  "Mountain walks above the Atlantic."',
     ),
     "support.SupportTicketResolved": (
         support_ticket_resolved(),
         "Support answered your request:\n"
-        "From the support desk: Your refund of 120.00 USD was sent today.",
+        'From the support desk:\n  "Your refund of 120.00 USD was sent today."',
     ),
 }
 
@@ -182,6 +184,28 @@ async def test_a_fact_delivered_again_is_told_once(desk):
     assert [m["direction"] for m in desk.messages(ANNA)] == ["inbound", "outbound"]
 
 
+# --- the desk, named once above its texts
+
+
+@pytest.mark.parametrize("fact", [fact for fact, _ in TOLD_TEXTS.values()], ids=TOLD_TEXTS)
+def test_every_text_of_a_desk_stands_below_the_one_line_naming_it(fact):
+    """In each option of a proposal, and in every other record, the desk is named once at most,
+    above its first text; a record of no such text names no desk."""
+    parts = notifications.told(fact)
+    line = notifications.FROM[notifications.DESKS[type(fact)]]
+    named = 0
+    for part in parts:
+        if part.quoted_from is None:
+            for each in part.text.splitlines():
+                if each.startswith("Option "):
+                    named = 0
+                named += each == line
+                assert named <= 1
+        else:
+            assert named == 1
+    assert (line in "\n".join(p.text for p in parts)) == any(p.quoted_from for p in parts)
+
+
 # --- a new trip, and the wishes as Booking read them
 
 # Each item as a wish tells it, in code's line: its number, its dates, and its city or each
@@ -195,8 +219,8 @@ def wished(strength: str, where: str, words: str, *names: str) -> str:
     """A wish as a record tells it: code's line on its strength and the items it applies to,
     its words, and each party's name quoted from the booking desk, a missing party by its
     number."""
-    asking = "\n".join(name if name.startswith("  party") else f"{B}{name}" for name in names)
-    return f"- A wish{strength}, for {where}:\n{B}{words}\n  asked by:\n{asking}"
+    asking = "\n".join(name if name.startswith("  party") else f'  "{name}"' for name in names)
+    return f'- A wish{strength}, for {where}:\n  "{words}"\n  asked by:\n{asking}'
 
 
 async def test_a_new_trip_tells_its_wishes_as_booking_read_them(desk):
@@ -212,7 +236,7 @@ async def test_a_new_trip_tells_its_wishes_as_booking_read_them(desk):
     assert text == (
         "Your trip is open, under the reference 79K4LU. Its options follow once they are "
         "planned, or a question where none is found.\n"
-        "The wishes as we read them:\n"
+        f"The wishes as we read them:\n{B}\n"
         + wished(", a must", f"{ITEM_2} and {ITEM_3}", "a quiet hotel", "Anna", "David")
         + "\n"
         + wished("", ITEM_1, "window seats", "Anna")
@@ -234,7 +258,7 @@ async def test_an_important_wish_carries_no_word_of_strength(desk):
 
 async def test_a_wish_of_two_parties_is_told_under_both_names(desk):
     text = await told(desk, trip_created(wish("w1", "a pool", by=[ANNA, DAVID])))
-    assert text.endswith(f"  asked by:\n{B}Anna\n{B}David")
+    assert text.endswith('  asked by:\n  "Anna"\n  "David"')
 
 
 async def test_a_wish_judged_across_the_trip_is_told_as_the_whole_trips(desk):
@@ -287,13 +311,13 @@ async def test_a_wish_on_an_item_missing_from_the_requirements_names_it_by_its_n
 )
 async def test_a_trip_not_opened_is_told_and_its_reason_quoted_as_written(desk, reason):
     text = await told(desk, trip_request_rejected(reason))
-    assert text == f"Your trip could not be opened:\n{B}{reason}"
+    assert text == f'Your trip could not be opened:\n{B}\n  "{reason}"'
 
 
 @pytest.mark.parametrize("reason", ["the offers have expired", "the offers have expired."])
 async def test_a_request_refused_names_its_trip_its_request_and_its_reason(desk, reason):
     text = await told(desk, trip_action_refused(reason))
-    assert text == f"Your choice of an option for trip 79K4LU was refused:\n{B}{reason}"
+    assert text == f'Your choice of an option for trip 79K4LU was refused:\n{B}\n  "{reason}"'
 
 
 @pytest.mark.parametrize(
@@ -306,7 +330,7 @@ async def test_a_request_refused_names_its_trip_its_request_and_its_reason(desk,
 )
 async def test_a_refusal_names_the_request_refused_by_its_field(desk, request_type, opening):
     text = await told(desk, trip_action_refused("too late", request_type=request_type))
-    assert text == f"{opening} was refused:\n{B}too late"
+    assert text == f'{opening} was refused:\n{B}\n  "too late"'
 
 
 async def test_a_pack_holding_no_idea_is_told_as_none_found(desk):
@@ -331,20 +355,21 @@ VARIED = f"""\
 Proposal 79K4LU-1 is ready, with 1 option.
 
 Option 1: 1,280.00 USD.
-{B}Lowest price
-{B}The lowest total, with both stays near the river.
-  item 1: flights for 590.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 17:30 UTC, 1 stop \
+{B}
+  "Lowest price"
+  "The lowest total, with both stays near the river."
+  - item 1: flights for 590.00 USD: JFK 10 March 08:00 UTC to LIS 10 March 17:30 UTC, 1 stop \
 (WW401, WW411); LIS 17 March 08:00 UTC to JFK 17 March 15:00 UTC, nonstop (WW402)
-  item 2: Residencial Rio, 1 star, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
+  - item 2: Residencial Rio, 1 star, in LIS from 10 March 2027 to 14 March 2027, 1 double room, \
 FLEXIBLE (free until the day before), 300.00 USD
-  item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 2 double rooms, \
+  - item 3: Casa Baixa, 4 stars, in LIS from 14 March 2027 to 17 March 2027, 2 double rooms, \
 FLEXIBLE (free until the day before), 390.00 USD
-    does not meet:
-{B}a quiet room
-{B}a late checkout
+  item 3 does not meet:
+  {X} a quiet room
+  {X} a late checkout
   Wishes not met by this option:
-{B}a quiet hotel (for David)
-{B}a pool (for Anna and David)
+  {X} a quiet hotel (for David)
+  {X} a pool (for Anna and David)
   Prices of items 1 and 2 held until 2 February 2027 at 12:00 UTC."""
 
 
@@ -393,7 +418,7 @@ async def proposal_text(desk, *broken, suggestions=()) -> str:
 QUIET_FOR_DAVID = given_up(wish("w1", "a quiet hotel", by=[ANNA, DAVID]), David=DAVID)
 QUIET_TOLD = f"""\
   Wishes not met by this option:
-{B}a quiet hotel (for David)
+  {X} a quiet hotel (for David)
 """
 
 
@@ -414,7 +439,7 @@ def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_n
         )
 
     assert (
-        f"\n  Wishes not met by this option:\n{B}rooms on the garden (for Ines Maria and Hugo)\n"
+        f"\n  Wishes not met by this option:\n  {X} rooms on the garden (for Ines Maria and Hugo)\n"
     ) in record["content"]
     assert not re.search(r"876\d|7654|party", record["content"])
 
@@ -442,7 +467,7 @@ async def test_a_proposal_tells_what_each_option_gives_up_and_every_limit_passed
 
     assert "Proposal 79K4LU-1 is ready, with 2 options." in text
     assert text.count(QUIET_TOLD) == text.count("Wishes not met") == 1  # of option 1 alone
-    assert f"Option 2: 1,490.00 USD.\n{B}The central hotels\n" in text
+    assert f'Option 2: 1,490.00 USD.\n{B}\n  "The central hotels"\n' in text
     assert limits_told(text) == [
         limit_told("Over the soft highest", "1,400.00", "the whole trip", "90.00"),
         limit_told("Under the soft lowest", "900.00", "the stays", "30.00"),
@@ -502,13 +527,14 @@ async def test_each_pick_is_told_under_its_items_number(desk):
     )
     text = await proposal_text(desk, passed(items(2, 3), 800, 70), suggestions=[later])
 
-    shown = re.findall(r"^  item (\d+): ", text, flags=re.MULTILINE)
+    shown = re.findall(r"^  - item (\d+): ", text, flags=re.MULTILINE)
     assert shown == ["1", "2", "3"]
     options, suggested = text.split("\nSuggestions:\n")
     named_in_limits = re.findall(r"on items (\d+) and (\d+)", options)
     assert named_in_limits == [("2", "3")]
+    assert options.endswith(f"\n\n{B}")
     assert suggested == (
-        f"1.\n{B}Items 2 and 3 a day later\n{B}Every date of items 2 and 3, one day later."
+        '1.\n  "Items 2 and 3 a day later"\n  "Every date of items 2 and 3, one day later."'
     )
     assert set(named_in_limits[0]) <= set(shown)
 
@@ -531,8 +557,8 @@ async def test_a_suggestions_label_holding_a_line_break_is_told_on_one_line(desk
 
     one_line = 'The parties\' wishes without "a quiet hotel near the river".'
     assert text == (
-        f"{QUESTION}\nSuggestions:\n1.\n{B}Without the wish: a quiet hotel near the river\n"
-        f"{B}{one_line}"
+        f'{QUESTION}\nSuggestions:\n1.\n  "Without the wish: a quiet hotel near the river"\n'
+        f'  "{one_line}"'
     )
 
 
@@ -553,8 +579,8 @@ async def test_a_question_tells_its_suggestions_by_number(desk):
 
     assert text == (
         f"{QUESTION}\nSuggestions:\n"
-        f"1.\n{B}Item 3 a day later\n{B}Every date of item 3, one day later.\n"
-        f"2.\n{B}Item 3 a day earlier\n{B}Every date of item 3, one day earlier."
+        '1.\n  "Item 3 a day later"\n  "Every date of item 3, one day later."\n'
+        '2.\n  "Item 3 a day earlier"\n  "Every date of item 3, one day earlier."'
     )
 
 

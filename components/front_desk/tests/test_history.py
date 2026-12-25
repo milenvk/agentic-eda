@@ -417,7 +417,7 @@ def test_a_record_of_what_was_sent_is_the_agency_systems_with_each_name_under_th
     (result,) = shown[-1].results
     assert result.content == {
         "record_type": "request_sent",
-        "text": f"shown.new_trip:\n{messages.LABELS['request']}: Anna",
+        "text": f"shown.new_trip:\n{messages.NAME}: Anna",
     }
     assert history.entry(sent)["text"] == result.content["text"]
 

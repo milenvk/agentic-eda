@@ -126,3 +126,9 @@ def test_a_quoted_part_names_a_desk_or_the_request_as_its_source():
     request, for a party's name in the record of what was sent: no desk is named `request`."""
     assert set(get_args(customer.Source)) == {*get_args(customer.Desk), "request"}
     assert "request" not in get_args(customer.Desk)
+
+
+def test_a_quoted_part_says_of_a_wish_that_it_is_not_met_and_nothing_else():
+    """No value says that a wish is met: the Booking agent names the wishes not met alone, and a
+    wish it leaves unnamed is no statement that the wish is met."""
+    assert get_args(customer.WishShown) == ("not_met",)

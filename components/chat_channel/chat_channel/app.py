@@ -52,6 +52,7 @@ from travel_agency.events.customer import (
     Desk,
     RequestSent,
     Source,
+    WishShown,
 )
 
 from . import page
@@ -144,10 +145,11 @@ class Posted(BaseModel):
 class Part(BaseModel):
     """One part of a record's text: code's own, or a free text named by `quoted_from`, one of the
     sources of the contracts (a desk, or the request, for a party's name in the record of what
-    was sent), each with its label on the page."""
+    was sent). `wish` says that the part is a wish not met, shown by the page's mark."""
 
     text: str
     quoted_from: Source | None = None
+    wish: WishShown | None = None
 
 
 class SentItem(BaseModel):
@@ -209,7 +211,10 @@ def entry(row: dict) -> Entry | None:
         ]
         return Entry(seq=row["seq"], kind=kind, text=row["content"], sent=sent)
     if kind == "record":
-        parts = [Part(text=p["text"], quoted_from=p.get("quoted_from")) for p in row["parts"]]
+        parts = [
+            Part(text=p["text"], quoted_from=p.get("quoted_from"), wish=p.get("wish"))
+            for p in row["parts"]
+        ]
         return Entry(seq=row["seq"], kind=kind, text=row["content"], parts=parts)
     raise ValueError(f"no entry is built for a shown kind {kind!r}")
 

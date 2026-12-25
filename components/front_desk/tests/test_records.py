@@ -675,7 +675,7 @@ def test_each_record_of_a_refusal_names_its_trip_and_the_request_refused(request
     record = records.fact_received(refused, "event-1")
 
     assert [(p.text, p.quoted_from) for p in record["parts"]] == [
-        (opening, None),
+        (f"{opening}\nFrom the booking desk:", None),
         ("the offers of option 2 have expired", "booking_desk"),
     ]
     assert record["reference"] == REFERENCE

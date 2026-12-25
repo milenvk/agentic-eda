@@ -164,8 +164,9 @@ message of a known customer is one conversation turn.
   `seq` order (`FrontDesk`, Order and conflict).
 * **The frame:** one shape for the socket and for the stored-messages route, built by one
   function from the stored row's fields: `{seq, kind, text}`, with a record's `parts`, each
-  `{text, quoted_from}`, and an `agent` entry's `sent` items, each `{desk, request, reference}`
-  (`quoted_from` and `reference` left out where they are None). `text` is the row's `content`.
+  `{text, quoted_from, wish}`, and an `agent` entry's `sent` items, each
+  `{desk, request, reference}` (`quoted_from`, `wish` and `reference` left out where they are
+  None). `text` is the row's `content`.
   The frame holds no event type and no event id: the chat shows no events. The channel's one
   table of kinds names the kinds shown (`customer`, `agent` and `record`) and the kind hidden
   (`run`): a row of the kind `run` is sent on no route and in no frame, and a row of no kind,
@@ -174,16 +175,17 @@ message of a known customer is one conversation turn.
   Desk's table of kinds, kept by hand. The frame's values are validated where it is built:
   `desk` is a `Desk`, `request` a `RequestSent`, their pair one of `SENT_TO`, and
   `quoted_from` one of the library's sources of a quoted part (`Source`: a `Desk`, or `request`,
-  the source of a party's name in the record of what was sent) or None, and a row holding any
-  other value raises, so the page's
+  the source of a party's name in the record of what was sent) or None, `wish` its one value
+  (`WishShown`: `not_met`) or None, and a row holding any other value raises, so the page's
   tables hold a row for each value of a frame and the page holds no default.
 * **The page:** One function places an entry among the others by its `seq`, and the element of
   each entry is chosen from its `kind` alone, one element for each of the three kinds: the
   customer's words, the front desk's words, and a record. A frame of any other kind is logged
   to the browser's console, by its kind, and not shown. Each part of a record is an element
-  of its own, and a quoted part stands in an element marked by its `quoted_from`, under the
-  page's label for its source ("From the booking desk", and a label of its own for the
-  request). Under the front desk's words, the page
+  of its own, and a quoted part stands in an element marked by its `quoted_from`: a desk's text
+  in quotation marks, a wish not met after a red cross, chosen from the part's `wish`, and a
+  party's name under the page's label for the request. The desk is named by a line of the
+  record's own text above them. Under the front desk's words, the page
   writes one marker for each `sent` item, worded from the page's table by the item's `desk` and
   `request`, with the item's `reference`. The script reads fields and tests no text: an element,
   a part's place and a marker each come from a field, never from a word of the entry. Every text
@@ -286,8 +288,8 @@ SMS does, and the chapter's README explains those lines.
   `In-Reply-To: {in_reply_to}`, and sends over SMTP to Mailpit (`:1025`), guarded in Chapter 10
   by `eda.idempotent_step("smtp_send")`. Each entry of a turn is a mail of its own, its sender
   set by its `kind`: a record comes from the records' sender
-  (`Travel Agency records <records@agency.local>`), with each quoted part in the body under
-  code's label for its source, and the model's words come from the front desk's sender
+  (`Travel Agency records <records@agency.local>`), with each quoted part in the body on
+  a line of its own, in the form given by its fields, and the model's words come from the front desk's sender
   (`Travel Agency front desk <frontdesk@agency.local>`). The subject line of an `agent` entry
   holds one marker for each `sent` item, written by the channel from the item's fields
   (`[QFREML] Sent to the booking desk: a change of trip`), a field of the mail written by no
@@ -808,12 +810,14 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   choice awaiting (none for a choice dropped in its own turn); `cause` (`replaced` or
   `later_entry`), for a choice ended alone, read by its writer from the choice replacing it, so
   the field and the text tell one ending; and `parts: list[Part]`, the record's text in
-  order, each part with its `text` and `quoted_from` (None for code's own text;
+  order, each part with its `text`, its `quoted_from` (None for code's own text;
   `booking_desk`, `destination_desk`, or `support_desk` for a free text of that desk, and
   `request` for a party's name in the record of what was sent, on one
-  line). `content` stays the whole text: for a record, its parts joined by code, one under the
-  other, each quoted part on a line of its own after code's label for its source ("From the
-  booking desk: "), the join checked by the validator; for an `agent` entry, the model's words
+  line), and its `wish` (`not_met` for the words of a wish or a liking not met, None for any
+  other part). `content` stays the whole text: for a record, its parts joined by code, one under
+  the other, each quoted part on a line of its own: a desk's text in quotation marks, a wish not
+  met after a red cross, and a party's name of the request after code's label (`Name:`), the join
+  checked by the validator; for an `agent` entry, the model's words
   alone. A `run` entry is outbound, its `content` empty, and holds `steps: list[Step]`, the
   turn's responses holding calls, in order: each with the model's `text` beside its calls
   (none where it wrote none) and its `calls`, each call with its `name`, its `arguments` as the
@@ -1564,7 +1568,13 @@ Each value shown by a record is of one of four classes:
   and likings broken, a wish's words, a party's name as given, a suggestion's
   label and summary, a question, and a reason; a wish given up is one part, its words with the
   names of the parties left without it in brackets; the destination desk's are its ideas; and the
-  support desk's is its resolution. In the record of what was sent, a party's name is quoted,
+  support desk's is its resolution. A line of code's names the desk ("From the booking desk:")
+  once above its parts: once in a record, and in a proposal once in each option and once above
+  the suggestions. So a text of a model is never read as the agency's own statement, by the
+  customer or by the Front Desk's model reading its history, and the desk is not repeated on
+  every line. A wish or a liking not met holds that fact in a field of its part (`wish`), shown
+  as a red cross. No part says that a wish is met: the Booking agent names the wishes not met
+  alone, and a wish left unnamed is no statement that it is met. In the record of what was sent, a party's name is quoted,
   its `quoted_from` naming the request (`request`), set by the writer from the request's class
   and field.
 * *Not shown:* in no record, such as an id, a reference's text, or a hotel's area.
@@ -2679,7 +2689,7 @@ matrix are the facts as their owning contexts publish them.
   suggestions, each by its number in the list, its label, and its summary; a message
   delivering `ClarificationRequested` tells the question and its suggestions the same way. A
   wish given up is told on one quoted line, by its own words and, in brackets, by the names of
-  the parties left without it ("a quiet hotel (for David)"), both
+  the parties left without it, after a red cross ("a quiet hotel (for David)"), both
   from the entry's own fields (`GivenUp`), since the fact holds no requirements: no wish's id
   and no party's number is told. A limit passed is told by the coverage carried in the limit
   itself (`BrokenLimit.covers`), in words written from the Front Desk's key of a coverage alone
@@ -2727,11 +2737,12 @@ matrix are the facts as their owning contexts publish them.
      alone for a `servicing.HotelSoldOut` disruption, never firing both on one disruption).
 * **An entry on a text channel (ch 5):** Each customer-facing entry is a message of its own.
   On mail and SMS a record is sent from the records' sender, with each quoted part in the body
-  under code's label for its source, and the model's words from the front desk's sender, with
+  in the form given by its fields, and the model's words from the front desk's sender, with
   the markers of its `sent` items as the channel renders them: in the subject line on mail,
   and in one appended line on SMS (`EmailChannel`; `SmsChannel`). On a reader taking one
-  string, as mail and SMS take the body alone, a quoted part stands in the text under code's
-  label for its source, and so reads as quoted, not as code's own words.
+  string, as mail and SMS take the body alone, a quoted part stands in the text on a line of its
+  own, in quotation marks or after a red cross, below the line naming its desk, and so reads as
+  quoted, not as code's own words.
 * **A workflow started by no stored message:** Nothing is told through a portal channel. A
   request sent by `WebPortal` has no stored message under its correlation id, so its outcome
   is told on no channel, and the portal page shows it by reading the trip from `TripsView`

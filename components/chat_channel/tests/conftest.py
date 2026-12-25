@@ -42,13 +42,13 @@ def pytest_sessionfinish(session):
 
 ANNA = {"customer_id": 1, "web_account_id": "anna", "full_name": "Anna Morales"}
 DAVID = {"customer_id": 2, "web_account_id": "david", "full_name": "David Chen"}
-# The Front Desk's label for each source of a quoted part, in a record's whole text.
-SOURCES = {
-    "booking_desk": "From the booking desk",
-    "destination_desk": "From the destination desk",
-    "support_desk": "From the support desk",
-    "request": "Name",
-}
+# The Front Desk's forms of a quoted part in a record's whole text.
+def as_text(part: dict) -> str:
+    if part["quoted_from"] is None:
+        return part["text"]
+    if part["quoted_from"] == "request":
+        return f"Name: {part['text']}"
+    return f"  \N{CROSS MARK} {part['text']}" if part.get("wish") else f'  "{part["text"]}"'
 
 
 class Stored:
@@ -90,12 +90,7 @@ class Stored:
 
     async def record(self, customer_id: int, seq: int, parts: list[dict], **fields) -> None:
         """A record written by code, its text the parts as the Front Desk joins them."""
-        content = "\n".join(
-            part["text"]
-            if part["quoted_from"] is None
-            else f"{SOURCES[part['quoted_from']]}: {part['text']}"
-            for part in parts
-        )
+        content = "\n".join(map(as_text, parts))
         await self.message(
             customer_id, seq, "outbound", content, kind="record", parts=parts, **fields
         )

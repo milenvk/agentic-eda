@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 import pytest
 from front_desk.messages import (
     BY_A_TURN,
-    LABELS,
+    NAME,
     Called,
     Message,
     Part,
@@ -135,16 +135,16 @@ def test_each_kind_holds_its_own_fields(row):
     assert held == {key: value for key, value in row.items() if value is not None}
 
 
-def test_the_content_of_a_record_is_its_parts_one_under_the_other_each_quoted_part_labelled():
+def test_the_content_of_a_record_is_its_parts_one_under_the_other_each_quoted_part_on_a_line():
     assert FACT["content"] == (
         "Proposal 79K4LU-1 is ready, with 1 option.\n\nOption 1: 1,234.00 USD.\n"
-        "From the booking desk: Riverside comfort\n"
+        '  "Riverside comfort"\n'
         "  Prices held until 3 February 2027 at 12:00 UTC."
     )
 
 
 def test_a_name_quoted_from_the_request_stands_under_the_requests_label():
-    assert WHAT_WAS_SENT["content"] == f"shown.change: 79K4LU\n{LABELS['request']}: Anna"
+    assert WHAT_WAS_SENT["content"] == f"shown.change: 79K4LU\n{NAME}: Anna"
 
 
 @pytest.mark.parametrize(
@@ -257,6 +257,14 @@ def test_every_record_type_says_whether_a_turn_writes_it():
 def test_each_mixed_form_is_refused(named, row):
     with pytest.raises(ValidationError):
         Message.model_validate(row)
+
+
+def test_a_wish_not_met_is_a_text_of_a_desk_marked_from_its_field():
+    unmet = Part(text="a pool (for Anna)", quoted_from="booking_desk", wish="not_met")
+    assert joined([Part(text="Not met:"), unmet]) == "Not met:\n  \N{CROSS MARK} a pool (for Anna)"
+    for source in (None, "request"):
+        with pytest.raises(ValidationError, match="quoted from a desk"):
+            Part(text="a pool", quoted_from=source, wish="not_met")
 
 
 def test_a_quoted_part_holds_one_line():
