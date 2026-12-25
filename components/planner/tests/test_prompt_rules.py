@@ -70,7 +70,11 @@ TRANSLATIONS: list[tuple[str, str]] = [
         "high for a firm wish kept here, low for one labelled nice to have, and normal where they "
         "add none",
     ),
-    ("importance_ranked", "the lowest is low, the highest high and any between normal"),
+    (
+        "importance_ranked",
+        "Where they put one wish above another and neither has a label, the lowest is low, the "
+        "highest high and any between normal",
+    ),
     (
         "order_least_or_most",
         "takes the wishes for less or more of something with no threshold, where the parties ask "
@@ -114,6 +118,11 @@ RANKINGS: list[tuple[str, str]] = [
         "gives up little",
     ),
     ("wishes_first", "Follow the wishes first"),
+    (
+        "weight_by_label",
+        "each with the weight of its label of strength, whatever its words, since the label may be "
+        "newer than they are; with no label, its words say how much it weighs",
+    ),
     ("best_first", "Put first what serves the parties best"),
     (
         "across_not_weighed",

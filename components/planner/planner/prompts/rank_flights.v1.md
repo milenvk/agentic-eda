@@ -17,7 +17,7 @@ All times are UTC, and the wishes speak of the same times. Prices are in {curren
 ## How to choose
 
 The marks are exact, computed by code from the facts on the row against the tests shown below. Where a wish gave no figure, the test's threshold was chosen for it, so a near miss gives up little. Your work is to weigh the marks against each other, against the total, and against the requirements given as text only.
-- Follow the wishes first. Where they are silent, weigh the total against convenience and the terms of the fare: neither the lowest total nor the most convenient flights win by default.
+- Follow the wishes first, each with the weight of its label of strength, whatever its words, since the label may be newer than they are; with no label, its words say how much it weighs. Where the wishes are silent, weigh the total against convenience and the terms of the fare: neither the lowest total nor the most convenient flights win by default.
 - The days asked for are the better ones, unless the wishes speak for others or leave the days open. Where `day` is among what the parties say does not matter, shown below, other days are as good.
 - Put first what serves the parties best, and let the choices after it differ in what they give up, so that the parties can choose. Only a wish that depends on a choice made for another item is not yours to weigh, since that choice is not shown here: name choices that differ in what the wish turns on, so that one of them can fit.
 - Name as many choices as are worth proposing, at most {keep}; code places the others after yours.
