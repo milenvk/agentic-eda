@@ -49,7 +49,7 @@ from planner import plan as planner_plan
 from planner import prompts
 from planner.plan import CAP
 from planner.prompts import render
-from planner.ranking import RANKED_AT_MOST, Ranking, ranking_for
+from planner.ranking import LOW_MARKS_LABEL, RANKED_AT_MOST, Ranking, ranking_for
 from planner.state import PlannerState
 from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
@@ -207,6 +207,27 @@ async def test_a_soft_end_of_the_price_range_removes_no_row_and_marks_those_past
     # the line of a row with every fare past the limit is marked so
     assert any(line.endswith(f"breaks: {AT_MOST_1000}") for line in asked["lines"].splitlines())
     assert "budget on this item: at most 1,000.00 USD (a liking)" in asked["item"]
+
+
+async def test_a_requirement_of_low_importance_reaches_the_rankings_lines_apart_from_the_others(
+    model, airline, hotels
+):
+    model.translation = translated(
+        soft=[liking("a nonstop", "low", predicate("stops", "==", "0", reading="nonstop"))]
+    )
+
+    plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP, price=price_range(800)))
+
+    lines = model.variables("rank_flights")["lines"].splitlines()
+    low = f" | {LOW_MARKS_LABEL}nonstop"
+    with_a_stop = [line for line in lines if "1C+" in line]
+    assert with_a_stop and len(with_a_stop) < len(lines)
+    assert all(line.endswith(low) == (line in with_a_stop) for line in lines)
+    # the budget's end is of normal importance, so its mark stays in the first part
+    at_most_800 = "the total at most 800.00 USD, the limit placed on this item"
+    assert any(line.endswith(f" | breaks: {at_most_800}{low}") for line in lines)
+    # the plan names every liking broken, whatever its importance
+    assert any("nonstop" in alternative.breaks for alternative in plan.alternatives)
 
 
 async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_set_aside(

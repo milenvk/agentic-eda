@@ -41,7 +41,7 @@ from planner import suppliers
 from planner.notes import NOT_TRANSLATED, STAYS_NOT_RANKED
 from planner.narrowing import Order, narrow
 from planner.prompts import render
-from planner.ranking import Ranked
+from planner.ranking import LOW_MARKS_LABEL, Ranked
 from planner.suppliers import HotelOffer
 from planner.wishes import Wishes, read
 
@@ -544,7 +544,12 @@ async def test_more_rows_than_ranked_are_cut_to_those_beaten_by_no_other_and_a_s
     ) in plan.note
     lines = asked["lines"].splitlines()
     assert sum(" | H4 " in line for line in lines) == 2
-    assert all(line.endswith("| breaks: not Pensão") == (" | H4 " in line) for line in lines)
+    missed = (
+        f"| breaks: nothing | {LOW_MARKS_LABEL}not Pensão"
+        if importance == "low"
+        else "| breaks: not Pensão"
+    )
+    assert all(line.endswith(missed if " | H4 " in line else "| breaks: nothing") for line in lines)
 
 
 async def test_more_rows_beaten_by_no_other_than_ranked_are_cut_to_the_limit_and_the_note_says_so(

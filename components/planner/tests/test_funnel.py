@@ -40,6 +40,7 @@ from conftest import (
 from planner import candidates
 from planner.notes import NOT_TRANSLATED
 from planner.prompts import render
+from planner.ranking import LOW_MARKS_LABEL
 
 
 # The hard filter
@@ -568,8 +569,13 @@ async def test_a_soft_requirement_of_any_importance_removes_no_row_and_marks_the
         f"code kept 12 of them for the model to rank: {BEST_FIRST}."
     ) in plan.note
     lines = asked["lines"].splitlines()
+    missed = (
+        f"| breaks: nothing | {LOW_MARKS_LABEL}nonstop"
+        if importance == "low"
+        else "| breaks: nonstop"
+    )
     assert all(line.endswith("| breaks: nothing") for line in lines if "1C+" not in line)
-    assert all(line.endswith("| breaks: nonstop") for line in lines if "1C+" in line)
+    assert all(line.endswith(missed) for line in lines if "1C+" in line)
     # the cheapest, with a stop each way
     assert any(" out WW1C+" in line and " back WW1C+" in line for line in lines)
 

@@ -388,10 +388,9 @@ def _ranking_request(
 ) -> dict:
     """The values of the ranking's prompt."""
     wishes, narrowed, facts = funnel.wishes, funnel.narrowed, funnel.facts
-    predicates = wishes.soft_predicates()
     lines = []
     for code, row in shown.items():
-        lines.append(facts.line(code, row, marks(row, predicates, facts.passes)))
+        lines.append(facts.line(code, row, marks(row, wishes.soft, facts.passes)))
     order = "; ".join(f"{n}. {key.words()}" for n, key in enumerate(wishes.keys, start=1))
     return {
         "keep": RANKED_AT_MOST,

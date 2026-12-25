@@ -26,7 +26,7 @@ from pydantic import Field as Described
 
 from .facts import Row, variant_codes
 from .narrowing import band_width
-from .wishes import OrderKey, Predicate
+from .wishes import OrderKey, Predicate, Soft
 
 RANKED_AT_MOST = 30  # the entries read from the ranking, as measured
 GIVES_UP_AT_MOST = 300  # the most characters kept of what the model says a choice gives up
@@ -39,6 +39,8 @@ GIVES_UP = (
     "empty when nothing."
 )
 ORDER = "The choices worth proposing. Best first, one code a row at most."
+# The label opening the second part of a row's marks (`marks`), named in both prompts' legends.
+LOW_MARKS_LABEL = "not met but of low importance: "
 
 
 def listing(keys: list[OrderKey]) -> dict[str, str]:
@@ -141,16 +143,24 @@ def failing(
     return found
 
 
-def marks(row: Row, predicates: list[Predicate], passes: Callable[[Predicate], Callable]) -> str:
-    """Code's marks on a row: each soft predicate broken by it, by its reading, naming the
-    variants breaking it where some of them pass."""
-    broken = []
-    for reading, labels in failing(row, predicates, passes):
-        if len(labels) == len(row.variants):
-            broken.append(reading)
-        else:
-            broken.append(f"{reading} ({', '.join(labels)} only)")
-    return "breaks: " + ("; ".join(broken) if broken else "nothing")
+def marks(row: Row, soft: list[Soft], passes: Callable[[Predicate], Callable]) -> str:
+    """Code's marks on a row, in two parts, so that a requirement of low importance never reads
+    like a weightier one: `breaks:` and the requirements of high or normal importance broken by
+    the row, or `nothing`; then, only where the row misses one, LOW_MARKS_LABEL and those of low
+    importance. Each is named by its reading, with the variants breaking it where some of them
+    pass."""
+    others = _missed(row, [one for one in soft if one.importance != "low"], passes)
+    low = _missed(row, [one for one in soft if one.importance == "low"], passes)
+    return f"breaks: {others or 'nothing'}" + (f" | {LOW_MARKS_LABEL}{low}" if low else "")
+
+
+def _missed(row: Row, soft: list[Soft], passes: Callable[[Predicate], Callable]) -> str:
+    """The requirements broken by a row as one part of its marks; empty where it breaks none."""
+    predicates = [one.predicate for one in soft if one.predicate is not None]
+    return "; ".join(
+        reading if len(labels) == len(row.variants) else f"{reading} ({', '.join(labels)} only)"
+        for reading, labels in failing(row, predicates, passes)
+    )
 
 
 def broken(

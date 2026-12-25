@@ -580,7 +580,7 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
 
     def first_line(lines, answer):
         # the first line's first variant
-        code = lines.splitlines()[0].split(" | ")[-2].split(" ")[0]
+        code, _ = planner_eval.read_line("flights", lines.splitlines()[0])[0]
         return answer.model_validate({"order": [{"code": code, "gives_up": "it costs 9 more"}]})
 
     record = await lost(gem, scripted(perfect, first_line))

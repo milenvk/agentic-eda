@@ -1405,13 +1405,19 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   asked for, and the days moved from the days asked for, without the terms dismissed by the
   parties.
   *The ranking.* The rank node is sent the rows, each marked by code with the soft predicates
-  broken by it, and every requirement. The rows are listed in the parties' own order where
+  broken by it, those of low importance apart from the others, and every requirement with its
+  importance. The rows are listed in the parties' own order where
   they stated one, so that the model is never asked to find the lowest of sixty totals, and by
   day otherwise. The model orders the rows best first, naming each by the code of the fare
   chosen (every fare of every row has a code of its own, and the answer's schema allows those
   codes only, so that the model never copies a fare's text) and saying what it gives up. It
-  weighs each wish by its label of strength, as the translation does, since it reads the
-  parties' words too, and by those words where there is no label. It weighs every wish but one
+  takes a requirement's weight from the importance written by the translation, which has read
+  the wish's label of strength and the parties' emphasis, and does not read them again. Where
+  the parties gave an order, a broken requirement of high or normal importance may put a row
+  behind a later one breaking none, and a requirement of low importance decides only between
+  rows counted as equal by the order: the order holds a wish for the least or the most of
+  something, or one put above another, so it comes first by the parties' own word. The ranking
+  weighs every wish but one
   depending on a choice made for another item: for such a wish it names choices differing in
   what the wish turns on, so that one of them can fit. An
   answer holding one code never shown does not fit the schema, so the whole ranking is lost:

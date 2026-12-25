@@ -8,7 +8,7 @@ import re
 
 import pytest
 from planner import prompts
-from planner.ranking import Ranked, Ranking
+from planner.ranking import LOW_MARKS_LABEL, Ranked, Ranking
 from planner.wishes import KeyText, PredicateText, SoftText, Translation
 
 # The rules of both translations, each by its name and its clause
@@ -118,11 +118,7 @@ RANKINGS: list[tuple[str, str]] = [
         "gives up little",
     ),
     ("wishes_first", "Follow the wishes first"),
-    (
-        "weight_by_label",
-        "each with the weight of its label of strength, whatever its words, since the label may be "
-        "newer than they are; with no label, its words say how much it weighs",
-    ),
+    ("weight_by_importance", "A requirement weighs as the importance shown with it below says"),
     ("best_first", "Put first what serves the parties best"),
     (
         "across_not_weighed",
@@ -143,8 +139,8 @@ RANKINGS: list[tuple[str, str]] = [
     ),
     ("own_order_holds", "and the rows' {compared} need no comparing"),
     ("own_order_another_code", "name another, and the row belongs where that"),
-    ("beyond_the_order", "Change it only for what the wishes ask beyond it"),
-    ("too_like_another", "too like one above it unnamed instead"),
+    ("order_against_the_marks", "The order is not changed for a requirement of low importance"),
+    ("too_like_another", "too like one above it unnamed rather than move it down"),
 ]
 
 
@@ -169,7 +165,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         ("translate_flights_limit_with_children", "where children travel, who pay less"),
         ("translate_flights_open_hour", "`hour` for the time of day"),
-        ("translate_flights_example", 'reading "every change of 90 minutes or more"'),
+        ("translate_flights_example", 'reading "every journey landing by 22:00"'),
     ],
     "translate_stays": [
         *of("translate_stays", TRANSLATIONS),
@@ -362,6 +358,16 @@ def test_every_prompt_file_holds_its_rules_and_every_rule_has_one_name():
 )
 def test_each_rule_anchor_stands_once_in_its_prompt_file(file, anchor):
     assert words(prompts.text(file)).count(words(anchor)) == 1
+
+
+@pytest.mark.parametrize("file", ["rank_flights", "rank_stays"])
+def test_the_label_written_by_code_before_the_low_marks_stands_once_in_the_legend_of_a_ranking(
+    file,
+):
+    _, after = prompts.text(file).split("\n## How to read the list\n")
+    legend = after.split("\n## ")[0]
+
+    assert words(legend).count(words(LOW_MARKS_LABEL)) == 1
 
 
 @pytest.mark.parametrize(

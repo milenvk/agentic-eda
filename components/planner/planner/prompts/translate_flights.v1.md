@@ -29,9 +29,9 @@ When in doubt, leave a wish out of `hard`, `order` and `does_not_matter` and kee
 
 ## Examples
 
-- "Never more than one stop on the way home, and please, no rushing between flights if it can be helped."
+- "Never more than one stop on the way home, and please, no late landing either way if it can be helped."
   hard: level journey, journey 2, stops <= 1, reading "at most one stop on the way home".
-  soft: "an unhurried change" (normal), test: level journey, journey null, shortest_layover_minutes >= 90, reading "every change of 90 minutes or more".
+  soft: "no late landing" (normal), test: level journey, journey null, arrival_time <= 22:00, reading "every journey landing by 22:00".
 - "Flying home in the morning would be pleasant, but what counts most is the least time on the way."
   soft: "flying home in the morning" (low), test: level journey, journey 2, departure_time <= 12:00, reading "leaving for home by 12:00".
   order: total_travel_minutes, lower, journey null, reading "the least time on the way".

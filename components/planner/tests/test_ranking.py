@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from planner.fields import Field, Schema
 from planner.facts import Row, variant_codes
 from planner.ranking import (
+    LOW_MARKS_LABEL,
     RANKED_AT_MOST,
     Ranked,
     Ranking,
@@ -116,7 +117,7 @@ def test_code_marks_a_row_with_each_soft_requirement_broken_naming_the_fares_whe
         ),
         SoftText(
             text="nonstop",
-            importance="low",
+            importance="high",
             predicate=PredicateText(
                 level="journey",
                 journey=None,
@@ -135,10 +136,59 @@ def test_code_marks_a_row_with_each_soft_requirement_broken_naming_the_fares_whe
     row = Row("a", {"BASIC": {"price": 15_000, "stops": 1}, "FLEX": {"price": 25_000, "stops": 1}})
     clean = Row("b", {"BASIC": {"price": 15_000, "stops": 0}})
 
-    assert (
-        marks(row, wishes.soft_predicates(), passes) == "breaks: at most 200 (FLEX only); nonstop"
+    assert marks(row, wishes.soft, passes) == "breaks: at most 200 (FLEX only); nonstop"
+    assert marks(clean, wishes.soft, passes) == "breaks: nothing"
+
+
+DEAR_WITH_A_STOP = Row(
+    "a", {"BASIC": {"price": 15_000, "stops": 1}, "FLEX": {"price": 25_000, "stops": 1}}
+)
+CHEAP_AND_NONSTOP = Row("b", {"BASIC": {"price": 15_000, "stops": 0}})
+
+
+def marked(row: Row, **importance: str) -> str:
+    """The marks of a row against a total of at most 200 and no stop, each of the importance
+    named for its field, and one requirement of low importance in words alone."""
+    price = Field("item", "total", "money", "the price", lambda t: t["price"])
+    stops = Field("journey", "stops", "integer", "the stops", lambda t: t["stops"])
+    schema = Schema([price, stops], journeys=1, values={("stops", 0): {0, 1}})
+    tests = {
+        "total": PredicateText(level="item", journey=None, field="total", op="<=", values=["200"], reading="at most 200"),
+        "stops": PredicateText(level="journey", journey=None, field="stops", op="==", values=["0"], reading="nonstop"),
+    }  # fmt: skip
+    soft = [
+        SoftText(text=field, importance=importance[field], predicate=tests[field])
+        for field in importance
+    ]
+    soft.append(SoftText(text="a friendly crew", importance="low", predicate=None))
+    wishes = read(Translation(hard=[], soft=soft, order=[], does_not_matter=[]), schema, ())
+    return marks(row, wishes.soft, lambda p: lambda t: p.holds(p.field.get(t)))
+
+
+def test_a_row_missing_only_a_requirement_of_low_importance_breaks_nothing_and_says_so_apart():
+    assert marked(DEAR_WITH_A_STOP, stops="low") == f"breaks: nothing | {LOW_MARKS_LABEL}nonstop"
+
+
+@pytest.mark.parametrize("importance", ["high", "normal"])
+def test_a_row_missing_a_low_requirement_and_another_shows_each_in_its_part(importance):
+    # the variants are named in either part where only some of them miss a requirement
+    assert marked(DEAR_WITH_A_STOP, total=importance, stops="low") == (
+        f"breaks: at most 200 (FLEX only) | {LOW_MARKS_LABEL}nonstop"
     )
-    assert marks(clean, wishes.soft_predicates(), passes) == "breaks: nothing"
+    assert marked(DEAR_WITH_A_STOP, total="low", stops=importance) == (
+        f"breaks: nonstop | {LOW_MARKS_LABEL}at most 200 (FLEX only)"
+    )
+
+
+def test_two_low_requirements_missed_stand_in_the_second_part_together():
+    assert marked(DEAR_WITH_A_STOP, total="low", stops="low") == (
+        f"breaks: nothing | {LOW_MARKS_LABEL}at most 200 (FLEX only); nonstop"
+    )
+
+
+def test_a_row_missing_no_low_requirement_has_no_second_part():
+    assert marked(CHEAP_AND_NONSTOP, total="low", stops="low") == "breaks: nothing"
+    assert marked(DEAR_WITH_A_STOP, stops="high") == "breaks: nonstop"
 
 
 def test_each_fare_of_a_row_is_read_for_every_liking_broken_by_it_by_the_test_of_the_marks():
@@ -186,7 +236,7 @@ def test_a_soft_requirement_read_in_no_words_is_named_by_its_expression():
         return lambda t: predicate.holds(predicate.field.get(t))
 
     row = Row("a", {"BASIC": {"stops": 1}})
-    assert marks(row, [predicate], passes) == "breaks: every journey stops == 0"
+    assert marks(row, wishes.soft, passes) == "breaks: every journey stops == 0"
     assert predicate.words() == "stops (every journey stops == 0)"
 
 
