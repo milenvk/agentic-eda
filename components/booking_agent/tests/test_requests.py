@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from booking_agent import trip as trip_module
+from booking_agent.catalogue import CLOSEST
 from booking_agent.prompts import render, text
 from booking_agent.requests import (
     merge_request,
@@ -370,7 +371,7 @@ def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest
     trip = approved_then_lowered(reject=True)
     assert trip.proposing.answers.valid and trip.proposing.answers.closest is None
     said = propose_request(trip)
-    assert "the closest to the option approved" not in said
+    assert CLOSEST not in said
     assert "beside the option approved" not in said
     assert heading_of("propose", "earlier") in said and heading_of("propose", "rejected") in said
 
@@ -386,7 +387,7 @@ def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest
 def test_a_trip_never_approved_shows_no_closest_combination():
     trip = proposing_turn(TWO, found_for(TWO))
     assert trip.proposing.answers.closest is None
-    assert "the closest to the option approved" not in propose_request(trip)
+    assert CLOSEST not in propose_request(trip)
 
 
 def test_the_codes_of_the_request_name_the_fare_by_its_place():

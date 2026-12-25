@@ -797,6 +797,31 @@ def test_present_refuses_more_than_five_suggestions_and_more_than_ten_options():
         trip.present([option("1-02a", "2-01b")] * 11)
 
 
+def test_a_question_names_suggestions_of_the_list_alone_and_at_most_five():
+    trip, _ = proposing(plans={1: [FASTER, SLOWER], 2: []})
+    with pytest.raises(Refused, match="S99 is no suggestion of the list"):
+        trip.request_clarification("Shall the dates move?", ["S99"])
+    with pytest.raises(Refused, match="at most 5 suggestions are named, not 6"):
+        trip.request_clarification("Shall the dates move?", ["S1"] * 6)
+    trip.request_clarification("Shall the dates move?", ["S1"])
+
+
+def test_a_rejection_on_earlier_requirements_permits_no_question():
+    """A rejection belongs to its revision: after a change, a question is refused again while a
+    combination is valid."""
+    trip, plans = rejected_once()
+    lower = trip.requirements.model_copy(
+        update={"budgets": [budget(at_most=limit(650, firm=False))]}
+    )
+    assert trip.change(change_requested(trip, lower)) is None
+    trip.request_planning(plans, ids=ids)
+    if trip.proposing is None:
+        assert trip.combine(plans, ids=ids) == []
+    assert trip.rejections and not trip.revision.rejected
+    with pytest.raises(Refused, match="valid"):
+        trip.request_clarification("Which flights would suit?")
+
+
 def test_present_refuses_a_fare_whose_offer_lapsed_and_accepts_a_corrected_call(clock):
     """Lapsed at the turn's one reading of the clock, in `combine`."""
     lapsing = quoted(flown([d(10), d(14)], [200]), "f2a", valid_until=NOW + timedelta(minutes=4))
