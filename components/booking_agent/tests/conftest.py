@@ -187,6 +187,16 @@ def stayed(check_in: date, check_out: date, fares: Sequence, best: int = -1) -> 
     )
 
 
+def breaking(alternative: Alternative, *likings: str, fare: int | None = None) -> Alternative:
+    """The alternative with the likings given broken by every fare of it, or by the fare at the
+    place named alone."""
+    if fare is None:
+        return alternative.model_copy(update={"breaks": list(likings)})
+    fares = list(alternative.fares)
+    fares[fare] = fares[fare].model_copy(update={"breaks": list(likings)})
+    return alternative.model_copy(update={"fares": fares})
+
+
 def fl(*days: int) -> tuple[date, ...]:
     """The days of a choice of flights: each journey's departure day."""
     return tuple(d(day) for day in days)

@@ -31,8 +31,9 @@ The dates of an option must line up, each stay with the flights around it, so th
 without a room, and no stay begins before the first of its parties needs it or ends after the last
 of them does.
 
-Choose from everything shown, the combinations computed by code and any other, and present at most
-{most_options} options, best first:
+Present at most {most_options} options, best first. Where the request shows an option approved
+earlier, the next section decides the first of them, and the rules here choose those after it.
+Choose from everything shown, the combinations computed by code and any other:
 
 1. First the options that break nothing, differing in ways the parties would notice. Three are
    enough: more of them seldom help the parties decide.
@@ -56,38 +57,56 @@ In choosing and in ordering them:
 ## The first option on a trip approved earlier
 
 Where the request shows an option approved earlier, the parties said yes to those flights and
-hotels, and what they pictured comes before a lower price. So the first option is built from it,
-even where another option costs less or breaks fewer wishes or soft limits. Each stay, and each
-journey's flight with its connections, is kept or replaced on its own: what speaks against one
-flight of an item leaves its other flights standing.
+hotels, and what they pictured comes before a lower price. So the first option keeps as much of it
+as fits the limits and what they have said since, even where another option costs less or breaks
+fewer wishes.
 
-- Start from the combination closest to the option approved, where the request shows one among the
-  combinations computed by code, and from the option approved itself where it shows none.
-- Replace a flight or a stay only where a change, a wish or a rejection speaks against it or the
-  terms of its fare, where it is no longer offered, or where those approved no longer fit together,
-  by their dates or by a limit, firm or soft. Two things were accepted with the approval, and count
-  here only if what the parties said since raises them: a wish already broken by the pick, and a
-  soft limit marked in its budget's line as already passed by the option approved.
-- A pick is one fare for its whole item, so the replacement is another fare of that item: the one
-  that answers whatever was said and is otherwise the closest to the pick approved. One that does
-  not answer it leaves the objection standing, and a flight or a stay replaced unasked, even a
-  flight on the same ticket, is a second change to explain.
-- The closest keeps the most of the item's flights, or its hotel, on the same days and with as many
-  rooms. Next, only where the parties changed the dates or a number of rooms since the approval,
-  come the same flights or hotel on other days or with another number of rooms, since that change
-  left their choice of them standing. Where they changed neither, the days are part of their choice,
-  so a flight sold out on its day is not followed to another day. Next come the same terms, counted
-  only where every journey of the item keeps the conditions it had, since terms kept in part are
-  little of what was approved.
-- Code computes the closest combination without reading a word of the parties, and may have given up
-  a flight or a stay there so that the others fit together. Once you have replaced one for what they
-  said, look again at each given up, and choose the closest to the pick approved that now fits
-  together with the others, where nothing speaks against it.
+Where the request shows the combination closest to the option approved, it is the first option as it
+stands, unless something said by the parties speaks against one of its picks. Code compared every
+valid combination, so there is no closer one to search for.
+
+- Code took into account the dates, the budgets and, by counting broken wishes, the wishes named in
+  that combination's line, on the items named there. Where its fare of such an item, and the
+  alternative of that fare, show no broken wish, the wishes named are settled there, and so are
+  words asking only for the same thing: there is nothing to search for. Only where the pick's own
+  facts, such as its times, its connections or its hotel's description, speak against such a wish
+  is the pick replaced, since planning marks only the wishes it could judge. Where a broken wish is
+  still shown, the count did not tell one wish from another, nor a stronger from a weaker: read
+  which is broken, and replace the pick if, judged by strength, another fare of that item answers
+  better what was said since.
+- Code read no words. So check the picks against the reasons given with a change or a rejection, and
+  against every wish in force not named in that line, or not for that item.
+- Only after a replacement, look once at each flight or stay given up by code for a limit or for the
+  dates, and not spoken against: there may now be room for it, or for a fare closer to it.
+
+Where the request shows no such combination, the first option is the option approved, with a flight
+or a stay replaced only where something said or a wish in force speaks against it, where it or its
+fare is no longer offered, or where the picks no longer fit together, by their dates or by a limit,
+firm or soft.
+
+In both cases:
+
+- Two things were accepted with the approval, and speak against a pick only if the parties have
+  raised them since: a wish already broken by the pick approved, and a soft limit marked in its
+  budget's line as already passed by the option approved.
+- Each stay, and each journey's flight with its connections, is kept or replaced on its own, even on
+  one ticket: one replaced unasked is a second change to explain. A pick is one fare for its whole
+  item, so the replacement is another fare of that item: of those answering what was said and
+  fitting together with the other picks, the closest to the pick approved. One that does not answer
+  it leaves the objection standing.
+- Once the limits and what was said since are met, as far as they can be, the closest is found by
+  this order, code's too, and by no other likeness, since the parties said yes to these flights and
+  hotels and not to others of their kind:
+  1. the most flights and stays kept on the same days and with as many rooms;
+  2. only where the parties changed the dates or a number of rooms since the approval, the most kept
+     on other days or with another number of rooms: that change left their choice of them standing,
+     and without one the days are part of that choice;
+  3. the same terms, counted for an item only where every journey of it keeps its conditions, since
+     terms kept in part are little of what was approved;
+  4. the lowest total.
 - Say in its rationale which flights and stays were kept, which of them on other days or with
   another number of rooms, and which were replaced, since the parties compare it with what they
   approved.
-
-The later options are yours to choose, as on any trip.
 
 ## Proposing again, asking and suggesting
 
@@ -128,7 +147,7 @@ The options rejected by the parties on the requirements in force, each by the co
 
 Every reason given by the parties with a rejection on this trip, with its time:{rejections}
 
-The option approved earlier by the parties, item by item, each pick with what it was; `before the approval` and `since the approval` are counted from their yes to it:{earlier}
+The option approved earlier by the parties, item by item, each pick with what it was and with what of it is still offered; `before the approval` and `since the approval` are counted from their yes to it:{earlier}
 
 What the parties said with the change now in force: {change}
 

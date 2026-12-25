@@ -19,7 +19,7 @@ from booking_agent.catalogue import (
 )
 from booking_agent.combinations import answer
 from booking_agent.pricing import Priced
-from conftest import ANNA, J, P, d, flights, flown, stay, stayed, trip
+from conftest import ANNA, J, P, breaking, d, flights, flown, stay, stayed, trip
 from travel_agency.events.booking import Pick
 from trips import quoted
 
@@ -86,6 +86,38 @@ def test_an_earlier_pick_no_longer_offered_has_no_code():
     gone = quoted(stayed(d(10), d(14), [380]), "h-gone")
     (found,) = earlier_choice([pick(2, gone)], {2: stays}, {2: {(0, 0)}})
     assert found.code is None and found.pick == pick(2, gone)
+    assert found.alternative == 0  # the same hotel on the same days, by another offer
+
+
+def test_an_earlier_pick_with_its_fare_gone_names_the_first_alternative_on_offer_buying_the_same():
+    """The flights and the hotel, every journey and the stay, on their days and with as many
+    rooms, in an alternative with a fare on offer."""
+    out_and_home = quoted(flown([d(10), d(14)], [380]), "f-gone")
+    others = [
+        quoted(flown([d(10), d(15)], [300]), "f-1"),  # home a day later
+        quoted(flown([d(10)], [150]), "f-2"),  # a journey fewer
+        quoted(flown([d(10), d(14)], [300]), "f-3"),  # the same, its one fare lapsed
+        quoted(flown([d(10), d(14)], [300]), "f-4"),
+        quoted(flown([d(10), d(14)], [300]), "f-5"),
+    ]
+    on_offer = {1: {(0, 0), (1, 0), (3, 0), (4, 0)}}
+    (found,) = earlier_choice([pick(1, out_and_home)], {1: others}, on_offer)
+    assert (found.code, found.alternative, found.alternative_code) == (None, 3, "1-04")
+    (gone,) = earlier_choice([pick(1, out_and_home)], {1: others[:3]}, {1: {(0, 0), (1, 0)}})
+    assert (gone.code, gone.alternative, gone.alternative_code) == (None, None, None)
+    (still,) = earlier_choice([pick(1, others[3])], {1: others}, on_offer)
+    assert (still.code, still.alternative) == ("1-04a", None)  # the fare itself is there
+
+
+def test_the_alternative_named_for_an_earlier_pick_with_its_fare_gone_is_kept_past_the_cap():
+    stays = [on_offer_as(stayed(d(10), d(14), [300]), hotel=f"Hotel {n}") for n in range(4)]
+    stays.append(stayed(d(10), d(14), [999]))
+    stays = [quoted(each, f"h-{n}") for n, each in enumerate(stays)]
+    gone = quoted(stayed(d(10), d(14), [380]), "h-gone")
+    on_offer = {2: one_fare_each(5)}
+    earlier = earlier_choice([pick(2, gone)], {2: stays}, on_offer)
+    found = catalogue(on_offer=on_offer, cap=2, suggestions=[], computed=[], earlier=earlier)
+    assert [each.alternative for each in found.shown] == [0, 4]
 
 
 # Anna flies out on the 10th and home on the 14th, staying between. The first flights are the
@@ -134,23 +166,39 @@ def test_with_no_answers_code_shows_no_combination():
 APPROVED = [pick(1, PLANS[1][0], 1), pick(2, PLANS[2][0])]
 
 
-def closest_of(earlier, plans=PLANS, requirements=ROUND, on_any_days=False):
+def closest_of(earlier, plans=PLANS, requirements=ROUND, on_any_days=False, held=None):
     """The combinations computed, the last named the closest to the picks given."""
     on_offer = {
         item: {(a, f) for a, each in enumerate(alternatives) for f in range(len(each.fares))}
         for item, alternatives in plans.items()
     }
     found = computed(
-        answer(requirements, plans, earlier=earlier, on_any_days=on_any_days),
+        answer(
+            requirements,
+            plans,
+            earlier=earlier,
+            on_any_days=on_any_days,
+            held_to_marks=held or {},
+        ),
         requirements=requirements,
         plans=plans,
         on_offer=on_offer,
         rejected={},
         earlier=earlier,
         on_any_days=on_any_days,
+        held_to_marks=held or {},
     )
+    assert not any(c.held_to_marks for c in found if CLOSEST not in c.names)
     assert [c for c in found if c.kept] == [c for c in found if CLOSEST in c.names]
     return next(c for c in found if CLOSEST in c.names)
+
+
+def test_the_closest_combination_alone_holds_the_items_held_to_marks_with_their_wishes():
+    plans = {**PLANS, 1: [breaking(PLANS[1][0], "a late flight"), *PLANS[1][1:]]}
+    found = closest_of(APPROVED, plans, held={1: ("w2", "w3")})
+    assert found.held_to_marks == {1: ("w2", "w3")}
+    assert found.priced.choices[0].alternative != 0
+    assert closest_of(APPROVED, plans).held_to_marks == {}
 
 
 def of_rate(alternative, *plans: str):

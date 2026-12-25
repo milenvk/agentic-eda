@@ -13,8 +13,8 @@ from booking_agent import trip as trip_module
 from booking_agent.catalogue import CLOSEST
 from booking_agent.combinations import Limits
 from booking_agent.pricing import offer_ids
-from booking_agent.trip import AcceptedOption, Asked, Trip
-from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed
+from booking_agent.trip import AcceptedOption, Asked, ChangedWish, ItemAnswer, ReadWish, Trip
+from conftest import ANNA, J, P, breaking, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from travel_agency.event_types import OPTION_SELECTION_REQUESTED, PROPOSAL_REJECTION_REQUESTED
 from travel_agency.events.booking import (
@@ -665,6 +665,111 @@ def test_code_holds_no_proposal_to_the_closest_combination_and_its_fallback_leav
     assert [i.label for i in presented.itineraries] == ["The cheapest and the fastest"]
     ready = reopened().present([option("1-02a", "2-01b")])
     assert isinstance(ready, ProposalReady)
+
+
+# --- the items asked about since the approval
+
+
+def for_items(words: str, *applying: int, items=(1, 2)) -> ReadWish:
+    """A wish of Anna's applying to the items named, of the items of the trip."""
+    answers = [ItemAnswer(item=n, applies=n in applying, reason="read") for n in items]
+    return ReadWish(wish=words, asked_by=[ANNA], strength="important", scope="items", items=answers)
+
+
+def elsewhere(alternative):
+    """The alternative with other flights on the same days, or with another hotel."""
+    offered = alternative.offered
+    if offered.kind == "stay":
+        changed = {"hotel": "Hotel Chiado"}
+    else:
+        segments = [j.segments[0].model_copy(update={"number": "777"}) for j in offered.journeys]
+        changed = {
+            "journeys": [
+                j.model_copy(update={"segments": [s]})
+                for j, s in zip(offered.journeys, segments, strict=True)
+            ]
+        }
+    return alternative.model_copy(update={"offered": offered.model_copy(update=changed)})
+
+
+LATE = "a flight home after noon"
+FLIGHTS = quoted(flown([d(10), d(14)], [300]), "f1")
+OTHER_FLIGHTS = quoted(elsewhere(flown([d(10), d(14)], [200])), "f2")
+HOTEL = quoted(stayed(d(10), d(14), [400]), "h1")
+OTHER_HOTEL = quoted(elsewhere(stayed(d(10), d(14), [350])), "h2")
+FIRST = {1: [FLIGHTS, OTHER_FLIGHTS], 2: [HOTEL, OTHER_HOTEL]}  # approved: 1-01a and 2-01a
+
+
+def asked_since(first: dict, again: dict, *wishes: ReadWish) -> tuple[Trip, list]:
+    """A trip approved on 1-01a and 2-01a of the first plans, then changed by the wishes given,
+    with the items asked about planned again; its proposing turn open, and its plans."""
+    trip, recorded = planned(ROUND, first)
+    assert trip.combine(recorded, ids=ids) == []
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    words = "; ".join(wish.wish for wish in wishes)
+    assert trip.change(change_requested(trip, ROUND, preferences=words)) is None
+    trip.merge(added=list(wishes), changed=[], withdrawn=[])
+    plans = [*recorded, *answer_with(trip, trip.request_planning(recorded, ids=ids), again)]
+    assert trip.combine(plans, ids=ids) == []
+    return trip, plans
+
+
+def closest_of(trip: Trip):
+    """The combination closest to the option approved, as the turn shows it, or None."""
+    return next((c for c in trip.proposing.catalogue.computed if CLOSEST in c.names), None)
+
+
+def test_an_item_asked_about_since_the_approval_is_held_to_the_marks_of_its_new_plan():
+    """The flights approved break the wish stated since; nothing was said of the hotel."""
+    again = {1: [breaking(FLIGHTS, LATE), OTHER_FLIGHTS]}
+    trip, _ = asked_since(FIRST, again, for_items(LATE, 1))
+    assert trip.items_held_to_marks == {1: ("w1",)}
+    assert closest_of(trip).priced.codes == ("1-02a", "2-01a")
+    assert closest_of(trip).held_to_marks == {1: ("w1",)}
+
+
+def test_an_item_with_its_pick_marked_when_approved_is_not_held():
+    """The hotel was approved with a liking broken by its fare, and the flights with none."""
+    first = {**FIRST, 2: [breaking(HOTEL, "a pool", fare=0), OTHER_HOTEL]}
+    trip, _ = asked_since(first, first, for_items("quiet", 1, 2))
+    assert trip.items_held_to_marks == {1: ("w1",)}
+    assert closest_of(trip).priced.codes == ("1-01a", "2-01a")
+
+
+def test_an_item_added_since_is_held_for_a_wish_of_the_approval_applied_to_it():
+    """It had no pick, so nothing marked was approved on it."""
+    trip, recorded = planned(ROUND, FIRST, wishes=[for_items("quiet", 2)])
+    trip.combine(recorded, ids=ids)
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    assert trip.change(change_requested(trip, with_added(ROUND))) is None
+    quiet = for_items("quiet", 2, 3, items=(1, 2, 3)).model_dump() | {"id": "w1", "wish": None}
+    trip.merge(added=[], changed=[ChangedWish(**quiet)], withdrawn=[])
+    loud = breaking(quoted(stayed(d(11), d(12), [90]), "h8"), "quiet")
+    added = {3: [loud, quoted(stayed(d(11), d(12), [120]), "h9")]}
+    plans = [*recorded, *answer_with(trip, trip.request_planning(recorded, ids=ids), added)]
+    assert trip.combine(plans, ids=ids) == []
+    assert trip.items_held_to_marks == {3: ("w1",)}
+    assert closest_of(trip).priced.codes == ("1-01a", "2-01a", "3-02a")
+
+
+def test_no_item_is_held_after_a_rejection_or_an_approval_or_with_no_option_approved():
+    again = {1: [breaking(FLIGHTS, LATE), OTHER_FLIGHTS]}
+    trip, plans = asked_since(FIRST, again, for_items(LATE, 1))
+    trip.present([option("1-02a", "2-02a")])
+    trip.reject(rejected(trip, 2, "too dear"))
+    assert trip.combine(plans, ids=ids) == []
+    assert closest_of(trip) is None
+    assert not any(c.held_to_marks for c in trip.proposing.catalogue.computed)
+    trip.present([option("1-02a", "2-01a")])
+    trip.approve(selected(trip, 3), ids=ids)
+    assert trip.items_held_to_marks == {}
+    changed(trip, with_budget(ROUND, budget(at_most=limit(2000))))
+    assert trip.items_held_to_marks == {}  # the wish was stated before the last approval
+    never, recorded = planned(ROUND, FIRST, wishes=[for_items(LATE, 1)])
+    never.combine(recorded, ids=ids)
+    assert never.items_held_to_marks == {}
 
 
 def reopened_past_its_share(cap: int) -> Trip:

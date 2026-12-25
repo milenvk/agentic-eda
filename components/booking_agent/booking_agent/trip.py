@@ -127,6 +127,7 @@ from .requirements import (
     passed_and_unchanged,
     rooms,
     suggestions,
+    wishes_stated_since,
 )
 from .timeline import can_line_up, days_of, links, links_of, planned_days
 
@@ -551,6 +552,21 @@ class Trip(BaseModel, extra="forbid"):
             return frozenset()
         _, option = self._option(self.accepted.proposal, self.accepted.rank)
         return passed_and_unchanged(self.requirements, option.broken_limits)
+
+    @property
+    def items_held_to_marks(self) -> dict[int, tuple[str, ...]]:
+        """The items on which the closest combination breaks the fewest wishes, by planning's
+        marks, before it keeps what was approved: those asked about since the approval, each with
+        the ids of the wishes stated on it since (`wishes_stated_since`). An item whose pick
+        carried a mark when it was approved is left out: the parties said yes to it so, and no
+        mark names its wish. An item added since had no pick, and is held. Empty where no option
+        was accepted."""
+        approved = self.approved_revision
+        if approved is None:
+            return {}
+        marked = {pick.item for pick in self.accepted.picks if pick.fare.breaks}
+        since = wishes_stated_since(approved.wishes, self.revision.wishes)
+        return {item: ids for item, ids in since.items() if item not in marked}
 
     @property
     def dates_or_rooms_changed_since_approval(self) -> bool:
@@ -980,6 +996,7 @@ class Trip(BaseModel, extra="forbid"):
         # against, and the closest combination would still hold them: none is computed.
         kept_to = [] if self.revision.rejected else picks
         not_held = self.limits_passed_when_approved if kept_to else frozenset()
+        held_to_marks = self.items_held_to_marks if kept_to else {}
         on_any_days = self.dates_or_rooms_changed_since_approval
 
         def request_alone() -> dict[int, set[Place]]:
@@ -993,6 +1010,7 @@ class Trip(BaseModel, extra="forbid"):
             earlier=kept_to,
             on_any_days=on_any_days,
             not_held=not_held,
+            held_to_marks=held_to_marks,
             fallback=request_alone,
             limits=limits,
         )
@@ -1013,6 +1031,7 @@ class Trip(BaseModel, extra="forbid"):
             rejected=rejected,
             earlier=kept_to,
             on_any_days=on_any_days,
+            held_to_marks=held_to_marks,
         )
         shown = catalogue(
             on_offer=offer, cap=cap, suggestions=listed, computed=combinations, earlier=earlier

@@ -108,18 +108,39 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         ("propose_shared_wish", "A wish held by several parties is each party's own"),
         (
-            "propose_start_from_the_closest",
-            "Start from the combination closest to the option approved",
+            "propose_first_option_has_its_own_section",
+            "the next section decides the first of them, and the rules here choose those after it",
         ),
         (
-            "propose_replace_only_where_spoken_against",
-            "Replace a flight or a stay only where a change, a wish or a rejection speaks against it",
+            "propose_closest_as_it_stands",
+            "it is the first option as it stands, unless something said by the parties speaks",
+        ),
+        (
+            "propose_wishes_settled_by_the_count",
+            "show no broken wish, the wishes named are settled there",
+        ),
+        (
+            "propose_wishes_planning_could_not_judge",
+            "is the pick replaced, since planning marks only the wishes it could judge",
+        ),
+        (
+            "propose_broken_wish_still_shown",
+            "still shown, the count did not tell one wish from another, nor a stronger from a weaker",
+        ),
+        ("propose_words_not_read_by_code", "Code read no words. So check the picks against"),
+        (
+            "propose_look_once_after_a_replacement",
+            "Only after a replacement, look once at each flight or stay given up by code",
+        ),
+        (
+            "propose_first_option_without_the_closest",
+            "Where the request shows no such combination, the first option is the option approved",
         ),
         ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
         (
             "propose_wish_broken_when_approved",
-            "count here only if what the parties said since raises them: a wish already broken by "
-            "the pick",
+            "speak against a pick only if the parties have raised them since: a wish already broken "
+            "by the pick approved",
         ),
         (
             "propose_limit_passed_when_approved",
@@ -127,29 +148,28 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "propose_each_flight_on_its_own",
-            "what speaks against one flight of an item leaves its other flights standing",
+            "Each stay, and each journey's flight with its connections, is kept or replaced on its",
+        ),
+        ("propose_replace_nothing_unasked", "one replaced unasked is a second change to explain"),
+        (
+            "propose_replacement",
+            "of those answering what was said and fitting together with the other picks, the closest",
         ),
         (
-            "propose_replace_nothing_unasked",
-            "a flight or a stay replaced unasked, even a flight on the same ticket, is a second",
+            "propose_order_of_the_closest",
+            "the closest is found by this order, code's too, and by no other likeness",
         ),
-        (
-            "propose_closest_flights",
-            "The closest keeps the most of the item's flights, or its hotel",
-        ),
+        ("propose_closest_flights", "1. the most flights and stays kept on the same days and with"),
         (
             "propose_closest_on_other_days",
-            "only where the parties changed the dates or a number of rooms since the approval, come "
-            "the same flights or hotel on other days",
+            "2. only where the parties changed the dates or a number of rooms since the approval, "
+            "the most kept on other days",
         ),
         (
             "propose_closest_terms",
-            "Next come the same terms, counted only where every journey of the item keeps",
+            "3. the same terms, counted for an item only where every journey of it keeps",
         ),
-        (
-            "propose_take_an_approved_pick_back",
-            "choose the closest to the pick approved that now fits together with the others",
-        ),
+        ("propose_closest_total", "4. the lowest total."),
         (
             "propose_tell_what_was_kept",
             "Say in its rationale which flights and stays were kept, which of them on other days",

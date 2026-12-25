@@ -348,10 +348,32 @@ def passed_of(rng: random.Random, requirements) -> list[BrokenLimit]:
     return passed
 
 
+def marked(rng: random.Random, plans: dict) -> dict:
+    """The plans with likings broken, none to two of them by every fare of an alternative and
+    none or one by a fare alone."""
+    return {
+        item: [
+            alternative.model_copy(
+                update={
+                    "breaks": ["a late flight", "a quiet street"][: rng.choice([0, 0, 1, 2])],
+                    "fares": [
+                        fare.model_copy(update={"breaks": ["a refund"][: rng.choice([0, 0, 1])]})
+                        for fare in alternative.fares
+                    ],
+                }
+            )
+            for alternative in alternatives
+        ]
+        for item, alternatives in plans.items()
+    }
+
+
 def approved_case(seed: int, windows: bool):
-    """The requirements, the plans, the earlier picks and the limits passed by the option
-    approved, of one generated trip."""
+    """The requirements, the plans, the earlier picks, the limits passed by the option approved,
+    and the items held to the likings broken (none in half of the trips), of one generated trip."""
     requirements, plans = case(seed, windows)
     rng = random.Random(f"{seed} {windows}")
     plans = varied(rng, plans)
-    return requirements, plans, earlier_of(rng, plans), passed_of(rng, requirements)
+    earlier, passed = earlier_of(rng, plans), passed_of(rng, requirements)
+    held = {item for item in plans if rng.random() < 0.6} if rng.random() < 0.5 else set()
+    return requirements, marked(rng, plans), earlier, passed, held

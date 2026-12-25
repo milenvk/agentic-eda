@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import pytest
 from booking_agent import requests as requests_module
 from booking_agent import trip as trip_module
-from booking_agent.catalogue import CLOSEST, Kept
+from booking_agent.catalogue import CLOSEST, EarlierPick, Kept
 from booking_agent.prompts import render, text
 from booking_agent.requests import (
     PASSED_WHEN_APPROVED,
@@ -25,7 +25,7 @@ from booking_agent.trip import ItemAnswer, ReadWish, Trip
 from conftest import ANNA, BEA, CARL, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed
 from conftest import trip as trip_of
 from travel_agency.events import planning
-from travel_agency.events.booking import Items, Party, Strength, WholeTrip, Wish
+from travel_agency.events.booking import Items, Party, Pick, Strength, WholeTrip, Wish
 from trips import (
     NOW,
     STATED,
@@ -260,7 +260,7 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
 
 
 def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts():
-    """A pick no longer offered is shown with what it was; the reason of the change since the
+    """A pick with its fare gone is shown with what it was; the reason of the change since the
     approval and every rejection's reason are shown too."""
     requirements = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
     found = {
@@ -294,7 +294,8 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         "  item 1: 1-01b, journey 1 on 2027-03-10: WW401 JFK 08:00 to LIS 09:00, nonstop" in earlier
     )
     assert (
-        "  item 2: no longer offered; it was Hotel Alfama, 4 stars, Alfama, amenities: none "
+        "  item 2: its fare is no longer offered, but the same hotel still is, on the same dates "
+        "with as many rooms, as 2-01; it was Hotel Alfama, 4 stars, Alfama, amenities: none "
         "stated; check-in 2027-03-10, check-out 2027-03-14, 1 room; double room, rate FLEXIBLE, "
         "free until the day before"
     ) in earlier
@@ -302,6 +303,34 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
     assert changes == "\n  the hotel must cost less"
     reasons = said.split(heading_of("propose", "rejections"))[1].split("\n\n")[0]
     assert reasons == "\n  2027-02-01 09:30 UTC, before the approval: the hotel is too far out"
+
+
+def test_the_line_of_an_earlier_pick_tells_its_fare_gone_from_its_flights_or_hotel_gone():
+    flown_then, slept = flown([d(10), d(14)], [300]), stayed(d(10), d(14), [400])
+    picks = [
+        Pick(item=item, offered=each.offered, fare=each.fares[0])
+        for item, each in ((1, flown_then), (2, slept))
+    ]
+
+    def lines(**found) -> list[str]:
+        """The line of each pick, without what the pick was."""
+        earlier = [EarlierPick(pick=pick, **{"place": None, **found}) for pick in picks]
+        said = requests_module._earlier_lines(TWO, earlier)
+        facts = [requests_module._pick_facts(pick) for pick in picks]
+        assert all(line.endswith(was) for line, was in zip(said, facts, strict=True))
+        return [line.removesuffix(was) for line, was in zip(said, facts, strict=True)]
+
+    assert lines(place=(4, 1)) == ["item 1: 1-05b, ", "item 2: 2-05b, "]
+    assert lines(alternative=2) == [
+        "item 1: its fare is no longer offered, but the same flights still are, on the same days, "
+        "as 1-03; it was ",
+        "item 2: its fare is no longer offered, but the same hotel still is, on the same dates "
+        "with as many rooms, as 2-03; it was ",
+    ]
+    assert lines() == [
+        "item 1: its flights are no longer offered together on the same days; it was ",
+        "item 2: its hotel is no longer offered on the same dates with as many rooms; it was ",
+    ]
 
 
 def approved_then_lowered(reject: bool) -> Trip:
@@ -365,6 +394,25 @@ def test_the_request_of_a_reopened_trip_shows_the_closest_combination_with_what_
         "terms"
     )
     assert sum("the option approved" in line for line in computed) == 1
+
+
+def test_the_closest_line_names_the_items_held_to_marks_with_the_wishes_stated_since():
+    trip = approved_then_lowered(reject=False)
+    computed = trip.proposing.catalogue.computed[-1]
+    line = requests_module._computed_line(trip.requirements, computed)
+    assert "since the approval" not in line
+    held = dataclasses.replace(computed, held_to_marks={1: ("w10",), 2: ("w2", "w10")})
+    before, after = line.split("beside the option approved")
+    assert requests_module._computed_line(trip.requirements, held) == (
+        f"{before}for w2 and w10, stated or changed since the approval, code counted the broken "
+        "wishes on items 1 and 2 together: no combination within the limits has fewer; beside the "
+        f"option approved{after}"
+    )
+    alone = dataclasses.replace(computed, held_to_marks={2: ("w2",)})
+    assert (
+        "; for w2, stated or changed since the approval, code counted the broken wishes on item 2: "
+        "no combination within the limits has fewer; "
+    ) in requests_module._computed_line(trip.requirements, alone)
 
 
 def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest_combination():

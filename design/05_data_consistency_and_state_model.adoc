@@ -1444,25 +1444,33 @@ each item in force held by that option, the line gives the pick's facts as the c
 gives an alternative's (the flights with their times and fare terms, or the hotel with its
 rate terms, and the price), read from the Trip's copy of the accepted option's picks,
 so they are there when the offer is gone. Beside them it gives the code of the catalogue's
-fare with the pick's supplier offer ids (the first in the Planner's order), or the
-words that the pick is no longer offered; an item added since has a line saying it has no
+fare with the pick's supplier offer ids (the first in the Planner's order). Where that fare is
+gone, the line says which of two things is true: the same flights or the same hotel are still on
+offer, on other fares, and the line gives the code of their alternative, such as `5-03`; or they
+are not. The same means every journey on the same flights on the same days, or the hotel on the
+same dates with as many rooms, the comparison made for the closest combination (below). A line
+saying "no longer offered" of a pick whose hotel is still there on another rate would have the
+model give the hotel up. An item added since has a line saying it has no
 earlier pick. The line and the
 catalogue are built from the same list, after the fares with lapsed offers are left out, so the line
-names no code absent from the catalogue. An alternative named by the line is always kept in
-the catalogue with the fare used, whatever the cut.
+names no code absent from the catalogue. An alternative named by the line, by its fare's code or by
+its own, is always kept in the catalogue with every fare on offer, whatever the cut.
 
 No code holds the new proposal to the earlier choice. Whether the customer still wants a
 pick is read from what the customer said, and that reading is the model's work: a rule
 written for it needs an exception for every way of saying no (a wish against one pick, a
 rejection, a budget lowered, a wish said again in other words). The combination nearest to the
 earlier choice within the limits is another matter: finding it is a search with sums, over
-fields alone, so it is code's work. Code computes it, shows it, and holds no proposal to it.
+fields alone, so it is code's work. Code computes it, shows it, and holds no proposal to it. Code
+reads no word for it. A wish stated since the approval counts in it through fields alone: the
+record of the wish on an item, and planning's marks of the likings broken there.
 
 *The closest to the earlier choice* is the valid combination coming first by one order, in
-which what the customer said yes to, the flights and the hotels, comes before their terms, and
-both come before a lower price:
+which a wish stated since the approval comes before what the customer said yes to, the flights and
+the hotels, these come before their terms, and all of them come before a lower price:
 
 . it passes no soft limit held (below), where one such combination exists;
+. it carries the fewest marks of planning on the items asked about since the approval (below);
 . it keeps the most journeys and stays exactly: a journey on the same carrier and flight number
   for each of its flights, in order, on the same days, or a stay in the same hotel on the same
   dates with as many rooms;
@@ -1510,8 +1518,35 @@ request says beside each such limit, in the line of its budget, that the option 
 already and that it is unchanged since; it says so after a rejection too, when no closest
 combination is shown.
 
+*On an item asked about since the approval, planning's marks come before what is kept.* A
+wish stated since the approval comes before the option approved, and where planning has
+judged that wish on the item, the fact is a field: the entries of `breaks` on the alternative and on
+the fare. So the search answering the wish is code's too. Without this step the closest keeps a
+flight spoken against, and the model has to find by itself, with every sum, the combination
+replacing it. An item is asked about since the approval when a wish in force applies to it and the
+revision approved holds no wish of the same id, with the same words and the same strength, applying
+to it. This compares two stored records, the words as one value, as the comparison of two briefs
+does, and reads no meaning in them. A wish on the whole trip and a wish withdrawn make no item so. Of
+these items, one whose pick carried a mark when it was approved (the `breaks` of the pick's fare) is
+left out: the customer said yes to it so, and no field tells which wish the mark is about. An item
+added since had no pick, and counts. The marks are counted over all of these items together, so an
+item with every fare marked alike decides nothing and leaves the others their say. On every other
+item no mark counts: a wish older than the approval, or a threshold chosen anew by a later plan,
+replaces no pick. The Trip computes the items from the two revisions and the option accepted, and
+stores nothing.
+
+The count has two limits. A mark does not say which wish it is about, so on such an item an older
+wish broken counts as much as the one stated since, and a fare breaking the older one alone ties
+with a fare breaking the new one alone. And it does not weigh strength: an important wish and a wish
+that is nice to have weigh one mark each (a must is never marked, since planning leaves out what
+does not meet it). A missing mark proves little too, where planning had no field to judge the wish
+by. So where the fare chosen on such an item, or its alternative,
+still shows a broken wish, the model reads which wish it is and decides.
+
 The request shows the combination among those computed by code, under the name `the closest to the
-option approved earlier`, and says for each item what it keeps: the pick approved; the same
+option approved earlier`. Where marks were counted, its line gives the ids of the wishes stated
+since and the items, and says that no combination within the limits has fewer broken wishes there.
+And it says for each item what the combination keeps: the pick approved; the same
 flights or the same hotel on other terms; where the dates or the rooms changed since the approval,
 the same flights on other days, or the same hotel on other days or with another number of rooms,
 each on the same terms or on others; another pick; or that the item had no earlier pick. Where the
@@ -1547,19 +1582,28 @@ and its approval was said before. A rejection on the revision approved came befo
 since an approved trip takes no rejection. On a trip showing no option approved, nothing is
 marked, and the reason of the change in force is shown alone.
 
-The alternatives of the earlier picks and of the closest combination are always in the catalogue,
-and the prompt asks the model to build its first option from the closest combination, where the
-request shows one, and otherwise from the option approved. The model replaces a pick only where a
-change, a wish, or a rejection speaks against it, where it is no longer offered, or where the picks
-no longer fit together, by their dates or by a limit, firm or soft, but for a soft limit passed by
-the option approved and unchanged since; and then that pick alone, by the alternative answering
-what was said against it and otherwise the closest to it. A wish already broken by a pick when the
-customer approved it speaks against that pick only if something said since the approval raises it:
-the customer said yes to the pick with that wish shown as not met.
-The closest combination is found without reading a word, and may have given up an approved pick
-so that the picks fit together; a pick replaced for the customer's words can make room for it
-again. So the model then looks at each such item once more, and takes the approved pick back
-where nothing speaks against it and it fits with the others. The prompt says that the first
+The alternatives of the earlier picks and of the closest combination are always in the catalogue.
+Where the request shows the closest combination, the prompt makes it the first option as it stands,
+unless something said by the customer speaks against one of its picks: code compared every valid
+combination, so the model has no closer one to search for. Code settled the dates, the budgets, and
+the wishes named in that combination's line, on the items named there, where the fare chosen and its
+alternative show no broken wish and nothing shown of the pick speaks against such a wish. Where one is still shown, the model reads which wish is broken and
+replaces the pick if, judged by strength, another fare answers better what was said since. The model
+also reads the picks against the words not read by code: the reasons given with a change or a
+rejection, and every wish in force not named in that line, or not for that item. Code may have given
+up an approved flight or stay so that the picks fit together, and a pick replaced for the customer's
+words can make room for it again. So after such a replacement, and only then, the model looks once
+at each flight or stay given up.
+Where the request shows no closest combination, the first option is the option approved, with a
+flight or a stay replaced only where something said or a wish in force speaks against it, where it
+or its fare is no longer offered, or where the picks no longer fit together, by their dates or by a
+limit, firm or soft.
+In both cases a replacement is the fare answering what was said, fitting together with the other
+picks, and otherwise the closest to the pick approved by the order above, from the rules on what is
+kept down to the total. Two things speak against a pick only if something said since the approval
+raises them: a wish already broken by the pick when the customer approved it, since the customer
+said yes with that wish shown as not met, and a soft limit passed by the option approved and
+unchanged since. The prompt says that the first
 option is built so even where another option costs less or breaks fewer wishes, and that its
 rationale states what was kept and what was replaced: without that sentence a model facing
 several changes at once put the cheapest option first and dropped the earlier choice in silence
@@ -1827,7 +1871,8 @@ cheapest on the dates asked for, the fastest, the one of best-value fares, and, 
 trip with no option rejected on the requirements in force, the closest to the earlier choice
 (one line under several names where some coincide, and none rejected on the requirements in
 force), each shown with its
-total and each budget's sum and distance from each limit, and the closest with what it keeps of
+total and each budget's sum and distance from each limit, and the closest with the wishes and the
+items for which planning's marks were counted, where there are any, and with what it keeps of
 the earlier choice for each item, or for each journey where the journeys of an item differ; they
 are candidates like any other:
 the model presents any of them, in any place of its order, or none. No other combination is
@@ -1889,7 +1934,7 @@ no sum.
   passed (the limit, the sum, and the difference), a combination rejected on the requirements
   in force. The refusal returns to the model, which may present again in the same turn. Any
   other option gets its total, and code writes every soft limit passed by it into its
-  `broken_limits`, with how far. Code judges nothing of wishes: what an alternative or a fare
+  `broken_limits`, with how far. Code judges no option by its wishes: what an alternative or a fare
   breaks is on its own line of the request, on its own item, and its weight for the whole trip
   is the model's judgment (one night of seven in a hotel without a laundry does not mark the
   trip). The model is shown the codes of the catalogue's fares alone, so an option naming a

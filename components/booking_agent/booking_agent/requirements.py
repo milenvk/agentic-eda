@@ -383,6 +383,32 @@ def passed_and_unchanged(
     return frozenset(name for name, amount in named.items() if in_force.get(name) == amount)
 
 
+def wishes_stated_since(
+    approved: Sequence[Wish], in_force: Sequence[Wish]
+) -> dict[int, tuple[str, ...]]:
+    """The items asked about since an approval, each with the ids of the wishes stated on it
+    since, from the wishes of the revision approved and those in force. A wish in force is stated
+    since on an item where no wish of its id, with the same words and the same strength, applied
+    to that item when the option was approved: it is new, changed, or applied to one more item.
+    This compares two stored records under one id, their words as one value, and reads no meaning
+    in the words. A wish on the whole trip and a wish withdrawn name no item, and who asks a wish
+    does not count."""
+    before = {
+        (wish.id, wish.words, wish.strength, item) for wish in approved for item in _applied(wish)
+    }
+    since: dict[int, list[str]] = {}
+    for wish in in_force:
+        for item in _applied(wish):
+            if (wish.id, wish.words, wish.strength, item) not in before:
+                since.setdefault(item, []).append(wish.id)
+    return {item: tuple(ids) for item, ids in sorted(since.items())}
+
+
+def _applied(wish: Wish) -> list[int]:
+    """The items a wish applies to, by number: none for a wish on the whole trip."""
+    return wish.applies_to.items if wish.applies_to.kind == "items" else []
+
+
 def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[str, str]:
     said = []
     for move in moved.moves:

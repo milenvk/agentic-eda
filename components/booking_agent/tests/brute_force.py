@@ -192,12 +192,22 @@ def kept_in_part(plans, earlier, combination: Listed) -> int:
     )
 
 
-def closest(requirements, plans, earlier, listed, passed=(), on_any_days=False) -> Listed | None:
+def broken(plans, held, combination: Listed) -> int:
+    """How many likings the fares of a combination break on the items named by `held`, each fare
+    with the likings broken by every fare of its alternative."""
+    chosen = [(plans[item][a], f) for item, a, f in combination.choices if item in held]
+    return sum(len([*each.breaks, *each.fares[f].breaks]) for each, f in chosen)
+
+
+def closest(
+    requirements, plans, earlier, listed, passed=(), on_any_days=False, held=()
+) -> Listed | None:
     """Of the valid combinations listed, the closest to the picks approved earlier, found one
     rule after the other: each rule keeps the best of those left by the rule before it. Flights are
     counted journey by journey, and terms item by item. `passed`
     holds the limits passed by the option approved, as it states them. The rule of the same on
-    other days or with other rooms is read where `on_any_days` says so, and left out elsewhere."""
+    other days or with other rooms is read where `on_any_days` says so, and left out elsewhere.
+    `held` names the items on which the likings broken are counted, before everything kept."""
     if not earlier:
         return None
 
@@ -226,6 +236,7 @@ def closest(requirements, plans, earlier, listed, passed=(), on_any_days=False) 
     ]
     left = within or left
     for best, measure in (
+        (min, lambda c: broken(plans, held, c)),
         (max, things),
         *([(max, things_on_any_days)] if on_any_days else []),
         (max, terms),
@@ -239,7 +250,7 @@ def closest(requirements, plans, earlier, listed, passed=(), on_any_days=False) 
     return left[0] if left else None
 
 
-def answers(requirements, plans, earlier=(), passed=(), on_any_days=False) -> Brute:
+def answers(requirements, plans, earlier=(), passed=(), on_any_days=False, held=()) -> Brute:
     listed = listing(requirements, plans)
     valid = [each for each in listed if each.past == 0]
 
@@ -267,7 +278,7 @@ def answers(requirements, plans, earlier=(), passed=(), on_any_days=False) -> Br
         best_value=best_value,
         nearest=least(listed, lambda c: (c.past, c.total, c.minutes, c.places)),
         cheapest_firm_limits_ignored=least(listed, lambda c: (c.total, c.minutes, c.places)),
-        closest=closest(requirements, plans, earlier, listed, passed, on_any_days),
+        closest=closest(requirements, plans, earlier, listed, passed, on_any_days, held),
     )
 
 
