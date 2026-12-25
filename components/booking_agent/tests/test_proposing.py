@@ -793,6 +793,8 @@ def test_present_refuses_more_than_five_suggestions_and_more_than_ten_options():
         trip.present([option("1-02a", "2-01b")], ["S1"] * 6)
     with pytest.raises(Refused, match="a proposal holds one to 10 options, not 0"):
         trip.present([])
+    with pytest.raises(Refused, match="a proposal holds one to 10 options, not 11"):
+        trip.present([option("1-02a", "2-01b")] * 11)
 
 
 def test_present_refuses_a_fare_whose_offer_lapsed_and_accepts_a_corrected_call(clock):
