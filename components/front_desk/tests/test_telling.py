@@ -343,15 +343,8 @@ FLEXIBLE (free until the day before), 390.00 USD
 {B}a quiet room
 {B}a late checkout
   Wishes not met by this option:
-  - A wish:
-{B}a quiet hotel
-    not met for:
-{B}David
-  - A wish:
-{B}a pool
-    not met for:
-{B}Anna
-{B}David
+{B}a quiet hotel (for David)
+{B}a pool (for Anna and David)
   Prices of items 1 and 2 held until 2 February 2027 at 12:00 UTC."""
 
 
@@ -400,10 +393,7 @@ async def proposal_text(desk, *broken, suggestions=()) -> str:
 QUIET_FOR_DAVID = given_up(wish("w1", "a quiet hotel", by=[ANNA, DAVID]), David=DAVID)
 QUIET_TOLD = f"""\
   Wishes not met by this option:
-  - A wish:
-{B}a quiet hotel
-    not met for:
-{B}David
+{B}a quiet hotel (for David)
 """
 
 
@@ -413,7 +403,7 @@ def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_n
     numbers of the parties and the wish's id, given here as numbers of no other value, stand
     nowhere in the record."""
     asked = wish("w7654", "rooms on\nthe garden", by=[8761, 8762, 8763], strength="must")
-    entry = given_up(asked, Ines=8762, Hugo=8763)
+    entry = given_up(asked, **{"Ines\nMaria": 8762, "Hugo": 8763})
     giving_up = option(1, the_picks(), gives_up=[entry])
     if telling == "a proposal told":
         record = records.fact_received(proposal_ready([giving_up]), "event-1")
@@ -424,8 +414,7 @@ def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_n
         )
 
     assert (
-        f"\n  Wishes not met by this option:\n  - A wish:\n{B}rooms on the garden\n"
-        f"    not met for:\n{B}Ines\n{B}Hugo\n"
+        f"\n  Wishes not met by this option:\n{B}rooms on the garden (for Ines Maria and Hugo)\n"
     ) in record["content"]
     assert not re.search(r"876\d|7654|party", record["content"])
 

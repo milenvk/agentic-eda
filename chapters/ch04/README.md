@@ -243,12 +243,12 @@ Observe in the watch terminal. What every run shows:
    wishes under the card of `booking.TripCreated`, after `The wishes as booking read them:`.
 4. `planner-1` plans the items, `booking-agent-1` proposes, and the Front Desk tells
    `booking.ProposalReady`: each option with its picks under their items' numbers, its total,
-   the wishes not met, each with the names of the parties left without it, and any soft limit
-   passed, under the proposal's reference, and the Booking agent's suggestions under
+   the wishes not met, each on one line with the names of the parties left without it, and any
+   soft limit passed, under the proposal's reference, and the Booking agent's suggestions under
    `Suggestions:`, where it makes any. The codes and the values of a supplier's offer (a hotel,
    a city, an airport, a flight, a room, a rate plan and its terms, each amount's currency)
-   stand in code's own lines; an option's label and rationale, a wish's words and a party's
-   name stand on lines of their own, after `From the booking desk:`. The answers of the two
+   stand in code's own lines; an option's label, its rationale and each wish not met stand on
+   lines of their own, after `From the booking desk:`. The answers of the two
    items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5. `front-desk-1` logs the same for

@@ -7,8 +7,9 @@ currency, a carrier, a flight number), enumerated values, code's sentences, and 
 hotel, room, rate plan and terms, copied by code from the supplier's system and written on one
 line (`one_line`). Every text of a model or a customer shown (a wish's words, a party's name, an
 option's label and rationale, the likings broken, a suggestion's label and summary, a
-question, a reason, an idea, a resolution) is a part of its own, on one line,
-naming the desk sending the fact: the desk is set here from the fact's class, never from words.
+question, a reason, an idea, a resolution) is a part of its own, on one line, or, for a wish
+not met by an option, one part with the names of the parties left without it, naming the desk
+sending the fact: the desk is set here from the fact's class, never from words.
 Code's line before such parts names them, in order. `records.SHOWN` classifies each `str` field
 of the facts.
 
@@ -271,13 +272,14 @@ def option_parts(option: TripItinerary, writing: Told) -> None:
 
 
 def given_up_parts(entries: Sequence[GivenUp], writing: Told) -> None:
-    """The wishes not met by an option, each by its words and by the name (never the number)
-    of every party left without it, all from the entry's own fields."""
+    """The wishes not met by an option, each one part of the desk's: the wish's words, and in
+    brackets the name (never the number) of every party left without it, all from the entry's
+    own fields."""
     if entries:
         writing.line("  Wishes not met by this option:")
     for entry in entries:
-        writing.line("  - A wish:").quoted(entry.wish.words)
-        writing.line("    not met for:").quoted(*(party.name for party in entry.parties))
+        names = joined([party.name for party in entry.parties])
+        writing.quoted(f"{entry.wish.words} (for {names})")
 
 
 def pick_words(pick: Pick) -> str:

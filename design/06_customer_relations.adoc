@@ -1561,9 +1561,9 @@ Each value shown by a record is of one of four classes:
   line breaks cut, its `quoted_from` naming the desk of the fact holding it (`booking_desk`,
   `destination_desk`, or `support_desk`), set by the record's writer from the fact's class and
   field and never from words. The booking desk's parts are an option's label, rationale
-  and likings broken, a wish's words (a wish given up among them), a party's name as given (a
-  party left without a wish among them), a suggestion's
-  label and summary, a question, and a reason; the destination desk's are its ideas; and the
+  and likings broken, a wish's words, a party's name as given, a suggestion's
+  label and summary, a question, and a reason; a wish given up is one part, its words with the
+  names of the parties left without it in brackets; the destination desk's are its ideas; and the
   support desk's is its resolution. In the record of what was sent, a party's name is quoted,
   its `quoted_from` naming the request (`request`), set by the writer from the request's class
   and field.
@@ -2678,7 +2678,8 @@ matrix are the facts as their owning contexts publish them.
   wishes given up, and every soft limit passed by it with the amount, and then the proposal's
   suggestions, each by its number in the list, its label, and its summary; a message
   delivering `ClarificationRequested` tells the question and its suggestions the same way. A
-  wish given up is told by its own words and by the names of the parties left without it, both
+  wish given up is told on one quoted line, by its own words and, in brackets, by the names of
+  the parties left without it ("a quiet hotel (for David)"), both
   from the entry's own fields (`GivenUp`), since the fact holds no requirements: no wish's id
   and no party's number is told. A limit passed is told by the coverage carried in the limit
   itself (`BrokenLimit.covers`), in words written from the Front Desk's key of a coverage alone
