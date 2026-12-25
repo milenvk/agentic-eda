@@ -258,16 +258,17 @@ class Unmeasured(Exception):
 
 # --- the freeze of the texts
 
-# The sha256 of the three prompt files at the version in use, and of the tools of the three
+# The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "4eecf5a75ab542ebf5c367057ff4964519bb8f3ad5430231c77757d1f5113175"
-TOOLS_SHA256 = "c4cceaa6f899b2fa743e9dbd4d824dc5caf753ca71e5b86a1be267eb36a80aff"
-PROMPTS = ("scope", "merge", "propose")
+PROMPTS_SHA256 = "06b8172f96c2cf1bcc6ddefb92c7f204cf3891940f7014eebdef3aeb416efaa4"
+TOOLS_SHA256 = "f89baa51046a1b77cf8c8e24a723fce6ab0ba0ff39476890a0ea551abb0d0d12"
+PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
 
 def prompt_texts() -> dict[str, str]:
-    """The three prompt files at the version in use, by name."""
+    """The prompt files at the version in use, by name: one for each turn, and the rules of
+    reading a wish, rendered into the first two."""
     return {name: prompt_text(name) for name in PROMPTS}
 
 

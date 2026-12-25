@@ -11,11 +11,13 @@ request answered with no usage. A file of records of no stamp is read by `--unst
 import asyncio
 import hashlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import coordinator_eval as evaluation
 import pytest
 import scripted
+from booking_agent import prompts
 from coordinator_cases import by_id
 from google.adk.models.lite_llm import LiteLLMClient
 from judged import Outcome
@@ -40,8 +42,10 @@ def test_the_shipped_prompts_and_tools_are_the_frozen_ones():
     assert evaluation.checksums() == (evaluation.PROMPTS_SHA256, evaluation.TOOLS_SHA256)
 
 
-def test_the_freeze_holds_the_three_prompts_and_the_tools_of_the_three_turns():
-    assert set(evaluation.prompt_texts()) == {"scope", "merge", "propose"}
+def test_the_freeze_holds_every_prompt_file_and_the_tools_of_the_three_turns():
+    files = {path.name.split(".")[0] for path in Path(prompts.__file__).parent.glob("*.md")}
+    assert set(evaluation.prompt_texts()) == files
+    assert files == {"scope", "merge", "propose", "wish_reading"}
     tools = evaluation.tool_definitions()
     assert {turn: [tool["name"] for tool in each] for turn, each in tools.items()} == {
         "scope": ["scope"],
@@ -50,10 +54,11 @@ def test_the_freeze_holds_the_three_prompts_and_the_tools_of_the_three_turns():
     }
 
 
-def test_a_changed_prompt_is_refused(monkeypatch):
+@pytest.mark.parametrize("name", evaluation.PROMPTS)
+def test_a_changed_prompt_is_refused(monkeypatch, name):
     shipped = evaluation.prompt_texts()
     monkeypatch.setattr(
-        evaluation, "prompt_texts", lambda: {**shipped, "merge": shipped["merge"] + "\nMore."}
+        evaluation, "prompt_texts", lambda: {**shipped, name: shipped[name] + "\nMore."}
     )
     with pytest.raises(evaluation.Refused, match="prompts' sha256"):
         evaluation.assert_frozen()

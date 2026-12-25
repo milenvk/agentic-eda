@@ -105,12 +105,15 @@ def test_planner_and_booking_rules_name_each_turn_by_its_schema_or_tools_never_p
     merged = module.merging("a pool", withdrawn=["w1"])
     assert merged["tools"] == ["merge"] and merged["contains"] == ["a pool"]
 
+    giving_up = module.option(["1-02a"], "second", [module.giving_up("w2", 1, 3)])
     presented = module.presenting(
-        module.option(["1-01a"], "first"), suggestions=["S1"], times=None
+        module.option(["1-01a"], "first"), giving_up, suggestions=["S1"], times=None
     )
     assert presented["tools"] == ["present", "request_clarification"]
     assert presented["times"] is None and "contains" not in presented
     assert presented["answer"]["tool_calls"][0]["arguments"]["suggestions"] == ["S1"]
+    first, second = presented["answer"]["tool_calls"][0]["arguments"]["options"]
+    assert (first["gives_up"], second["gives_up"]) == ([], [{"wish": "w2", "parties": [1, 3]}])
 
     asked = module.asking("Which?", ["S1"], ["firm limit"])
     assert asked["tools"] == ["present", "request_clarification"]

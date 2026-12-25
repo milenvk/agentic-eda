@@ -113,7 +113,7 @@ wrong and not judged.
 
 A run on a model names the commit measured (`--commit`), and is counted, or says that it is a
 development run (`--development`), never counted. It sets no fallback model. It runs on the
-frozen prompts and tools alone: the sha256 of the three prompt files and of the tools of the
+frozen prompts and tools alone: the sha256 of the four prompt files and of the tools of the
 three turns, as the agent declares them to the model, stand in the evaluation as constants, and
 a run on any other text is refused before any request. Each record is stamped with the commit,
 the kind of run, those two checksums, the sha256 of the plans file, and the value of

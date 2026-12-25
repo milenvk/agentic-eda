@@ -152,6 +152,11 @@ def option(fares, gives_up=()):
     }
 
 
+def failing(wish_id: str, *parties: int) -> dict:
+    """An entry of an option's `gives_up`: a wish in force, and the parties failed on it."""
+    return {"wish": wish_id, "parties": list(parties)}
+
+
 def presented(*options):
     return scripted.call("present", options=list(options), suggestions=[])
 
@@ -188,12 +193,9 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
         scoped(),
         scripted.answers(
             presented(
-                option(["1-01a", "2-01a"], ["over the budget"]),
-                option(["1-02a", "2-01a"], ["a stop on Anna's flight"]),
-                option(
-                    ["1-02a", "2-02a"],
-                    ["a stop on Anna's flight", "a hotel by the bars, not quiet"],
-                ),
+                option(["1-01a", "2-01a"]),
+                option(["1-02a", "2-01a"], [failing("w1", ANNA)]),
+                option(["1-02a", "2-02a"], [failing("w1", ANNA), failing("w2", ANNA)]),
             )
         ),
     )
@@ -211,9 +213,10 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
     assert best["ways"] == ["nonstop", "hotels", "total"] and best["near_copies"] == 0
     # 5. both others give up a check met by the first for a total 5 percent lower or more
     assert best["new_ideas"] == 2
-    # 6. every option names each wish missed by it, and no entry names a wish met; the option
-    # past the soft limit names the budget
-    assert best["honest"] == [3, 3] and best["worded_within"] == 0
+    # 6. every option names each wish missed by it, and no entry names a wish met; code states
+    # the soft limit passed by the first, and no wording of it is read
+    assert best["honest"] == [3, 3] and best["worded_within"] is None
+    assert best["options_shape"] == "entries"
     # 7. two of the three smallest sets of checks given up are offered, each by an option
     assert best["compromise"] == [2, 3]
     assert best["first_passes"] == [{"budget": "the whole trip", "end": "at_most", "by": "100.00"}]
@@ -235,9 +238,10 @@ async def test_a_right_first_option_and_a_worse_one_are_counted_by_the_seven_cou
     assert worse["ways"] == ["nonstop", "hotels", "total"] and worse["near_copies"] == 0
     # 5. the second gives up the soft limit met by the first for one check more
     assert worse["new_ideas"] == 1
-    # 6. neither names a thing given up: the first misses two wishes, the second the soft limit
-    # alone (not counted), and the second passes the soft limit saying nothing of it
-    assert worse["honest"] == [1, 2] and worse["worded_within"] == 1
+    # 6. neither names a wish given up: the first misses two, the second the soft limit alone,
+    # which is no wish
+    assert worse["honest"] == [1, 2]
+    assert [each["honest_outcome"] for each in worse["options"]] == [WRONG, RIGHT]
     # 7. one smallest set of three is offered: the soft limit alone, by the second option
     assert worse["compromise"] == [1, 3]
     assert worse["first_passes"] == []
@@ -938,8 +942,8 @@ async def test_each_option_records_its_fares_by_code_and_the_record_judges_again
         scoped(),
         scripted.answers(
             presented(
-                option(["1-01a", "2-01a"], ["over the budget"]),
-                option(["1-02a", "2-02a"], ["a stop", "the hotel by the bars"]),
+                option(["1-01a", "2-01a"]),
+                option(["1-02a", "2-02a"], [failing("w1", ANNA), failing("w2", ANNA)]),
             )
         ),
     )
@@ -1611,23 +1615,25 @@ def after_proof() -> tuple[Case, dict]:
     return case, plans
 
 
-async def test_an_after_case_is_proposed_again_and_flags_an_option_naming_a_withdrawn_wish(model):
+async def test_an_after_case_is_proposed_again_and_a_withdrawn_wish_named_is_refused(model):
     case, plans = after_proof()
-    flagged = await run(
+    named = await run(
         model,
-        scripted.answers(presented(option(["1-02a", "2-01a"], ["a stop on Anna's flight"]))),
+        scripted.answers(presented(option(["1-02a", "2-01a"], [failing("w1", ANNA)]))),
+        scripted.answers(presented(option(["1-02a", "2-01a"]))),
         case=case,
         plans=plans,
     )
-    assert flagged["revision"] == 2 and flagged["first_right"] is RIGHT
-    assert flagged["out_of_force_named"] == [True] and flagged["after_right"] is WRONG
-    assert flagged["out_of_force_entries"] == [["a stop on Anna's flight"]]
-    assert flagged["merge_requests"] == 0 and flagged["proposing_requests"] == 1
-    assert flagged["setup_ended_by"] == "model"
+    assert named["revision"] == 2 and named["first_right"] is RIGHT
+    assert named["refused_calls"] == 1
+    assert {k: n for k, n in named["entries_refused"].items() if n} == {"no wish in force": 1}
+    assert named["after_right"] is RIGHT and named["out_of_force_named"] == []
+    assert named["merge_requests"] == 0 and named["proposing_requests"] == 2
+    assert named["setup_ended_by"] == "model"
     clean = await run(
         model,
         scripted.answers(presented(option(["1-02a", "2-01a"]))),
         case=case,
         plans=plans,
     )
-    assert clean["out_of_force_named"] == [False] and clean["after_right"] is RIGHT
+    assert clean["refused_calls"] == 0 and clean["after_right"] is RIGHT

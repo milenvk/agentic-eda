@@ -545,11 +545,11 @@ them: planning has no aggregate, no store, and no marking on approval. A proposa
 kept in the Trip: numbered within the trip, answering one set of requirements, and naming its
 source plans by `request_id`. Its options (the trip's itineraries), up to ten and best
 first, each hold one fare of one alternative for each item, carry a total added up by code,
-say in a few words which wishes they give up, and state every soft limit passed by them, computed
-by code. Options breaking nothing come first; tradeoffs, options from offers already planned
-that break a requirement and say so, follow where fewer than three break nothing, and even
-with three one tradeoff giving up one liking for a clear gain may follow; and a
-proposal may name suggestions, changes of the requirements computed by code. Every proposal
+name each wish given up by them with the parties left without it, and state every soft limit
+passed by them, computed by code. Options breaking nothing come first; tradeoffs, options from
+offers already planned that break a requirement and say so, follow where fewer than three break
+nothing, and even with three one tradeoff giving up one liking for a clear gain may follow; and
+a proposal may name suggestions, changes of the requirements computed by code. Every proposal
 stays choosable, and accepting an option copies its picks into the Trip. An alternative's fares carry the supplier offers found by the
 Planner; a negotiated rate won later for a stay is booking's fact, recorded on the Trip's
 Reservation, never written back into the plan.
@@ -1565,14 +1565,16 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   rerun settles them. With no answer awaited it combines: an item with a lapsed offer in its
   plan is planned again, once per customer request; code computes whether any combination of
   one fare of one alternative for each item is valid (the dates line up, no firm limit is
-  passed), the cheapest, the cheapest on the dates asked for, the fastest, and the one of
-  best-value fares, and lists the suggestions; then the proposing turn is shown every item's
+  passed), the cheapest, the cheapest on the dates asked for, the fastest, the one of
+  best-value fares, and, on a trip approved earlier and changed since, the closest to the option
+  approved, and lists the suggestions; then the proposing turn is shown every item's
   alternatives with their fares in the Planner's order (at most 150 alternatives in all, the
   cap a setting of the Booking agent), what each breaks, the wishes in force with their ids,
-  strengths and parties, the parties' words about their wishes in the order said, code's four
-  combinations already priced, and the suggestions. In one pass it
+  strengths and parties, the parties' words about their wishes in the order said, code's
+  combinations already priced (those four, and on a reopened trip the fifth), and the suggestions. In one pass it
   names up to ten options, each one fare of one alternative for each item, best first, each
-  saying which wishes it gives up: options breaking nothing first, three being enough, then
+  naming the wishes given up by it, by their ids, with the parties left without each: options
+  breaking nothing first, three being enough, then
   tradeoffs, and with fewer than three breaking nothing the suggestions worth the customer's
   thought. Code verifies every option named (the dates line up, no firm limit is passed), adds
   up its price and every soft limit passed by it, and publishes `ProposalReady` at once with the

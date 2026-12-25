@@ -150,8 +150,8 @@ def test_every_prompt_renders_from_the_installed_package_with_the_agents_variabl
         render("propose")  # a variable missing from the caller fails, never renders empty
     with pytest.raises(ValueError, match="written nowhere in scope: rooms"):
         render("scope", parties="", items="", text="", rooms="")  # nor one the file lacks
-    with pytest.raises(KeyError):
-        render("merge", parties="", items="", text="", writer="", wishes="")  # changed_items
+    with pytest.raises(KeyError, match="changed_items"):
+        render("merge", parties="", items="", text="", writer="", wishes="", wish_reading="")
 
 
 def test_a_scoping_request_holds_no_budget():
@@ -208,7 +208,8 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
     caplog,
 ):
     """At a cap of 80, two items of 64 alternatives each show 40 each: the first ones in
-    planning's order, and the alternatives of code's four combinations, placed last here."""
+    planning's order, and the alternatives of code's four combinations of a trip never
+    approved, placed last here."""
     requirements = trip_of(flights(1, [P(ANNA)], J(10, 0, 1), J(14)), stay(2, [P(ANNA)], 10, 14))
     out = [flown([d(10), d(14)], [500 - n], [60 + n, 60]) for n in range(60)] + [
         flown([d(11), d(14)], [100], [200, 200]),  # 1-61: the cheapest, a day late
@@ -297,6 +298,95 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
     assert line_of("propose", "change").format(change="the hotel must cost less") in said
     reasons = said.split(heading_of("propose", "rejections"))[1].split(f"\n{earlier_heading}")[0]
     assert reasons == "\n  2027-02-01 09:30 UTC: the hotel is too far out"
+
+
+def approved_then_lowered(reject: bool) -> Trip:
+    """A trip approved with its flights and its flexible hotel rate, then reopened by a firm
+    limit reached by another rate of the same hotel, its proposing turn open; with `reject`,
+    after a proposal on these requirements was rejected."""
+    requirements = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
+    hotel = quoted(stayed(d(10), d(14), [400, 380]), "h-1", "h-2")
+    saver = hotel.fares[1].model_copy(update={"rate_plan": "SAVER"})
+    found = {
+        1: [
+            quoted(flown([d(10), d(14)], [300]), "f-1"),
+            quoted(flown([d(10), d(14)], [100], [90, 90]), "f-2"),
+        ],
+        2: [
+            hotel.model_copy(update={"fares": [hotel.fares[0], saver]}),
+            quoted(stayed(d(10), d(14), [200]), "h-3"),
+        ],
+    }
+    found[1][1] = found[1][1].model_copy(update={"offered": flown_as("WW", "777", found[1][1])})
+    elsewhere = found[2][1].offered.model_copy(update={"hotel": "Hotel Chiado"})
+    found[2][1] = found[2][1].model_copy(update={"offered": elsewhere})
+    trip, plans = planned(requirements, found)
+    trip.combine(plans, ids=ids)
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    lower = requirements.model_copy(update={"budgets": [budget(at_most=limit(690))]})
+    assert trip.change(change_requested(trip, lower)) is None
+    assert trip.request_planning(plans, ids=ids) == []
+    assert trip.combine(plans, ids=ids) == []
+    if reject:
+        trip.present([option("1-01a", "2-02a")])
+        trip.reject(rejected(trip, 2, "not that hotel"))
+        assert trip.combine(plans, ids=ids) == []
+    return trip
+
+
+def flown_as(carrier: str, number: str, alternative):
+    """The flights of an alternative, every one under the number given."""
+    journeys = [
+        journey.model_copy(
+            update={
+                "segments": [
+                    s.model_copy(update={"carrier": carrier, "number": number})
+                    for s in journey.segments
+                ]
+            }
+        )
+        for journey in alternative.offered.journeys
+    ]
+    return alternative.offered.model_copy(update={"journeys": journeys})
+
+
+def test_the_request_of_a_reopened_trip_shows_the_closest_combination_with_what_it_keeps():
+    said = propose_request(approved_then_lowered(reject=False))
+    computed = said.split(heading_of("propose", "computed"))[1].split("\n\n")[0].splitlines()
+    assert computed[-1] == (
+        "  the closest to the option approved earlier: 1-01a 2-01b: total 680.00 USD; the budget "
+        "on the whole trip, 680.00 USD, 10.00 USD below its firm highest total of 690.00 USD; "
+        "beside the option approved: item 1, the pick approved; item 2, the same hotel on other "
+        "terms"
+    )
+    assert sum("the option approved" in line for line in computed) == 1
+
+
+def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest_combination():
+    """Code reads no word, so it cannot tell which pick a rejection speaks against. The option
+    approved and the option rejected are shown; and a later change, whose revision holds no
+    rejected option, has the closest combination again."""
+    trip = approved_then_lowered(reject=True)
+    assert trip.proposing.answers.valid and trip.proposing.answers.closest is None
+    said = propose_request(trip)
+    assert "the closest to the option approved" not in said
+    assert "beside the option approved" not in said
+    assert heading_of("propose", "earlier") in said and heading_of("propose", "rejected") in said
+
+    plans = list(trip.proposing.plans.values())
+    lower = trip.requirements.model_copy(update={"budgets": [budget(at_most=limit(685))]})
+    trip.propose_unanswered()
+    assert trip.change(change_requested(trip, lower, id="change-2")) is None
+    trip.request_planning(plans, ids=ids)
+    assert trip.combine(plans, ids=ids) == []
+    assert "the closest to the option approved earlier: 1-01a 2-01b" in propose_request(trip)
+
+
+def test_a_trip_never_approved_shows_no_closest_combination():
+    trip = proposing_turn(TWO, found_for(TWO))
+    assert trip.proposing.answers.closest is None
+    assert "the closest to the option approved" not in propose_request(trip)
 
 
 def test_the_codes_of_the_request_name_the_fare_by_its_place():
@@ -492,9 +582,11 @@ def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_streng
     assert trip.combine(plans, ids=ids) == []
     shown = between(propose_request(trip), heading_of("propose", "scoped"), "\n\n")
     assert shown.splitlines()[1:] == [
-        "  w1 (must; asked by Anna): Anna only flies nonstop: items 1 and 4",
-        "  w2 (nice to have; asked by Anna, Bea and Carl): a hotel near the river: item 5",
-        "  w3 (important; asked by Anna and David): landing together: the whole option",
+        "  w1 (must; asked by party 1, Anna): Anna only flies nonstop: items 1 and 4",
+        "  w2 (nice to have; asked by parties 1, 3 and 4, Anna, Bea and Carl): a hotel near the "
+        "river: item 5",
+        "  w3 (important; asked by parties 1 and 2, Anna and David): landing together: the whole "
+        "option",
     ]
 
 

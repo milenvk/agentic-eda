@@ -8,7 +8,7 @@ a poison pill.
 """
 
 import re
-from datetime import timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from agentic_eda.publishing import derived_id
@@ -19,6 +19,7 @@ from facts import (
     TRIP_ID,
     clarification_requested,
     flights_pick,
+    given_up,
     itinerary_approved,
     moved,
     option,
@@ -35,7 +36,7 @@ from facts import (
     varied_picks,
     wish,
 )
-from front_desk import notifications, records, turns
+from front_desk import notifications, records, selection, turns
 from travel_agency.events.customer import ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
@@ -341,9 +342,16 @@ FLEXIBLE (free until the day before), 390.00 USD
     does not meet:
 {B}a quiet room
 {B}a late checkout
-  Wishes not met:
+  Wishes not met by this option:
+  - A wish:
 {B}a quiet hotel
+    not met for:
+{B}David
+  - A wish:
 {B}a pool
+    not met for:
+{B}Anna
+{B}David
   Prices of items 1 and 2 held until 2 February 2027 at 12:00 UTC."""
 
 
@@ -352,9 +360,11 @@ async def test_a_proposal_tells_connections_stars_rooms_and_the_picks_quoted(des
     validity told is the earliest of every ticket's and stay's offer, in UTC, and names the
     items quoted where an item has no quote; a stay planned without a quote is told all the
     same."""
-    text = await told(
-        desk, proposal_ready([option(1, varied_picks(), gives_up=["a quiet hotel", "a pool"])])
-    )
+    gives_up = [
+        given_up(wish("w1", "a quiet hotel", by=[ANNA, DAVID]), David=DAVID),
+        given_up(wish("w2", "a pool", by=[ANNA, DAVID]), Anna=ANNA, David=DAVID),
+    ]
+    text = await told(desk, proposal_ready([option(1, varied_picks(), gives_up=gives_up)]))
 
     assert text == VARIED
     assert desk.broker.failed == []
@@ -387,6 +397,39 @@ async def proposal_text(desk, *broken, suggestions=()) -> str:
     )
 
 
+QUIET_FOR_DAVID = given_up(wish("w1", "a quiet hotel", by=[ANNA, DAVID]), David=DAVID)
+QUIET_TOLD = f"""\
+  Wishes not met by this option:
+  - A wish:
+{B}a quiet hotel
+    not met for:
+{B}David
+"""
+
+
+@pytest.mark.parametrize("telling", ["a proposal told", "an option restated"])
+def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_number(telling):
+    """The entry's own fields hold the words and the names: the fact holds no requirements. The
+    numbers of the parties and the wish's id, given here as numbers of no other value, stand
+    nowhere in the record."""
+    asked = wish("w7654", "rooms on\nthe garden", by=[8761, 8762, 8763], strength="must")
+    entry = given_up(asked, Ines=8762, Hugo=8763)
+    giving_up = option(1, the_picks(), gives_up=[entry])
+    if telling == "a proposal told":
+        record = records.fact_received(proposal_ready([giving_up]), "event-1")
+    else:
+        at = datetime(2027, 2, 1, tzinfo=UTC)
+        record = records.choice_awaiting(
+            selection.Restated(TRIP_ID, 1, 1, giving_up, at, call="call-1")
+        )
+
+    assert (
+        f"\n  Wishes not met by this option:\n  - A wish:\n{B}rooms on the garden\n"
+        f"    not met for:\n{B}Ines\n{B}Hugo\n"
+    ) in record["content"]
+    assert not re.search(r"876\d|7654|party", record["content"])
+
+
 async def test_a_proposal_tells_what_each_option_gives_up_and_every_limit_passed(desk):
     from facts import everything, kinds, passed
 
@@ -394,7 +437,7 @@ async def test_a_proposal_tells_what_each_option_gives_up_and_every_limit_passed
         desk,
         proposal_ready(
             [
-                option(1, the_picks(), gives_up=["a quiet hotel"]),
+                option(1, the_picks(), gives_up=[QUIET_FOR_DAVID]),
                 option(
                     2,
                     the_picks(),
@@ -409,7 +452,7 @@ async def test_a_proposal_tells_what_each_option_gives_up_and_every_limit_passed
     )
 
     assert "Proposal 79K4LU-1 is ready, with 2 options." in text
-    assert f"  Wishes not met:\n{B}a quiet hotel\n" in text
+    assert text.count(QUIET_TOLD) == text.count("Wishes not met") == 1  # of option 1 alone
     assert f"Option 2: 1,490.00 USD.\n{B}The central hotels\n" in text
     assert limits_told(text) == [
         limit_told("Over the soft highest", "1,400.00", "the whole trip", "90.00"),

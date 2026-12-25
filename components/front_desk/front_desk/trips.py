@@ -23,7 +23,9 @@ since each wish names its items. A suggestion is shown by its number, its label,
 and the wishes withdrawn by it, and its computed requirements are hidden: the model takes a
 suggestion by its number, and copies no second trip into operations. Each limit passed by an
 option is shown with its coverage in the form of its key, and no limit is joined to a budget in
-force, since a limit is told by the coverage written by its own proposal's revision.
+force, since a limit is told by the coverage written by its own proposal's revision. Each wish
+given up by an option is shown as the option holds it: the wish as it was in force then, and
+the parties left without it, by number and name.
 
 A plan asked for is the plan recorded last for an item, and may answer the brief of another
 revision than the one in force, as on a trip approved again on an earlier revision. It is

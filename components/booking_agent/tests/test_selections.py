@@ -10,6 +10,7 @@ import pytest
 from agentic_eda import eda
 from agentic_eda.state import Refused
 from booking_agent import trip as trip_module
+from booking_agent.catalogue import CLOSEST
 from booking_agent.combinations import Limits
 from booking_agent.pricing import offer_ids
 from booking_agent.trip import AcceptedOption, Asked, Trip
@@ -628,6 +629,41 @@ def test_an_earlier_pick_past_its_items_share_is_still_shown():
     catalogue = trip.proposing.catalogue
     assert [s.codes for s in catalogue.shown if s.item == 2] == [("2-01a",), ("2-05a",)]
     assert catalogue.earlier[1].code == "2-05a"
+
+
+def test_code_holds_no_proposal_to_the_closest_combination_and_its_fallback_leaves_it_out():
+    """On a reopened trip `present` accepts an option further from the one approved, and
+    a turn ended unanswered presents what it presents on a trip never approved."""
+    liking = with_budget(ROUND, budget(at_most=limit(2000, firm=False)))
+    plans = plans_until()
+    cheaper = plans[1][1].offered  # the second flights, under a number of their own
+    segments = [j.segments[0].model_copy(update={"number": "777"}) for j in cheaper.journeys]
+    journeys = [
+        j.model_copy(update={"segments": [s]})
+        for j, s in zip(cheaper.journeys, segments, strict=True)
+    ]
+    other = cheaper.model_copy(update={"journeys": journeys})
+    plans[1][1] = plans[1][1].model_copy(update={"offered": other})
+
+    def reopened() -> Trip:
+        trip, recorded = planned(ROUND, plans)
+        trip.combine(recorded, ids=ids)
+        trip.present([option("1-01a", "2-01a")])
+        trip.approve(selected(trip, 1), ids=ids)
+        changed(trip, liking)
+        trip.request_planning(recorded, ids=ids)
+        assert trip.combine(recorded, ids=ids) == []
+        return trip
+
+    trip = reopened()
+    assert [c.names for c in trip.proposing.catalogue.computed if c.kept] == [(CLOSEST,)]
+    never, recorded = planned(liking, plans)
+    never.combine(recorded, ids=ids)
+    presented, expected = trip.propose_unanswered(), never.propose_unanswered()
+    assert presented.itineraries == expected.itineraries
+    assert [i.label for i in presented.itineraries] == ["The cheapest and the fastest"]
+    ready = reopened().present([option("1-02a", "2-01b")])
+    assert isinstance(ready, ProposalReady)
 
 
 def reopened_past_its_share(cap: int) -> Trip:

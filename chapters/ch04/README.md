@@ -243,12 +243,13 @@ Observe in the watch terminal. What every run shows:
    wishes under the card of `booking.TripCreated`, after `The wishes as booking read them:`.
 4. `planner-1` plans the items, `booking-agent-1` proposes, and the Front Desk tells
    `booking.ProposalReady`: each option with its picks under their items' numbers, its total,
-   the wishes not met, and any soft limit passed, under the proposal's reference, and the
-   Booking agent's suggestions under `Suggestions:`, where it makes any. The codes
-   and the values of a supplier's offer (a hotel, a city, an airport, a flight, a room, a rate
-   plan and its terms, each amount's currency) stand in code's own lines; an option's label and
-   rationale stand on lines of their own, after `From the booking desk:`. The answers of the
-   two items may arrive at once, and `booking-agent-1` then logs `the commit for
+   the wishes not met, each with the names of the parties left without it, and any soft limit
+   passed, under the proposal's reference, and the Booking agent's suggestions under
+   `Suggestions:`, where it makes any. The codes and the values of a supplier's offer (a hotel,
+   a city, an airport, a flight, a room, a rate plan and its terms, each amount's currency)
+   stand in code's own lines; an option's label and rationale, a wish's words and a party's
+   name stand on lines of their own, after `From the booking desk:`. The answers of the two
+   items may arrive at once, and `booking-agent-1` then logs `the commit for
    planning.PlanProposed ... was refused (...); the activation runs again on the committed
    state`: chapter 3's version check, taught in chapter 5. `front-desk-1` logs the same for
    `customer.ChatCustomerReceived` where a fact of booking (a new trip, an approval) is told
@@ -647,7 +648,8 @@ the conversations stored by an earlier build are not converted, and their calls 
 would be replayed as they were made. On a stack rebuilt with `up` over an earlier build, never
 brought down, the earlier build's events not yet handled at the rebuild are refused, and the
 logs show it: the Planner rejects such a plan request as never valid, and the Booking agent logs
-that such a plan names no Trip, its `subject` missing.
+that such a plan names no Trip, its `subject` missing. The Front Desk rejects in the same way a
+`booking.ProposalReady` with a wish given up in words.
 
 The audit record in `data/audit.log` stays on disk. Delete it to start the next run clean. To
 write the audit record to another directory, set `AUDIT_DIR` in the shell before `up`.
@@ -719,7 +721,9 @@ answers. After each phase it checks that no message and no fact was lost or told
   chapter keeps the trips in the schema `booking` and the customers in the schema `customer`.
   A database written by an earlier build of the chapter is started anew too: the Front Desk
   reads no older form of its customers or of its log, and a customer stored by an earlier
-  build fails each activation loading it. Stop the
+  build fails each activation loading it. So does a trip stored with an option's wishes given
+  up in words, for the Booking agent and for TripsView: `gives_up` holds entries, each a wish
+  and the parties left without it. Stop the
   stack, delete the volume of its database (every trip and every message in it is lost;
   Ollama's downloaded models stay in their own volume), and start the stack again:
 

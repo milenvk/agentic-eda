@@ -39,6 +39,7 @@ from gate_support.scripted import (
     changed,
     flights_later,
     flights_translated,
+    giving_up,
     merging,
     on_message,
     option,
@@ -71,11 +72,12 @@ def plans(trip_id: int, item: int) -> list[dict]:
     return [e["data"] for e in of_trip(trip_id, types.PLAN_PROPOSED) if e["partitionkey"] == lane]
 
 
-def given_up(area: str) -> list[str]:
-    """The wishes given up by a hotel of this area."""
+def given_up(area: str) -> list[dict]:
+    """The wishes given up by a hotel of this area, as `present` names them: w1, Anna's, for a
+    hotel on the beach, and w2, David's, for one in the Gothic Quarter."""
     return [
-        *([] if beach(area) else ["Anna's wish for a hotel on the beach"]),
-        *([] if gothic_quarter(area) else ["David's wish for a hotel in the Gothic Quarter"]),
+        *([] if beach(area) else [giving_up("w1", ANNA)]),
+        *([] if gothic_quarter(area) else [giving_up("w2", DAVID)]),
     ]
 
 
@@ -85,7 +87,7 @@ class Nearest:
 
     codes: list[str]
     total: Decimal
-    given_up: list[str]  # the wishes given up by its hotel
+    given_up: list[dict]  # the wishes given up by its hotel
 
 
 @dataclass
@@ -244,14 +246,19 @@ def check_the_moved_limit_as_scripted(
 ) -> None:
     """Up to the second proposal, as the scripted answers make it: the stay's plan request holding
     both wishes and the flights' neither, a wish given up in the first proposal's first option,
-    the limit moved to the nearest combination's sum, and the two changes sent with no words and
-    no wish withdrawn."""
+    in its own words and for the party asking it, the limit moved to the nearest combination's
+    sum, and the two changes sent with no words and no wish withdrawn."""
     flights, stays = lanes(trip.trip_id, 1, 2)
     briefs = {e["partitionkey"]: [w["words"] for w in e["data"]["wishes"]] for e in first_round}
     assert ON_THE_BEACH in briefs[stays] and IN_THE_GOTHIC_QUARTER in briefs[stays]
     assert ON_THE_BEACH not in briefs[flights] and IN_THE_GOTHIC_QUARTER not in briefs[flights]
     first = trip.opened.fact(types.PROPOSAL_READY)["data"]
-    assert first["itineraries"][0]["gives_up"]
+    named = {
+        entry["wish"]["words"]: [party["name"] for party in entry["parties"]]
+        for entry in first["itineraries"][0]["gives_up"]
+    }
+    asking = {ON_THE_BEACH: ["Anna"], IN_THE_GOTHIC_QUARTER: ["David"]}
+    assert named and named.items() <= asking.items()
     (moved,) = question["data"]["suggestions"][0]["requirements"]["budgets"]
     assert Decimal(moved["at_most"]["amount"]["amount"]) == trip.nearest.total
     for change in changes:

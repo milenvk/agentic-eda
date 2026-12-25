@@ -32,6 +32,7 @@ from agentic_eda.contracts import EventContract, binding_of
 from travel_agency.events.booking import (
     ClarificationRequested,
     ItineraryApproved,
+    NamedParty,
     OptionSelectionRequested,
     Party,
     ProposalReady,
@@ -92,7 +93,7 @@ SHOWN: dict[tuple[type, str], str] = {
     (ProposalReady, "proposal_reference"): NOT_SHOWN,
     (TripItinerary, "label"): QUOTED,
     (TripItinerary, "rationale"): QUOTED,
-    (TripItinerary, "gives_up"): QUOTED,
+    (NamedParty, "name"): QUOTED,  # of a wish given up, as `Wish.words` is
     (FlightSegment, "carrier"): TYPED,
     (FlightSegment, "number"): TYPED,
     (FlightSegment, "origin"): TYPED,

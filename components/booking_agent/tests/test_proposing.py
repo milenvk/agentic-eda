@@ -19,14 +19,17 @@ from booking_agent import requests as requests_module
 from booking_agent import trip as trip_module
 from booking_agent.catalogue import BEST_VALUE, FASTEST, ON_DATES_ASKED, cut_words
 from booking_agent.combinations import Limits
-from booking_agent.trip import SOLE, Asked, Trip
-from conftest import ANNA, J, P, budget, d, flights, flown, limit, stay, stayed, usd
+from booking_agent.trip import SOLE, Asked, ChangedWish, GivenUpWish, ItemAnswer, ReadWish, Trip
+from conftest import ANNA, BEA, DAVID, J, P, budget, d, flights, flown, limit, stay, stayed, usd
 from conftest import trip as trip_of
+from pydantic import ValidationError
 from test_combinations import NO_VALID
 from travel_agency.events.booking import (
     BrokenLimit,
     ClarificationRequested,
     Everything,
+    GivenUp,
+    NamedParty,
     ProposalReady,
     ProposalRejected,
     TripRequestRejected,
@@ -36,6 +39,8 @@ from trips import (
     STATED,
     answer_with,
     answered,
+    change_requested,
+    given_up,
     ids,
     nothing_found,
     opened,
@@ -118,7 +123,7 @@ def test_a_valid_combination_ends_in_the_models_proposal():
     trip, recorded = proposing()
     ready = trip.present(
         [
-            option("1-02a", "2-01b", label="The cheaper flights", gives_up=["a quick journey"]),
+            option("1-02a", "2-01b", label="The cheaper flights"),
             option("1-01a", "2-01a", label="The faster flights"),
         ],
         ["S2"],
@@ -129,11 +134,7 @@ def test_a_valid_combination_ends_in_the_models_proposal():
         1,
     )
     first, second = ready.itineraries
-    assert (first.rank, first.label, first.gives_up) == (
-        1,
-        "The cheaper flights",
-        ["a quick journey"],
-    )
+    assert (first.rank, first.label) == (1, "The cheaper flights")
     assert [first.total, second.total] == [usd("550.00"), usd("700.00")]
     assert first.broken_limits == []
     assert second.broken_limits == [
@@ -551,6 +552,221 @@ def test_present_refuses_every_bad_option_with_its_reasons_by_the_trips_own_chec
     ]
     assert str(refused.value) == "; ".join(reasons)
     assert trip.proposing is not None and len(trip.proposals) == 1
+
+
+# --- the wishes given up by an option
+
+# Three parties on the flights and the stay of `PLANS`; w1 is asked by two of them, w2 by one,
+# and w3, judged across the trip, by one.
+THREE = trip_of(
+    flights(1, [P(ANNA), P(DAVID), P(BEA)], J(10), J(14)),
+    stay(2, [P(ANNA), P(DAVID), P(BEA)], 10, 14),
+)
+THREES_WISHES = [
+    ReadWish(
+        wish="a garden to sit in",
+        asked_by=[ANNA, DAVID],
+        strength="important",
+        scope="items",
+        items=[
+            ItemAnswer(item=1, applies=False, reason="flights"),
+            ItemAnswer(item=2, applies=True, reason="the hotel"),
+        ],
+    ),
+    ReadWish(
+        wish="a nonstop journey",
+        asked_by=[BEA],
+        strength="must",
+        scope="items",
+        items=[
+            ItemAnswer(item=1, applies=True, reason="the flights"),
+            ItemAnswer(item=2, applies=False, reason="a hotel"),
+        ],
+    ),
+    ReadWish(
+        wish="little time on the road",
+        asked_by=[BEA],
+        strength="nice to have",
+        scope="trip",
+        items=[],
+    ),
+]
+
+
+def proposing_for_three(wishes=THREES_WISHES) -> Trip:
+    """The three parties' trip planned and combined, its proposing turn open."""
+    trip, recorded = planned(THREE, PLANS, wishes)
+    assert trip.combine(recorded, ids=ids) == [] and trip.proposing is not None
+    return trip
+
+
+def refusal(trip: Trip, *entries) -> str:
+    """The refusal of a call of one option giving up the entries: nothing is proposed."""
+    with pytest.raises(Refused) as refused:
+        trip.present([option("1-02a", "2-01b", gives_up=entries)])
+    assert trip.proposing is not None and trip.proposals == []
+    return str(refused.value)
+
+
+def test_a_wish_given_up_is_copied_as_the_trip_holds_it_with_the_names_of_the_parties():
+    trip = proposing_for_three()
+    ready = trip.present(
+        [
+            option("1-02a", "2-01b", gives_up=[given_up("w1", DAVID), given_up("w3", BEA)]),
+            option("1-01a", "2-01a"),
+        ]
+    )
+    first, second = ready.itineraries
+    held = {wish.id: wish for wish in trip.revision.wishes}
+    assert first.gives_up == [
+        GivenUp(wish=held["w1"], parties=[NamedParty(party=DAVID, name="Party 2")]),
+        GivenUp(wish=held["w3"], parties=[NamedParty(party=BEA, name="Party 3")]),
+    ]
+    assert first.gives_up[0].wish.words == "a garden to sit in"
+    assert first.gives_up[0].wish.asked_by == [ANNA, DAVID]  # every party asking it, as held
+    assert second.gives_up == []  # an empty list: every wish met
+    assert trip.proposals[0].options == ready.itineraries
+
+
+def test_a_wish_given_up_keeps_its_words_in_the_proposal_when_the_wish_is_changed_later():
+    trip = proposing_for_three()
+    trip.present([option("1-02a", "2-01b", gives_up=[given_up("w3", BEA)])])
+    said = change_requested(trip, trip.requirements, preferences="Even less time on the road.")
+    assert trip.change(said) is None
+    changed = ChangedWish(
+        id="w3",
+        wish="as little time on the road as can be",
+        asked_by=[BEA],
+        strength="must",
+        scope="trip",
+        items=[],
+    )
+    trip.merge(added=[], changed=[changed], withdrawn=[])
+    ((entry,),) = [o.gives_up for o in trip.proposals[0].options]
+    assert (entry.wish.words, entry.wish.strength) == ("little time on the road", "nice to have")
+
+
+def test_present_refuses_a_wish_given_up_for_no_party():
+    assert refusal(proposing_for_three(), given_up("w1")) == (
+        "option 1: the entry for 'w1' in `gives_up` names no party: name at least one of the "
+        "parties asking it"
+    )
+
+
+@pytest.mark.parametrize("id", ["w9", "W1", " w1", "w01", "1", "a garden to sit in", ""])
+def test_present_refuses_an_id_of_no_wish_in_force_naming_those_in_force(id):
+    """An id is compared exactly as the request lists it."""
+    assert refusal(proposing_for_three(), given_up(id, ANNA)) == (
+        f"option 1: '{id}' in `gives_up` is no wish in force: the wishes in force are w1, w2 and w3"
+    )
+
+
+def test_present_refuses_a_wish_withdrawn_as_no_wish_in_force():
+    trip = proposing_for_three()
+    trip.present([option("1-02a", "2-01b", gives_up=[given_up("w2", BEA)])])
+    change = change_requested(trip, trip.requirements, withdrawn=["w2", "w3"])
+    assert trip.change(change) is None
+    recorded = answer_with(trip, trip.request_planning(ids=ids), PLANS)
+    assert trip.combine(recorded, ids=ids) == [] and trip.proposing is not None
+    with pytest.raises(Refused) as refused:
+        trip.present([option("1-02a", "2-01b", gives_up=[given_up("w2", BEA)])])
+    assert str(refused.value) == (
+        "option 1: 'w2' in `gives_up` is no wish in force: the wish in force is w1"
+    )
+
+
+def test_present_refuses_a_wish_given_up_where_none_is_in_force():
+    assert refusal(proposing_for_three([]), given_up("w1", ANNA)) == (
+        "option 1: 'w1' in `gives_up` is no wish in force: no wish is in force, so `gives_up` "
+        "is empty"
+    )
+
+
+def test_present_refuses_a_party_not_asking_the_wish_naming_those_asking_it():
+    trip = proposing_for_three()
+    assert refusal(trip, given_up("w1", ANNA, BEA)) == (
+        "option 1: party 3 does not ask 'w1': the parties asking it are 1 and 2"
+    )
+    assert refusal(trip, given_up("w2", 7)) == (
+        "option 1: party 7 does not ask 'w2': the party asking it is 3"
+    )
+
+
+def test_present_refuses_a_wish_named_twice_in_one_option():
+    trip = proposing_for_three()
+    assert refusal(trip, given_up("w1", ANNA), given_up("w1", DAVID)) == (
+        "option 1: 'w1' has more than one entry in `gives_up`: give it one, naming every party "
+        "it is not met for"
+    )
+    twice = [given_up("w1", ANNA)]  # one wish, given up by two options
+    ready = trip.present(
+        [option("1-02a", "2-01b", gives_up=twice), option("1-01a", "2-01a", gives_up=twice)]
+    )
+    assert [len(each.gives_up) for each in ready.itineraries] == [1, 1]
+
+
+def test_present_refuses_a_party_named_twice_in_one_entry():
+    assert refusal(proposing_for_three(), given_up("w1", ANNA, DAVID, ANNA)) == (
+        "option 1: the entry for 'w1' in `gives_up` names party 1 more than once: name each "
+        "party once"
+    )
+
+
+def test_every_fault_of_one_call_is_told_together():
+    """The faults of the fares and those of the wishes given up, of every option, a repeated
+    option among them."""
+    trip = proposing_for_three()
+    with pytest.raises(Refused) as refused:
+        trip.present(
+            [
+                option("1-09a", "2-01b", gives_up=[given_up("w8", ANNA), given_up("w2")]),
+                option("1-02a", "2-01b", gives_up=[given_up("w2", ANNA, ANNA)]),
+                option("1-02a", "2-01b", gives_up=[given_up("w1", BEA), given_up("w1", ANNA)]),
+            ]
+        )
+    assert str(refused.value) == "; ".join(
+        [
+            "option 1: 1-09a names no fare on offer",
+            "option 3 is option 2 again",
+            (
+                "option 1: 'w8' in `gives_up` is no wish in force: the wishes in force are w1, "
+                "w2 and w3"
+            ),
+            (
+                "option 1: the entry for 'w2' in `gives_up` names no party: name at least one of "
+                "the parties asking it"
+            ),
+            "option 2: party 1 does not ask 'w2': the party asking it is 3",
+            (
+                "option 2: the entry for 'w2' in `gives_up` names party 1 more than once: name "
+                "each party once"
+            ),
+            (
+                "option 3: 'w1' has more than one entry in `gives_up`: give it one, naming every "
+                "party it is not met for"
+            ),
+            "option 3: party 3 does not ask 'w1': the parties asking it are 1 and 2",
+        ]
+    )
+
+
+def test_a_stored_trip_of_the_earlier_shape_a_wish_given_up_in_words_is_refused():
+    """A tightening met by a fresh start: no upcast reads the words as an entry."""
+    trip = proposing_for_three()
+    trip.present([option("1-02a", "2-01b", gives_up=[given_up("w3", BEA)])])
+    document = trip.model_dump(mode="json")
+    assert eda.read_tolerantly(Trip, document).proposals == trip.proposals
+    document["proposals"][0]["options"][0]["gives_up"] = ["little time on the road"]
+    with pytest.raises(ValidationError, match="gives_up"):
+        eda.read_tolerantly(Trip, document)
+
+
+def test_no_rule_of_a_wish_given_up_is_left_to_the_tools_schema():
+    """A schema's own refusal says nothing of what mends it, so the schema bounds nothing."""
+    declared = GivenUpWish.model_json_schema()["properties"]
+    assert declared["wish"]["type"] == "string" and declared["parties"]["type"] == "array"
+    bounds = {"pattern", "minLength", "maxLength", "minItems", "maxItems", "uniqueItems", "enum"}
+    assert not bounds & {*declared["wish"], *declared["parties"], *declared["parties"]["items"]}
 
 
 def test_present_refuses_the_same_option_twice():

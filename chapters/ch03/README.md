@@ -36,9 +36,10 @@ Where to read the code, in the chapter's order:
   on the event's class, and the three `LlmAgent`s holding the model's part, `scope`, `merge`,
   and `propose`, each with operations of the Trip as its tools.
 - [requests.py](../../components/booking_agent/booking_agent/requests.py): how the Trip is
-  written for the model and for the Planner, and the three prompt files beside
+  written for the model and for the Planner, and the four prompt files beside
   [prompts/\_\_init\_\_.py](../../components/booking_agent/booking_agent/prompts/__init__.py):
-  `scope.v1.md`, `merge.v1.md`, and `propose.v1.md`.
+  `scope.v1.md`, `merge.v1.md`, and `propose.v1.md`, one for each model turn, and
+  `wish_reading.v1.md`, the rules of reading one wish, rendered into the first two.
 - [events/booking.py](../../lib/travel_agency/travel_agency/events/booking.py): booking's
   contracts, the four requests and the Booking agent's facts.
 - [reference.py](../../lib/travel_agency/travel_agency/reference.py): the trip reference and
@@ -189,10 +190,12 @@ Observe in the watch terminal, in order:
    code. `booking-agent-1` publishes `booking.ProposalReady` with its `proposal_reference`, the
    trip reference and the proposal's number within the trip (`4SZLCW-1`).
 7. `demo-1` lists the options, each with its total, its picks, and what it breaks: `gives up`
-   for a wish not met, in the model's words, and `passes the soft limit on the whole trip`
-   for the budget passed, with the amount computed by code. A budget has no number: no two
-   budgets of a trip cover the same items, so a budget is named by what it covers. An option
-   breaking neither says `breaks nothing`. The suggestions follow, where the proposal names any.
+   for a wish not met, in the wish's own words and with the names of the parties left without
+   it, copied by code from the id and the numbers named by the model, and
+   `passes the soft limit on the whole trip` for the budget passed, with the amount computed by
+   code. A budget has no number: no two budgets of a trip cover the same items, so a budget is
+   named by what it covers. An option breaking neither says `breaks nothing`. The suggestions
+   follow, where the proposal names any.
 8. The customer selects the first option breaking nothing. A model may propose none; the
    script then prints `Every option of the proposal breaks something` and selects the first.
    `demo-1` prints a PUBLISHED card for `booking.OptionSelectionRequested`, and
@@ -432,7 +435,10 @@ Chapter 11 weighs cost and time against each other.
   simulated suppliers price in US dollars.
 - **Code verifies days and limits,** not times of day, places, or whether a wish is met. A
   flight's landing time is not checked against a stay. Whether an option passes a soft limit
-  is code's, in `broken_limits`; whether it meets a wish is the model's reading, in `gives_up`.
+  is code's, in `broken_limits`; whether it meets a wish is the model's reading, in `gives_up`,
+  each entry a wish by its id and the parties left without it. Code refuses an entry naming no
+  wish in force or a party not asking the wish, and checks no more: a wish left out goes
+  unnoticed. A downside that is no wish stands in the option's rationale.
   A must on a wish is a weight for the models and a filter in the Planner, never a check of
   code.
 - **Windows of three days** each way at most, on a journey or on an end of a stay.
@@ -440,11 +446,13 @@ Chapter 11 weighs cost and time against each other.
   Plans holding more are cut to it by equal share from the end of the Planner's order.
 - **No budget per party.** A budget covers everything, kinds of items, or items.
 - **The cap can be passed on a very large trip.** The alternatives always kept (those of code's
-  combinations and, on a reopened trip, of the earlier choice) are up to five an item, so from
-  31 items they can pass 150.
+  combinations and, on a reopened trip, of the earlier choice) are up to six an item, so from
+  26 items they can pass 150.
 - **The earlier choice is kept by the model, not by code.** On a trip reopened after an
-  approval, the request names the earlier picks and the prompt asks for them; nothing refuses a
-  proposal leaving one out.
+  approval, the request names the earlier picks and the prompt asks for them. Code computes the
+  valid combination closest to them and shows it, but not after a rejection of the requirements
+  in force: code reads no word of the customer, so it cannot tell which picks were refused.
+  Nothing refuses a proposal leaving an earlier pick out.
 - **A rejection's reason does not reach the Planner.** It is shown to every later proposing
   turn of the trip. A reason meant as a lasting wish is sent as new words in a change, and the
   merge turn adds it to the list.
@@ -464,9 +472,10 @@ Chapter 11 weighs cost and time against each other.
   code checks every combination this way, and a party's items not linked to each other are not
   checked against each other.
 - **How combinations are computed and cut.** Code finds whether any combination is valid, the
-  cheapest, the cheapest on the dates asked for, the fastest, and the one of best-value fares,
-  exactly, by pruning; past a limit of work it cuts the alternatives by equal share, and "no
-  combination is valid" then holds of those examined.
+  cheapest, the cheapest on the dates asked for, the fastest, the one of best-value fares, and,
+  on a reopened trip, the closest to the option approved (the same flights or the same hotel
+  before the same terms), exactly, by pruning; past a limit of work it cuts the alternatives by
+  equal share, and "no combination is valid" then holds of those examined.
 - **The cap of the proposing request.** `BOOKING_PROPOSING_CAP` bounds the alternatives shown,
   and the request says, item by item, how many were cut.
 - **Planning again for expired offers.** An offer lapses after 30 minutes. A plan whose offers
@@ -602,7 +611,9 @@ states nothing.
   the plans may be missing or differ. On a stack started on an earlier build and rebuilt
   with `up`, never brought down, the earlier build's events not yet handled at the rebuild are
   refused too: the Planner rejects such a plan request as never valid, and the Booking agent
-  logs that such a plan names no Trip, its `subject` missing. A stack holding the data of an
+  logs that such a plan names no Trip, its `subject` missing. An option stored or published
+  by an earlier build with its wishes given up in words is refused as well: `gives_up` holds
+  entries, each a wish and the parties left without it. A stack holding the data of an
   earlier build needs a fresh start. Stop the stack, delete the volume of its database (every
   trip in it is lost; Ollama's downloaded models stay in their own volume), and start the
   stack again:

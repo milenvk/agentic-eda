@@ -148,6 +148,14 @@ STAY_FARE = {
 }
 
 
+def given_up(words: str, *names: str) -> dict:
+    """A wish given up by an option, as the event holds it: the wish asked by both parties, and
+    the parties left without it by name, Anna (1) and David (2)."""
+    asked = {"id": "w1", "words": words, "asked_by": [1, 2], "applies_to": {"kind": "trip"}}
+    parties = [{"party": {"Anna": 1, "David": 2}[name], "name": name} for name in names]
+    return {"wish": {**asked, "strength": "important"}, "parties": parties}
+
+
 def option(rank: int, gives_up=(), broken=(), stay=STAY) -> dict:
     pick = {"item": LISBON, "offered": stay, "fare": STAY_FARE}
     return {
@@ -342,7 +350,7 @@ def test_an_amount_is_rounded_up_to_the_next_hundred(amount, hundreds):
 
 def test_the_customer_raises_the_limit_by_what_the_option_with_a_pool_passes_it_by(capsys):
     ready = proposal(
-        option(1, gives_up=["a hotel with a pool in Lisbon"], stay=NO_POOL),
+        option(1, gives_up=[given_up("a hotel with a pool in Lisbon", "Anna")], stay=NO_POOL),
         option(2, broken=[passed("130.00", covers=ON_EVERYTHING), PASSED]),
     )
     assert raise_by(ready) == 500  # 451.92 rounded up: the whole trip's entry is not the hotel's
@@ -655,7 +663,8 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
     }
     ready = proposal(
         option(1),
-        option(2, gives_up=["the pool in Lisbon"]),
+        option(2, gives_up=[given_up("the pool in Lisbon", "Anna", "David")]),
+        option(4, gives_up=[given_up("a pool", "David"), given_up("nonstop flights", "Anna")]),
         option(3, broken=[PASSED]),
         suggestions=[suggestion],
     )
@@ -663,7 +672,9 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
 
     assert "Proposal 4SZLCW-1" in shown and "1. option 1: 3,206.44 USD" in shown
     assert "breaks nothing" in shown
-    assert "gives up: the pool in Lisbon" in shown
+    assert "       gives up: the pool in Lisbon, for Anna and David\n" in shown
+    assert "       gives up: a pool, for David; nonstop flights, for Anna\n" in shown
+    assert not re.search(r"party \d", shown)
     assert "passes the soft limit on the stay in Lisbon, at most 1,000.00 USD, by 451.92 USD" in (
         shown
     )
@@ -675,12 +686,14 @@ def test_the_options_are_shown_with_what_each_breaks_and_the_suggestions():
 
 
 def test_the_channel_chooses_the_first_option_breaking_nothing(capsys):
-    ready = proposal(option(1, gives_up=["a quiet hotel"]), option(2), option(3))
+    ready = proposal(option(1, gives_up=[given_up("a quiet hotel", "David")]), option(2), option(3))
     assert choose(ready) == 2
 
 
 def test_with_no_option_breaking_nothing_the_channel_says_so_and_takes_the_first(capsys):
-    ready = proposal(option(1, gives_up=["a quiet hotel"]), option(2, broken=[PASSED]))
+    ready = proposal(
+        option(1, gives_up=[given_up("a quiet hotel", "David")]), option(2, broken=[PASSED])
+    )
     assert choose(ready) == 1
     assert "Every option of the proposal breaks something" in capsys.readouterr().out
 

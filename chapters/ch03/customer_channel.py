@@ -30,6 +30,7 @@ from travel_agency import event_types
 from travel_agency.events.booking import (
     Budget,
     Everything,
+    GivenUp,
     Items,
     OptionSelectionRequested,
     Participation,
@@ -389,7 +390,7 @@ def proposal_lines(ready: ProposalReady) -> list[str]:
         if breaks_nothing(option):
             lines.append("       breaks nothing")
         if option.gives_up:
-            lines.append(f"       gives up: {'; '.join(option.gives_up)}")
+            lines.append(f"       gives up: {'; '.join(map(given_up_words, option.gives_up))}")
         stays = {p.item: p.offered.city for p in option.picks if p.offered.kind == "stay"}
         for broken in option.broken_limits:
             end = "at most" if broken.end == "at_most" else "at least"
@@ -418,6 +419,11 @@ def pick_words(pick) -> str:
             f"{first.origin} {first.departs:%d %b %H:%M} to {last.destination}, {stops}"
         )
     return f"item {pick.item}: {'; '.join(journeys)}, {money(fare.total)}"
+
+
+def given_up_words(given_up: GivenUp) -> str:
+    """A wish not met by an option: its words, and the names of the parties left without it."""
+    return f"{given_up.wish.words}, for {joined([party.name for party in given_up.parties])}"
 
 
 def breaks_nothing(option: TripItinerary) -> bool:

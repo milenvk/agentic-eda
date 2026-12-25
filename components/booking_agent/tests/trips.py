@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from agentic_eda.envelope import ContextAttributes
-from booking_agent.trip import Asked, Option, Plan, ReadWish, Trip
+from booking_agent.trip import Asked, GivenUpWish, Option, Plan, ReadWish, Trip
 from conftest import fare_of_stay, stayed, usd
 from travel_agency.events.booking import (
     OptionSelectionRequested,
@@ -219,7 +219,12 @@ def planned(
     return trip, answer_with(trip, requests, alternatives)
 
 
-def option(*fares: str, label: str = "an option", gives_up: Sequence[str] = ()) -> Option:
+def given_up(wish: str, *parties: int) -> GivenUpWish:
+    """An entry of an option's `gives_up`: a wish by its id, and the parties by number."""
+    return GivenUpWish(wish=wish, parties=list(parties))
+
+
+def option(*fares: str, label: str = "an option", gives_up: Sequence[GivenUpWish] = ()) -> Option:
     """An option of `present`, named by its fares' codes."""
     return Option(fares=list(fares), label=label, rationale="as asked", gives_up=list(gives_up))
 

@@ -17,8 +17,10 @@ from travel_agency.events.booking import (
     Budget,
     BrokenLimit,
     Everything,
+    GivenUp,
     Items,
     Kinds,
+    NamedParty,
     Participation,
     Party,
     Pick,
@@ -215,11 +217,17 @@ def pick(item: int, alternative: Alternative, fare: int = 0) -> Pick:
     return Pick(item=item, offered=alternative.offered, fare=alternative.fares[fare])
 
 
+def given_up(asked: Wish, *parties: Party) -> GivenUp:
+    """A wish given up by an option, for the parties given."""
+    named = [NamedParty(party=each.party, name=each.name) for each in parties]
+    return GivenUp(wish=asked, parties=named)
+
+
 def option(
     rank: int,
     picks: Sequence[Pick],
     broken: Sequence[BrokenLimit] = (),
-    gives_up: Sequence[str] = (),
+    gives_up: Sequence[GivenUp] = (),
 ) -> TripItinerary:
     """An option of a proposal, its total added up from its picks."""
     total = sum((each.fare.total.amount for each in picks), Decimal("0"))

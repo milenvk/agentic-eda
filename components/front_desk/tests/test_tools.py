@@ -10,7 +10,8 @@ Conversational Tools 1 to 5, 9 and 12):
   by its coverage and each limit passed with its coverage in the form of its key, joins no
   limit to a budget in force, and numbers no budget; it shows each suggestion by its number,
   label and summary, without its requirements; it holds the wishes in force, each under its
-  id with the numbers of the parties asking it; and a plan is shown apart from every option;
+  id with the numbers of the parties asking it, and each wish given up by an option as the
+  option holds it; and a plan is shown apart from every option;
 - `lookup_agency_faq` answers the topic chosen by the model among its entries and none, with
   no model call of its own and no word of the customer's read, and states no fee and no term
   not shown by the agency's messages; `reject_proposal`,
@@ -30,6 +31,7 @@ from conftest import ANNA, DAVID, SOURCE
 from facts import (
     TRIP_ID,
     everything,
+    given_up,
     items,
     kinds,
     option,
@@ -233,6 +235,29 @@ async def test_the_trip_shown_holds_a_limit_passed_by_its_coverage_and_numbers_n
     assert limit_passed["covers"] == {"kind": "kinds", "kinds": ["stay"]}
     assert (limit_passed["end"], limit_passed["limit"]["amount"]) == ("at_most", "800.00")
     assert "budget" not in json.dumps(trip["proposals"])
+
+
+async def test_the_trip_shown_holds_a_wish_given_up_as_the_option_holds_it(talking, trips):
+    """Its id, its words, the parties asking it, and the parties left without it by number and
+    name, with no projection of the Front Desk's own."""
+    quiet = wish("w1", "a quiet hotel", by=[ANNA, DAVID], items=[2, 3])
+    giving_up = option(1, the_picks(), gives_up=[given_up(quiet, David=DAVID)])
+    trips.add(ANNA, TRIP_ID, trip_read(proposals=[proposal(1, [giving_up])]))
+
+    (trip,) = await a_turn(talking, call("get_trip", trip_reference=REFERENCE))
+
+    assert trip["proposals"][0]["options"][0]["gives_up"] == [
+        {
+            "wish": {
+                "id": "w1",
+                "words": "a quiet hotel",
+                "asked_by": [ANNA, DAVID],
+                "applies_to": {"kind": "items", "items": [2, 3]},
+                "strength": "important",
+            },
+            "parties": [{"party": DAVID, "name": "David"}],
+        }
+    ]
 
 
 def with_budgets(*budgets):

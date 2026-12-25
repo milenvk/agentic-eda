@@ -4,6 +4,7 @@ from the document's own parts."""
 
 from datetime import timedelta
 
+import pytest
 from documents import (
     ANNA,
     BEA,
@@ -15,6 +16,7 @@ from documents import (
     everything,
     flights,
     flown,
+    given_up,
     limit,
     on_items,
     on_kinds,
@@ -32,6 +34,7 @@ from documents import (
     trip,
     wish,
 )
+from pydantic import ValidationError
 from travel_agency.events.planning import StayBackup
 from travel_agency.reference import trip_reference
 from trips_view import app as served
@@ -334,6 +337,60 @@ async def test_a_budget_on_items_is_returned_with_its_items_numbers_as_stored(st
     found = await read(client, trip_id)
     assert found["budgets"] == json(*stated.budgets)
     assert {"kind": "items", "items": [2, 1, 2]} in [each["covers"] for each in found["budgets"]]
+
+
+def giving_up_a_quiet_hotel() -> tuple:
+    """A wish of both parties, and an option giving it up for David alone."""
+    quiet = wish("w1", "a quiet hotel", [ANNA, DAVID], [2], strength="must")
+    entry = given_up(quiet, party(DAVID))
+    return quiet, option(1, [pick(1, OUT), pick(2, HOTEL)], gives_up=[entry])
+
+
+async def test_a_wish_given_up_is_returned_as_the_option_holds_it_though_withdrawn_since(
+    stored, client
+):
+    quiet, without_quiet = giving_up_a_quiet_hotel()
+    trip_id = await stored.trip(
+        lambda n: trip(
+            n,
+            "proposed",
+            [
+                revision(1, FIRST, wishes=[quiet]),
+                revision(2, LONGER, reason="a night longer, wherever it is"),
+            ],
+            proposals=[proposal(1, [without_quiet]), proposal(2, [LONGER_CHOSEN])],
+        )
+    )
+    found = await read(client, trip_id)
+    assert found["wishes"] == []
+    assert found["proposals"][0]["options"][0]["gives_up"] == [
+        {
+            "wish": {
+                "id": "w1",
+                "words": "a quiet hotel",
+                "asked_by": [ANNA, DAVID],
+                "applies_to": {"kind": "items", "items": [2]},
+                "strength": "must",
+            },
+            "parties": [{"party": DAVID, "name": "David"}],
+        }
+    ]
+    assert found["proposals"][1]["options"][0]["gives_up"] == []
+
+
+def test_a_stored_trip_of_the_earlier_shape_a_wish_given_up_in_words_is_refused():
+    """A tightening met by a fresh start: no upcast reads the words as an entry."""
+    quiet, without_quiet = giving_up_a_quiet_hotel()
+    document = trip(
+        1,
+        "proposed",
+        [revision(1, FIRST, wishes=[quiet])],
+        proposals=[proposal(1, [without_quiet])],
+    )
+    assert trips.StoredTrip.model_validate(document)
+    document["proposals"][0]["options"][0]["gives_up"] = ["a quiet hotel, for David"]
+    with pytest.raises(ValidationError, match="gives_up"):
+        trips.StoredTrip.model_validate(document)
 
 
 async def test_a_limit_passed_is_returned_with_its_coverage_for_a_proposal_in_force(stored, client):

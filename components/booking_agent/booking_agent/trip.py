@@ -53,8 +53,10 @@ from agentic_eda.state import Refused
 from pydantic import AwareDatetime, BaseModel, Field, PrivateAttr, computed_field
 from travel_agency.events.booking import (
     ClarificationRequested,
+    GivenUp,
     ItineraryApproved,
     Items,
+    NamedParty,
     OptionSelectionRequested,
     Party,
     Pick,
@@ -341,6 +343,16 @@ class ChangedWish(BaseModel):
     items: list[ItemAnswer] = Field(description=ReadWish.model_fields["items"].description)
 
 
+class GivenUpWish(BaseModel):
+    """One wish not met by an option, and the parties it is not met for."""
+
+    wish: str = Field(description="The id of a wish in force, such as w2.")
+    parties: list[int] = Field(
+        description="The numbers of the parties asking the wish for whom this option does not "
+        "meet it. At least one."
+    )
+
+
 class Option(BaseModel):
     """One option of a proposal, named by the codes of its fares."""
 
@@ -349,9 +361,9 @@ class Option(BaseModel):
     )
     label: str = Field(description="A short name of the option, for the customer to read.")
     rationale: str = Field(description="What this option trades against the others.")
-    gives_up: list[str] = Field(
-        description="Each wish of the parties not met by this option, in a few words. Empty "
-        "when it meets every wish."
+    gives_up: list[GivenUpWish] = Field(
+        description="Each wish in force not met by this option, one entry a wish. Empty when it "
+        "meets every wish."
     )
 
 
@@ -904,14 +916,23 @@ class Trip(BaseModel, extra="forbid"):
         sole = self._sole(drawn, offer)
         if sole is not None:
             return [sole]
-        earlier = earlier_choice(self._earlier_picks(), alternatives, offer)
+        picks = self._earlier_picks()
+        earlier = earlier_choice(picks, alternatives, offer)
+        # Code reads no word, so after a rejection it cannot tell which picks were spoken
+        # against, and the closest combination would still hold them: none is computed.
+        kept_to = [] if self.revision.rejected else picks
 
         def request_alone() -> dict[int, set[Place]]:
             return places_of(cut(offer, cap=cap, kept=kept_alternatives(earlier)))
 
         requirements = self.requirements
         found = answered(
-            requirements, alternatives, among=offer, fallback=request_alone, limits=limits
+            requirements,
+            alternatives,
+            among=offer,
+            earlier=kept_to,
+            fallback=request_alone,
+            limits=limits,
         )
         examined = offer if found is None or found.in_full else request_alone()
         cause, items = self._cause(drawn, found, examined)
@@ -928,6 +949,7 @@ class Trip(BaseModel, extra="forbid"):
             plans=alternatives,
             on_offer=offer,
             rejected=rejected,
+            earlier=kept_to,
         )
         shown = catalogue(
             on_offer=offer, cap=cap, suggestions=listed, computed=combinations, earlier=earlier
@@ -944,9 +966,11 @@ class Trip(BaseModel, extra="forbid"):
         passed by it. `suggestions` names suggestions of the list by their codes (S1 and on),
         at most five. Refused, with every reason, for an option naming a code of no fare on
         offer, naming an item twice or not at all, with dates not lining up, passing a firm
-        limit, or rejected by the customer, for an option naming the fares of another, for a
-        code of no suggestion listed, and when the trip is not waiting for a proposal. A lapsed
-        offer is judged at the turn's one reading of the clock, in `combine`.
+        limit, or rejected by the customer, for an option naming the fares of another, for an
+        entry of `gives_up` naming no wish in force, no party, or a party not asking the wish,
+        for a wish named twice in one option or a party named twice in one entry, for a code of
+        no suggestion listed, and when the trip is not waiting for a proposal. A lapsed offer is
+        judged at the turn's one reading of the clock, in `combine`.
         """
         # A code of a fare on offer but cut by the cap is refused too, as naming no fare shown.
         # The docstring above is the tool's description sent to the model, which is shown no
@@ -969,6 +993,9 @@ class Trip(BaseModel, extra="forbid"):
                 priced.append(found)
             else:
                 reasons += [f"option {rank}: {reason}" for reason in found.reasons]
+        for rank, option in enumerate(options, 1):
+            faults = _given_up_problems(option.gives_up, self.revision.wishes)
+            reasons += [f"option {rank}: {fault}" for fault in faults]
         named = self._suggestions(turn, suggestions, reasons)
         if reasons:
             raise Refused("; ".join(reasons))
@@ -1012,11 +1039,13 @@ class Trip(BaseModel, extra="forbid"):
         cheapest, the fastest, the one of best-value fares), each under the name of every
         measure answered by it, leaving out any rejected, with no wish given up and no
         suggestion, and with a rationale saying that they were chosen by rule; with none left,
-        code's question with the cause `nothing further found`. Where none is valid, code's
-        question naming the cause, with the first suggestion listed where there is one. Where
-        code computed no combination for the turn, code's question with the cause `nothing
-        further found` unless an item has nothing found, and saying that the trip was too
-        large to examine in full. A lapsed offer is judged at the turn's one reading of the
+        code's question with the cause `nothing further found`. On a reopened trip neither the
+        earlier choice nor the combination closest to it is presented: the rule finding it reads
+        no word of the customer, so it is offered only where a model reads them. Where none is
+        valid, code's question naming the cause, with the first suggestion listed where there
+        is one. Where code computed no combination for the turn, code's question with the cause
+        `nothing further found` unless an item has nothing found, and saying that the trip was
+        too large to examine in full. A lapsed offer is judged at the turn's one reading of the
         clock, in `combine`.
         """
         turn = self._proposing
@@ -1344,12 +1373,13 @@ class Trip(BaseModel, extra="forbid"):
         rank: int,
         label: str,
         rationale: str,
-        gives_up: Sequence[str],
+        gives_up: Sequence[GivenUpWish],
         found: Priced,
         turn: ProposingTurn,
     ) -> TripItinerary:
         """An option of a proposal: a copy of each fare picked, the fare's `breaks` holding its
-        alternative's too, with the total and the soft limits passed, both computed by code."""
+        alternative's too, and of each wish given up, with the names of its parties; the total
+        and the soft limits passed are computed by code."""
         picks = []
         for choice in found.choices:
             alternative = turn.plans[choice.item].alternatives[choice.alternative]
@@ -1368,8 +1398,18 @@ class Trip(BaseModel, extra="forbid"):
             rationale=rationale,
             picks=picks,
             total=found.total,
-            gives_up=list(gives_up),
+            gives_up=[self._given_up(entry) for entry in gives_up],
             broken_limits=found.broken_limits(),
+        )
+
+    def _given_up(self, entry: GivenUpWish) -> GivenUp:
+        """A wish given up as the contract holds it: a copy of the wish in force, and each party
+        with its name in the requirements in force."""
+        wishes = {wish.id: wish for wish in self.revision.wishes}
+        names = {party.party: party.name for party in self.requirements.parties}
+        return GivenUp(
+            wish=wishes[entry.wish].model_copy(deep=True),
+            parties=[NamedParty(party=number, name=names[number]) for number in entry.parties],
         )
 
     def _proposed(
@@ -1761,7 +1801,7 @@ def _item_numbers(requirements: TripRequirements) -> list[int]:
     return [item.item for item in requirements.items]
 
 
-def _said(numbers: list[int]) -> str:
+def _said(numbers: Sequence[int | str]) -> str:
     if len(numbers) == 1:
         return str(numbers[0])
     return ", ".join(str(n) for n in numbers[:-1]) + f" and {numbers[-1]}"
@@ -1833,6 +1873,39 @@ def _asking_problems(wish: ReadWish | ChangedWish, parties: list[int]) -> Iterat
             yield f"{said} names party {party}, absent from the trip"
         elif named[party] > 1:
             yield f"{said} names party {party} twice"
+
+
+def _given_up_problems(entries: Sequence[GivenUpWish], in_force: Sequence[Wish]) -> Iterator[str]:
+    """Every reason to refuse the wishes given up by one option: an id of no wish in force, a
+    wish of more than one entry, and in an entry no party, a party not asking the wish, or a
+    party named again. An id is compared as written. Whether a wish named is truly not met is
+    the model's judgment: no code reads a wish's words."""
+    asking = {wish.id: sorted(wish.asked_by) for wish in in_force}
+    if not asking:
+        held = "no wish is in force, so `gives_up` is empty"
+    elif len(asking) == 1:
+        held = f"the wish in force is {next(iter(asking))}"
+    else:
+        held = f"the wishes in force are {_said(list(asking))}"
+    for wish, times in Counter(entry.wish for entry in entries).items():
+        if wish not in asking:
+            yield f"'{wish}' in `gives_up` is no wish in force: {held}"
+        if times > 1:
+            yield (
+                f"'{wish}' has more than one entry in `gives_up`: give it one, naming every party "
+                "it is not met for"
+            )
+    for entry in entries:
+        said = f"the entry for '{entry.wish}' in `gives_up`"
+        if not entry.parties:
+            yield f"{said} names no party: name at least one of the parties asking it"
+        for party, times in Counter(entry.parties).items():
+            if entry.wish in asking and party not in asking[entry.wish]:
+                by = asking[entry.wish]
+                those = "party asking it is" if len(by) == 1 else "parties asking it are"
+                yield f"party {party} does not ask '{entry.wish}': the {those} {_said(by)}"
+            if times > 1:
+                yield f"{said} names party {party} more than once: name each party once"
 
 
 def _entered(text: str) -> str | None:

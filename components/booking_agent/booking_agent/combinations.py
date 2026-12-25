@@ -19,18 +19,30 @@ links open at once.
 From the builds it answers, and nothing more: whether a valid combination exists; the
 cheapest valid combination (then the least travel time); the cheapest valid one with every
 pick on the dates asked for; the fastest (least travel time, then the total); the one of each
-item's best-value fare, when it is valid; and, where none is valid, the nearest: of the
-combinations with days lining up, the one passing the firm limits by the least in all, then
-the one of the lowest total, then of the least travel time. Every tie left falls to the lower
-places. These answers are no filter: the proposing turn is shown every alternative up to its
-cap, whatever they are.
+item's best-value fare, when it is valid; on a trip approved earlier, the closest to the option
+approved; and, where none is valid, the nearest: of the combinations with days lining up, the
+one passing the firm limits by the least in all, then the one of the lowest total, then of the
+least travel time. Every tie left falls to the lower places. These answers are no filter: the
+proposing turn is shown every alternative up to its cap, whatever they are.
 
-A computation of the answers stops past 200,000 partials kept by a build or past two
-seconds, one deadline for all its builds. Past either limit, it runs again on the alternatives
-of the proposing request alone, under the same limits with a fresh deadline, and "no
-combination is valid" is then true only of those; past a limit again, code computes no
-combination for the turn. Every function here is plain and synchronous: the agent runs the
-Trip's `combine`, which calls them, off the event loop.
+The closest to the option approved is the valid combination coming first by this order: it
+passes no soft limit, where one such combination exists; it keeps the same flights or the same
+hotel (`same_offered`) on the most items; it keeps the same terms (`same_terms`) on the most
+items, whatever flights or hotel they are on; it has the lowest total, then the least travel
+time. What the parties said yes to, a flight or a hotel, comes before its terms, and both come
+before a lower price. An item with no pick approved earlier counts for neither, and a pick of
+an item no longer in the trip is passed over. The combination comes from builds of its own,
+one with the soft limits held as firm and, where that finds nothing, one without them. Those
+builds drop a partial for another with the same days at every link still open that comes
+first by the same order, with a subtotal no worse on every limit still open.
+
+A computation of the answers stops past 200,000 partials kept by a build or past two seconds,
+one deadline for all its builds. The builds of the closest come last, and past a limit it alone
+is left out. Past either limit before them, the computation runs again on the alternatives of
+the proposing request alone, under the same limits with a fresh deadline, and "no combination
+is valid" is then true only of those; past a limit again, code computes no combination for the
+turn. Every function here is plain and synchronous: the agent runs the Trip's `combine`, which
+calls them, off the event loop.
 """
 
 import logging
@@ -39,8 +51,15 @@ from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from decimal import Decimal
 
-from travel_agency.events.booking import TripItem, TripRequirements
-from travel_agency.events.planning import Alternative, PriceLimit
+from travel_agency.events.booking import Pick, TripItem, TripRequirements
+from travel_agency.events.planning import (
+    Alternative,
+    Fare,
+    Flights,
+    FlightsFare,
+    PriceLimit,
+    Stay,
+)
 
 from .requirements import covered
 from .timeline import (
@@ -110,6 +129,7 @@ class Answers:
     fastest: Combination | None
     best_value: Combination | None  # absent when an item has no best-value fare
     nearest: Combination | None  # computed only when no combination is valid
+    closest: Combination | None = None  # to the option approved earlier, where one is given
     in_full: bool = True  # False when computed on the alternatives of the request alone
 
     @property
@@ -123,12 +143,14 @@ def answer(
     plans: Mapping[int, Sequence[Alternative]],
     *,
     among: Mapping[int, Collection[Place]] | None = None,
+    earlier: Sequence[Pick] = (),
     limits: Limits | None = LIMITS,
 ) -> Answers:
     """The answers for the plans, each item's alternatives in their plan's order. `among`
     names the places to choose from, by item; None means every fare of every alternative.
-    Raises `TooLarge` past a limit; with no limits, the builds have none."""
-    trip = _Trip(requirements, plans, among)
+    `earlier` holds the picks of the option approved earlier; with none, no combination is the
+    closest. Raises `TooLarge` past a limit; with no limits, the builds have none."""
+    trip = _Trip(requirements, plans, among, earlier)
     deadline = _Deadline(limits)
     valid = trip.build(deadline, nearest=False, asked=False)
     on_dates = trip.build(deadline, nearest=False, asked=True)
@@ -141,7 +163,29 @@ def answer(
         fastest=trip.least(valid, _fastest_first),
         best_value=trip.best_value(),
         nearest=found,
+        closest=_closest(trip, deadline) if earlier and valid else None,
     )
+
+
+def _closest(trip: "_Trip", deadline: "_Deadline") -> Combination | None:
+    """The combination closest to the option approved earlier: of those passing no soft limit,
+    and, where there is none, of every valid one. None past a limit: its builds come last, so
+    the answers found before it stand."""
+    held = [trip]
+    if any(_soft(end) for b in trip.requirements.budgets for end in (b.at_most, b.at_least)):
+        held.insert(0, trip.with_soft_limits_held())
+    try:
+        for each in held:
+            found = each.build(deadline, nearest=False, asked=False, closest=True)
+            if found:
+                return each.least(found, _closest_first)
+    except TooLarge as stopped:
+        log.warning(
+            "The trip is too large (%s): the combination closest to the option approved earlier "
+            "is left out.",
+            stopped,
+        )
+    return None
 
 
 def nearest(
@@ -162,6 +206,7 @@ def answered(
     plans: Mapping[int, Sequence[Alternative]],
     *,
     among: Mapping[int, Collection[Place]] | None = None,
+    earlier: Sequence[Pick] = (),
     fallback: Callable[[], Mapping[int, Collection[Place]]],
     limits: Limits = LIMITS,
 ) -> Answers | None:
@@ -170,7 +215,7 @@ def answered(
     request), under the same limits with a fresh deadline, and the answers say so. Past a
     limit again, None: code computes no combination for the turn."""
     try:
-        return answer(requirements, plans, among=among, limits=limits)
+        return answer(requirements, plans, among=among, earlier=earlier, limits=limits)
     except TooLarge as stopped:
         log.warning(
             "The trip is too large to examine in full (%s): its combinations are computed on "
@@ -178,7 +223,7 @@ def answered(
             stopped,
         )
     try:
-        found = answer(requirements, plans, among=fallback(), limits=limits)
+        found = answer(requirements, plans, among=fallback(), earlier=earlier, limits=limits)
     except TooLarge as stopped:
         log.warning(
             "The alternatives of the proposing request are too many to examine too (%s): "
@@ -227,6 +272,8 @@ class _Option:
     days: Days
     asked: bool  # on the very days asked for
     best_value: bool
+    same_offered: bool  # the flights or the hotel of the pick approved earlier
+    same_terms: bool  # the terms of that pick, on whatever flights or hotel
 
 
 @dataclass(frozen=True, slots=True)
@@ -238,6 +285,8 @@ class _Partial:
     past: int  # the cents past the firm limits of the firm budgets already closed
     subtotals: tuple[int, ...]  # one per firm budget, in cents
     options: tuple[_Option, ...]  # one per item placed, in the order of the build
+    same_offered: int = 0  # the items on the flights or the hotel approved earlier
+    same_terms: int = 0  # the items on the terms approved earlier
 
 
 @dataclass(frozen=True)
@@ -318,35 +367,48 @@ def _amount(cents: int) -> Decimal:
     return Decimal(cents).scaleb(-2)
 
 
-def _firm(limit: PriceLimit | None) -> int | None:
-    return _cents(limit.amount.amount) if limit is not None and limit.firm else None
+def _soft(limit: PriceLimit | None) -> bool:
+    return limit is not None and not limit.firm
 
 
 class _Trip:
-    """Everything about the trip read by a build, computed once."""
+    """Everything about the trip read by a build, computed once. With `soft_held`, a build
+    holds the soft limits as it holds the firm ones."""
 
     def __init__(
         self,
         requirements: TripRequirements,
         plans: Mapping[int, Sequence[Alternative]],
         among: Mapping[int, Collection[Place]] | None,
+        earlier: Sequence[Pick] = (),
+        *,
+        soft_held: bool = False,
     ) -> None:
+        self.given = (requirements, plans, among, earlier)
         self.requirements = requirements
         self.links = links(requirements)
         self.order = build_order(requirements, self.links)
         self.step_of = {item.item: step for step, item in enumerate(self.order)}
-        self.options = [_options(item, plans, among) for item in self.order]
+        picks = {pick.item: pick for pick in earlier}
+        self.options = [_options(i, plans, among, picks.get(i.item)) for i in self.order]
         # the firm budgets, by their slots, and the position of each in the requirements
         self.firm: list[_FirmBudget] = []
         self.firm_positions: list[int] = []
         for position, budget in enumerate(requirements.budgets):
-            at_most, at_least = _firm(budget.at_most), _firm(budget.at_least)
+            at_most, at_least = (
+                _cents(end.amount.amount) if end is not None and (end.firm or soft_held) else None
+                for end in (budget.at_most, budget.at_least)
+            )
             if at_most is not None or at_least is not None:
                 steps = sorted(self.step_of[number] for number in covered(budget, requirements))
                 self.firm.append(_FirmBudget(at_most, at_least, steps))
                 self.firm_positions.append(position)
         self.uncovered = [slot for slot, budget in enumerate(self.firm) if not budget.steps]
         self.steps = [self._step(step) for step in range(len(self.order))]
+
+    def with_soft_limits_held(self) -> "_Trip":
+        """The same trip, its soft limits held as firm."""
+        return _Trip(*self.given, soft_held=True)
 
     def _step(self, step: int) -> _Step:
         """What a build reads at one step, computed once for every build."""
@@ -400,9 +462,12 @@ class _Trip:
                     options = [option for option in options if option.cents >= budget.at_least]
         return options
 
-    def build(self, deadline: _Deadline, *, nearest: bool, asked: bool) -> list[_Partial]:
+    def build(
+        self, deadline: _Deadline, *, nearest: bool, asked: bool, closest: bool = False
+    ) -> list[_Partial]:
         """The whole combinations kept by one build: valid ones, or, for the nearest, those
-        with days lining up."""
+        with days lining up. For the closest, partials are compared by its own order."""
+        beats = self._closer if closest else self._beats
         past = sum(self.firm[slot].past(0) for slot in self.uncovered)  # budgets of no item
         if past and not nearest:
             return []
@@ -410,7 +475,7 @@ class _Trip:
         for step in range(len(self.order)):
             deadline.check()
             options = self.options_at(step, nearest=nearest, asked=asked)
-            kept = self._extended(step, kept, options, deadline, nearest=nearest)
+            kept = self._extended(step, kept, options, deadline, beats, nearest=nearest)
         return [partial for partials in kept.values() for partial in partials]
 
     def _extended(
@@ -419,6 +484,7 @@ class _Trip:
         kept: dict[tuple, list[_Partial]],
         options: list[_Option],
         deadline: _Deadline,
+        beats: Callable[[_Partial, _Partial, _Step], bool],
         *,
         nearest: bool,
     ) -> dict[tuple, list[_Partial]]:
@@ -459,6 +525,8 @@ class _Trip:
                         past,
                         subtotals,
                         chosen,
+                        partial.same_offered + option.same_offered,
+                        partial.same_terms + option.same_terms,
                     )
                     days = tuple(
                         chosen[placed].days if journey is None else chosen[placed].days[journey]
@@ -468,7 +536,7 @@ class _Trip:
                         days + tuple(subtotals[slot] for slot in at.two_sided), []
                     )
                     deadline.spend(1 + len(rivals))
-                    count += self._keep(new, rivals, at)
+                    count += self._keep(new, rivals, at, beats)
                     deadline.kept(count)
         return extended
 
@@ -476,14 +544,20 @@ class _Trip:
         days = {self.order[step].item: chosen[step].days for step in check.steps}
         return stay_problem(check.stay, check.stay_links, days) is not None
 
-    def _keep(self, new: _Partial, rivals: list[_Partial], at: _Step) -> int:
+    def _keep(
+        self,
+        new: _Partial,
+        rivals: list[_Partial],
+        at: _Step,
+        beats: Callable[[_Partial, _Partial, _Step], bool],
+    ) -> int:
         """Keeps `new` among the partials sharing its days unless one of them beats it, and
         drops those beaten by it. Returns the change in the number kept."""
         for rival in rivals:
-            if self._beats(rival, new, at):
+            if beats(rival, new, at):
                 return 0
         before = len(rivals)
-        rivals[:] = [rival for rival in rivals if not self._beats(new, rival, at)]
+        rivals[:] = [rival for rival in rivals if not beats(new, rival, at)]
         rivals.append(new)
         return len(rivals) - before
 
@@ -492,12 +566,29 @@ class _Trip:
         extension of `one`, on every answer."""
         if one.total > other.total or one.minutes > other.minutes or one.past > other.past:
             return False
-        for slot, direction in at.one_sided:
-            if direction * one.subtotals[slot] > direction * other.subtotals[slot]:
-                return False
+        if self._worse_on_a_limit(one, other, at):
+            return False
         if one.total < other.total or one.minutes < other.minutes or one.past < other.past:
             return True
         return _placed(one, at) < _placed(other, at)
+
+    def _closer(self, one: _Partial, other: _Partial, at: _Step) -> bool:
+        """Whether every valid combination extending `other` comes after the same extension of
+        `one` by the order of the closest. Each measure of the order is a sum over the items,
+        so an extension shared by both leaves their order as it is."""
+        if self._worse_on_a_limit(one, other, at):
+            return False
+        first, second = _closeness(one), _closeness(other)
+        if first != second:
+            return first < second
+        return _placed(one, at) < _placed(other, at)
+
+    def _worse_on_a_limit(self, one: _Partial, other: _Partial, at: _Step) -> bool:
+        """Whether `one` leaves less room than `other` to a limit still open."""
+        for slot, direction in at.one_sided:
+            if direction * one.subtotals[slot] > direction * other.subtotals[slot]:
+                return True
+        return False
 
     def least(self, partials: list[_Partial], first: Callable) -> Combination | None:
         """The whole combination coming first by `first`, or None where there is none."""
@@ -542,6 +633,7 @@ def _options(
     item: TripItem,
     plans: Mapping[int, Sequence[Alternative]],
     among: Mapping[int, Collection[Place]] | None,
+    earlier: Pick | None,
 ) -> list[_Option]:
     """Every fare of the item's plan open to a build, in the plan's order."""
     found = []
@@ -550,6 +642,7 @@ def _options(
         days = days_of(alternative.offered)
         minutes = _minutes(alternative)
         asked = on_dates_asked(item, days)
+        kept = earlier is not None and same_offered(earlier.offered, alternative.offered)
         for fare_place, fare in enumerate(alternative.fares):
             if allowed is not None and (place, fare_place) not in allowed:
                 continue
@@ -561,9 +654,39 @@ def _options(
                     days=days,
                     asked=asked,
                     best_value=BEST_VALUE in fare.bases,
+                    same_offered=kept,
+                    same_terms=earlier is not None and same_terms(earlier.fare, fare),
                 )
             )
     return found
+
+
+def same_offered(one: Flights | Stay, other: Flights | Stay) -> bool:
+    """Whether two alternatives are the same flights, by the numbers and the days of the
+    flights of every journey, or the same hotel, on the same dates with as many rooms."""
+    return _offered(one) == _offered(other)
+
+
+def _offered(offered: Flights | Stay) -> tuple:
+    if isinstance(offered, Flights):
+        return tuple(
+            (journey.journey, segment.carrier, segment.number, segment.departs.date())
+            for journey in offered.journeys
+            for segment in journey.segments
+        )
+    return (offered.city, offered.hotel, offered.check_in, offered.check_out, offered.rooms)
+
+
+def same_terms(one: Fare, other: Fare) -> bool:
+    """Whether two fares are on the same terms: the fare conditions of each journey's ticket,
+    whatever tickets the journeys are on, or a stay's rate plan."""
+    return _terms(one) == _terms(other)
+
+
+def _terms(fare: Fare) -> dict[int, str] | str:
+    if isinstance(fare, FlightsFare):
+        return {n: ticket.fare_conditions for ticket in fare.tickets for n in ticket.journeys}
+    return fare.rate_plan
 
 
 def _minutes(alternative: Alternative) -> int:
@@ -594,3 +717,11 @@ def _fastest_first(partial: _Partial) -> tuple:
 
 def _nearest_first(partial: _Partial) -> tuple:
     return (partial.past, partial.total, partial.minutes, _places(partial))
+
+
+def _closeness(partial: _Partial) -> tuple:
+    return (-partial.same_offered, -partial.same_terms, partial.total, partial.minutes)
+
+
+def _closest_first(partial: _Partial) -> tuple:
+    return (*_closeness(partial), _places(partial))

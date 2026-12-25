@@ -276,6 +276,32 @@ async def test_after_a_refused_first_call_the_second_requests_last_message_holds
     assert len(system.of_turn(last)) == 1
 
 
+async def test_a_wish_given_up_is_named_by_id_and_told_by_the_trips_own_record_of_it(system):
+    """The entry of an option through the model's call: refused for a party not asking the wish,
+    then accepted, the wish and the party's name copied by code."""
+
+    def giving_up(party: int) -> dict:
+        entry = {"wish": "w1", "parties": [party]}
+        given = {"fares": CHEAPEST, "label": "cheapest", "rationale": "as read"}
+        return call("present", options=[{**given, "gives_up": [entry]}], suggestions=[])
+
+    not_asking = "option 1: party 3 does not ask 'w1': the parties asking it are 1 and 2"
+    scripted.script(
+        answers(scope(wish("a terrace", {1: False, 2: True}))),
+        answers(giving_up(3)),
+        answers(giving_up(DAVID), last_contains=[not_asking]),
+    )
+    async with running(system):
+        await send(system, requested(PAIR, preferences="a terrace"), "request-1")
+        last = await answer_every(system)
+
+    (proposal,) = system.of_turn(last)
+    ((entry,),) = [option.gives_up for option in proposal.itineraries]
+    assert (entry.wish.id, entry.wish.words) == ("w1", "a terrace")
+    assert entry.model_dump()["parties"] == [{"party": DAVID, "name": "Party 2"}]
+    assert turns() == ["scope", "propose", "propose"]
+
+
 async def test_a_trip_whose_every_item_has_one_alternative_of_one_fare_costs_no_request(system):
     found = {1: [flown([d(10), d(14)], [300])], 2: [stayed(d(10), d(14), [400])]}
     async with running(system):

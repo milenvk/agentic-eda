@@ -8,7 +8,8 @@ model.
 The three requests of the Booking agent's model are written here too, each by rendering its
 prompt file with values formatted by code: `scope_request` for the scoping turn,
 `merge_request` for the merge turn, and `propose_request` for the proposing turn, from the
-catalogue built for the turn by `combine`.
+catalogue built for the turn by `combine`. The first two read wishes by the same rules, which
+stand once in `wish_reading.v1.md` and are one variable of both prompts.
 The proposing request names every fare by its code, `<item>-<two digits><letter>`, and the
 model names fares by those codes alone.
 """
@@ -34,7 +35,7 @@ from travel_agency.events.planning import (
     StayFare,
 )
 
-from .catalogue import CAP, Catalogue, Computed, EarlierPick, Shown, cut_words
+from .catalogue import CAP, Catalogue, Computed, EarlierPick, Kept, Shown, cut_words
 from .pricing import BudgetSum, choice_of, fare_code, offer_ids
 from .prompts import render
 from .requirements import (
@@ -81,6 +82,12 @@ def proposing_cap() -> int:
     return int(written)
 
 
+def _wish_reading() -> str:
+    """The rules of reading one wish (who asks it, where it applies, how strong it is), which
+    stand once in a file of their own and are rendered into the scoping and merge prompts."""
+    return render("wish_reading").removesuffix("\n")
+
+
 # --- the scoping request
 
 
@@ -93,6 +100,7 @@ def scope_request(trip: Trip) -> str:
         raise RuntimeError("the trip is not waiting for a scope")
     return render(
         "scope",
+        wish_reading=_wish_reading(),
         parties=_parties(requirements),
         items="\n".join(_item_line(requirements, item) for item in requirements.items),
         writer=_writer(requirements, turn.writer),
@@ -114,6 +122,7 @@ def merge_request(trip: Trip) -> str:
     in_force = sorted(trip.revision.wishes, key=lambda wish: int(wish.id[1:]))
     return render(
         "merge",
+        wish_reading=_wish_reading(),
         parties=_parties(requirements),
         items="\n".join(_item_line(requirements, item) for item in requirements.items),
         wishes="\n".join(_merged_line(requirements, wish) for wish in in_force) or "  none",
@@ -126,14 +135,19 @@ def merge_request(trip: Trip) -> str:
 def _merged_line(requirements: TripRequirements, wish: Wish) -> str:
     """A wish in force as the merge turn reads it: its id, its strength, the numbers and the
     names of the parties asking it, where it applies, and its words."""
+    where = wish.applies_to
+    scope = "scope trip" if where.kind == "trip" else f"scope items: {items_words(where.items)}"
+    asking = _asking(requirements, wish)
+    return f"  {wish.id} ({wish.strength}; asked by {asking}; {scope}): {wish.words}"
+
+
+def _asking(requirements: TripRequirements, wish: Wish) -> str:
+    """The parties asking a wish, by the numbers the tools take and by their names."""
     names = {party.party: party.name for party in requirements.parties}
     numbers = sorted(wish.asked_by)
     said = _joined([str(number) for number in numbers])
-    asking = f"part{'y' if len(numbers) == 1 else 'ies'} {said}"
-    asking += f", {_joined([names[number] for number in numbers])}"
-    where = wish.applies_to
-    scope = "scope trip" if where.kind == "trip" else f"scope items: {items_words(where.items)}"
-    return f"  {wish.id} ({wish.strength}; asked by {asking}; {scope}): {wish.words}"
+    kind = "party" if len(numbers) == 1 else "parties"
+    return f"{kind} {said}, {_joined([names[number] for number in numbers])}"
 
 
 # --- the proposing request
@@ -170,20 +184,31 @@ def propose_request(trip: Trip) -> str:
             f"{listed.code}: {listed.suggestion.label}. {listed.suggestion.summary}"
             for listed in catalogue.suggestions
         ),
-        computed=_block(_computed_line(each) for each in catalogue.computed),
+        computed=_block(_computed_line(requirements, each) for each in catalogue.computed),
         cut=cut_words(turn.on_offer, catalogue.shown),
         catalogue=_catalogue(requirements, catalogue, alternatives),
     )
 
 
-def _computed_line(combination: Computed) -> str:
+def _computed_line(requirements: TripRequirements, combination: Computed) -> str:
     """One combination computed by code, under the name of every measure answered by it: its
-    fares' codes, its total, and each budget's sum with its distance from each limit."""
+    fares' codes, its total, each budget's sum with its distance from each limit, and, for the
+    closest to the option approved earlier, what it keeps for each item."""
     found = combination.priced
     currency = found.total.currency
     parts = [f"total {money_words(found.total.amount, currency)}"]
     parts += [_budget_sum(sums) for sums in found.budgets]
+    if combination.kept:
+        kinds = {item.item: item.wanted.kind for item in requirements.items}
+        kept = [f"item {each.item}, {_kept(each, kinds[each.item])}" for each in combination.kept]
+        parts.append(f"beside the option approved: {'; '.join(kept)}")
     return f"{' and '.join(combination.names)}: {' '.join(found.codes)}: {'; '.join(parts)}"
+
+
+def _kept(kept: Kept, kind: str) -> str:
+    if kept.keeps == "other terms":
+        return f"the same {'flights' if kind == 'flights' else 'hotel'} on other terms"
+    return kept.keeps
 
 
 def _budget_sum(sums: BudgetSum) -> str:
@@ -512,10 +537,9 @@ def _joined(said: Sequence[str]) -> str:
 
 
 def _scoped_line(requirements: TripRequirements, wish: Wish) -> str:
-    """A wish in force: its id, its strength, the names of the parties asking it in the order
-    of their numbers, its words, and the items it applies to, or the whole option."""
-    names = {party.party: party.name for party in requirements.parties}
-    asking = _joined([names[party] for party in sorted(wish.asked_by)])
+    """A wish in force: its id, its strength, the numbers and the names of the parties asking it,
+    its words, and the items it applies to, or the whole option."""
+    asking = _asking(requirements, wish)
     where = wish.applies_to
     applies = "the whole option" if where.kind == "trip" else items_words(list(where.items))
     return f"{wish.id} ({wish.strength}; asked by {asking}): {wish.words}: {applies}"

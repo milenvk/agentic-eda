@@ -41,6 +41,7 @@ from test_demo_scripts import (
     STAY_FARE,
     created_fact,
     changed_fact,
+    given_up,
     on_items,
     passed,
     usd,
@@ -364,7 +365,9 @@ def test_a_selection_of_an_option_breaking_something_where_one_breaks_nothing_is
     request = run.request(the_trip(conversation_id="c1"))
     run.created(request, 1)
     run.planned(request, 1, ITEMS)
-    ready = run.proposal(request, 1, 1, 1, option(1, gives_up=["the pool"]), option(2))
+    ready = run.proposal(
+        request, 1, 1, 1, option(1, gives_up=[given_up("the pool", "Anna")]), option(2)
+    )
     run.approval(ready, rank=1)
     run.trips.append(Row(1, "approved", 7, request.id))
     assert findings(1, run.records(scripted=False)) == [

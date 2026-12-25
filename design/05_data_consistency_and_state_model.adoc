@@ -883,8 +883,9 @@ The Trip's parts:
 | its Proposal
 | per item, one pick: the item's flights or its hotel and dates, as the alternative states
   them, and one fare of that alternative, copied with everything broken by it (its own likings
-  broken and its alternative's); the total, added up by code; the wishes given up, in a few
-  words each (`gives_up`); every soft limit passed, each with its budget (named by its
+  broken and its alternative's); the total, added up by code; the wishes given up
+  (`gives_up`), each a copy of the wish in force with the number and name of each party left
+  without it, both copied by code; every soft limit passed, each with its budget (named by its
   `covers`), its end, the limit, and how far the option's sum for that budget passes it,
   computed by code (`broken_limits`)
 |===
@@ -1235,7 +1236,8 @@ it.
 | propose
 | `options`: one to ten, best first. Each names one fare for every item by the code shown for
   it in the request (`<item>-<two digits><letter>`), with a label, a rationale, and `gives_up`,
-  the wishes not met (empty when it meets them all). A fare's code is its place in the plan in
+  one entry for each wish not met: the wish's id and the numbers of the parties left without it
+  (empty when it meets them all). A fare's code is its place in the plan in
   force (the item, the alternative, the fare), so the Trip reads it with no record of the turn.
   The Trip checks and prices every option itself, with the one function of `pricing.py`: a code
   of no fare of the plans in force, or of a fare with a lapsed offer where its item has a fare
@@ -1244,7 +1246,8 @@ it.
   in the request (refused as naming no fare shown); an item named twice or not at all; dates
   not lining up (Lining up the dates, below); a firm limit passed; a combination rejected on
   the requirements in force; an option naming the same fares as another, however their codes
-  are written; from ch 7, a reserved item at another fare than its reserved one. Each is
+  are written; an entry of `gives_up` breaking a rule (An option names the wishes given up by
+  it, below); from ch 7, a reserved item at another fare than its reserved one. Each is
   refused. Code adds up each total and computes each option's `broken_limits`; no option says
   whether it passes a soft limit. `suggestions`: at most five codes of the list of suggestions
   shown (`S1` and on), or none; a code absent from the list is refused. One failing option or
@@ -1446,24 +1449,60 @@ the catalogue with the fare used, whatever the cut.
 No code holds the new proposal to the earlier choice. Whether the customer still wants a
 pick is read from what the customer said, and that reading is the model's work: a rule
 written for it needs an exception for every way of saying no (a wish against one pick, a
-rejection, a budget lowered, a wish said again in other words). Code gives the model what the
-reading needs, and keeps its own checks. The request shows the earlier picks with their facts, the customer's
-words given with the change in force (the revision's `reason`), and every reason given with
-a rejection; the alternatives of the earlier picks are always in the catalogue; and the
-prompt asks the model to keep, in its first option, the earlier pick of every item, unless
-the change, a wish, or a rejection speaks against that pick or the picks no longer fit the
-budget together, and then to replace only those picks and the picks no longer offered, each
-by the fare closest to what it was (the same flights or the same fare terms, the same
-hotel or the same rate). The prompt says that, for the first option, this comes before its
+rejection, a budget lowered, a wish said again in other words). The combination nearest to the
+earlier choice within the limits is another matter: finding it is a search with sums, over
+fields alone, so it is code's work. Code computes it, shows it, and holds no proposal to it.
+
+*The closest to the earlier choice* is the valid combination coming first by one order, in
+which what the customer said yes to, the flights and the hotels, comes before their terms, and
+both come before a lower price:
+
+. it passes no soft limit, where one such combination exists;
+. it keeps the same flights or the same hotel on the most items: the same flight numbers on the
+  same days for every journey of the item, or the same hotel on the same dates with as many
+  rooms;
+. it keeps the same terms on the most items, whatever flights or hotel they are on: for flights,
+  the fare conditions of the ticket of each journey, so that a return ticket and two one-way
+  tickets of the same conditions are on the same terms; for a stay, its rate plan;
+. it has the lowest total, then the least travel time.
+
+An item with no earlier pick counts for neither the second rule nor the third, and an earlier
+pick of an item no longer in the trip is passed over. The request shows the combination among
+those computed by code, under the name `the closest to the option approved earlier`, and says
+for each item what it keeps: the pick approved, the same flights or the same hotel on other
+terms, another pick, or that the item had no earlier pick. So a pick replaced still keeps what
+the customer chose in it, a ticket open to change or a room open to cancel, where the plans
+allow it.
+
+*After a rejection the closest combination is not computed.* On a revision in force holding a
+rejected option, the request shows the earlier choice and the options rejected with their
+reasons, and no closest combination. Code reads no word, so its one fact is the exact
+combination rejected. Without that combination, the closest by the order above is as a rule the
+same option with one fare changed, and the picks refused by the customer are still in it. The next
+proposal therefore starts from the option approved, with only the picks refused in the
+customer's words replaced, and telling which they are is the model's reading. The deciding
+fact is a field, the revision's rejected options, and a later change opens a revision holding
+none, so the combination is computed again.
+
+Code gives the model what the reading needs, and keeps its own checks. The request shows the
+earlier picks with their facts, the customer's words given with the change in force (the
+revision's `reason`), and every reason given with a rejection; the alternatives of the earlier
+picks and of the closest combination are always in the catalogue; and the prompt asks the
+model to keep, in its first option, the earlier pick of every item, unless the change, a wish,
+or a rejection speaks against that pick or the picks no longer fit the budget together, and
+then to replace only those picks and the picks no longer offered, each by the alternative
+closest to what it was. The prompt says that, for the first option, this comes before its
 general rule of the lower price, and that the first option's rationale states what was kept
 and what was replaced: without that sentence a model facing several changes at once put the
 cheapest option first and dropped the earlier choice in silence
-(`04_implementation_design.adoc`, What an Agent Requires of Its Model). The checks of `present`
-are the ones of any proposal: an option past a firm limit, with dates not lining up, or
-rejected on the requirements in force is refused, whatever it keeps, and a soft limit passed
-by it is stated by code in its `broken_limits`. The fallback of a turn ended
-unanswered presents code's combinations and not the earlier choice. How models did on this
-is in `04_implementation_design.adoc` (What an Agent Requires of Its Model).
+(`04_implementation_design.adoc`, What an Agent Requires of Its Model). The checks of
+`present` are the ones of any proposal: an option past a firm limit, with dates not lining up,
+or rejected on the requirements in force is refused, whatever it keeps, and a soft limit
+passed by it is stated by code in its `broken_limits`. The fallback of a turn ended unanswered
+presents code's combinations and not the earlier choice, nor the combination closest to it,
+since code's rule reads no word of the customer, and the closest combination is offered only
+where a model reads them. How models did on this is in `04_implementation_design.adoc` (What
+an Agent Requires of Its Model).
 
 An option of an earlier proposal may still be chosen, which puts its requirements
 back in force (A selection, case by case, below). A selection or a rejection on an `approved`
@@ -1560,11 +1599,15 @@ a valid combination exists; the cheapest valid combination (then the least trave
 cheapest valid combination with every pick on the dates asked for, likewise; the fastest
 (least total travel time, then the total); the combination of each item's fare holding
 `best value`, the first in its plan where several do, when it is valid (absent when an item
-has no such fare); and, for a question, the *nearest* combination: of those whose dates
+has no such fare); on a reopened trip with no option rejected on the requirements in force, the
+valid combination closest to the earlier choice (Open items and reserved items, above); and,
+for a question, the *nearest* combination: of those whose dates
 line up, the one passing the firm limits by the least in all (the amounts past each firm
 limit added up), then the one of the lowest total, then of the least travel time. These
-serve the fallback of a model turn, the four combinations shown already priced to the
-proposing turn, the cause of a question, and its first suggestion. They are not a filter: the
+serve the fallback of a model turn (the cheapest, the fastest, and the one of best-value
+fares), the combinations shown already priced to the proposing turn (four, and on a reopened
+trip a fifth, the closest to the earlier choice), the cause of a question, and its first
+suggestion. They are not a filter: the
 model is shown every alternative with its fares, up to the cap of the proposing request,
 whatever these answers are. A date combination with no fare for some item is simply not
 valid. The pruning cannot tell whether a second valid combination exists (a dropped partial
@@ -1576,19 +1619,25 @@ removes that item's fares below it before the build; a partial past a firm highe
 dropped at once; and a partial below a firm lowest total on several items is dropped only
 when no item of that budget is still to come. The nearest combination comes from a build of
 its own, which removes no fare and drops no partial for a firm limit, comparing partials in
-the same way. Of two partials equal on every measure, the one with the lower places in the
+the same way. The closest to the earlier choice comes from builds of its own too, the first
+holding the soft limits as firm, and a second without them where the first finds nothing; they
+drop a partial only for one with the same dates at every link still open that comes first by
+the order of the closest, with no less room to every limit still open. Of two partials equal on every measure, the one with the lower places in the
 plans stays, so a tie gives the same combination on every run. The answers are tested
 against a brute-force listing of every combination on 6,000 generated trips of two to six
 items, with and without windows, with several fares an alternative and soft and firm
-limits.
+limits, and the closest on 2,000 more, each with an option approved earlier.
 
 A computation of the answers has a limit of 200,000 partials kept by a build and of two
-seconds, one deadline for all its builds, and it runs off the event loop, as do the builds of the list of suggestions and of code's question: every
+seconds, one deadline for all its builds. The builds of the closest combination come last, and
+past a limit there it alone is left out, with a line in the log: the other answers stand. The
+computation runs off the event loop, as do the builds of the list of suggestions and of code's question: every
 build runs inside the Trip's `combine`, a plain synchronous operation, and the agent runs
 `combine` in a worker thread, so that the consumer keeps its session (measured in one process: five items of 50 alternatives, 0.01 s on
 exact dates and 0.6 s with three days either way; thirteen items of 50 alternatives, 15.8 s
 with three days either way; with the items in an order leaving many links open, or with a
-budget on every item and no early drop, more than a minute). Past either limit, code computes
+budget on every item and no early drop, more than a minute). Past either limit in the builds
+before those of the closest, code computes
 again on the alternatives of the proposing request alone (at most its cap), under the same
 limits with a fresh deadline, and its log says so. A firm range or a firm lowest total on
 the whole trip defeats the pruning even there, so that computation may pass a limit too
@@ -1618,7 +1667,9 @@ its own, and each model request holds the text built for it and no event's paylo
 `before_model_callback` replaces the activating event's content with the text of
 `scope_request(trip)`, `merge_request(trip)`, or `propose_request(trip)`, and keeps the turn's
 earlier calls and their results, so a refusal and its reason reach the model. Every word of
-instruction is in the prompt files (`scope.v1.md`, `merge.v1.md`, `propose.v1.md`); the
+instruction is in the prompt files: `scope.v1.md`, `merge.v1.md`, `propose.v1.md`, and
+`wish_reading.v1.md`, the rules of reading one wish (who asks it, where it applies, how strong
+it is), written once and rendered into the scoping and the merge prompts through one variable; the
 lines of items, wishes, and alternatives are values formatted by
 code.
 
@@ -1690,7 +1741,8 @@ proposing turn opened by `combine`, which holds the plans drawn on, the cause, a
 the parties, every budget with its ends and the firmness of each in words, and the items;
 the parties' words about their wishes, every text said, in the order said; the wishes in
 force, each under its id, with its strength, the parties asking it, and its items or the
-words "the whole option"; the list of suggestions; the four combinations computed by code, already
+words "the whole option"; the list of suggestions; the combinations computed by code (four, and
+on a reopened trip a fifth, the closest to the earlier choice), already
 priced; and last the catalogue, the data of the decision
 (`04_implementation_design.adoc`, Prompts as Configuration). The catalogue lists, for every item, its alternatives in the
 Planner's order, each with the facts shared by its fares stated once (flights with times
@@ -1699,15 +1751,18 @@ every fare of it breaks; then one line a fare, with its code (`<item>-<two digit
 the alternative numbered in the order shown and the letter naming the fare within it), its
 terms (fare conditions, or room, rate plan, and cancellation), its total, its bases, and
 what it alone breaks. The combinations computed by code are the cheapest valid one, the
-cheapest on the dates asked for, the fastest, and the one of best-value fares (fewer than
-four where two coincide, and none rejected on the requirements in force), each shown with its
-total and each budget's sum and distance from each limit; they are candidates like any other:
+cheapest on the dates asked for, the fastest, the one of best-value fares, and, on a reopened
+trip with no option rejected on the requirements in force, the closest to the earlier choice
+(one line under several names where some coincide, and none rejected on the requirements in
+force), each shown with its
+total and each budget's sum and distance from each limit, and the closest with what it keeps of
+the earlier choice for each item; they are candidates like any other:
 the model presents any of them, in any place of its order, or none. No other combination is
 listed, and no sum is asked of the model: the Trip computes every one. The catalogue holds at
 most 150 alternatives in total, a setting of the Booking agent (`BOOKING_PROPOSING_CAP`,
 `04_implementation_design.adoc`), whatever their fares. When the plans hold more, every item
 gets an equal share, an item with fewer alternatives than its share passes the remainder on,
-and an item's list is cut from the end of the Planner's order; the alternatives of the four
+and an item's list is cut from the end of the Planner's order; the alternatives of code's
 combinations, and on a reopened trip those of the customer's earlier choice (below), are always
 kept, each with the fare used, counted within their item's share, so the catalogue passes the
 cap only where they alone pass a share. The cut is recorded: the request says, just above the
@@ -1725,7 +1780,7 @@ them, by what it was, so that no code names a fare other than the one rejected. 
 the request shows the earlier picks of the items in force, each with its facts, and the
 customer's words given with the change (Open items and reserved items, above). And the
 request always lists every reason given with a rejection of this trip, with its time,
-whatever requirements were in force then (Rejected options, below). The catalogue, the four
+whatever requirements were in force then (Rejected options, below). The catalogue, code's
 combinations, and the list are built once for the turn, before its first request, so every
 request of the turn shows the same fares, though an offer lapses between them; `combine`
 reads the clock once for the turn, and `present` and the fallback judge a lapsed offer at that
@@ -1739,7 +1794,7 @@ wish or limit that could be the one given up where the plans allow it (even with
 tradeoff giving up one liking for a clear gain may be added); and with fewer than three
 options breaking nothing, the *suggestions* worth the customer's thought, changes of the
 requirements computed by code. A fare or an alternative marked as breaking a wish may be
-chosen as a compromise for a stronger wish, and the option then says so in `gives_up`.
+chosen as a compromise for a stronger wish, and the option then names that wish in `gives_up`.
 Strength orders the weighing: musts first, then important wishes, then those nice to have,
 and an order stated by the parties among wishes of one strength is kept. An option missing a must
 is a tradeoff, and where no option shown meets a must, the turn names the suggestion that
@@ -1751,7 +1806,8 @@ option presented, adding up each total and stating every soft limit passed, so t
 no sum.
 
 * *The Trip prices every option.* `present` judges each option by the one function of no state
-  in `pricing.py`, the function pricing code's four combinations shown in the request, so what
+  in `pricing.py`, the function pricing code's combinations shown in the request (four, and on a
+  reopened trip a fifth), so what
   is shown already priced and what is presented are judged by one rule. An option that cannot
   be shown is refused with every reason: a code of no fare on offer or of no fare shown, an
   item named twice or not at all, dates not lining up (the items and the days), a firm limit
@@ -1763,9 +1819,22 @@ no sum.
   is the model's judgment (one night of seven in a hotel without a laundry does not mark the
   trip). The model is shown the codes of the catalogue's fares alone, so an option naming a
   fare on offer but cut by the cap is refused, worded as the refusal of a fare not on offer is:
-  the code names no fare shown. Code's four combinations and the earlier choice are always
+  the code names no fare shown. Code's combinations (four, and on a reopened trip a fifth) and
+  the earlier choice are always
   shown: their alternatives are kept past the cap with every fare on offer, so no option of
   theirs is refused as not shown.
+* *An option names the wishes given up by it.* Each entry of `gives_up` holds a wish's id, as
+  the request lists the wishes, and the numbers of the parties left without it, since an
+  option may keep a wish of several parties for one of them and give it up for another.
+  `present` refuses an entry naming no party; an id of no wish in force, a wish withdrawn
+  among them, with the ids in force; a party not asking the wish, with the parties asking it;
+  a wish named twice in one option; and a party named twice in one entry. Each reason says what
+  mends the call, and the reasons of one call are told together. Code then copies the wish, as
+  the Trip holds it, and each party's name into the option, so every reader is shown the wish
+  in its own words and none reads the model's. A downside that is no wish in force has no
+  entry and belongs in the option's `rationale`; a soft limit passed has none either, being in
+  `broken_limits`. Whether a wish named is truly not met, and whether one was left out, is the
+  model's judgment, checked by no code.
 * *No record of the turn.* The rules of a turn are the dispatch's, and the Trip knows no
   framework and keeps no count. Every request of the turn holds the text built by
   `propose_request(trip)` from the turn opened by `combine`, and a refused call changes
@@ -1927,7 +1996,8 @@ the plans at hand, and it reaches no plan request: a wish meant to last and to s
 search is sent as new words of a change (`preferences` of a `booking.TripChangeRequested`),
 which the merge turn reads into the list of wishes, and the items concerned are planned again
 (`06_customer_relations.adoc`, Conversational Tools). When the plans hold nothing meeting the
-reason, the turn proposes with the wish named in `gives_up` or asks the customer.
+reason, the turn proposes with that said in the option's `rationale`, a reason being no wish in
+force and so no entry of `gives_up`, or asks the customer.
 
 **Two words for an offer's time.** An offer has *expired* when its validity has passed. It is
 *lapsed* when it has expired or expires within 5 minutes. `approve` refuses on expired offers
@@ -2049,14 +2119,17 @@ such a row writes it back without that field, the residue of a tolerant reader. 
 change bumps
 `schema_version` and adds an upcast function the activator applies before validating, a read-time
 migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
-so the activator has no upcast step. Three tightenings are met by a fresh start instead, a
+so the activator has no upcast step. Four tightenings are met by a fresh start instead, a
 volume written by an earlier build being started anew rather than upcast, with
 `schema_version` staying 1. The patterns on the shared contracts' codes refuse only values
 written before every producer wrote codes. The Trip's records of planning hold the event id of
 each request and a brief holding its wishes as fields, so a brief of an earlier build, holding
 no `wishes`, fails at load by that name. Booking's item refuses a flights item of more than
 five journeys (`MOST_JOURNEYS`), so a Trip stored by an earlier build holding one fails at
-load. The same holds for the `Customer`'s answered
+load. An option's `gives_up` holds entries, each a wish and the parties left without it, so a
+Trip of an earlier build holding a wish given up in words fails at load, as do `TripsView`'s
+reading of its document and a `booking.ProposalReady` of that shape still in a topic: the
+topics are started anew with the stores. The same holds for the `Customer`'s answered
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
 derive one; nor does the Front Desk, or the chat channel, read a row of its log with no
@@ -2274,12 +2347,14 @@ Repeated in a few sentences in the ch 3 README:
   (`04_implementation_design.adoc`, What an Agent Requires of Its Model).
 * **No budget per party.** A budget covers everything, kinds, or items.
 * **The proposing request's cap can be passed on a very large trip.** The alternatives always
-  kept (those of code's four combinations and, on a reopened trip, of the earlier choice) are up
-  to five per item, so from 31 items they can pass 150 (from 17 where the cap is set to 80), and
+  kept (those of code's four combinations and, on a reopened trip, of the earlier choice and of
+  the combination closest to it) are up
+  to six per item, so from 26 items they can pass 150 (from 14 where the cap is set to 80), and
   the request is then longer.
 * **The earlier choice is kept by the model, not by code.** On a trip reopened after an
-  approval the request names the earlier picks and the prompt asks for them, and nothing
-  refuses a proposal leaving one out. It is measured and not guaranteed
+  approval the request names the earlier picks and the prompt asks for them; code computes and
+  shows the combination closest to them, but none after a rejection of the requirements in
+  force; and nothing refuses a proposal leaving a pick out. It is measured and not guaranteed
   (`04_implementation_design.adoc`, What an Agent Requires of Its Model).
 * **A rejection's reason does not reach the Planner.** It is shown to every later proposing
   turn of the trip and is weighed among the alternatives already planned. A reason meant as a

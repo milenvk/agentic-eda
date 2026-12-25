@@ -11,32 +11,36 @@ text from it.
 The cut. The catalogue holds at most `cap` alternatives over all items, whatever their fares
 (`BOOKING_PROPOSING_CAP`, 150 by default). When the plans hold more, every item gets an equal
 share, an item with fewer alternatives than its share passes the remainder on, and an item's
-list is cut from the end of the Planner's order. The alternatives of code's four combinations,
-and on a reopened trip those of the earlier choice, are always kept with every fare on offer:
-they count within their item's share, and only where they alone pass it does the catalogue
-pass the cap. A fare is shown under the code of its place in the plan (`pricing.fare_code`),
-so a cut leaves gaps in the codes and changes none.
+list is cut from the end of the Planner's order. The alternatives of code's combinations (four,
+and on a reopened trip a fifth, the closest to the earlier choice), and on a reopened trip
+those of the earlier choice, are always kept with every fare on offer: they count within their
+item's share, and only where they alone pass it does the catalogue pass the cap. A fare is
+shown under the code of its place in the plan (`pricing.fare_code`), so a cut leaves gaps in
+the codes and changes none.
 """
 
 import logging
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
 from travel_agency.events.booking import Pick, Suggestion, TripRequirements
-from travel_agency.events.planning import Alternative
+from travel_agency.events.planning import Alternative, Fare, StayFare
 
-from .combinations import Answers, Combination, Place
+from .combinations import Answers, Choice, Combination, Place, same_offered, same_terms
 from .pricing import Priced, Rejected, fare_code, offer_ids, price
 
 log = logging.getLogger(__name__)
 
 CAP = 150  # the most alternatives a proposing request shows, over all items
 
-# Code's four combinations, in the order shown, each by the name of its measure.
+# Code's combinations, in the order shown, each by the name of its measure: four, and on a trip
+# approved earlier a fifth, the closest to the option approved.
 CHEAPEST = "the cheapest"
 ON_DATES_ASKED = "the cheapest on the dates asked for"
 FASTEST = "the fastest"
 BEST_VALUE = "the one of best-value fares"
+CLOSEST = "the closest to the option approved earlier"
 
 
 @dataclass(frozen=True)
@@ -60,13 +64,27 @@ class Listed:
     suggestion: Suggestion
 
 
+# What the closest combination keeps of an item's pick approved earlier: the pick itself; its
+# flights or its hotel, on other terms; neither; or the item had no pick.
+Keeps = Literal["the pick approved", "other terms", "another pick", "no earlier pick"]
+
+
+@dataclass(frozen=True)
+class Kept:
+    """What the closest combination keeps of the option approved earlier, for one item."""
+
+    item: int
+    keeps: Keeps
+
+
 @dataclass(frozen=True)
 class Computed:
     """A combination computed by code, shown already priced, under the name of every measure
     answered by it."""
 
-    names: tuple[str, ...]  # of CHEAPEST, ON_DATES_ASKED, FASTEST and BEST_VALUE
+    names: tuple[str, ...]  # of CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE and CLOSEST
     priced: Priced
+    kept: tuple[Kept, ...] = ()  # one per item, in their order, for the closest alone
 
 
 @dataclass(frozen=True)
@@ -121,10 +139,13 @@ def computed(
     plans: Mapping[int, Sequence[Alternative]],
     on_offer: Mapping[int, Collection[Place]],
     rejected: Rejected,
-    measures: Sequence[str] = (CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE),
+    earlier: Sequence[Pick] = (),
+    measures: Sequence[str] = (CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE, CLOSEST),
 ) -> tuple[Computed, ...]:
     """Code's combinations of the measures named, in their order, each priced: one entry for
-    combinations coinciding, holding every name, and none for a rejected combination."""
+    combinations coinciding, holding every name, and none for a rejected combination. `earlier`
+    holds the picks handed to the answers for the closest, which says for each item what it
+    keeps of them."""
     if answers is None:
         return ()
     by_measure = {
@@ -132,6 +153,7 @@ def computed(
         ON_DATES_ASKED: answers.cheapest_on_dates_asked,
         FASTEST: answers.fastest,
         BEST_VALUE: answers.best_value,
+        CLOSEST: answers.closest,
     }
     grouped: dict[tuple, list[str]] = {}
     for name in measures:
@@ -149,8 +171,35 @@ def computed(
             rejected=rejected,
         )
         if isinstance(priced, Priced):
-            found.append(Computed(names=tuple(names), priced=priced))
+            kept = _kept(choices, earlier, plans) if CLOSEST in names else ()
+            found.append(Computed(names=tuple(names), priced=priced, kept=kept))
     return tuple(found)
+
+
+def _kept(
+    choices: Sequence[Choice],
+    earlier: Sequence[Pick],
+    plans: Mapping[int, Sequence[Alternative]],
+) -> tuple[Kept, ...]:
+    """For each item of a combination, what its choice keeps of the pick approved earlier."""
+    picks = {pick.item: pick for pick in earlier}
+    found = []
+    for choice in choices:
+        alternative = plans[choice.item][choice.alternative]
+        pick = picks.get(choice.item)
+        keeps = _keeps(pick, alternative, alternative.fares[choice.fare])
+        found.append(Kept(choice.item, keeps))
+    return tuple(found)
+
+
+def _keeps(pick: Pick | None, alternative: Alternative, fare: Fare) -> Keeps:
+    if pick is None:
+        return "no earlier pick"
+    if not same_offered(pick.offered, alternative.offered):
+        return "another pick"
+    # A room of another type is no pick approved, though its rate plan is the same.
+    same_room = not isinstance(fare, StayFare) or fare.room == pick.fare.room
+    return "the pick approved" if same_terms(pick.fare, fare) and same_room else "other terms"
 
 
 def shares(counts: Mapping[int, int], cap: int) -> dict[int, int]:

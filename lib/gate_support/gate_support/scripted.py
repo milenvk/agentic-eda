@@ -297,7 +297,13 @@ def merging(words: str, added=(), restated=(), withdrawn=()) -> dict:
     return calls(BOOKING, "merge", answer, tools=MERGE_TOOLS, contains=[words])
 
 
-def option(fares: list[str], label: str, gives_up: list[str] = ()) -> dict:
+def giving_up(id: str, *parties: int) -> dict:
+    """An entry of an option's `gives_up`: a wish in force by its id, and the numbers of the
+    parties left without it."""
+    return {"wish": id, "parties": list(parties)}
+
+
+def option(fares: list[str], label: str, gives_up: Sequence[dict] = ()) -> dict:
     return {"fares": fares, "label": label, "rationale": "as read", "gives_up": list(gives_up)}
 
 

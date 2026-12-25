@@ -1,6 +1,7 @@
 """The answers of code about combinations, against a brute-force listing of them all:
 by hand on small trips, on six trips with no combination valid for the firm limits, and on
-6,000 generated trips; and the limits of the build."""
+6,000 generated trips; the combination closest to an option approved earlier, by hand and on
+2,000 generated trips; and the limits of the build."""
 
 import random
 import time
@@ -41,6 +42,7 @@ from conftest import (
     stayed,
     trip,
 )
+from travel_agency.events.booking import Pick
 
 
 def picks(found) -> tuple:
@@ -367,6 +369,196 @@ def test_the_answers_equal_a_brute_force_listing_on_generated_trips(seeds, recor
     assert seen["none valid: a firm limit passed by the nearest"] >= 200
 
 
+# --- the combination closest to the option approved earlier
+
+
+def flying(numbers: str, *fares: tuple, days=(10, 14)):
+    """Flights by their numbers, one a journey ("401 402"), each fare its total and its tickets,
+    each ticket its journeys and its conditions."""
+    found = flown([d(day) for day in days], [total for total, *_ in fares])
+    journeys = [
+        journey.model_copy(
+            update={"segments": [journey.segments[0].model_copy(update={"number": n})]}
+        )
+        for journey, n in zip(found.offered.journeys, numbers.split(), strict=True)
+    ]
+    made = []
+    for fare, (_, *tickets) in zip(found.fares, fares, strict=True):
+        covered = [
+            fare.tickets[0].model_copy(update={"journeys": on, "fare_conditions": conditions})
+            for on, conditions in tickets
+        ]
+        made.append(fare.model_copy(update={"tickets": covered}))
+    offered = found.offered.model_copy(update={"journeys": journeys})
+    return found.model_copy(update={"offered": offered, "fares": made})
+
+
+def staying(hotel: str, *fares: tuple, rooms: int = 1, days=(10, 14)):
+    """A hotel by its name, each fare its total and its rate plan."""
+    found = stayed(d(days[0]), d(days[1]), [total for total, _ in fares])
+    made = [
+        fare.model_copy(update={"rate_plan": plan})
+        for fare, (_, plan) in zip(found.fares, fares, strict=True)
+    ]
+    offered = found.offered.model_copy(update={"hotel": hotel, "rooms": rooms})
+    return found.model_copy(update={"offered": offered, "fares": made})
+
+
+def approved(plans: dict, *places: tuple) -> list[Pick]:
+    """The picks of an option approved earlier, each by its item and its places in the plan."""
+    return [
+        Pick(item=item, offered=plans[item][a].offered, fare=plans[item][a].fares[f])
+        for item, a, f in places
+    ]
+
+
+RETURN = [([1, 2], "refundable")]
+SAVER = [([1, 2], "no refund")]
+ROUND = (flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
+# The option approved is 1-01a and 2-01a, 300 and 400: refundable flights and a flexible rate.
+APPROVED_PLANS = {
+    1: [
+        flying("401 402", (300, *RETURN), (200, *SAVER)),
+        flying("501 502", (250, *RETURN), (100, *SAVER)),
+    ],
+    2: [
+        staying("Alfama", (400, "FLEXIBLE"), (330, "SAVER")),
+        staying("Chiado", (240, "FLEXIBLE"), (150, "SAVER")),
+    ],
+}
+APPROVED = approved(APPROVED_PLANS, (1, 0, 0), (2, 0, 0))
+
+
+def closest_of(requirements, plans=APPROVED_PLANS, earlier=APPROVED):
+    """The closest combination's picks, equal to those found by the listing."""
+    found = answer(requirements, plans, earlier=earlier).closest
+    assert brute_force.same(found, brute_force.answers(requirements, plans, earlier).closest)
+    return None if found is None else picks(found)
+
+
+def test_the_closest_combination_is_the_option_approved_where_it_is_still_valid():
+    assert closest_of(trip(*ROUND)) == ((1, 0, 0), (2, 0, 0))
+
+
+def test_no_closest_combination_without_earlier_picks_or_with_no_valid_combination():
+    assert closest_of(trip(*ROUND), earlier=[]) is None
+    assert closest_of(trip(*ROUND, budgets=[budget(at_most=limit(10))])) is None
+
+
+def test_the_same_flights_and_hotel_come_before_their_terms():
+    """Within 550, the terms approved fit on other flights and another hotel (490 together);
+    the flights and the hotel approved fit on other terms alone (530), and they are closer."""
+    assert closest_of(trip(*ROUND, budgets=[budget(at_most=limit(550))])) == (
+        (1, 0, 1),
+        (2, 0, 1),
+    )
+
+
+def test_no_soft_limit_passed_comes_before_the_flights_and_hotel_kept():
+    """Within a liking of 500, one of the two is replaced and keeps its terms; and where no
+    combination keeps within a liking, the liking decides nothing."""
+    liking = [budget(at_most=limit(500, firm=False))]
+    assert closest_of(trip(*ROUND, budgets=liking)) == ((1, 0, 1), (2, 1, 0))
+    beyond_reach = [budget(at_most=limit(10, firm=False))]
+    assert closest_of(trip(*ROUND, budgets=beyond_reach)) == ((1, 0, 0), (2, 0, 0))
+    lowest = [budget(at_least=limit(900, firm=False))]
+    assert closest_of(trip(*ROUND, budgets=lowest)) == ((1, 0, 0), (2, 0, 0))
+
+
+def test_a_pick_replaced_keeps_its_terms_where_it_can():
+    """The flights approved are gone: of the others, the ones on the terms approved, dearer."""
+    plans = {**APPROVED_PLANS, 1: APPROVED_PLANS[1][1:]}
+    assert closest_of(trip(*ROUND), plans) == ((1, 0, 0), (2, 0, 0))
+
+
+def test_the_lowest_total_decides_between_combinations_as_close():
+    dearer = flying("601 602", (280, *RETURN))
+    plans = {**APPROVED_PLANS, 1: [dearer, APPROVED_PLANS[1][1]]}
+    assert closest_of(trip(*ROUND), plans) == ((1, 1, 0), (2, 0, 0))
+
+
+def test_a_return_ticket_and_two_single_tickets_of_its_conditions_are_the_same_terms():
+    singles = [([1], "refundable"), ([2], "refundable")]
+    mixed = [([1], "refundable"), ([2], "no refund")]
+    plans = {
+        **APPROVED_PLANS,
+        1: [flying("401 402", (150, *mixed), (290, *singles), (295, *RETURN))],
+    }
+    assert closest_of(trip(*ROUND), plans) == ((1, 0, 1), (2, 0, 0))
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        flying("401 403", (100, *RETURN)),
+        flying("401 402", (100, *RETURN), days=(10, 13)),
+    ],
+    ids=["another number on one journey", "another day of one journey"],
+)
+def test_flights_of_another_number_or_day_are_not_the_same_flights(other):
+    requirements = trip(flights(1, [P(ANNA)], J(10), J(14, 1)))
+    plans = {1: [other, flying("401 402", (300, *SAVER))]}
+    earlier = approved(APPROVED_PLANS, (1, 0, 0))
+    assert closest_of(requirements, plans, earlier) == ((1, 1, 0),)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        staying("Alfama", (100, "FLEXIBLE"), rooms=2),
+        staying("Alfama", (100, "FLEXIBLE"), days=(10, 13)),
+        staying("Chiado", (100, "FLEXIBLE")),
+    ],
+    ids=["another number of rooms", "other dates", "another hotel"],
+)
+def test_a_stay_of_another_hotel_or_dates_or_rooms_is_not_the_same_hotel(other):
+    ranged = stay(2, [P(ANNA)], 10, 14, earliest_check_out=13, latest_check_out=14)
+    plans = {2: [other, staying("Alfama", (300, "SAVER"))]}
+    earlier = approved(APPROVED_PLANS, (2, 0, 0))
+    assert closest_of(trip(ranged), plans, earlier) == ((2, 1, 0),)
+
+
+def test_an_item_with_no_earlier_pick_and_a_pick_of_no_item_count_for_nothing():
+    """The item added takes its cheapest fare; the pick of an item gone is passed over."""
+    requirements = trip(*ROUND, stay(3, [P(DAVID)], 20, 22))
+    plans = {
+        **APPROVED_PLANS,
+        3: [staying("Baixa", (90, "FLEXIBLE"), (80, "SAVER"), days=(20, 22))],
+    }
+    gone = APPROVED[0].model_copy(update={"item": 9})
+    assert closest_of(requirements, plans, [*APPROVED, gone]) == ((1, 0, 0), (2, 0, 0), (3, 0, 1))
+
+
+@pytest.mark.parametrize("seeds", [range(500), range(500, 1000)])
+def test_the_closest_combination_equals_a_brute_force_listing_on_generated_trips(seeds):
+    """1,000 seeds with windows and 1,000 without: 2,000 trips in all, of flights, hotels and terms
+    alike at times. The other answers stay as they are without the earlier picks."""
+    seen: Counter = Counter()
+    wrong: list = []
+    for seed in seeds:
+        for windows in (False, True):
+            requirements, plans, earlier = generated.approved_case(seed, windows)
+            found = answer(requirements, plans, earlier=earlier, limits=None)
+            listed = brute_force.answers(requirements, plans, earlier)
+            if not brute_force.same(found.closest, listed.closest):
+                wrong.append((seed, windows, "closest"))
+            if replace(found, closest=None) != answer(requirements, plans, limits=None):
+                wrong.append((seed, windows, "another answer"))
+            seen["found"] += found.closest is not None
+            seen["not the cheapest"] += found.closest not in (None, found.cheapest)
+            soft = any(
+                end and not end.firm
+                for b in requirements.budgets
+                for end in (b.at_most, b.at_least)
+            )
+            seen["beside a soft limit"] += soft and found.closest is not None
+    print(f"\n{dict(sorted(seen.items()))}")
+    assert wrong == []
+    # each case is generated often enough to be tested (of 1,000 trips)
+    assert seen["found"] >= 500 and seen["not the cheapest"] >= 400
+    assert seen["beside a soft limit"] >= 200
+
+
 def _soft(requirements):
     budgets = [
         b.model_copy(
@@ -489,6 +681,51 @@ def test_thirteen_items_of_ten_alternatives_are_answered_within_a_second(window)
     print(f"\nthirteen items of ten alternatives of two fares, window {window}: {seconds:.3f} s")
     assert seconds < 1.0
     assert found.in_full
+
+
+@pytest.mark.parametrize("window", [0, 1])  # no combination of the trip of three is valid
+def test_the_closest_combination_of_thirteen_items_is_found_within_the_same_second(window):
+    """The picks approved earlier are dear ones, and a soft limit covers the whole trip."""
+    requirements, plans = thirteen_items(window, alternatives=10, fares=2)
+    plans = generated.varied(random.Random(7), plans)
+    liking = budget("flights", at_most=limit(2000, firm=False))
+    requirements = requirements.model_copy(update={"budgets": [*requirements.budgets, liking]})
+    fastest = answer(requirements, plans).fastest
+    earlier = approved(plans, *picks(fastest))
+    started = time.perf_counter()
+    found = answer(requirements, plans, earlier=earlier)
+    seconds = time.perf_counter() - started
+    print(f"\nthirteen items with an option approved earlier, window {window}: {seconds:.3f} s")
+    assert found.closest is not None and seconds < 1.0
+
+
+def test_past_a_limit_the_closest_combination_comes_from_the_request_alone_too():
+    requirements, plans = thirteen_items(0, alternatives=10, fares=2)
+    plans = generated.varied(random.Random(7), plans)
+    earlier = approved(plans, *((number, 1, 0) for number in plans))
+    shown = {number: {(0, 0), (2, 0), (2, 1)} for number in plans}
+    found = answered(
+        requirements, plans, earlier=earlier, fallback=lambda: shown, limits=Limits(partials=50)
+    )
+    assert not found.in_full
+    alone = answer(requirements, plans, among=shown, earlier=earlier, limits=None).closest
+    assert found.closest == alone and alone is not None
+    assert all((c.alternative, c.fare) in shown[c.item] for c in alone.choices)
+
+
+def test_a_closest_combination_past_a_limit_is_left_out_and_takes_no_other_answer_away(caplog):
+    # Five likings with both ends, each on one item and the last: held as firm, they leave no
+    # partial to drop, and without them the other answers keep a few partials.
+    items = [flights(n, [P(ANNA)], J(n)) for n in range(1, 7)]
+    ends = {"at_least": limit(0, firm=False), "at_most": limit(10**6, firm=False)}
+    requirements = trip(*items, budgets=[budget([n, 6], **ends) for n in range(1, 6)])
+    plans = {n: [flown([d(n)], [n + a]) for a in range(10)] for n in range(1, 7)}
+    earlier = approved(plans, *((n, 1, 0) for n in plans))
+    within = Limits(partials=1000)
+    found = answer(requirements, plans, earlier=earlier, limits=within)
+    assert found == answer(requirements, plans, limits=within) and found.valid
+    assert "the combination closest to the option approved earlier is left out" in caplog.text
+    assert answer(requirements, plans, earlier=earlier, limits=None).closest is not None
 
 
 def test_the_limits_of_the_build_are_200000_partials_and_two_seconds():

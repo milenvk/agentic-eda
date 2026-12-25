@@ -6,8 +6,10 @@ from booking_agent.catalogue import (
     BEST_VALUE,
     CAP,
     CHEAPEST,
+    CLOSEST,
     FASTEST,
     ON_DATES_ASKED,
+    Kept,
     Shown,
     catalogue,
     computed,
@@ -126,6 +128,74 @@ def test_a_rejected_combination_of_code_is_not_shown():
 
 def test_with_no_answers_code_shows_no_combination():
     assert computed(None, requirements=ROUND, plans=PLANS, on_offer=ON_OFFER, rejected={}) == ()
+
+
+# The option approved earlier: the first flights at 250.00, and the hotel at 400.00.
+APPROVED = [pick(1, PLANS[1][0], 1), pick(2, PLANS[2][0])]
+
+
+def closest_of(earlier, plans=PLANS, requirements=ROUND):
+    """The combinations computed, the last named the closest to the picks given."""
+    on_offer = {
+        item: {(a, f) for a, each in enumerate(alternatives) for f in range(len(each.fares))}
+        for item, alternatives in plans.items()
+    }
+    found = computed(
+        answer(requirements, plans, earlier=earlier),
+        requirements=requirements,
+        plans=plans,
+        on_offer=on_offer,
+        rejected={},
+        earlier=earlier,
+    )
+    assert [c for c in found if c.kept] == [c for c in found if CLOSEST in c.names]
+    return next(c for c in found if CLOSEST in c.names)
+
+
+def of_rate(alternative, *plans: str):
+    """The hotel with its fares on the rate plans given."""
+    fares = [
+        fare.model_copy(update={"rate_plan": plan})
+        for fare, plan in zip(alternative.fares, plans, strict=True)
+    ]
+    return alternative.model_copy(update={"fares": fares})
+
+
+def test_the_closest_combination_says_for_each_item_what_it_keeps_of_the_option_approved():
+    """The flights approved are kept; the hotel approved is on another rate plan; the third
+    item's hotel is another; and the fourth item had no pick."""
+    requirements = trip(*ROUND.items, stay(3, [P(ANNA)], 20, 22), stay(4, [P(ANNA)], 24, 26))
+    chosen = stayed(d(20), d(22), [100])
+    elsewhere = chosen.model_copy(
+        update={"offered": chosen.offered.model_copy(update={"hotel": "Hotel Chiado"})}
+    )
+    plans = {
+        **PLANS,
+        2: [of_rate(PLANS[2][0], "SAVER", "PREPAID")],
+        3: [elsewhere],
+        4: [stayed(d(24), d(26), [100])],
+    }
+    found = closest_of([*APPROVED, pick(3, chosen)], plans, requirements)
+    assert found.kept == (
+        Kept(1, "the pick approved"),
+        Kept(2, "other terms"),
+        Kept(3, "another pick"),
+        Kept(4, "no earlier pick"),
+    )
+
+
+def test_a_room_of_another_type_on_the_rate_plan_approved_is_not_the_pick_approved():
+    single = PLANS[2][0].model_copy(
+        update={"fares": [f.model_copy(update={"room": "single"}) for f in PLANS[2][0].fares]}
+    )
+    found = closest_of(APPROVED, {**PLANS, 2: [single]})
+    assert found.kept == (Kept(1, "the pick approved"), Kept(2, "other terms"))
+
+
+def test_the_closest_combination_coinciding_with_another_is_one_entry_under_both_names():
+    found = closest_of([pick(1, PLANS[1][1]), pick(2, PLANS[2][0], 1)], {**PLANS, 1: PLANS[1][1:]})
+    assert found.names == (CHEAPEST, ON_DATES_ASKED, FASTEST, CLOSEST)
+    assert found.kept == (Kept(1, "the pick approved"), Kept(2, "the pick approved"))
 
 
 def test_the_alternatives_of_codes_combinations_are_kept_past_their_items_share():

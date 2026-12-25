@@ -692,10 +692,11 @@ unanswered so `Activator` raises `NoAnswer`/`RejectedAnswer` for redelivery).
   revision, its budgets, each with its coverage, its `requirements_revision` (the number of
   the requirements in force, named by every change), its proposals by number with their
   proposal references, options (each option's pick per item, its total, the wishes given up,
-  and the soft limits passed, each with its own coverage, its end, and its amounts, for every
-  proposal of the trip), and suggestions (each a label, a summary, the whole
-  requirements computed for it, and its `withdrawn_wishes`), the open
-  clarification (its question, cause, items, suggestions, and requirements revision) when the
+  each as it was in force with the parties left without it by number and name, and the soft
+  limits passed, each with its own coverage, its end, and its amounts, for every proposal of the
+  trip), and suggestions (each a label, a summary, the whole requirements computed for it, and
+  its `withdrawn_wishes`), the open clarification (its question, cause, items, suggestions, and
+  requirements revision) when the
   trip awaits an answer, and the accepted option while its proposal names the requirements
   revision in force (the status `approved`, and from Chapter 7 the statuses following it)
   and at no other time: on a trip reopened by a change the earlier choice is not returned, so
@@ -1559,8 +1560,9 @@ Each value shown by a record is of one of four classes:
 * *Quoted:* a text of a model or of a customer, as a part of its own, on one line with its
   line breaks cut, its `quoted_from` naming the desk of the fact holding it (`booking_desk`,
   `destination_desk`, or `support_desk`), set by the record's writer from the fact's class and
-  field and never from words. The booking desk's parts are an option's label, rationale,
-  wishes given up and likings broken, a wish's words, a party's name as given, a suggestion's
+  field and never from words. The booking desk's parts are an option's label, rationale
+  and likings broken, a wish's words (a wish given up among them), a party's name as given (a
+  party left without a wish among them), a suggestion's
   label and summary, a question, and a reason; the destination desk's are its ideas; and the
   support desk's is its resolution. In the record of what was sent, a party's name is quoted,
   its `quoted_from` naming the request (`request`), set by the writer from the request's class
@@ -2676,19 +2678,23 @@ matrix are the facts as their owning contexts publish them.
   wishes given up, and every soft limit passed by it with the amount, and then the proposal's
   suggestions, each by its number in the list, its label, and its summary; a message
   delivering `ClarificationRequested` tells the question and its suggestions the same way. A
-  limit passed is told by the coverage carried in the limit itself (`BrokenLimit.covers`), in
-  words written from the Front Desk's key of a coverage alone ("the whole trip"; "the
-  flights", "the stays", or "the flights and the stays"; "item 5", "items 4 and 5"), and
-  never from the budgets in force: an option of an earlier proposal stays choosable, so its
-  limits are told as that proposal stated them, whatever the budgets in force hold by then.
-  An option's total is the whole trip's price as proposed: every item of the option together.
+  wish given up is told by its own words and by the names of the parties left without it, both
+  from the entry's own fields (`GivenUp`), since the fact holds no requirements: no wish's id
+  and no party's number is told. A limit passed is told by the coverage carried in the limit
+  itself (`BrokenLimit.covers`), in words written from the Front Desk's key of a coverage alone
+  ("the whole trip"; "the flights", "the stays", or "the flights and the stays"; "item 5",
+  "items 4 and 5"), and never from the budgets in force: an option of an earlier proposal stays
+  choosable, so its limits are told as that proposal stated them, whatever the budgets in force
+  hold by then. An option's total is the whole trip's price as proposed: every item of the
+  option together.
   A reply telling of a proposal, code's or the model's, compares that total with the trip's
   budget as a whole and never adds an item's price to it again; a budget covering some items
   alone is told by the limits passed, as above. An option's notes (what its picks break, the
   wishes given up, the limits passed, and what it trades) belong to that option alone, and a
   reply never tells them of another option.
-  The restatement of a selection tells its picks and its limits passed the same way
-  (Confirming a Selection, above). An item is named by its number in these texts, so the
+  The restatement of a selection tells its picks, its wishes given up and its limits passed the
+  same way (Confirming a Selection, above). An item is named by its number in these texts, so
+  the
   Booking agent's own texts naming an item by number (a suggestion's label and summary, a
   refusal's reason) read against the picks shown, and two stays in one city are told apart.
   What it leaves: a question and a refusal show no pick, so the customer reads their numbers

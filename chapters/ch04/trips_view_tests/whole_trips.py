@@ -23,7 +23,16 @@ from uuid import uuid4
 import booking_agent.trip
 from agentic_eda.envelope import ContextAttributes
 from booking_agent.pricing import fare_code
-from booking_agent.trip import Asked, ChangedWish, ItemAnswer, Option, Plan, ReadWish, Trip
+from booking_agent.trip import (
+    Asked,
+    ChangedWish,
+    GivenUpWish,
+    ItemAnswer,
+    Option,
+    Plan,
+    ReadWish,
+    Trip,
+)
 from travel_agency.events.booking import (
     Budget,
     Items,
@@ -548,7 +557,7 @@ async def without_wish_trip(booking: Booking, days: Days) -> Built:
                 fares=fares,
                 label="The cheaper flights",
                 rationale="saves 100.00 USD",
-                gives_up=["direct flights"],
+                gives_up=[GivenUpWish(wish="w2", parties=[DAVID])],
             )
         ],
         [code],

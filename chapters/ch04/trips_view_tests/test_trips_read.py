@@ -168,7 +168,10 @@ async def test_a_suggestion_without_a_wish_is_read_with_its_id_and_the_requireme
     assert without["withdrawn_wishes"] == ["w2"]
     assert without["label"] == "Without the wish: direct flights"
     assert without["requirements"] == trip.requirements.model_dump(mode="json")
-    assert found["proposals"][0]["options"][0]["gives_up"] == ["direct flights"]
+    ((entry,),) = [option["gives_up"] for option in found["proposals"][0]["options"]]
+    assert entry["wish"] == trip.revision.wishes[1].model_dump(mode="json")
+    assert (entry["wish"]["id"], entry["wish"]["words"]) == ("w2", "direct flights")
+    assert entry["parties"] == [{"party": DAVID, "name": "David"}]
 
 
 async def test_the_earlier_option_chosen_again_is_read_on_its_revision(

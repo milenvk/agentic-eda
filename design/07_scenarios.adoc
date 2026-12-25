@@ -542,10 +542,12 @@ Walks 1 and 5 are.
   force, every item's alternatives with their fares and what each breaks, and the
   suggestions listed by code (`05`, What the proposing turn is sent). In `present` the model
   names options each giving one wish up, since no hotel meets both: first a hotel on the beach,
-  with David's wish in its `gives_up`, then one in the Gothic Quarter, with Anna's, each a
-  tradeoff. Code checks every option (each item named once, the dates lining up, no firm limit
-  passed), adds up each total, and states any soft limit passed in its `broken_limits`;
-  `booking.ProposalReady` carries `C9HXNE-1`, and `FrontDesk` delivers the options with the
+  with David's wish in its `gives_up`, by its id and for David, then one in the Gothic
+  Quarter, with Anna's, for Anna, each a tradeoff. Code checks every option (each item named
+  once, the dates lining up, no firm limit passed, each wish given up in force and asked by the
+  party named), copies each wish given up with the party's name, adds up each total, and states
+  any soft limit passed in its `broken_limits`; `booking.ProposalReady` carries `C9HXNE-1`, and
+  `FrontDesk` delivers the options with the
   wishes given up (`02`, W1 steps 5 and 6; `05`, The operations, `present`; The proposing turn
   in one pass).
 
@@ -632,8 +634,10 @@ Walks 1 and 5 are.
 . *A proposal of the whole trip, and the choice made again.* After the Planner's answers the
   proposing turn runs over every item, since every item is open, and its request names the
   option accepted before the change as Anna's earlier choice, with her words for the change;
-  the prompt asks the model to keep those alternatives in its first option, since nothing she
-  said speaks against them, and the model chooses the day trip's flights. `booking.ProposalReady` carries
+  among the combinations computed by code it shows the closest to that choice, with what it
+  keeps for each item, here every earlier pick. The prompt asks the model to keep those picks in
+  its first option, since nothing she said speaks against them, and the model chooses the day
+  trip's flights. `booking.ProposalReady` carries
   `C9HXNE-4`; Anna selects and confirms an option, and `booking.ItineraryApproved` names
   proposal 4 with revision 5 in force: the Trip is `approved` again (`05`, Open items and
   reserved items; What the proposing turn is sent).
@@ -656,9 +660,10 @@ the change shown to the proposing turn.
 *What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, told apart by
 their keys, compared whole: the stay's request holding both wishes in its `wishes`, and the
 flights' neither; a wish in the `gives_up` of
-`C9HXNE-1`'s first option; after the lowered firm budget, no `planning.PlanRequested` and one
-`booking.ClarificationRequested` with the cause `firm budget not met`, its first suggestion's
-highest total equal to the nearest combination's sum; no `planning.PlanRequested` between the
+`C9HXNE-1`'s first option, in its own words and with the name of the party asking it; after the
+lowered firm budget, no `planning.PlanRequested` and one `booking.ClarificationRequested` with
+the cause `firm budget not met`, its first suggestion's highest total equal to the nearest
+combination's sum; no `planning.PlanRequested` between the
 suggestion's change and `C9HXNE-2`, and an option of `C9HXNE-2` within the moved limit; after the lasting "no", no `booking.ProposalRejected` and a
 `planning.PlanRequested` for item 1 holding the new wish; after the added item, a `planning.PlanRequested` for item 3, the Trip's status `planning`,
 then `proposed`, and a second `booking.ItineraryApproved` naming proposal 4. The case of the

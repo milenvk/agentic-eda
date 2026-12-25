@@ -11,6 +11,7 @@ from datetime import date, timedelta
 
 from booking_agent.timeline import Ambiguous, links, links_of, planned_days, window
 from conftest import J, P, budget, flights, flown, limit, stay, stayed, trip
+from travel_agency.events.booking import Pick
 
 START = date(2027, 3, 10)
 DAY = timedelta(days=1)
@@ -231,3 +232,79 @@ def case(seed: int, windows: bool):
     plans = plans_of(rng, requirements)
     budgets = budgets_of(rng, requirements, plans)
     return requirements.model_copy(update={"budgets": budgets}), plans
+
+
+# --- trips approved earlier
+
+
+def varied(rng: random.Random, plans: dict) -> dict:
+    """The plans with flights of several numbers, on one ticket or on one for each journey, and
+    with several hotels, counts of rooms and rate plans, each of few values, so that an
+    alternative is at times the same as another but for its terms, or in its terms alone."""
+    return {
+        item: [_varied(rng, alternative) for alternative in alternatives]
+        for item, alternatives in plans.items()
+    }
+
+
+def _varied(rng: random.Random, alternative):
+    offered = alternative.offered
+    if offered.kind == "flights":
+        journeys = []
+        for journey in offered.journeys:
+            segments = [
+                s.model_copy(update={"number": rng.choice(["401", "402"])})
+                for s in journey.segments
+            ]
+            journeys.append(journey.model_copy(update={"segments": segments}))
+        offered = offered.model_copy(update={"journeys": journeys})
+    else:
+        named = {"hotel": rng.choice(["Hotel Alfama", "Hotel Chiado"]), "rooms": rng.randint(1, 2)}
+        offered = offered.model_copy(update=named)
+    fares = [_other_terms(rng, fare) for fare in alternative.fares]
+    return alternative.model_copy(update={"offered": offered, "fares": fares})
+
+
+def _other_terms(rng: random.Random, fare):
+    """The fare on terms drawn anew: its total stays."""
+    if fare.kind == "stay":
+        return fare.model_copy(update={"rate_plan": rng.choice(["FLEXIBLE", "SAVER"])})
+    (ticket,) = fare.tickets[:1]
+    journeys = [n for each in fare.tickets for n in each.journeys]
+    covering = [journeys] if rng.random() < 0.5 else [[n] for n in journeys]
+    tickets = [
+        ticket.model_copy(
+            update={
+                "journeys": covered,
+                "fare_conditions": rng.choice(["no refund", "full refund"]),
+            }
+        )
+        for covered in covering
+    ]
+    return fare.model_copy(update={"tickets": tickets})
+
+
+def earlier_of(rng: random.Random, plans: dict) -> list[Pick]:
+    """The picks of an option approved earlier: for most items a fare of the plan, at times on
+    terms or with an offer of its own, for some items none, and at times a pick of an item no
+    longer in the trip."""
+    picks = []
+    for item, alternatives in plans.items():
+        if not alternatives or rng.random() < 0.15:
+            continue
+        alternative = rng.choice(alternatives)
+        if rng.random() < 0.2:
+            alternative = _varied(rng, alternative)
+        fare = rng.choice(alternative.fares)
+        picks.append(Pick(item=item, offered=alternative.offered, fare=fare))
+    if picks and rng.random() < 0.2:
+        picks.append(picks[0].model_copy(update={"item": max(plans) + 1}))
+    return picks
+
+
+def approved_case(seed: int, windows: bool):
+    """The requirements, the plans and the earlier picks of one generated trip."""
+    requirements, plans = case(seed, windows)
+    rng = random.Random(f"{seed} {windows}")
+    plans = varied(rng, plans)
+    return requirements, plans, earlier_of(rng, plans)

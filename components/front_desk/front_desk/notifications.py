@@ -6,8 +6,8 @@ numbers, dates, amounts, codes held to their pattern by the contract (a city, an
 currency, a carrier, a flight number), enumerated values, code's sentences, and a supplier's
 hotel, room, rate plan and terms, copied by code from the supplier's system and written on one
 line (`one_line`). Every text of a model or a customer shown (a wish's words, a party's name, an
-option's label and rationale, the likings broken and the wishes given up, a suggestion's label
-and summary, a question, a reason, an idea, a resolution) is a part of its own, on one line,
+option's label and rationale, the likings broken, a suggestion's label and summary, a
+question, a reason, an idea, a resolution) is a part of its own, on one line,
 naming the desk sending the fact: the desk is set here from the fact's class, never from words.
 Code's line before such parts names them, in order. `records.SHOWN` classifies each `str` field
 of the facts.
@@ -33,6 +33,7 @@ from travel_agency.event_types import (
 )
 from travel_agency.events.booking import (
     ClarificationRequested,
+    GivenUp,
     ItineraryApproved,
     Pick,
     ProposalReady,
@@ -247,7 +248,7 @@ def an_item(item: TripItem) -> str:
 
 def option_parts(option: TripItinerary, writing: Told) -> None:
     """An option: its total, its label and its rationale, each pick under its item's number with
-    the likings not met by its fare, the wishes not met, every soft limit passed, and the
+    the likings not met by its fare, the wishes given up, every soft limit passed, and the
     validity of its offers, naming the items quoted where an item has no quote."""
     writing.line(f"Option {option.rank}: {money(option.total)}.")
     writing.quoted(option.label, option.rationale)
@@ -255,8 +256,7 @@ def option_parts(option: TripItinerary, writing: Told) -> None:
         writing.line(f"  {pick_words(pick)}")
         if pick.fare.breaks:
             writing.line("    does not meet:").quoted(*pick.fare.breaks)
-    if option.gives_up:
-        writing.line("  Wishes not met:").quoted(*option.gives_up)
+    given_up_parts(option.gives_up, writing)
     for broken in option.broken_limits:
         side, end = ENDS[broken.end]
         writing.line(
@@ -268,6 +268,16 @@ def option_parts(option: TripItinerary, writing: Told) -> None:
         quoted = [pick.item for pick in option.picks if valid_until([pick]) is not None]
         whose = "" if len(quoted) == len(option.picks) else f" of {numbered(quoted)}"
         writing.line(f"  Prices{whose} held until {moment(held)}.")
+
+
+def given_up_parts(entries: Sequence[GivenUp], writing: Told) -> None:
+    """The wishes not met by an option, each by its words and by the name (never the number)
+    of every party left without it, all from the entry's own fields."""
+    if entries:
+        writing.line("  Wishes not met by this option:")
+    for entry in entries:
+        writing.line("  - A wish:").quoted(entry.wish.words)
+        writing.line("    not met for:").quoted(*(party.name for party in entry.parties))
 
 
 def pick_words(pick: Pick) -> str:

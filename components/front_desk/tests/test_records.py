@@ -22,12 +22,13 @@ from datetime import UTC, datetime
 import pytest
 import scripted
 from agentic_eda.contracts import EventContract, binding_of, data_of
-from conftest import ANNA
+from conftest import ANNA, DAVID
 from facts import (
     REFERENCE,
     TRIP_ID,
     clarification_requested,
     flights_pick,
+    given_up,
     itinerary_approved,
     moved,
     option,
@@ -87,6 +88,7 @@ from trips_read import proposal, trip_read
 SENT = "customer.ChatFrontDeskSent"
 FIRST = f"{REFERENCE}-1"
 SENTINEL = "Zq7Sentinel"
+BY_THE_RIVER = given_up(wish("w4", "A hotel by the river", by=[ANNA, DAVID]), David=DAVID)
 
 
 def every_fact() -> list:
@@ -97,7 +99,7 @@ def every_fact() -> list:
         1,
         the_picks(),
         broken=[passed(everything(), 1000, 90)],
-        gives_up=["A hotel by the river"],
+        gives_up=[BY_THE_RIVER],
     )
     later = suggestion("Stay 3 a day later", "Item 3 a day later.", moved(1, 3))
     return [
@@ -402,7 +404,7 @@ def placed(parts: list, value: str) -> tuple[bool, bool]:
 def cases():
     fields = every_str_field()
     rich = option(1, [*the_picks(), flights_pick(4, breaks=["an aisle seat"])],
-                  gives_up=["A hotel by the river"])  # fmt: skip
+                  gives_up=[BY_THE_RIVER])  # fmt: skip
     found = []
     for fact in every_fact():
         for cls, name, path in paths(fact, fields):
@@ -513,7 +515,7 @@ def a_rich_option() -> TripItinerary:
         1,
         [*varied_picks(), flights_pick(4, breaks=["an aisle seat"])],
         broken=[passed(everything(), 1000, 90)],
-        gives_up=["A hotel by the river"],
+        gives_up=[BY_THE_RIVER],
     )
 
 

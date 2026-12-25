@@ -18,9 +18,11 @@ from travel_agency.events.booking import (
     BrokenLimit,
     ClarificationRequested,
     Everything,
+    GivenUp,
     ItineraryApproved,
     Items,
     Kinds,
+    NamedParty,
     Participation,
     Party,
     Pick,
@@ -248,11 +250,17 @@ def passed(covers, at, by, end: str = "at_most") -> BrokenLimit:
     return BrokenLimit(covers=covers, end=end, limit=usd(at), by=usd(by))
 
 
+def given_up(asked: Wish, **parties: int) -> GivenUp:
+    """A wish given up by an option, for the parties given by name with their numbers."""
+    named = [NamedParty(party=number, name=name) for name, number in parties.items()]
+    return GivenUp(wish=asked, parties=named)
+
+
 def option(
     rank: int,
     picks: Sequence[Pick],
     broken: Sequence[BrokenLimit] = (),
-    gives_up: Sequence[str] = (),
+    gives_up: Sequence[GivenUp] = (),
     label: str = "Lowest price",
     rationale: str = "The lowest total, with both stays near the river.",
 ) -> TripItinerary:

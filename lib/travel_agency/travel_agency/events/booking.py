@@ -238,6 +238,23 @@ class BrokenLimit(BaseModel):
     by: Money = Field(description="How far the option's sum for the budget is past the limit.")
 
 
+class NamedParty(BaseModel):
+    """A party by its number and its name, for a reader holding no requirements."""
+
+    party: int = Field(description="The party's number.")
+    name: str = Field(description="The party's name, as the requirements in force write it.")
+
+
+class GivenUp(BaseModel):
+    """A wish not met by an option, and the parties left without it. Both are copied by code:
+    the wish as in force when the option was proposed, and each party's name."""
+
+    wish: Wish = Field(description="The wish not met, as it was in force.")
+    parties: list[NamedParty] = Field(
+        min_length=1, description="The parties left without it, among those asking it."
+    )
+
+
 class TripItinerary(BaseModel):
     """One option of a proposal: one fare of one alternative for each item, and its total."""
 
@@ -246,9 +263,9 @@ class TripItinerary(BaseModel):
     rationale: str = Field(description="What this option trades against the others.")
     picks: list[Pick] = Field(min_length=1, description="One per item of the requirements.")
     total: Money = Field(description="The totals of the picked fares, added up by code.")
-    gives_up: list[str] = Field(
-        description="Each wish not met by this option, in a few words. Empty when it meets "
-        "every wish."
+    gives_up: list[GivenUp] = Field(
+        description="Each wish not met by this option, with the parties left without it. "
+        "Empty when it meets every wish."
     )
     broken_limits: list[BrokenLimit] = Field(
         description="Every soft limit passed by this option, computed by code. Empty when it "

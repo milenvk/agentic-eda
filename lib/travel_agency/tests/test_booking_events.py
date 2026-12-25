@@ -145,6 +145,8 @@ EVERY_PART = [
     booking.Wish,
     booking.Pick,
     booking.BrokenLimit,
+    booking.NamedParty,
+    booking.GivenUp,
     booking.TripItinerary,
     booking.Suggestion,
 ]
@@ -492,6 +494,32 @@ def test_a_pick_holds_a_fare_covering_every_journey_of_its_flights_and_no_other(
         ProposalReady(**TRIP, **READY, itineraries=[uncovered], suggestions=[])
 
 
+def test_an_option_names_each_wish_given_up_as_the_wish_and_the_parties_it_fails():
+    """The wish as it was in force, and each party with its name: a reader of the fact alone
+    needs no requirements."""
+    given_up = {"wish": WISH, "parties": [{"party": 2, "name": "David"}]}
+    option = TripItinerary.model_validate({**ITINERARY, "gives_up": [given_up]})
+    (entry,) = option.gives_up
+    assert entry.wish == Wish.model_validate(WISH)
+    assert [(each.party, each.name) for each in entry.parties] == [(2, "David")]
+    assert option.model_dump(mode="json")["gives_up"] == [given_up]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        "a quiet hotel",  # words, the field's earlier shape
+        {"wish": "w1", "parties": [{"party": 2, "name": "David"}]},  # an id with no wish
+        {"wish": WISH, "parties": [2]},  # a number with no name
+        {"wish": WISH, "parties": []},  # a wish given up for nobody
+        {"wish": WISH},
+    ],
+)
+def test_an_entry_of_another_shape_is_refused(entry):
+    with pytest.raises(ValidationError, match="gives_up"):
+        TripItinerary.model_validate({**ITINERARY, "gives_up": [entry]})
+
+
 def test_an_option_states_what_it_gives_up_and_every_soft_limit_it_passes():
     ready = ProposalReady(**TRIP, **READY, itineraries=[ITINERARY], suggestions=[])
     (broken,) = ready.itineraries[0].broken_limits
@@ -607,6 +635,9 @@ def test_every_new_field_is_required_or_null():
         (TripChanged, "wishes"),
         (TripRequested, "preferences"),
         *((Wish, name) for name in Wish.model_fields),
+        (TripItinerary, "gives_up"),
+        *((booking.GivenUp, name) for name in booking.GivenUp.model_fields),
+        *((booking.NamedParty, name) for name in booking.NamedParty.model_fields),
     ]
     for cls, name in required:
         assert cls.model_fields[name].is_required(), (cls.__name__, name)

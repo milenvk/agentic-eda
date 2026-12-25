@@ -869,7 +869,10 @@ model an adapter concern. The activator owns five things.
   holding the list inherits the check, a builder and a reader alike: a request over the bound
   built outside the contract's classes fails at the activator as a poison pill, a fault of its
   writer's code told to no customer, and a state stored by an earlier build holding one fails
-  at load, a tightening met by a fresh start as a pattern is.
+  at load, a tightening met by a fresh start as a pattern is. So is a change of a field's type:
+  an option's `gives_up` holds entries, each a wish and the parties left without it, so a Trip,
+  a `TripsView` document, or a `booking.ProposalReady` of an earlier build holding a wish given
+  up in words fails its validation.
 * **How an agent is hosted, and how it states a fact.** The activator is a library, never a
   competing host, and the agent never learns that a broker exists. Its developer writes the
   agent as the framework's own documentation would have it, plus two declarations of
@@ -1558,14 +1561,17 @@ code. Every prompt is a versioned file inside the component's package
 (`<package>/prompts/<name>.v<N>.md`), beside the module loading it (`prompts/__init__.py`)
 through `importlib.resources`, never through a path built from `__file__`. Through ch 3 the
 files are the Planner's, for its two model steps (the translation and the ranking) and for
-the wishes of a request, and the Booking agent's three, each at `v1`. The Planner's
+the wishes of a request, and the Booking agent's four, each at `v1`. The Planner's
 `item_wishes.v1.md` is the template rendering a request's wishes for its model steps: the
 two headings (the words of the wishes applying to the item, numbered, or the sentence that
 none applies; then the words of the wishes judged across the whole, numbered) and the label
 carried after its words by a must or a nice to have, so that no word of instruction is in
 code. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
-wishes), `merge.v1.md` for the merge turn (new words of a change), and `propose.v1.md` for
-the proposing turn. Ch 4 adds `FrontDesk`'s and
+wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
+the proposing turn, and `wish_reading.v1.md`, the rules of reading one wish (who asks it, where
+it applies, how strong it is). The scoping and the merge turns read wishes by the same rules, so
+the rules stand in one file, rendered into both prompts through one variable, and a change of
+them reaches both turns. Ch 4 adds `FrontDesk`'s and
 `DestinationInspirationAgent`'s versioned prompt files. The code writing the agent's state
 as the LLM reads it is in the component too, beside the prompt files: the Booking agent's
 `requests.py` holds `scope_request`, `merge_request`, `propose_request`, the mapping of each of
@@ -1578,7 +1584,8 @@ prompt's name and a typed answer's class in, an instance out. The files are
 therefore installed with the package and found the same way from the source tree and from
 the installed copy, and an image holds every version. The component's suite renders each
 prompt file with the agent's own variables from the installed package, so a file left out of
-the package and a variable missing from a file both fail the gate. The
+the package and a variable missing from a file both fail the gate, and holds each file to its
+rules by short anchors, each a clause standing once in its file, never by a copy of its words. The
 compose file selects the version by environment (`PROMPT_VERSION`, `v1` where unset), and
 from ch 10 the activator stamps
 `promptversion` and `modelversion` on every event the agent publishes. Ch 10's prompt regression
@@ -1860,11 +1867,11 @@ What each agent asks of its model, and its largest request:
   and its items; the tool ends its turn and adds no event), the merge turn's `merge` (the
   wishes added, the wishes changed under their ids, and the ids withdrawn; the tool ends its
   turn and adds no event), and the proposing turn's `present` (up to ten options, each naming one fare
-  for every item by its code, with what it gives up, and up to five suggestions named by
-  their codes) or `request_clarification` (a question, and suggestions named by their codes).
-  A turn ends at its first accepted call of an operation; a response holding no tool call, or a
-  third refused call, ends it with the rule's answer. So a turn costs 1 request when its first
-  call is accepted, and at most 3.
+  for every item by its code, with each wish given up by its id and the numbers of the parties
+  left without it, and up to five suggestions named by their codes) or `request_clarification`
+  (a question, and suggestions named by their codes). A turn ends at its first accepted call of
+  an operation; a response holding no tool call, or a third refused call, ends it with the
+  rule's answer. So a turn costs 1 request when its first call is accepted, and at most 3.
 | The proposing request: about 15,400 input tokens for the 82 alternatives measured, each of
   one fare; with fares, at its cap of 150, up to about 68,500 input tokens; with room for an
   answer of 16,000 tokens. A later request of a turn holds the first and the refusals

@@ -36,6 +36,7 @@ class Brute:
     best_value: Listed | None
     nearest: Listed | None
     cheapest_firm_limits_ignored: Listed | None
+    closest: Listed | None
 
 
 def _covers(budget, item) -> bool:
@@ -99,7 +100,80 @@ def listing(requirements, plans) -> list[Listed]:
     return listed
 
 
-def answers(requirements, plans) -> Brute:
+def _past_any(budget, total: Decimal) -> bool:
+    """Whether a sum passes an end of its budget, soft or firm."""
+    most, least = budget.at_most, budget.at_least
+    return bool(most and total > most.amount.amount) or bool(least and total < least.amount.amount)
+
+
+def _flown_as(offered) -> dict[int, list[str]]:
+    """The flights of each journey, each as its number and its day."""
+    return {
+        journey.journey: [f"{s.carrier} {s.number} {s.departs:%Y-%m-%d}" for s in journey.segments]
+        for journey in offered.journeys
+    }
+
+
+def _thing(pick) -> tuple:
+    """What a pick buys, but for its terms: its flights, or its hotel on its dates and its
+    rooms."""
+    offered = pick.offered
+    if offered.kind == "flights":
+        return ("flights", _flown_as(offered))
+    dates = f"{offered.check_in} to {offered.check_out}"
+    return ("stay", offered.city, offered.hotel, dates, offered.rooms)
+
+
+def _terms(fare) -> tuple:
+    """The terms of a fare: the conditions of every journey's ticket, or the rate plan."""
+    if fare.kind == "stay":
+        return ("stay", fare.rate_plan)
+    pairs = [(n, ticket.fare_conditions) for ticket in fare.tickets for n in ticket.journeys]
+    return ("flights", sorted(pairs))
+
+
+def closest(requirements, plans, earlier, listed) -> Listed | None:
+    """Of the valid combinations listed, the closest to the picks approved earlier, found one
+    rule after the other: each rule keeps the best of those left by the rule before it."""
+    if not earlier:
+        return None
+    picks = {pick.item: pick for pick in earlier}
+
+    def count(combination, same) -> int:
+        kept = 0
+        for item, a, f in combination.choices:
+            alternative = plans[item][a]
+            if item in picks and same(picks[item], alternative, alternative.fares[f]):
+                kept += 1
+        return kept
+
+    def things(combination) -> int:
+        return count(combination, lambda pick, found, fare: _thing(pick) == _thing(found))
+
+    def terms(combination) -> int:
+        return count(combination, lambda pick, found, fare: _terms(pick.fare) == _terms(fare))
+
+    left = [each for each in listed if each.past == 0]
+    within = [
+        each
+        for each in left
+        if not any(_past_any(b, total) for b, total in zip(requirements.budgets, each.sums))
+    ]
+    left = within or left
+    for best, measure in (
+        (max, things),
+        (max, terms),
+        (min, lambda c: c.total),
+        (min, lambda c: c.minutes),
+        (min, lambda c: c.places),
+    ):
+        if left:
+            value = best(measure(each) for each in left)
+            left = [each for each in left if measure(each) == value]
+    return left[0] if left else None
+
+
+def answers(requirements, plans, earlier=()) -> Brute:
     listed = listing(requirements, plans)
     valid = [each for each in listed if each.past == 0]
 
@@ -127,6 +201,7 @@ def answers(requirements, plans) -> Brute:
         best_value=best_value,
         nearest=least(listed, lambda c: (c.past, c.total, c.minutes, c.places)),
         cheapest_firm_limits_ignored=least(listed, lambda c: (c.total, c.minutes, c.places)),
+        closest=closest(requirements, plans, earlier, listed),
     )
 
 
