@@ -727,7 +727,7 @@ book.
   twice in a trip), its words, the parties asking it (one or more, by number), where it
   applies (some of the trip's items, or the whole trip), and a strength (`must`, `important`,
   or `nice to have`). A must is a weight read by the models and a filter in the Planner where a
-  field expresses it, never a check of code. Each plan request carries the words of its item's
+  test of a field expresses it with certainty, never a check of code. Each plan request carries the words of its item's
   wishes and of the trip-wide ones. `TripCreated` and `TripChanged` publish the list in force.
 
 | confirmation
@@ -1314,13 +1314,21 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   *The translation.* The planner node reads the request's wishes once, fields rendered by the
   Planner's own template `item_wishes` (the wishes applying to the item, then those judged
   across the whole), and writes four things for code to run against the fields of the
-  supplier's offers, shown to it as a schema: a hard filter, predicates for the requirements stated as firm and read with certainty, each
-  with its reading in words ("no early flights" read as a departure at 10:00 or later), a
-  liking never among them; soft predicates for every other wish expressible by a field, each
-  with a chosen threshold, its reading, and its importance ("anxious on tight connections"
-  read as a connection of at least an hour); the parties' ordering wishes as keys, the most
-  important first ("the cheaper the better"); and the things dismissed by the parties as
-  not mattering ("the price matters more than the day"). A predicate is a field, a
+  supplier's offers, shown to it as a schema: a hard filter, predicates for the requirements
+  stated as firm and expressed by a test with certainty, each with its reading in words
+  ("nonstop only" read as no stop on any journey), and never among them a liking, a wish with
+  nothing to say that it is firm ("a nonstop flight, please"), or a firm wish needing a
+  threshold of the model's own choosing ("no early flights"); soft predicates for every other
+  wish expressible by a field, each with a chosen threshold, its reading, which names the
+  threshold, and its importance ("anxious on tight connections" read as a connection of at
+  least an hour), while a wish expressed by no field is a soft requirement in words alone; the
+  parties' ordering wishes as keys, the most important first, where the parties ask for the
+  least or the most of something ("the cheaper the better") or put the wish above another; and
+  the things dismissed by the parties as not mattering ("the price matters more than the
+  day"). The first key orders the rows whatever else they offer, so a mild wish for less or
+  more ("a reasonable price") is no key: it stays a soft requirement, weighed by the ranking.
+  Each wish goes in one of the four, and a wish needing two tests ("land by 20:00 the same
+  day") is two predicates. A predicate is a field, a
   comparison, and values written as text, and code checks it against the schema before
   running it: one not fitting the schema is dropped and counted, never repaired, and the
   plan's note says how many were dropped.
@@ -1393,8 +1401,8 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   the ranking. Of an answer fitting the schema, code reads the first 30 entries, one entry a
   row (`RANKED_AT_MOST`, the value of the measured runs), and drops and counts every other
   entry. The words of what
-  a row gives up are the model's, cut at a word to 300 characters (`GIVES_UP_AT_MOST`), and
-  are kept as the alternative's rationale after its place ("Ranked 2 of 14 by the model for
+  a row gives up are the model's, asked for in one short sentence and cut at a word to 300
+  characters (`GIVES_UP_AT_MOST`), and are kept as the alternative's rationale after its place ("Ranked 2 of 14 by the model for
   the parties' wishes. It gives up: ..."); every fact of an alternative (its flights,
   times, prices, and offers) is code's. A row never listed is passed over. A single row is
   not ranked, and the plan's note then says nothing of a ranking. The plan holds the ranked

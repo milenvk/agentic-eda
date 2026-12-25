@@ -34,8 +34,11 @@ CODE = (
     "The choice's code exactly as listed, such as R01b: "
     "the row's code and the letter of the fare or rate plan chosen."
 )
-GIVES_UP = "What it gives up against the choices ranked above it; empty when nothing."
-ORDER = "Best first, one code a row at most."
+GIVES_UP = (
+    "What it gives up against the choices ranked above it, in words, in one short sentence; "
+    "empty when nothing."
+)
+ORDER = "The choices worth proposing. Best first, one code a row at most."
 
 
 def listing(keys: list[OrderKey]) -> dict[str, str]:

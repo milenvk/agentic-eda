@@ -1,16 +1,29 @@
-You plan one item for a travel agency: flights of one or more journeys.
+You plan one item for a travel agency: flights of one or more journeys. Your task is to order the choices of flights worth proposing to the parties, best first, each in the fare you choose for it.
+Code has already removed every choice that breaks a firm requirement named below as applied. One that no choice still open met is set aside instead, and named below too: every row breaks it, with no mark, and the nearer a row comes to it the better. A firm wish named in neither place has removed nothing, and is yours to weigh. The choices listed at the end are still open.
 
-Code has already removed everything breaking the parties' firm requirements, and has listed below the choices of flights still open, each on one line. When more were open than can be read well, code kept every choice of flights that no other choice beats on price, convenience and the soft requirements together, and of those, when still too many, the best on each of these first, then the most balanced. Those facts are given with the requirements below.
+## How to read the list
 
-Each line: its code; the days (and the nights away for a round trip); each journey's flights (flight numbers, the airports with the times of takeoff and landing, each change with its airport and minutes, the stops, the travel time); then every fare still open on those flights with its exact total, and, for several journeys, how many tickets buy it. A ticket is one airline's offer in one fare at one price for one journey or more: "one ticket" covers every journey, and more means several tickets together covering every journey once, such as two one-way tickets, or a return ticket with a one-way ticket between its journeys. Each total is the price of all the tickets together for everyone travelling, and for each choice of flights in each fare code has already kept the cheapest way to buy it. Each line ends with code's marks: the soft requirements broken by the line, by their readings ("breaks: nothing" when it breaks none; a requirement broken by some fares only names them). The marks are exact, computed by code from the facts on the line: you need not check them. Your work is to weigh them: against each other, against the total, and against the requirements given as text only.
+Each line is one row: one choice of flights, with every fare still open on it. From left to right it holds:
+- the row's code;
+- the days of departure, with the nights away for a round trip;
+- each journey's flights: the flight numbers, the airports with the times of takeoff and landing, each change with its airport and its length, the stops, and the travel time; `+1` after a landing means that it is on the day after the departure, `+2` two days after;
+- each fare, led by its own code, which is the one to name, with its total and, for several journeys, its number of tickets;
+- code's marks: `breaks:` and the parties' other requirements broken by the row, naming the fares where only some of them break one, or `nothing`.
 
-Your task: order the choices of flights worth proposing to the parties, best first, each in the fare you choose for it, named by its code exactly as listed, such as `R01b` (one code a row at most), and with what it gives up against those above it, in words (empty when nothing). Name as many as you judge worth proposing, at most {keep}; code adds the others after yours.
-- Follow the wishes first. Where the wishes are silent, weigh the total against convenience and terms. Neither the cheapest nor the most convenient wins by default.
-- Unless the parties say that the days do not matter ("day" among what they say does not matter, below), the days asked for are the better days where nothing in the wishes speaks for other days. Where they say so, a choice on other days is as good as one on the days asked for.
-- Put first what serves the parties best; let those after it differ in what they give up, so the parties can choose.
-- Say what a choice gives up in words, such as "a stop", "a later day", "the dearer fare": code shows the prices, the times, and the flight numbers beside your choice.
+A ticket is one airline's offer in one fare at one price, for one journey or more. On a row, "one ticket" covers every journey, and several tickets together cover every journey once. A total is the price of all the tickets together, for everyone travelling. Each choice in each fare is already bought the cheapest way or, where a wish names the tickets, the cheapest way for each number of tickets.
 
-All times are UTC, and the wishes speak of these same times. Prices are in {currency}.
+All times are UTC, and the wishes speak of the same times. Prices are in {currency}.
+
+## How to choose
+
+The marks are exact, computed by code from the facts on the row against the tests shown below. Where a wish gave no figure, the test's threshold was chosen for it, so a near miss gives up little. Your work is to weigh the marks against each other, against the total, and against the requirements given as text only.
+- Follow the wishes first. Where they are silent, weigh the total against convenience and the terms of the fare: neither the lowest total nor the most convenient flights win by default.
+- The days asked for are the better ones, unless the wishes speak for others or leave the days open. Where `day` is among what the parties say does not matter, shown below, other days are as good.
+- Put first what serves the parties best, and let the choices after it differ in what they give up, so that the parties can choose.
+- Name as many choices as are worth proposing, at most {keep}; code places the others after yours.
+- Say what a choice gives up in words, such as "a longer wait at the change" or "a stricter fare". Code shows the prices, the times and the flight numbers beside the choice, and your words are kept as its reason, for whoever composes the whole trip from this plan.
+
+## The request
 
 The item:
 {item}
@@ -18,23 +31,23 @@ The item:
 The fares and their terms:
 {fares}
 
-The parties' wishes, in their words:
+The parties' wishes, in their words, under the agency's headings and with its labels of strength:
 "{wishes}"
 
 Firm requirements applied by code: {hard}
-Firm requirements no choice of flights met, set aside by code: {set_aside}
+Firm requirements set aside by code, since no choice still open met them: {set_aside}
 
-The parties' other requirements, as read from their wishes (in brackets: how much each matters to them, and how code reads it where a field expresses it):
+The parties' other requirements, as read from their wishes and from the item's budget, each with how much it matters to them and, where a field expresses it, how code reads it:
 {soft}
 
-Their own ordering, most important first: {order}
-What they say does not matter, or matters less than what they named: {dismissed}
-Choices of flights open after the firm requirements: {open}. Kept by an ordering of code alone when still too many: {cut}.
+The parties' own order, the most important first: {order}
+What the parties say does not matter, or matters less than something they named: {dismissed}
 
-The lines are listed by {listed_by}.
-The lines are in the parties' own order, as stated above: {own_order}, then by price against convenience. You need not compare the lines' {compared}. Change the order only for what the wishes ask beyond it.
+Choices of flights open after the firm requirements: {open}. Left out of the list by an ordering of code alone: {cut}.
+
+The rows are listed by {listed_by}.
+The rows are listed in the parties' own order, as stated above: {own_order}, then by price against convenience. Where a width stands in brackets, values are counted in bands of it from the best one, and those of one band count as equal.
+That order is a wish of theirs, and each row stands in it by its best fare: name that fare, and the rows' {compared} need no comparing; name another, and the row belongs where that fare puts it in the order. Change it only for what the wishes ask beyond it, and neither to favour the days asked for nor to spread the choices apart: leave a choice too like one above it unnamed instead.
 
 The {count} choices of flights listed:
 {lines}
-
-Answer with the codes exactly as listed.

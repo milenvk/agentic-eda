@@ -337,12 +337,10 @@ def prompt(name: str) -> str:
 
 @pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
 def test_neither_ranking_states_an_unconditional_preference_for_the_days_asked_for(name):
-    text = prompt(name)
+    stated = [part for part in prompt(name).split(". ") if "asked for are the better" in part]
 
-    assert (
-        "the days asked for are the better days." not in text
-        and "the dates asked for are the better dates." not in text
-    )
+    assert len(stated) == 1  # the one sentence preferring them, which holds its conditions
+    assert "unless the wishes speak for others or leave the" in stated[0]
 
 
 @pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
@@ -370,11 +368,8 @@ def test_a_ranking_is_told_the_one_way_its_lines_are_listed(name):
 def test_neither_ranking_asks_for_copied_text(name):
     text = prompt(name)
 
-    assert (
-        "written exactly as listed" not in text
-        and "fares exactly as listed" not in text
-        and "rate plans exactly as listed" not in text
-    )
+    assert "led by its own code, which is the one to name" in text
+    assert "exactly as listed" not in text
 
 
 def test_no_prompt_names_a_constant_of_the_one_trip_measured_first():

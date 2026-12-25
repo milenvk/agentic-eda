@@ -1668,9 +1668,11 @@ The rules following from it:
 . *Certain eliminations come first.* Whatever code can remove with certainty is removed before
   any model step, and a filter applying to a part runs before the parts are combined.
 . *The model translates once.* The customer's words become filters and orderings executable by
-  code: a hard filter for a requirement stated as firm and read with certainty; a soft
-  requirement, with a chosen threshold stated in words, for every other wish expressible by
-  a field; an ordering; and the things dismissed as not mattering. In doubt a requirement is
+  code: a hard filter for a requirement stated as firm and expressed with certainty, with no
+  threshold of the model's own choosing; a soft requirement, with a chosen threshold stated in
+  words, for every other wish expressible by a field; an ordering, for the least or the most of
+  something, or for a wish put above another; and the things dismissed as not mattering. In
+  doubt a requirement is
   soft: a wrong hard filter loses the right candidate for good, and a soft requirement
   removes nothing.
 . *Code carries the volume.* The number of model calls depends on the number of things asked
