@@ -1566,7 +1566,8 @@ the wishes of a request, and the Booking agent's four, each at `v1`. The Planner
 two headings (the words of the wishes applying to the item, numbered, or the sentence that
 none applies; then the words of the wishes judged across the whole, numbered) and the label
 carried after its words by a must or a nice to have, so that no word of instruction is in
-code. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
+code. The translation takes the label over the words where the two disagree, since a strength
+can change with its wish's words left as they were. The Booking agent's are `scope.v1.md` for the scoping turn (the first reading of the
 wishes), `merge.v1.md` for the merge turn (new words of a change), `propose.v1.md` for
 the proposing turn, and `wish_reading.v1.md`, the rules of reading one wish (who asks it, where
 it applies, how strong it is). The scoping and the merge turns read wishes by the same rules, so
@@ -1674,7 +1675,8 @@ The rules following from it:
   something, or for a wish put above another; and the things dismissed as not mattering. In
   doubt a requirement is
   soft: a wrong hard filter loses the right candidate for good, and a soft requirement
-  removes nothing.
+  removes nothing. A requirement depending on something not shown to the step, such as a choice
+  made for another item, is kept in words with no test, for the step shown both.
 . *Code carries the volume.* The number of model calls depends on the number of things asked
   for, never on the number of candidates: a turn prices the combinations it collects together,
   not one at a time, and a bound of the turn caps its calls whatever the plans hold.

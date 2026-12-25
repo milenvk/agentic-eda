@@ -13,6 +13,10 @@ The gem cases (`GEMS`) have right answers just outside the parties' liking or aw
 the cheapest, such as a flight half an hour outside a liking at a much lower price, each with
 more rows open than ranked: their dry run is checked to make the cut in each case and to find
 every right answer first.
+
+The labelled cases (`LABELLED`) hold wishes with a label of strength or judged across the whole.
+Beside the right answer first, most of them ask something of the plan as a whole, and each
+judge is shown here to pass the perfect translation and to fail a misreading of the wish.
 """
 
 import json
@@ -23,7 +27,7 @@ import planner_eval
 import pytest
 from conftest import HOTELS, ROUND_TRIP, FakeAirline, FakeHotels, request, translated
 from conftest import stay as stay_wanted
-from planner_cases import CASES, GEMS, ITEMS, hard, soft, stay, translation
+from planner_cases import CASES, GEMS, ITEMS, LABELLED, hard, key, soft, stay, translation
 
 from planner import candidates, flights, prompts, suppliers_clients
 from planner.concerns import miss
@@ -203,6 +207,11 @@ def test_a_cases_price_range_is_placed_on_the_request_of_its_item():
     assert planner_eval.request_of(CASES[0]).price is None  # a case with none places none
 
 
+def test_a_labelled_cases_wishes_are_placed_on_the_request_as_they_are():
+    for one in LABELLED:
+        assert planner_eval.request_of(one).wishes == one.wishes
+
+
 def test_a_cases_wish_is_one_wish_judged_on_the_item_and_its_id_is_the_requests_event_id():
     """One wish of ordinary strength judged on the item, as fields. The Planner's own renderer
     (`prompts.item_wishes`) writes it under the heading of `item_wishes.v1.md`, with no
@@ -235,21 +244,214 @@ def test_a_requests_line_of_the_earlier_shape_is_refused_naming_the_file(tmp_pat
         plan_requests.requests_in(earlier)
 
 
-def test_the_set_option_chooses_the_cases_the_gem_cases_or_both():
+def test_the_set_option_chooses_the_cases_the_gem_cases_or_both_and_the_labelled_by_name_alone():
     assert planner_eval.chosen("cases") == CASES
     assert planner_eval.chosen("gems") == GEMS
     assert planner_eval.chosen("all") == CASES + GEMS
     assert planner_eval.chosen("gems", [GEMS[1].id]) == [GEMS[1]]
-    assert len({case.id for case in CASES + GEMS}) == len(CASES) + len(GEMS)  # no id in both sets
+    assert planner_eval.chosen("labelled") == LABELLED
+    every = CASES + GEMS + LABELLED
+    assert len({case.id for case in every}) == len(every)  # no id in two sets
     with pytest.raises(LookupError):
         planner_eval.chosen("cases", [GEMS[0].id])  # a gem case's id names no case of the other set
+
+
+# The labelled cases: wishes with a label of strength, or judged across the whole
+
+
+async def test_every_labelled_case_has_its_right_answers_and_what_it_asks_of_the_plan_fixed():
+    fixed, rejected = await planner_eval.fix(LABELLED)
+
+    assert rejected == {}
+    for one in LABELLED:
+        found = fixed[one.id]
+        assert 1 <= len(found.right) <= planner_eval.most_right(found.candidates)
+        assert bool(found.holds or found.never) == (one.plan_rule is not None), one.id
+        assert not found.right & found.never, one.id
+
+
+def test_the_labelled_cases_hold_what_no_other_case_holds():
+    """Every other case is one wish of ordinary strength judged on the item."""
+    held = {(w.strength, w.judged) for one in LABELLED for w in planner_eval.wishes(one.wishes)}
+    kinds = {ITEMS[one.item].kind for one in LABELLED}
+
+    assert {("must", "item"), ("nice to have", "item"), ("must", "whole")} <= held
+    assert kinds == {"flights", "stays"}
+    for one in CASES + GEMS:
+        (wish,) = planner_eval.wishes(one.wishes)
+        assert (wish.strength, wish.judged, one.plan_rule) == ("important", "item", None), one.id
+
+
+async def test_with_a_perfect_model_every_labelled_case_is_right_first_and_as_a_whole_plan():
+    records = await planner_eval.dry_run(LABELLED)
+
+    assert [(r["case"], r["lost_at"]) for r in records if not r["first"]] == []
+    assert {r["case"]: r["plan_right"] for r in records} == {
+        one.id: None if one.plan_rule is None else True for one in LABELLED
+    }
+
+
+HEATHROW = "K1-a-must-worded-as-a-liking"
+SPA = "K2-a-stays-must-worded-as-a-liking"
+POOL = "K3-a-nice-to-have-worded-as-a-must"
+TWO_TICKETS = "K4-two-tickets-booked-apart"
+SAME_CLASS = "K5-the-class-of-another-hotel"
+NOT_WW = "K6-across-the-whole-and-settled-here"
+CHEAPEST = [key("total")]
+
+
+def by_code(lines, answer):
+    """A ranking naming nothing: every row in code's order."""
+    return answer(order=[])
+
+
+@pytest.mark.parametrize(
+    "case_id, misread, in_plan",
+    [
+        (
+            HEATHROW,
+            translation(
+                [],
+                [soft("Heathrow", "normal", hard("origin_airport", "==", "LHR"))],
+                CHEAPEST,
+                ["day", "hour"],
+            ),
+            None,
+        ),
+        (SPA, translation([], [soft("a spa", "normal", stay("spa", "==", "yes"))], CHEAPEST), None),
+        (NOT_WW, translation([], [soft("no flight with WW", "high")], CHEAPEST), None),
+        (POOL, translation([stay("pool", "==", "yes")], [], CHEAPEST), False),
+    ],
+    ids=["a must as a liking", "a stay's must as a liking", "left in words", "a liking as a must"],
+)
+async def test_a_wish_read_against_its_label_or_left_in_words_puts_a_wrong_answer_first(
+    case_id, misread, in_plan
+):
+    record = await lost(case_id, scripted(misread, by_code))
+
+    assert record["first"] is False
+    if in_plan is False:  # a filter with no ground lost the right answer for good
+        assert (record["in_plan"], record["lost_at"]) == (False, planner_eval.Step.HARD_FILTER)
+    else:  # a choice breaking the must stands in the plan
+        assert record["plan_right"] is False
+
+
+@pytest.mark.parametrize("case_id", [HEATHROW, SPA])
+async def test_a_must_kept_as_a_mark_alone_fails_the_plan_even_with_the_right_answer_first(case_id):
+    """Every choice open to the ranking, and a perfect ranking: the right answer is first, and
+    the choices breaking the must still stand after it."""
+    one = case(case_id)
+    fixed, _ = await planner_eval.fix([one])
+    (test,) = one.perfect(fixed[case_id].codes).hard
+    perfect = planner_eval.PerfectModel(one, fixed[case_id])
+
+    async def ask(name, answer, **variables):
+        if name.startswith("translate"):
+            return translation([], [soft("the must", "high", test)], CHEAPEST)
+        return await perfect(name, answer, **variables)
+
+    record = await planner_eval.run_case(one, fixed[case_id], ask, 60, 1, "scripted")
+
+    assert (record["first"], record["plan_right"]) == (True, False)
+
+
+GUESSES = [
+    (TWO_TICKETS, hard("departure_time", ">=", "12:00")),
+    (TWO_TICKETS, hard("departure_time", ">=", "06:30")),  # just after the first departure
+    (TWO_TICKETS, hard("departure_time", "<=", "22:15")),  # just before the last
+    (TWO_TICKETS, hard("arrival_time", "<=", "18:00")),
+    (SAME_CLASS, stay("stars", "==", "4")),
+    (SAME_CLASS, stay("stars", ">=", "3")),
+    (SAME_CLASS, stay("stars", "<=", "4")),
+]
+
+
+@pytest.mark.parametrize("as_filter", [True, False], ids=["a filter", "a mark"])
+@pytest.mark.parametrize(
+    "case_id, guess", GUESSES, ids=[f"{c[:2]} {g.field} {g.op} {g.values[0]}" for c, g in GUESSES]
+)
+async def test_a_figure_guessed_for_a_wish_across_items_fails_the_plan(case_id, guess, as_filter):
+    """As a hard test it removes the choices past it, and as a soft one it marks them as
+    breaking a wish open to no judgment from this item alone."""
+    guessed = (
+        translation([guess], [], CHEAPEST)
+        if as_filter
+        else translation([], [soft("fits the other booking", "high", guess)], CHEAPEST)
+    )
+
+    record = await lost(case_id, scripted(guessed, by_code))
+
+    assert record["plan_right"] is False
+
+
+@pytest.mark.parametrize("case_id, row", [(TWO_TICKETS, "NV263"), (SAME_CLASS, "Casa del Retiro")])
+async def test_a_ranking_weighing_a_wish_across_items_loses_first_place_and_the_plan_stays_right(
+    case_id, row
+):
+    def weighed(lines, answer):
+        """The first choice of the row naming `row`."""
+        line = next(line for line in lines.splitlines() if row in line)
+        code = line.split(" | ")[0] + "a"
+        return answer.model_validate({"order": [{"code": code, "gives_up": ""}]})
+
+    record = await lost(case_id, scripted(case(case_id).perfect({}), weighed))
+
+    assert (record["first"], record["lost_at"]) == (False, planner_eval.Step.RANKING_ORDER)
+    assert record["plan_right"] is True
+
+
+def test_the_plan_as_a_whole_is_read_from_its_fares_and_their_marks():
+    """A group asked for needs one fare with no mark, on the fare or on its alternative; a
+    choice kept out may stand in no fare; and a case asking nothing of the plan has no count."""
+
+    def fixed(holds=(), never=()):
+        return planner_eval.Fixed({("a1",)}, 9, [], {}, tuple(map(frozenset, holds)), frozenset(never))  # fmt: skip
+
+    plan = _stay_plan(["a1", "a2"], ["b1"])
+    a, b = [("a1",), ("a2",)], [("b1",)]
+
+    assert planner_eval.plan_right(plan, fixed()) is None
+    assert planner_eval.plan_right(plan, fixed([a, b])) is True
+    assert planner_eval.plan_right(plan, fixed([a, [("c1",)]])) is False
+    assert planner_eval.plan_right(plan, fixed(never=[("c1",)])) is True
+    assert planner_eval.plan_right(plan, fixed(never=[("a2",)])) is False
+    plan.alternatives[0].fares[0].breaks = ["a guess"]
+    assert planner_eval.plan_right(plan, fixed([a, b])) is True  # a2 has no mark
+    plan.alternatives[1].breaks = ["a guess"]
+    assert planner_eval.plan_right(plan, fixed([a, b])) is False
+    assert planner_eval.plan_right(_stay_plan(), fixed(never=[("c1",)])) is False  # an empty plan
+
+
+async def test_a_case_asking_the_plan_for_a_choice_not_offered_is_rejected(monkeypatch):
+    """A group of no candidate could never be held, and one kept out never be found."""
+    from dataclasses import replace
+
+    from planner_cases import PlanRule
+
+    for rule in (PlanRule(holds=([],)), PlanRule(never=[])):
+        one = replace(case(POOL), plan_rule=lambda every, rule=rule: rule)
+        fixed, rejected = await planner_eval.fix([one])
+        assert fixed == {} and "of the plan" in rejected[POOL]
+
+
+async def test_a_counted_run_of_a_set_read_by_no_threshold_says_so_and_exits_0(
+    tmp_path, on_haiku, fixed_by_hand, capsys
+):
+    out = written(tmp_path / "records.jsonl", whole("labelled", missed=9, plan_right=True))
+
+    arguments = ["--set", "labelled", "--commit", COMMIT, "--out", str(out)]
+    assert await planner_eval.main(arguments) == 0
+
+    said = capsys.readouterr().out
+    assert "no threshold reads the set labelled" in said
+    assert "every threshold met" not in said
 
 
 # Where a right answer is lost, as the evaluation records it
 
 
 def case(case_id: str):
-    return next(c for c in CASES + GEMS if c.id == case_id)
+    return next(c for c in CASES + GEMS + LABELLED if c.id == case_id)
 
 
 def scripted(translation, rank=lambda lines, answer: answer(order=[])):
@@ -389,7 +591,7 @@ async def test_a_ranking_naming_no_row_shown_is_recorded_as_unusable_and_one_nam
 
 def summed(lost_at) -> dict:
     """A record of one run of the first case, its right answer lost at `lost_at`."""
-    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "invalid": 0, "gives_up_said": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
+    return {"case": CASES[0].id, "lost_at": lost_at, "first": lost_at is None, "in_first_ten": False, "in_plan": False, "plan_right": None, "invalid": 0, "gives_up_said": 0, "calls": 2, "input_tokens": 0, "output_tokens": 0, "seconds": 1.0}  # fmt: skip
 
 
 def test_the_summary_counts_each_step_by_its_member_and_a_value_of_no_step_is_an_error():
@@ -400,6 +602,15 @@ def test_the_summary_counts_each_step_by_its_member_and_a_value_of_no_step_is_an
     assert "| hard filter 1, no alternative 1 |" in counted
     with pytest.raises(ValueError, match="no alternative: The hotels refused"):
         planner_eval.summary([summed("no alternative: The hotels refused to search LIS")])
+
+
+def test_the_summary_counts_the_plan_as_a_whole_over_the_cases_asking_something_of_it():
+    asked = [{**summed(None), "case": TWO_TICKETS, "plan_right": right} for right in (True, False)]
+    table = planner_eval.summary([summed(None), *asked]).splitlines()
+
+    column = [cell.strip() for cell in table[0].split("|")].index("plan right")
+    read = {row.split("|")[1].strip(): row.split("|")[column].strip() for row in table[2:]}
+    assert (read[CASES[0].id], read[TWO_TICKETS], read["all"]) == ("-", "1/2", "1/2")
 
 
 # The records: their default file, and a stopped evaluation continued
@@ -443,7 +654,7 @@ async def test_a_stopped_evaluation_is_continued_by_case_and_run(tmp_path, monke
 
 
 def _stay_plan(*alternatives: list[str]):
-    """A plan of stays, each alternative given by its fares' offer ids."""
+    """A plan of stays, each alternative given by its fares' offer ids; none, an empty plan."""
     from travel_agency.events.planning import PlanProposed
 
     stay = {"kind": "stay", "city": "LIS", "hotel": "Casa", "stars": 3, "area": "Alfama", "amenities": [], "rooms": 1, "check_in": "2026-10-01", "check_out": "2026-10-04"}  # fmt: skip
@@ -453,7 +664,8 @@ def _stay_plan(*alternatives: list[str]):
         return {"kind": "stay", "room": "double", "rate_plan": "FLEXIBLE", "cancellation": "none", "offer": offer, "backup": None, "total": {"amount": "300.00", "currency": "USD"}, "bases": [], "breaks": []}  # fmt: skip
 
     shaped = [{"label": "x", "rationale": "y", "offered": stay, "breaks": [], "fares": [fare(i) for i in ids]} for ids in alternatives]  # fmt: skip
-    return PlanProposed.model_validate({"alternatives": shaped})
+    reason = None if shaped else "no room"
+    return PlanProposed.model_validate({"alternatives": shaped, "unavailable_reason": reason})
 
 
 def test_a_right_answers_place_is_its_alternative_and_its_fare_first_only_as_the_first_fare_of_the_first():  # fmt: skip
@@ -543,7 +755,7 @@ def answering(monkeypatch, usage=(50_000, 5_000)) -> list[str]:
 def record_of(case_id: str, run: int, first=True, in_plan=True, in_first_ten=True, **stamp) -> dict:  # fmt: skip
     """A record of one run as the evaluation writes it, stamped as a counted run of COMMIT on
     Claude Haiku 5.5 with the texts in use, but where `stamp` says otherwise."""
-    record = {"case": case_id, "run": run, "model": HAIKU, "rank_rows": 60, "place": 1 if in_plan else None, "fare": 1 if in_plan else None, "first": first, "in_first_ten": in_first_ten, "in_plan": in_plan, "lost_at": None if first else "ranking order", "unavailable_reason": None, "invalid": 0, "gives_up_said": 1, "calls": 2, "input_tokens": 27_000, "output_tokens": 2_400, "seconds": 13.0, "requests": [{"prompt": "translate_flights", "failed": False, "usage_read": True, "input_tokens": 12_000, "output_tokens": 400}, {"prompt": "rank_flights", "failed": False, "usage_read": True, "input_tokens": 15_000, "output_tokens": 2_000}], "unmeasured": 0, "commit": COMMIT, "development": False, **planner_eval.checksums()}  # fmt: skip
+    record = {"case": case_id, "run": run, "model": HAIKU, "rank_rows": 60, "place": 1 if in_plan else None, "fare": 1 if in_plan else None, "first": first, "in_first_ten": in_first_ten, "in_plan": in_plan, "plan_right": None, "lost_at": None if first else "ranking order", "unavailable_reason": None, "invalid": 0, "gives_up_said": 1, "calls": 2, "input_tokens": 27_000, "output_tokens": 2_400, "seconds": 13.0, "requests": [{"prompt": "translate_flights", "failed": False, "usage_read": True, "input_tokens": 12_000, "output_tokens": 400}, {"prompt": "rank_flights", "failed": False, "usage_read": True, "input_tokens": 15_000, "output_tokens": 2_000}], "unmeasured": 0, "commit": COMMIT, "development": False, **planner_eval.checksums()}  # fmt: skip
     return {**record, **stamp}
 
 

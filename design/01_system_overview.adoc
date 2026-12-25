@@ -1318,17 +1318,31 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   stated as firm and expressed by a test with certainty, each with its reading in words
   ("nonstop only" read as no stop on any journey), and never among them a liking, a wish with
   nothing to say that it is firm ("a nonstop flight, please"), or a firm wish needing a
-  threshold of the model's own choosing ("no early flights"); soft predicates for every other
+  threshold of the model's own choosing ("no early flights"). A wish's label of strength
+  decides how firm it is, whatever its words, since the strength may be newer than they are;
+  with no label the words decide. The second thing is soft predicates for every other
   wish expressible by a field, each with a chosen threshold, its reading, which names the
   threshold, and its importance ("anxious on tight connections" read as a connection of at
-  least an hour), while a wish expressed by no field is a soft requirement in words alone; the
+  least an hour), a wish labelled nice to have being of low importance, while a wish expressed by
+  no field is a soft requirement in words alone. The third is the
   parties' ordering wishes as keys, the most important first, where the parties ask for the
-  least or the most of something ("the cheaper the better") or put the wish above another; and
-  the things dismissed by the parties as not mattering ("the price matters more than the
-  day"). The first key orders the rows whatever else they offer, so a mild wish for less or
-  more ("a reasonable price") is no key: it stays a soft requirement, weighed by the ranking.
+  least or the most of something ("the cheaper the better") or put the wish above another. The
+  fourth is the things dismissed by the parties as not mattering ("the price matters more than
+  the day"). The first key orders the rows whatever else they offer, so a liking for less or
+  more, or a wish asking for neither the least nor the most ("a reasonable price"), is no key:
+  it stays a soft requirement, weighed by the ranking.
   Each wish goes in one of the four, and a wish needing two tests ("land by 20:00 the same
-  day") is two predicates. A predicate is a field, a
+  day") is two predicates.
+  A wish depending on a choice made for another item (another party's flights, or another
+  booking of the same party, such as the hours between two tickets bought apart) is a soft
+  requirement in words alone, with no predicate and no key. The request does not hold that
+  choice, so any figure would be a guess, and a filter on a guess loses the right choice before
+  any step has seen both items. The Booking agent's proposing turn judges the wish, with every
+  item shown. The dependence decides, and not the place of the wish in the request: a wish
+  judged across the whole and settled by this item alone (an airline refused on every leg) is
+  translated like any other, since a scoping turn ending with no accepted call places the whole
+  text there.
+  A predicate is a field, a
   comparison, and values written as text, and code checks it against the schema before
   running it: one not fitting the schema is dropped and counted, never repaired, and the
   plan's note says how many were dropped.
@@ -1395,7 +1409,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   they stated one, so that the model is never asked to find the lowest of sixty totals, and by
   day otherwise. The model orders the rows best first, naming each by the code of the fare
   chosen (every fare of every row has a code of its own, and the answer's schema allows those
-  codes only, so that the model never copies a fare's text) and saying what it gives up. An
+  codes only, so that the model never copies a fare's text) and saying what it gives up. It
+  weighs every wish but one depending on a choice made for another item: for such a wish it
+  names choices differing in what the wish turns on, so that one of them can fit. An
   answer holding one code never shown does not fit the schema, so the whole ranking is lost:
   the rows stay in code's order, and the plan's note says that the wishes were not weighed in
   the ranking. Of an answer fitting the schema, code reads the first 30 entries, one entry a

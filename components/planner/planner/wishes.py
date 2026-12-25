@@ -63,8 +63,9 @@ class SoftText(BaseModel):
     importance: Importance = Described(description="high, normal or low: how much it matters.")
     predicate: PredicateText | None = Described(
         description=(
-            "The same requirement as a test of one field; null where no field expresses it, or "
-            "where it is a pure wish for more or less of something, with no edge to draw."
+            "The same requirement as a test of one field; null where no field expresses it, where "
+            "it depends on another item, or where it is a pure wish for more or less of "
+            "something, with no edge to draw."
         )
     )
 

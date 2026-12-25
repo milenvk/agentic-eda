@@ -19,7 +19,7 @@ The marks are exact, computed by code from the facts on the row against the test
 - Follow the wishes first. Where they are silent, weigh the total against the hotel, its area and the terms of the rate plan: neither the lowest total nor the grandest hotel wins by default.
 - The dates asked for are the better ones, unless the wishes speak for others or leave the dates open. Where `day` is among what the parties say does not matter, shown below, other dates are as good.
 - Few rooms left is a reason to propose a stay soon, and none to pass it over: between two stays serving the parties alike, put the one with fewer rooms first, since it may be gone later.
-- Put first what serves the parties best, and let the stays after it differ in what they give up, so that the parties can choose.
+- Put first what serves the parties best, and let the stays after it differ in what they give up, so that the parties can choose. Only a wish that depends on a choice made for another item is not yours to weigh, since that choice is not shown here: name stays that differ in what the wish turns on, so that one of them can fit.
 - Name as many stays as are worth proposing, at most {keep}; code places the others after yours.
 - Say what a stay gives up in words, such as "a plainer hotel" or "stricter terms". Code shows the prices, the dates and the hotel beside the stay, and your words are kept as its reason, for whoever composes the whole trip from this plan.
 

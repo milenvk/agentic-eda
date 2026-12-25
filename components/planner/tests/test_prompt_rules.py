@@ -27,14 +27,33 @@ TRANSLATIONS: list[tuple[str, str]] = [
     ("one_list_a_wish", "Each wish goes in one list"),
     ("one_test_an_entry", "An entry of `hard` or `soft` holds one test of one field"),
     (
+        "across_in_words",
+        "A wish that depends on a choice made for another item, as those judged across several "
+        "items do, goes in `soft` alone, in words with no test",
+    ),
+    (
+        "across_no_figure",
+        "that choice is not shown here, and any figure would be a guess",
+    ),
+    (
+        "across_settled_by_this_item",
+        "A wish under that heading that this item settles by itself is translated like any other",
+    ),
+    (
         "hard_firm_and_certain",
         "takes a requirement only when the parties state it as firm and you are certain which "
         "test expresses it, with no threshold of your own choosing",
     ),
+    (
+        "hard_label_decides",
+        "A label of strength says how firm a wish is, whatever its words, since it may be newer "
+        "than they are",
+    ),
+    ("hard_words_with_no_label", "With no label the words say it"),
     ("hard_plain_limit", "a limit stated without a hedge"),
     ("hard_plain_statement", "a plain statement of fact"),
-    ("hard_no_liking", 'A liking, such as "we would rather" or "ideally", is never hard'),
-    ("hard_not_merely_asked", "something asked for with nothing to say that it is firm"),
+    ("hard_no_liking", 'a liking, such as "we would rather" or "ideally", is not'),
+    ("hard_not_merely_asked", "neither is something simply asked for"),
     ("hard_wrong_test", "A wrong hard test can lose the right choice for good"),
     (
         "soft_test_wherever_possible",
@@ -43,10 +62,14 @@ TRANSLATIONS: list[tuple[str, str]] = [
     ("soft_removes_nothing", "Code removes nothing for a soft test"),
     (
         "soft_no_test",
-        "Leave the test null only where no field expresses the requirement, or for a pure wish "
-        "for more or less with no edge to draw",
+        "Leave the test null only where no field expresses the requirement, for a wish that "
+        "depends on another item, or for a pure wish for more or less with no edge to draw",
     ),
-    ("importance_as_emphasized", "high for a firm wish kept here, and normal where they add none"),
+    (
+        "importance_as_emphasized",
+        "high for a firm wish kept here, low for one labelled nice to have, and normal where they "
+        "add none",
+    ),
     ("importance_ranked", "the lowest is low, the highest high and any between normal"),
     (
         "order_least_or_most",
@@ -55,10 +78,14 @@ TRANSLATIONS: list[tuple[str, str]] = [
     ),
     ("order_above_another", "or put the wish above another"),
     ("order_next_key_decides", "decides only between those the first counts as equal"),
-    ("order_mild_wish", "stays in `soft` where it is mild and placed above no other"),
+    (
+        "order_liking",
+        "stays in `soft` where it is a liking, or asks for neither the least nor the most",
+    ),
+    ("order_above_no_other", "and is placed above no other"),
     ("order_below_a_requirement", "where it is placed below a requirement of `soft`"),
     ("order_two_alike", "where the parties ask for two alike and put neither first"),
-    ("order_next_key", "Placed directly below a key, it is the next key, mild or not"),
+    ("order_next_key", "Placed directly below a key, it is the next key all the same"),
     ("open_vocabulary", "`does_not_matter` is written in these words: {vocabulary}"),
     ("open_term", "Write a word where the parties leave its term open for the whole"),
     ("open_no_weight", "Code then gives that term no weight at all"),
@@ -88,6 +115,12 @@ RANKINGS: list[tuple[str, str]] = [
     ),
     ("wishes_first", "Follow the wishes first"),
     ("best_first", "Put first what serves the parties best"),
+    (
+        "across_not_weighed",
+        "Only a wish that depends on a choice made for another item is not yours to weigh, since "
+        "that choice is not shown here",
+    ),
+    ("across_kept_open", "that differ in what the wish turns on, so that one of them can fit"),
     ("at_most", "at most {keep}; code places the others after yours"),
     ("reason_kept", "your words are kept as its reason"),
     ("wishes_quoted", "under the agency's headings and with its labels of strength"),
@@ -253,7 +286,8 @@ DESCRIBED: list[tuple[str, str, str]] = [
     (
         "requirement_no_test",
         described(SoftText, "predicate"),
-        "null where no field expresses it, or where it is a pure wish for more or less",
+        "null where no field expresses it, where it depends on another item, or where it is a "
+        "pure wish for more or less",
     ),
     ("key_field", described(KeyText, "field"), "never a field of codes"),
     ("key_direction", described(KeyText, "direction"), "the value preferred"),
