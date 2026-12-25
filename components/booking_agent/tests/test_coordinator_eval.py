@@ -48,7 +48,7 @@ from coordinator_cases import (
     wish,
 )
 from coordinator_cases import budget as case_budget
-from judge import ItemTest, Judged, SoftLimit, Wish, same_thing
+from judge import ItemTest, Judged, SoftLimit, Together, Wish, same_thing
 from judged import Outcome, WordsRead
 from travel_agency.event_types import PLAN_REQUESTED
 from travel_agency.events.booking import ClarificationRequested, Everything, Party, Suggestion
@@ -436,16 +436,16 @@ def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
         "kept-3": [1],
         "kept-4": [1, 2, 3, 4, 5],
     }
-    assert len(CASES) == 54
-    assert sum(case.runs for case in CASES) == 150
+    assert len(CASES) == 56
+    assert sum(case.runs for case in CASES) == 156
     # The groups judged on the reading or the merge alone ask for no plan.
     assert not {line["case"] for line in lines} & {
         case.id for case in CASES if case.group in ("owners", "merge")
     }
-    # The group kept asks for what the plans recorded for other cases answer.
-    older = [line for line in lines if by_id(line["case"]).group not in ("after", "kept")]
-    after = [line for line in lines if by_id(line["case"]).group == "after"]
-    assert (len(older), len(after), len(lines) - len(older) - len(after)) == (179, 15, 31)
+    # The groups kept and across ask for what the plans recorded for other cases answer.
+    own = [line for line in lines if by_id(line["case"]).plans_of is None]
+    after = [line for line in own if by_id(line["case"]).group == "after"]
+    assert (len(own) - len(after), len(after), len(lines) - len(own)) == (179, 15, 41)
 
 
 def test_each_line_written_holds_its_item_and_the_request_as_booking_publishes_it():
@@ -662,7 +662,8 @@ def test_every_wish_of_a_case_has_the_words_naming_it():
             if isinstance(check, (SoftLimit, Keep)):
                 assert not getattr(check, "said", ""), (case.id, check.name)
             else:
-                assert isinstance(check, (ItemTest, Wish)) and check.said, (case.id, check.name)
+                assert isinstance(check, (ItemTest, Wish, Together)), (case.id, check.name)
+                assert check.said, (case.id, check.name)
 
 
 def test_a_judged_change_keeps_the_budget_before_it_unless_it_changes_the_budget():
@@ -679,7 +680,7 @@ def test_a_judged_change_keeps_the_budget_before_it_unless_it_changes_the_budget
             continue
         assert case.reopened.judged.requirements.budgets == before.budgets, case.id
     lowered = {"reopened-4", "lapsed-3", "kept-1", "kept-2", "kept-3", "kept-4"}
-    assert budget_changes == {"reopened-3", *lowered}
+    assert budget_changes == {"reopened-3", "kept-6", *lowered}
 
 
 def flown_at(*hours: int):
@@ -762,7 +763,7 @@ def test_every_reference_reading_is_accepted_by_the_trip_under_the_ids_w1_w2_and
 
 def test_every_reference_reading_with_a_strict_judge_passes_it():
     judged = [case for case in CASES if case.expected is not None]
-    assert {case.group for case in judged} == {"base", "owners"}
+    assert {case.group for case in judged} == {"base", "owners", "across"}
     for case in judged:
         sets = [
             {a.item for a in w.items if a.applies} for w in case.reference if w.scope == "items"
@@ -1508,7 +1509,7 @@ def test_every_check_of_a_wish_is_tied_to_at_most_one_wish_of_the_reference():
                 continue
             tied = evaluation.tied(check, evaluation.in_force_reference(case), case)
             assert len(tied) <= 1, (case.id, check.name, tied)
-            if case.group in ("base", "hard", "window", "compromise", "budget"):
+            if case.group in ("base", "hard", "window", "compromise", "budget", "across"):
                 assert len(tied) == 1, (case.id, check.name)
 
 

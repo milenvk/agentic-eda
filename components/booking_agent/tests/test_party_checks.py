@@ -59,7 +59,7 @@ SHARED = named(
 
 
 def items_of(check) -> set[int]:
-    return set(check.tests)
+    return set(check.items)
 
 
 def test_a_wish_of_two_parties_on_separate_tickets_is_one_check_a_party():
@@ -309,6 +309,8 @@ COUNTS = {
     "kept-3": 8,
     "kept-4": 8,
     "kept-5": 8,
+    "kept-6": 7,
+    "across-1": 3,
     "compromise-1": 3,
     "compromise-2": 2,
     "compromise-3": 3,
@@ -323,7 +325,7 @@ COUNTS = {
 
 def test_every_case_has_its_number_of_checks_by_the_rule():
     assert {case.id: len(checks_of(case.id)) for case in CASES} == COUNTS
-    assert sum(COUNTS.values()) == 205
+    assert sum(COUNTS.values()) == 215
 
 
 def test_every_check_of_a_party_tests_the_items_of_its_parties_alone():
@@ -397,7 +399,7 @@ def test_no_wish_of_a_case_covers_two_kinds_of_item_unless_its_words_make_it_one
         for check in checks_of(case.id):
             if isinstance(check, (SoftLimit, Keep)):
                 continue
-            if len({kinds[item] for item in check.tests}) > 1:
+            if len({kinds[item] for item in check.items}) > 1:
                 across[(case.id, check.name)] = [w.wish for w in case.reference]
     assert set(across) == set(ONE_WISH_ACROSS_KINDS)
     for key, words in ONE_WISH_ACROSS_KINDS.items():

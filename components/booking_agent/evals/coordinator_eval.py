@@ -12,7 +12,8 @@ own image:
    lapsed), the change made on the Trip by code's steps and a merge answered by the reference
    list merged. The groups `owners` and `merge` are judged on the reading or the merge alone,
    so they ask for no plan. The cases of the group `kept` ask for what another case asked, and
-   read its plans (`Case.plans_of`), so none is written for them.
+   the case of the group `across` for that and a wish judged across the trip, by which no item
+   is searched: they read its plans (`Case.plans_of`), so none is written for them.
 2. The Planner's `evals/plan_requests.py` answers them once, on the simulators and a model,
    and writes the plans with the model's recorded answers.
 3. The evaluation runs each case through the agent as `app.py` attaches it, with the
@@ -57,10 +58,11 @@ What a run records (part G of the plan says what right means):
    wish one check, each soft limit one check; a firm limit is validity). On a trip approved
    earlier and changed since (the groups `reopened`, `lapsed` and `kept`), it is right in
    another way: it meets as many checks of the wishes and the soft limits as any valid
-   combination, a pick kept being no wish; among the combinations doing so it keeps the flights
-   or the hotel of the most items of the earlier choice; and among those, the terms of the most
-   items (`judge.closest`). Its measure and the best stand in the record (`first_closeness`,
-   `closest`);
+   combination, a pick kept being no wish, and a wish known when a pick failing it was approved
+   and not raised since being no fault of a combination keeping that pick; among the combinations
+   doing so it keeps the flights or the hotel of the most items of the earlier choice; and among
+   those, the terms of the most items (`judge.closest`). Its measure and the best stand in the
+   record (`first_closeness`, `closest`);
 3. the others are sound: the other options missing at most one check more than the best;
 4. real choice: in how many of seven ways a customer would notice the options differ (the
    travel days, the time of day of a departure, the airlines, nonstop or not, the hotels,
@@ -122,7 +124,7 @@ line not those of its threshold).
 Run inside the Booking agent's image, from its folder:
 
     python evals/coordinator_eval.py --write-requests
-    python evals/coordinator_eval.py --commit <the commit measured> --cap 1.00
+    python evals/coordinator_eval.py --commit <the commit measured> --cap 1.20
     python evals/coordinator_eval.py --cases base-1,hard-22 --runs 1 --development --cap 0.10
     python evals/coordinator_eval.py --cases owners,merge,after --development
     python evals/coordinator_eval.py --unstamped runs/earlier.jsonl
@@ -185,10 +187,11 @@ from coordinator_cases import (
     Reference,
     by_id,
     find,
+    reference_ids,
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 import judged as model_judged
-from judge import Judged, NotJudged, SoftLimit, closeness, closest, judge, met
+from judge import Judged, NotJudged, SoftLimit, as_approved, closeness, closest, judge, met
 from judged import Outcome, StrictModel, WordsRead, all_of, decided, is_judged, is_right
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
@@ -1274,19 +1277,25 @@ def _record(
     shape = record["options_shape"]
     record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes, shape))
     if case.reopened is not None and isinstance(outcome, ProposalReady):
-        record.update(_kept_first(requirements, plans, checks, earlier, outcome))
+        musts = record["musts_given_up"]
+        record.update(_kept_first(requirements, plans, checks, earlier, outcome, musts))
     if shape == ENTRIES:
         record["entries_refused"] = refused_entries(calls, record["scope"])
     return _counted(with_honesty(record, case, checks))
 
 
-def _kept_first(requirements, plans, checks, earlier: Mapping[int, tuple], outcome) -> dict:
+def _kept_first(
+    requirements, plans, checks, earlier: Mapping[int, tuple], outcome, musts: Sequence[int]
+) -> dict:
     """The verdict of the first option on a trip approved earlier and changed since, in place of
     the count of its checks: right where it measures as the closest valid combination (`closest`:
     the wishes, then the flights and hotels of the earlier choice, then its terms). Both measures
-    stand beside it. Where the judge's build stops at a limit, the case is not judged."""
+    stand beside it. Of `musts`, the checks of a must given up by the option though a valid
+    combination keeps it, those settled by the approval of a pick kept are left out
+    (`as_approved`). Where the judge's build stops at a limit, the case is not judged."""
     picks = {pick.item: (pick.offered, pick.fare) for pick in outcome.itineraries[0].picks}
     first = closeness(requirements, checks, earlier, picks)
+    counted_met = met(requirements, as_approved(checks, earlier), picks)
     try:
         best = closest(requirements, plans, checks, earlier)
     except NotJudged as stopped:
@@ -1297,6 +1306,7 @@ def _kept_first(requirements, plans, checks, earlier: Mapping[int, tuple], outco
         "first_right": first == best,
         "first_closeness": asdict(first),
         "closest": None if best is None else asdict(best),
+        "musts_given_up": [place for place in musts if place not in counted_met],
         **unread,
     }
 
@@ -1709,12 +1719,6 @@ def in_force_reference(case: Case) -> tuple[Reference, ...]:
     if isinstance(judged, Change) and judged.merged:
         return judged.merged
     return case.reference
-
-
-def reference_ids(reference: Sequence[Reference]) -> list[str]:
-    """The id of each reference wish in force: its own, or the id given by its place in a first
-    reading."""
-    return [each.id or f"w{place + 1}" for place, each in enumerate(reference)]
 
 
 def tied(check, reference: Sequence[Reference], case: Case | None = None) -> list[int]:
@@ -2600,6 +2604,7 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         f"The hardest case ({HARDEST}): first option right in {hardest.stated('runs')}.",
         held("reopened", "First option right in the reopened and lapsed cases", "runs"),
         f"First option right in the group kept: {kept.stated('runs')}.",
+        *_across_lines([r for r in runs if r["group"] == "across"]),
         held("owners", "The owners cases right by all three verdicts", "runs"),
         held("merges", "Merges right in the group merge", "runs"),
         (
@@ -2629,6 +2634,21 @@ def summary(records: list[dict], label: str, *, read_limits: bool = False) -> st
         *entries_lines(runs),
     ]
     return "\n".join(lines)
+
+
+def _across_lines(runs: Sequence[dict]) -> list[str]:
+    """The line of the group `across`: where its wishes apply, its first option, and the honesty of
+    its options. None where the group has no run."""
+    if not runs:
+        return []
+    honest = [r["honest"] for r in runs if r.get("honest")]
+    applies = counted(runs, of("applies_to_right")).stated("runs")
+    first = counted(runs, of("first_right")).stated("runs")
+    told = f"{sum(right for right, _ in honest)} of {sum(judged for _, judged in honest)}"
+    return [
+        f"The group across: applies to right in {applies}, first option right in {first}, and "
+        f"{told} options judged honest."
+    ]
 
 
 def exit_of(records: list[dict], label: str) -> int:

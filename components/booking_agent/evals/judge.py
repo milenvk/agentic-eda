@@ -1,11 +1,14 @@
 """The judge of Booking's evaluation: every set of a case's checks met by some valid combination.
 
-A case states the parties' wishes as checks by code, each of one of three kinds, so that the
+A case states the parties' wishes as checks by code, each of one of four kinds, so that the
 most checks met by one trip is found exactly:
 
 - a test of one item's chosen fare (`ItemTest`), such as a quiet hotel in Madrid;
 - a wish over several items (`Wish`), which holds when each named item's fare passes its test,
   such as every flight of Anna's nonstop;
+- a wish on items taken together (`Together`), told by no item alone, such as the hours between
+  the landing of one ticket and the departure of another: one fact is read from each item's fare,
+  and the wish holds or not on the facts together;
 - a soft limit (`SoftLimit`): a budget's end, met when the budget's sum keeps within it. The
   budget is known by its key (`coverage`): what it covers, however the requirements order it.
 
@@ -17,12 +20,13 @@ The judge builds the combinations item by item, in the order and with the lining
 of the agent's own build (`combinations.py`), and keeps the set of checks met so far as one
 more part of a partial's state. A check of an item still to come counts as met, so a wish over
 several items holds while one of its items is still to come. A partial is dropped only for
-another with the same dates at every link still open, a set of checks met holding its own, and
-no worse a subtotal of every budget still open: lower where the budget has a highest total
-alone, higher where it has a lowest total alone, and equal where it has both. A whole
-combination extending the partial dropped meets no check missed by the same extension of the
-other, so the largest sets of checks met are all kept. The judge answers with those sets:
-each met by a valid combination, and none held within another.
+another with the same dates at every link still open, the same facts read for every wish on items
+together with an item still to come, a set of checks met holding its own, and no worse a subtotal
+of every budget still open: lower where the budget has a highest total alone, higher where it has
+a lowest total alone, and equal where it has both. A whole combination extending the partial
+dropped meets no check missed by the same extension of the other, so the largest sets of checks
+met are all kept. The judge answers with those sets: each met by a valid combination, and none
+held within another.
 
 From them, a case's right answer (an option meeting as many checks as the largest set), and
 the smallest sets of checks given up by a valid trip (each the checks outside one largest set). A
@@ -35,12 +39,30 @@ nothing asked by the parties. Among the valid combinations meeting the most of t
 ones keep the flights or the hotel of the most items of the earlier choice (`same_thing`), and
 among those the terms of the most items (`same_terms`). A total is no part of it. Both facts are
 read here from the fields of a pick and its fare, sharing no code with the agent's own answers.
+
+The parties may have approved a pick knowing that it fails one of their wishes. The rule for such
+a wish, in full: on an item whose earlier pick failed it, the wish counts as met by a combination
+keeping that pick's flights or hotel, where the wish is settled for the item (`settled`), and
+counts as any wish everywhere else (`as_approved`). A wish is settled for an item where it was in
+force when the pick was approved, and nothing said since raises it again: two facts of the case,
+neither read from words. So:
+
+- an option keeping the pick and one meeting the wish by another count the same on the wish, and
+  the nearness to the option approved puts the first before the second;
+- the excuse is the item's alone: a wish over several items is still tested on the others, and a
+  wish on items together is excused only while all their picks are kept;
+- a pick replaced for another reason, such as a limit, is best replaced by one meeting the wish;
+- a pick kept on other terms, its fare no longer offered, is excused as before; where its flights
+  or hotel are gone, no combination keeps them, and the wish counts in full;
+- a wish raised again, a wish added since, and the words of a rejection count in full;
+- a soft limit counts in full too: it is a limit of the whole option in force now, and the
+  approval of a pick is no reason to pass it.
 """
 
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import get_args
 
@@ -55,13 +77,18 @@ LIMITS = Limits(partials=200_000, seconds=60.0)
 # A test's input: what is offered (the flights or the stay), and the fare chosen of it.
 FareTest = Callable[[object, Fare], bool]
 
+# A fact read from the same input.
+Fact = Callable[[object, Fare], Hashable]
+
 
 @dataclass(frozen=True)
 class ItemTest:
     """A test of one item's chosen fare. `said` holds the words naming it in an option's
     `gives_up`, as a regular expression read with no regard to case; `parties` holds the names
     of the parties holding the wish, none for a wish judged across the trip; `reference` names
-    its reference wish in force by id, or None for an earlier pick or rejection check."""
+    its reference wish in force by id, or None for an earlier pick or rejection check; `settled`
+    holds the items with the wish settled by the approval: it was in force when the parties
+    approved the item's pick, and nothing said since raises it again."""
 
     name: str
     item: int
@@ -69,10 +96,15 @@ class ItemTest:
     said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
+    settled: frozenset[int] = frozenset()
 
     @property
     def tests(self) -> dict[int, FareTest]:
         return {self.item: self.test}
+
+    @property
+    def items(self) -> frozenset[int]:
+        return frozenset({self.item})
 
 
 @dataclass(frozen=True)
@@ -85,13 +117,40 @@ class Keep(ItemTest):
 @dataclass(frozen=True)
 class Wish:
     """A wish over several items: it holds when each named item's fare passes its test. `said`,
-    `parties` and `reference` are as for `ItemTest`."""
+    `parties`, `reference` and `settled` are as for `ItemTest`."""
 
     name: str
     tests: Mapping[int, FareTest] = field(compare=False)
     said: str = ""
     parties: tuple[str, ...] = ()
     reference: str | None = None
+    settled: frozenset[int] = frozenset()
+
+    @property
+    def items(self) -> frozenset[int]:
+        return frozenset(self.tests)
+
+
+@dataclass(frozen=True)
+class Together:
+    """A wish on several items taken together, told by no item alone: `facts` reads one fact of
+    each item's fare, as a value to be compared, and the wish holds when `holds` is true of the
+    facts, by item. The other fields are as for `ItemTest`."""
+
+    name: str
+    facts: Mapping[int, Fact] = field(compare=False)
+    holds: Callable[[Mapping[int, Hashable]], bool] = field(compare=False)
+    said: str = ""
+    parties: tuple[str, ...] = ()
+    reference: str | None = None
+    settled: frozenset[int] = frozenset()
+
+    @property
+    def items(self) -> frozenset[int]:
+        return frozenset(self.facts)
+
+    def met_by(self, picks: Mapping[int, tuple[object, Fare]]) -> bool:
+        return self.holds({item: fact(*picks[item]) for item, fact in self.facts.items()})
 
 
 @dataclass(frozen=True)
@@ -108,7 +167,7 @@ class SoftLimit:
             raise ValueError(f"a budget has no end {self.end!r}")
 
 
-Check = ItemTest | Wish | SoftLimit
+Check = ItemTest | Wish | Together | SoftLimit
 
 
 class NotJudged(RuntimeError):
@@ -161,6 +220,9 @@ def met(
             )
             if _within(getattr(budget, check.end).amount.amount, check.end, total):
                 found.add(place)
+        elif isinstance(check, Together):
+            if check.met_by(picks):
+                found.add(place)
         elif all(test(*picks[item]) for item, test in check.tests.items()):
             found.add(place)
     return frozenset(found)
@@ -175,6 +237,7 @@ class _Partial:
     met: int  # the checks met so far, as bits by their places
     subtotals: tuple[int, ...]  # each budget's sum so far, in cents
     chosen: tuple  # the agent's build's options, one per item placed, in the build's order
+    facts: tuple = ()  # each fact read for a wish on items together, by the wish's place and item
 
 
 @dataclass(frozen=True)
@@ -217,14 +280,18 @@ def judge(
             start = _closed(start, slot, 0, budget, soft)
             if start is None:
                 return Judged(tuple(checks), set())
+    together = {place: check for place, check in enumerate(checks) if isinstance(check, Together)}
+    last = {place: max(trip.step_of[n] for n in check.items) for place, check in together.items()}
     kept: list[_Partial] = [_Partial(start, (0,) * len(budgets), ())]
     for step, item in enumerate(trip.order):
         at = trip.steps[step]
         tested = [
             (place, check.tests[item.item])
             for place, check in enumerate(checks)
-            if not isinstance(check, SoftLimit) and item.item in check.tests
+            if not isinstance(check, SoftLimit | Together) and item.item in check.tests
         ]
+        read = [(place, check) for place, check in together.items() if item.item in check.items]
+        whole = [place for place, _ in read if last[place] == step]
         options = []
         for option in trip.options[step]:
             choice = option.choice
@@ -234,7 +301,11 @@ def judge(
             for place, test in tested:
                 if not test(alternative.offered, fare):
                     failed |= 1 << place
-            options.append((option, failed))
+            facts = tuple(
+                ((place, item.item), check.facts[item.item](alternative.offered, fare))
+                for place, check in read
+            )
+            options.append((option, failed, facts))
         covering = [slot for slot, budget in enumerate(budgets) if step in budget.steps]
         closing = [slot for slot in covering if budgets[slot].steps[-1] == step]
         one_sided, two_sided = [], []
@@ -249,7 +320,7 @@ def judge(
         grouped: dict[tuple, list[_Partial]] = {}
         count = 0
         for partial in kept:
-            for option, failed in options:
+            for option, failed, read_now in options:
                 subtotals = list(partial.subtotals)
                 beyond = False
                 for slot in covering:
@@ -263,18 +334,25 @@ def judge(
                 if any(trip._apart(chosen, check) for check in at.checks):
                     continue
                 bits = partial.met & ~failed
+                facts = partial.facts + read_now
+                for place in whole:
+                    found = {n: fact for (of, n), fact in facts if of == place}
+                    if not together[place].holds(found):
+                        bits &= ~(1 << place)
+                if whole:
+                    facts = tuple(each for each in facts if each[0][0] not in whole)
                 for slot in closing:
                     bits = _closed(bits, slot, subtotals[slot], budgets[slot], soft)
                     if bits is None:
                         break
                 if bits is None:
                     continue
-                new = _Partial(bits, tuple(subtotals), chosen)
+                new = _Partial(bits, tuple(subtotals), chosen, facts)
                 days = tuple(
                     chosen[placed].days if journey is None else chosen[placed].days[journey]
                     for placed, journey in at.held
                 )
-                key = days + tuple(subtotals[slot] for slot in two_sided)
+                key = days + tuple(subtotals[slot] for slot in two_sided) + facts
                 rivals = grouped.setdefault(key, [])
                 count += _keep(new, rivals, one_sided)
                 if limits is not None:
@@ -360,16 +438,52 @@ def closest(
     return max((_closeness(measured, found) for found in judged.sets), default=None)
 
 
+def as_approved(checks: Sequence[Check], earlier: Mapping[int, tuple[object, Fare]]) -> list[Check]:
+    """The checks, each in its place, a wish settled for an item whose earlier pick failed it
+    counting as met by the flights or the hotel of that pick."""
+    return [_as_approved(check, earlier) for check in checks]
+
+
+def _as_approved(check: Check, earlier: Mapping[int, tuple[object, Fare]]) -> Check:
+    if isinstance(check, SoftLimit) or not check.settled:
+        return check
+    kept = {n: same_thing(earlier[n]) for n in check.settled}
+    if isinstance(check, Together):
+        if check.settled != check.items or check.met_by(earlier):
+            return check
+
+        def fact(n: int) -> Fact:
+            return lambda offered, fare: (check.facts[n](offered, fare), kept[n](offered, fare))
+
+        def holds(facts: Mapping[int, Hashable]) -> bool:
+            return all(same for _, same in facts.values()) or check.holds(
+                {n: value for n, (value, _) in facts.items()}
+            )
+
+        return replace(check, facts={n: fact(n) for n in check.items}, holds=holds)
+
+    def either(test: FareTest, same: FareTest) -> FareTest:
+        return lambda offered, fare: test(offered, fare) or same(offered, fare)
+
+    tests = {
+        n: either(test, kept[n]) if n in kept and not test(*earlier[n]) else test
+        for n, test in check.tests.items()
+    }
+    return Wish(check.name, tests)
+
+
 def _measured(
     requirements: TripRequirements,
     checks: Sequence[Check],
     earlier: Mapping[int, tuple[object, Fare]],
 ) -> list[tuple[str, Check]]:
     """The checks counted, each beside the field of `Closeness` counting it: those of the
-    wishes, and for each item of the earlier choice still in the trip its thing and its terms."""
+    wishes, as the approval leaves them, and for each item of the earlier choice still in the trip
+    its thing and its terms."""
     kept = sorted({item.item for item in requirements.items} & set(earlier))
+    wishes = [check for check in checks if not isinstance(check, Keep)]
     return [
-        *(("wishes", check) for check in checks if not isinstance(check, Keep)),
+        *(("wishes", check) for check in as_approved(wishes, earlier)),
         *(("things", ItemTest(f"thing {n}", n, same_thing(earlier[n]))) for n in kept),
         *(("terms", ItemTest(f"terms {n}", n, same_terms(earlier[n]))) for n in kept),
     ]

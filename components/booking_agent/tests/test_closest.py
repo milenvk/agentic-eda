@@ -11,6 +11,7 @@ computed here from the listing, is one of those named right by the verdict.
 
 import random
 from collections import Counter
+from dataclasses import replace
 
 import brute_force
 import generated
@@ -25,6 +26,8 @@ from judge import (
     Limits,
     NotJudged,
     SoftLimit,
+    Together,
+    Wish,
     closeness,
     closest,
     same_terms,
@@ -200,6 +203,93 @@ def test_no_valid_combination_has_no_closeness_and_a_build_past_its_limits_is_no
         closest(SMALL, plans, [BUDGET], earlier_of(plans), limits=Limits(partials=0, seconds=60.0))
 
 
+# --- a wish settled by the approval: known then, failed by the pick approved, not raised since
+
+ROOMY = trip_of(*SMALL.items, budgets=[budget(at_most=limit(2000, firm=False))])
+KEPT, SWITCHED = [(1, 0, 0), (2, 0, 0)], [(1, 0, 0), (2, 1, 0)]
+
+
+def quiet(*settled: int) -> ItemTest:
+    """A wish on the hotel, failed by the one approved and met by the Baixa."""
+    in_baixa = lambda offered, fare: offered.hotel == "Baixa"
+    return ItemTest("quiet", 2, in_baixa, "quiet", settled=frozenset(settled))
+
+
+def measures(requirements, checks, plans=None):
+    """The best measure of the small trip, and a reader of one combination's."""
+    plans = plans or small_plans()
+    earlier = earlier_of(plans)
+    best = closest(requirements, plans, checks, earlier)
+    return best, lambda places: closeness(requirements, checks, earlier, picks_of(plans, places))
+
+
+def test_a_settled_wish_does_not_count_against_the_pick_approved():
+    best, of = measures(ROOMY, [quiet(2), BUDGET])
+    assert best == Closeness(2, 2, 2) == of(KEPT)
+    assert of(SWITCHED) == Closeness(2, 1, 2) < best  # the wish met, and a pick replaced unasked
+
+
+def test_a_wish_not_settled_comes_before_the_pick_approved():
+    best, of = measures(ROOMY, [quiet(), BUDGET])
+    assert best == Closeness(2, 1, 2) == of(SWITCHED)
+    assert of(KEPT) == Closeness(1, 2, 2) < best
+
+
+def test_a_settled_wish_still_counts_against_a_replacement_failing_it():
+    plans = small_plans()
+    plans[2] = [plans[2][1], in_hotel(plans[2][1], "Another")]  # the hotel approved is gone
+    best, of = measures(ROOMY, [quiet(2), BUDGET], plans)
+    assert best == Closeness(2, 1, 2) == of([(1, 0, 0), (2, 0, 0)])
+    assert of([(1, 0, 0), (2, 1, 0)]) == Closeness(1, 1, 2) < best
+
+
+def test_a_settled_wish_does_not_count_against_the_hotel_approved_on_other_terms():
+    best, of = measures(ROOMY, [quiet(2), BUDGET])
+    assert of([(1, 0, 0), (2, 0, 1)]) == Closeness(2, 2, 1) < best
+
+
+def test_a_settled_wish_keeps_the_hotel_approved_where_its_rate_alone_is_gone():
+    plans = small_plans()
+    earlier = earlier_of(plans)
+    approved = plans[2][0]
+    plans[2] = [approved.model_copy(update={"fares": approved.fares[1:]}), plans[2][1]]
+    best = closest(ROOMY, plans, [quiet(2), BUDGET], earlier)
+    kept, switched = (picks_of(plans, places) for places in (KEPT, SWITCHED))
+    checks = [quiet(2), BUDGET]
+    assert best == Closeness(2, 2, 1) == closeness(ROOMY, checks, earlier, kept)
+    assert closeness(ROOMY, checks, earlier, switched) == Closeness(2, 1, 2) < best
+
+
+def test_a_soft_limit_passed_by_the_option_approved_counts_against_it_still():
+    # Within 800 either the hotel or the flight is replaced, and the settled wish chooses neither.
+    best, of = measures(SMALL, [quiet(2), BUDGET])
+    assert of(KEPT) == Closeness(1, 2, 2) < best == Closeness(2, 1, 2)
+    assert of(SWITCHED) == best == of([(1, 1, 0), (2, 0, 0)])
+
+
+def test_a_wish_over_two_items_is_settled_for_the_item_whose_pick_failed_it_alone():
+    approved = small_plans()[1][0].offered
+    tests = {1: lambda offered, fare: offered == approved, 2: quiet().test}
+    both = Wish("both", tests, "both", settled=frozenset({1, 2}))
+    best, of = measures(ROOMY, [both])
+    assert best == Closeness(1, 2, 2) == of(KEPT)
+    assert of([(1, 1, 0), (2, 0, 0)]) == Closeness(0, 1, 2)  # the flight met the wish until now
+
+
+def test_a_wish_judged_on_items_together_is_settled_while_all_their_picks_are_kept():
+    def dear(settled):
+        facts = {n: lambda offered, fare: fare.total.amount for n in (1, 2)}
+        return Together(
+            "650 at the most", facts, lambda f: sum(f.values()) <= 650, "x", settled=settled
+        )
+
+    best, of = measures(ROOMY, [dear(frozenset({1, 2}))])
+    assert best == Closeness(1, 2, 2) == of(KEPT)
+    assert of(SWITCHED) == Closeness(0, 1, 2)
+    best, of = measures(ROOMY, [dear(frozenset())])
+    assert best == Closeness(1, 1, 1) == of([(1, 1, 0), (2, 0, 1)]) and of(KEPT).wishes == 0
+
+
 # --- against the listing, on generated trips
 
 
@@ -254,12 +344,16 @@ def test_the_verdict_equals_a_listing_and_holds_the_combination_closest_by_the_o
             asked, offered, before = trip
             return closeness(asked, checks, before, picks_of(offered, each.choices))
 
-        for checks in ([*soft, kept], [wish, *soft, kept]):
+        settled = replace(wish, settled=frozenset({against}))
+        for checks in ([*soft, kept], [wish, *soft, kept], [settled, *soft, kept]):
             best = closest(requirements, plans, checks, earlier)
             assert best == max((measured(checks, each) for each in valid), default=None), seed
         if not valid:
             seen["none valid"] += 1
             continue
+        # The pick refused the wish when approved, so the wish settled chooses nothing.
+        unasked = closest(requirements, plans, [*soft, kept], earlier)
+        assert best == replace(unasked, wishes=unasked.wishes + 1), seed
         within = [each for each in valid if measured(soft, each).wishes == len(soft)]
         if not within:
             seen["a soft limit always passed"] += 1

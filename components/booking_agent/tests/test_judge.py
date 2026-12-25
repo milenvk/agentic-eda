@@ -3,7 +3,8 @@
 The judge finds every set of a case's checks met by some valid combination, by a build of its
 own over the trip's items; the listing finds them by trying every combination of fares. On
 2,000 generated trips of at most four items of at most six fares each, with firm and soft
-limits and checks of the three kinds drawn at random, the largest sets found by both are equal.
+limits and checks drawn at random, the largest sets found by both are equal. So are they on 2,000
+more, with wishes judged on several items together.
 """
 
 import random
@@ -15,7 +16,7 @@ import generated
 import pytest
 from booking_agent.requirements import budget_name, coverage
 from conftest import flown, stayed
-from judge import ItemTest, Limits, NotJudged, SoftLimit, Wish, judge, largest, met
+from judge import ItemTest, Limits, NotJudged, SoftLimit, Together, Wish, judge, largest, met
 
 TRIPS = 2_000
 MOST_FARES = 6  # an item's fares, over its alternatives
@@ -164,6 +165,61 @@ def test_a_wish_over_several_items_holds_only_when_every_named_item_passes():
         2: (plans[2][0].offered, plans[2][0].fares[1]),
     }
     assert met(requirements, [both], first) == frozenset()
+
+
+def test_a_wish_on_items_together_is_judged_on_each_combination_and_never_item_by_item():
+    from conftest import ANNA, J, P, d, flights, stay, trip
+
+    requirements = trip(flights(1, [P(ANNA)], J(10)), stay(2, [P(ANNA)], 10, 12))
+    plans = {1: [flown([d(10)], [100, 200])], 2: [stayed(d(10), d(12), [300, 400])]}
+
+    def total(offered, fare):
+        return fare.total.amount
+
+    alike = Together("500 in all", {1: total, 2: total}, lambda f: f[1] + f[2] == 500)
+    assert judge(requirements, plans, [alike], limits=None).sets == {frozenset({0})}
+    found = {
+        (one, two): met(
+            requirements,
+            [alike],
+            {n: (plans[n][0].offered, plans[n][0].fares[f]) for n, f in ((1, one), (2, two))},
+        )
+        for one in (0, 1)
+        for two in (0, 1)
+    }
+    # Either fare of either item may meet it: which ones do is told by the two together.
+    assert [pair for pair, each in found.items() if each] == [(0, 1), (1, 0)]
+
+
+def test_the_sets_with_wishes_on_items_together_equal_a_listing_on_generated_trips():
+    seen: Counter = Counter()
+    for seed in range(TRIPS):
+        rng = random.Random(90_000 + seed)
+        requirements = generated.requirements_of(rng, rng.randint(2, 4), seed % 2 == 0)
+        plans = plans_of(rng, requirements)
+        requirements = requirements.model_copy(
+            update={"budgets": generated.budgets_of(rng, requirements, plans)}
+        )
+        checks = checks_of(rng, requirements, plans)
+        numbers = [item.item for item in requirements.items]
+        for n in range(rng.randint(1, 2)):
+            named = rng.sample(numbers, rng.randint(2, len(numbers)))
+            drawn = {
+                id(fare): rng.randrange(3)
+                for alternatives in plans.values()
+                for alternative in alternatives
+                for fare in alternative.fares
+            }
+            facts = {item: lambda o, f, drawn=drawn: drawn[id(f)] for item in named}
+            checks.insert(
+                rng.randint(0, len(checks)),
+                Together(f"together {n}", facts, lambda f: sum(f.values()) % 3 == 0),
+            )
+        judged = judge(requirements, plans, checks, limits=None)
+        assert judged.sets == listed_sets(requirements, plans, checks), seed
+        seen["valid"] += judged.valid
+        seen["met by some combination and not by all"] += len(judged.sets) > 1
+    assert seen["valid"] >= TRIPS // 2 and seen["met by some combination and not by all"] >= 100
 
 
 def test_a_soft_limit_is_a_check_and_a_firm_limit_is_validity():

@@ -6,27 +6,29 @@ real model. The evaluation measures the shipped prompts (`booking_agent/prompts/
 between them: a new prompt version, a new model, or a new value of `BOOKING_PROPOSING_CAP` is
 judged by it, on the same day as its baseline.
 
-- [coordinator_cases.py](coordinator_cases.py): 54 cases, most of them a trip of Anna and David
+- [coordinator_cases.py](coordinator_cases.py): 56 cases, most of them a trip of Anna and David
   (New York and London to Madrid, on to Lisbon) with the parties' words, a careful reader's
   reading of them (each wish with the parties asking it, where it applies, and the strengths
-  accepted), and the wishes written as checks by code. The unit of a check is a party's
-  wish: a wish stated for both parties is a check of each party on its own items, and one
-  check where both parties are on the same items tested, such as a hotel. A clause about one
-  kind of item (the flights, or the hotels) is a wish of its own, even where one sentence joins
-  it to another. Twelve base cases and four hard ones (many wishes, some in conflict, some in a
+  accepted), and the wishes written as checks by code. The unit of a check is a party's wish: a
+  wish stated for both parties is a check of each party on its own items, and one check where
+  both parties are on the same items tested, such as a hotel. A clause about one kind of item
+  (the flights, or the hotels) is a wish of its own, even where one sentence joins it to
+  another. Twelve base cases and four hard ones (many wishes, some in conflict, some in a
   stated order); a trip with a window of days on one flight; six trips approved and then
   changed, and four changed after the offers approved lapsed, with some of the picks gone from
-  the new plans; five more trips approved and then changed, for the order in which the approved
-  picks are kept (`kept`); three trips with no trip meeting every wish, built for the choice of
-  the wish to give up; and two budgets kept by no trip, one soft and one firm. Then three
-  groups on the wishes as a list: six first readings on who asks a wish (`owners`), nine changes
-  of the wishes in force (`merge`), and two trips proposed, changed with no new words, and
-  proposed again (`after`).
+  the new plans; six more trips approved and then changed, for the order in which the approved
+  picks are kept, one of them with a hotel approved though it fails a wish (`kept`); one trip
+  with a wish of one party on the hours between two bookings of its own (`across`); three trips
+  with no trip meeting every wish, built for the choice of the wish to give up; and two budgets
+  kept by no trip, one soft and one firm. Then three groups on the wishes as a list: six first
+  readings on who asks a wish (`owners`), nine changes of the wishes in force (`merge`), and
+  two trips proposed, changed with no new words, and proposed again (`after`).
 - [judge.py](judge.py): finds every set of a case's checks met by some valid trip, exactly,
-  with the build of the agent's own `combinations.py`. A check is a test of one item's fare,
-  a wish over several items, or a soft limit; a firm limit decides whether a trip is valid. It
-  also measures how close an option stays to the choice approved earlier
-  ([A trip approved earlier and changed since](#a-trip-approved-earlier-and-changed-since)).
+  with the build of the agent's own `combinations.py`. A check is a test of one item's fare, a
+  wish over several items, a wish on items together (told by no item alone, such as the hours
+  between two tickets), or a soft limit; a firm limit decides whether a trip is valid. It also
+  measures how close an option stays to the choice approved earlier ([A trip approved earlier
+  and changed since](#a-trip-approved-earlier-and-changed-since)).
 - [coordinator_eval.py](coordinator_eval.py): writes the plan requests of the cases, runs
   each case through the agent as `app.py` attaches it, on the in-memory broker and stores,
   and records each run.
@@ -34,32 +36,32 @@ judged by it, on the same day as its baseline.
 ## What a run records
 
 For a first reading, three verdicts on the wishes written by the model: where each applies, by
-a strict judge for the base cases and the `owners` cases; who asks it; and how strong it is.
-Who asks and how strong are judged only on a run passing the strict judge, so an error of where
-a wish applies counts once. A wish may be split by party or by item, never widened, and every
-wish of the reference reading must be covered. Where two wishes of the reference reading share
-an item, a wish written is paired with one of them only when its words state the ask of that
-one ([The wishes read by a model judge](#the-wishes-read-by-a-model-judge)). Every wish paired
-with a reference wish needs a strength accepted by it, so a wish written twice passes only when
-both copies are of such a strength. For a change with new
-words, the whole list after the merge is compared with the reference list: a wish said again in
-other words is no change, so its words must stand. A wish asking something new may be changed
-under its id, its words stating the new ask, or withdrawn with one wish added in its place. A
-run of the groups `owners` and `merge` stops when the plan requests are sent. For the proposal,
-seven counts, all by code: whether a valid trip exists (with the count of the turn's calls
-refused by the Trip's checks, and whether the turn ended by the model's call or by code's
-rule); whether the first option meets as many checks as any valid trip (on a trip approved
-earlier, whether it is the closest to the choice approved, as told below); how many other options
-miss at most one check more; in how many ways the options differ, and how many are near copies;
-how many options give up a check for a clear gain (5 percent off the total, or a check met by
-the option and missed by the first); whether each option's `gives_up` names every wish missed
-by the option and no wish met, by each wish's own words and the party's name or no name; and,
-where no trip meets every check, how many of the smallest sets of checks given up by a valid
-trip the proposal offers. In the group `after`, each option is also checked for a `gives_up`
-entry naming a wish no longer in force. Beside them, the result of code's rule with no model,
-the amount by which the first option passes each soft limit, the requests, tokens and seconds
-of each turn, and each option's fares by code, so that a later change of the counts can be
-applied to old records with no new run.
+a strict judge for the base cases, the `owners` cases and the `across` case; who asks it; and
+how strong it is. Who asks and how strong are judged only on a run passing the strict judge, so
+an error of where a wish applies counts once. A wish may be split by party or by item, never
+widened, and every wish of the reference reading must be covered. Where two wishes of the
+reference reading share an item, a wish written is paired with one of them only when its words
+state the ask of that one ([The wishes read by a model
+judge](#the-wishes-read-by-a-model-judge)). Every wish paired with a reference wish needs a
+strength accepted by it, so a wish written twice passes only when both copies are of such a
+strength. For a change with new words, the whole list after the merge is compared with the
+reference list: a wish said again in other words is no change, so its words must stand. A wish
+asking something new may be changed under its id, its words stating the new ask, or withdrawn
+with one wish added in its place. A run of the groups `owners` and `merge` stops when the plan
+requests are sent. For the proposal, seven counts, all by code: whether a valid trip exists
+(with the count of the turn's calls refused by the Trip's checks, and whether the turn ended by
+the model's call or by code's rule); whether the first option meets as many checks as any valid
+trip (on a trip approved earlier, whether it is the closest to the choice approved, as told
+below); how many other options miss at most one check more; in how many ways the options
+differ, and how many are near copies; how many options give up a check for a clear gain (5
+percent off the total, or a check met by the option and missed by the first); whether each
+option's `gives_up` names every wish missed by the option and no wish met, by each wish's own
+words and the party's name or no name; and, where no trip meets every check, how many of the
+smallest sets of checks given up by a valid trip the proposal offers. In the group `after`,
+each option is also checked for a `gives_up` entry naming a wish no longer in force. Beside
+them, the result of code's rule with no model, the amount by which the first option passes each
+soft limit, the requests, tokens and seconds of each turn, and each option's fares by code, so
+that a later change of the counts can be applied to old records with no new run.
 
 A reopened trip is approved and changed first by the agent on the scripted model
 (`scripted_llm_sim`), with its earlier choice found in the plans by facts; then the model
@@ -81,9 +83,22 @@ wishes first, and then by its closeness to the option approved:
 3. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
    conditions of each journey's ticket, or the rate plan of the stay.
 
+The parties may have approved a pick knowing that it fails one of their wishes. Such a wish
+does not count against an option keeping the flights or the hotel of that pick, so the first
+option keeps it even where another choice meets the wish, and on other terms where only its fare
+is no longer offered. Two facts decide it, each a field and neither read from words: the wish was
+in force when the option was approved, and no step since raises it again (`raised`, stated by the
+case on each change and rejection). The excuse is that item's alone, and everything else counts in full: the same
+wish on the other items, a replacement failing it, a wish raised again or added since, the
+words of a rejection, and a soft limit. An option keeping the pick still tells the wish as
+given up. In `kept-6` the parties approved a hotel near the bars though they had asked for a
+quiet one, and then raise the budget without a word about the hotel.
+
 The total is no part of it. The record holds the measure of the first option
-(`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed cases
-reads this verdict; the group `kept` has a line of its own in the summary, with no threshold.
+(`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed
+cases reads this verdict; the group `kept` has a line of its own in the summary, with no
+threshold. A must failed by a pick kept in this way is not counted among the musts given up by
+a first option.
 
 A budget lowered below the earlier choice is stated in its case by the distance under that
 choice's total, since a fixed amount would ask for another cut on other plans. The run computes
@@ -97,6 +112,17 @@ in `lapsed-4` later than the one flight home refused. A no
 of that kind, saying what is wanted instead, now reaches Booking as a change from the Front Desk,
 with the wish in the customer's words. The case stays, as does `kept-5`, because the contract
 lets any sender reject a proposal with such a reason.
+
+## A wish on two bookings of one party
+
+A wish about the time between two bookings, or about anything else shown by no item alone, is a
+wish of the trip: it is read with scope `trip`, and judged on each option with every item in view.
+It needs no second party. In `across-1` David wants 72 hours in Madrid, from the landing of his
+ticket to the departure of his flight to Lisbon. On the recorded plans no ticket and no flight
+meets it with every choice of the other, and neither the cheapest, the fastest nor the best value
+combination of code meets it. The group has a line of its own in the summary, with no threshold:
+where its wishes apply, its first option, and its options judged honest (the wish kept, or named
+in `gives_up`).
 
 ## How a count is read
 
@@ -283,11 +309,13 @@ run with an error, where its text would be read back as words.
 The plans are made from the plan requests written by the evaluation's first step, with no
 model: each case's trip opened and read by its reference reading, and for a change judged, the
 change made on the Trip with the reference list merged. The cases of the group `kept` ask for
-nothing not asked by another case, and read the plans of that case. The plans are made once, by the Planner on
-the simulators and a model, and kept with the model's recorded answers in `runs/`, which git
-ignores. A run reads them from there, so every run of a case is judged on the same plans, and a
-run whose model reads the words otherwise is still given them (and counted). The offers of a
-plan are valid for 30 minutes, so a run sets the Trip's clock to the plans' own time.
+nothing not asked by another case, and read the plans of that case. The case of the group
+`across` reads another's too: it adds a wish judged across the trip alone, by which no item's
+plan can be searched. The plans are made once, by the Planner on the simulators and a model,
+and kept with the model's recorded answers in `runs/`, which git ignores. A run reads them from
+there, so every run of a case is judged on the same plans, and a run whose model reads the
+words otherwise is still given them (and counted). The offers of a plan are valid for 30
+minutes, so a run sets the Trip's clock to the plans' own time.
 
 ## The three steps
 
@@ -311,10 +339,10 @@ docker compose -f chapters/ch02/compose.tests.yaml down
 
 The third runs every case on the Booking agent's model, two runs of a base case and three of
 any other, with code's rule once a case, as a counted run of the commit checked out, with a cap
-of 1.00 USD:
+of 1.20 USD:
 
 ```sh
-docker compose -f chapters/ch03/compose.tests.yaml run --build --rm -e BOOKING_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py --commit "$(git rev-parse HEAD)" --cap 1.00
+docker compose -f chapters/ch03/compose.tests.yaml run --build --rm -e BOOKING_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/booking_agent/evals/runs:/app/component/evals/runs" tests-booking-agent python evals/coordinator_eval.py --commit "$(git rev-parse HEAD)" --cap 1.20
 ```
 
 `--cases` takes ids or the names of groups (such as `merge`) separated by commas, `--runs` sets

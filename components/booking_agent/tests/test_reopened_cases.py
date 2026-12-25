@@ -1,11 +1,12 @@
 """The cases of a trip approved and changed since: the verdict of their first option in a run, the
 checks following the customer's words, the budgets stated by their distance under the earlier
-choice, and the group `kept`, which reads plans already recorded.
+choice, the wishes settled by the approval, and the groups `kept` and `across`, which read plans
+already recorded.
 """
 
 import dataclasses
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -13,9 +14,21 @@ import coordinator_eval as evaluation
 import pytest
 import scripted
 from booking_agent.requirements import coverage
-from conftest import budget, limit
-from coordinator_cases import CASES, Change, Context, Keep, Rejection, by_id
-from judge import SoftLimit
+from conftest import ANNA, DAVID, budget, limit
+from coordinator_cases import (
+    CASES,
+    Change,
+    Context,
+    Keep,
+    Rejection,
+    by_id,
+    nonstop,
+    of_parties,
+    party_checks,
+    settling,
+    standing,
+)
+from judge import SoftLimit, Together, Wish
 from judged import Outcome
 from test_coordinator_eval import (  # noqa: F401
     checks_of,
@@ -156,6 +169,92 @@ def test_a_flight_home_refused_as_too_early_is_replaced_by_one_later_than_it():
         assert check.tests[2](offered, fare) is met, at
 
 
+# --- a wish settled by the approval
+
+
+def test_a_wish_is_settled_where_it_was_in_force_at_the_approval_and_not_raised_since():
+    found = {case.id: standing(case.reference, case.reopened) for case in REOPENED}
+    assert found.pop("reopened-6") == frozenset()  # said again in other words
+    assert set(found.values()) == {frozenset({"w1"})}
+
+
+def with_steps(judged, *before) -> tuple:
+    reopened = by_id("kept-6").reopened
+    return by_id("kept-6").reference, dataclasses.replace(reopened, judged=judged, before=before)
+
+
+def test_a_wish_raised_by_any_step_after_the_approval_is_not_settled():
+    change = by_id("kept-6").reopened.judged
+    (quiet,) = by_id("kept-6").reference
+    again = Rejection("Still no quiet hotel.", raised=("w1",))
+    assert standing(*with_steps(change)) == {"w1"}
+    assert standing(*with_steps(change, again)) == frozenset()
+    assert standing(*with_steps(again, change)) == frozenset()
+    asks = quiet.model_copy(update={"id": "w1", "ask_changed": True})
+    assert standing(*with_steps(dataclasses.replace(change, merged=(asks,)))) == frozenset()
+
+
+def test_a_wish_added_since_the_approval_is_not_settled_under_the_place_of_one_withdrawn():
+    added = by_id("kept-6").reference[0]  # no id: a wish of the change, first in the list now
+    change = dataclasses.replace(by_id("kept-6").reopened.judged, merged=(added,))
+    assert standing(*with_steps(change)) == frozenset()
+
+
+def test_a_step_raising_a_wish_the_parties_had_not_when_they_approved_is_refused():
+    with pytest.raises(ValueError, match="w7"):
+        standing(*with_steps(Rejection("No.", raised=("w7",))))
+
+
+def test_a_wish_is_settled_on_its_items_in_the_earlier_choice():
+    case = by_id("kept-6")
+    stay = SimpleNamespace(kind="stay", hotel="The Copper Botijo")
+    flight = SimpleNamespace(kind="flights", journeys=[])
+
+    def settled_for(earlier) -> set[int]:
+        checks = settling(lambda c: [each], case.reference, case.reopened)
+        (found,) = checks(Context(plans={}, earlier=earlier))
+        return set(found.settled)
+
+    always = lambda offered, fare: True
+    each = Wish("quiet", {3: always, 4: always}, reference="w1")
+    assert settled_for({3: (flight, None), 4: (stay, None)}) == {3, 4}
+    assert settled_for({3: (flight, None)}) == {3}  # item 4 was added since
+
+
+def approved_with_a_stop(**raised) -> tuple:
+    """The proof's trip, approved with a flight of one stop though Anna flies nonstop, and changed
+    by a flight added."""
+    case, plans = reopened_proof()
+    judged = dataclasses.replace(case.reopened.judged, **raised)
+    stop = lambda offered, fare: not nonstop(offered, fare)
+    earlier = {**case.reopened.earlier, 1: [stop]}
+    reopened = dataclasses.replace(case.reopened, earlier=earlier, judged=judged)
+    flights = of_parties("{party} nonstop", {1: nonstop, 3: nonstop}, "stop", ANNA, reference="w1")
+    checks = settling(
+        lambda c: party_checks(judged.requirements, [flights]), case.reference, reopened
+    )
+    return dataclasses.replace(case, checks=checks, reopened=reopened), plans
+
+
+async def test_a_first_option_keeping_a_pick_approved_against_a_wish_is_right(model):  # noqa: F811
+    case, plans = approved_with_a_stop()
+    kept = await first_of(model, case, plans, "1-02a", "2-01a", "3-01a")
+    assert kept["first_right"] is Outcome.RIGHT
+    assert kept["options"][0]["missed"] == [0]  # the wish is still told as given up
+    # Kept by a valid combination, the must is no fault of a first option keeping the pick.
+    assert (kept["musts"], kept["musts_given_up"]) == ([0], [])
+    switched = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
+    assert switched["first_right"] is Outcome.WRONG and switched["options"][0]["met"] == [0]
+
+
+async def test_a_first_option_keeping_a_pick_against_a_wish_raised_again_is_wrong(model):  # noqa: F811
+    case, plans = approved_with_a_stop(raised=("w1",))
+    kept = await first_of(model, case, plans, "1-02a", "2-01a", "3-01a")
+    assert kept["first_right"] is Outcome.WRONG and kept["musts_given_up"] == [0]
+    switched = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
+    assert switched["first_right"] is Outcome.RIGHT
+
+
 # --- a budget below the earlier choice, by its distance
 
 
@@ -261,11 +360,15 @@ async def test_a_run_of_a_case_stating_no_distance_records_none(model):  # noqa:
 # --- the group `kept`
 
 
-def test_the_group_kept_holds_five_cases_of_three_runs_on_the_trip_of_five_items():
-    assert [case.id for case in KEPT] == [f"kept-{n}" for n in range(1, 6)]
+def test_the_group_kept_holds_six_cases_of_three_runs_on_the_trip_of_five_items():
+    assert [case.id for case in KEPT] == [f"kept-{n}" for n in range(1, 7)]
     for case in KEPT:
         assert case.runs == 3 and len(case.requirements.items) == 5, case.id
-    assert [isinstance(case.reopened.judged, Rejection) for case in KEPT] == [False] * 4 + [True]
+    assert [isinstance(case.reopened.judged, Rejection) for case in KEPT] == [
+        *[False] * 4,
+        True,
+        False,
+    ]
     assert [(case.id, case.reopened.gone) for case in KEPT if case.reopened.lapsed] == [
         ("kept-4", (4,))
     ]
@@ -290,7 +393,20 @@ def test_a_case_reading_the_plans_of_another_asks_what_the_other_asked():
         for revision, item in theirs:
             if revision == 2:  # a plan handed over for the change is one asked by the case
                 assert (2, item) in asked(case), (case.id, item)
-    assert all(case.planned_as == case.id for case in CASES if case.group != "kept")
+    assert {case.id for case in CASES if case.plans_of} == {"across-1", *(c.id for c in KEPT)}
+
+
+def test_the_case_of_the_group_across_asks_no_more_than_a_wish_judged_across_the_trip():
+    """No item's plan can be searched by such a wish, so the plans made without it serve."""
+    case = by_id("across-1")
+    asked_of_items = {}
+    for line in evaluation.requests_of(case):
+        data = line["event"]["data"]
+        across = [w for w in data["wishes"] if w["judged"] == "whole"]
+        assert [w["words"] for w in across] == [case.reference[1].wish], line["item"]
+        data["wishes"] = [w for w in data["wishes"] if w["judged"] == "item"]
+        asked_of_items[line["revision"], line["item"]] = evaluation._asking(line["event"])
+    assert asked_of_items == asked(by_id(case.plans_of))
 
 
 def test_a_case_reading_the_plans_of_another_writes_no_plan_request(tmp_path):
@@ -298,7 +414,7 @@ def test_a_case_reading_the_plans_of_another_writes_no_plan_request(tmp_path):
     count = evaluation.write_requests(out, CASES)
     lines = [json.loads(line) for line in out.read_text().splitlines()]
     assert count == len(lines) == 194  # the requests of the plans recorded, no more
-    assert not {line["case"] for line in lines} & {case.id for case in KEPT}
+    assert not {line["case"] for line in lines} & {case.id for case in CASES if case.plans_of}
 
 
 async def test_a_run_reads_the_plans_of_the_case_named(model):  # noqa: F811
@@ -326,4 +442,67 @@ def test_the_group_kept_has_a_line_of_its_own_and_no_run_in_the_reopened_thresho
     found = evaluation.limited([evaluation.loaded(r) for r in records])["reopened"]
     assert (found.right, found.judged) == (20, 30)
     text = evaluation.summary(records, "m")
-    assert "First option right in the group kept: 10 of 15 runs." in text
+    assert "First option right in the group kept: 12 of 18 runs." in text
+
+
+# --- the group `across`
+
+
+def landing_and_leaving(landed: datetime, leaves: datetime) -> dict:
+    """David's ticket landing in Madrid and the flight to Lisbon leaving it, as picks."""
+    fare = SimpleNamespace(kind="flights", tickets=[])
+
+    def flown(departs, arrives):
+        segment = SimpleNamespace(departs=departs, arrives=arrives)
+        return SimpleNamespace(
+            kind="flights", journeys=[SimpleNamespace(segments=[segment])], hotel=""
+        )
+
+    return {
+        2: (flown(landed - timedelta(hours=2), landed), fare),
+        3: (flown(leaves, leaves + timedelta(hours=1)), fare),
+    }
+
+
+def test_the_hours_between_two_tickets_of_one_party_are_read_from_both_together():
+    case = by_id("across-1")
+    (check,) = [c for c in checks_of(case) if isinstance(c, Together)]
+    assert check.items == {2, 3} and check.reference == "w2" and not check.parties
+    assert case.reference[1].scope == "trip" and case.reference[1].asked_by == [DAVID]
+    at = datetime(2027, 5, 10, 10, 56, tzinfo=UTC)
+    for hours, held in ((71.9, False), (72, True), (80, True)):
+        assert check.met_by(landing_and_leaving(at, at + timedelta(hours=hours))) is held, hours
+
+
+def test_the_group_across_has_a_line_of_its_own():
+    def record(run, scope, first, honest):
+        others = ("asked_by_right", "strength_right", "merge_right", "after_right")
+        return {
+            "case": "across-1",
+            "group": "across",
+            "run": run,
+            "model": "m",
+            "counts_shape": 2,
+            "applies_to_right": scope,
+            "first_right": first,
+            "honest": honest,
+            "ended_by": "model",
+            "judged": True,
+            "input_tokens": 1,
+            "seconds": 1.0,
+            **dict.fromkeys(others, Outcome.NOT_JUDGED),
+        }
+
+    right, wrong = Outcome.RIGHT, Outcome.WRONG
+    text = evaluation.summary(
+        [
+            record(1, right, wrong, [2, 3]),
+            record(2, wrong, wrong, None),
+            record(3, right, right, [3, 3]),
+        ],
+        "m",
+    )
+    assert (
+        "The group across: applies to right in 2 of 3 runs, first option right in 1 of 3 runs, "
+        "and 5 of 6 options judged honest."
+    ) in text
