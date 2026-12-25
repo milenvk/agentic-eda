@@ -1,9 +1,9 @@
 """The guards of the first node: an item the Planner does not search, and the reason.
 
 A journey's window of more than WIDEST days either way, a stay's range at either end of more
-than seven days (WIDEST either way of a day), flights of more than MOST_JOURNEYS_SEARCHED
-journeys, or flights needing more than MOST_SEARCHES searches of the airline, is searched on no
-day, and its plan has no alternative.
+than seven days (WIDEST either way of a day), or flights of more than MOST_JOURNEYS_SEARCHED
+journeys, is searched on no day, and its plan has no alternative. An item within these bounds is
+searched within a budget (`search_plan.py`), never refused for the number of its searches.
 """
 
 from travel_agency.events.planning import FlightsWanted, PlanRequested, StayWanted
@@ -16,7 +16,7 @@ WIDEST = 3  # the most days either way of a day asked for, in a window searched 
 def not_searched(request: PlanRequested) -> str | None:
     """Why the Planner does not search the item, or None."""
     wanted = request.wanted
-    return too_wide(wanted) or too_many_journeys(wanted) or too_many_searches(request)
+    return too_wide(wanted) or too_many_journeys(wanted)
 
 
 def too_wide(wanted: FlightsWanted | StayWanted) -> str | None:
@@ -54,22 +54,4 @@ def too_many_journeys(wanted: FlightsWanted | StayWanted) -> str | None:
     return (
         f"The Planner does not plan more than {most} journeys in one item: "
         f"this item has {len(wanted.journeys)}."
-    )
-
-
-def too_many_searches(request: PlanRequested) -> str | None:
-    """Why the flights need more searches of the airline than MOST_SEARCHES, or None.
-
-    The searches are counted before any is made, and the count stops once above the most."""
-    wanted = request.wanted
-    if wanted.kind != "flights" or flights.searches(request) <= flights.MOST_SEARCHES:
-        return None
-    # Four journeys or more: within windows of WIDEST days either way, three need 511 at most.
-    routes = [f"{j.origin} to {j.destination}" for j in wanted.journeys]
-    listed = f"{', '.join(routes[:-1])}, and {routes[-1]}"
-    return (
-        f"The Planner does not search more than {flights.MOST_SEARCHES} times for one item: "
-        f"the journeys {listed} need more than {flights.MOST_SEARCHES} searches of the airline, "
-        "one for each journey and for each group of journeys sold as one ticket, "
-        "on each day or combination of days of their windows."
     )

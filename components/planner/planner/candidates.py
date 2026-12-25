@@ -29,6 +29,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import NamedTuple
 
 from travel_agency.events.planning import MOST_JOURNEYS
 
@@ -46,6 +47,17 @@ SHARE_STEPS = 20  # the halvings of the search for the share of offers kept unde
 # the fewest minutes from a journey's landing to the next journey's departure
 SHORTEST_STOPOVER = 180
 STOPOVER = timedelta(minutes=SHORTEST_STOPOVER)
+
+
+class Times(NamedTuple):
+    """The takeoff and the landing of one journey."""
+
+    departs: datetime
+    arrives: datetime
+
+
+# Per group, the times of its offers on every journey, each with how many offers have them
+Timed = dict[Group, list[tuple[tuple[Times, ...], int]]]
 
 
 @dataclass(frozen=True, eq=False, slots=True)
@@ -230,44 +242,62 @@ def cheaper(candidates: list[Candidate], by_tickets: bool = False) -> Built:
     return Built(list(kept.values()), checked)
 
 
-def count(split: Split, offers: Offers) -> int:
-    """The candidates of one split lining up, counted without building them.
+def timed(offers: Offers) -> Timed:
+    """The offers as the count reads them: each group's offers lining up within themselves, by
+    their first takeoff, those of the same times on every journey together with their number."""
+    return {
+        group: list(
+            Counter(
+                tuple(Times(leg.departs, leg.arrives) for leg in legs)
+                for legs in _layer(offers, group)
+            ).items()
+        )
+        for group in offers
+    }
 
-    The journeys are taken in travel order. A state is the offers chosen for the groups still
-    open (with a journey taken and one to come) and the landing of the journey last taken;
-    the states of one landing and no group open are counted together. A journey lines up
-    SHORTEST_STOPOVER minutes or more after the landing before it.
+
+def count(split: Split, offers: Timed, most: int | None = None) -> int:
+    """The candidates of one split lining up, counted without building them. With `most`, the
+    count stops once above it, and the number returned is above `most` and no longer exact.
+
+    The journeys are taken in travel order, each departing SHORTEST_STOPOVER minutes or more
+    after the landing before it. The ways to fly the journeys left depend only on the
+    journeys left of the tickets already bought and on the first departure open to the next
+    ticket, so they are counted once for each pair of the two. A way begun has at least one
+    candidate for each way to finish it, so a count of the ways to finish above `most` puts the
+    whole count above it.
     """
-    layers = [_layer(offers, group) for group in split]
+    layers = [offers.get(group, []) for group in split]
     if not all(layers):
         return 0
-    departures = [[legs[0].departs for legs in layer] for layer in layers]
-    owner = {k: (g, at) for g, group in enumerate(split) for at, k in enumerate(group)}
-    # (each open group with its offer, the last landing): candidates
-    states: Counter = Counter({((), None): 1})
-    for k in range(len(owner)):
-        g, at = owner[k]
-        closes = at == len(split[g]) - 1
-        grown: Counter = Counter()
-        for (chosen, landed), ways in states.items():
-            if at == 0:  # the group's offer is chosen at its first journey
-                start = (
-                    0 if landed is None else bisect.bisect_left(departures[g], landed + STOPOVER)
-                )
-                for n in range(start, len(layers[g])):
-                    opened = chosen if closes else tuple(sorted((*chosen, (g, n))))
-                    grown[(opened, layers[g][n][0].arrives)] += ways
-            else:
-                n = dict(chosen)[g]
-                leg = layers[g][n][at]
-                if leg.departs < landed + STOPOVER:
-                    continue
-                left = tuple(c for c in chosen if c[0] != g) if closes else chosen
-                grown[(left, leg.arrives)] += ways
-        states = grown
-        if not states:
-            return 0
-    return sum(states.values())
+    departures = [[times[0].departs for times, _ in layer] for layer in layers]
+    owner = {k: g for g, group in enumerate(split) for k in group}
+    counted: dict[tuple, int] = {}
+
+    def ways(k: int, ready: datetime, bought: tuple[tuple[Times, ...], ...]) -> int:
+        """The ways to fly journey `k` and those after it, departing from `ready` on; `bought`,
+        for each group, the times of the journeys left on its ticket."""
+        if k == len(owner):
+            return 1
+        g = owner[k]
+        if bought[g]:
+            (departs, arrives), *left = bought[g]
+            if departs < ready:
+                return 0
+            return ways(k + 1, arrives + STOPOVER, (*bought[:g], tuple(left), *bought[g + 1 :]))
+        start = bisect.bisect_left(departures[g], ready)
+        if (k, start, bought) not in counted:
+            found = 0
+            for n in range(start, len(layers[g])):
+                (first, *left), alike = layers[g][n]
+                after = (*bought[:g], tuple(left), *bought[g + 1 :])
+                found += alike * ways(k + 1, first.arrives + STOPOVER, after)
+                if most is not None and found > most:
+                    return found
+            counted[k, start, bought] = found
+        return counted[k, start, bought]
+
+    return ways(0, departures[owner[0]][0], ((),) * len(split))
 
 
 def bound(splits: list[Split], offers: Offers, best_first: BestFirst) -> Bounded:
@@ -277,10 +307,17 @@ def bound(splits: list[Split], offers: Offers, best_first: BestFirst) -> Bounded
     group of several journeys, the same way. Only the groups of a split of several groups are
     reduced: a split of one group makes one candidate for each offer."""
 
-    def made(some: Offers) -> int:
-        return sum(count(split, some) for split in splits)
+    def fits(some: Timed) -> bool:
+        """Whether every split together makes no more than the most, counted no further."""
+        made = 0
+        for split in splits:
+            made += count(split, some, MOST_CANDIDATES - made)
+            if made > MOST_CANDIDATES:
+                return False
+        return True
 
-    before = made(offers)
+    every = timed(offers)
+    before = sum(count(split, every) for split in splits)
     if before <= MOST_CANDIDATES:
         return Bounded(offers, None)
     reducible = groups([split for split in splits if len(split) > 1])
@@ -288,26 +325,25 @@ def bound(splits: list[Split], offers: Offers, best_first: BestFirst) -> Bounded
     one_way = [group for group in reducible if len(group) == 1]
     several = [group for group in reducible if len(group) > 1]
 
-    def kept(base: Offers, among: list[Group], share: float) -> Offers:
-        return {
-            **base,
-            **{g: ordered[g][: max(1, math.ceil(share * len(ordered[g])))] for g in among},
-        }
+    def best(among: list[Group], share: float) -> Offers:
+        return {g: ordered[g][: max(1, math.ceil(share * len(ordered[g])))] for g in among}
 
-    def as_many_as_fit(base: Offers, among: list[Group]) -> Offers:
+    def as_many_as_fit(among: list[Group], others: Timed) -> Offers:
         low, high = 0.0, 1.0  # the share kept: `low` fits, `high` does not
         for _ in range(SHARE_STEPS):
             middle = (low + high) / 2
-            if made(kept(base, among, middle)) <= MOST_CANDIDATES:
+            if fits({**others, **timed(best(among, middle))}):
                 low = middle
             else:
                 high = middle
-        return kept(base, among, low)
+        return best(among, low)
 
-    fewest = kept(offers, one_way, 0.0)
-    if made(fewest) <= MOST_CANDIDATES:
-        return Bounded(as_many_as_fit(offers, one_way), before)
-    return Bounded(as_many_as_fit(fewest, several), before, groups_reduced=True)
+    fewest = best(one_way, 0.0)
+    with_fewest = {**every, **timed(fewest)}
+    if fits(with_fewest):
+        return Bounded({**offers, **as_many_as_fit(one_way, every)}, before)
+    kept = {**offers, **fewest, **as_many_as_fit(several, with_fewest)}
+    return Bounded(kept, before, groups_reduced=True)
 
 
 def _combinations(split: Split, offers: Offers):

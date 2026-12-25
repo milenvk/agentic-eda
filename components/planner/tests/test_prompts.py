@@ -23,6 +23,9 @@ VARIABLES = {
     "fares": "",
     "schema": "",
     "wishes": "nonstop only",
+    "cut_short": "",
+    "whole_search": True,
+    "part_search": False,
 }
 ANSWER = (
     '{"hard": [{"level": "offer", "journey": null, "field": "stops", "op": "==", '
@@ -49,7 +52,10 @@ RANK_VARIABLES = (
     "own_order",
     "compared",
     "lines",
+    "cut_short",
 )
+# The ranking's variables, every word empty, on a search made whole
+RANKING = {name: "" for name in RANK_VARIABLES} | {"whole_search": True, "part_search": False}
 
 
 def slots(name: str) -> set[str]:
@@ -59,10 +65,11 @@ def slots(name: str) -> set[str]:
 
 
 def test_the_two_translations_hold_these_slots_and_no_other():
-    common = {"vocabulary", "currency", "item", "schema", "wishes"}
+    common = {"vocabulary", "currency", "item", "schema", "wishes", "cut_short"}
     assert slots("translate_flights") == common | {"fares"}
     assert slots("translate_stays") == common | {"rate_plans"}
-    assert set(VARIABLES) == slots("translate_flights")  # the list rendered by these tests
+    # the list rendered by these tests, with the two booleans, each a mark's
+    assert set(VARIABLES) == slots("translate_flights") | {"whole_search", "part_search"}
 
 
 def written(monkeypatch, text: str) -> None:
@@ -84,9 +91,38 @@ def test_the_blank_lines_around_a_paragraph_left_out_become_one_and_a_value_is_k
     assert render("any", a="", b="one\n\n\n{two}") == "First.\n\nLast:\none\n\n\n{two}\n"
 
 
+def test_a_marked_line_is_rendered_without_its_mark_only_where_its_boolean_is_true(monkeypatch):
+    written(monkeypatch, "First.\n\n[?whole] All of {n}.\n{part}\n\nLast.\n")
+
+    assert render("any", n=3, part="", whole=True) == "First.\n\nAll of 3.\n\nLast.\n"
+    assert render("any", n=3, part="Two.", whole=False) == "First.\n\nTwo.\n\nLast.\n"
+    assert render("any", n=3, part="", whole=False) == "First.\n\nLast.\n"
+
+
+def test_a_mark_naming_no_boolean_of_the_request_is_refused(monkeypatch):
+    written(monkeypatch, "[?whole] All of {n}.\n")
+
+    for whole in ({}, {"whole": "yes"}, {"whole": ""}, {"whole": None}):
+        with pytest.raises(ValueError, match="any marks a line by whole, which is no boolean"):
+            render("any", n=3, **whole)
+    written(monkeypatch, "[?whole All of {n}.\n")
+    with pytest.raises(ValueError, match="any opens a line with a mark not closed"):
+        render("any", n=3, whole=True)
+
+
+def test_a_boolean_may_mark_no_line_and_is_never_a_word_of_the_text(monkeypatch):
+    """A file chooses which of its lines depend on a fact, and may choose none."""
+    written(monkeypatch, "All of {n}.\n")
+    assert render("any", n=3, whole=False) == "All of 3.\n"
+    written(monkeypatch, "All of {whole}.\n")
+    with pytest.raises(ValueError, match="any writes whole as a word, and it is a boolean"):
+        render("any", whole=False)
+
+
 def test_a_variable_missing_from_the_caller_or_from_the_file_is_refused():
     with pytest.raises(KeyError):
-        render("translate_flights")  # a variable missing from the caller never renders empty
+        # a variable missing from the caller never renders empty
+        render("translate_flights", whole_search=True)
     with pytest.raises(KeyError, match="wishes"):
         render("translate_flights", **{k: v for k, v in VARIABLES.items() if k != "wishes"})
     with pytest.raises(ValueError, match="written nowhere in translate_flights: rooms"):
@@ -152,7 +188,7 @@ async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unles
 ):
     await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("LLM_TEMPERATURE", "0.2")
-    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
+    await ask("rank_flights", Ranking, **RANKING)
 
     first, second = calls
     assert first["model"] == "anthropic/claude-haiku-5-5"  # LLM_MODEL, with no PLANNER_MODEL set
@@ -167,7 +203,7 @@ async def test_a_call_carries_the_planners_own_settings_and_no_temperature_unles
 async def test_a_call_sends_a_reasoning_effort_only_when_one_is_set(calls, monkeypatch):
     await ask("translate_flights", Translation, **VARIABLES)
     monkeypatch.setenv("LLM_REASONING_EFFORT", "none")  # a local model on Ollama: no reasoning
-    await ask("rank_flights", Ranking, **{name: "" for name in RANK_VARIABLES})
+    await ask("rank_flights", Ranking, **RANKING)
 
     unset, set_ = calls
     assert "reasoning_effort" not in unset  # the model's own default
@@ -352,6 +388,7 @@ def test_a_ranking_is_told_the_one_way_its_lines_are_listed(name):
     in_order = [line for line in lines if "{own_order}" in line or "{compared}" in line]
     assert by_day and in_order and not set(by_day) & set(in_order)
     others = {slot: "x" for slot in slots(name) - {"listed_by", "own_order", "compared"}}
+    others |= {"whole_search": True, "part_search": False}
     day = {"listed_by": "day", "own_order": "", "compared": ""}
     order = {"listed_by": "", "own_order": "by total, lower first", "compared": "total"}
 

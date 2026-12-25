@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from travel_agency.events.planning import PlanProposed, PlanRequested
 
+from .search_plan import LeftOut
 from .suppliers import FlightOffer, HotelOffer
 from .wishes import Translation
 
@@ -48,7 +49,7 @@ class Shortlist(BaseModel):
     """The values passed by code from its steps to the rank node."""
 
     rows: list[ShownRow]  # as listed to the ranking
-    request: dict[str, str | int]  # the ranking request's values
+    request: dict[str, str | int | bool]  # the ranking request's values
     # the rows shown, in code's order, each with its code; then the rows added for variety,
     # with none
     after: list[tuple[str | None, list[Bought]]]
@@ -78,4 +79,18 @@ class PlannerState(BaseModel, extra="forbid"):
     shortlist: Shortlist | None = None
     # the flights specialist: every offer found, by group of journeys
     offers: list[GroupOffers] = []
+    # the flights specialist: how far a search cut short went; None where it was whole
+    left_out: LeftOut | None = None
     stays: list[HotelOffer] = []  # the stays specialist: every offer found over the range
+
+    @property
+    def search_told(self) -> dict[str, str | bool]:
+        """What both prompts are told of the search: whether it was whole or made in part, each
+        the mark of the lines true only then, and where it was cut short, the most days moved
+        with every ticket of several journeys searched for."""
+        left_out = self.left_out
+        return {
+            "whole_search": left_out is None,
+            "part_search": left_out is not None,
+            "cut_short": "" if left_out is None else str(left_out.days_moved_covered),
+        }

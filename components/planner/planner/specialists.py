@@ -36,7 +36,7 @@ class Specialist:
 
 
 def _flights_funnel(state: PlannerState, limit: int) -> Funnel:
-    return flights_funnel(state.request, state.offers, state.translation, limit)
+    return flights_funnel(state.request, state.offers, state.translation, limit, state.left_out)
 
 
 def _every_flight_offer(state: PlannerState) -> list:

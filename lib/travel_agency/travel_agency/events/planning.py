@@ -492,7 +492,7 @@ class PlanProposed(EventContract):
     )
     note: str | None = Field(
         default=None,
-        description="A must of the wishes that could not be met, or any other fact of note "
+        description="A must of the wishes met by no choice found, or any other fact of note "
         "about the plan. Null when there is nothing to say.",
     )
 

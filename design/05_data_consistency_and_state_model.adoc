@@ -2410,11 +2410,10 @@ Customer under the Version Check). Two more are accepted because they need
 several hundred journeys to matter: `booking.ProposalReady` holds up to ten whole itineraries
 and is not trimmed to the broker's record size, as a plan is; and the requests of the model
 turns grow with the journeys of a flights item (booking's item holds at most five,
-`MOST_JOURNEYS`). One more is accepted: a flights item within the contract and past the
-Planner's search bound, more than 600 searches counted over its journeys and their windows
-together, is answered with a plan of no alternative and its reason, and the Booking agent asks
-the customer with the cause `nothing found` (`01_system_overview.adoc`, LLM agents, the Planner
-agent).
+`MOST_JOURNEYS`). One more is accepted: where a flights item needs more searches than the
+Planner's budget, 600 searches counted over its journeys and their windows together, a ticket of
+several journeys on days far from the days asked for is not found, and the plan's note says how
+far the search went (`01_system_overview.adoc`, LLM agents, the Planner agent).
 
 == Summary
 

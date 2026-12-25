@@ -8,17 +8,18 @@ every way of flying the journeys built from every offer of the window (one ticke
 covering every journey once, by every way of dividing the journeys into tickets, each journey
 departing three hours or more after the one before it lands, with no filter and no price
 check), or every stay of every pair of dates. The ways of flying are the evaluation's own:
-its own searches through the airline's client, its own product over the ways of dividing the
-journeys, its own lining-up test, and its own reading of days and times from the segments,
-sharing no code with the Planner's candidates, so that the judges are an oracle of their own.
+its own searches through the airline's client (every group of journeys on every combination of
+its days, with no budget), its own product over the ways of dividing the journeys, its own
+lining-up test, and its own reading of days and times from the segments, sharing no code with the
+Planner's search or its candidates, so that the judges are an oracle of their own.
 A case with no right answer, or with more than `most_right` of them, is rejected at the start.
 
 Each run plans the item with the Planner's own graph, as the Planner runs it, against both
 simulators, and records: the place of the first right answer in the plan, as its alternative
 and its fare (first: the first fare of the first alternative; in the first ten, and in the
 plan at all: any fare of those alternatives); where a right answer was lost when it is not
-first (the plan holding no alternative, with the plan's reason in a field of its own, the
-hard filter, the price check, the cut, the ranking's answer unusable, or the ranking's order);
+first (the plan holding no alternative, with the plan's reason in a field of its own, the search,
+the hard filter, the price check, the cut, the ranking's answer unusable, or the ranking's order);
 the predicates and order keys dropped as invalid; the model calls, each call's input and
 output tokens where its usage was read, and the seconds. Each run's record is written as
 one JSON line as soon as it is made, so a stopped evaluation is continued by running it again:
@@ -49,6 +50,15 @@ marked as broken, or a choice breaking a must standing nowhere. Each record hold
 (`plan_right`: true, false, or null for a case asking nothing of the plan), read from the
 plan's alternatives, their fares and their marks, never from the model's words. No threshold
 reads the set, so a counted run of it says so and exits 0.
+
+The flexible cases (`planner_cases.FLEXIBLE`), chosen by `--set flexible` alone, are flights of
+three journeys or more, each with a window. Two of the three need more searches than the budget
+of the Planner's search (`planner/search_plan.py`), and their own right answers are bought on days
+within it. So they measure a plan made on a search cut short, by a model told so, and never what
+the budget leaves out; the third, searched whole, is their control. No threshold reads this set
+either. The case `planner_cases.RESIDUE` is in no set: its
+right answer is bought on days past the budget, and Chapter 2's gate checks that the Planner loses
+it at the search and says so in the plan's note.
 
 Every record names its kind of run: the commit measured (`--commit`), or that it is a
 development run (`--development`), never counted; a dry run names neither. It also names the
@@ -87,6 +97,7 @@ HOTEL_INVENTORY_URL:
     python evals/planner_eval.py --dry-run
     python evals/planner_eval.py --dry-run --set gems
     python evals/planner_eval.py --dry-run --set labelled
+    python evals/planner_eval.py --dry-run --set flexible
     python evals/planner_eval.py --prices
 
 A count is comparable only with another count from the same day, on the same build: a
@@ -106,7 +117,7 @@ import sys
 import time
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -123,9 +134,11 @@ from planner.suppliers import FlightOffer, HotelOffer
 from planner.wishes import Translation
 from planner_cases import (
     CASES,
+    FLEXIBLE,
     GEMS,
     ITEMS,
     LABELLED,
+    RESIDUE,
     Case,
     Flown,
     Item,
@@ -154,10 +167,17 @@ PROMPTS = {
 # the least time from a journey's landing to the next journey's departure
 STOPOVER = timedelta(hours=3)
 AT_ONCE = 8  # the most searches of the airline in flight at once
-# The sets of cases open to `--set`. The labelled cases are chosen by their own name alone: no
-# threshold reads them, and `all` stays the cases read by the thresholds.
-SETS = {"cases": CASES, "gems": GEMS, "all": CASES + GEMS, "labelled": LABELLED}
-BY_ID = {case.id: case for cases in SETS.values() for case in cases}  # every case of every set
+# The sets of cases open to `--set`. The labelled and the flexible cases are chosen by their own
+# names alone: no threshold reads them, and `all` stays the cases read by the thresholds.
+SETS = {
+    "cases": CASES,
+    "gems": GEMS,
+    "all": CASES + GEMS,
+    "labelled": LABELLED,
+    "flexible": FLEXIBLE,
+}
+# Every case, of a set or of none
+BY_ID = {case.id: case for cases in [*SETS.values(), [RESIDUE]] for case in cases}
 
 
 class Step(StrEnum):
@@ -165,6 +185,7 @@ class Step(StrEnum):
     order; a record holds its value, and a value naming no step is an error."""
 
     NO_ALTERNATIVE = "no alternative"  # the plan's reason in the record's `unavailable_reason`
+    SEARCH = "search"  # every right answer has a ticket not among the offers found
     HARD_FILTER = "hard filter"
     PRICE_CHECK = "price check"
     CUT = "cut"
@@ -213,7 +234,7 @@ class Unmeasured(Exception):
 # canonical JSON. Both are set anew at each change of a prompt or of an answer's class, and the
 # evaluation measures those texts alone. PLANNER_RANK_ROWS is stamped on each record beside
 # them, and not frozen: a file holds the runs of one value.
-PROMPTS_SHA256 = "e839fb5c5c1343ae9038e16db3f35302f30b2ab2b5dd58acb3e7a740f09e275b"
+PROMPTS_SHA256 = "8cbe7ca6dd79a81f7424a4e28a421760bfa0d77148098ad4f2e89104bfc8c447"
 ANSWERS_SHA256 = "6086b753b2f4aca52eb766664ff79e4d237f35e86041ee87ed620b6706920b32"
 FROZEN = {"prompts_sha256": PROMPTS_SHA256, "answers_sha256": ANSWERS_SHA256}
 CHECKSUMMED = {"prompts_sha256": "prompts", "answers_sha256": "typed answers"}
@@ -565,6 +586,11 @@ class Fixed:
     # choice of each group held, and none of `never`. Both empty: the case asks nothing of it.
     holds: tuple[frozenset[tuple[str, ...]], ...] = ()
     never: frozenset[tuple[str, ...]] = frozenset()
+    # Flights: each right answer's tickets, each by its journeys and their days, for a reading of
+    # what the Planner's search covers
+    tickets: dict[tuple[str, ...], set[tuple[tuple[int, ...], tuple[date, ...]]]] = field(
+        default_factory=dict
+    )
 
 
 @dataclass(frozen=True)
@@ -676,13 +702,23 @@ def apart(earlier: Flown, later: Flown) -> bool:
     return later.departs - earlier.arrives >= STOPOVER
 
 
-def ways(journeys: int, offers: dict[tuple[int, ...], list[FlightOffer]]) -> list[Way]:
+def ways(
+    journeys: int,
+    offers: dict[tuple[int, ...], list[FlightOffer]],
+    firm: Callable[[Flown], bool] | None = None,
+) -> list[Way]:
     """Every way of flying the journeys: for every way of dividing them into groups, every
-    choice of one offer a group, each journey three hours or more after the one before."""
+    choice of one offer a group, each journey three hours or more after the one before. With
+    `firm`, every way with each of its journeys passing it: an offer with a journey not passing
+    is left out before the offers are combined."""
     read = {
         group: [
-            tuple(flown(k, offer, itinerary) for k, itinerary in zip(group, offer.itineraries))
+            legs
             for offer in found
+            for legs in [
+                tuple(flown(k, offer, itinerary) for k, itinerary in zip(group, offer.itineraries))
+            ]
+            if firm is None or all(map(firm, legs))
         ]
         for group, found in offers.items()
     }
@@ -717,13 +753,16 @@ def ways(journeys: int, offers: dict[tuple[int, ...], list[FlightOffer]]) -> lis
     return found
 
 
-async def candidates(item: Item, request: PlanRequested) -> list:
-    """Every candidate of the item as offered by the simulators, with no filter, no bound, and
-    no price check: the ways of flying, the evaluation's own, or every stay of the range."""
+async def candidates(
+    item: Item, request: PlanRequested, firm: Callable[[Flown], bool] | None = None
+) -> list:
+    """Every candidate of the item as offered by the simulators, with no budget of searches, no
+    bound, no price check, and no filter but a case's test of one journey's flights (`Case.firm`):
+    the ways of flying, the evaluation's own, or every stay of the range."""
     if item.kind == "flights":
         journeys = len(request.wanted.journeys)
         groups = list(dict.fromkeys(group for split in partitions(journeys) for group in split))
-        return ways(journeys, await offers_of(request, groups))
+        return ways(journeys, await offers_of(request, groups), firm)
     found = await stays.search(suppliers_clients.hotels(), request)
     now = datetime.now(UTC)
     return [offer for offer in found.offers if offer.valid_until > now]
@@ -767,14 +806,15 @@ def signature(item: Item, candidate, codes: dict[str, str]) -> Signature:
 
 async def fix(cases: list[Case]) -> tuple[dict[str, Fixed], dict[str, str]]:
     """Each case's right answers, and the cases rejected with the reason."""
-    found: dict[str, list] = {}
+    found: dict[tuple[str, Callable | None], list] = {}  # by the item and the case's `firm`
     fixed, rejected = {}, {}
     for case in cases:
         item = ITEMS[case.item]
         request = request_of(case)
-        if case.item not in found:
-            found[case.item] = await candidates(item, request)
-        every = found[case.item]
+        read = (case.item, case.firm)
+        if read not in found:
+            found[read] = await candidates(item, request, case.firm)
+        every = found[read]
         asked = (
             (request.wanted.check_in, request.wanted.check_out)
             if item.kind == "stays"
@@ -802,8 +842,14 @@ async def fix(cases: list[Case]) -> tuple[dict[str, Fixed], dict[str, str]]:
             codes,
             tuple(frozenset(map(ids_of, group)) for group in rule.holds),
             frozenset(map(ids_of, rule.never or [])),
+            {ids_of(c): tickets_of(c) for c in right} if item.kind == "flights" else {},
         )
     return fixed, rejected
+
+
+def tickets_of(way: Way) -> set[tuple[tuple[int, ...], tuple[date, ...]]]:
+    """A way's tickets, each by its journeys and the day of each."""
+    return {(group, tuple(way.legs[k].day for k in group)) for group in way.split}
 
 
 # The model's calls, recorded
@@ -1007,7 +1053,8 @@ def funnel_of(case: Case, state: dict, limit: int):
     if not (state.get("offers") or state.get("stays")):
         return None
     if ITEMS[case.item].kind == "flights":
-        return flights_funnel(state["request"], state["offers"], state.get("translation"), limit)
+        translation, left_out = state.get("translation"), state.get("left_out")
+        return flights_funnel(state["request"], state["offers"], translation, limit, left_out)
     return stays_funnel(state["request"], state["stays"], state.get("translation"), limit)
 
 
@@ -1019,6 +1066,11 @@ def lost_at(funnel, state: dict, right: set, calls: list[dict]) -> Step:
     def holds(found) -> bool:
         return any(ids_of(c) in right for c in found)
 
+    # the search of a stay covers its whole range; of flights, no more than its budget
+    if state.get("offers"):
+        found = {offer.offer_id for group in state["offers"] for offer in group.offers}
+        if not any(found.issuperset(ids) for ids in right):
+            return Step.SEARCH
     if not holds(funnel.passed):
         return Step.HARD_FILTER
     if not holds(funnel.remaining):
@@ -1243,8 +1295,8 @@ async def main(argv: list[str]) -> int:
         dest="chosen_set",
         choices=tuple(SETS),
         default="cases",
-        help="the set of cases: the cases (default), the gem cases, both of them (all), or the "
-        "labelled cases",
+        help="the set of cases: the cases (default), the gem cases, both of them (all), the "
+        "labelled cases, or the flexible cases",
     )
     parser.add_argument(
         "--cases",

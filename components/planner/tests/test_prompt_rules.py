@@ -5,6 +5,7 @@ are worded alike, so each stands here once and is looked for in the file of eith
 
 from importlib import resources
 import re
+from string import Formatter
 
 import pytest
 from planner import prompts
@@ -205,6 +206,13 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("rank_flights_ticket", "A ticket is one airline's offer in one fare at one price"),
         ("rank_flights_later_landing", "`+1` after a landing means that it is on the day after"),
         ("rank_flights_cheapest_way", "is already bought the cheapest way"),
+        ("rank_flights_set_aside_met_by_none", "since no choice still open met them"),
+        (
+            "rank_flights_set_aside_in_part",
+            "a firm requirement set aside was met by no choice found, and a choice not searched "
+            "for may meet it",
+        ),
+        ("rank_flights_set_aside_met_by_none_found", "since no choice found met them"),
         ("rank_flights_times", "All times are UTC, and the wishes speak of the same times"),
         (
             "rank_flights_no_default",
@@ -251,6 +259,22 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("item_wishes_must", "(a must, which is firm)"),
         ("item_wishes_nice", "(nice to have, a liking)"),
     ],
+}
+
+# The rules true only of a search made whole: their lines are marked `whole_search`, and a request
+# on a search cut short holds none of them.
+OF_A_WHOLE_SEARCH = {
+    "translate_flights_offers_held",
+    "translate_stays_offers_held",
+    "rank_flights_cheapest_way",
+    "rank_flights_set_aside_met_by_none",
+}
+
+# The rules true only of a search cut short: their lines are marked `part_search`, and a request
+# on a search made whole holds none of them.
+OF_A_PART_SEARCH = {
+    "rank_flights_set_aside_in_part",
+    "rank_flights_set_aside_met_by_none_found",
 }
 
 ANCHORS = [(file, rule, anchor) for file, rules in RULES.items() for rule, anchor in rules]
@@ -368,6 +392,25 @@ def test_the_label_written_by_code_before_the_low_marks_stands_once_in_the_legen
     legend = after.split("\n## ")[0]
 
     assert words(legend).count(words(LOW_MARKS_LABEL)) == 1
+
+
+@pytest.mark.parametrize("file", [name for name in RULES if name != "item_wishes"])
+def test_a_request_says_nothing_true_only_of_a_search_of_the_other_kind(file):
+    slots = {slot for _, slot, _, _ in Formatter().parse(prompts.text(file)) if slot}
+    given = {slot: "x" for slot in slots}
+    told_whole = {"cut_short": "", "whole_search": True, "part_search": False}
+    told_part = {"cut_short": "3", "whole_search": False, "part_search": True}
+    whole = words(prompts.render(file, **given | told_whole))
+    part = words(prompts.render(file, **given | told_part))
+
+    for own, other, rules in (
+        (whole, part, OF_A_WHOLE_SEARCH),
+        (part, whole, OF_A_PART_SEARCH),
+    ):
+        claims = {rule: anchor for rule, anchor in RULES[file] if rule in rules}
+        assert all(words(anchor) in own for anchor in claims.values())
+        assert [rule for rule, anchor in claims.items() if words(anchor) in other] == []
+        assert rules <= {rule for _, rule, _ in ANCHORS}
 
 
 @pytest.mark.parametrize(

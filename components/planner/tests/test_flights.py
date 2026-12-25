@@ -13,7 +13,6 @@ from conftest import (
     D1,
     D2,
     D3,
-    D4,
     EVERYTHING,
     ROUND_TRIP,
     THREE,
@@ -143,38 +142,6 @@ async def test_an_offer_covering_another_number_of_journeys_than_its_search_is_l
     }
 
 
-def test_the_searches_of_an_item_are_counted_before_any_is_made():
-    """One a journey and day, and one a group of journeys and combination of their days in
-    travel order; counted without listing them."""
-    three = request(
-        flights(
-            journey("NYC", "MAD", "2026-10-01", 3, 3),
-            journey("MAD", "LIS", "2026-10-05", 3, 3),
-            journey("LIS", "NYC", "2026-10-09", 3, 3),
-        )
-    )
-    journeys = three.wanted.journeys
-    listed = sum(
-        len(flights_module.window(journeys[g[0]]))
-        if len(g) == 1
-        else len(flights_module.in_travel_order([journeys[k] for k in g]))
-        for g in candidates.groups(candidates.splits(3))
-    )
-
-    assert flights_module.searches(three) == listed == 463  # under MOST_SEARCHES: searched
-    four = request(flights(*journeys, journey("NYC", "LON", "2026-10-13", 3, 3)))
-    assert flights_module.searches(four) > flights_module.MOST_SEARCHES == 600
-    forty = request(
-        flights(*[journey("NYC", "LIS", str(D1 + timedelta(days=n))) for n in range(40)])
-    )
-    assert flights_module.searches(forty) == 41  # past five journeys, the two plain ways only
-    forty_moving = request(
-        flights(*[journey("NYC", "LIS", str(D1 + timedelta(days=n)), 1, 1) for n in range(40)])
-    )
-    # the days of one ticket of all forty, never listed
-    assert flights_module.searches(forty_moving) > 600
-
-
 def test_the_most_journeys_searched_is_the_planners_own():
     """The guard's bound is a fact of the airline's timeout, not of the planning contract: the
     name is assigned in the module, and no name beginning `MOST_JOURNEYS` is imported from the
@@ -195,26 +162,6 @@ def test_the_most_journeys_searched_is_the_planners_own():
     assert "MOST_JOURNEYS_SEARCHED" in assigned
     assert not {name for name in imported if name.startswith("MOST_JOURNEYS")}
     assert flights_module.MOST_JOURNEYS_SEARCHED == 8 > planning.MOST_JOURNEYS
-
-
-async def test_an_item_needing_more_searches_than_the_most_is_searched_on_no_day_and_says_why(
-    model, airline, hotels
-):
-    four = flights(
-        *[
-            journey(a, b, str(day), 3, 3)
-            for (a, b), day in zip(
-                [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "LON"), ("LON", "NYC")], (D1, D2, D3, D4)
-            )
-        ]
-    )
-
-    plan = await planned(graph(model, airline, hotels), request(four))
-
-    assert plan.alternatives == []
-    assert "does not search more than 600 times for one item" in plan.unavailable_reason
-    assert "NYC to MAD, MAD to LIS, LIS to LON, and LON to NYC" in plan.unavailable_reason
-    assert airline.searches == [] and airline.return_searches == [] and model.prompts() == []
 
 
 async def test_the_requests_to_the_airline_are_bounded_by_one_constant(model, airline, hotels):
@@ -984,7 +931,6 @@ async def test_an_item_of_six_journeys_is_covered_in_the_two_plain_ways_and_the_
         flights(*[journey(*loop[n % 4], str(start + timedelta(days=2 * n))) for n in range(6)])
     )
 
-    assert flights_module.searches(six) == 7  # one a journey, and one of all six
     plan = await planned(graph(model, airline, hotels), six)
 
     assert len(airline.searches) == 6 and len(airline.return_searches) == 1

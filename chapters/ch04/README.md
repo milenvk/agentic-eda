@@ -531,13 +531,15 @@ weighs cost and time against each other.
   leaving two budgets on the same items is refused with the cause `budget_in_force`. The
   tool's answer tells each split (`split_at_limit`), and the record of what was sent shows
   each item, a split marked as arranged by the agency.
-- **A flights item within five journeys can still be past the Planner's search bound.** The
-  Planner makes no search for a flights item needing more than 600 searches of the airline,
-  counted over its journeys and their windows together: with a window of one day either way,
-  the windows not overlapping, five journeys need 1,023. Such an item is planned with no
-  alternative, and the Booking agent asks the customer, with the cause `nothing found` and the
-  Planner's reason. The answer is an ordinary change: narrower dates, or the flights bought in
-  two groups. The contract's check reads the journeys' count alone.
+- **A flights item within five journeys can still need more searches than the Planner's
+  budget.** The Planner makes at most 600 searches of the airline for one item, counted over its
+  journeys and their windows together: with a window of one day either way, the windows not
+  overlapping, five journeys need 1,023. Such an item is still planned. Every one-way ticket is
+  searched for on every day, then the tickets of several journeys on the days nearest to the days
+  asked for, and the plan's note says how far the search went. A ticket of several journeys on
+  days further away is not found, which costs most where the days do not matter to the customer
+  and the price does. A must of the customer met only by such a ticket is set aside, and the note
+  says that none of the choices compared met it, not that no choice does. Narrower dates, or the flights bought in two groups, are an ordinary change.
 - **A stay tied to the flights at either end** (its first night on the departure day of a
   journey of its party or the day after it, or its last night ending on the departure day of
   one) has no window of its own at that end: the booking desk moves that end with the journey,

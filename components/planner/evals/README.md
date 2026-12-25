@@ -14,8 +14,8 @@ the same day as its baseline.
   landmark, one near the airport), an amenity as a must or as a liking worth a stated part of
   the price, free cancellation, and stars. A few cases of either kind place a price range on
   the item (a highest total as a liking or as a must, or a lowest total), and code tests
-  the range itself. Two sets of their own stand beside the 37: the six gem cases and the six
-  labelled cases, each with a section below.
+  the range itself. Three sets of their own stand beside the 37: the six gem cases, the six
+  labelled cases and the three flexible cases, each with a section below.
 - [planner_eval.py](planner_eval.py): fixes each case's right answers, runs the Planner's
   real graph, records each run, and prints a summary table.
 - [plan_requests.py](plan_requests.py): plans the requests of Booking's evaluation once, on
@@ -30,7 +30,7 @@ together covering every journey once, by every way of dividing the journeys into
 each journey departing three hours or more after the one before it lands, with no filter, no
 bound, and no price check), or every stay of every pair of dates.
 The ways of flying are the evaluation's own: it searches the airline through the Planner's
-client, and builds every way with its own product over the ways of dividing the journeys, its
+client, every group of journeys on every combination of its days and with no budget, and builds every way with its own product over the ways of dividing the journeys, its
 own test of the three hours between journeys, and its own reading of each journey's day and
 times from the flights' segments (a time of day counted on the travel day, which starts at
 04:00). It shares no code with the Planner's candidates, so that a fault of the Planner's
@@ -48,8 +48,8 @@ record holds the place of the first right answer in the plan, as its alternative
 (first: the first fare of the first alternative; in the first ten, and in the plan at all: any
 fare of those alternatives); for a labelled case asking something of the plan as a whole,
 whether the plan holds it (`plan_right`, null for every other case); the step losing a right
-answer when none is first (the plan holding no alternative, the hard filter, the price check, the cut, the ranking's answer
-unusable, or the ranking's order), with the reason of a plan holding no alternative in a field
+answer when none is first (the plan holding no alternative, the search, the hard filter, the price
+check, the cut, the ranking's answer unusable, or the ranking's order), with the reason of a plan holding no alternative in a field
 of its own (`unavailable_reason`); the predicates and order keys dropped as invalid; the model
 calls, each call's input and output tokens where its usage was read, and the seconds.
 Every record is one JSON line in `runs/`, written as soon as the run ends: an evaluation
@@ -95,6 +95,9 @@ The cut is code's last step on the rows shown to the ranking, made where more ro
 than `PLANNER_RANK_ROWS`: code keeps the rows of every choice beaten by no other on all of
 the parties' concerns at once (`planner/concerns.py`). A right answer is lost at the cut
 when it is open before the cut and not among the rows shown to the ranking.
+
+A right answer is lost at the search when one of its tickets is not among the offers found: the
+Planner searches within a budget (`planner/search_plan.py`), and the evaluation without one.
 
 The plan's first places are the rows ranked by the model, then the other rows shown to it, in
 code's order. Where the cut was made, the places left are filled for variety from the other
@@ -167,6 +170,32 @@ record, for reading a miss.
 thresholds, and no threshold reads the labelled cases, so a counted run of them says so and
 exits 0. They are recorded in a file of their own, with the cost of the other file counted
 through `--spent-in`; the 18 runs of three runs a case are about a seventh of the 129.
+
+## The flexible cases
+
+The three flexible cases (`FLEXIBLE` in [planner_cases.py](planner_cases.py)) are flights of three
+to five journeys, each journey with a window. The first two need more searches of the airline than
+the Planner's budget of 600, so their plans are made on a search cut short: the right answer of
+one is on the days asked for, and that of the other has one journey moved by a day. The third, of
+three journeys with three days either way, is within the budget and searched whole. Every firm
+requirement is a test of one journey's flights (hours of departure, a fare changed for free, no
+stop), so that the judge, having searched every combination of days, combines only the flights
+passing it (`Case.firm`).
+
+The set measures a plan made on a search cut short, by a model told in both of its requests that
+the search was cut short. The right answers of the first two cases are bought on days within the
+budget, so a miss there is never the budget's: it is lost at a later step. The third case is the
+control, the same work on a search made whole. What the budget leaves out is no part of the
+measure, and the case `RESIDUE`, below, shows it.
+
+`--set flexible` chooses them, and no other value of `--set` does. No threshold reads them, so a
+counted run of them says so and exits 0.
+
+One case more, `RESIDUE`, is in no set, since it is built to lose its right answer: four journeys
+around the world with the days left open and the cost first, where the cheapest way holds a ticket
+of three journeys moved by five days in all. The budget ends in an earlier round. Chapter 2's gate
+checks that this ticket is in no search of the Planner's, that the plan holds other alternatives,
+that the loss is recorded at the search, and that the plan's note says how far the search went.
 
 ## Running it against a model
 

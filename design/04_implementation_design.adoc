@@ -1638,6 +1638,12 @@ from the file raises. So a sentence about something absent from many requests, t
 already rejected with the customer's reason, is written in the file and still absent from the
 prompt when there are none. The Planner's two ranking files hold both sentences on how the rows
 are listed, by day and in the parties' own order, and each request holds the one that applies.
+A line of the Planner's files may also start with a mark naming a boolean of the request, as in
+`[?whole_search]`: the line is rendered, without its mark, only where the boolean is true, and a
+mark naming no boolean raises. So a line true only of an item searched whole is absent from the
+request of an item with its search cut short, and its words stay in the file. The opposite mark,
+`[?part_search]`, opens a line true only of a search cut short. Both booleans are read from one
+field of the graph's state, so exactly one of them is true in a request.
 No tool's description names a count.
 
 == Code and Model in One Agent
@@ -1707,7 +1713,7 @@ The rules following from it:
   can reach at best before any model time is spent.
 
 The Planner's pipeline is the worked case (`01_system_overview.adoc`, the Planner): at most two model
-calls for an item, with every offer of every day handled by code between them.
+calls for an item, with every offer found handled by code between them.
 
 == What an Agent Requires of Its Model
 

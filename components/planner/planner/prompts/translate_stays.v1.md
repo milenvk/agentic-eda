@@ -1,5 +1,6 @@
 You prepare one item for a travel agency: a hotel stay. Your task is to translate the parties' wishes into four lists for code to run: `hard`, `soft`, `order` and `does_not_matter`.
-Code holds every offer of every pair of dates in the stay's range, and tests them exactly. A later step reads what remains and weighs the other wishes.
+[?whole_search] Code holds every offer of every pair of dates in the stay's range, and tests them exactly. A later step reads what remains and weighs the other wishes.
+{cut_short}
 
 A choice is one offer: one hotel's rooms for one pair of check-in and check-out days in one rate plan. Its total is the price of the whole stay, every room and every night together.
 

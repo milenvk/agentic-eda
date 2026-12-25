@@ -7,7 +7,7 @@ import json
 import logging
 import sys
 from contextlib import asynccontextmanager
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 from string import Formatter
@@ -474,11 +474,12 @@ async def test_every_prompt_renders_from_the_installed_package(model, airline, h
     rendered = {name: render(name, **variables) for name, variables in model.asked}
     assert set(rendered) == {"translate_flights", "rank_flights", "translate_stays", "rank_stays"}
     # And a variable handed for no slot of the file fails here too: the names handed by the
-    # graph equal the file's slots, read by Python's own reader of a format string.
+    # graph, but the two booleans, read by the marks alone, equal the file's slots, read by
+    # Python's own reader of a format string.
     for name, variables in model.asked:
         written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
         slots = {slot for _, slot, _, _ in Formatter().parse(written) if slot}
-        assert set(variables) == slots, name
+        assert set(variables) == slots | {"whole_search", "part_search"}, name
 
 
 async def test_both_suppliers_are_asked_for_the_whole_party(model, airline, hotels):
@@ -504,6 +505,42 @@ async def test_a_new_request_for_the_same_item_starts_from_a_clean_state(model, 
     assert first.alternatives == []
     assert second.unavailable_reason is None
     assert journeys_of(second.alternatives[0])[0].segments[0].origin == "YTO"  # on the same thread
+
+
+@pytest.mark.parametrize(
+    ("wanted", "held", "expire"),
+    [
+        (request(ROUND_TRIP), "offers", lambda airline, hotels: airline.expired.add("1C")),
+        (request(stay()), "stays", lambda airline, hotels: hotels.expired.add("Grande Avenida")),
+    ],
+    ids=["flights", "stays"],
+)
+@pytest.mark.parametrize("dropping", [False, True])
+async def test_the_validator_hands_back_the_offers_only_where_it_drops_one(
+    model, airline, hotels, wanted, held, expire, dropping
+):
+    """Every value handed back is written to the checkpoint again, on the event loop."""
+    if dropping:
+        expire(airline, hotels)
+    config = {"configurable": {"thread_id": "one"}}
+    updates, states = {}, []
+    async for mode, given in graph(model, airline, hotels).astream(
+        {"request": wanted}, config=config, stream_mode=["updates", "values"]
+    ):
+        if mode == "updates":
+            updates |= given
+        else:
+            states.append(given.get(held, []))
+
+    kind = "flights" if held == "offers" else "stays"
+    found = updates[f"{kind}_search"][held]
+    every = [offer for group in found for offer in group.offers] if held == "offers" else found
+    left = states[-1]
+    kept = [offer for group in left for offer in group.offers] if held == "offers" else left
+    now = datetime.now(UTC)
+    assert kept == [offer for offer in every if offer.valid_until > now]
+    assert (len(kept) < len(every)) == dropping
+    assert (held in (updates[f"{kind}_validator"] or {})) == dropping
 
 
 async def test_its_checkpointer_refuses_none_of_the_classes_held_by_its_state(

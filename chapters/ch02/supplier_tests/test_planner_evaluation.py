@@ -16,7 +16,8 @@ every right answer first.
 
 The labelled cases (`LABELLED`) hold wishes with a label of strength or judged across the whole.
 Beside the right answer first, most of them ask something of the plan as a whole, and each
-judge is shown here to pass the perfect translation and to fail a misreading of the wish.
+judge is shown here to pass the perfect translation and to fail a misreading of the wish. The
+flexible cases (`FLEXIBLE`) are run dry in `test_search_budget.py`.
 """
 
 import json
@@ -27,13 +28,25 @@ import planner_eval
 import pytest
 from conftest import HOTELS, ROUND_TRIP, FakeAirline, FakeHotels, request, translated
 from conftest import stay as stay_wanted
-from planner_cases import CASES, GEMS, ITEMS, LABELLED, hard, key, soft, stay, translation
+from planner_cases import (
+    CASES,
+    FLEXIBLE,
+    GEMS,
+    ITEMS,
+    LABELLED,
+    hard,
+    key,
+    soft,
+    stay,
+    translation,
+)
 
 from planner import candidates, flights, prompts, suppliers_clients
 from planner.concerns import miss
 from planner.funnel import by_group
 from planner.graph import build_graph
 from planner.ranking import Ranked, Ranking
+from planner.search_plan import plan_of_search
 from planner.state import GroupOffers
 
 
@@ -54,17 +67,17 @@ async def test_the_judges_own_ways_of_flying_are_as_many_as_the_planners_candida
         request = planner_eval.request_of(next(c for c in CASES if c.item == name))
         own = await planner_eval.candidates(ITEMS[name], request)
         of = candidates.splits(len(request.wanted.journeys))
-        found = await flights.search(suppliers_clients.airline(), request, of)
+        found = await flights.search(suppliers_clients.airline(), request, plan_of_search(request))
         offers = by_group(
             [
                 GroupOffers(group=list(g), offers=candidates.valid(o))
                 for g, o in found.offers.items()
             ]
         )
-        built = candidates.build(of, offers)
+        built, times = candidates.build(of, offers), candidates.timed(offers)
 
         assert (
-            len(own) == len(built) == sum(candidates.count(split, offers) for split in of) > 1000
+            len(own) == len(built) == sum(candidates.count(split, times) for split in of) > 1000
         ), name
         assert {planner_eval.ids_of(way) for way in own} == {
             tuple(
@@ -244,13 +257,14 @@ def test_a_requests_line_of_the_earlier_shape_is_refused_naming_the_file(tmp_pat
         plan_requests.requests_in(earlier)
 
 
-def test_the_set_option_chooses_the_cases_the_gem_cases_or_both_and_the_labelled_by_name_alone():
+def test_the_set_option_chooses_the_cases_the_gem_cases_or_both_and_the_other_sets_by_name_alone():
     assert planner_eval.chosen("cases") == CASES
     assert planner_eval.chosen("gems") == GEMS
     assert planner_eval.chosen("all") == CASES + GEMS
     assert planner_eval.chosen("gems", [GEMS[1].id]) == [GEMS[1]]
     assert planner_eval.chosen("labelled") == LABELLED
-    every = CASES + GEMS + LABELLED
+    assert planner_eval.chosen("flexible") == FLEXIBLE
+    every = CASES + GEMS + LABELLED + FLEXIBLE
     assert len({case.id for case in every}) == len(every)  # no id in two sets
     with pytest.raises(LookupError):
         planner_eval.chosen("cases", [GEMS[0].id])  # a gem case's id names no case of the other set
@@ -434,16 +448,17 @@ async def test_a_case_asking_the_plan_for_a_choice_not_offered_is_rejected(monke
         assert fixed == {} and "of the plan" in rejected[POOL]
 
 
+@pytest.mark.parametrize(("chosen_set", "plan_right"), [("labelled", True), ("flexible", None)])
 async def test_a_counted_run_of_a_set_read_by_no_threshold_says_so_and_exits_0(
-    tmp_path, on_haiku, fixed_by_hand, capsys
+    chosen_set, plan_right, tmp_path, on_haiku, fixed_by_hand, capsys
 ):
-    out = written(tmp_path / "records.jsonl", whole("labelled", missed=9, plan_right=True))
+    out = written(tmp_path / "records.jsonl", whole(chosen_set, missed=9, plan_right=plan_right))
 
-    arguments = ["--set", "labelled", "--commit", COMMIT, "--out", str(out)]
+    arguments = ["--set", chosen_set, "--commit", COMMIT, "--out", str(out)]
     assert await planner_eval.main(arguments) == 0
 
     said = capsys.readouterr().out
-    assert "no threshold reads the set labelled" in said
+    assert f"no threshold reads the set {chosen_set}" in said
     assert "every threshold met" not in said
 
 

@@ -37,7 +37,7 @@ from conftest import (
     translated,
 )
 
-from planner import candidates
+from planner import candidates, notes
 from planner.notes import NOT_TRANSLATED
 from planner.prompts import render
 from planner.ranking import LOW_MARKS_LABEL
@@ -237,6 +237,29 @@ async def test_where_one_one_way_ticket_a_journey_still_makes_too_many_the_ticke
     ) in plan.note
 
 
+async def test_a_must_on_the_whole_choice_is_told_of_the_choices_built_where_the_bound_left_some_out(
+    model, airline, hotels, monkeypatch
+):
+    """A must on one journey is tested on every offer found, before the bound; one on the whole
+    choice, such as its total, on the candidates built from the offers kept."""
+    monkeypatch.setattr(candidates, "MOST_CANDIDATES", 200)
+    model.translation = translated(
+        hard=[
+            predicate("stops", ">=", "3", reading="three stops"),
+            predicate("total", "<", "1", level="item", reading="almost free"),
+        ]
+    )
+
+    plan = await planned(graph(model, airline, hotels), request(THREE))
+
+    assert "more than the 200 built for one item" in plan.note
+    for must, of_every in (
+        ("three stops (every journey stops >= 3)", True),
+        ("almost free (total < 1.00)", False),
+    ):
+        assert notes.set_aside("choice of flights", must, of_every) in plan.note
+
+
 async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_plan_says_why(
     model, airline, hotels, monkeypatch
 ):
@@ -251,8 +274,8 @@ async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_
 
     assert plan.alternatives == []
     assert plan.unavailable_reason == (
-        "No choice of flights lines up: no flight found departs three hours or more after the "
-        "one before it lands."
+        "No choice of flights among those compared lines up, and one not compared may: no flight "
+        "of theirs departs three hours or more after the one before it lands."
     )
 
 

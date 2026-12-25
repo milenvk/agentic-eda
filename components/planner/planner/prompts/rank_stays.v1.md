@@ -12,6 +12,7 @@ Each line is one row: one hotel on one pair of dates, with every rate plan still
 - code's marks on the parties' other requirements that have a test, in two parts. The first, `breaks:`, holds those of high or normal importance broken by the row, and `nothing` there means that it breaks none of these. The second, `not met but of low importance:`, stands only on a row with something to show in it, and holds those of low importance not met by the row. Each part names the rate plans where only some of them miss the requirement.
 
 A total is the price of the whole stay, every room and every night together. Prices are in {currency}.
+{cut_short}
 
 ## How to choose
 

@@ -33,6 +33,12 @@ them: with a label of strength, or judged across the whole. Every other case is 
 ordinary strength judged on the item. Most of the labelled cases also ask something of the plan
 as a whole (`PlanRule`), since a wish kept open for a later step, or a must left as a mark,
 shows in the choices of the plan and not in the first of them.
+
+The flexible cases (`FLEXIBLE`), a set of their own again, are flights of three journeys or more,
+each journey with a window, and two of the three need more searches than the Planner's budget.
+Every firm requirement of theirs is a test of one journey's flights (`Case.firm`), so the judge
+reads the ways with every journey passing, and no other. One case more, `RESIDUE`, is in no set:
+it shows what the budget leaves out.
 """
 
 from collections.abc import Callable, Iterable
@@ -46,7 +52,7 @@ from travel_agency.events.planning import Wish
 
 D07, D10, D13, D14, D17 = (date(2027, 5, d) for d in (7, 10, 13, 14, 17))
 SEVEN, EIGHT, NOON, HALF_PAST_EIGHT = 7 * 60, 8 * 60, 12 * 60, 20 * 60 + 30
-ELEVEN, HALF_PAST_FIVE = 11 * 60, 17 * 60 + 30
+ELEVEN, HALF_PAST_FIVE, SIX_IN_THE_EVENING = 11 * 60, 17 * 60 + 30, 18 * 60
 DAY_STARTS = 4 * 60  # the travel day starts at 04:00: a time before it is the night before's
 
 
@@ -178,6 +184,55 @@ ITEMS = {
             {"kind": "flights", "journeys": [journey("OPO", "IST", D10, 0)]},
         ),
         Item("four nights in madrid", four_nights("MAD", D10), adults=2),
+        # The flexible cases' items, and the residue's: several journeys, each with a window
+        Item(
+            "five journeys",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("BUE", "MAD", date(2027, 5, 26), 1),
+                    journey("MAD", "ROM", date(2027, 5, 30), 1),
+                    journey("ROM", "REK", date(2027, 6, 3), 1),
+                    journey("REK", "SFO", date(2027, 6, 7), 1),
+                    journey("SFO", "BUE", date(2027, 6, 11), 1),
+                ],
+            },
+        ),
+        Item(
+            "four journeys two days either way",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("RIO", "MAD", date(2027, 5, 21), 2),
+                    journey("MAD", "BOM", date(2027, 5, 27), 2),
+                    journey("BOM", "SFO", date(2027, 6, 2), 2),
+                    journey("SFO", "RIO", date(2027, 6, 8), 2),
+                ],
+            },
+        ),
+        Item(
+            "three journeys three days either way",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("HKG", "PAR", date(2027, 5, 11)),
+                    journey("PAR", "BOM", date(2027, 5, 19)),
+                    journey("BOM", "HKG", date(2027, 5, 27)),
+                ],
+            },
+        ),
+        Item(
+            "around the world",
+            {
+                "kind": "flights",
+                "journeys": [
+                    journey("MAD", "YTO", date(2027, 5, 30), 2),
+                    journey("YTO", "BKK", date(2027, 6, 5), 2),
+                    journey("BKK", "TYO", date(2027, 6, 11), 2),
+                    journey("TYO", "MAD", date(2027, 6, 17), 2),
+                ],
+            },
+        ),
         # The gem cases' items
         Item("rome to london", {"kind": "flights", "journeys": [journey("ROM", "LON", D10)]}),
         Item("porto to istanbul", {"kind": "flights", "journeys": [journey("OPO", "IST", D10)]}),
@@ -426,6 +481,9 @@ class Case:
     price: dict | None = None  # the item's price range, as a request holds it; None: none
     # every candidate: what the plan as a whole must hold; None: the right answers alone are read
     plan_rule: Callable[[list], PlanRule] | None = None
+    # the firm requirements of flights, as a test of one journey's flights: the judge reads the
+    # ways with every journey passing, filtered before they are combined; None: every way
+    firm: Callable[[Flown], bool] | None = None
 
 
 def usd(amount: int) -> dict:
@@ -1998,3 +2056,167 @@ LABELLED = [
         plan_rule=lambda every: PlanRule(never=[t for t in every if flies(t, "WW")]),
     ),
 ]
+
+
+# The flexible cases: several journeys, each with a window
+#
+# Every firm requirement is a test of one journey's flights, so that code's hard filter leaves few
+# offers before its bound on candidates, and the judge combines only the flights passing.
+
+
+def afternoon_and_free_change(leg: Flown) -> bool:
+    return NOON <= leg.departure <= SIX_IN_THE_EVENING and leg.fare == "FLEX"
+
+
+def nonstop_and_free_change(leg: Flown) -> bool:
+    return leg.stops == 0 and leg.fare == "FLEX"
+
+
+FREE_CHANGE = hard("fare", "==", "FLEX", reading="a free change")
+AFTERNOON = [
+    hard("departure_time", ">=", "12:00", reading="departure from noon"),
+    hard("departure_time", "<=", "18:00", reading="departure by six in the evening"),
+]
+
+
+def least_with_days(c: list[Way], asked: tuple[date, ...], a_day: int) -> list[Way]:
+    """The lowest total with `a_day` USD added for each day moved from the days asked for."""
+
+    def cost(t: Way) -> int:
+        moved = sum(abs((day - on).days) for day, on in zip(days(t), asked, strict=True))
+        return total(t) + 100 * a_day * moved
+
+    return best_by(c, cost, 1)
+
+
+def f1(c, asked, price):
+    return least_with_days(c, asked, 100)
+
+
+def f2(c, asked, price):
+    return least_with_days(c, asked, 40)
+
+
+def any_day(c, asked, price):  # F3, and the residue
+    return within(c, 1)
+
+
+def as_asked(text: str, *dates: str) -> list[SoftText]:
+    """The days asked for, liked: one wish a journey."""
+    return [
+        soft(text, "high", hard("day", "==", day, journey=k, reading=f"journey {k} on its date"))
+        for k, day in enumerate(dates, start=1)
+    ]
+
+
+FLEXIBLE = [
+    Case(
+        "F1-five-journeys-on-the-days-asked",
+        "five journeys",
+        (
+            "Every flight has to leave between noon and six in the evening, and on every ticket "
+            "a change has to be free. The dates suit us as they are: moving one flight by one day "
+            "is worth it to us only if it saves 100 dollars or more. Apart from that, the "
+            "cheapest way, however many tickets it takes."
+        ),
+        (
+            "Every journey departing from 12:00 to 18:00 in FLEX: the lowest total plus 100 for "
+            "each day moved (ties kept). On the simulators: BX's return ticket for the first and "
+            "the third journey with three one-way tickets, all on the days asked for, 2,585.06, "
+            "against 2,544.54 for the cheapest of all, with the journey to Rome a day later, "
+            "which saves 40.52."
+        ),
+        (
+            "five journeys, a day either way: past the budget of searches; the right answer is on "
+            "the days asked for, in the first round"
+        ),
+        f1,
+        lambda codes: translation(
+            [*AFTERNOON, FREE_CHANGE],
+            as_asked(
+                "the dates as they are, unless a day moved saves 100",
+                "2027-05-26",
+                "2027-05-30",
+                "2027-06-03",
+                "2027-06-07",
+                "2027-06-11",
+            ),
+            [CHEAPER],
+        ),
+        firm=afternoon_and_free_change,
+    ),
+    Case(
+        "F2-four-journeys-one-moved-by-a-day",
+        "four journeys two days either way",
+        (
+            "Nonstop flights only, and only tickets we can change for free. We are happy to move "
+            "a flight where it pays: each day we move one has to save us at least 40 dollars. "
+            "Apart from that, the cheapest way, however many tickets it takes."
+        ),
+        (
+            "Every journey nonstop in FLEX: the lowest total plus 40 for each day moved (ties "
+            "kept). On the simulators: MV's ticket for the first two journeys, the second a day "
+            "earlier, and GG's for the other two on the days asked for, 2,436.70, against "
+            "2,515.16 on the days asked for and 2,404.30 for the cheapest of all, moved by three "
+            "days."
+        ),
+        (
+            "four journeys, two days either way: past the budget of searches; the right answer "
+            "has one journey moved by a day, in the second round"
+        ),
+        f2,
+        lambda codes: translation(
+            [NONSTOP, FREE_CHANGE],
+            as_asked(
+                "the dates asked for, unless a day moved saves 40",
+                "2027-05-21",
+                "2027-05-27",
+                "2027-06-02",
+                "2027-06-08",
+            ),
+            [CHEAPER],
+        ),
+        firm=nonstop_and_free_change,
+    ),
+    Case(
+        "F3-three-journeys-any-day",
+        "three journeys three days either way",
+        (
+            "We can travel on any day of the windows and do not mind which. Every flight has to "
+            "leave between noon and six in the evening, and on every ticket a change has to be "
+            "free. The cheapest way, however many tickets it takes."
+        ),
+        (
+            "Any day, every journey departing from 12:00 to 18:00 in FLEX: the lowest total (ties "
+            "kept). On the simulators: BP's ticket for the first two journeys, three days earlier "
+            "each, with FH's one-way ticket home, a day earlier, 1,254.48, against 1,471.05 on "
+            "the days asked for."
+        ),
+        "three journeys, three days either way: searched whole, within the budget",
+        any_day,
+        lambda codes: translation([*AFTERNOON, FREE_CHANGE], [], [CHEAPER], ["day", "nights"]),
+        firm=afternoon_and_free_change,
+    ),
+]
+
+# In no set: its right answer holds a ticket on days past the budget of searches, so the Planner's
+# plan never holds it. It shows what the order of the search leaves out.
+RESIDUE = Case(
+    "F4-any-day-the-cost-first",
+    "around the world",
+    (
+        "The days do not matter to us at all inside the windows; the cost comes first. Every "
+        "flight has to leave between noon and six in the evening, and on every ticket a change "
+        "has to be free. However many tickets it takes."
+    ),
+    (
+        "Any day, every journey departing from 12:00 to 18:00 in FLEX: the lowest total (ties "
+        "kept). On the simulators: WW's ticket for the first, the second and the fourth journey, "
+        "moved by five days in all, with FH's one-way ticket for the third, 1,893.35, against "
+        "2,841.09 on the days asked for."
+    ),
+    "four journeys, two days either way: the right answer is in a round never begun",
+    any_day,
+    lambda codes: translation([*AFTERNOON, FREE_CHANGE], [], [CHEAPER], ["day", "nights"]),
+    firm=afternoon_and_free_change,
+)

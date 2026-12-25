@@ -229,9 +229,9 @@ journeys added are an item of their own unless the customer asks to buy them wit
 force, which is then replaced whole, and an item replaced or joined keeps its number on the item
 written holding most of its journeys. So every case of a new trip has one right request, and its
 reference is the tool's grouping of its right call: a test proves it for every reference and
-every trip in force. The cases of group J hold no journey with a window: the Planner searches no
-item needing more than 600 searches of the airline, and the evaluation ends at the request, so a
-refusal by planning is not measured here.
+every trip in force. The cases of group J hold no journey with a window, so the Planner's budget
+of searches covers each of their items whole: the evaluation ends at the request, and a search cut
+short is not measured here.
 
 The rules of the tools refuse a call breaking them: a group naming a place of no journey, a
 journey in two groups, an empty group, a group of journeys made by two sets of parties, a split

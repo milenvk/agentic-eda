@@ -2,10 +2,10 @@
 rationales of its alternatives, in each specialist's words.
 
 The note names code's steps with an effect on the item: a must set aside, the terms of the
-translation dropped as invalid, the cut, the bound on candidates, an item covered in two ways
-only, the rooms raised, the places filled for variety, and a model's answer not usable. The
-plan adds its own sentences on its places, and on the fares or the alternatives past its size
-(`plan.py`).
+translation dropped as invalid, a search cut short by its budget, the cut, the bound on
+candidates, an item covered in two ways only, the rooms raised, the places filled for variety,
+and a model's answer not usable. The plan adds its own sentences on its places, and on the fares
+or the alternatives past its size (`plan.py`).
 """
 
 from collections import Counter
@@ -17,6 +17,7 @@ from . import candidates, plan
 from .funnel import Funnel
 from .narrowing import Narrowed
 from .ranking import gives_up
+from .search_plan import LeftOut
 
 NOT_TRANSLATED = (
     "The parties' wishes were not weighed for the filters: "
@@ -127,6 +128,15 @@ def two_ways_only(journeys: int) -> str:
     )
 
 
+def search_cut_short(left_out: LeftOut) -> str:
+    """The note's sentence on a search cut short by its budget. PLACEHOLDER: its wording is not
+    settled."""
+    return (
+        f"Search cut short: {left_out.searched} searches of {left_out.needed:,}; tickets of "
+        f"several journeys, days moved in all, covered: {left_out.days_moved_covered}."
+    )
+
+
 def rooms_raised(rooms: int, asked: int) -> str:
     """The note's sentence on a stay planned with more rooms than asked for."""
     return (
@@ -135,12 +145,23 @@ def rooms_raised(rooms: int, asked: int) -> str:
     )
 
 
+def set_aside(one: str, must: str, of_every: bool) -> str:
+    """The note's sentence on a must set aside: met by no choice, where every choice was tested,
+    and otherwise by none of those compared. PLACEHOLDER: the wording of the second is not
+    settled."""
+    if of_every:
+        return f"No {one} met this must of the wishes, so it was set aside: {must}."
+    return (
+        f"No {one} among those compared met this must of the wishes, so it was set aside, and "
+        f"one not compared may meet it: {must}."
+    )
+
+
 def code_notes(funnel: Funnel, words: Words) -> list[str]:
     """The note's sentences on code's steps between the two model steps."""
     wishes, narrowed = funnel.wishes, funnel.narrowed
     said = [
-        f"No {words.one} met this must of the wishes, so it was set aside: {p.words()}."
-        for p in funnel.set_aside
+        set_aside(words.one, p.words(), funnel.saw_every(p.field.level)) for p in funnel.set_aside
     ]
     if wishes.invalid:
         n = wishes.invalid

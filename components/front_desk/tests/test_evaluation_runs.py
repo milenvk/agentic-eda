@@ -507,7 +507,7 @@ def test_group_j_measures_the_items_computed_by_the_tools_and_the_refusals_of_th
 
 
 def test_no_case_of_group_j_holds_a_journeys_window():
-    """So that no item is past the Planner's search bound, no journey of group J states a
+    """So that every item is within the Planner's budget of searches, no journey of group J states a
     window: in a reference, in a trip in force, or in a call of `request_trip`."""
     for case in [case for case in CASES if case.group == "J"]:
         trips = [expected.requirements for expected in case.expects]

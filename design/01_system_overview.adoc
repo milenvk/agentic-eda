@@ -210,7 +210,7 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   cancellation terms, and optionally a backup, another Stay with a fare of its own, which may
   have a backup of its own where one is known), every ticket and stay fare carrying its Offer
   (supplier, offer id, price, validity), each fare its bases and the likings broken by it; or none,
-  with an `unavailable_reason`, when the suppliers offer nothing or the item's window is wider
+  with an `unavailable_reason`, when the search finds no offer or the item's window is wider
   than the Planner searches. The Planner keeps no record of
   its plans: the plans stored by booking are the only record. Activity and car are item kinds
   named by the design and added to the contract when something can plan them.
@@ -1346,10 +1346,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   comparison, and values written as text, and code checks it against the schema before
   running it: one not fitting the schema is dropped and counted, never repaired, and the
   plan's note says how many were dropped.
-  *Code, in between.* The search fetches every offer of every day of the window (for each
-  journey its one-way tickets, and for each group of two journeys or more the tickets
-  covering the group, on each combination of days in travel order), applies the hard filter to
-  the offers, and builds every candidate. A candidate is one way of covering every journey of
+  *Code, in between.* The search fetches, for each journey, its one-way tickets on every day of
+  the window, and for each group of two journeys or more the tickets covering the group, on each
+  combination of days in travel order, within one budget of searches (described below). Code
+  applies the hard filter to the offers, and builds every candidate. A candidate is one way of covering every journey of
   the item once with tickets: code takes each way of splitting the journeys into tickets (two
   ways for two journeys, five for three, fifteen for four: a return, two one-way tickets, a
   return with a one-way ticket between its journeys, two returns one inside the other) with
@@ -1369,7 +1369,12 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   in the morning" does not keep it. An item of more journeys than the planning contract's
   `MOST_JOURNEYS`, five, is covered in the two plain ways only (one ticket for every journey,
   or one ticket a journey), since the ways of splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
-  dropped, and the plan's note says that the must could not be met. The candidates built are
+  set aside, and the plan's note says that no choice met the must. It says so only where code
+  read every choice of the item. Where the search was cut short by its budget, or where the bound
+  on candidates left offers out before a predicate on the whole item was tested (both below), a
+  choice not read may meet the must, and the note says that none of the choices compared met it.
+  The reason of a plan with no alternative keeps the same distinction, for a journey with no
+  flight found and for journeys never lining up. The candidates built are
   bounded by a constant in code (`MOST_CANDIDATES`, 250,000, reached by an item of four
   journeys, or of three with a window on each): above it, code first keeps each journey's best
   one-way tickets by the order described below, as many as fit, then where still needed the
@@ -1492,20 +1497,33 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   in words.
   A plan holds at most 64 alternatives, including, where there is one on the dates asked for, the cheapest, the fastest, and the
   best value. The Planner guards its own search: a journey's window of more than three days either way,
-  a stay's range at either end of more than seven days, or an item needing more than 600
-  searches of a supplier (`MOST_SEARCHES`; four journeys with a window of three days on each
-  need about 4,100, and three such journeys about 510; with a window of one day either way,
-  the windows not overlapping, five journeys need 1,023, four need 255, and four with two days
-  either way 1,295), or an item of more than eight journeys (`MOST_JOURNEYS_SEARCHED`, the
+  a stay's range at either end of more than seven days, or an item of more than eight journeys (`MOST_JOURNEYS_SEARCHED`, the
   Planner's own bound, set by the airline's timeout), or a stay ending on or before the day it
   begins, is searched on no day and answered with a plan with no alternative and its reason.
   The guard on the journeys stays as the Planner's own defence, for a request composed in
   planning's language directly: no request built by booking's classes reaches it, since
   booking's item refuses more than five journeys (`MOST_JOURNEYS`, declared by the planning
-  contract) where a request is built. The search bound has no such check: the journeys' count is refused where a request is
-  built, while the searches grow with the journeys and their windows together, so a request
-  within the contract can be answered with no alternative, and the Booking agent then asks the
-  customer (`nothing found`, with the Planner's reason). A plan request for a stay always
+  contract) where a request is built.
+  An item of flights within these guards is always searched, on a budget of 600 searches of the
+  airline (`MOST_SEARCHES`), since the searches grow with the journeys and their windows together.
+  An item needing no more is searched whole: three journeys with a window of three days either way
+  need about 510 searches, and four with one day either way, the windows not overlapping, 255.
+  Past the budget (five journeys with one day either way need 1,023, four with two days 1,295, and
+  four with three days about 4,100), code spends it in a fixed order. Every one-way ticket on every
+  day of the window comes first, so that each journey is searched on each of its days. Then come
+  the tickets of several journeys, round by round, by the days moved from the days asked for over
+  every journey of the ticket; in a round, the tickets of fewer journeys come first, then those of
+  the earlier journeys, then those of the earlier days. The order is by days moved and not by
+  price, since the cut and the ranking count a day moved as a cost too, while a price decides only
+  where the parties say so. The plan's note says that the search was cut short and how many days
+  moved it covers, both requests to the model hold the same fact, and neither then says that code
+  holds every offer. The ranking's request then says too that a must set aside was met by no
+  choice found, and that a choice not searched for may meet it. All of this is read from one field
+  of the graph's state (`left_out`), kept by a plan with no alternative too. What the order leaves out is accepted: past the budget, a ticket of several
+  journeys on days far from the days asked for is not found. The loss is largest where the parties
+  say that the days do not matter and the cost comes first, since an order by days then follows
+  a liking not theirs; a case of the Planner's evaluation (`RESIDUE`) shows it.
+  A plan request for a stay always
   states its rooms (the number stated by the request, or, where it states none, Booking's
   fallback of one room per party of the item). The Planner's own fallback differs, one room
   for a stay stating none, and is never reached from Booking; neither fallback is the
