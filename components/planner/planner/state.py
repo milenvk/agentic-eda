@@ -84,13 +84,8 @@ class PlannerState(BaseModel, extra="forbid"):
     stays: list[HotelOffer] = []  # the stays specialist: every offer found over the range
 
     @property
-    def search_told(self) -> dict[str, str | bool]:
-        """What both prompts are told of the search: whether it was whole or made in part, each
-        the mark of the lines true only then, and where it was cut short, the most days moved
-        with every ticket of several journeys searched for."""
-        left_out = self.left_out
-        return {
-            "whole_search": left_out is None,
-            "part_search": left_out is not None,
-            "cut_short": "" if left_out is None else str(left_out.days_moved_covered),
-        }
+    def search_told(self) -> dict[str, bool]:
+        """What the two prompts of the flights are told of the search: whether it was whole or made
+        in part, each the mark of the lines true only then. A search of stays is always whole, so
+        their prompts are told nothing of it."""
+        return {"whole_search": self.left_out is None, "part_search": self.left_out is not None}

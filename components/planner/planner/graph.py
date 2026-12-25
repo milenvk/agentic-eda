@@ -233,15 +233,15 @@ async def _search_flights(airline: Airline, state: PlannerState) -> dict:
 def _no_flight(journey: OriginDestination, left_out: LeftOut | None) -> str:
     """Why a plan holds no alternative where no offer covers a journey: none is sold on its days,
     where the search was whole, and otherwise none was found, since a ticket of several journeys
-    not searched for may cover it. PLACEHOLDER: the wording of the second is not settled."""
+    not searched for may cover it."""
     route = f"{journey.origin} to {journey.destination}"
     on = ", ".join(str(day) for day in window(journey))
     offered = f"The airline offered no flight from {route} on {on}"
     if left_out is None:
         return f"{offered}."
     return (
-        f"{offered}, on a ticket of its own or on the tickets of several journeys searched for; "
-        "a ticket not searched for may hold one."
+        f"{offered}, on any ticket searched for. "
+        "Not every ticket for several journeys was searched for, so another may hold such a flight."
     )
 
 
@@ -304,7 +304,6 @@ async def _translate(ask: Ask, state: PlannerState, specialist: Specialist) -> d
             specialist.translate,
             Translation,
             wishes=prompts.item_wishes(request.wishes),
-            **state.search_told,
             **variables,
         )
     except Exception:
@@ -442,7 +441,6 @@ def _ranking_request(
     return {
         "keep": RANKED_AT_MOST,
         **specialist.ranking_variables(state),
-        **state.search_told,
         "wishes": prompts.item_wishes(state.request.wishes),
         "hard": "; ".join(p.words() for p in funnel.applied) or "none",
         "set_aside": "; ".join(p.words() for p in funnel.set_aside) or "none",

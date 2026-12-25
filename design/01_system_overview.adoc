@@ -1369,10 +1369,11 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   in the morning" does not keep it. An item of more journeys than the planning contract's
   `MOST_JOURNEYS`, five, is covered in the two plain ways only (one ticket for every journey,
   or one ticket a journey), since the ways of splitting grow past any use, and the plan's note says so. A hard predicate leaving nothing is
-  set aside, and the plan's note says that no choice met the must. It says so only where code
-  read every choice of the item. Where the search was cut short by its budget, or where the bound
-  on candidates left offers out before a predicate on the whole item was tested (both below), a
-  choice not read may meet the must, and the note says that none of the choices compared met it.
+  set aside, and the plan's note says that no choice still open at its turn met the must: the
+  musts are applied one after another, so a choice meeting this one may have been removed by one
+  before it. Where the search was cut short by its budget, or where the bound on candidates left
+  offers out before a predicate on the whole item was tested (both below), a choice not read may
+  meet the must too, and the note says that not every choice was compared.
   The reason of a plan with no alternative keeps the same distinction, for a journey with no
   flight found and for journeys never lining up. The candidates built are
   bounded by a constant in code (`MOST_CANDIDATES`, 250,000, reached by an item of four
@@ -1516,9 +1517,10 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   the earlier journeys, then those of the earlier days. The order is by days moved and not by
   price, since the cut and the ranking count a day moved as a cost too, while a price decides only
   where the parties say so. The plan's note says that the search was cut short and how many days
-  moved it covers, both requests to the model hold the same fact, and neither then says that code
-  holds every offer. The ranking's request then says too that a must set aside was met by no
-  choice found, and that a choice not searched for may meet it. All of this is read from one field
+  moved it covers, and neither request to the model then says that code holds every offer. The
+  ranking's request says how far the search went, and that a must set aside may be met by a choice
+  not found; a row on days past those searched in full ends with words saying that perhaps not
+  every ticket was searched for, so that the model adds up no days. All of this is read from one field
   of the graph's state (`left_out`), kept by a plan with no alternative too. What the order leaves out is accepted: past the budget, a ticket of several
   journeys on days far from the days asked for is not found. The loss is largest where the parties
   say that the days do not matter and the cost comes first, since an order by days then follows

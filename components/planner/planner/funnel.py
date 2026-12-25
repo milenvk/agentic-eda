@@ -69,7 +69,7 @@ def flights_funnel(
     # its own.
     named = [p.field.name for p in wishes.soft_predicates()] + [k.field.name for k in wishes.keys]
     by_tickets = "tickets" in named
-    facts = Flights(request, by_tickets)
+    facts = Flights(request, by_tickets, left_out)
     funnel = Funnel(wishes, facts, left_out=left_out)
 
     # The hard filter on the offers: a predicate leaving no candidate is set aside.
@@ -150,14 +150,13 @@ def by_group(offers: list[GroupOffers]) -> candidates.Offers:
 
 def none_lines_up(of_every: bool) -> str:
     """Why a plan holds no alternative where no journeys line up: in no choice, where code read
-    every choice, and otherwise in none of those compared. PLACEHOLDER: the wording of the second
-    is not settled."""
+    every choice, and otherwise in none of those compared."""
     apart = f"departs {_hours(candidates.SHORTEST_STOPOVER)} or more after the one before it lands."
     if of_every:
         return f"No choice of flights lines up: no flight found {apart}"
     return (
-        "No choice of flights among those compared lines up, and one not compared may: "
-        f"no flight of theirs {apart}"
+        f"No choice of flights among those compared lines up: no flight in them {apart} "
+        "Not every choice of flights was compared, so another may line up."
     )
 
 

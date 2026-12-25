@@ -4,6 +4,7 @@ import importlib
 
 import pytest
 
+import planner.agent
 from planner.settings import rank_rows
 
 
@@ -28,8 +29,5 @@ def test_any_other_value_stops_the_planner_at_start_with_a_clear_message(monkeyp
         RuntimeError, match="PLANNER_RANK_ROWS must be a whole number of at least 1"
     ):
         rank_rows()
-
-    import planner.agent
-
     with pytest.raises(RuntimeError, match="PLANNER_RANK_ROWS"):  # the agent is built at start
         importlib.reload(planner.agent)

@@ -54,15 +54,19 @@ def _flights_translation(state: PlannerState) -> dict:
         "item": flights.item_text(request),
         "fares": flights.fares_text(every),
         "schema": schema.text(every[0].price.currency),
+        **state.search_told,
     }
 
 
 def _flights_ranking(state: PlannerState) -> dict:
-    every = _every_flight_offer(state)
+    every, left_out = _every_flight_offer(state), state.left_out
     return {
         "currency": every[0].price.currency,
         "item": flights.item_text(state.request),
         "fares": flights.fares_text(every),
+        **state.search_told,
+        # the most days moved with every ticket of several journeys searched for
+        "cut_short": "" if left_out is None else str(left_out.days_moved_covered),
     }
 
 

@@ -539,7 +539,7 @@ weighs cost and time against each other.
   asked for, and the plan's note says how far the search went. A ticket of several journeys on
   days further away is not found, which costs most where the days do not matter to the customer
   and the price does. A must of the customer met only by such a ticket is set aside, and the note
-  says that none of the choices compared met it, not that no choice does. Narrower dates, or the flights bought in two groups, are an ordinary change.
+  says that not every choice was compared, so that another may meet it. Narrower dates, or the flights bought in two groups, are an ordinary change.
 - **A stay tied to the flights at either end** (its first night on the departure day of a
   journey of its party or the day after it, or its last night ending on the departure day of
   one) has no window of its own at that end: the booking desk moves that end with the journey,

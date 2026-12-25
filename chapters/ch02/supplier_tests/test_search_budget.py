@@ -157,9 +157,8 @@ async def test_a_must_met_only_by_a_ticket_not_searched_for_is_told_as_met_by_no
     note = state["plan"].note
     assert state["plan"].alternatives and state["left_out"] is not None
     assert notes.set_aside("choice of flights", must, of_every=False) in note
-    assert notes.set_aside("choice of flights", must, of_every=True) not in note
     told = [line for line in rendered["rank_flights"].splitlines() if line.endswith(must)]
-    assert len(told) == 1 and "no choice still open met them" not in told[0]
+    assert len(told) == 1 and "though a choice not found may" in told[0]
 
 
 async def test_with_a_perfect_model_every_flexible_case_finds_its_right_answer_first():

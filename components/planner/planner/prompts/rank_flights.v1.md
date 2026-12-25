@@ -1,6 +1,5 @@
 You plan one item for a travel agency: flights of one or more journeys. Your task is to order the choices of flights worth proposing to the parties, best first, each in the fare you choose for it.
 Code has already removed every choice that breaks a firm requirement named below as applied. One that no choice still open met is set aside instead, and named below too: every row breaks it, with no mark, and the nearer a row comes to it the better. A firm wish named in neither place has removed nothing, and is yours to weigh. The choices listed at the end are still open.
-[?part_search] The search for tickets was cut short, so a firm requirement set aside was met by no choice found, and a choice not searched for may meet it.
 
 ## How to read the list
 
@@ -12,7 +11,8 @@ Each line is one row: one choice of flights, with every fare still open on it. F
 - code's marks on the parties' other requirements that have a test, in two parts. The first, `breaks:`, holds those of high or normal importance broken by the row, and `nothing` there means that it breaks none of these. The second, `not met but of low importance:`, stands only on a row with something to show in it, and holds those of low importance not met by the row. Each part names the fares where only some of them miss the requirement.
 
 [?whole_search] A ticket is one airline's offer in one fare at one price, for one journey or more. On a row, "one ticket" covers every journey, and several tickets together cover every journey once. A total is the price of all the tickets together, for everyone travelling. Each choice in each fare is already bought the cheapest way or, where a wish names the tickets, the cheapest way for each number of tickets.
-{cut_short}
+[?part_search] A ticket is one airline's offer in one fare at one price, for one journey or more. On a row, "one ticket" covers every journey, and several tickets together cover every journey once. A total is the price of all the tickets together, for everyone travelling. Each choice in each fare is bought the cheapest way among the tickets found or, where a wish names the tickets, the cheapest of those ways for each number of tickets.
+The search for tickets was cut short. One-way tickets were searched for on all the item's days, but tickets for several journeys in full only where the days moved from those asked for, added over the ticket's journeys, are no more than {cut_short} (0 means the days asked for alone). A row whose days move further than that in all ends with one more part, `perhaps not every ticket was searched for`: the same flights may be sold for less, or on fewer tickets, than the row shows, so take its total as the most they cost and its number of tickets as the most they need. Compare a choice only with the others found, never with all that is sold.
 
 All times are UTC, and the wishes speak of the same times. Prices are in {currency}.
 
@@ -38,7 +38,7 @@ The parties' wishes, in their words, under the agency's headings and with its la
 
 Firm requirements applied by code: {hard}
 [?whole_search] Firm requirements set aside by code, since no choice still open met them: {set_aside}
-[?part_search] Firm requirements set aside by code, since no choice found met them: {set_aside}
+[?part_search] Firm requirements set aside by code, since no choice still open met them, though a choice not found may: {set_aside}
 
 The parties' other requirements, as read from their wishes and from the item's budget, each with how much it matters to them and, where a field expresses it, how code reads it:
 {soft}

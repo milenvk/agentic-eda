@@ -9,6 +9,7 @@ from string import Formatter
 
 import pytest
 from planner import prompts
+from planner.flights import SEARCHED_IN_PART
 from planner.ranking import LOW_MARKS_LABEL, Ranked, Ranking
 from planner.wishes import KeyText, PredicateText, SoftText, Translation
 
@@ -154,6 +155,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "translate_flights": [
         *of("translate_flights", TRANSLATIONS),
         ("translate_flights_offers_held", "Code holds the offers of the item's days"),
+        ("translate_flights_offers_found", "Code holds the offers found for the item's days"),
         ("translate_flights_ticket", "A ticket is one airline's offer in one fare at one price"),
         (
             "translate_flights_choice",
@@ -206,13 +208,11 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("rank_flights_ticket", "A ticket is one airline's offer in one fare at one price"),
         ("rank_flights_later_landing", "`+1` after a landing means that it is on the day after"),
         ("rank_flights_cheapest_way", "is already bought the cheapest way"),
-        ("rank_flights_set_aside_met_by_none", "since no choice still open met them"),
-        (
-            "rank_flights_set_aside_in_part",
-            "a firm requirement set aside was met by no choice found, and a choice not searched "
-            "for may meet it",
-        ),
-        ("rank_flights_set_aside_met_by_none_found", "since no choice found met them"),
+        ("rank_flights_set_aside_met_by_none", "since no choice still open met them: "),
+        ("rank_flights_set_aside_met_by_none_found", "though a choice not found may"),
+        ("rank_flights_cheapest_way_found", "the cheapest way among the tickets found"),
+        ("rank_flights_searched_in_part", f"ends with one more part, `{SEARCHED_IN_PART}`"),
+        ("rank_flights_compared_with_those_found", "Compare a choice only with the others found"),
         ("rank_flights_times", "All times are UTC, and the wishes speak of the same times"),
         (
             "rank_flights_no_default",
@@ -261,19 +261,18 @@ RULES: dict[str, list[tuple[str, str]]] = {
     ],
 }
 
-# The rules true only of a search made whole: their lines are marked `whole_search`, and a request
-# on a search cut short holds none of them.
+# The rules true only of a search made whole, and those true only of a search cut short: a request
+# holds none of the other kind's. Only the flights' search can be cut short.
 OF_A_WHOLE_SEARCH = {
     "translate_flights_offers_held",
-    "translate_stays_offers_held",
     "rank_flights_cheapest_way",
     "rank_flights_set_aside_met_by_none",
 }
-
-# The rules true only of a search cut short: their lines are marked `part_search`, and a request
-# on a search made whole holds none of them.
 OF_A_PART_SEARCH = {
-    "rank_flights_set_aside_in_part",
+    "translate_flights_offers_found",
+    "rank_flights_cheapest_way_found",
+    "rank_flights_searched_in_part",
+    "rank_flights_compared_with_those_found",
     "rank_flights_set_aside_met_by_none_found",
 }
 
@@ -375,13 +374,25 @@ def test_every_prompt_file_holds_its_rules_and_every_rule_has_one_name():
     assert len(set(names)) == len(names)
 
 
+def request_text(file: str, whole: bool) -> str:
+    """A prompt as a request holds it, on a search made whole or cut short, each variable shown as
+    its own slot. The template of the wishes is not rendered as a prompt: its text is the file's."""
+    if file == "item_wishes":
+        return prompts.text(file)
+    slots = {slot for _, slot, _, _ in Formatter().parse(prompts.text(file)) if slot}
+    values = {slot: f"{{{slot}}}" for slot in slots}
+    if whole and "cut_short" in slots:
+        values["cut_short"] = ""
+    return prompts.render(file, **values, whole_search=whole, part_search=not whole)
+
+
 @pytest.mark.parametrize(
-    ("file", "anchor"),
-    [(file, anchor) for file, _, anchor in ANCHORS],
-    ids=[rule for _, rule, _ in ANCHORS],
+    ("file", "rule", "anchor"), ANCHORS, ids=[rule for _, rule, _ in ANCHORS]
 )
-def test_each_rule_anchor_stands_once_in_its_prompt_file(file, anchor):
-    assert words(prompts.text(file)).count(words(anchor)) == 1
+def test_each_rule_stands_once_in_every_request_it_is_true_of_and_in_no_other(file, rule, anchor):
+    for whole, untrue in ((True, OF_A_PART_SEARCH), (False, OF_A_WHOLE_SEARCH)):
+        times = words(request_text(file, whole)).count(words(anchor))
+        assert times == (0 if rule in untrue else 1), "whole" if whole else "cut short"
 
 
 @pytest.mark.parametrize("file", ["rank_flights", "rank_stays"])
@@ -392,25 +403,6 @@ def test_the_label_written_by_code_before_the_low_marks_stands_once_in_the_legen
     legend = after.split("\n## ")[0]
 
     assert words(legend).count(words(LOW_MARKS_LABEL)) == 1
-
-
-@pytest.mark.parametrize("file", [name for name in RULES if name != "item_wishes"])
-def test_a_request_says_nothing_true_only_of_a_search_of_the_other_kind(file):
-    slots = {slot for _, slot, _, _ in Formatter().parse(prompts.text(file)) if slot}
-    given = {slot: "x" for slot in slots}
-    told_whole = {"cut_short": "", "whole_search": True, "part_search": False}
-    told_part = {"cut_short": "3", "whole_search": False, "part_search": True}
-    whole = words(prompts.render(file, **given | told_whole))
-    part = words(prompts.render(file, **given | told_part))
-
-    for own, other, rules in (
-        (whole, part, OF_A_WHOLE_SEARCH),
-        (part, whole, OF_A_PART_SEARCH),
-    ):
-        claims = {rule: anchor for rule, anchor in RULES[file] if rule in rules}
-        assert all(words(anchor) in own for anchor in claims.values())
-        assert [rule for rule, anchor in claims.items() if words(anchor) in other] == []
-        assert rules <= {rule for _, rule, _ in ANCHORS}
 
 
 @pytest.mark.parametrize(

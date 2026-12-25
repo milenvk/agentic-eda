@@ -63,7 +63,7 @@ from .fields import (
     with_weekday,
 )
 from .narrowing import Order
-from .search_plan import Search, SearchPlan, window
+from .search_plan import LeftOut, Search, SearchPlan, window
 from .suppliers import AT_ONCE, Airline, FlightOffer
 from .wishes import OrderKey, Predicate, Wishes
 
@@ -90,6 +90,8 @@ LANDING_HOURS = (7 * 60, 22 * 60, 5 * 60, 26 * 60)  # 07:00 to 22:00; a whole on
 
 # The plan's variety
 BAND = 180  # the minutes of a band of departure times
+# What ends a row on days past those searched in full, named by the ranking's prompt.
+SEARCHED_IN_PART = "perhaps not every ticket was searched for"
 NEAR = timedelta(hours=1)  # a near copy departs within it on every journey
 NEAR_SHARE = 0.02  # a near copy's price is within this share of the lower of the two
 
@@ -250,12 +252,18 @@ def bad_hour(leg: Leg) -> bool:
 class Flights:
     """The facts of the flights specialist's candidates (`facts.Facts`) for one request."""
 
-    def __init__(self, request: PlanRequested, by_tickets: bool = False) -> None:
+    def __init__(
+        self,
+        request: PlanRequested,
+        by_tickets: bool = False,
+        left_out: LeftOut | None = None,
+    ) -> None:
         journeys = request.wanted.journeys
         self.asked = [journey.departure_date for journey in journeys]
         self.nights = (self.asked[-1] - self.asked[0]).days
         self.journeys = len(journeys)
         self.by_tickets = by_tickets  # a wish names the number of tickets: a row for each number
+        self.left_out = left_out  # how far a search cut short went; None where it was whole
 
     def rows(self, candidates: list[Candidate]) -> list[Row]:
         return rows_of(candidates, self.by_tickets)
@@ -366,7 +374,14 @@ class Flights:
         return ordered
 
     def line(self, code: str, row: Row, marks: str) -> str:
-        return row_line(code, row, self.journeys, marks)
+        """A row as the ranking reads it; one on days past those searched in full says so, so that
+        the model never adds up the days moved."""
+        written = row_line(code, row, self.journeys, marks)
+        if self.left_out is None:
+            return written
+        moved = self._days_moved(next(iter(row.variants.values())))  # one for every variant
+        past = moved > self.left_out.days_moved_covered
+        return f"{written} | {SEARCHED_IN_PART}" if past else written
 
     def bases(self, candidates: list[Candidate], dismissed: list[str]) -> dict[str, Candidate]:
         """The cheapest (the lowest total), the fastest (the least time travelling, then the

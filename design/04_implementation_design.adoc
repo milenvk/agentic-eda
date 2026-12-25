@@ -1638,11 +1638,12 @@ from the file raises. So a sentence about something absent from many requests, t
 already rejected with the customer's reason, is written in the file and still absent from the
 prompt when there are none. The Planner's two ranking files hold both sentences on how the rows
 are listed, by day and in the parties' own order, and each request holds the one that applies.
-A line of the Planner's files may also start with a mark naming a boolean of the request, as in
+A line of the Planner's two files for flights may also start with a mark naming a boolean of the request, as in
 `[?whole_search]`: the line is rendered, without its mark, only where the boolean is true, and a
 mark naming no boolean raises. So a line true only of an item searched whole is absent from the
 request of an item with its search cut short, and its words stay in the file. The opposite mark,
-`[?part_search]`, opens a line true only of a search cut short. Both booleans are read from one
+`[?part_search]`, opens a line true only of a search cut short. A search of stays is always
+whole, so the files for stays mark no line. Both booleans are read from one
 field of the graph's state, so exactly one of them is true in a request.
 No tool's description names a count.
 
@@ -2835,7 +2836,19 @@ five items, with the answers fixed in code before any run):
    overturned the parties' own order. A sentence asking the model to weigh the wish did not hold.
    Code now shows the weight on the row: the requirements of low importance not met by a row stand
    apart from the others broken by it, and the ranking's prompts state how the parties' order
-   stands against each part. This change has no measurement in this entry yet.
+   stands against each part.
+** *After the change* (2026-12-25, the same cases). The six labelled cases: the right answer first
+   in 18 of 18 runs, and the plan as a whole right in 15 of 15. The 37 cases: first in 103 of 111,
+   and in the plan in all; the six with a right answer away from the cheapest, in the first ten in
+   18 of 18. Over the 43 cases: first in 108 of 129, in the first ten in 128, and in the plan in
+   129. Every limit was met. The wish against tight connections came first in 2 of 3 runs: in the
+   third the translation chose 90 minutes with no example to copy.
+** *What the change gave up.* Two cases ask for the most stars beside a liking for a total, and they
+   changed places in every run. A hotel far over that total is no longer put first (the right
+   answer first in 0 of 3 before and 3 of 3 after), and neither is a hotel a little over it, the
+   right answer of the other case (3 of 3 before and 0 of 3 after, second or fourth). The rule of
+   the order lets a requirement of normal importance put a row behind a later one, and the mark
+   does not say how far the row is from the test.
 ** *An example's figure is copied.* An example of the flights translation gave a wish for an
    unhurried change a threshold of 90 minutes, and in every run of the case on tight connections
    the translation wrote that figure with the example's own reading; with the texts before, holding
@@ -2848,8 +2861,8 @@ five items, with the answers fixed in code before any run):
    refused on a field, in a direction, where a case's reference translation chooses one, computed
    from the cases themselves (the length of a change and the hour of departure, each at least, and
    the number of nights, as a set).
-** The cost, as printed by the runs: 0.34 and 0.38 USD for the 43 cases, and 0.04 for each of the
-   three runs of the labelled cases.
+** The cost, as printed by the runs: 0.34 to 0.38 USD for each run of the 43 cases, and 0.04 for
+   each run of the labelled cases.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again

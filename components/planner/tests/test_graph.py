@@ -45,6 +45,7 @@ from agentic_eda.activator import Activator
 from agentic_eda.broker import PoisonPill, WireEvent
 from agentic_eda.contracts import data_of
 from planner import graph as graph_module
+from planner import notes
 from planner import plan as planner_plan
 from planner import prompts
 from planner.plan import CAP
@@ -249,10 +250,8 @@ async def test_a_firm_end_of_the_price_range_filters_and_one_leaving_nothing_is_
         "the total at least 900.00 USD, the limit placed on this item (total >= 900.00)"
     )
     assert len(nothing.alternatives) == 16  # set aside: the rows stay as they were
-    assert (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "the total at most 500.00 USD, the limit placed on this item (total <= 500.00)."
-    ) in nothing.note
+    limit = "the total at most 500.00 USD, the limit placed on this item (total <= 500.00)"
+    assert notes.set_aside("choice of flights", limit, True) in nothing.note
 
 
 async def test_a_row_5_past_a_soft_limit_is_kept_by_the_cut_where_one_200_past_is_beaten(
@@ -474,12 +473,13 @@ async def test_every_prompt_renders_from_the_installed_package(model, airline, h
     rendered = {name: render(name, **variables) for name, variables in model.asked}
     assert set(rendered) == {"translate_flights", "rank_flights", "translate_stays", "rank_stays"}
     # And a variable handed for no slot of the file fails here too: the names handed by the
-    # graph, but the two booleans, read by the marks alone, equal the file's slots, read by
+    # graph, but the two booleans of the flights, read by the marks alone, equal the file's slots, read by
     # Python's own reader of a format string.
     for name, variables in model.asked:
         written = resources.files(prompts).joinpath(f"{name}.v1.md").read_text(encoding="utf-8")
         slots = {slot for _, slot, _, _ in Formatter().parse(written) if slot}
-        assert set(variables) == slots | {"whole_search", "part_search"}, name
+        told = {"whole_search", "part_search"} if name.endswith("flights") else set()
+        assert set(variables) == slots | told, name
 
 
 async def test_both_suppliers_are_asked_for_the_whole_party(model, airline, hotels):

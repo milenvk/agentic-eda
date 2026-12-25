@@ -129,11 +129,26 @@ def two_ways_only(journeys: int) -> str:
 
 
 def search_cut_short(left_out: LeftOut) -> str:
-    """The note's sentence on a search cut short by its budget. PLACEHOLDER: its wording is not
-    settled."""
+    """The note's sentences on a search cut short by its budget: the tickets searched for in full,
+    where that search is not complete, and what may help."""
+    days = left_out.days_moved_covered
+    if days == 0:
+        reach = "on the days asked for"
+    elif days == 1:
+        reach = "on the days asked for, and with one journey of the ticket moved by one day"
+    else:
+        reach = (
+            "wherever the days moved from those asked for, added up over all the journeys of the "
+            f"ticket, come to {days} or fewer"
+        )
     return (
-        f"Search cut short: {left_out.searched} searches of {left_out.needed:,}; tickets of "
-        f"several journeys, days moved in all, covered: {left_out.days_moved_covered}."
+        "The search for tickets was cut short: on all their possible days, these journeys need "
+        "more searches than the limit for one item. "
+        "One-way tickets were searched for on every possible day. "
+        f"Tickets for several journeys were searched for in full {reach}. "
+        "Beyond that, their search is not complete, "
+        "so a better or cheaper choice may have been missed. "
+        "A narrower range of days, around those most wanted, can be searched more fully."
     )
 
 
@@ -146,15 +161,16 @@ def rooms_raised(rooms: int, asked: int) -> str:
 
 
 def set_aside(one: str, must: str, of_every: bool) -> str:
-    """The note's sentence on a must set aside: met by no choice, where every choice was tested,
-    and otherwise by none of those compared. PLACEHOLDER: the wording of the second is not
-    settled."""
-    if of_every:
-        return f"No {one} met this must of the wishes, so it was set aside: {must}."
-    return (
-        f"No {one} among those compared met this must of the wishes, so it was set aside, and "
-        f"one not compared may meet it: {must}."
+    """The note's sentences on a must set aside: met by no choice left by the musts applied before
+    it, if any. Where not every choice was compared, another may meet it."""
+    said = (
+        f"This firm requirement was set aside: {must}. "
+        f"Firm requirements are applied one after another, and no {one} still open at its turn "
+        "met it."
     )
+    if of_every:
+        return said
+    return f"{said} Not every {one} was compared, so another may meet it."
 
 
 def code_notes(funnel: Funnel, words: Words) -> list[str]:

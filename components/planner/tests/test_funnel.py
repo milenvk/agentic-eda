@@ -97,10 +97,8 @@ async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_not
     plan = await planned(graph(model, airline, hotels), request(ROUND_TRIP))
 
     assert len(plan.alternatives) == 9  # the nonstop must applied, the other two set aside
-    assert (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "out on the first of September (journey 1 day == 2026-09-01)."
-    ) in plan.note
+    first = "out on the first of September (journey 1 day == 2026-09-01)"
+    assert notes.set_aside("choice of flights", first, True) in plan.note
     assert "almost free (total < 1.00)" in plan.note
     assert model.variables("rank_flights")["set_aside"].count("(") == 2
 
@@ -114,8 +112,8 @@ async def test_a_must_written_twice_and_set_aside_is_said_once_in_the_note(model
 
     assert model.variables("rank_flights")["set_aside"].count("almost free") == 2
     assert plan.note == (
-        "No choice of flights met this must of the wishes, so it was set aside: "
-        "almost free (total < 1.00)."
+        "This firm requirement was set aside: almost free (total < 1.00). Firm requirements are "
+        "applied one after another, and no choice of flights still open at its turn met it."
     )
 
 
@@ -274,8 +272,9 @@ async def test_where_the_one_way_tickets_kept_under_the_bound_never_line_up_the_
 
     assert plan.alternatives == []
     assert plan.unavailable_reason == (
-        "No choice of flights among those compared lines up, and one not compared may: no flight "
-        "of theirs departs three hours or more after the one before it lands."
+        "No choice of flights among those compared lines up: no flight in them departs three "
+        "hours or more after the one before it lands. Not every choice of flights was compared, "
+        "so another may line up."
     )
 
 

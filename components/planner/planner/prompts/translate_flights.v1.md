@@ -1,6 +1,6 @@
 You prepare one item for a travel agency: flights of one or more journeys. Your task is to translate the parties' wishes into four lists for code to run: `hard`, `soft`, `order` and `does_not_matter`.
 [?whole_search] Code holds the offers of the item's days and the choices built from them, and tests them exactly. A later step reads what remains and weighs the other wishes.
-{cut_short}
+[?part_search] Code holds the offers found for the item's days and the choices built from them, and tests them exactly. A later step reads what remains and weighs the other wishes.
 
 A ticket is one airline's offer in one fare at one price, for one journey or more. A choice is one way of flying the whole item: one ticket, or several that together cover every journey once. Its total is the price of all its tickets together, for everyone travelling.
 

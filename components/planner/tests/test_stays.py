@@ -416,10 +416,7 @@ async def test_a_hard_predicate_leaving_nothing_is_set_aside_and_said_in_the_not
     plan = await planned_stay(graph(model, airline, hotels))
 
     assert len(plan.alternatives) == 4
-    assert (
-        "No stay met this must of the wishes, so it was set aside: six stars (stars >= 6)."
-        in plan.note
-    )
+    assert notes.set_aside("stay", "six stars (stars >= 6)", True) in plan.note
 
 
 async def test_a_must_for_an_amenity_absent_from_every_stay_is_set_aside_and_said_in_the_note(
@@ -435,10 +432,7 @@ async def test_a_must_for_an_amenity_absent_from_every_stay_is_set_aside_and_sai
     plan = await planned_stay(graph(model, airline, hotels))
 
     assert len(plan.alternatives) == 4
-    assert (
-        "No stay met this must of the wishes, so it was set aside: "
-        "a swimming pool (pool == yes)." in plan.note
-    )
+    assert notes.set_aside("stay", "a swimming pool (pool == yes)", True) in plan.note
     assert "dropped" not in plan.note
 
 
@@ -1115,10 +1109,8 @@ async def test_a_firm_end_of_a_stays_price_range_filters_and_one_leaving_nothing
     assert all(f.total.amount >= 400 for a in firm.alternatives for f in a.fares)
     assert model.variables("rank_stays")["hard"] == f"{AT_LEAST_400} (total >= 400.00)"
     assert len(nothing.alternatives) == 4  # set aside: the stays are as they were
-    assert (
-        "No stay met this must of the wishes, so it was set aside: "
-        "the total at most 100.00 USD, the limit placed on this item (total <= 100.00)."
-    ) in nothing.note
+    limit = "the total at most 100.00 USD, the limit placed on this item (total <= 100.00)"
+    assert notes.set_aside("stay", limit, True) in nothing.note
 
 
 async def test_a_stay_a_little_past_a_soft_limit_is_kept_by_the_cut_where_one_far_past_is_beaten(

@@ -2,6 +2,7 @@
 on every one-way search, then on the tickets of several journeys in the order of the days moved."""
 
 import itertools
+import re
 import time
 from collections import Counter
 from datetime import date, timedelta
@@ -19,9 +20,11 @@ from conftest import (
     translated,
 )
 from planner import candidates, notes, prompts, search_plan
+from planner.flights import SEARCHED_IN_PART
 from planner.search_plan import MOST_SEARCHES, LeftOut, plan_of_search, window
 from planner.specialists import FLIGHTS, STAYS
 
+DAY = r"\d{4}-\d{2}-\d{2}"
 LOOP = [("NYC", "MAD"), ("MAD", "LIS"), ("LIS", "LON"), ("LON", "PAR"), ("PAR", "NYC")]
 
 
@@ -217,12 +220,11 @@ async def test_a_must_set_aside_is_met_by_no_choice_only_where_the_search_was_wh
     state = await ended(graph(model, airline, hotels), wanted)
 
     must = "three stops (every journey stops >= 3)"
-    for of_every in (True, False):
-        said = notes.set_aside("choice of flights", must, of_every)
-        assert (said in state["plan"].note) == (of_every is whole)
+    assert notes.set_aside("choice of flights", must, whole) in state["plan"].note
+    assert ("Not every choice of flights was compared" in state["plan"].note) == (not whole)
     asked = prompts.render(FLIGHTS.rank, **model.variables(FLIGHTS.rank))
     (told,) = [line for line in asked.splitlines() if line.endswith(must)]
-    assert ("since no choice still open met them" in told) == whole
+    assert ("though a choice not found may" in told) == (not whole)
 
 
 @pytest.mark.parametrize(
@@ -263,7 +265,7 @@ async def test_journeys_never_lining_up_are_told_of_every_choice_only_where_the_
     assert ("among those compared" in said) == (not whole)
 
 
-async def test_both_prompts_are_told_whether_the_search_was_whole_and_how_far_it_went(
+async def test_both_prompts_are_told_whether_the_search_was_whole_and_the_ranking_how_far_it_went(
     model, airline, hotels
 ):
     for wanted, whole, cut_short in ((item(4, 2), False, "3"), (item(3, 1), True, "")):
@@ -272,14 +274,36 @@ async def test_both_prompts_are_told_whether_the_search_was_whole_and_how_far_it
 
         for prompt in (FLIGHTS.translate, FLIGHTS.rank):
             variables = model.variables(prompt)
-            assert variables["whole_search"] is whole and variables["cut_short"] == cut_short
+            assert variables["whole_search"] is whole and variables["part_search"] is not whole
             prompts.render(prompt, **variables)  # every variable has a place in the file
+        assert model.variables(FLIGHTS.rank)["cut_short"] == cut_short
 
 
-async def test_a_stays_search_is_always_told_as_whole(model, airline, hotels):
+async def test_a_row_says_that_a_ticket_may_be_missing_only_past_the_days_searched_in_full(
+    model, airline, hotels
+):
+    late = [predicate("day", "==", f"2026-10-{day}", journey=n) for n, day in ((1, 12), (2, 22))]
+    for wanted, hard, whole, past in (
+        (item(4, 2), [], False, False),
+        (item(4, 2), late, False, True),  # two journeys moved by two days each: more than 3
+        (item(3, 1), [], True, False),
+    ):
+        model.asked.clear()
+        model.translation = translated(hard=hard)
+        await planned(graph(model, airline, hotels), wanted)
+
+        asked = [j.departure_date for j in wanted.wanted.journeys]
+        for line in model.variables(FLIGHTS.rank)["lines"].splitlines():
+            days = [date.fromisoformat(day) for day in re.findall(DAY, line.split(" | ")[1])]
+            moved = sum(abs((day - on).days) for day, on in zip(days, asked, strict=True))
+            assert (moved > 3) == past
+            assert line.endswith(f" | {SEARCHED_IN_PART}") == past
+
+
+async def test_the_prompts_of_a_stay_are_told_nothing_of_the_search(model, airline, hotels):
     await planned(graph(model, airline, hotels), request(stay()))
 
     for prompt in (STAYS.translate, STAYS.rank):
         variables = model.variables(prompt)
-        assert variables["whole_search"] is True and variables["cut_short"] == ""
-        prompts.render(prompt, **variables)
+        assert not {"whole_search", "part_search", "cut_short"} & set(variables)
+        prompts.render(prompt, **variables)  # and their files mark no line

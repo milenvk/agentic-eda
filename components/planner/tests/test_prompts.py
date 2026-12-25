@@ -23,7 +23,6 @@ VARIABLES = {
     "fares": "",
     "schema": "",
     "wishes": "nonstop only",
-    "cut_short": "",
     "whole_search": True,
     "part_search": False,
 }
@@ -65,7 +64,7 @@ def slots(name: str) -> set[str]:
 
 
 def test_the_two_translations_hold_these_slots_and_no_other():
-    common = {"vocabulary", "currency", "item", "schema", "wishes", "cut_short"}
+    common = {"vocabulary", "currency", "item", "schema", "wishes"}
     assert slots("translate_flights") == common | {"fares"}
     assert slots("translate_stays") == common | {"rate_plans"}
     # the list rendered by these tests, with the two booleans, each a mark's
@@ -122,7 +121,7 @@ def test_a_boolean_may_mark_no_line_and_is_never_a_word_of_the_text(monkeypatch)
 def test_a_variable_missing_from_the_caller_or_from_the_file_is_refused():
     with pytest.raises(KeyError):
         # a variable missing from the caller never renders empty
-        render("translate_flights", whole_search=True)
+        render("translate_flights", whole_search=True, part_search=False)
     with pytest.raises(KeyError, match="wishes"):
         render("translate_flights", **{k: v for k, v in VARIABLES.items() if k != "wishes"})
     with pytest.raises(ValueError, match="written nowhere in translate_flights: rooms"):
