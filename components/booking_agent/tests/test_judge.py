@@ -350,11 +350,12 @@ def test_the_hotel_approved_is_kept_through_a_night_added_before_another_on_the_
     requirements = asked(last=15)
     plans = {1: longer[1], 2: [other[2][0], longer[2][0]]}
     best = closest(requirements, plans, [], earlier, moved=True, limits=None)
-    # No pick stands as approved; both keep their flights or hotel on other days, and their terms.
-    assert best == Closeness(wishes=0, things=0, things_on_any_days=2, terms=2)
+    # The flight out stands as approved; the flight home and the hotel are kept on other days, and
+    # both items on their terms.
+    assert best == Closeness(wishes=0, things=1, things_on_any_days=3, terms=2)
     assert closeness(requirements, [], earlier, picks_of(longer), moved=True) == best
     left = closeness(requirements, [], earlier, picks_of({1: longer[1], 2: other[2]}), moved=True)
-    assert left == Closeness(wishes=0, things=0, things_on_any_days=1, terms=2)
+    assert left == Closeness(wishes=0, things=1, things_on_any_days=2, terms=2)
 
 
 def test_the_hotel_approved_is_kept_through_a_room_added():
@@ -364,25 +365,25 @@ def test_the_hotel_approved_is_kept_through_a_room_added():
     other = approved(rooms=2, hotel="Hotel Chiado")[2][0]
     plans = {1: approved()[1], 2: [other, both]}
     best = closest(requirements, plans, [], earlier, moved=True, limits=None)
-    assert best == Closeness(wishes=0, things=1, things_on_any_days=2, terms=2)
+    assert best == Closeness(wishes=0, things=2, things_on_any_days=3, terms=2)
 
 
 def test_a_hotel_of_the_same_name_in_another_city_is_another_hotel():
     earlier = picks_of(approved())
     elsewhere = picks_of(approved(last=15, city="OPO"))
-    assert closeness(asked(), [], earlier, elsewhere, moved=True).things_on_any_days == 1
+    assert closeness(asked(), [], earlier, elsewhere, moved=True).things_on_any_days == 2
 
 
 @pytest.mark.parametrize(
     "changed, kept",
-    [({}, 1), ({"number": "999"}, 0), ({"carrier": "ZZ"}, 0)],
-    ids=["one journey on another day", "another number", "the number of another carrier"],
+    [({}, 2), ({"number": "999"}, 1), ({"carrier": "ZZ"}, 1)],
+    ids=["the flight home on another day", "another number", "the number of another carrier"],
 )
 def test_flights_are_the_same_on_any_days_by_every_carrier_and_number(changed, kept):
     earlier = {1: picks_of(approved())[1]}
     later = {1: [flown_as(approved(day_home=15)[1][0], **changed)], 2: approved(last=15)[2]}
     found = closeness(asked(last=15), [], earlier, picks_of(later), moved=True)
-    assert (found.things, found.things_on_any_days) == (0, kept)
+    assert (found.things, found.things_on_any_days) == (1, kept)  # the flight out as approved
 
 
 def test_the_days_approved_come_before_other_days_and_other_days_before_the_terms():
@@ -396,7 +397,7 @@ def test_the_days_approved_come_before_other_days_and_other_days_before_the_term
     best = closest(requirements, plans, [], earlier, moved=True, limits=None)
     picks = picks_of({1: plans[1], 2: [kept]})
     assert best == closeness(requirements, [], earlier, picks, moved=True)
-    assert (best.things_on_any_days, best.terms) == (2, 1)
+    assert (best.things_on_any_days, best.terms) == (3, 1)
 
 
 def test_a_wish_settled_is_met_by_the_hotel_approved_on_other_days_too():
@@ -420,13 +421,17 @@ def test_a_wish_settled_is_met_by_the_hotel_approved_on_other_days_too():
 
 
 def test_a_wish_on_items_together_settled_is_met_by_every_pick_kept_on_other_days():
-    earlier = picks_of(approved())
-    requirements = asked(last=15)
-    kept = approved(day_home=15, last=15)
+    def booked(day: int, last: int, **changed) -> dict:
+        """A flight out alone, on a day, and the stay."""
+        return {1: [flown([d(day)], [500])], 2: approved(last=last, **changed)[2]}
+
+    earlier = picks_of(booked(10, 14))
+    requirements = trip(flights(1, [P(ANNA)], J(9)), stay(2, [P(ANNA)], 9, 15))
+    kept = booked(9, 15)
     fact = lambda offered, fare: fare.total.amount
     never = Together("alike", {1: fact, 2: fact}, lambda f: f[1] == f[2], settled=frozenset({1, 2}))
     assert closeness(requirements, [never], earlier, picks_of(kept), moved=True).wishes == 1
-    other = approved(day_home=15, last=15, hotel="Hotel Chiado")
+    other = booked(9, 15, hotel="Hotel Chiado")
     assert closeness(requirements, [never], earlier, picks_of(other), moved=True).wishes == 0
     raised = replace(never, settled=frozenset())
     assert closeness(requirements, [raised], earlier, picks_of(kept), moved=True).wishes == 0
@@ -543,14 +548,22 @@ def test_where_no_date_or_room_changed_a_pick_on_another_day_is_another_pick():
     assert kept == Closeness(1, 0, 1, 1)
 
 
-def _settled(rng: random.Random, checks) -> list:
-    """The checks, each settled or not at random."""
+def _settled(rng: random.Random, checks, earlier) -> list:
+    """The checks, each settled or not at random, a wish failed by a pick of several journeys
+    never: such a wish settled is refused."""
+
+    def refused(check, item: int) -> bool:
+        offered, fare = earlier[item]
+        several = offered.kind == "flights" and len(offered.journeys) > 1
+        return several and not check.tests[item](offered, fare)
+
     found = []
     for check in checks:
         if isinstance(check, SoftLimit):
             found.append(replace(check, settled=rng.random() < 0.5))
         else:
-            on = frozenset(item for item in check.items if rng.random() < 0.6)
+            drawn = [item for item in sorted(check.items) if rng.random() < 0.6]
+            on = frozenset(item for item in drawn if not refused(check, item))
             found.append(replace(check, settled=on))
     return found
 
@@ -558,18 +571,19 @@ def _settled(rng: random.Random, checks) -> list:
 def _measure(requirements, checks, earlier, picks, moved: bool) -> tuple[int, int, int, int]:
     """The measure of a whole choice by the rules as the module's docstring states them."""
 
-    def hotel_or_flights(offered, *, days: bool):
+    def hotel_or_flights(offered, *, days: bool) -> list:
+        """What is offered, each journey alone, or the stay."""
         if offered.kind == "stay":
             dated = (offered.check_in, offered.check_out, offered.rooms) if days else ()
-            return (offered.city, offered.hotel, *dated)
+            return [(offered.city, offered.hotel, *dated)]
         return [
             [(s.carrier, s.number, s.departs.date() if days else None) for s in journey.segments]
             for journey in offered.journeys
         ]
 
-    def same(item: int, *, days: bool) -> bool:
-        one, other = picks[item][0], earlier[item][0]
-        return hotel_or_flights(one, days=days) == hotel_or_flights(other, days=days)
+    def kept(item: int, *, days: bool) -> list[bool]:
+        one, other = (hotel_or_flights(each[item][0], days=days) for each in (picks, earlier))
+        return [now == before for now, before in zip(one, other, strict=True)]
 
     def terms(fare):
         if fare.kind == "stay":
@@ -581,15 +595,15 @@ def _measure(requirements, checks, earlier, picks, moved: bool) -> tuple[int, in
         if isinstance(check, SoftLimit):
             wishes += check.settled or bool(met(requirements, [check], picks))
             continue
+        excused = {n for n in check.settled if not check.tests[n](*earlier[n])}
         wishes += all(
-            test(*picks[item])
-            or (item in check.settled and not test(*earlier[item]) and same(item, days=not moved))
+            test(*picks[item]) or (item in excused and all(kept(item, days=not moved)))
             for item, test in check.tests.items()
         )
     return (
         wishes,
-        sum(same(item, days=True) for item in earlier),
-        sum(same(item, days=False) for item in earlier) if moved else 0,
+        sum(sum(kept(item, days=True)) for item in earlier),
+        sum(sum(kept(item, days=False)) for item in earlier) if moved else 0,
         sum(terms(picks[item][1]) == terms(earlier[item][1]) for item in earlier),
     )
 
@@ -614,7 +628,7 @@ def test_the_closest_equals_a_listing_of_every_combination_on_generated_trips():
             if offered.kind == "stay" and rng.random() < 0.4:  # approved with another room
                 offered = offered.model_copy(update={"rooms": offered.rooms + 1})
             earlier[item] = (offered, chosen.fares[fare])
-        checks = _settled(rng, checks_of(rng, requirements, plans))
+        checks = _settled(rng, checks_of(rng, requirements, plans), earlier)
         moved = rng.random() < 0.7
         measures = set()
         for each in listed:

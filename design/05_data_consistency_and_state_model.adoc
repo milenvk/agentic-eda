@@ -1463,24 +1463,31 @@ which what the customer said yes to, the flights and the hotels, comes before th
 both come before a lower price:
 
 . it passes no soft limit held (below), where one such combination exists;
-. it keeps the same flights or the same hotel exactly on the most items: the same flight numbers
-  on the same days for every journey of the item, or the same hotel on the same dates with as
-  many rooms;
-. where the dates or the rooms asked for changed since the approval (below), it keeps the same
-  flights or the same hotel on whatever days and with whatever rooms, on the most items: the same
-  carrier and flight number for every flight of every journey, in order, or the same hotel of the
-  same city; an exact match is one of these too;
+. it keeps the most journeys and stays exactly: a journey on the same carrier and flight number
+  for each of its flights, in order, on the same days, or a stay in the same hotel on the same
+  dates with as many rooms;
+. where the dates or the rooms asked for changed since the approval (below), it keeps the most
+  journeys and stays on whatever days and with whatever rooms: a journey on the same carrier and
+  flight number for each of its flights, in order, or a stay in the same hotel of the same city;
+  an exact match is one of these too;
 . it keeps the same terms on the most items, whatever flights or hotel they are on: for flights,
-  the fare conditions of the ticket of each journey, so that a return ticket and two one-way
-  tickets of the same conditions are on the same terms; for a stay, its rate plan;
+  the same journeys, each on a ticket of the same fare conditions, so that a return ticket and two
+  one-way tickets of the same conditions are on the same terms; for a stay, its rate plan;
 . it has the lowest total, then the least travel time.
 
-An item with no earlier pick counts for none of the rules on what is kept, and an earlier
-pick of an item no longer in the trip is passed over.
+Flights are counted journey by journey, and not item by item, since a ticket is bought whole and
+the customer chose each of its flights: once the flight home has to change, a ticket keeping the
+flight out comes before a cheaper one changing both. So flights out and home count for two, and a
+hotel for one. Terms are counted item by item: a customer able to change one flight of two has
+little of the terms approved, so a ticket open to change for one of them does not come before a far
+cheaper one open for none. A journey is compared with the journey of the same number in the earlier pick of
+its item. A journey with no such counterpart and an item with no earlier pick count for none of the
+rules on what is kept, and an earlier pick of an item no longer in the trip is passed over.
 
 *The same on other days counts only where the dates or the rooms changed.* A change of them can
-leave no fare exactly as approved, and the third rule then keeps the hotel or the flights: with a
-night added, the hotel approved comes before a cheaper one. With no such change, a flight sold out
+leave no fare exactly as approved, and the third rule then keeps the hotel or a flight: with a
+night added, the hotel approved comes before a cheaper one, and the flight home approved, a day
+later, before another. With no such change, a flight sold out
 on its day is replaced by the other rules, since the same flight a day later would move the
 customer for no reason of the customer's. The Trip computes the condition from fields alone, for
 the whole trip, by comparing the requirements approved with those in force: at least one item held
@@ -1507,9 +1514,14 @@ The request shows the combination among those computed by code, under the name `
 option approved earlier`, and says for each item what it keeps: the pick approved; the same
 flights or the same hotel on other terms; where the dates or the rooms changed since the approval,
 the same flights on other days, or the same hotel on other days or with another number of rooms,
-each on the same terms or on others; another pick; or that the item had no earlier pick. So a pick
-replaced still keeps what the customer chose in it, a ticket open to change or a room open to
-cancel, where the plans allow it.
+each on the same terms or on others; another pick; or that the item had no earlier pick. Where the
+journeys of an item do not all keep the same, or are not the journeys of the earlier pick, it says
+so for each journey by its number: `item 1, journey 1, the same flight on the same terms; item 1,
+journey 2, another flight`. A flight kept is then never called the pick approved, which is the whole
+purchase. Each of these is a field of the catalogue, the item, the journey, and what is kept of it,
+and the words are written from the fields. So a pick replaced still keeps what the customer chose
+in it, one of its flights, a ticket open to change or a room open to cancel, where the plans allow
+it.
 
 *After a rejection the closest combination is not computed.* On a revision in force holding a
 rejected option, the request shows the earlier choice and the options rejected with their
@@ -1816,7 +1828,8 @@ trip with no option rejected on the requirements in force, the closest to the ea
 (one line under several names where some coincide, and none rejected on the requirements in
 force), each shown with its
 total and each budget's sum and distance from each limit, and the closest with what it keeps of
-the earlier choice for each item; they are candidates like any other:
+the earlier choice for each item, or for each journey where the journeys of an item differ; they
+are candidates like any other:
 the model presents any of them, in any place of its order, or none. No other combination is
 listed, and no sum is asked of the model: the Trip computes every one. The catalogue holds at
 most 150 alternatives in total, a setting of the Booking agent (`BOOKING_PROPOSING_CAP`,

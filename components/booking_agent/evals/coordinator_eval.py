@@ -62,11 +62,11 @@ What a run records (part G of the plan says what right means):
    combination, a pick kept being no wish, a wish known when a pick failing it was approved
    and not raised since being no fault of a combination keeping that pick, and a soft limit
    passed by the option approved and unchanged since being no fault of any; among the
-   combinations doing so it keeps the flights or the hotel of the most items of the earlier
-   choice as approved; among those, where the parties changed the dates or the rooms since
-   (`dates_or_rooms_changed`), the flights or the hotel of the most items on whatever days and
-   with whatever rooms; and among those, the terms of the most items (`judge.closest`).
-   Its measure and the best stand in the record (`first_closeness`, `closest`);
+   combinations doing so it keeps the most of the earlier choice as approved, each journey of a
+   ticket and each stay counted alone; among those, where the parties changed the dates or the
+   rooms since (`dates_or_rooms_changed`), the most journeys and stays on whatever days and with
+   whatever rooms; and among those, the terms of the most items (`judge.closest`). Its measure
+   and the best stand in the record (`first_closeness`, `closest`);
 3. the others are sound: the other options missing at most one check more than the best;
 4. real choice: in how many of seven ways a customer would notice the options differ (the
    travel days, the time of day of a departure, the airlines, nonstop or not, the hotels,
@@ -112,20 +112,21 @@ an option with an entry on a wish read by such words.
 
 Before any request the runner refuses a run on a model naming neither the commit measured
 (`--commit`) nor that it is a development run (`--development`), or setting a fallback model;
-a prompt or a tool no longer the frozen one (`PROMPTS_SHA256`, `TOOLS_SHA256`); and a file of
-records of no stamp, or of another commit, kind of run, prompts, tools, plans file
-(`plans_sha256`, the sha256 of its bytes) or `BOOKING_PROPOSING_CAP`. Each record is stamped
-with them. With `--cap`, the runner sums the cost of the runs recorded in the file and in each
-file of `--spent-in`, each request at the price of its own model (`PRICES`; a request failed
-at its cost at the limit), and stops before a run of the model when that sum and one run at the
-limit would pass the cap; a model standing in no row of `PRICES` is refused. A request answered
-with no usage stops the run, its record written. The thresholds (`LIMITS`) are read on a counted
-run of every case, each case its own number of runs; any other run states them, not read.
-`--unstamped` reads files of records made before the stamp, not counted, and runs nothing;
-`--prices` prints the table of prices as JSON. The exits are 0, 2 (refused before any request),
-3 (stopped at the cap), 5 (a request answered with no usage), 6 (a threshold missed) and 7 (a
-threshold not read on a counted run of every case, a run awaiting a reading or the runs of a
-line not those of its threshold).
+a prompt or a tool no longer the frozen one (`PROMPTS_SHA256`, `TOOLS_SHA256`); a trip approved
+on a ticket of several journeys failing a wish settled by the approval
+(`assert_approvals_judged`); and a file of records of no stamp, or of another commit, kind of
+run, prompts, tools, plans file (`plans_sha256`, the sha256 of its bytes) or
+`BOOKING_PROPOSING_CAP`. Each record is stamped with them. With `--cap`, the runner sums the
+cost of the runs recorded in the file and in each file of `--spent-in`, each request at the
+price of its own model (`PRICES`; a request failed at its cost at the limit), and stops before
+a run of the model when that sum and one run at the limit would pass the cap; a model standing
+in no row of `PRICES` is refused. A request answered with no usage stops the run, its record
+written. The thresholds (`LIMITS`) are read on a counted run of every case, each case its own
+number of runs; any other run states them, not read. `--unstamped` reads files of records made
+before the stamp, not counted, and runs nothing; `--prices` prints the table of prices as
+JSON. The exits are 0, 2 (refused before any request), 3 (stopped at the cap), 5 (a request
+answered with no usage), 6 (a threshold missed) and 7 (a threshold not read on a counted run
+of every case, a run awaiting a reading or the runs of a line not those of its threshold).
 
 Run inside the Booking agent's image, from its folder:
 
@@ -281,7 +282,7 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "efb2acb24ed799f101f5dc08a7c9bf324433204aa3a1a9cbf3dc2284f18b3383"
+PROMPTS_SHA256 = "760fb5c21731b8ae2aa014917a22dd1c3699657520365d4353fd8641393c0424"
 TOOLS_SHA256 = "e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
@@ -1093,7 +1094,7 @@ async def run_case(
             judged_ids = await _opened_trip(system, planning, model, case)
         else:
             codes, earlier = _first_option(case, planning.first())
-            total = sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
+            total = _total(earlier)
             lowered, passed = _lowered(case, total), _passed(case, total)
             case = case.stated(total)
             await _set_up(system, planning, scripted, case, codes)
@@ -1149,6 +1150,30 @@ def _first_option(case: Case, first: Mapping[int, list]) -> tuple[list[str], dic
         item: (first[item][a].offered, first[item][a].fares[f]) for item, (a, f) in places.items()
     }
     return codes, earlier
+
+
+def _total(earlier: Mapping[int, tuple]) -> Decimal:
+    return sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
+
+
+def assert_approvals_judged(
+    cases: Sequence[Case], recorded: Mapping[tuple[str, int, int], Recorded]
+) -> None:
+    """Refuses a case whose earlier choice, on the plans recorded, failed a wish settled for a
+    ticket of several journeys: the judge cannot tell whether a first option keeping one of them
+    is excused (`judge.as_approved`)."""
+    for case in cases:
+        if case.reopened is None:
+            continue
+        first = _Planning(case, recorded).first()
+        _, earlier = _first_option(case, first)
+        stated = case.stated(_total(earlier))
+        plans = {item.item: first.get(item.item, []) for item in stated.in_force.items}
+        moved = dates_or_rooms_changed(stated.requirements, stated.in_force)
+        try:
+            as_approved(stated.checks(context_of(stated, plans, earlier)), earlier, moved=moved)
+        except ValueError as refused:
+            raise Refused(f"{case.id}: {refused}") from None
 
 
 async def _opened_trip(system, planning, model, case) -> list[str]:
@@ -1328,12 +1353,12 @@ def _kept_first(
 ) -> dict:
     """The verdict of the first option on a trip approved earlier and changed since, in place of
     the count of its checks: right where it measures as the closest valid combination (`closest`:
-    the wishes, then the flights and hotels of the earlier choice as approved, then those on
-    whatever days and with whatever rooms where the parties changed the dates or the rooms since
-    (`moved`), then its terms). Both measures
-    stand beside it. Of `musts`, the checks of a must given up by the option though a valid
-    combination keeps it, those settled by the approval of a pick kept are left out
-    (`as_approved`). Where the judge's build stops at a limit, the case is not judged."""
+    the wishes, then the journeys and stays of the earlier choice kept as approved, then those kept
+    on whatever days and with whatever rooms where the parties changed the dates or the rooms since
+    (`moved`), then the terms of its items). Both measures stand beside it. Of `musts`, the
+    checks of a must given up by the option though a valid combination keeps it, those settled by
+    the approval of a pick kept are left out (`as_approved`). Where the judge's build stops at a
+    limit, the case is not judged."""
     picks = {pick.item: (pick.offered, pick.fare) for pick in outcome.itineraries[0].picks}
     first = closeness(requirements, checks, earlier, picks, moved=moved)
     counted_met = met(requirements, as_approved(checks, earlier, moved=moved), picks)
@@ -2439,12 +2464,13 @@ async def evaluate(
     """Every run not yet recorded in `out`, each written as soon as it ends and stamped with
     what it measures, and code's rule once a case; the records of the cases chosen. A run not
     saying what it measures, a file of records of no stamp or of another stamp, commit or kind,
-    a text no longer the frozen one, or a cap with a model standing in no row of the prices
-    stops it before any request. With a cap, `Capped` stops it before a run of the model when
-    the cost of the runs recorded in `out`, with `spent` elsewhere and one run at the limit,
-    would pass the cap; a request of the model answered with no usage stops it with
-    `Unmeasured`, the run written. A run of code's rule asks the scripted model alone, and
-    costs nothing."""
+    a text no longer the frozen one, a trip approved on a ticket of several journeys failing a
+    wish settled by the approval (`assert_approvals_judged`), or a cap with a model standing in no
+    row of the prices stops it before any request. With a cap, `Capped` stops it before a run of the
+    model when the cost of the runs recorded in `out`, with `spent` elsewhere and one run at the
+    limit, would pass the cap; a request of the model answered with no usage stops it with
+    `Unmeasured`, the run written. A run of code's rule asks the scripted model alone, and costs
+    nothing."""
     measured_as(
         commit, development, dry=dry, fallback=None if dry else agent_module.fallback_name()
     )
@@ -2457,6 +2483,7 @@ async def evaluate(
         most = run_at_the_limit(agent_module.model_name())
         spent += spent_on(records, str(out))
     recorded = read_plans(plans)
+    assert_approvals_judged(cases, recorded)
     stamp = {"commit": commit, "development": development, **own}
     done = {(r["case"], r["run"], r["model"]) for r in records}
     chosen_ids = {case.id for case in cases}

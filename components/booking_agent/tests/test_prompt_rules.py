@@ -113,7 +113,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "propose_replace_only_where_spoken_against",
-            "Replace a pick only where a change, a wish or a rejection speaks against it",
+            "Replace a flight or a stay only where a change, a wish or a rejection speaks against it",
         ),
         ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
         (
@@ -125,20 +125,34 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "propose_limit_passed_when_approved",
             "a soft limit marked in its budget's line as already passed by the option approved",
         ),
-        ("propose_replace_one_pick", "Replace that pick alone"),
+        (
+            "propose_each_flight_on_its_own",
+            "what speaks against one flight of an item leaves its other flights standing",
+        ),
+        (
+            "propose_replace_nothing_unasked",
+            "a flight or a stay replaced unasked, even a flight on the same ticket, is a second",
+        ),
+        (
+            "propose_closest_flights",
+            "The closest keeps the most of the item's flights, or its hotel",
+        ),
         (
             "propose_closest_on_other_days",
             "only where the parties changed the dates or a number of rooms since the approval, come "
-            "the same flights or the same hotel on other days",
+            "the same flights or hotel on other days",
         ),
-        ("propose_closest_terms", "Next come the same terms"),
+        (
+            "propose_closest_terms",
+            "Next come the same terms, counted only where every journey of the item keeps",
+        ),
         (
             "propose_take_an_approved_pick_back",
             "choose the closest to the pick approved that now fits together with the others",
         ),
         (
             "propose_tell_what_was_kept",
-            "Say in its rationale what was kept, what was kept on other days",
+            "Say in its rationale which flights and stays were kept, which of them on other days",
         ),
         (
             "propose_reasons_of_rejections",

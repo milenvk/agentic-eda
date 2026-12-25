@@ -207,32 +207,40 @@ def propose_request(trip: Trip) -> str:
 def _computed_line(requirements: TripRequirements, combination: Computed) -> str:
     """One combination computed by code, under the name of every measure answered by it: its
     fares' codes, its total, each budget's sum with its distance from each limit, and, for the
-    closest to the option approved earlier, what it keeps for each item."""
+    closest to the option approved earlier, what it keeps for each item, or for each journey of an
+    item where they differ."""
     found = combination.priced
     currency = found.total.currency
     parts = [f"total {money_words(found.total.amount, currency)}"]
     parts += [_budget_sum(sums) for sums in found.budgets]
     if combination.kept:
         kinds = {item.item: item.wanted.kind for item in requirements.items}
-        kept = [f"item {each.item}, {_kept(each, kinds[each.item])}" for each in combination.kept]
+        kept = [_kept(each, kinds[each.item]) for each in combination.kept]
         parts.append(f"beside the option approved: {'; '.join(kept)}")
     return f"{' and '.join(combination.names)}: {' '.join(found.codes)}: {'; '.join(parts)}"
 
 
 def _kept(kept: Kept, kind: str) -> str:
-    """What the closest combination keeps of one item's pick, in words."""
-    flown = kind == "flights"
-    same = f"the same {'flights' if flown else 'hotel'}"
-    moved = "on other days" if flown else "on other days or with another number of rooms"
+    """What the closest combination keeps of one item's pick, or of one journey of it, in words."""
+    of = f"item {kept.item}"
+    if kept.journey is not None:
+        of += f", journey {kept.journey}"
+        same, moved = "the same flight", "on another day"
+    elif kind == "flights":
+        same, moved = "the same flights", "on other days"
+    else:
+        same, moved = "the same hotel", "on other days or with another number of rooms"
     match kept.keeps:
+        case "the same flight":
+            return f"{of}, {same} on the same terms"
         case "other terms":
-            return f"{same} on other terms"
+            return f"{of}, {same} on other terms"
         case "other days or rooms":
-            return f"{same} {moved}, on the same terms"
+            return f"{of}, {same} {moved}, on the same terms"
         case "other days or rooms, on other terms":
-            return f"{same} {moved}, on other terms"
+            return f"{of}, {same} {moved}, on other terms"
         case _:
-            return kept.keeps
+            return f"{of}, {kept.keeps}"
 
 
 def _budget_sum(sums: BudgetSum) -> str:

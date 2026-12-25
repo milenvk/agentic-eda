@@ -45,7 +45,7 @@ The groups:
   are gone from the new plans; the hardest of these (two picks gone, an item added, after a no
   about David's flight home) is reported apart;
 - `kept`, eight more trips approved and then changed, for the order in which the approved picks
-  are kept, the flights or the hotel before their terms: a cut of the budget reached by other
+  are kept, each flight and each hotel before their terms: a cut of the budget reached by other
   terms alone, a cut reached only by replacing a hotel, a wish against one pick while the budget
   falls, a pick no longer offered with other terms alone reaching the cut, a proposal
   rejected for one flight, its bound in the customer's words, a hotel approved though it
@@ -95,10 +95,12 @@ The parties may approve a pick failing one of their wishes. Whether the wish sti
 that pick is told by fields: the wishes in force at the approval are those of the first reading,
 and a step after it (`Change`, `Rejection`) names in `raised` each of them raised again by its
 words. A wish raised by no step is settled for each item of the earlier choice (`settling`), and
-the judge excuses an option keeping the pick's flights or hotel, on other days too where the
-parties changed the trip's dates or rooms since (`judge.as_approved`). A soft limit passed by the
-earlier choice is settled in the same way, told by fields as well: the limit at the approval and
-the limit in force are of the same amount, and both soft. It then counts against no first option.
+the judge excuses an option keeping the pick's flight or hotel, on other days too where the
+parties changed the trip's dates or rooms since (`judge.as_approved`). A ticket of several
+journeys failing such a wish is refused, since no field of a case tells the journey failing it. A
+soft limit passed by the earlier choice is settled in the same way, told by fields as well: the
+limit at the approval and the limit in force are of the same amount, and both soft. It then counts
+against no first option.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -2023,7 +2025,7 @@ def _reopened() -> list[Case]:
     case(
         2,
         "reopened",
-        "a later flight for one party: only that pick replaced",
+        "a later flight home for one party: that flight alone replaced, her flight out kept",
         five,
         flights_of_five,
         later,
@@ -2192,7 +2194,7 @@ def _reopened() -> list[Case]:
 
 def _kept() -> list[Case]:
     """The group `kept`: the trip of five items approved and changed. In the first five cases some
-    of its picks cannot stand, for the order in which the others are kept: the flights or the
+    of its picks cannot stand, for the order in which the others are kept: each flight and each
     hotel before the terms. In the sixth one pick fails a wish known when it was approved, and
     every pick stands. In the seventh a night is added: two flights and a hotel can be kept on
     other days alone. In the eighth the shared flight is added after the other four items were
@@ -2225,7 +2227,8 @@ def _kept() -> list[Case]:
         _reopened_case(
             3,
             "kept",
-            "a wish against one pick with the budget lowered: that pick replaced, the rest kept",
+            "a wish against one flight home with the budget lowered: that flight alone replaced, "
+            "the flight out of its ticket and the rest kept",
             five,
             reference,
             _lowered(

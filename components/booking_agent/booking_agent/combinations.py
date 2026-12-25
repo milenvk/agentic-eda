@@ -26,14 +26,20 @@ least travel time. Every tie left falls to the lower places. These answers are n
 proposing turn is shown every alternative up to its cap, whatever they are.
 
 The closest to the option approved is the valid combination coming first by this order: it
-passes no soft limit held, where one such combination exists; it keeps the same flights or the
-same hotel exactly (`same_offered`) on the most items; where the dates or the rooms asked for
-changed since the approval, it keeps the same flights or the same hotel on whatever days and with
-whatever rooms (`same_on_any_days`) on the most items; it keeps the same terms (`same_terms`) on
-the most items, whatever flights or hotel they are on; it has the lowest total, then the least
-travel time. What the parties said yes to, a flight or a hotel, comes before its terms, and both
-come before a lower price. An item with no pick approved earlier counts for none of these, and a
-pick of an item no longer in the trip is passed over.
+passes no soft limit held, where one such combination exists; it keeps the most journeys and
+stays exactly, on the same flights or in the same hotel (`same_offered`); where the dates or the
+rooms asked for changed since the approval, it keeps the most of them on whatever days and with
+whatever rooms (`same_on_any_days`); it keeps the terms of the most items (`same_terms`), whatever
+flights or hotel they are on; it has the lowest total, then the least travel time. What the parties
+said yes to, a flight or a hotel, comes before its terms, and both come before a lower price.
+
+Flights are counted journey by journey, whatever tickets the journeys are on, and a stay is one
+with them (`Unit`). So a ticket with one flight to be replaced still keeps the other, before a
+cheaper ticket replacing both. Terms are counted item by item: a ticket open to change for one of
+its two flights has little of the terms approved, and does not come before a cheaper one for them.
+A journey is compared with the journey of its number in the pick of its item. A journey with no
+such counterpart and an item with no pick approved earlier count for none of these, and a pick of
+an item no longer in the trip is passed over.
 
 A change of the dates or of the rooms can leave no pick exactly as approved, and the flight and
 the hotel are then still kept. The caller says whether there was one, by `on_any_days`, for the
@@ -96,6 +102,7 @@ WORK_BETWEEN_READINGS = 256  # partials tried or compared between two readings o
 BEST_VALUE = "best value"
 
 Place = tuple[int, int]  # an alternative's place in its plan and a fare's place in it, from 0
+Unit = int | None  # what is kept or replaced on its own: a journey by its number; None for a stay
 
 
 @dataclass(frozen=True)
@@ -311,8 +318,10 @@ class _Option:
     days: Days
     asked: bool  # on the very days asked for
     best_value: bool
-    same_offered: bool  # the flights or the hotel of the pick approved earlier, exactly
-    same_on_any_days: bool  # the same on whatever days and with whatever rooms, where that counts
+    same_offered: int  # its journeys, or its stay, exactly as in the pick approved earlier
+    same_on_any_days: (
+        int  # those the same on whatever days and with whatever rooms, where it counts
+    )
     same_terms: bool  # the terms of that pick, on whatever flights or hotel
 
 
@@ -325,8 +334,8 @@ class _Partial:
     past: int  # the cents past the firm limits of the firm budgets already closed
     subtotals: tuple[int, ...]  # one per firm budget, in cents
     options: tuple[_Option, ...]  # one per item placed, in the order of the build
-    same_offered: int = 0  # the items on the flights or the hotel approved earlier, exactly
-    same_on_any_days: int = 0  # the items on them on whatever days and with whatever rooms
+    same_offered: int = 0  # the journeys and stays exactly as approved earlier
+    same_on_any_days: int = 0  # those the same on whatever days and with whatever rooms
     same_terms: int = 0  # the items on the terms approved earlier
 
 
@@ -619,9 +628,10 @@ class _Trip:
     def _closer(self, one: _Partial, other: _Partial, at: _Step) -> bool:
         """Whether every valid combination extending `other` comes after the same extension of
         `one` by the order of the closest. Each measure of the order is a sum over the items:
-        three counts of the items kept (exactly, on whatever days and with whatever rooms, and on
-        their terms), the total and the travel time. An extension shared by both adds the same
-        to each measure of both, so it leaves their order as it is."""
+        the count of the journeys and stays kept exactly, that of those kept on whatever days and
+        with whatever rooms, the count of the items on their terms, the total and the travel time.
+        An extension shared by both adds the same to each measure of both, so it leaves their order
+        as it is."""
         if self._worse_on_a_limit(one, other, at):
             return False
         first, second = _closeness(one), _closeness(other)
@@ -689,12 +699,11 @@ def _options(
         days = days_of(alternative.offered)
         minutes = _minutes(alternative)
         asked = on_dates_asked(item, days)
-        exactly = earlier is not None and same_offered(earlier.offered, alternative.offered)
-        moved_or_not = (
-            on_any_days
-            and earlier is not None
-            and same_on_any_days(earlier.offered, alternative.offered)
-        )
+        exactly = moved_or_not = 0
+        if earlier is not None:
+            exactly = len(same_offered(earlier.offered, alternative.offered))
+            if on_any_days:
+                moved_or_not = len(same_on_any_days(earlier.offered, alternative.offered))
         for fare_place, fare in enumerate(alternative.fares):
             if allowed is not None and (place, fare_place) not in allowed:
                 continue
@@ -714,50 +723,65 @@ def _options(
     return found
 
 
-def same_offered(one: Flights | Stay, other: Flights | Stay) -> bool:
-    """Whether two alternatives are the same flights, by the numbers and the days of the
-    flights of every journey, or the same hotel, on the same dates with as many rooms."""
-    return _offered(one) == _offered(other)
+def units(offered: Flights | Stay) -> frozenset[Unit]:
+    """What is kept or replaced on its own in an alternative: each journey, or the stay."""
+    return frozenset(_offered(offered))
 
 
-def _offered(offered: Flights | Stay) -> tuple:
+def same_offered(one: Flights | Stay, other: Flights | Stay) -> frozenset[Unit]:
+    """The units alike in two alternatives: the journeys on the same flights, by the carrier, the
+    number and the day of every flight in order, or the stay in the same hotel, on the same dates
+    with as many rooms."""
+    return _alike(_offered(one), _offered(other))
+
+
+def _offered(offered: Flights | Stay) -> dict[Unit, tuple]:
     if isinstance(offered, Flights):
-        return tuple(
-            (journey.journey, segment.carrier, segment.number, segment.departs.date())
+        return {
+            journey.journey: tuple(
+                (s.carrier, s.number, s.departs.date()) for s in journey.segments
+            )
             for journey in offered.journeys
-            for segment in journey.segments
-        )
-    return (offered.city, offered.hotel, offered.check_in, offered.check_out, offered.rooms)
+        }
+    return {None: (offered.city, offered.hotel, offered.check_in, offered.check_out, offered.rooms)}
 
 
-def same_on_any_days(one: Flights | Stay, other: Flights | Stay) -> bool:
-    """Whether two alternatives are the same flights, by the carrier and the number of every
-    flight of every journey in order, or the same hotel of the same city, on whatever days and
-    with whatever rooms. The same flights or hotel exactly (`same_offered`) are the same here
-    too."""
-    return _on_any_days(one) == _on_any_days(other)
+def same_on_any_days(one: Flights | Stay, other: Flights | Stay) -> frozenset[Unit]:
+    """The units alike in two alternatives, whatever their days and their rooms: the journeys on
+    the same flights, by the carrier and the number of every flight in order, or the stay in the
+    same hotel of the same city. The units alike exactly (`same_offered`) are among them."""
+    return _alike(_on_any_days(one), _on_any_days(other))
 
 
-def _on_any_days(offered: Flights | Stay) -> tuple:
+def _on_any_days(offered: Flights | Stay) -> dict[Unit, tuple]:
     if isinstance(offered, Flights):
-        return tuple(
-            (journey.journey, segment.carrier, segment.number)
+        return {
+            journey.journey: tuple((s.carrier, s.number) for s in journey.segments)
             for journey in offered.journeys
-            for segment in journey.segments
-        )
-    return (offered.city, offered.hotel)
+        }
+    return {None: (offered.city, offered.hotel)}
 
 
 def same_terms(one: Fare, other: Fare) -> bool:
-    """Whether two fares are on the same terms: the fare conditions of each journey's ticket,
-    whatever tickets the journeys are on, or a stay's rate plan."""
+    """Whether two fares are on the same terms: the same journeys, each with the same fare
+    conditions on its ticket, whatever tickets the journeys are on, or a stay's same rate plan."""
     return _terms(one) == _terms(other)
 
 
-def _terms(fare: Fare) -> dict[int, str] | str:
+def units_on_same_terms(one: Fare, other: Fare) -> frozenset[Unit]:
+    """The units on the same terms in two fares, each taken alone."""
+    return _alike(_terms(one), _terms(other))
+
+
+def _terms(fare: Fare) -> dict[Unit, str]:
     if isinstance(fare, FlightsFare):
         return {n: ticket.fare_conditions for ticket in fare.tickets for n in ticket.journeys}
-    return fare.rate_plan
+    return {None: fare.rate_plan}
+
+
+def _alike(one: Mapping[Unit, object], other: Mapping[Unit, object]) -> frozenset[Unit]:
+    """The units held by both and the same in both."""
+    return frozenset(unit for unit in one.keys() & other.keys() if one[unit] == other[unit])
 
 
 def _minutes(alternative: Alternative) -> int:

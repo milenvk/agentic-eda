@@ -473,9 +473,10 @@ Chapter 11 weighs cost and time against each other.
   checked against each other.
 - **How combinations are computed and cut.** Code finds whether any combination is valid, the
   cheapest, the cheapest on the dates asked for, the fastest, the one of best-value fares, and,
-  on a reopened trip, the closest to the option approved (the same flights or the same hotel
-  first; then, where the dates or the rooms asked for changed since the approval, the same on
-  other days or with other rooms; then the same terms), exactly, by pruning. A soft limit passed
+  on a reopened trip, the closest to the option approved (the most flights and hotels kept
+  first, the flights of a ticket counted journey by journey; then, where the dates or the rooms
+  asked for changed since the approval, the most kept on other days or with other rooms; then the
+  most items on the same terms), exactly, by pruning. A soft limit passed
   by the option approved and unchanged since is no reason to replace its picks. Past a limit of
   work, code cuts the alternatives by equal share, and "no combination is valid" then holds of
   those examined.

@@ -124,84 +124,96 @@ def _past_a_held_limit(budget, total: Decimal, passed) -> bool:
     return False
 
 
-def _flown_as(offered) -> dict[int, list[str]]:
-    """The flights of each journey, each as its number and its day."""
-    return {
-        journey.journey: [f"{s.carrier} {s.number} {s.departs:%Y-%m-%d}" for s in journey.segments]
-        for journey in offered.journeys
-    }
-
-
-def _thing(pick) -> tuple:
-    """What a pick buys, but for its terms: its flights, or its hotel on its dates and its
-    rooms."""
+def _things(pick) -> dict:
+    """What a pick buys, but for its terms: the flights of each journey, each as its number and
+    its day, by the journey's number; or its hotel on its dates and its rooms."""
     offered = pick.offered
     if offered.kind == "flights":
-        return ("flights", _flown_as(offered))
+        return {
+            j.journey: [f"{s.carrier} {s.number} {s.departs:%Y-%m-%d}" for s in j.segments]
+            for j in offered.journeys
+        }
     dates = f"{offered.check_in} to {offered.check_out}"
-    return ("stay", offered.city, offered.hotel, dates, offered.rooms)
+    return {"stay": (offered.city, offered.hotel, dates, offered.rooms)}
 
 
-def _thing_on_any_days(pick) -> tuple:
-    """What a pick buys, but for its terms, its days and its rooms: the numbers of its flights,
-    journey by journey, or its hotel."""
+def _things_on_any_days(pick) -> dict:
+    """What a pick buys, but for its terms, its days and its rooms: the numbers of the flights of
+    each journey, by the journey's number, or its hotel."""
     offered = pick.offered
     if offered.kind == "flights":
-        return (
-            "flights",
-            {j.journey: [f"{s.carrier} {s.number}" for s in j.segments] for j in offered.journeys},
-        )
-    return ("stay", offered.city, offered.hotel)
+        return {
+            j.journey: [f"{s.carrier} {s.number}" for s in j.segments] for j in offered.journeys
+        }
+    return {"stay": (offered.city, offered.hotel)}
 
 
-def moved(plans, earlier, combination: Listed) -> list[str]:
-    """The kind of each item of a combination on the flights or the hotel of its earlier pick, but
-    on other days or with other rooms."""
+def _terms(fare) -> dict:
+    """The terms of a fare: the conditions of the ticket of each journey, by the journey's number,
+    or the rate plan."""
+    if fare.kind == "stay":
+        return {"stay": fare.rate_plan}
+    return {n: ticket.fare_conditions for ticket in fare.tickets for n in ticket.journeys}
+
+
+def _alike(one: dict, other: dict) -> list:
+    """The journeys, or the stay, held by both and the same in both."""
+    return [each for each in one if each in other and one[each] == other[each]]
+
+
+def _beside(plans, earlier, combination: Listed) -> list[tuple]:
+    """Each earlier pick of an item in the combination, with the alternative and the fare chosen
+    for the item."""
     picks = {pick.item: pick for pick in earlier}
-    found = [(picks[item], plans[item][a]) for item, a, _ in combination.choices if item in picks]
     return [
-        now.offered.kind
-        for pick, now in found
-        if _thing_on_any_days(pick) == _thing_on_any_days(now) and _thing(pick) != _thing(now)
+        (picks[item], plans[item][a], plans[item][a].fares[f])
+        for item, a, f in combination.choices
+        if item in picks
     ]
 
 
-def _terms(fare) -> tuple:
-    """The terms of a fare: the conditions of every journey's ticket, or the rate plan."""
-    if fare.kind == "stay":
-        return ("stay", fare.rate_plan)
-    pairs = [(n, ticket.fare_conditions) for ticket in fare.tickets for n in ticket.journeys]
-    return ("flights", sorted(pairs))
+def moved(plans, earlier, combination: Listed) -> list[str]:
+    """The kind of each item of a combination with a journey on the flights of its earlier pick,
+    or a stay at its hotel, but on other days or with other rooms."""
+    return [
+        now.offered.kind
+        for pick, now, _ in _beside(plans, earlier, combination)
+        if _alike(_things_on_any_days(pick), _things_on_any_days(now))
+        != _alike(_things(pick), _things(now))
+    ]
+
+
+def kept_in_part(plans, earlier, combination: Listed) -> int:
+    """How many items of a combination keep the flights of some journeys of their earlier pick, on
+    the same days, and not of all."""
+    return sum(
+        0 < len(_alike(_things(pick), _things(now))) < len(_things(pick))
+        for pick, now, _ in _beside(plans, earlier, combination)
+    )
 
 
 def closest(requirements, plans, earlier, listed, passed=(), on_any_days=False) -> Listed | None:
     """Of the valid combinations listed, the closest to the picks approved earlier, found one
-    rule after the other: each rule keeps the best of those left by the rule before it. `passed`
+    rule after the other: each rule keeps the best of those left by the rule before it. Flights are
+    counted journey by journey, and terms item by item. `passed`
     holds the limits passed by the option approved, as it states them. The rule of the same on
     other days or with other rooms is read where `on_any_days` says so, and left out elsewhere."""
     if not earlier:
         return None
-    picks = {pick.item: pick for pick in earlier}
-
-    def count(combination, same) -> int:
-        kept = 0
-        for item, a, f in combination.choices:
-            alternative = plans[item][a]
-            if item in picks and same(picks[item], alternative, alternative.fares[f]):
-                kept += 1
-        return kept
 
     def things(combination) -> int:
-        return count(combination, lambda pick, found, fare: _thing(pick) == _thing(found))
+        beside = _beside(plans, earlier, combination)
+        return sum(len(_alike(_things(pick), _things(now))) for pick, now, _ in beside)
 
     def things_on_any_days(combination) -> int:
-        def same(pick, found, fare) -> bool:
-            return _thing_on_any_days(pick) == _thing_on_any_days(found)
-
-        return count(combination, same)
+        return sum(
+            len(_alike(_things_on_any_days(pick), _things_on_any_days(now)))
+            for pick, now, _ in _beside(plans, earlier, combination)
+        )
 
     def terms(combination) -> int:
-        return count(combination, lambda pick, found, fare: _terms(pick.fare) == _terms(fare))
+        beside = _beside(plans, earlier, combination)
+        return sum(_terms(pick.fare) == _terms(fare) for pick, _, fare in beside)
 
     left = [each for each in listed if each.past == 0]
     within = [

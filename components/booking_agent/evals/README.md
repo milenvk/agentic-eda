@@ -78,15 +78,24 @@ wishes first, and then by its closeness to the option approved:
 1. it meets as many checks as any valid trip, counting the parties' wishes, the reason of a
    rejection, and the soft limits. A check naming an approved pick kept is no wish of the
    parties, and is left out;
-2. among the trips doing so, it keeps the flights or the hotel of the most items: the same
-   flight numbers on the same days for every journey, or the same hotel on the same dates with
-   the same rooms;
+2. among the trips doing so, it keeps the most journeys and stays: the same carrier and flight
+   number of every segment on the same days, or the same hotel on the same dates with the same
+   rooms;
 3. among those, where the parties changed the dates or the rooms of the trip since the approval,
-   it keeps the flights or the hotel of the most items on whatever days and with whatever rooms:
-   the same carrier and flight number of every segment of every journey, or the same hotel. An
-   item kept as approved is one of these too;
+   it keeps the most journeys and stays on whatever days and with whatever rooms: the same carrier
+   and flight number of every segment, or the same hotel. One kept as approved is one of these
+   too;
 4. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
-   conditions of each journey's ticket, or the rate plan of the stay.
+   conditions of every journey's ticket, or the rate plan of the stay.
+
+The second and the third step count flight by flight: a ticket out and home counts 0, 1 or 2 in
+each, and a stay 0 or 1. A journey is compared with the journey of the same number in the same
+item of the option approved, and one with no such counterpart counts for nothing. So where one
+flight of a ticket has to change, the other is still worth keeping: in `reopened-2` Anna asks for a
+later flight home, and the first option keeps her flight out, before a cheaper ticket replacing
+both. The last step counts an item once, or not at all: a customer free to change one flight of a
+ticket out and home has little of what was approved, so a ticket flexible on one of its flights
+counts as a ticket flexible on neither.
 
 The third step is taken for the whole trip or not at all, and fields decide it: some item of both
 the requirements approved and those in force asks for other dates (a journey's day or window, a
@@ -97,7 +106,7 @@ the end: the hotel approved, a night longer, and the same flights home a day lat
 cheaper hotel on the same terms.
 
 The parties may have approved a pick knowing that it fails one of their wishes. Such a wish does not
-count against an option keeping the flights or the hotel of that pick, so the first option keeps it
+count against an option keeping the flight or the hotel of that pick, so the first option keeps it
 even where another choice meets the wish, on other terms where only its fare is no longer offered,
 and on other days or with other rooms where the parties changed the trip's. Two facts decide it,
 each a field and neither read from words: the wish was in force when the option was approved, and no
@@ -107,6 +116,12 @@ replacement failing it, a wish raised again or added since, and the words of a r
 keeping the pick still tells the wish as given up. In `kept-6` the parties approved a hotel near the
 bars though they had asked for a quiet one, and then raise the budget without a word about the
 hotel.
+
+The excuse is judged on a stay or on a ticket of one journey, each kept whole or not at all. Of a
+ticket out and home failing the wish, an option may keep one flight and replace the other. The
+excuse then holds only where the flight failing the wish is the one kept, and no field of a case
+tells which flight that is. So a run is refused before any request where a case holds such a ticket
+on its plans. None of the cases holds one on the plans measured so far.
 
 The parties may have approved an option passing a soft limit too, the limit shown as passed. Such
 a limit, unchanged since, counts against no first option. Three fields decide it: the budget at
@@ -118,7 +133,7 @@ that check. In `kept-8` the option approved passes the soft limit by 366.82 USD,
 then add a flight without a word about money: the first option keeps the four picks on their terms
 and adds the flight, and is not brought within the limit by cheaper terms.
 
-The total is no part of it. The record holds the measure of the first option
+The total is no part of the verdict. The record holds the measure of the first option
 (`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed
 cases reads this verdict; the group `kept` has a line of its own in the summary, with no
 threshold. A must failed by a pick kept in this way is not counted among the musts given up by
