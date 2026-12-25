@@ -28,7 +28,14 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("merge_answer_by_a_call", "Give your answer by a call of `merge`, never as text"),
         ("merge_list_read_first", "Read the new words against the list first"),
         ("merge_taken_back", "A wish in force is withdrawn where the words take it back"),
-        ("merge_said_again", "A wish in force said again in other words is no change"),
+        (
+            "merge_said_again",
+            "A wish in force said again in other words, and altered in nothing else",
+        ),
+        (
+            "merge_keep_the_words",
+            "keeps the words shown in the list, its `wish` left null, unless what it asks has changed",
+        ),
         ("merge_another_partys_wish", "Another party's wish stands, even where the new words ask"),
         ("merge_stated_by_no_wish", "A wish stated by the new words and by no wish in force"),
         (
@@ -42,7 +49,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("merge_only_new_words", "Only the new words state what the parties now wish"),
         (
             "merge_changed_items",
-            "write in `changed` every wish in force of scope `items` that is not withdrawn",
+            "name in `changed` every wish in force of scope `items` that is not withdrawn",
         ),
         ("merge_the_writer", "The new words are written by:"),
     ],
@@ -206,12 +213,12 @@ DESCRIBED: list[tuple[str, str, str]] = [
     (
         "changed_wish_stated_whole",
         ChangedWish.model_fields["wish"].description,
-        "The whole wish as it now stands, in the parties' own words",
+        "then the whole wish as it now stands, in the parties' own words",
     ),
     (
         "changed_wish_words_kept",
         ChangedWish.model_fields["wish"].description,
-        "Null keeps the words in force",
+        "Null, which keeps the words in force, unless what the wish asks has changed",
     ),
     (
         "option_rationale",

@@ -18,16 +18,18 @@ parties they speak for, and never add a second one beside it for those parties: 
 weighed as two wishes, and could ask for opposite things. Another party's wish stands, even where the
 new words ask the contrary, since each party has wishes of its own.
 
-- A wish in force is changed where it still stands but the words alter what it asks, who asks it,
-  how strong it is or where it applies. Taken back by some of the parties asking it, it is changed to
-  name the others.
+- A wish in force is changed where it still stands but the new words alter what it asks, who asks
+  it, how strong it is or where it applies. Taken back by some of the parties asking it, it is
+  changed to name the others.
+- A wish named in `changed` keeps the words shown in the list, its `wish` left null, unless what it
+  asks has changed. Who asks it, how strong it is and where it applies are told by their own fields
+  alone, since planning searches by the words of a wish and the parties read them back as their own.
 - A wish in force is withdrawn where the words take it back for every party asking it, whether they
   say so or say the contrary of the wish.
 - A wish stated by the new words and by no wish in force is added, also where it comes in place of
   one withdrawn.
-- A wish in force said again in other words is no change: keep its words, since new words for the
-  same wish would have its items planned again for nothing, and name it in no list unless the
-  request names items new or changed.
+- A wish in force said again in other words, and altered in nothing else, is no change: name it in
+  no list unless the request names items new or changed.
 - New words stating no wish, and nothing about one in force, change nothing. Where nothing else is to
   be brought up to date, three empty lists are the right answer.
 
@@ -48,7 +50,7 @@ The parties:
 The items:
 {items}
 
-The items new or changed are {changed_items}: no wish was judged on them as they now are, so write in `changed` every wish in force of scope `items` that is not withdrawn, with an answer for every item of the trip.
+The items new or changed are {changed_items}: no wish was judged on them as they now are, so name in `changed` every wish in force of scope `items` that is not withdrawn, with an answer for every item of the trip.
 
 The wishes in force:
 {wishes}

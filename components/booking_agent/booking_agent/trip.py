@@ -346,8 +346,8 @@ class ChangedWish(BaseModel):
     id: str = Field(description="The id of a wish in force, such as w2, as the request lists it.")
     wish: str | None = Field(
         default=None,
-        description="The whole wish as it now stands, in the parties' own words as far as "
-        "possible, where what it asks has changed. Null keeps the words in force.",
+        description="Null, which keeps the words in force, unless what the wish asks has changed: "
+        "then the whole wish as it now stands, in the parties' own words as far as possible.",
     )
     asked_by: list[int] = Field(description=ReadWish.model_fields["asked_by"].description)
     strength: Strength = Field(description=ReadWish.model_fields["strength"].description)
@@ -703,7 +703,7 @@ class Trip(BaseModel, extra="forbid"):
         """Bring the list of the parties' wishes up to date, before the items are planned again.
 
         `added` holds each wish stated by the new words and not yet in the list; code gives it its
-        id. `changed` holds each wish in force to be restated, under its id, as it now stands.
+        id. `changed` holds each wish in force altered, or judged again on the items, under its id.
         `withdrawn` holds the ids of the wishes in force that no longer stand. A wish in force
         named in none of the three stays as it is. Called once, with the three lists whole: an
         accepted call ends the turn, so a change left for a second call is lost. A refused call
@@ -735,7 +735,7 @@ class Trip(BaseModel, extra="forbid"):
                     continue
                 reasons.append(
                     f"the wish {wish.id} is not in `changed` saying whether it applies to "
-                    f"{items_words(list(turn.items))}, new or changed: restate it there with an "
+                    f"{items_words(list(turn.items))}, new or changed: name it there with an "
                     "answer for every item of the trip, or name it in `withdrawn` if it no longer "
                     "stands"
                 )
