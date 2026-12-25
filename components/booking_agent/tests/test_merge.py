@@ -1,6 +1,6 @@
 """The merge of a change's new words into the wishes in force, with no model: `Trip.merge` and its
-checks M1 to M13, the words of the tools as the model reads them, and the party writing, kept
-on each turn reading the wishes. Every expected value is written by hand. Today is 1 February
+checks M1 to M13, the fields of a changed wish as the model reads them, and the party writing,
+kept on each turn reading the wishes. Every expected value is written by hand. Today is 1 February
 2027 on the Trip's clock; the trips travel in March 2027 (d(10) is 10 March)."""
 
 import pytest
@@ -84,21 +84,30 @@ def refused(trip: Trip, *call) -> str:
     return str(refusal.value)
 
 
+def fault(trip: Trip, *call) -> str:
+    """The one fault told by a refused merge, without the words mending it, after the colon."""
+    reason = refused(trip, *call)
+    assert "; " not in reason
+    return reason.partition(": ")[0]
+
+
 # --- the ids named (M1 to M4)
 
 
 def test_m1_an_id_never_in_force_is_refused():
     trip = merging(QUIET, TOGETHER)
-    assert refused(trip, [], [], ["w9"]) == "no wish w9 is in force"
-    assert refused(trip, [], [stated("w7")], []) == "no wish w7 is in force"
+    assert refused(trip, [], [], ["w9"]) == (
+        "no wish w9 is in force: name a wish by its id in the list"
+    )
+    assert fault(trip, [], [stated("w7")], []) == "no wish w7 is in force"
 
 
 def test_m2_an_id_dropped_by_the_changes_own_removal_is_refused():
     trip = merging(ANNA_NONSTOP, POOL, requirements=WITHOUT_ANNA)
     assert [w.id for w in trip.revision.wishes] == ["w2"]
-    assert refused(trip, [], [], ["w1"]) == "no wish w1 is in force"
+    assert fault(trip, [], [], ["w1"]) == "no wish w1 is in force"
     assert (
-        refused(trip, [], [stated("w1", 3, by=[DAVID], items=(2, 3, 4, 5))], [])
+        fault(trip, [], [stated("w1", 3, by=[DAVID], items=(2, 3, 4, 5))], [])
         == "no wish w1 is in force"
     )
 
@@ -106,14 +115,14 @@ def test_m2_an_id_dropped_by_the_changes_own_removal_is_refused():
 def test_m3_an_id_both_changed_and_withdrawn_is_refused():
     trip = merging(QUIET, TOGETHER)
     reason = refused(trip, [], [stated("w2", strength="must")], ["w2"])
-    assert reason == "the wish w2 is both changed and withdrawn"
+    assert reason == "the wish w2 is both changed and withdrawn: name it only once"
 
 
 def test_m4_an_id_named_twice_is_refused():
     trip = merging(QUIET, TOGETHER)
-    assert refused(trip, [], [], ["w1", "w1"]) == "the wish w1 is named twice"
+    assert refused(trip, [], [], ["w1", "w1"]) == "the wish w1 is named twice: name it once"
     twice = [stated("w2"), stated("w2", strength="must")]
-    assert refused(trip, [], twice, []) == "the wish w2 is named twice"
+    assert fault(trip, [], twice, []) == "the wish w2 is named twice"
 
 
 # --- the wishes added or changed (M5 to M9), every reason stated
@@ -142,20 +151,23 @@ def test_m5_to_m9_every_reason_of_a_wish_added_or_changed_is_stated():
         [],
     )
     assert reason == (
-        "the wish 'an aisle seat' names no party asking it; "
-        "the wish 'a late flight' names party 3, absent from the trip; "
-        "the wish 'a lift' applies to no item: mark it as judged across the trip; "
-        "the wish 'early flights' is judged across the trip, so it answers for no item; "
-        "the wish 'a pool' answers for item 6, absent from the trip; "
-        "the wish w2 names no party asking it; "
-        "the wish w1 answers twice for item 4"
+        "the wish 'an aisle seat' names no party asking it: name at least one party of the trip; "
+        "the wish 'a late flight' names party 3, absent from the trip: name only the parties "
+        "listed; "
+        "the wish 'a lift' applies to no item: mark it as judged across the trip, by scope `trip` "
+        "with `items` empty; "
+        "the wish 'early flights' is judged across the trip, so it answers for no item: empty "
+        "`items`; "
+        "the wish 'a pool' answers for item 6, absent from the trip: answer for the items listed; "
+        "the wish w2 names no party asking it: name at least one party of the trip; "
+        "the wish w1 answers twice for item 4: give one answer for each item"
     )
 
 
 def test_m6_a_party_named_twice_on_a_wish_changed_is_refused():
     trip = merging(QUIET, TOGETHER)
-    reason = refused(trip, [], [stated("w2", by=[ANNA, DAVID, ANNA])], [])
-    assert reason == "the wish w2 names party 1 twice"
+    twice = [stated("w2", by=[ANNA, DAVID, ANNA])]
+    assert fault(trip, [], twice, []) == "the wish w2 names party 1 twice"
 
 
 # --- an item new or changed (M10)
@@ -166,7 +178,9 @@ def test_m10_on_an_item_new_a_wish_on_items_not_named_in_changed_is_refused():
     assert trip.merging.items == (6,)
     reason = refused(trip, [], [], [])
     assert reason == (
-        "the wish w1 is not in `changed` saying whether it applies to item 6, new or changed"
+        "the wish w1 is not in `changed` saying whether it applies to item 6, new or changed: "
+        "restate it there with an answer for every item of the trip, or name it in `withdrawn` "
+        "if it no longer stands"
     )
     trip.merge([], [stated("w1", 4, 5, 6, items=SIX)], [])
     assert trip.revision.wishes == [
@@ -180,8 +194,7 @@ def test_m10_with_new_words_a_wish_on_items_not_named_in_changed_is_refused():
     trip = merging(QUIET, TOGETHER, requirements=WITH_A_STAY, words="and a pool, please")
     assert trip.merging.items == (6,)
     pool = read("a pool", 4, 5, 6, items=SIX)
-    reason = refused(trip, [pool], [], [])
-    assert reason == (
+    assert fault(trip, [pool], [], []) == (
         "the wish w1 is not in `changed` saying whether it applies to item 6, new or changed"
     )
     trip.merge([pool], [stated("w1", 4, 5, items=SIX)], [])
@@ -195,8 +208,7 @@ def test_m10_with_new_words_a_wish_on_items_not_named_in_changed_is_refused():
 def test_m10_on_two_items_new_or_changed_the_refusal_names_the_wish_left_out_and_both_items():
     trip = merging(QUIET, ANNA_NONSTOP, requirements=ANNA_LEAVES_3_WITH_A_STAY, words="")
     assert trip.merging.items == (3, 6)
-    reason = refused(trip, [], [stated("w1", 4, 5, items=SIX)], [])
-    assert reason == (
+    assert fault(trip, [], [stated("w1", 4, 5, items=SIX)], []) == (
         "the wish w2 is not in `changed` saying whether it applies to items 3 and 6, new or changed"
     )
     nonstop = stated("w2", 1, by=[ANNA], strength="must", items=SIX)
@@ -229,9 +241,10 @@ def test_a_wish_changed_to_apply_to_no_item_is_told_to_be_withdrawn_and_a_first_
     )
     reason = refused(trip, [read("a lift", 9)], [nowhere, stated("w2", 4, 5)], [])
     assert reason == (
-        "the wish 'a lift' applies to no item: mark it as judged across the trip; "
+        "the wish 'a lift' applies to no item: mark it as judged across the trip, by scope `trip` "
+        "with `items` empty; "
         "the wish w1 applies to no item: name it in `withdrawn` if it applies nowhere now, "
-        "or mark it as judged across the trip"
+        "or mark it as judged across the trip: scope `trip`, with `items` empty"
     )
 
 
@@ -266,7 +279,7 @@ def test_a_wish_added_with_blank_words_is_refused_and_no_id_is_used_up():
     trip = merging(QUIET, TOGETHER, words="and a pool, please")
     for blank in ("", " \t "):
         reason = refused(trip, [read(blank, 4, 5)], [], [])
-        assert reason == "an added wish gives empty words"
+        assert reason == "a wish read gives empty words: write what it asks, or leave the wish out"
     trip.merge([read("a pool", 4, 5)], [], [])
     assert trip.revision.wishes[-1] == on_items("w3", "a pool", [4, 5], [ANNA, DAVID])
     assert trip.wishes_read == 3
@@ -354,7 +367,7 @@ def test_a_merge_is_refused_when_the_trip_is_not_waiting_for_one():
     trip = scoped(FIVE, QUIET)
     with pytest.raises(Refused) as refusal:
         trip.merge([], [], [])
-    assert str(refusal.value) == "the trip is not waiting for a merge"
+    assert str(refusal.value) == "the trip is not waiting for a merge: make no further call"
 
 
 def test_an_item_is_planned_again_when_a_wishs_strength_alone_changes():
@@ -367,36 +380,13 @@ def test_an_item_is_planned_again_when_a_wishs_strength_alone_changes():
     assert again[0].request.wishes[0] == judged_on_item("a quiet hotel", "must")
 
 
-# --- the words of the tools, as the model reads them
+# --- a changed wish, as the model reads it
 
 
-def words(text: str) -> str:
-    return " ".join(text.split())
-
-
-def test_the_tools_words_say_who_asks_a_wish_and_how_strong_it_is():
-    assert words(Trip.scope.__doc__) == (
-        "Record the parties' wishes, read from their words. Each wish says who asks it and how "
-        "strong it is, and either says, for every item of the trip, whether it applies to that "
-        "item and why, or is marked as judged across the whole trip; a text holding no wish is "
-        "answered with none. Called once, before the items are planned."
-    )
-    assert words(Trip.merge.__doc__) == (
-        "Bring the parties' wishes up to date with their new words: wishes added, wishes in "
-        "force changed under their ids, and the ids of wishes withdrawn. A wish in force named "
-        "in none of the three stays as it is. Called once, before the items are planned again."
-    )
+def test_the_fields_of_a_changed_wish_are_described_as_those_of_a_wish_read():
     changed, read_ = ChangedWish.model_fields, ReadWish.model_fields
-    assert changed["id"].description == "The id of a wish in force, such as w2."
-    assert changed["wish"].description == (
-        "New words for the wish, where what it asks has changed. Null keeps its words."
-    )
     for field in ("asked_by", "strength", "scope", "items"):
         assert changed[field].description == read_[field].description
-    assert read_["asked_by"].description == (
-        "The numbers of the parties asking the wish. At least one."
-    )
-    assert read_["strength"].description == "`must`, `important`, or `nice to have`."
 
 
 def test_the_words_of_a_changed_wish_are_not_required_and_null_by_default():

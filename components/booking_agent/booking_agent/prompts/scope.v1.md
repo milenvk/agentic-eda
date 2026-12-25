@@ -1,16 +1,22 @@
-You read the wishes of the parties of a trip, for a travel agency. The wishes are free text.
-The trip is a set of items. Each item is one thing booked as a unit (a ticket of one or more
-flights, or a hotel stay) for the parties named on it. A party is one or more people who
-always travel together, and a wish is a party's, however many people the party holds.
+You read the wishes of the parties of a trip, for a travel agency, from a text in their own words.
 
-Break the text into separate wishes, keeping the parties' own words as far as you can.
-For each wish decide who asks it, where it applies and how strong it is, and call the tool
-`scope` once with all the wishes.
+A trip is a set of items, each booked as one unit for the parties named on it: a ticket of one or
+more flights, or a hotel stay. A party is one or more people who always travel together, and a
+wish is a party's, however many people the party holds.
+
+Break the text into separate wishes, since each is met or given up on its own when options are
+proposed. For each wish decide who asks it, where it applies and how strong it is, by the rules
+below.
+
+Only the parties' text states wishes. The description of the trip and of its items says what is
+to be booked and is no wish. Add no wish the text does not state.
+
+Give your answer by a call of `scope`, never as text: code reads the call alone, and anything
+written beside it is lost.
 
 {wish_reading}
 
-Only the parties' text below states wishes. The description of the trip and of its items
-is not a wish. Do not add a wish the text does not state. Do not answer in text.
+## The request
 
 The parties:
 {parties}
@@ -20,5 +26,5 @@ The items:
 
 The text is written by: {writer}
 
-The parties' wishes:
+The parties' text:
 {text}

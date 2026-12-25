@@ -303,39 +303,41 @@ class AcceptedOption(BaseModel):
 
 
 class ItemAnswer(BaseModel):
-    """Whether one wish applies to one item of the trip."""
+    """Whether one wish applies to one item of the trip, and why."""
 
-    item: int = Field(description="The item's number.")
-    applies: bool = Field(description="Whether the wish applies to this item.")
-    reason: str = Field(description="Why, in a few words.")
+    item: int = Field(description="The number of the item, as the request lists it.")
+    applies: bool = Field(description="True where the wish applies to this item.")
+    reason: str = Field(description="Why it does or does not, in a few words.")
 
 
 class ReadWish(BaseModel):
-    """One wish of the parties, scoped item by item or judged across the whole trip."""
+    """One wish as read from the parties' words: who asks it, how strong it is and where it
+    applies."""
 
-    wish: str = Field(description="One wish, in the parties' words as far as possible.")
+    wish: str = Field(description="The wish, in the parties' own words as far as possible.")
     asked_by: list[int] = Field(
-        description="The numbers of the parties asking the wish. At least one."
+        description="The numbers of the parties asking the wish, each once. At least one."
     )
     strength: Strength = Field(description="`must`, `important`, or `nice to have`.")
     scope: Literal["items", "trip"] = Field(
-        description="`items` when the wish is about some items; `trip` when it is judged only "
-        "across the whole trip."
+        description="`items` for a wish judged on each item by itself; `trip` for a wish judged "
+        "only on several items together or on the whole trip."
     )
     items: list[ItemAnswer] = Field(
-        description="For scope `items`: one answer for every item of the trip. For scope "
-        "`trip`: empty."
+        description="For scope `items`: one answer for every item of the trip, each item once. For "
+        "scope `trip`: an empty list."
     )
 
 
 class ChangedWish(BaseModel):
-    """One wish in force, under its id, as it now stands: scoped item by item or judged across
-    the whole trip."""
+    """One wish in force as it now stands, under its id. Who asks it, how strong it is and where it
+    applies are stated in full, whether or not they changed."""
 
-    id: str = Field(description="The id of a wish in force, such as w2.")
+    id: str = Field(description="The id of a wish in force, such as w2, as the request lists it.")
     wish: str | None = Field(
         default=None,
-        description="New words for the wish, where what it asks has changed. Null keeps its words.",
+        description="The whole wish as it now stands, in the parties' own words as far as "
+        "possible, where what it asks has changed. Null keeps the words in force.",
     )
     asked_by: list[int] = Field(description=ReadWish.model_fields["asked_by"].description)
     strength: Strength = Field(description=ReadWish.model_fields["strength"].description)
@@ -344,26 +346,28 @@ class ChangedWish(BaseModel):
 
 
 class GivenUpWish(BaseModel):
-    """One wish not met by an option, and the parties it is not met for."""
+    """One wish in force not met by the option, and the parties it is not met for."""
 
-    wish: str = Field(description="The id of a wish in force, such as w2.")
+    wish: str = Field(description="The id of a wish in force, such as w2, as the request lists it.")
     parties: list[int] = Field(
-        description="The numbers of the parties asking the wish for whom this option does not "
-        "meet it. At least one."
+        description="The numbers of the parties asking the wish for whom the option does not meet "
+        "it, each once. At least one."
     )
 
 
 class Option(BaseModel):
-    """One option of a proposal, named by the codes of its fares."""
+    """One option of a proposal: a fare for every item, and what the parties read about it."""
 
     fares: list[str] = Field(
-        description="One fare for every item, by the code shown for it, such as 2-03b."
+        description="The codes of the fares, one for every item of the trip, each as the request "
+        "lists it, such as 2-03b."
     )
-    label: str = Field(description="A short name of the option, for the customer to read.")
-    rationale: str = Field(description="What this option trades against the others.")
+    label: str = Field(description="A short name of the option, for the parties to read.")
+    rationale: str = Field(description="One sentence on what it trades against the others.")
     gives_up: list[GivenUpWish] = Field(
-        description="Each wish in force not met by this option, one entry a wish. Empty when it "
-        "meets every wish."
+        description="Every wish in force not met by the option, one entry a wish. Empty where the "
+        "option meets them all. A soft limit passed has no entry, and a downside that is no wish "
+        "of the parties is told in `rationale`."
     )
 
 
@@ -623,13 +627,16 @@ class Trip(BaseModel, extra="forbid"):
         )
 
     def scope(self, wishes: list[ReadWish]) -> None:
-        """Record the parties' wishes, read from their words. Each wish says who asks it and
-        how strong it is, and either says, for every item of the trip, whether it applies to
-        that item and why, or is marked as judged across the whole trip; a text holding no wish
-        is answered with none. Called once, before the items are planned."""
+        """Record the wishes of the parties, read from their text, before the items are planned.
+
+        `wishes` holds every wish of the text, each with the parties asking it, its strength and
+        where it applies, and is empty where the text states none. Called once, with every wish in
+        the one call: an accepted call ends the turn, so a wish left for a second call is lost. A
+        refused call records nothing: mend what its reasons name, and call again with every wish.
+        """
         # Code generates each wish's id, in the order of the call, once every wish passes.
         if self._scoping is None:
-            raise Refused("the trip is not waiting for a scope")
+            raise Refused("the trip is not waiting for a scope: make no further call")
         requirements = self.requirements
         numbers, parties = _item_numbers(requirements), _party_numbers(requirements)
         reasons = [reason for wish in wishes for reason in _problems(wish, parties, numbers)]
@@ -650,14 +657,20 @@ class Trip(BaseModel, extra="forbid"):
     def merge(
         self, added: list[ReadWish], changed: list[ChangedWish], withdrawn: list[str]
     ) -> None:
-        """Bring the parties' wishes up to date with their new words: wishes added, wishes in
-        force changed under their ids, and the ids of wishes withdrawn. A wish in force named in
-        none of the three stays as it is. Called once, before the items are planned again."""
+        """Bring the list of the parties' wishes up to date, before the items are planned again.
+
+        `added` holds each wish stated by the new words and not yet in the list; code gives it its
+        id. `changed` holds each wish in force to be restated, under its id, as it now stands.
+        `withdrawn` holds the ids of the wishes in force that no longer stand. A wish in force
+        named in none of the three stays as it is. Called once, with the three lists whole: an
+        accepted call ends the turn, so a change left for a second call is lost. A refused call
+        changes nothing: mend what its reasons name, and call again with the three lists whole.
+        """
         # In force means after the change's steps of code. Code generates the id of each wish
         # added, in the order of the call, once the whole call passes.
         turn = self._merging
         if turn is None:
-            raise Refused("the trip is not waiting for a merge")
+            raise Refused("the trip is not waiting for a merge: make no further call")
         requirements, in_force = self.requirements, self.revision.wishes
         numbers, parties = _item_numbers(requirements), _party_numbers(requirements)
         restated = {wish.id for wish in changed}
@@ -665,11 +678,11 @@ class Trip(BaseModel, extra="forbid"):
         reasons = []
         for each in named:
             if each not in {wish.id for wish in in_force}:
-                reasons.append(f"no wish {each} is in force")
+                reasons.append(f"no wish {each} is in force: name a wish by its id in the list")
             elif each in restated and each in withdrawn:
-                reasons.append(f"the wish {each} is both changed and withdrawn")
+                reasons.append(f"the wish {each} is both changed and withdrawn: name it only once")
             elif named[each] > 1:
-                reasons.append(f"the wish {each} is named twice")
+                reasons.append(f"the wish {each} is named twice: name it once")
         reasons += [
             reason for wish in [*added, *changed] for reason in _problems(wish, parties, numbers)
         ]
@@ -679,7 +692,9 @@ class Trip(BaseModel, extra="forbid"):
                     continue
                 reasons.append(
                     f"the wish {wish.id} is not in `changed` saying whether it applies to "
-                    f"{items_words(list(turn.items))}, new or changed"
+                    f"{items_words(list(turn.items))}, new or changed: restate it there with an "
+                    "answer for every item of the trip, or name it in `withdrawn` if it no longer "
+                    "stands"
                 )
         if reasons:
             raise Refused("; ".join(reasons))
@@ -958,19 +973,13 @@ class Trip(BaseModel, extra="forbid"):
         return []
 
     def present(self, options: list[Option], suggestions: Sequence[str] = ()) -> ProposalReady:
-        """Propose options to the customer, best first, with the suggestions worth the
-        customer's thought.
+        """Propose options to the parties, with the suggestions worth their thought.
 
-        Each option names one fare for every item by its code, with its label, its rationale
-        and the wishes given up by it; code adds up its total and states every soft limit
-        passed by it. `suggestions` names suggestions of the list by their codes (S1 and on),
-        at most five. Refused, with every reason, for an option naming a code of no fare on
-        offer, naming an item twice or not at all, with dates not lining up, passing a firm
-        limit, or rejected by the customer, for an option naming the fares of another, for an
-        entry of `gives_up` naming no wish in force, no party, or a party not asking the wish,
-        for a wish named twice in one option or a party named twice in one entry, for a code of
-        no suggestion listed, and when the trip is not waiting for a proposal. A lapsed offer is
-        judged at the turn's one reading of the clock, in `combine`.
+        `options` holds the options, best first. Code adds up the total of each one and states
+        every soft limit passed by it, with the distance, so no text of an option gives a sum.
+        `suggestions` names suggestions of the request's list by their codes, such as S1, and may be
+        left out. An accepted call ends the turn. A refused call proposes nothing: mend what its
+        reasons name, and call again with the whole proposal.
         """
         # A code of a fare on offer but cut by the cap is refused too, as naming no fare shown.
         # The docstring above is the tool's description sent to the model, which is shown no
@@ -983,7 +992,7 @@ class Trip(BaseModel, extra="forbid"):
         for rank, option in enumerate(options, 1):
             fares = tuple(sorted(_written(code) for code in option.fares))
             if fares in seen:
-                reasons.append(f"option {rank} is option {seen[fares]} again")
+                reasons.append(f"option {rank} is option {seen[fares]} again: present it once")
                 continue
             seen[fares] = rank
             found = self._price(
@@ -1008,13 +1017,14 @@ class Trip(BaseModel, extra="forbid"):
     def request_clarification(
         self, question: str, suggestions: Sequence[str] = ()
     ) -> ClarificationRequested:
-        """Ask the customer a question, with the suggestions worth the customer's thought.
+        """Ask the parties a question in place of proposing options.
 
-        Permitted when no combination is valid, when code computed no combination for the turn,
-        and after a rejection of the requirements in force. `suggestions` names suggestions of
-        the list by their codes (S1 and on), at most five, or none. The cause is code's.
-        Refused for a code of no suggestion listed, when a question is not permitted, and when
-        the trip is not waiting for a proposal.
+        Permitted where no combination can be shown, where code computed no combination for the
+        turn, and after a rejection on the requirements in force. In any other turn options are
+        presented. `question` is the question, for the parties to read. `suggestions` names
+        suggestions of the request's list by their codes, such as S1, and may be left out. Code
+        records the cause and the items concerned. An accepted call ends the turn. A refused call
+        asks nothing: mend what its reasons name, and call again.
         """
         turn = self._turn()
         reasons = []
@@ -1022,7 +1032,7 @@ class Trip(BaseModel, extra="forbid"):
         if valid and not self.revision.rejected:
             reasons.append(
                 "a valid combination exists and no option of these requirements was rejected, "
-                "so options are presented"
+                "so present options in place of a question"
             )
         named = self._suggestions(turn, suggestions, reasons)
         if reasons:
@@ -1350,7 +1360,7 @@ class Trip(BaseModel, extra="forbid"):
 
     def _turn(self) -> ProposingTurn:
         if self._proposing is None:
-            raise Refused("the trip is not waiting for a proposal")
+            raise Refused("the trip is not waiting for a proposal: make no further call")
         return self._proposing
 
     def _suggestions(
@@ -1363,7 +1373,7 @@ class Trip(BaseModel, extra="forbid"):
         for code in codes:
             suggestion = turn.catalogue.suggestion(code.strip())
             if suggestion is None:
-                reasons.append(f"{code} is no suggestion of the list")
+                reasons.append(f"{code} is no suggestion of the list: name only codes listed")
             else:
                 named.append(suggestion)
         return named
@@ -1835,44 +1845,47 @@ def _words_problems(wish: ReadWish | ChangedWish) -> Iterator[str]:
         if wish.wish is not None and not wish.wish.strip():
             yield f"the wish {wish.id} gives empty words: leave `wish` null to keep its words"
     elif not wish.wish.strip():
-        yield "an added wish gives empty words"
+        yield "a wish read gives empty words: write what it asks, or leave the wish out"
 
 
 def _scope_problems(wish: ReadWish | ChangedWish, numbers: list[int]) -> Iterator[str]:
     said = _named(wish)
     answered = Counter(answer.item for answer in wish.items)
     for item in sorted(set(answered) - set(numbers)):
-        yield f"{said} answers for item {item}, absent from the trip"
+        yield f"{said} answers for item {item}, absent from the trip: answer for the items listed"
     for item in numbers:
         if answered[item] > 1:
-            yield f"{said} answers twice for item {item}"
+            yield f"{said} answers twice for item {item}: give one answer for each item"
     if wish.scope == "trip":
         if wish.items:
-            yield f"{said} is judged across the trip, so it answers for no item"
+            yield f"{said} is judged across the trip, so it answers for no item: empty `items`"
         return
     for item in numbers:
         if not answered[item]:
-            yield f"{said} does not say whether it applies to item {item}"
+            yield f"{said} does not say whether it applies to item {item}: add an answer for it"
     if not any(answer.applies and answer.item in numbers for answer in wish.items):
         if isinstance(wish, ChangedWish):
             yield (
                 f"{said} applies to no item: name it in `withdrawn` if it applies nowhere now, "
-                "or mark it as judged across the trip"
+                "or mark it as judged across the trip: scope `trip`, with `items` empty"
             )
         else:
-            yield f"{said} applies to no item: mark it as judged across the trip"
+            yield (
+                f"{said} applies to no item: mark it as judged across the trip, by scope `trip` "
+                "with `items` empty"
+            )
 
 
 def _asking_problems(wish: ReadWish | ChangedWish, parties: list[int]) -> Iterator[str]:
     said = _named(wish)
     if not wish.asked_by:
-        yield f"{said} names no party asking it"
+        yield f"{said} names no party asking it: name at least one party of the trip"
     named = Counter(wish.asked_by)
     for party in sorted(named):
         if party not in parties:
-            yield f"{said} names party {party}, absent from the trip"
+            yield f"{said} names party {party}, absent from the trip: name only the parties listed"
         elif named[party] > 1:
-            yield f"{said} names party {party} twice"
+            yield f"{said} names party {party} twice: name each party once"
 
 
 def _given_up_problems(entries: Sequence[GivenUpWish], in_force: Sequence[Wish]) -> Iterator[str]:

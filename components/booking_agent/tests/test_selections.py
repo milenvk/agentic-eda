@@ -434,7 +434,7 @@ def test_two_rejections_leave_out_the_options_of_both(clock):
     trip.reject(rejected(trip, 2, "still too early"))
     trip.combine(recorded, ids=ids)
     for fares in (("1-02a", "2-01b"), ("1-01b", "2-01b")):
-        with pytest.raises(Refused, match="the customer rejected this combination"):
+        with pytest.raises(Refused, match="the parties rejected this"):
             trip.present([option(*fares)])
     assert trip.present([option("1-01a", "2-01a")]).proposal == 3
     assert trip.rejections == [(STATED, "too early"), (STATED, "still too early")]
@@ -450,7 +450,7 @@ def test_a_fare_planned_without_a_quote_is_rejected_alone():
     trip.present([option("1-01a", "2-01a")])
     assert isinstance(trip.reject(rejected(trip, 1)), ProposalRejected)
     assert trip.combine(recorded, ids=ids) == []
-    with pytest.raises(Refused, match="the customer rejected this combination"):
+    with pytest.raises(Refused, match="the parties rejected this"):
         trip.present([option("1-01a", "2-01a")])
     assert trip.present([option("1-01b", "2-01b")]).proposal == 2
 

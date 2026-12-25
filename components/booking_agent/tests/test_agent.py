@@ -919,7 +919,7 @@ async def test_the_limit_of_model_calls_is_shared_by_the_two_turns_of_an_activat
 
 AISLE = "an aisle seat for Party 1"
 ADD_AISLE = merge(added=[wish(AISLE, {1: True, 2: False}, by=[ANNA])])
-NOT_IN_FORCE = "no wish w9 is in force"
+NOT_IN_FORCE = "no wish w9 is in force: name a wish by its id in the list"
 REFUSED_MERGE = answers(merge(withdrawn=["w9"]), times=None, tools=MERGE_TOOLS)
 
 # Anna and David each on a ticket of their own, on the same days, and a stay shared by both.

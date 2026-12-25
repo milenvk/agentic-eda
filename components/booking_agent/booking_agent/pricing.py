@@ -163,9 +163,9 @@ def price(
     named = Counter({item: len(choices) for item, choices in chosen.items()})
     for item in sorted(item.item for item in requirements.items):
         if not named[item]:
-            reasons.append(f"item {item} is not named")
+            reasons.append(f"item {item} is not named: add one fare for it")
         elif named[item] > 1:
-            reasons.append(f"item {item} is named more than once")
+            reasons.append(f"item {item} is named more than once: keep one fare for it")
     if reasons:
         return Unpriced(tuple(reasons))
     choices = tuple(chosen[item][0] for item in sorted(chosen))
@@ -184,7 +184,7 @@ def price(
     )
     reason = rejected.get(keys)
     if reason is not None:
-        reasons.append(f"the customer rejected this combination: {reason}")
+        reasons.append(f"the parties rejected this, so choose another combination: {reason}")
     if reasons:
         return Unpriced(tuple(reasons))
     total = sum(fare.total.amount for fare in fares.values())

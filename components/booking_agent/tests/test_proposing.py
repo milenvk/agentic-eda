@@ -388,7 +388,8 @@ def rejected_once() -> tuple[Trip, list]:
 def test_after_a_rejection_the_model_presents_no_rejected_option():
     trip, _ = rejected_once()
     with pytest.raises(
-        Refused, match="option 1: the customer rejected this combination: too early"
+        Refused,
+        match="^option 1: the parties rejected this, so choose another combination: too early$",
     ):
         trip.present([option("1-02a", "2-01b")])
     ready = presented(trip, "1-01b", "2-01b")
@@ -538,8 +539,8 @@ def test_present_refuses_every_bad_option_with_its_reasons_by_the_trips_own_chec
         trip.present(bad)
     reasons = [
         "option 1: 1-09a names no fare on offer",
-        "option 2: item 2 is not named",
-        "option 3: item 1 is named more than once",
+        "option 2: item 2 is not named: add one fare for it",
+        "option 3: item 1 is named more than once: keep one fare for it",
         (
             "option 4: the dates do not line up: stay 2 checks in on 2027-03-11, the first "
             "night is 2027-03-10"
@@ -548,7 +549,7 @@ def test_present_refuses_every_bad_option_with_its_reasons_by_the_trips_own_chec
             "option 5: the budget on item 2 sums to 500.00 USD, 50.00 USD above its firm "
             "highest total of 450.00 USD"
         ),
-        "option 6: the customer rejected this combination: too dear",
+        "option 6: the parties rejected this, so choose another combination: too dear",
     ]
     assert str(refused.value) == "; ".join(reasons)
     assert trip.proposing is not None and len(trip.proposals) == 1
@@ -727,7 +728,7 @@ def test_every_fault_of_one_call_is_told_together():
     assert str(refused.value) == "; ".join(
         [
             "option 1: 1-09a names no fare on offer",
-            "option 3 is option 2 again",
+            "option 3 is option 2 again: present it once",
             (
                 "option 1: 'w8' in `gives_up` is no wish in force: the wishes in force are w1, "
                 "w2 and w3"
@@ -771,19 +772,19 @@ def test_no_rule_of_a_wish_given_up_is_left_to_the_tools_schema():
 
 def test_present_refuses_the_same_option_twice():
     trip, _ = proposing()
-    with pytest.raises(Refused, match="^option 2 is option 1 again$"):
+    with pytest.raises(Refused, match="^option 2 is option 1 again: present it once$"):
         trip.present([option("1-02a", "2-01b"), option("2-01b", "1-02a")])
 
 
 def test_present_compares_options_by_their_fares_not_the_codes_written():
     trip, _ = proposing()
-    with pytest.raises(Refused, match="^option 2 is option 1 again$"):
+    with pytest.raises(Refused, match="^option 2 is option 1 again: present it once$"):
         trip.present([option("1-02a", "2-01b"), option("2-01b", "01-02a")])
 
 
 def test_present_refuses_a_suggestions_code_absent_from_the_list():
     trip, _ = proposing()
-    with pytest.raises(Refused, match="^S9 is no suggestion of the list$"):
+    with pytest.raises(Refused, match="^S9 is no suggestion of the list: name only codes listed$"):
         trip.present([option("1-02a", "2-01b")], ["S1", "S9"])
 
 
@@ -865,13 +866,15 @@ def test_a_fare_lapsing_during_the_turn_is_judged_at_the_turns_one_reading_by_th
 
 def test_a_call_when_the_trip_waits_for_no_proposal_is_refused():
     trip, recorded = planned(ROUND, PLANS)
-    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+    with pytest.raises(
+        Refused, match="^the trip is not waiting for a proposal: make no further call$"
+    ):
         trip.present([option("1-02a", "2-01b")])
     trip.combine(recorded, ids=ids)
     presented(trip, "1-02a", "2-01b")
-    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+    with pytest.raises(Refused, match="^the trip is not waiting for a proposal: "):
         trip.present([option("1-01b", "2-01b")])
-    with pytest.raises(Refused, match="^the trip is not waiting for a proposal$"):
+    with pytest.raises(Refused, match="^the trip is not waiting for a proposal: "):
         trip.request_clarification("Anything else?")
     assert len(trip.proposals) == 1 and trip.clarification is None
 

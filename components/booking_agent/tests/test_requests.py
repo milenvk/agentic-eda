@@ -285,8 +285,7 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
     assert trip.combine(plans, ids=ids) == []
 
     said = propose_request(trip)
-    earlier_heading = heading_of("propose", "earlier")
-    earlier = said.split(earlier_heading)[1]
+    earlier = said.split(heading_of("propose", "earlier"))[1]
     earlier = earlier.split("\n\n")[0]
     assert (
         "  item 1: 1-01b, journey 1 on 2027-03-10: WW401 JFK 08:00 to LIS 09:00, nonstop" in earlier
@@ -297,7 +296,7 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         "free until the day before"
     ) in earlier
     assert line_of("propose", "change").format(change="the hotel must cost less") in said
-    reasons = said.split(heading_of("propose", "rejections"))[1].split(f"\n{earlier_heading}")[0]
+    reasons = said.split(heading_of("propose", "rejections"))[1].split("\n\n")[0]
     assert reasons == "\n  2027-02-01 09:30 UTC: the hotel is too far out"
 
 

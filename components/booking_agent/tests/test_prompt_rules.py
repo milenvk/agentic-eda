@@ -1,7 +1,8 @@
-"""Each prompt file of the Booking agent, tested by short rule anchors rather than full copies of
-its words. Each rule names a file, a unique rule name, and one clause standing once in that file.
-The rules of reading one wish stand in a file of their own, rendered into the scoping and the
-merge requests, and in neither of their files."""
+"""The words sent to the Booking agent's model, tested by short rule anchors rather than full copies
+of them: one clause for each rule, standing once in its text. The rules of a prompt stand in its
+file, and those of a tool in the descriptions of the tool and of its arguments. The rules of
+reading one wish stand in a file of their own, rendered into the scoping and the merge requests,
+and in neither of their files."""
 
 from importlib import resources
 import re
@@ -10,47 +11,166 @@ import pytest
 from booking_agent import prompts
 from booking_agent import trip as trip_module
 from booking_agent.requests import merge_request, scope_request
+from booking_agent.trip import ChangedWish, GivenUpWish, Option, ReadWish, Trip
 from test_requests import NAMED, NAMED_WISHES, SIX, merging, scoping
 from trips import NOW
 
 RULES: dict[str, list[tuple[str, str]]] = {
     "scope": [
-        ("scope_role", "wishes of the parties of a trip, for a travel agency"),
+        ("scope_role", "You read the wishes of the parties of a trip"),
         ("scope_separate_wishes", "Break the text into separate wishes"),
+        ("scope_only_the_text_states_wishes", "Only the parties' text states wishes"),
+        ("scope_answer_by_a_call", "Give your answer by a call of `scope`, never as text"),
+        ("scope_the_writer", "The text is written by:"),
     ],
     "merge": [
-        ("merge_role", "list of the wishes of the parties of a trip"),
+        ("merge_role", "You keep the list of the wishes of the parties of a trip"),
+        ("merge_answer_by_a_call", "Give your answer by a call of `merge`, never as text"),
+        ("merge_list_read_first", "Read the new words against the list first"),
+        ("merge_taken_back", "A wish in force is withdrawn where the words take it back"),
+        ("merge_said_again", "A wish in force said again in other words is no change"),
+        ("merge_another_partys_wish", "Another party's wish stands, even where the new words ask"),
+        ("merge_stated_by_no_wish", "A wish stated by the new words and by no wish in force"),
+        (
+            "merge_nothing_stated",
+            "New words stating no wish, and nothing about one in force, change nothing",
+        ),
+        (
+            "merge_the_rest_stays",
+            "the rest stays as the list shows it, since the words that set it are not in this",
+        ),
+        ("merge_only_new_words", "Only the new words state what the parties now wish"),
         (
             "merge_changed_items",
-            "every wish in force of scope `items` and not in `withdrawn` is written in `changed`",
+            "write in `changed` every wish in force of scope `items` that is not withdrawn",
         ),
+        ("merge_the_writer", "The new words are written by:"),
     ],
     "wish_reading": [
-        ("wish_reading_named_party", "A name is that party"),
-        ("wish_reading_the_writer", "are the party writing, when the request says who writes"),
-        ("wish_reading_some_people", "A word for some people of the trip is the party holding"),
-        ("wish_reading_we", "every party of the trip when the words do not narrow it"),
+        ("wish_reading_the_writer", '"I", "me" and "my" are the party writing'),
+        ("wish_reading_we", '"We" and "us" are the parties meant by the words'),
         ("wish_reading_reported", "A wish reported for another party is that party's"),
-        ("wish_reading_no_party_said", "When the words do not say whose wish it is"),
-        ("wish_reading_one_item", "judged by looking at one item by itself has scope `items`"),
-        ("wish_reading_flying_in_general", "about flying in general applies to every ticket"),
-        ("wish_reading_that_one_only", "applies to that one only"),
-        ("wish_reading_several_parties", "is each party's own wish where it can be judged"),
-        ("wish_reading_reason_given", "The reason given for a wish does not change where"),
-        ("wish_reading_across_items", "has scope `trip`"),
-        ("wish_reading_must", "`must`: the parties state it as firm"),
-        ("wish_reading_nice_to_have", "`nice to have`: the parties place it below another"),
-        ("wish_reading_in_doubt", "In doubt, a wish is `important`"),
-        ("wish_reading_words_of_strength", "set that wish's strength: they are not a wish"),
+        ("wish_reading_flying_in_general", "A party's wish about flying in general applies"),
+        (
+            "wish_reading_across_items",
+            "Several items together, or the trip as a whole: the wish has scope `trip`",
+        ),
+        (
+            "wish_reading_several_parties",
+            "A wish stated for several parties at once is each party's own",
+        ),
+        ("wish_reading_in_doubt", "every other wish, and any wish in doubt"),
+        (
+            "wish_reading_words_of_strength",
+            "Words saying how much a wish matters set the strength of the wish they speak of",
+        ),
     ],
     "propose": [
-        ("propose_role", "trip options to propose to the parties, for a travel agency"),
-        ("propose_code_prices", "Code prices every option you present"),
-        ("propose_shared_wish", "held by several parties is each party's own"),
+        ("propose_answer_by_a_call", "Every answer is a call of a tool"),
+        (
+            "propose_code_of_a_fare",
+            "The code of a fare is the item's number, the alternative's place and",
+        ),
+        ("propose_times", "All times are UTC"),
+        ("propose_soft_limit", "A soft limit is a liking"),
+        (
+            "propose_weight_of_a_broken_wish",
+            "What a broken wish weighs for the whole trip is yours to judge",
+        ),
+        ("propose_wish_on_the_whole_option", "A wish applying to the whole option takes the items"),
+        ("propose_dates_line_up", "The dates of an option must line up"),
+        ("propose_everything_shown", "Choose from everything shown"),
+        (
+            "propose_breaking_nothing_first",
+            "First the options that break nothing, differing in ways the parties would notice",
+        ),
+        ("propose_tradeoffs", "With fewer than three of these, add tradeoffs"),
+        ("propose_strength", "Weigh the wishes by the strength stated on each"),
+        ("propose_compromise", "may be chosen as a compromise for a stronger wish"),
+        (
+            "propose_must_not_met",
+            "An option not meeting a must is a tradeoff, whatever else it keeps",
+        ),
+        ("propose_shared_wish", "A wish held by several parties is each party's own"),
+        (
+            "propose_start_from_the_closest",
+            "Start from the combination closest to the option approved",
+        ),
+        (
+            "propose_wish_broken_when_approved",
+            "A wish already broken by a pick when the parties approved it speaks against that pick",
+        ),
+        ("propose_replace_one_pick", "Replace that pick alone"),
+        ("propose_tell_what_was_kept", "Say in its rationale what was kept and what was replaced"),
+        (
+            "propose_reasons_of_rejections",
+            "Read every reason the parties gave with a rejection",
+        ),
+        (
+            "propose_ask",
+            "Where the alternatives shown cannot be combined into any option, ask",
+        ),
+        ("propose_suggestions", "Name the suggestions worth their thought"),
+        (
+            "propose_wishes_in_force",
+            "Only the wishes listed as in force are wishes of the trip",
+        ),
     ],
 }
 
 ANCHORS = [(file, rule, anchor) for file, rules in RULES.items() for rule, anchor in rules]
+
+# Each rule of a tool, with the description holding it: the tool's own, or an argument's.
+DESCRIBED: list[tuple[str, str, str]] = [
+    ("scope_called_once", Trip.scope.__doc__, "so a wish left for a second call is lost"),
+    (
+        "merge_added",
+        Trip.merge.__doc__,
+        "`added` holds each wish stated by the new words and not yet in the list",
+    ),
+    ("merge_not_named", Trip.merge.__doc__, "named in none of the three stays as it is"),
+    ("present_totals", Trip.present.__doc__, "Code adds up the total of each one and states"),
+    (
+        "question_permitted",
+        Trip.request_clarification.__doc__,
+        "Permitted where no combination can be shown",
+    ),
+    (
+        "wish_in_the_parties_words",
+        ReadWish.model_fields["wish"].description,
+        "The wish, in the parties' own words as far as possible",
+    ),
+    (
+        "wish_asked_by",
+        ReadWish.model_fields["asked_by"].description,
+        "The numbers of the parties asking the wish",
+    ),
+    (
+        "wish_strengths",
+        ReadWish.model_fields["strength"].description,
+        "`must`, `important`, or `nice to have`",
+    ),
+    (
+        "changed_wish_stated_whole",
+        ChangedWish.model_fields["wish"].description,
+        "The whole wish as it now stands, in the parties' own words",
+    ),
+    (
+        "changed_wish_words_kept",
+        ChangedWish.model_fields["wish"].description,
+        "Null keeps the words in force",
+    ),
+    (
+        "option_rationale",
+        Option.model_fields["rationale"].description,
+        "what it trades against the others",
+    ),
+    (
+        "given_up_for_whom",
+        GivenUpWish.model_fields["parties"].description,
+        "for whom the option does not meet it",
+    ),
+]
 
 
 def words(text: str) -> str:
@@ -68,7 +188,7 @@ def shipped_prompt_files() -> set[str]:
 def test_every_prompt_file_holds_its_rules_and_every_rule_has_one_name():
     assert set(RULES) == shipped_prompt_files()
     assert all(RULES.values())
-    names = [rule for _, rule, _ in ANCHORS]
+    names = [rule for _, rule, _ in ANCHORS] + [rule for rule, _, _ in DESCRIBED]
     assert len(set(names)) == len(names)
 
 
@@ -79,6 +199,15 @@ def test_every_prompt_file_holds_its_rules_and_every_rule_has_one_name():
 )
 def test_each_rule_anchor_stands_once_in_its_prompt_file(file, anchor):
     assert words(prompts.text(file)).count(words(anchor)) == 1
+
+
+@pytest.mark.parametrize(
+    ("description", "anchor"),
+    [(description, anchor) for _, description, anchor in DESCRIBED],
+    ids=[rule for rule, _, _ in DESCRIBED],
+)
+def test_each_rule_of_a_tool_stands_once_in_its_description(description, anchor):
+    assert words(description).count(words(anchor)) == 1
 
 
 def test_the_rules_of_reading_a_wish_stand_in_their_file_alone_and_in_both_requests(monkeypatch):

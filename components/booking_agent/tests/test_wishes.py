@@ -164,23 +164,26 @@ def test_every_reason_of_a_refused_scope_is_stated_the_three_new_and_the_five_ke
             ]
         )
     assert str(refusal.value) == (
-        "the wish 'an aisle seat' names no party asking it; "
-        "the wish 'a late flight' names party 3, absent from the trip; "
-        "the wish 'a quiet hotel' names party 1 twice; "
-        "the wish 'a pool' answers for item 6, absent from the trip; "
-        "the wish 'a view' answers twice for item 4; "
-        "the wish 'early flights' is judged across the trip, so it answers for no item; "
-        "the wish 'a window seat' does not say whether it applies to item 2; "
-        "the wish 'a window seat' does not say whether it applies to item 3; "
-        "the wish 'a window seat' does not say whether it applies to item 4; "
-        "the wish 'a window seat' does not say whether it applies to item 5; "
-        "the wish 'a lift' applies to no item: mark it as judged across the trip"
+        "the wish 'an aisle seat' names no party asking it: name at least one party of the trip; "
+        "the wish 'a late flight' names party 3, absent from the trip: name only the parties "
+        "listed; "
+        "the wish 'a quiet hotel' names party 1 twice: name each party once; "
+        "the wish 'a pool' answers for item 6, absent from the trip: answer for the items listed; "
+        "the wish 'a view' answers twice for item 4: give one answer for each item; "
+        "the wish 'early flights' is judged across the trip, so it answers for no item: empty "
+        "`items`; "
+        "the wish 'a window seat' does not say whether it applies to item 2: add an answer for it; "
+        "the wish 'a window seat' does not say whether it applies to item 3: add an answer for it; "
+        "the wish 'a window seat' does not say whether it applies to item 4: add an answer for it; "
+        "the wish 'a window seat' does not say whether it applies to item 5: add an answer for it; "
+        "the wish 'a lift' applies to no item: mark it as judged across the trip, by scope `trip` "
+        "with `items` empty"
     )
     assert trip.scoping_due and trip.revision.wishes == [] and trip.wishes_read == 0
     trip.scope([])
     with pytest.raises(Refused) as refusal:
         trip.scope([])
-    assert str(refusal.value) == "the trip is not waiting for a scope"
+    assert str(refusal.value) == "the trip is not waiting for a scope: make no further call"
 
 
 def test_a_wish_read_with_blank_words_is_refused_and_no_id_is_used_up():
@@ -189,7 +192,9 @@ def test_a_wish_read_with_blank_words_is_refused_and_no_id_is_used_up():
     for blank in ("", "  \n"):
         with pytest.raises(Refused) as refusal:
             trip.scope([read("a quiet hotel", 4, 5), read(blank, 4, 5)])
-        assert str(refusal.value) == "an added wish gives empty words"
+        assert str(refusal.value) == (
+            "a wish read gives empty words: write what it asks, or leave the wish out"
+        )
         assert trip.scoping_due and trip.revision.wishes == [] and trip.wishes_read == 0
     trip.scope([read("a quiet hotel", 4, 5)])
     assert trip.revision.wishes == [on_items("w1", "a quiet hotel", [4, 5], [ANNA, DAVID])]

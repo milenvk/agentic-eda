@@ -125,7 +125,7 @@ def test_a_code_of_no_fare_on_offer_is_answered_so():
     assert priced("1-01a", "2-01b", on_offer=shown) == Unpriced(("1-01a names no fare on offer",))
     assert priced("1-03a", "2-01b") == Unpriced(("1-03a names no fare on offer",))
     assert priced("1-02a", "flights") == Unpriced(
-        ("flights names no fare on offer", "item 2 is not named")
+        ("flights names no fare on offer", "item 2 is not named: add one fare for it")
     )
 
 
@@ -139,19 +139,21 @@ def test_a_code_of_a_fare_on_offer_but_not_shown_is_answered_so():
 
 
 def test_an_item_left_out_is_answered_so():
-    assert priced("1-02a") == Unpriced(("item 2 is not named",))
+    assert priced("1-02a") == Unpriced(("item 2 is not named: add one fare for it",))
 
 
 def test_an_item_named_twice_is_answered_so():
-    assert priced("1-02a", "1-01b", "2-01b") == Unpriced(("item 1 is named more than once",))
+    assert priced("1-02a", "1-01b", "2-01b") == Unpriced(
+        ("item 1 is named more than once: keep one fare for it",)
+    )
 
 
 def test_a_bad_combination_gets_every_reason():
     assert priced("1-09a", "1-02a", "1-01a") == Unpriced(
         (
             "1-09a names no fare on offer",
-            "item 1 is named more than once",
-            "item 2 is not named",
+            "item 1 is named more than once: keep one fare for it",
+            "item 2 is not named: add one fare for it",
         )
     )
 
@@ -173,10 +175,10 @@ def test_a_combination_past_a_firm_limit_is_answered_with_the_limit_the_sum_and_
     )
 
 
-def test_a_rejected_combination_is_answered_with_the_customers_reason():
+def test_a_rejected_combination_is_answered_with_the_parties_reason():
     rejected = {((("f2a",), None), (("h1b",), None)): "the hotel is too far"}
     assert priced("1-02a", "2-01b", rejected=rejected) == Unpriced(
-        ("the customer rejected this combination: the hotel is too far",)
+        ("the parties rejected this, so choose another combination: the hotel is too far",)
     )
     assert isinstance(priced("1-02a", "2-01a", rejected=rejected), Priced)
 
@@ -223,7 +225,7 @@ def test_a_combination_failing_every_check_of_meaning_gets_every_reason_in_order
                 "the budget on item 2 sums to 600.00 USD, 150.00 USD above its firm highest "
                 "total of 450.00 USD"
             ),
-            "the customer rejected this combination: the hotel is too far",
+            "the parties rejected this, so choose another combination: the hotel is too far",
         )
     )
 
@@ -240,7 +242,9 @@ def test_a_fare_planned_without_a_quote_is_known_by_its_code_and_never_by_no_id(
         on_offer=EVERY_FARE,
         rejected=rejected,
     )
-    assert found == Unpriced(("the customer rejected this combination: the hotel is too far",))
+    assert found == Unpriced(
+        ("the parties rejected this, so choose another combination: the hotel is too far",)
+    )
     other = price(
         ["1-02a", "2-01b"],
         requirements=ROUND,

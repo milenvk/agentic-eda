@@ -500,11 +500,9 @@ def test_a_scope_answer_leaving_an_item_unanswered_is_refused():
     unanswered = for_items("a window seat", 1).model_copy(
         update={"items": [answer(1, True), answer(2, False)]}
     )
-    with pytest.raises(Refused) as refusal:
+    fault = "^the wish 'a window seat' does not say whether it applies to item 3: [^;]*$"
+    with pytest.raises(Refused, match=fault):
         trip.scope([unanswered, for_items("a quiet hotel", 3)])
-    assert (
-        str(refusal.value) == "the wish 'a window seat' does not say whether it applies to item 3"
-    )
     assert trip.scoping_due and trip.revision.wishes == []
 
 
@@ -518,14 +516,14 @@ def test_every_other_refusal_of_a_scope_answer_states_its_reason():
     with pytest.raises(Refused) as refusal:
         trip.scope([absent, for_items("no stop"), twice])
     assert str(refusal.value) == (
-        "the wish 'a pool' answers for item 4, absent from the trip; "
-        "the wish 'no stop' applies to no item: mark it as judged across the trip; "
-        "the wish 'a view' answers twice for item 3"
+        "the wish 'a pool' answers for item 4, absent from the trip: answer for the items listed; "
+        "the wish 'no stop' applies to no item: mark it as judged across the trip, by scope "
+        "`trip` with `items` empty; "
+        "the wish 'a view' answers twice for item 3: give one answer for each item"
     )
     trip.scope([for_items("a quiet hotel", 3)])
-    with pytest.raises(Refused) as refusal:
+    with pytest.raises(Refused, match="^the trip is not waiting for a scope: "):
         trip.scope([for_items("a quiet hotel", 3)])
-    assert str(refusal.value) == "the trip is not waiting for a scope"
 
 
 def test_planning_waits_for_the_scope():
@@ -1036,11 +1034,9 @@ def test_a_scope_of_no_wish_is_accepted_and_no_wish_applies_to_any_item():
 def test_a_wish_judged_across_the_trip_with_item_answers_is_refused():
     trip = Trip(trip_id=1)
     trip.open(requested(PAIR, preferences="a quiet hotel"))
-    with pytest.raises(Refused) as refusal:
+    fault = "^the wish 'a quiet hotel' is judged across the trip, so it answers for no item: [^;]*$"
+    with pytest.raises(Refused, match=fault):
         trip.scope([across("a quiet hotel").model_copy(update={"items": [answer(2, True)]})])
-    assert str(refusal.value) == (
-        "the wish 'a quiet hotel' is judged across the trip, so it answers for no item"
-    )
     assert trip.scoping_due
 
 

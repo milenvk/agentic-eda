@@ -1142,8 +1142,10 @@ it.
   `scope`; code generates its id. `changed`: a wish in force, under its id, with the parties
   asking it, its strength, and where it applies as they now stand; its words left null to
   keep them, and given only where what the wish asks has changed. `withdrawn`: the ids of
-  wishes in force taken back by the new words, whether they say so or say the contrary of the
-  wish, and of each wish on items applying to no item any more. A wish in force named in none
+  wishes in force taken back by the new words for every party asking them, whether they say so
+  or say the contrary of the wish, and of each wish on items applying to no item any more. A
+  wish taken back by some of its parties is changed to name the others, and one party's words
+  never touch the wish of another. A wish in force named in none
   of the three stays exactly as it is, and a wish in force said again in other words is no
   change. Refused, with every reason, when an id named is not in force after `change`'s steps
   on the structure, is named twice, or is both changed and withdrawn; when a wish added gives
@@ -1488,13 +1490,16 @@ Code gives the model what the reading needs, and keeps its own checks. The reque
 earlier picks with their facts, the customer's words given with the change in force (the
 revision's `reason`), and every reason given with a rejection; the alternatives of the earlier
 picks and of the closest combination are always in the catalogue; and the prompt asks the
-model to keep, in its first option, the earlier pick of every item, unless the change, a wish,
-or a rejection speaks against that pick or the picks no longer fit the budget together, and
-then to replace only those picks and the picks no longer offered, each by the alternative
-closest to what it was. The prompt says that, for the first option, this comes before its
-general rule of the lower price, and that the first option's rationale states what was kept
-and what was replaced: without that sentence a model facing several changes at once put the
-cheapest option first and dropped the earlier choice in silence
+model to build its first option from the closest combination, where the request shows one, and
+otherwise from the option approved. The model replaces a pick only where the change, a wish, or
+a rejection speaks against it, where it is no longer offered, or where the picks no longer fit
+together, by their dates or by the limits, and then that pick alone, by the alternative answering
+what was said against it and otherwise the closest to it. A wish already broken by a pick when the
+customer approved it speaks against that pick only if raised since: the customer said yes to the
+pick with that wish shown as not met. The prompt says that the first option is built so even where
+another option costs less or breaks fewer wishes, and that its rationale states what was kept and
+what was replaced: without that sentence a model facing several changes at once put the cheapest
+option first and dropped the earlier choice in silence
 (`04_implementation_design.adoc`, What an Agent Requires of Its Model). The checks of
 `present` are the ones of any proposal: an option past a firm limit, with dates not lining up,
 or rejected on the requirements in force is refused, whatever it keeps, and a soft limit
@@ -1769,8 +1774,8 @@ cap only where they alone pass a share. The cut is recorded: the request says, j
 catalogue, that planning found more alternatives than are shown, and for each item cut how many
 of its alternatives on offer are shown, and the agent's log states the same counts.
 With a date window, not every choice of fares lines up: each alternative carries its dates,
-the prompt states the rule of "Lining up the dates" in words, and `present` refuses a
-combination with dates not lining up, with the reason. When no combination is valid,
+the prompt asks for dates lining up, each stay with the flights around it, and `present`
+refuses a combination with dates not lining up, with the reason. When no combination is valid,
 `cause` carries the facts of the case: for "firm budget not met", the nearest combination
 and every firm limit passed by it, with its sum; for "nothing found", every item with no
 alternative and planning's reason for each; for "dates do not meet", the items and their
@@ -1788,7 +1793,7 @@ reading, so a fare shown stays on offer to the end of the turn.
 
 **The proposing turn in one pass.** The model proposes in three steps, in one pass over what it
 is shown. The three steps: first, the options breaking nothing, differing in
-ways a customer would notice, three being enough; with fewer than three, *tradeoffs*,
+ways the parties would notice, three being enough; with fewer than three, *tradeoffs*,
 options built from offers already planned that break a requirement and say so, one for each
 wish or limit that could be the one given up where the plans allow it (even with three, one
 tradeoff giving up one liking for a clear gain may be added); and with fewer than three
@@ -1801,8 +1806,8 @@ is a tradeoff, and where no option shown meets a must, the turn names the sugges
 leaves that wish out, where code lists it. On a
 reopened trip the earlier choice comes first (Open items and reserved items, above). The one
 pass: the model chooses and orders its options from everything shown and calls `present`, or,
-where no combination is valid, `request_clarification`. The prompt says that code prices every
-option presented, adding up each total and stating every soft limit passed, so the model writes
+where no combination is valid, `request_clarification`. The description of `present` says that
+code adds up the total of every option and states every soft limit passed, so the model writes
 no sum.
 
 * *The Trip prices every option.* `present` judges each option by the one function of no state
