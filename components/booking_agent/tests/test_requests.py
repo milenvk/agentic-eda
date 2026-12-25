@@ -6,7 +6,7 @@ import dataclasses
 import logging
 import re
 import typing
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -26,6 +26,7 @@ from travel_agency.events import planning
 from travel_agency.events.booking import Items, Party, Strength, WholeTrip, Wish
 from trips import (
     NOW,
+    STATED,
     answer_with,
     answered,
     change_requested,
@@ -257,8 +258,8 @@ def test_plans_of_more_alternatives_than_the_cap_show_each_items_first_with_code
 
 
 def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts():
-    """A pick no longer offered is shown with what it was; the reason of the change in force
-    and every rejection's reason are shown too."""
+    """A pick no longer offered is shown with what it was; the reason of the change since the
+    approval and every rejection's reason are shown too."""
     requirements = trip_of(flights(1, [P(ANNA)], J(10), J(14)), stay(2, [P(ANNA)], 10, 14))
     found = {
         1: [
@@ -295,9 +296,10 @@ def test_the_request_of_a_reopened_trip_names_each_earlier_pick_with_its_facts()
         "stated; check-in 2027-03-10, check-out 2027-03-14, 1 room; double room, rate FLEXIBLE, "
         "free until the day before"
     ) in earlier
-    assert line_of("propose", "change").format(change="the hotel must cost less") in said
+    changes = said.split(heading_of("propose", "changes"))[1].split("\n\n")[0]
+    assert changes == "\n  the hotel must cost less"
     reasons = said.split(heading_of("propose", "rejections"))[1].split("\n\n")[0]
-    assert reasons == "\n  2027-02-01 09:30 UTC: the hotel is too far out"
+    assert reasons == "\n  2027-02-01 09:30 UTC, before the approval: the hotel is too far out"
 
 
 def approved_then_lowered(reject: bool) -> Trip:
@@ -588,6 +590,226 @@ def test_the_proposing_request_shows_each_wish_in_force_under_its_id_with_streng
         "  w3 (important; asked by parties 1 and 2, Anna and David): landing together: the whole "
         "option",
     ]
+
+
+# --- the proposing request of a reopened trip: what was said before the approval, and since
+
+
+def said_of(trip: Trip) -> dict[str, list[str]]:
+    """The lines of a proposing request about what the parties said: their words about their
+    wishes, the reasons of the rejections, and those of the changes; empty for a heading left
+    out."""
+    said = propose_request(trip)
+    blocks = {}
+    for slot in ("text", "rejections", "change", "changes"):
+        heading = heading_of("propose", slot)
+        assert said.count(heading) <= 1
+        found = between(said, heading, "\n\n") if heading in said else ""
+        blocks[slot] = [line for line in found.split("\n") if line]
+    return blocks
+
+
+def propose_again(trip: Trip, plans: list) -> list:
+    """The items due planned again and the proposing turn opened; every plan so far."""
+    plans = plans + answer_with(trip, trip.request_planning(plans, ids=ids), found_for(TWO))
+    assert trip.combine(plans, ids=ids) == []
+    return plans
+
+
+def change_stated(trip: Trip, reason: str, words: str = "", **change) -> None:
+    """A change of nothing but the reason, the words and the wishes given, its merge ended."""
+    stated = change_requested(trip, TWO, preferences=words, reason=reason, **change)
+    assert trip.change(stated) is None
+    if trip.merge_due:
+        trip.merge_unanswered()
+
+
+def approved_after_a_rejection(wishes=()) -> tuple[Trip, list]:
+    """A trip whose first proposal was rejected and whose second was approved, on one revision."""
+    trip, plans = planned(TWO, found_for(TWO), wishes=wishes)
+    assert trip.combine(plans, ids=ids) == []
+    trip.present([option("1-01a", "2-01a")])
+    trip.reject(rejected(trip, 1, "too early"))
+    assert trip.combine(plans, ids=ids) == []
+    trip.present([option("1-02a", "2-01b")])
+    trip.approve(selected(trip, 2), ids=ids)
+    assert trip.status == "approved"
+    return trip, plans
+
+
+def test_a_reopened_trips_request_marks_what_was_said_before_the_approval_and_since():
+    """A rejection and the approval on one revision: the rejection came first, since an approved
+    trip takes none."""
+    trip, plans = approved_after_a_rejection(_wishes(TWO))
+    change_stated(trip, "the hotel must have a pool", "a pool")
+    plans = propose_again(trip, plans)
+    trip.present([option("1-02a", "2-02b")])
+    trip.reject(rejected(trip, 3, "no pool there", at=STATED + timedelta(minutes=5)))
+    assert trip.combine(plans, ids=ids) == []
+    assert said_of(trip) == {
+        "text": [
+            "  1. before the approval: an early flight out",
+            "  2. since the approval: a pool",
+        ],
+        "rejections": [
+            "  2027-02-01 09:30 UTC, before the approval: too early",
+            "  2027-02-01 09:35 UTC, since the approval: no pool there",
+        ],
+        "change": [],
+        "changes": ["  the hotel must have a pool"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("wishes", "words", "line"),
+    [
+        (_wishes(TWO), "", "before the approval: an early flight out"),
+        ((), "a pool", "since the approval: a pool"),
+        ((), "", "none"),
+    ],
+    ids=["said before", "said since", "none said"],
+)
+def test_one_text_said_on_a_reopened_trip_is_marked_and_none_is_none(wishes, words, line):
+    trip, plans = approved_after_a_rejection(wishes)
+    change_stated(trip, "a change", words)
+    propose_again(trip, plans)
+    assert said_of(trip)["text"] == [line]
+
+
+def test_every_reason_of_a_change_since_the_approval_is_shown_in_the_order_said():
+    """The first change withdraws a wish and states no words, and the second gives no reason:
+    each reason given has a line, and nothing stands for a reason not given."""
+    trip, plans = approved_after_a_rejection(_wishes(TWO))
+    change_stated(trip, "the early flight no longer matters", withdrawn=["w1"])
+    assert trip.revision.wishes == []
+    change_stated(trip, " ", id="change-2")
+    change_stated(trip, "the total went up", id="change-3")
+    propose_again(trip, plans)
+    said = said_of(trip)
+    assert said["changes"] == ["  the early flight no longer matters", "  the total went up"]
+    assert said["change"] == []
+    assert said["text"] == ["before the approval: an early flight out"]
+
+
+def test_a_reopened_trip_with_no_reason_given_since_shows_no_heading_of_the_changes():
+    trip, plans = approved_after_a_rejection()
+    change_stated(trip, "")
+    propose_again(trip, plans)
+    assert said_of(trip)["changes"] == said_of(trip)["change"] == []
+
+
+def test_the_approval_counted_from_is_the_last_one():
+    trip, plans = approved_after_a_rejection(_wishes(TWO))
+    change_stated(trip, "the hotel must have a pool", "a pool")
+    plans = propose_again(trip, plans)
+    trip.present([option("1-02a", "2-02b")])
+    trip.reject(rejected(trip, 3, "no pool there", at=STATED + timedelta(minutes=5)))
+    assert trip.combine(plans, ids=ids) == []
+    trip.present([option("1-02a", "2-02a")])
+    trip.approve(selected(trip, 4), ids=ids)
+    change_stated(trip, "a desk is needed too", "a desk", id="change-2")
+    propose_again(trip, plans)
+    assert said_of(trip) == {
+        "text": [
+            "  1. before the approval: an early flight out",
+            "  2. before the approval: a pool",
+            "  3. since the approval: a desk",
+        ],
+        "rejections": [
+            "  2027-02-01 09:30 UTC, before the approval: too early",
+            "  2027-02-01 09:35 UTC, before the approval: no pool there",
+        ],
+        "change": [],
+        "changes": ["  a desk is needed too"],
+    }
+
+
+def minutes_after(n: int) -> datetime:
+    """The time of a request's event, so many minutes after the first request."""
+    return STATED + timedelta(minutes=n)
+
+
+def test_what_was_said_between_a_past_proposal_and_its_approval_was_said_before_it():
+    """The first proposal is chosen after a change and a rejection of the next one: its revision
+    is back in force, and the next change goes on from its words. The reason of the change left
+    behind is not shown as said since, and the rejection is marked as said before."""
+    trip, plans = planned(TWO, found_for(TWO), wishes=_wishes(TWO))
+    assert trip.combine(plans, ids=ids) == []
+    trip.present([option("1-01a", "2-01a")])
+    change_stated(trip, "the hotel must have a pool", "a pool", at=minutes_after(1))
+    plans = propose_again(trip, plans)
+    trip.present([option("1-02a", "2-02b")])
+    trip.reject(rejected(trip, 2, "no pool there", at=minutes_after(2)))
+    trip.approve(selected(trip, 1, at=minutes_after(3)), ids=ids)
+    change_stated(trip, "a desk is needed", "a desk", id="change-2", at=minutes_after(4))
+    plans = propose_again(trip, plans)
+    trip.present([option("1-02a", "2-01b")])
+    trip.reject(rejected(trip, 3, "the desk is too small", at=minutes_after(5)))
+    assert trip.combine(plans, ids=ids) == []
+    assert said_of(trip) == {
+        "text": [
+            "  1. before the approval: an early flight out",
+            "  2. since the approval: a desk",
+        ],
+        "rejections": [
+            "  2027-02-01 09:32 UTC, before the approval: no pool there",
+            "  2027-02-01 09:35 UTC, since the approval: the desk is too small",
+        ],
+        "change": [],
+        "changes": ["  a desk is needed"],
+    }
+
+
+def test_of_two_approvals_of_one_past_proposal_only_the_last_counts():
+    """The first proposal approved, the trip changed, and the first proposal approved again: what
+    was said between the two approvals was said before the last."""
+    trip, plans = planned(TWO, found_for(TWO), wishes=_wishes(TWO))
+    assert trip.combine(plans, ids=ids) == []
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1, at=minutes_after(1)), ids=ids)
+    change_stated(trip, "the hotel must have a pool", "a pool", at=minutes_after(2))
+    plans = propose_again(trip, plans)
+    assert said_of(trip)["changes"] == ["  the hotel must have a pool"]
+    trip.present([option("1-02a", "2-02b")])
+    trip.reject(rejected(trip, 2, "no pool there", at=minutes_after(3)))
+    trip.approve(selected(trip, 1, at=minutes_after(4)), ids=ids)
+    change_stated(trip, "a desk is needed", id="change-2", at=minutes_after(5))
+    propose_again(trip, plans)
+    said = said_of(trip)
+    assert said["changes"] == ["  a desk is needed"]
+    assert said["rejections"] == ["  2027-02-01 09:33 UTC, before the approval: no pool there"]
+    assert said["text"] == ["before the approval: an early flight out"]
+
+
+def test_a_trip_with_no_approved_option_shown_marks_nothing_and_shows_the_last_change_alone():
+    """Never approved; and approved, with every item of the option approved removed since, so
+    that no option approved is shown and the marks would count from nothing named."""
+    never, plans = planned(TWO, found_for(TWO), wishes=_wishes(TWO))
+    assert never.combine(plans, ids=ids) == []
+    never.present([option("1-01a", "2-01a")])
+    never.reject(rejected(never, 1, "too early"))
+    change_stated(never, "the hotel must have a pool", "a pool")
+    change_stated(never, "a desk is needed too", id="change-2")
+    propose_again(never, plans)
+
+    replaced, plans = approved_after_a_rejection(_wishes(TWO))
+    change_stated(replaced, "the hotel must have a pool", "a pool")
+    others = trip_of(flights(3, [P(ANNA)], J(17), J(21)), stay(4, [P(ANNA)], 17, 21))
+    stated = change_requested(replaced, others, reason="a desk is needed too", id="change-2")
+    assert replaced.change(stated) is None
+    if replaced.merge_due:
+        replaced.merge_unanswered()
+    plans += answer_with(replaced, replaced.request_planning(plans, ids=ids), found_for(others))
+    assert replaced.combine(plans, ids=ids) == []
+    assert heading_of("propose", "earlier") not in propose_request(replaced)
+
+    for trip in (never, replaced):
+        assert said_of(trip) == {
+            "text": ["  1. an early flight out", "  2. a pool"],
+            "rejections": ["  2027-02-01 09:30 UTC: too early"],
+            "change": ["a desk is needed too"],
+            "changes": [],
+        }
 
 
 # --- the merge request

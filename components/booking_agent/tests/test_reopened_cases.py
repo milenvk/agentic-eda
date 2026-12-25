@@ -22,11 +22,14 @@ from coordinator_cases import (
     Keep,
     Rejection,
     by_id,
+    in_force,
     nonstop,
     of_parties,
     party_checks,
+    reference_ids,
     settling,
     standing,
+    wish,
 )
 from judge import SoftLimit, Together, Wish
 from judged import Outcome
@@ -194,10 +197,28 @@ def test_a_wish_raised_by_any_step_after_the_approval_is_not_settled():
     assert standing(*with_steps(dataclasses.replace(change, merged=(asks,)))) == frozenset()
 
 
-def test_a_wish_added_since_the_approval_is_not_settled_under_the_place_of_one_withdrawn():
-    added = by_id("kept-6").reference[0]  # no id: a wish of the change, first in the list now
-    change = dataclasses.replace(by_id("kept-6").reopened.judged, merged=(added,))
-    assert standing(*with_steps(change)) == frozenset()
+def test_a_wish_added_after_one_withdrawn_holds_the_id_given_by_the_trip():
+    first, second, third = (
+        wish(f"Anna's wish {n}.", n, by=[ANNA], strength="important") for n in (1, 2, 4)
+    )
+    added = wish("Anna's wish since.", 5, by=[ANNA], strength="important", added_id="w4")
+    merged_ = (in_force(first, 1), in_force(third, 3), added)  # w2 is withdrawn
+    assert reference_ids(merged_) == ["w1", "w3", "w4"]
+    change = dataclasses.replace(by_id("kept-6").reopened.judged, merged=merged_)
+    reopened = dataclasses.replace(by_id("kept-6").reopened, judged=change)
+    # w2 was in force at the approval too; withdrawn, it is the wish of no check.
+    assert standing((first, second, third), reopened) == {"w1", "w2", "w3"}
+    unnamed = added.model_copy(update={"added_id": None})
+    with pytest.raises(ValueError, match="w3"):  # its place gives the id of the wish before it
+        reference_ids((*merged_[:2], unnamed))
+    last = dataclasses.replace(change, merged=(in_force(first, 1), in_force(second, 2), unnamed))
+    with pytest.raises(ValueError, match="w3"):  # its place gives the id of the wish withdrawn
+        standing((first, second, third), dataclasses.replace(reopened, judged=last))
+
+
+def test_a_wish_holds_the_id_it_was_in_force_under_or_the_one_given_when_added():
+    with pytest.raises(ValueError, match="added"):
+        wish("Anna's wish.", 1, by=[ANNA], strength="important", id="w1", added_id="w2")
 
 
 def test_a_step_raising_a_wish_the_parties_had_not_when_they_approved_is_refused():

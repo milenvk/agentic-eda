@@ -789,7 +789,8 @@ The Trip's parts:
   awaited; the count of the wishes read (`wishes_read`), which numbers each
   wish's id; whether the Trip has planned again for lapsed offers
   since it last accepted a request of the customer; the proposals; the open question, asked and followed by
-  no proposal or approval since; the accepted option and a copy of its picks
+  no proposal or approval since; the accepted option, with the time of its approval
+  (`accepted_at`) and a copy of its picks
 
 | Requirements revision
 | number within the trip
@@ -914,13 +915,15 @@ words, below); a change of dates, windows, rooms, or budgets alone carries them 
 A new revision starts with no rejected option, while the reasons given with earlier rejections stay in force for
 every later proposing turn (Rejected options, below).
 
-Three times are recorded: `stated_at` on a requirements revision, `proposed_at` on a
-proposal, and `rejected_at` on a rejected option. `stated_at` and `rejected_at` are the `time`
-of the request's event (`booking.TripRequested`, `booking.TripChangeRequested`,
-`booking.ProposalRejectionRequested`), read by the operation from the request, so a
-redelivery records the same value, and never the Trip's clock: both brokers always state the
-time, and an operation raises on a request event stating none, as malformed. `proposed_at` is read through the Trip's clock seam when
-the proposal is recorded, the seam used by `approve` for expired offers and set by the tests.
+Four times are recorded: `stated_at` on a requirements revision, `proposed_at` on a proposal,
+`rejected_at` on a rejected option, and `accepted_at` on the accepted option. All but
+`proposed_at` are the `time` of the request's event (`booking.TripRequested`,
+`booking.TripChangeRequested`, `booking.ProposalRejectionRequested`,
+`booking.OptionSelectionRequested`), read by the operation from the request, so a redelivery
+records the same value, and never the Trip's clock: both brokers always state the time, and an
+operation raises on a request event stating none, as malformed. `proposed_at` is read through
+the Trip's clock seam when the proposal is recorded, the seam used by `approve` for expired
+offers and set by the tests.
 
 An amount of money is a decimal number of at most two places in one ISO 4217 currency
 (`Money`, `04_implementation_design.adoc`), never a binary floating-point number, so a total
@@ -1487,27 +1490,42 @@ fact is a field, the revision's rejected options, and a later change opens a rev
 none, so the combination is computed again.
 
 Code gives the model what the reading needs, and keeps its own checks. The request shows the
-earlier picks with their facts, the customer's words given with the change in force (the
-revision's `reason`), and every reason given with a rejection; the alternatives of the earlier
-picks and of the closest combination are always in the catalogue; and the prompt asks the
-model to build its first option from the closest combination, where the request shows one, and
-otherwise from the option approved. The model replaces a pick only where the change, a wish, or
-a rejection speaks against it, where it is no longer offered, or where the picks no longer fit
-together, by their dates or by the limits, and then that pick alone, by the alternative answering
-what was said against it and otherwise the closest to it. A wish already broken by a pick when the
-customer approved it speaks against that pick only if raised since: the customer said yes to the
-pick with that wish shown as not met. The prompt says that the first option is built so even where
-another option costs less or breaks fewer wishes, and that its rationale states what was kept and
-what was replaced: without that sentence a model facing several changes at once put the cheapest
-option first and dropped the earlier choice in silence
-(`04_implementation_design.adoc`, What an Agent Requires of Its Model). The checks of
-`present` are the ones of any proposal: an option past a firm limit, with dates not lining up,
-or rejected on the requirements in force is refused, whatever it keeps, and a soft limit
-passed by it is stated by code in its `broken_limits`. The fallback of a turn ended unanswered
-presents code's combinations and not the earlier choice, nor the combination closest to it,
-since code's rule reads no word of the customer, and the closest combination is offered only
-where a model reads them. How models did on this is in `04_implementation_design.adoc` (What
-an Agent Requires of Its Model).
+earlier picks with their facts, every reason given with a change since the approval, in the
+order said (each revision's `reason`), and every reason given with a rejection. What was said
+before the approval weighs otherwise than what was said since, so each of the parties' texts
+about their wishes and each reason of a rejection carries a mark, `before the approval` or
+`since the approval`. The approval is the last one, of the option shown. The texts held by the
+revision approved were said before it, and the texts added by a later change since. The reason
+of a change or of a rejection was said since when it stands on a revision later than the one
+approved and its time (`stated_at`, `rejected_at`) is no earlier than the approval's
+(`accepted_at`): after the approval of a past proposal, a revision stated between that proposal
+and its approval was said before. A rejection on the revision approved came before the approval,
+since an approved trip takes no rejection. On a trip showing no option approved, nothing is
+marked, and the reason of the change in force is shown alone.
+
+The alternatives of the earlier picks and of the closest combination are always in the catalogue,
+and the prompt asks the model to build its first option from the closest combination, where the
+request shows one, and otherwise from the option approved. The model replaces a pick only where a
+change, a wish, or a rejection speaks against it, where it is no longer offered, or where the picks
+no longer fit together, by their dates or by a limit, firm or soft, and then that pick alone, by the
+alternative answering what was said against it and otherwise the closest to it. A wish already
+broken by a pick when the customer approved it speaks against that pick only if something said
+since the approval raises it: the customer said yes to the pick with that wish shown as not met.
+The closest combination is found without reading a word, and may have given up an approved pick
+so that the picks fit together; a pick replaced for the customer's words can make room for it
+again. So the model then looks at each such item once more, and takes the approved pick back
+where nothing speaks against it and it fits with the others. The prompt says that the first
+option is built so even where another option costs less or breaks fewer wishes, and that its
+rationale states what was kept and what was replaced: without that sentence a model facing
+several changes at once put the cheapest option first and dropped the earlier choice in silence
+(`04_implementation_design.adoc`, What an Agent Requires of Its Model). The checks of `present`
+are the ones of any proposal: an option past a firm limit, with dates not lining up, or rejected
+on the requirements in force is refused, whatever it keeps, and a soft limit passed by it is
+stated by code in its `broken_limits`. The fallback of a turn ended unanswered presents code's
+combinations and not the earlier choice, nor the combination closest to it, since code's rule
+reads no word of the customer, and the closest combination is offered only where a model reads
+them. How models did on this is in `04_implementation_design.adoc` (What an Agent Requires of Its
+Model).
 
 An option of an earlier proposal may still be chosen, which puts its requirements
 back in force (A selection, case by case, below). A selection or a rejection on an `approved`
@@ -1688,10 +1706,11 @@ text. The budgets are not sent, since a budget line in a trip's description was 
 wish in measurement. The model calls `scope` once, and for each wish decides three things.
 Who asks it, as party numbers, never names, so a party renamed keeps its wishes: a name is
 that party; "I", "me" and "my" are the party writing where the request says who writes;
-"we" is that party with the parties included by the words, every party when nothing narrows
-it; a wish reported for another party is that party's; words for some people of the trip are
-the party holding them; and a wish whose words name no one is asked by every party on its
-items, or by every party of the trip when it is judged across the trip. Booking asks nothing and refuses nothing for an unclear owner, since
+"we" is that party with the parties it speaks for, and where the words do not say which those
+are, the wish is read as one naming no one; a wish reported for another party is that party's;
+words for some people of the trip are the party holding them; and a wish whose words name no one
+is asked by every party on its items, or by every party of the trip when it is judged across the
+trip. Booking asks nothing and refuses nothing for an unclear owner, since
 the published list shows the parties taken as asking, and one sentence of the customer
 corrects it. Where it applies, as measured: every item answered, or the mark of the whole trip, which
 covers an item added later with no model request. How strong it is: `must` where the parties
@@ -1782,8 +1801,10 @@ alternative and planning's reason for each; for "dates do not meet", the items a
 days. On requirements holding rejected options, the request lists them, each with the customer's
 words and each fare by its code in the plans in force, or, where the fare is no longer in
 them, by what it was, so that no code names a fare other than the one rejected. On a reopened trip,
-the request shows the earlier picks of the items in force, each with its facts, and the
-customer's words given with the change (Open items and reserved items, above). And the
+the request shows the earlier picks of the items in force, each with its facts, and every reason
+given with a change since the approval, and marks the parties' texts about their wishes and the
+reasons of the rejections as said before the approval or since (Open items and reserved items,
+above). On any other trip it shows the reason of the change in force. And the
 request always lists every reason given with a rejection of this trip, with its time,
 whatever requirements were in force then (Rejected options, below). The catalogue, code's
 combinations, and the list are built once for the turn, before its first request, so every
@@ -1997,12 +2018,15 @@ only, but the reason is something the customer said about the trip ("these fligh
 early"), so every later proposing turn of the trip is shown every reason given with a
 rejection, with its time, read from the rejected options of all the trip's revisions; nothing
 more is stored for it. The reason is weighed by the proposing turn among the alternatives of
-the plans at hand, and it reaches no plan request: a wish meant to last and to shape the
+the plans at hand. It stops counting where the parties have said otherwise since, or have since
+approved an option holding what it spoke against: a later yes is stronger than the refusal before
+it. The reason reaches no plan request: a wish meant to last and to shape the
 search is sent as new words of a change (`preferences` of a `booking.TripChangeRequested`),
 which the merge turn reads into the list of wishes, and the items concerned are planned again
 (`06_customer_relations.adoc`, Conversational Tools). When the plans hold nothing meeting the
-reason, the turn proposes with that said in the option's `rationale`, a reason being no wish in
-force and so no entry of `gives_up`, or asks the customer.
+reason, or the customer's words leave open what would meet it, the turn may ask the customer; an
+option proposed without meeting it says so in its `rationale`, a reason being no wish in force
+and so no entry of `gives_up`.
 
 **Two words for an offer's time.** An offer has *expired* when its validity has passed. It is
 *lapsed* when it has expired or expires within 5 minutes. `approve` refuses on expired offers
@@ -2112,7 +2136,7 @@ lapsed offers, the proposals (each with the number of its requirements, `propose
 plans' request ids, its options with the codes of their fares, and its suggestions; a proposal's number is
 its position in the list, so the proposal reference is computed and not stored), the open
 question (its requirements revision, cause, items, wording, and suggestions), and the
-accepted option (the proposal's number, the rank, and a copy of its picks). The plans
+accepted option (the proposal's number, the rank, `accepted_at`, and a copy of its picks). The plans
 are not in the document: they are rows of `plans`. Within the book the state's shape changes by
 addition only: a later chapter adds its fields with defaults (reservations empty, macro-state
 absent, payment absent), so a row written by an earlier chapter loads unchanged. The rule
@@ -2124,7 +2148,7 @@ such a row writes it back without that field, the residue of a tolerant reader. 
 change bumps
 `schema_version` and adds an upcast function the activator applies before validating, a read-time
 migration, with rows never rewritten in bulk. The book makes no breaking change that needs one,
-so the activator has no upcast step. Four tightenings are met by a fresh start instead, a
+so the activator has no upcast step. Five tightenings are met by a fresh start instead, a
 volume written by an earlier build being started anew rather than upcast, with
 `schema_version` staying 1. The patterns on the shared contracts' codes refuse only values
 written before every producer wrote codes. The Trip's records of planning hold the event id of
@@ -2134,7 +2158,8 @@ five journeys (`MOST_JOURNEYS`), so a Trip stored by an earlier build holding on
 load. An option's `gives_up` holds entries, each a wish and the parties left without it, so a
 Trip of an earlier build holding a wish given up in words fails at load, as do `TripsView`'s
 reading of its document and a `booking.ProposalReady` of that shape still in a topic: the
-topics are started anew with the stores. The same holds for the `Customer`'s answered
+topics are started anew with the stores. The accepted option holds the time of its approval, a
+field with no default, so a Trip approved under an earlier build fails at load. The same holds for the `Customer`'s answered
 mark, a field with no default: a new `Customer` is seeded with the mark at 0, a `Customer` of
 an earlier build, holding none, fails at load, and no log of an earlier build is read to
 derive one; nor does the Front Desk, or the chat channel, read a row of its log with no

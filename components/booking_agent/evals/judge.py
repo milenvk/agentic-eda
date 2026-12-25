@@ -57,6 +57,12 @@ neither read from words. So:
 - a wish raised again, a wish added since, and the words of a rejection count in full;
 - a soft limit counts in full too: it is a limit of the whole option in force now, and the
   approval of a pick is no reason to pass it.
+
+The first step counts every wish and every soft limit alike, so a case of a reopened trip has
+plans with a valid combination meeting them all: its right first option is then the same in any
+order of them. A new case must not hold two shapes, each decided by the count alone: a wish raised
+or added since the approval, met only by passing a soft limit; and two soft limits kept together
+by no valid combination.
 """
 
 import time
@@ -226,6 +232,16 @@ def met(
         elif all(test(*picks[item]) for item, test in check.tests.items()):
             found.add(place)
     return frozenset(found)
+
+
+def failing(
+    check: ItemTest | Wish | Together, picks: Mapping[int, tuple[object, Fare]]
+) -> frozenset[int]:
+    """The items failing a check missed by a whole choice: those whose fare fails its test, and
+    every item of a wish on items taken together, told by no item alone."""
+    if isinstance(check, Together):
+        return check.items
+    return frozenset(item for item, test in check.tests.items() if not test(*picks[item]))
 
 
 def _within(limit: Decimal, end: str, total: Decimal) -> bool:

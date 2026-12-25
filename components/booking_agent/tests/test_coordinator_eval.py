@@ -43,6 +43,7 @@ from coordinator_cases import (
     by_id,
     lands_before,
     nonstop,
+    reference_ids,
     scope,
     stars,
     wish,
@@ -812,6 +813,8 @@ def test_every_list_merged_by_a_change_is_the_list_the_trip_holds_after_it():
                     each = each.model_copy(update={"id": f"w{n}"})
                 numbered.append(each)
             assert listed(trip.revision.wishes) == listed(numbered), case.id
+            # The ids read for the reference's list are those given by the Trip.
+            assert reference_ids(change.merged) == [each.id for each in numbered], case.id
     # The groups merge and after; six reopened and lapsed; one kept.
     assert merged_lists == 9 + 2 + 6 + 1
 

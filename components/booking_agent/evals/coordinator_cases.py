@@ -243,12 +243,15 @@ class Reference(ReadWish):
     whose words are new (added, or in force with what it asks changed) is marked
     `words_decide`; the merge's verdict reads the words of a wish added only where the change
     adds more than one, and the summary reads them everywhere. A wish in force with what it asks changed is marked `ask_changed`: it is right
-    changed in place under its id, or withdrawn with one wish added holding its new ask. None
-    of the four is sent to the model, so a reference reading answers the scoping tool as it
-    is."""
+    changed in place under its id, or withdrawn with one wish added holding its new ask. A wish
+    added holds no `id`: the Trip numbers it after every wish ever given, and it holds that id as
+    `added_id` where its place in the list gives another (`reference_ids`), as after a wish is
+    withdrawn. None of the five is sent to the model, so a reference reading answers the scoping
+    tool as it is."""
 
     accepted: tuple[Strength, ...] = Field(exclude=True)
     id: str | None = Field(default=None, exclude=True)
+    added_id: str | None = Field(default=None, exclude=True)
     words_decide: bool = Field(default=False, exclude=True)
     ask_changed: bool = Field(default=False, exclude=True)
 
@@ -260,6 +263,12 @@ class Reference(ReadWish):
             raise ValueError(f"the wish's own strength is accepted first: {self.wish!r}")
         return self
 
+    @model_validator(mode="after")
+    def _in_force_or_added(self):
+        if self.id is not None and self.added_id is not None:
+            raise ValueError(f"a wish is in force before the change, or added: {self.wish!r}")
+        return self
+
 
 def wish(
     words: str,
@@ -269,18 +278,20 @@ def wish(
     also: Strength | None = None,
     of: Sequence[int] = (1, 2, 3, 4, 5),
     id: str | None = None,
+    added_id: str | None = None,
     words_decide: bool = False,
     ask_changed: bool = False,
 ) -> Reference:
     """A wish as the reference reads it: on the items named, or judged across the trip where
     none is named, asked by the parties `by`, of the strength given, and of `also` too where
-    the words leave the level open. `of` lists the trip's items. `id`, `words_decide` and
-    `ask_changed` are those of `Reference`."""
+    the words leave the level open. `of` lists the trip's items. `id`, `added_id`, `words_decide`
+    and `ask_changed` are those of `Reference`."""
     accepted = (strength, also) if also else (strength,)
     common = {"wish": words, "asked_by": sorted(by), "strength": strength}
     more = {
         "accepted": accepted,
         "id": id,
+        "added_id": added_id,
         "words_decide": words_decide,
         "ask_changed": ask_changed,
     }
@@ -606,24 +617,32 @@ def _keep_thing(name: str, context: Context, item: int) -> Keep:
 
 
 def reference_ids(reference: Sequence[Reference]) -> list[str]:
-    """The id of each reference wish in force: its own, or the id given by its place in a first
-    reading."""
-    return [each.id or f"w{place + 1}" for place, each in enumerate(reference)]
+    """The id of each reference wish in force: its own, the id given to it when added, or the id
+    given by its place in a first reading. A list giving two wishes one id is refused."""
+    ids = [each.id or each.added_id or f"w{place + 1}" for place, each in enumerate(reference)]
+    if len(set(ids)) < len(ids):
+        raise ValueError(f"two reference wishes hold one id, so a wish added needs its own: {ids}")
+    return ids
 
 
 def standing(reference: Sequence[Reference], reopened: Reopened) -> frozenset[str]:
     """The ids of the wishes in force at the approval, those of the first reading, and raised by
-    no step after it. A step raising any other wish is refused."""
+    no step after it. A step raising any other wish is refused, and so is a wish added under an
+    id given before."""
     approved = set(reference_ids(reference))
     since: set[str] = set()
+    given = set(approved)
     for step in (*reopened.before, reopened.judged):
         if unknown := set(step.raised) - approved:
             raise ValueError(f"wishes raised, but not in force at the approval: {sorted(unknown)}")
         since.update(step.raised)
         merged = step.merged if isinstance(step, Change) else ()
         for id, each in zip(reference_ids(merged), merged, strict=True):
-            if each.ask_changed or each.id is None:  # another ask, or a wish added
+            if each.id is None and id in given:
+                raise ValueError(f"a wish added holds the id {id}, given before: {each.wish!r}")
+            if each.ask_changed:
                 since.add(id)
+        given.update(reference_ids(merged))
     return frozenset(approved - since)
 
 

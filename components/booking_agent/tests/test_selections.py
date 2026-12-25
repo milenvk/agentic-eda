@@ -119,7 +119,8 @@ def with_budget(requirements, *budgets):
 
 def test_a_valid_option_of_the_current_proposal_with_nothing_awaited_is_approved():
     trip, _ = proposed()
-    (approval,) = trip.approve(selected(trip, 1, 2), ids=ids)
+    at = STATED + timedelta(minutes=7)  # the time of the request's event, not the Trip's clock
+    (approval,) = trip.approve(selected(trip, 1, 2, at=at), ids=ids)
     assert approval == ItineraryApproved(
         trip_id=1,
         customer_id=1,
@@ -129,7 +130,7 @@ def test_a_valid_option_of_the_current_proposal_with_nothing_awaited_is_approved
         requirements_revision=1,
     )
     assert trip.accepted == AcceptedOption(
-        proposal=1, rank=2, picks=trip.proposals[0].options[1].picks
+        proposal=1, rank=2, picks=trip.proposals[0].options[1].picks, accepted_at=at
     )
     assert trip.status == "approved"
 

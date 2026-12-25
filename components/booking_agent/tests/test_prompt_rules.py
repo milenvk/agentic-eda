@@ -48,8 +48,16 @@ RULES: dict[str, list[tuple[str, str]]] = {
     ],
     "wish_reading": [
         ("wish_reading_the_writer", '"I", "me" and "my" are the party writing'),
-        ("wish_reading_we", '"We" and "us" are the parties meant by the words'),
+        ("wish_reading_we", '"We" and "us" are the party writing with the parties it speaks for'),
+        (
+            "wish_reading_we_not_narrowed",
+            "Where the words do not say which those are, the last rule of this list decides",
+        ),
         ("wish_reading_reported", "A wish reported for another party is that party's"),
+        (
+            "wish_reading_no_party_named",
+            "Where the words do not say whose wish it is, every party asks it",
+        ),
         ("wish_reading_flying_in_general", "A party's wish about flying in general applies"),
         (
             "wish_reading_across_items",
@@ -97,14 +105,33 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "Start from the combination closest to the option approved",
         ),
         (
+            "propose_replace_only_where_spoken_against",
+            "Replace a pick only where a change, a wish or a rejection speaks against it",
+        ),
+        ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
+        (
             "propose_wish_broken_when_approved",
-            "A wish already broken by a pick when the parties approved it speaks against that pick",
+            "A wish already broken by a pick when the parties approved it speaks against that pick "
+            "only if what they said since the approval raises it",
         ),
         ("propose_replace_one_pick", "Replace that pick alone"),
+        (
+            "propose_take_an_approved_pick_back",
+            "take the pick approved back where nothing speaks against it and the picks now fit",
+        ),
         ("propose_tell_what_was_kept", "Say in its rationale what was kept and what was replaced"),
         (
             "propose_reasons_of_rejections",
             "Read every reason the parties gave with a rejection",
+        ),
+        (
+            "propose_reason_no_longer_counting",
+            "It stops counting where they have said otherwise since, or have since approved an "
+            "option holding what it spoke against",
+        ),
+        (
+            "propose_ask_after_a_rejection",
+            "Ask them a question only where nothing shown answers it, or where their words leave",
         ),
         (
             "propose_ask",
@@ -114,6 +141,14 @@ RULES: dict[str, list[tuple[str, str]]] = {
         (
             "propose_wishes_in_force",
             "Only the wishes listed as in force are wishes of the trip",
+        ),
+        (
+            "propose_the_approval_counted_from",
+            "`before the approval` and `since the approval` are counted from their yes to it",
+        ),
+        (
+            "propose_changes_since_the_approval",
+            "What the parties said with each change since the approval, in the order said",
         ),
     ],
 }
@@ -134,6 +169,11 @@ DESCRIBED: list[tuple[str, str, str]] = [
         "question_permitted",
         Trip.request_clarification.__doc__,
         "Permitted where no combination can be shown",
+    ),
+    (
+        "question_refused",
+        Trip.request_clarification.__doc__,
+        "A refused call asks nothing: do what its reasons say",
     ),
     (
         "wish_in_the_parties_words",

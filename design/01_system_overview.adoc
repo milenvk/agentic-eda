@@ -249,7 +249,8 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
   which numbers each wish's id (`w1`, `w2`, never used twice in a trip); its
   proposals, each numbered within the trip, answering one requirements revision, timed, drawing on plans by
   their `request_id`, and holding its options and its suggestions; the open question, asked
-  and followed by no proposal or approval since; the accepted option and a copy of its picks;
+  and followed by no proposal or approval since; the accepted option, with the time of its
+  approval and a copy of its picks;
   its status, computed from what the Trip holds, written into its document, and set by no
   operation (through ch 3 new, planning, proposed, awaiting clarification, or approved; from
   later chapters also awaiting policy

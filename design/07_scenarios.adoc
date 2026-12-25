@@ -655,7 +655,7 @@ suggestion's requirements computed and checked by code, the first moving the lim
 nearest combination's sum; a suggestion taken as an ordinary change; a lasting "no" sent as new words of a change and
 merged into the list of wishes, and every rejection's reason shown to every later proposing turn of the trip; a change
 on an approved trip handled as any other, with the earlier choice and the customer's words for
-the change shown to the proposing turn.
+every change since shown to the proposing turn.
 
 *What a test checks:* two `planning.PlanRequested` with `booking.TripCreated`, told apart by
 their keys, compared whole: the stay's request holding both wishes in its `wishes`, and the

@@ -16,7 +16,18 @@ import generated
 import pytest
 from booking_agent.requirements import budget_name, coverage
 from conftest import flown, stayed
-from judge import ItemTest, Limits, NotJudged, SoftLimit, Together, Wish, judge, largest, met
+from judge import (
+    ItemTest,
+    Limits,
+    NotJudged,
+    SoftLimit,
+    Together,
+    Wish,
+    failing,
+    judge,
+    largest,
+    met,
+)
 
 TRIPS = 2_000
 MOST_FARES = 6  # an item's fares, over its alternatives
@@ -189,6 +200,17 @@ def test_a_wish_on_items_together_is_judged_on_each_combination_and_never_item_b
     }
     # Either fare of either item may meet it: which ones do is told by the two together.
     assert [pair for pair, each in found.items() if each] == [(0, 1), (1, 0)]
+
+
+def test_the_items_failing_a_missed_check_are_told_by_its_kind():
+    cheap = lambda offered, fare: fare == "cheap"
+    picks = {1: (None, "cheap"), 2: (None, "dear"), 3: (None, "dear")}
+    assert failing(ItemTest("one", 2, cheap), picks) == {2}
+    assert failing(Wish("each", {1: cheap, 2: cheap}), picks) == {2}
+    assert failing(Wish("each", {1: cheap, 2: cheap, 3: cheap}), picks) == {2, 3}
+    read = lambda offered, fare: fare
+    alike = Together("alike", {1: read, 2: read}, lambda facts: facts[1] == facts[2])
+    assert failing(alike, picks) == {1, 2}  # told by no item alone, so every item fails it
 
 
 def test_the_sets_with_wishes_on_items_together_equal_a_listing_on_generated_trips():

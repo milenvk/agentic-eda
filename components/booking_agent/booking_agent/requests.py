@@ -50,7 +50,7 @@ from .requirements import (
 from .timeline import travel_minutes
 
 if TYPE_CHECKING:
-    from .trip import Trip
+    from .trip import RequirementsRevision, Trip
 
 
 def planning_wish(wish: Wish) -> planning.Wish:
@@ -157,7 +157,12 @@ def propose_request(trip: Trip) -> str:
     """The proposing turn's request, from the turn opened by `combine`: the parties, the
     budgets, the items, the wishes as written and as read, what code found, the options rejected
     and the earlier choice, the suggestions, code's combinations already priced, and last the
-    catalogue, the data of the decision."""
+    catalogue, the data of the decision.
+
+    Where the option approved earlier is shown, what the parties said is told apart by that
+    approval: their words and the reasons of the rejections each carry a mark, and every reason
+    given with a change since is shown. Elsewhere nothing is marked, and the reason of the
+    change in force is shown alone."""
     from .trip import MOST_OPTIONS, MOST_SUGGESTIONS  # the Trip composes its briefs here
 
     turn, requirements, revision = trip.proposing, trip.requirements, trip.revision
@@ -165,6 +170,7 @@ def propose_request(trip: Trip) -> str:
         raise RuntimeError("the trip is not waiting for a proposal")
     catalogue = turn.catalogue
     alternatives = {item: plan.alternatives for item, plan in turn.plans.items()}
+    approved = trip.approved_revision if catalogue.earlier else None
     return render(
         "propose",
         most_options=MOST_OPTIONS,
@@ -172,14 +178,15 @@ def propose_request(trip: Trip) -> str:
         parties=_parties(requirements),
         budgets=_block(_budget_line(budget) for budget in requirements.budgets),
         items="\n".join(_item_line(requirements, item) for item in requirements.items),
-        text=_said(revision.said),
+        text=_said(revision.said, approved),
         scoped=_block(_scoped_line(requirements, wish) for wish in revision.wishes),
         cause=_cause(trip),
         unexamined=len(catalogue.shown) if turn.answers is None else "",
         rejected=_block(_rejected_lines(trip)),
-        rejections=_block(f"{_when(at)}: {said}" for at, said in trip.rejections),
+        rejections=_block(_rejection_lines(trip, approved)),
         earlier=_block(_earlier_lines(requirements, catalogue.earlier)),
-        change=revision.reason or "",
+        change=(revision.reason or "") if approved is None else "",
+        changes=_block(_changes_since(trip, approved)),
         suggestions=_block(
             f"{listed.code}: {listed.suggestion.label}. {listed.suggestion.summary}"
             for listed in catalogue.suggestions
@@ -545,14 +552,46 @@ def _scoped_line(requirements: TripRequirements, wish: Wish) -> str:
     return f"{wish.id} ({wish.strength}; asked by {asking}): {wish.words}: {applies}"
 
 
-def _said(said: Sequence[str]) -> str:
+def _said(said: Sequence[str], approved: RequirementsRevision | None) -> str:
     """The parties' words about their wishes: the one text said, or each text said on a line
-    of its own, numbered in the order said; `none` where none was said."""
+    of its own, numbered in the order said; `none` where none was said. Where the revision
+    approved is given, each text carries its mark: a revision's texts are those of the revision
+    changed, then the new ones, so those said before the approval come first, as many as the
+    revision approved holds."""
     if not said:
         return "none"
+    if approved is not None:
+        before = len(approved.said)
+        said = [f"{_mark(place >= before)}{text}" for place, text in enumerate(said)]
     if len(said) == 1:
         return said[0]
     return "\n".join(f"  {number}. {text}" for number, text in enumerate(said, 1))
+
+
+def _mark(since: bool) -> str:
+    """The mark of what the parties said, by the approval of the option shown."""
+    return "since the approval: " if since else "before the approval: "
+
+
+def _rejection_lines(trip: Trip, approved: RequirementsRevision | None) -> list[str]:
+    """Every reason given with a rejection of the trip, with its time and, where the revision
+    approved is given, its mark."""
+    if approved is None:
+        return [f"{_when(at)}: {reason}" for at, reason in trip.rejections]
+    return [
+        f"{_when(at)}, {_mark(trip.since_approval(revision, at))}{reason}"
+        for revision in trip.revisions
+        for at, reason in revision.rejections
+    ]
+
+
+def _changes_since(trip: Trip, approved: RequirementsRevision | None) -> list[str]:
+    """Every reason given with a change since the approval, in the order said; none for a
+    change giving no reason, and none where no revision approved is given."""
+    if approved is None:
+        return []
+    since = [each for each in trip.revisions if trip.since_approval(each, each.stated_at)]
+    return [each.reason for each in since if each.reason and each.reason.strip()]
 
 
 def _block(lines) -> str:

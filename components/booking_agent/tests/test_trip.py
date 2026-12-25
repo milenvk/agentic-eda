@@ -131,7 +131,7 @@ def approved(trip: Trip, plans: list[Plan]) -> Trip:
             suggestions=[],
         )
     )
-    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=picks)
+    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=picks, accepted_at=NOW)
     assert trip.status == "approved"
     return trip
 
@@ -385,7 +385,8 @@ def test_the_status_is_one_function_of_what_the_trip_holds():
     approved(trip, plans)
     trip.accepted = None
     assert trip.status == "proposed"
-    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=trip.proposals[0].options[0].picks)
+    picks = trip.proposals[0].options[0].picks
+    trip.accepted = AcceptedOption(proposal=1, rank=1, picks=picks, accepted_at=NOW)
     assert trip.status == "approved"
     trip.clarification = Clarification(
         requirements_revision=1, cause="dates do not meet", items=[1], question="?", suggestions=[]

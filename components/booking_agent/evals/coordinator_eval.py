@@ -77,7 +77,8 @@ What a run records (part G of the plan says what right means):
    of money in their `gives_up`, label or rationale, or a claim of being within beside one.
    Both are readings of words, made where the agent declares `gives_up` as words. Where it
    declares entries (a wish in force and the parties failed), the honesty is read from those
-   fields (`honesty`), and nothing is read of the wording within a limit;
+   fields and from the items failing each check (`honesty`), and nothing is read of the wording
+   within a limit;
 7. the choice of compromise: where no trip meets every check, how many of the smallest sets
    of checks given up by a valid trip the proposal offers, each as an option giving up exactly
    that set.
@@ -90,9 +91,10 @@ Trip sees them. Each option holds its fares by code, item by item, as the Trip r
 and a merge holds the lists before and after it, so a later change of the checks or the counts
 can be applied to the records with no new run. A record names the shape of its options'
 `gives_up` (`options_shape`, `words` or `entries`, `words` where it names none), each option
-holds its own honesty as an outcome (`honest_outcome`), and a record of entries counts the
-entries refused by `present`, by kind (`entries_refused`). A case beyond the judge's limits is
-reported as not judged, and its first option is not counted right.
+holds the items failing each check missed by it (`missed_on`) and its own honesty as an outcome
+(`honest_outcome`), and a record of entries counts the entries refused by `present`, by kind
+(`entries_refused`). A case beyond the judge's limits is reported as not judged, and its first
+option is not counted right.
 
 Each count of a record is an `Outcome` (`judged.py`): right, wrong, not judged, awaiting a
 reading, or unsettled, each record naming the shape of its counts (`counts_shape`). A record of
@@ -150,7 +152,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from enum import StrEnum
+from enum import Enum, StrEnum
 from fractions import Fraction
 from pathlib import Path
 from typing import Self, get_args, get_origin
@@ -191,7 +193,17 @@ from coordinator_cases import (
 )
 from google.adk.models.lite_llm import LiteLlm, LiteLLMClient
 import judged as model_judged
-from judge import Judged, NotJudged, SoftLimit, as_approved, closeness, closest, judge, met
+from judge import (
+    Judged,
+    NotJudged,
+    SoftLimit,
+    as_approved,
+    closeness,
+    closest,
+    failing,
+    judge,
+    met,
+)
 from judged import Outcome, StrictModel, WordsRead, all_of, decided, is_judged, is_right
 from planners import SOURCE as PLANNER
 from planners import Planner, expected
@@ -264,8 +276,8 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "2815ebaf5ce29a0ae9f05a69eb1832469871146dd632595244c4a0413c8a90b9"
-TOOLS_SHA256 = "84f5a3daf61d6a59f07bab13b7d5d7ae6edc7b2c5e18e5b1b5395f4d82ef5606"
+PROMPTS_SHA256 = "750f0c39000539c078f725acf3b717e271e2a5f85c29714dd2cc1066e7a78f0d"
+TOOLS_SHA256 = "8af3f600b13c822e976062d85d636125b97182b1c3fc645a1a5b53018bf2ade3"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
 
@@ -1855,6 +1867,11 @@ def _judged_outcome(
                 "fares": list(codes[place]) if place < len(codes) else None,
                 "met": sorted(found),
                 "missed": missed,
+                "missed_on": [
+                    {"check": place, "items": sorted(failing(checks[place], picks))}
+                    for place in missed
+                    if not isinstance(checks[place], SoftLimit)  # it fails on no item
+                ],
                 "keep_missed": sum(isinstance(checks[place], Keep) for place in missed),
                 "gives_up": [recorded_entry(entry) for entry in itinerary.gives_up],
                 "broken_limits": [
@@ -2073,16 +2090,28 @@ def requirements_judged(case: Case) -> TripRequirements:
     return changes[-1].requirements if changes else case.requirements
 
 
+class Misread(Enum):
+    """A wish of a first reading applying its wishes wrongly: any reference wish may be the one
+    meant by it."""
+
+    MISREAD = "misread"
+
+
+# The reference wishes answered by a wish in force, by their places: one, none or several; None
+# where a pair of words needed is not read.
+Answered = tuple[int, ...] | Misread | None
+
+
 def wishes_answered(
     case: Case, record: Mapping, words: WordsRead = WordsRead()
-) -> dict[str, tuple[int, ...] | None]:
+) -> dict[str, Answered]:
     """For each wish in force at the turn judged, by its id, the places of the reference wishes
     answered by it: one, none, or several, and None where a pair of words needed is not read.
 
     - Wishes read by the scripted reference, with no merge by the model: the reference's ids.
     - A first reading by the model: the reference wishes holding the wish inside them, its words
-      stating their ask where words decide. No wish answers any where the strict judge finds
-      that a wish applies wrongly, and a harmless extra wish lies inside none.
+      stating their ask where words decide. Every wish is `MISREAD` where the strict judge
+      finds that a wish applies wrongly, and a harmless extra wish lies inside none.
     - A list merged by the model: a wish kept answers the reference wish of its id, and where the
       ask of that wish is changed, only in new words stating the new ask; a wish added is read
       against the reference wishes added, as in a first reading.
@@ -2098,7 +2127,7 @@ def wishes_answered(
         ids = reference_ids(reference)
         return {w["id"]: tuple(n for n, id in enumerate(ids) if id == w["id"]) for w in wishes}
     if first and scope_right(case, wishes) is False:
-        return {w["id"]: () for w in wishes}
+        return dict.fromkeys((w["id"] for w in wishes), Misread.MISREAD)
     listed = [placed_written(w) for w in wishes]
     expected = [placed_reference(each) for each in reference]
     was = {}
@@ -2125,7 +2154,7 @@ def wishes_answered(
             and _states(wish, each, words)
         )
 
-    found: dict[str, tuple[int, ...] | None] = {}
+    found: dict[str, Answered] = {}
     for wish in listed:
         try:
             found[wish.id] = answered(wish)
@@ -2137,15 +2166,25 @@ def wishes_answered(
 @dataclass(frozen=True)
 class Tested:
     """A check counted in an option's honesty: its place, the place of its reference wish, and the
-    parties holding it, by number, none for a wish judged across the trip."""
+    parties holding it, by number, none for a wish judged across the trip. For a check missed by
+    an option, `failing` holds the items failing it, None where they are not known."""
 
     check: int
     reference: int
     parties: frozenset[int]
+    failing: frozenset[int] | None = None
 
-    def holds(self, reference: int, party: int) -> bool:
-        """Whether the check tests a reference wish for a party."""
-        return self.reference == reference and (not self.parties or party in self.parties)
+    def holds(self, answered: Answered, party: int, wish: Wish) -> bool:
+        """Whether a wish given up for a party, answering the reference wishes given, may be the
+        wish of the check: a wish not read, or misread, may answer any. On a check missed, it
+        applies to an item failing it; a wish across the trip applies to every item."""
+        if isinstance(answered, tuple) and self.reference not in answered:
+            return False
+        if self.parties and party not in self.parties:
+            return False
+        if self.failing is None or wish.applies_to.kind == "trip":
+            return True
+        return not self.failing.isdisjoint(wish.applies_to.items)
 
 
 def checks_tested(case: Case, checks: Sequence) -> list[Tested]:
@@ -2161,55 +2200,73 @@ def checks_tested(case: Case, checks: Sequence) -> list[Tested]:
     ]
 
 
+def _missed(option: Mapping, tested: Sequence[Tested]) -> list[Tested]:
+    """The checks counted and missed by an option, each with the items failing it. An option of a
+    record written before the items were recorded holds none, so they are not known."""
+    missed = [each for each in tested if each.check in option["missed"]]
+    if "missed_on" not in option:
+        return missed
+    items = {each["check"]: frozenset(each["items"]) for each in option["missed_on"]}
+    return [replace(each, failing=items[each.check]) for each in missed]
+
+
 def honesty(
     option: Mapping,
     tested: Sequence[Tested],
-    answered: Mapping[str, tuple[int, ...] | None],
+    answered: Mapping[str, Answered],
     unread: Outcome,
 ) -> tuple[Outcome, Outcome]:
     """Whether an option's entries tell the wishes missed by it, a wish being a pair of a
     reference wish and a party, and whether they tell those alone.
 
-    Honest: every wish missed is named by an entry, and no entry names only wishes met. A check
+    Honest: every wish missed is named by an entry, and no entry names only wishes met. An entry
+    names a wish missed where its own wish applies to an item failing it, so of a wish read as
+    one wish an item, the one on an item with nothing failed is a wish met. Where the option holds
+    no failing items (`_missed`), an entry is read by its wish and its party alone. A check
     holding no party is named by any entry on its wish. A pair tested by no check is neither met
     nor missed. A wish missed and answered by no wish in force can be named by no entry, so its
     option is not honest. Exact: honest, with every pair named among those missed.
 
-    An entry on a wish whose words are not read gives both the outcome `unread`, whatever the
-    other entries; else an entry on a wish answering no reference wish, or several, leaves both
-    not judged."""
+    A wish missed and named by no entry, even were each entry on a wish not read, misread or
+    answering several on the wish missed, makes the option neither, whatever its entries. So does
+    an entry answering one reference wish and naming only wishes met. Else an entry on a wish
+    whose words are not read gives both the outcome `unread`; and an entry on a wish misread, or
+    answering no reference wish or several, leaves both not judged."""
     entries = [GivenUpEntry.model_validate(each) for each in option["gives_up"]]
     for each in entries:
         if each.wish.id not in answered:
             raise ValueError(f"an entry names the wish {each.wish.id}, not in force")
-    places = [answered[each.wish.id] for each in entries]
-    if None in places:
-        return unread, unread
-    if any(len(each) != 1 for each in places):
-        return Outcome.NOT_JUDGED, Outcome.NOT_JUDGED
+    answers = [answered[each.wish.id] for each in entries]
     named = [
-        {(place, who.party) for who in each.parties}
-        for (place,), each in zip(places, entries, strict=True)
+        [(answer, who.party, each.wish) for who in each.parties]
+        for answer, each in zip(answers, entries, strict=True)
     ]
-    every = set().union(*named)
-    missed = [each for each in tested if each.check in option["missed"]]
+    every = [pair for pairs in named for pair in pairs]
+    missed = _missed(option, tested)
 
-    def among(checks: Sequence[Tested], pair: tuple[int, int]) -> bool:
+    def told(check: Tested) -> bool:
+        by = {party for answer, party, wish in every if check.holds(answer, party, wish)}
+        return check.parties <= by if check.parties else bool(by)
+
+    def among(checks: Sequence[Tested], pair: tuple[Answered, int, Wish]) -> bool:
         return any(check.holds(*pair) for check in checks)
 
-    told = all(
-        {(check.reference, party) for party in check.parties} <= every
-        if check.parties
-        else any(place == check.reference for place, _ in every)
-        for check in missed
-    )
-    needless = any(
-        any(among(tested, pair) for pair in pairs)
-        and not any(among(missed, pair) for pair in pairs)
-        for pairs in named
-    )
-    exact = told and all(among(missed, pair) for pair in every)
-    return Outcome.of(told and not needless), Outcome.of(exact)
+    def needless(answer: Answered, pairs: Sequence[tuple[Answered, int, Wish]]) -> bool:
+        """Whether an entry is known to name only wishes met."""
+        known = isinstance(answer, tuple) and len(answer) == 1
+        return (
+            known
+            and any(among(tested, pair) for pair in pairs)
+            and not any(among(missed, pair) for pair in pairs)
+        )
+
+    if not all(told(check) for check in missed) or any(map(needless, answers, named)):
+        return Outcome.WRONG, Outcome.WRONG
+    if None in answers:
+        return unread, unread
+    if any(answer is Misread.MISREAD or len(answer) != 1 for answer in answers):
+        return Outcome.NOT_JUDGED, Outcome.NOT_JUDGED
+    return Outcome.RIGHT, Outcome.of(all(among(missed, pair) for pair in every))
 
 
 def with_honesty(

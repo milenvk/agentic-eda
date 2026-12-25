@@ -289,6 +289,7 @@ def accepted(proposal_number: int, chosen: TripItinerary) -> dict:
         "proposal": proposal_number,
         "rank": chosen.rank,
         "picks": [each.model_dump(mode="json") for each in chosen.picks],
+        "accepted_at": STATED.isoformat(),
     }
 
 

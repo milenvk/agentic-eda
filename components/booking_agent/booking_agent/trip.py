@@ -206,6 +206,12 @@ class RequirementsRevision(BaseModel):
         description="The options rejected while this revision was in force."
     )
 
+    @property
+    def rejections(self) -> list[tuple[datetime, str]]:
+        """Every reason given with a rejection on this revision, once, with its time: a
+        rejection's options hold it each."""
+        return list(dict.fromkeys((each.rejected_at, each.reason) for each in self.rejected))
+
 
 class Brief(BaseModel, extra="forbid"):
     """What a plan request asks for one item: everything that makes its plan right or wrong.
@@ -300,6 +306,7 @@ class AcceptedOption(BaseModel):
     proposal: int
     rank: int
     picks: list[Pick]
+    accepted_at: AwareDatetime = Field(description="The time of the selection's request event.")
 
 
 class ItemAnswer(BaseModel):
@@ -521,13 +528,27 @@ class Trip(BaseModel, extra="forbid"):
     def rejections(self) -> list[tuple[datetime, str]]:
         """Every reason given with a rejection of this trip, with its time, read from the
         rejected options of all its revisions: shown to every later proposing turn."""
-        found = []
-        for revision in self.revisions:
-            for option in revision.rejected:
-                said = (option.rejected_at, option.reason)
-                if said not in found:
-                    found.append(said)
-        return found
+        return list(dict.fromkeys(said for each in self.revisions for said in each.rejections))
+
+    @property
+    def approved_revision(self) -> RequirementsRevision | None:
+        """The revision answered by the option accepted last, in force or not, or None where none
+        was accepted. An approval puts it in force, so the words held by it were said before
+        that approval, and those added by a later change since."""
+        if self.accepted is None:
+            return None
+        return self.revisions[self.proposals[self.accepted.proposal - 1].requirements_revision - 1]
+
+    def since_approval(self, revision: RequirementsRevision, at: datetime) -> bool:
+        """Whether something recorded on a revision, at the time of its request's event, was said
+        since the last approval: on a revision stated after the one approved, and no earlier than
+        the approval. The time tells apart the revisions left behind by the approval of a past
+        proposal. On the revision approved and those before it nothing is said since, whatever
+        the times, as an approved trip takes no rejection."""
+        approved = self.approved_revision
+        if approved is None:
+            raise RuntimeError("no option of the trip was approved")
+        return revision.number > approved.number and at >= self.accepted.accepted_at
 
     @computed_field
     @property
@@ -535,10 +556,9 @@ class Trip(BaseModel, extra="forbid"):
         """The status following from what the Trip holds, in this order of precedence. Written
         into the Trip's document with its fields; a status stored in a document is ignored when
         the document is loaded, and the status is computed again."""
-        if self.accepted is not None:
-            accepted = self.proposals[self.accepted.proposal - 1]
-            if accepted.requirements_revision == self.requirements_revision:
-                return "approved"
+        approved = self.approved_revision
+        if approved is not None and approved.number == self.requirements_revision:
+            return "approved"
         if self.awaiting:
             return "planning"
         clarification = self.clarification
@@ -1024,7 +1044,7 @@ class Trip(BaseModel, extra="forbid"):
         presented. `question` is the question, for the parties to read. `suggestions` names
         suggestions of the request's list by their codes, such as S1, and may be left out. Code
         records the cause and the items concerned. An accepted call ends the turn. A refused call
-        asks nothing: mend what its reasons name, and call again.
+        asks nothing: do what its reasons say.
         """
         turn = self._turn()
         reasons = []
@@ -1097,7 +1117,8 @@ class Trip(BaseModel, extra="forbid"):
         no request awaited, the items of the option with expired offers are planned again in
         the same activation, and no other, as the request's one re-plan for lapsed offers.
         Any other refusal changes nothing. An option accepted puts its proposal's requirements
-        in force, copies its picks, stops awaiting every request, and closes the open question.
+        in force, copies its picks, records the request's time, stops awaiting every request, and
+        closes the open question.
         The list holds the answer first, then any plan requests, asked under the ids given by
         `ids`.
         """
@@ -1119,11 +1140,15 @@ class Trip(BaseModel, extra="forbid"):
                 return [self._refused(request, reason)]
             refusal = self._refused(request, f"{reason}, now planned again")
             return [refusal, *self.request_planning(reason=EXPIRED, items=expired, ids=ids)]
+        accepted_at = _stated_at(request)
         self.requirements_revision = proposal.requirements_revision
         for record in self.items:
             record.awaited = None
         self.accepted = AcceptedOption(
-            proposal=request.proposal, rank=option.rank, picks=list(option.picks)
+            proposal=request.proposal,
+            rank=option.rank,
+            picks=list(option.picks),
+            accepted_at=accepted_at,
         )
         self.clarification = None
         return [
@@ -1732,9 +1757,7 @@ def _today() -> date:
     return now().date()
 
 
-def _stated_at(
-    request: TripRequested | TripChangeRequested | ProposalRejectionRequested,
-) -> datetime:
+def _stated_at(request: TripRequested | CustomersRequest) -> datetime:
     """The time of the request's event, so that a redelivery records the same value. Both
     brokers always state it, so an event stating none is malformed."""
     attributes = request.attributes_

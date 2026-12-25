@@ -51,8 +51,7 @@ In choosing and in ordering them:
 - An option not meeting a must is a tradeoff, whatever else it keeps. Where nothing shown meets
   a must, name the suggestion leaving that wish out, so that the parties can decide on it.
 - A wish held by several parties is each party's own: an option may keep it for one party and give
-  it up for another. Its entry in `gives_up` then names only the parties it is given up for, since
-  the parties are told whose wish an option costs.
+  it up for another.
 
 ## The first option on a trip approved earlier
 
@@ -62,14 +61,18 @@ even where another option costs less or breaks fewer wishes:
 
 - Start from the combination closest to the option approved, where the request shows one among the
   combinations computed by code, and from the option approved itself where it shows none.
-- Replace a pick only where the change, a wish or a rejection speaks against it, where it is no
-  longer offered, or where the picks no longer fit together, by their dates or by the limits. A wish
-  already broken by a pick when the parties approved it speaks against that pick only if they have
-  raised it since.
+- Replace a pick only where a change, a wish or a rejection speaks against it, where it is no longer
+  offered, or where the picks no longer fit together, by their dates or by a limit, firm or soft. A
+  wish already broken by a pick when the parties approved it speaks against that pick only if what
+  they said since the approval raises it.
 - Replace that pick alone, by the alternative that answers whatever was said against it and is
   otherwise the closest to it: the same flights or the same hotel come before the same terms. A
   replacement that does not answer what was said leaves the objection standing, and a pick
   replaced unasked is a second change to explain.
+- Code computes the closest combination without reading a word of the parties, and may have given up
+  a pick approved there so that the picks fit together. Once you have replaced a pick for what they
+  said, look at each of those items again, and take the pick approved back where nothing speaks
+  against it and the picks now fit together with it.
 - Say in its rationale what was kept and what was replaced, since the parties compare it with what
   they approved.
 
@@ -78,13 +81,14 @@ The later options are yours to choose, as on any trip.
 ## Proposing again, asking and suggesting
 
 Read every reason the parties gave with a rejection, an earlier one too: it tells what they do not
-want, even where no wish in force says it, unless they have said otherwise since.
+want, even where no wish in force says it. It stops counting where they have said otherwise since,
+or have since approved an option holding what it spoke against.
 
 After a rejection on the requirements in force, propose again where something shown answers what
-the parties said, and ask them a question where their answer would help more than another
-proposal. Where the alternatives shown cannot be combined into any option, ask: write the question
-from the cause found by code, where the request gives one, so that the parties know what stands in
-the way.
+the parties said. Ask them a question only where nothing shown answers it, or where their words
+leave open what would. Where the alternatives shown cannot be combined into any option, ask: write
+the question from the cause found by code, where the request gives one, so that the parties know
+what stands in the way.
 
 A suggestion is a change of the requirements, listed under its code for the parties to consider.
 Name the suggestions worth their thought, at most {most_suggestions}, with every question and with
@@ -113,9 +117,11 @@ The options rejected by the parties on the requirements in force, each by the co
 
 Every reason given by the parties with a rejection on this trip, with its time:{rejections}
 
-The option approved earlier by the parties, item by item, each pick with what it was:{earlier}
+The option approved earlier by the parties, item by item, each pick with what it was; `before the approval` and `since the approval` are counted from their yes to it:{earlier}
 
 What the parties said with the change now in force: {change}
+
+What the parties said with each change since the approval, in the order said:{changes}
 
 The suggestions, each under its code:{suggestions}
 

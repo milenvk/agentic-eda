@@ -6,8 +6,8 @@ it, by their numbers.
 - A name is the party of that name. "I", "me" and "my" are the party writing, where the request
   says who writes. A word for some people of the trip, such as their age or their place in a
   family, is the party holding them.
-- "We" and "us" are the parties meant by the words: the party writing with those it speaks for,
-  and every party of the trip where the words do not narrow it.
+- "We" and "us" are the party writing with the parties it speaks for. Where the words do not say
+  which those are, the last rule of this list decides.
 - A wish reported for another party is that party's, not the writer's.
 - Where the words do not say whose wish it is, every party asks it: every party on the items it
   applies to, or every party of the trip for a wish about the trip as a whole.

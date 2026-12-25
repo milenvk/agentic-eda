@@ -230,14 +230,19 @@ def option(*fares: str, label: str = "an option", gives_up: Sequence[GivenUpWish
 
 
 def selected(
-    trip: Trip, proposal: int, rank: int = 1, *, customer: int = CUSTOMER
+    trip: Trip,
+    proposal: int,
+    rank: int = 1,
+    *,
+    customer: int = CUSTOMER,
+    at: datetime = STATED,
 ) -> OptionSelectionRequested:
     return OptionSelectionRequested(
         trip_id=trip.trip_id,
         customer_id=customer,
         proposal=proposal,
         rank=rank,
-        attributes_=attributes("booking.OptionSelectionRequested", "selection"),
+        attributes_=attributes("booking.OptionSelectionRequested", "selection", at),
     )
 
 
