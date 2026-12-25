@@ -27,7 +27,15 @@ from typing import Literal
 from travel_agency.events.booking import Pick, Suggestion, TripRequirements
 from travel_agency.events.planning import Alternative, Fare, StayFare
 
-from .combinations import Answers, Choice, Combination, Place, same_offered, same_terms
+from .combinations import (
+    Answers,
+    Choice,
+    Combination,
+    Place,
+    same_offered,
+    same_on_any_days,
+    same_terms,
+)
 from .pricing import Priced, Rejected, fare_code, offer_ids, price
 
 log = logging.getLogger(__name__)
@@ -65,8 +73,17 @@ class Listed:
 
 
 # What the closest combination keeps of an item's pick approved earlier: the pick itself; its
-# flights or its hotel, on other terms; neither; or the item had no pick.
-Keeps = Literal["the pick approved", "other terms", "another pick", "no earlier pick"]
+# flights or its hotel, on other terms; its flights on other days, or its hotel on other dates or
+# with another number of rooms, on the terms approved or on others, where the dates or the rooms
+# asked for changed since the approval; neither; or the item had no pick.
+Keeps = Literal[
+    "the pick approved",
+    "other terms",
+    "other days or rooms",
+    "other days or rooms, on other terms",
+    "another pick",
+    "no earlier pick",
+]
 
 
 @dataclass(frozen=True)
@@ -140,12 +157,14 @@ def computed(
     on_offer: Mapping[int, Collection[Place]],
     rejected: Rejected,
     earlier: Sequence[Pick] = (),
+    on_any_days: bool = False,
     measures: Sequence[str] = (CHEAPEST, ON_DATES_ASKED, FASTEST, BEST_VALUE, CLOSEST),
 ) -> tuple[Computed, ...]:
     """Code's combinations of the measures named, in their order, each priced: one entry for
     combinations coinciding, holding every name, and none for a rejected combination. `earlier`
     holds the picks handed to the answers for the closest, which says for each item what it
-    keeps of them."""
+    keeps of them, and `on_any_days` is the one handed with them: where it is false, the same
+    flights or hotel on other days or with other rooms are another pick."""
     if answers is None:
         return ()
     by_measure = {
@@ -171,7 +190,7 @@ def computed(
             rejected=rejected,
         )
         if isinstance(priced, Priced):
-            kept = _kept(choices, earlier, plans) if CLOSEST in names else ()
+            kept = _kept(choices, earlier, plans, on_any_days) if CLOSEST in names else ()
             found.append(Computed(names=tuple(names), priced=priced, kept=kept))
     return tuple(found)
 
@@ -180,6 +199,7 @@ def _kept(
     choices: Sequence[Choice],
     earlier: Sequence[Pick],
     plans: Mapping[int, Sequence[Alternative]],
+    on_any_days: bool,
 ) -> tuple[Kept, ...]:
     """For each item of a combination, what its choice keeps of the pick approved earlier."""
     picks = {pick.item: pick for pick in earlier}
@@ -187,19 +207,23 @@ def _kept(
     for choice in choices:
         alternative = plans[choice.item][choice.alternative]
         pick = picks.get(choice.item)
-        keeps = _keeps(pick, alternative, alternative.fares[choice.fare])
+        keeps = _keeps(pick, alternative, alternative.fares[choice.fare], on_any_days)
         found.append(Kept(choice.item, keeps))
     return tuple(found)
 
 
-def _keeps(pick: Pick | None, alternative: Alternative, fare: Fare) -> Keeps:
+def _keeps(pick: Pick | None, alternative: Alternative, fare: Fare, on_any_days: bool) -> Keeps:
     if pick is None:
         return "no earlier pick"
-    if not same_offered(pick.offered, alternative.offered):
+    exactly = same_offered(pick.offered, alternative.offered)
+    if not exactly and not (on_any_days and same_on_any_days(pick.offered, alternative.offered)):
         return "another pick"
     # A room of another type is no pick approved, though its rate plan is the same.
     same_room = not isinstance(fare, StayFare) or fare.room == pick.fare.room
-    return "the pick approved" if same_terms(pick.fare, fare) and same_room else "other terms"
+    terms_kept = same_terms(pick.fare, fare) and same_room
+    if exactly:
+        return "the pick approved" if terms_kept else "other terms"
+    return "other days or rooms" if terms_kept else "other days or rooms, on other terms"
 
 
 def shares(counts: Mapping[int, int], cap: int) -> dict[int, int]:

@@ -6,7 +6,7 @@ real model. The evaluation measures the shipped prompts (`booking_agent/prompts/
 between them: a new prompt version, a new model, or a new value of `BOOKING_PROPOSING_CAP` is
 judged by it, on the same day as its baseline.
 
-- [coordinator_cases.py](coordinator_cases.py): 56 cases, most of them a trip of Anna and David
+- [coordinator_cases.py](coordinator_cases.py): 58 cases, most of them a trip of Anna and David
   (New York and London to Madrid, on to Lisbon) with the parties' words, a careful reader's
   reading of them (each wish with the parties asking it, where it applies, and the strengths
   accepted), and the wishes written as checks by code. The unit of a check is a party's wish: a
@@ -16,8 +16,9 @@ judged by it, on the same day as its baseline.
   another. Twelve base cases and four hard ones (many wishes, some in conflict, some in a
   stated order); a trip with a window of days on one flight; six trips approved and then
   changed, and four changed after the offers approved lapsed, with some of the picks gone from
-  the new plans; six more trips approved and then changed, for the order in which the approved
-  picks are kept, one of them with a hotel approved though it fails a wish (`kept`); one trip
+  the new plans; eight more trips approved and then changed, for the order in which the approved
+  picks are kept, among them one with a hotel approved though it fails a wish, one with a night
+  added at the end, and one approved past its soft limit (`kept`); one trip
   with a wish of one party on the hours between two bookings of its own (`across`); three trips
   with no trip meeting every wish, built for the choice of the wish to give up; and two budgets
   kept by no trip, one soft and one firm. Then three groups on the wishes as a list: six first
@@ -80,19 +81,42 @@ wishes first, and then by its closeness to the option approved:
 2. among the trips doing so, it keeps the flights or the hotel of the most items: the same
    flight numbers on the same days for every journey, or the same hotel on the same dates with
    the same rooms;
-3. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
+3. among those, where the parties changed the dates or the rooms of the trip since the approval,
+   it keeps the flights or the hotel of the most items on whatever days and with whatever rooms:
+   the same carrier and flight number of every segment of every journey, or the same hotel. An
+   item kept as approved is one of these too;
+4. among those, it keeps the terms of the most items, on whatever flights or hotel: the fare
    conditions of each journey's ticket, or the rate plan of the stay.
 
-The parties may have approved a pick knowing that it fails one of their wishes. Such a wish
-does not count against an option keeping the flights or the hotel of that pick, so the first
-option keeps it even where another choice meets the wish, and on other terms where only its fare
-is no longer offered. Two facts decide it, each a field and neither read from words: the wish was
-in force when the option was approved, and no step since raises it again (`raised`, stated by the
-case on each change and rejection). The excuse is that item's alone, and everything else counts in full: the same
-wish on the other items, a replacement failing it, a wish raised again or added since, the
-words of a rejection, and a soft limit. An option keeping the pick still tells the wish as
-given up. In `kept-6` the parties approved a hotel near the bars though they had asked for a
-quiet one, and then raise the budget without a word about the hotel.
+The third step is taken for the whole trip or not at all, and fields decide it: some item of both
+the requirements approved and those in force asks for other dates (a journey's day or window, a
+stay's nights or range) or for another number of rooms. An item added or removed is no such change.
+Without one the step counts 0 for every option, so a pick sold out is not moved to another day
+unasked. The record tells which (`dates_or_rooms_changed`). In `kept-7` the parties add a night at
+the end: the hotel approved, a night longer, and the same flights home a day later come before a
+cheaper hotel on the same terms.
+
+The parties may have approved a pick knowing that it fails one of their wishes. Such a wish does not
+count against an option keeping the flights or the hotel of that pick, so the first option keeps it
+even where another choice meets the wish, on other terms where only its fare is no longer offered,
+and on other days or with other rooms where the parties changed the trip's. Two facts decide it,
+each a field and neither read from words: the wish was in force when the option was approved, and no
+step since raises it again (`raised`, stated by the case on each change and rejection). The excuse
+is that item's alone, and everything else counts in full: the same wish on the other items, a
+replacement failing it, a wish raised again or added since, and the words of a rejection. An option
+keeping the pick still tells the wish as given up. In `kept-6` the parties approved a hotel near the
+bars though they had asked for a quiet one, and then raise the budget without a word about the
+hotel.
+
+The parties may have approved an option passing a soft limit too, the limit shown as passed. Such
+a limit, unchanged since, counts against no first option. Three fields decide it: the budget at
+the time of the approval, the budget in force now, and the sum of the picks approved. The limit is
+unchanged where both budgets cover the same, and hold the same amount at the same end, still soft.
+Another amount, higher or lower, counts in full, and a limit made firm decides whether a trip is
+valid. The other counts of a record read the limit as it stands: an option passing it still misses
+that check. In `kept-8` the option approved passes the soft limit by 366.82 USD, and the parties
+then add a flight without a word about money: the first option keeps the four picks on their terms
+and adds the flight, and is not brought within the limit by cheaper terms.
 
 The total is no part of it. The record holds the measure of the first option
 (`first_closeness`) and the best one (`closest`). The threshold on the reopened and lapsed
@@ -103,7 +127,9 @@ a first option.
 A budget lowered below the earlier choice is stated in its case by the distance under that
 choice's total, since a fixed amount would ask for another cut on other plans. The run computes
 the amount, and the customer's sentence with it, once the earlier choice is found, and records
-both the distance and the amount (`budget_lowered`).
+both the distance and the amount (`budget_lowered`). A budget passed by the earlier choice when it
+was approved is stated in the same way, by its distance under that choice's total, and recorded with
+it (`budget_passed`).
 
 In the case `reopened-5` the customer says no to a proposal because two flights leave too early
 in the morning. A flight leaving no later than the later of the two is too early in the
@@ -321,7 +347,8 @@ run with an error, where its text would be read back as words.
 The plans are made from the plan requests written by the evaluation's first step, with no
 model: each case's trip opened and read by its reference reading, and for a change judged, the
 change made on the Trip with the reference list merged. The cases of the group `kept` ask for
-nothing not asked by another case, and read the plans of that case. The case of the group
+nothing not asked by another case, and read the plans of that case, except `kept-7`: its night
+added changes three items, so it has plans of its own. The case of the group
 `across` reads another's too: it adds a wish judged across the trip alone, by which no item's
 plan can be searched. The plans are made once, by the Planner on the simulators and a model,
 and kept with the model's recorded answers in `runs/`, which git ignores. A run reads them from

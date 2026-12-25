@@ -71,7 +71,7 @@ def _pattern_tied(check: Any, reference: tuple, case: Any) -> list[int]:
 
 
 def test_typed_ties_match_pattern_must_checks_on_every_case_and_refuse_unknown_ids():
-    assert len(CASES) == 56
+    assert len(CASES) == 58
     for case in CASES:
         ref = evaluation.in_force_reference(case)
         checks = judged.dummy_checks(case)

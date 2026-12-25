@@ -100,10 +100,28 @@ def listing(requirements, plans) -> list[Listed]:
     return listed
 
 
-def _past_any(budget, total: Decimal) -> bool:
-    """Whether a sum passes an end of its budget, soft or firm."""
-    most, least = budget.at_most, budget.at_least
-    return bool(most and total > most.amount.amount) or bool(least and total < least.amount.amount)
+def _written(covers) -> tuple:
+    """What a budget covers, whatever the order of its kinds or items."""
+    return (covers.kind, frozenset(getattr(covers, covers.kind, ())))
+
+
+def _past_a_held_limit(budget, total: Decimal, passed) -> bool:
+    """Whether a sum passes a soft end of its budget, but for an end standing among the limits
+    passed by the option approved: on the same budget, at the same end, of the same amount."""
+    for name in ("at_most", "at_least"):
+        end = getattr(budget, name)
+        if end is None or end.firm:
+            continue
+        already = any(
+            _written(each.covers) == _written(budget.covers)
+            and each.end == name
+            and (each.limit.amount, each.limit.currency) == (end.amount.amount, end.amount.currency)
+            for each in passed
+        )
+        beyond = total > end.amount.amount if name == "at_most" else total < end.amount.amount
+        if beyond and not already:
+            return True
+    return False
 
 
 def _flown_as(offered) -> dict[int, list[str]]:
@@ -124,6 +142,30 @@ def _thing(pick) -> tuple:
     return ("stay", offered.city, offered.hotel, dates, offered.rooms)
 
 
+def _thing_on_any_days(pick) -> tuple:
+    """What a pick buys, but for its terms, its days and its rooms: the numbers of its flights,
+    journey by journey, or its hotel."""
+    offered = pick.offered
+    if offered.kind == "flights":
+        return (
+            "flights",
+            {j.journey: [f"{s.carrier} {s.number}" for s in j.segments] for j in offered.journeys},
+        )
+    return ("stay", offered.city, offered.hotel)
+
+
+def moved(plans, earlier, combination: Listed) -> list[str]:
+    """The kind of each item of a combination on the flights or the hotel of its earlier pick, but
+    on other days or with other rooms."""
+    picks = {pick.item: pick for pick in earlier}
+    found = [(picks[item], plans[item][a]) for item, a, _ in combination.choices if item in picks]
+    return [
+        now.offered.kind
+        for pick, now in found
+        if _thing_on_any_days(pick) == _thing_on_any_days(now) and _thing(pick) != _thing(now)
+    ]
+
+
 def _terms(fare) -> tuple:
     """The terms of a fare: the conditions of every journey's ticket, or the rate plan."""
     if fare.kind == "stay":
@@ -132,9 +174,11 @@ def _terms(fare) -> tuple:
     return ("flights", sorted(pairs))
 
 
-def closest(requirements, plans, earlier, listed) -> Listed | None:
+def closest(requirements, plans, earlier, listed, passed=(), on_any_days=False) -> Listed | None:
     """Of the valid combinations listed, the closest to the picks approved earlier, found one
-    rule after the other: each rule keeps the best of those left by the rule before it."""
+    rule after the other: each rule keeps the best of those left by the rule before it. `passed`
+    holds the limits passed by the option approved, as it states them. The rule of the same on
+    other days or with other rooms is read where `on_any_days` says so, and left out elsewhere."""
     if not earlier:
         return None
     picks = {pick.item: pick for pick in earlier}
@@ -150,6 +194,12 @@ def closest(requirements, plans, earlier, listed) -> Listed | None:
     def things(combination) -> int:
         return count(combination, lambda pick, found, fare: _thing(pick) == _thing(found))
 
+    def things_on_any_days(combination) -> int:
+        def same(pick, found, fare) -> bool:
+            return _thing_on_any_days(pick) == _thing_on_any_days(found)
+
+        return count(combination, same)
+
     def terms(combination) -> int:
         return count(combination, lambda pick, found, fare: _terms(pick.fare) == _terms(fare))
 
@@ -157,11 +207,15 @@ def closest(requirements, plans, earlier, listed) -> Listed | None:
     within = [
         each
         for each in left
-        if not any(_past_any(b, total) for b, total in zip(requirements.budgets, each.sums))
+        if not any(
+            _past_a_held_limit(budget, total, passed)
+            for budget, total in zip(requirements.budgets, each.sums)
+        )
     ]
     left = within or left
     for best, measure in (
         (max, things),
+        *([(max, things_on_any_days)] if on_any_days else []),
         (max, terms),
         (min, lambda c: c.total),
         (min, lambda c: c.minutes),
@@ -173,7 +227,7 @@ def closest(requirements, plans, earlier, listed) -> Listed | None:
     return left[0] if left else None
 
 
-def answers(requirements, plans, earlier=()) -> Brute:
+def answers(requirements, plans, earlier=(), passed=(), on_any_days=False) -> Brute:
     listed = listing(requirements, plans)
     valid = [each for each in listed if each.past == 0]
 
@@ -201,7 +255,7 @@ def answers(requirements, plans, earlier=()) -> Brute:
         best_value=best_value,
         nearest=least(listed, lambda c: (c.past, c.total, c.minutes, c.places)),
         cheapest_firm_limits_ignored=least(listed, lambda c: (c.total, c.minutes, c.places)),
-        closest=closest(requirements, plans, earlier, listed),
+        closest=closest(requirements, plans, earlier, listed, passed, on_any_days),
     )
 
 

@@ -134,19 +134,20 @@ def test_with_no_answers_code_shows_no_combination():
 APPROVED = [pick(1, PLANS[1][0], 1), pick(2, PLANS[2][0])]
 
 
-def closest_of(earlier, plans=PLANS, requirements=ROUND):
+def closest_of(earlier, plans=PLANS, requirements=ROUND, on_any_days=False):
     """The combinations computed, the last named the closest to the picks given."""
     on_offer = {
         item: {(a, f) for a, each in enumerate(alternatives) for f in range(len(each.fares))}
         for item, alternatives in plans.items()
     }
     found = computed(
-        answer(requirements, plans, earlier=earlier),
+        answer(requirements, plans, earlier=earlier, on_any_days=on_any_days),
         requirements=requirements,
         plans=plans,
         on_offer=on_offer,
         rejected={},
         earlier=earlier,
+        on_any_days=on_any_days,
     )
     assert [c for c in found if c.kept] == [c for c in found if CLOSEST in c.names]
     return next(c for c in found if CLOSEST in c.names)
@@ -190,6 +191,35 @@ def test_a_room_of_another_type_on_the_rate_plan_approved_is_not_the_pick_approv
     )
     found = closest_of(APPROVED, {**PLANS, 2: [single]})
     assert found.kept == (Kept(1, "the pick approved"), Kept(2, "other terms"))
+
+
+def on_offer_as(alternative, **changed):
+    return alternative.model_copy(
+        update={"offered": alternative.offered.model_copy(update=changed)}
+    )
+
+
+def test_the_closest_combination_tells_the_same_on_other_days_or_with_other_rooms_apart():
+    """The trip is a night longer: the flights come home a day later on the terms approved, the
+    hotel is there on its other rate alone, and the third item's hotel has a room more. Where no
+    date and no room changed, each of them is another pick."""
+    requirements = trip(
+        flights(1, [P(ANNA)], J(10), J(15)), stay(2, [P(ANNA)], 10, 15), stay(3, [P(ANNA)], 20, 22)
+    )
+    third = stayed(d(20), d(22), [100])
+    plans = {
+        1: [flown([d(10), d(15)], [280])],
+        2: [of_rate(stayed(d(10), d(15), [500]), "SAVER")],
+        3: [on_offer_as(third, rooms=2)],
+    }
+    earlier = [*APPROVED, pick(3, third)]
+    assert closest_of(earlier, plans, requirements, on_any_days=True).kept == (
+        Kept(1, "other days or rooms"),
+        Kept(2, "other days or rooms, on other terms"),
+        Kept(3, "other days or rooms"),
+    )
+    unchanged = closest_of(earlier, plans, requirements).kept
+    assert unchanged == tuple(Kept(item, "another pick") for item in (1, 2, 3))
 
 
 def test_the_closest_combination_coinciding_with_another_is_one_entry_under_both_names():

@@ -111,15 +111,28 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
         (
             "propose_wish_broken_when_approved",
-            "A wish already broken by a pick when the parties approved it speaks against that pick "
-            "only if what they said since the approval raises it",
+            "count here only if what the parties said since raises them: a wish already broken by "
+            "the pick",
+        ),
+        (
+            "propose_limit_passed_when_approved",
+            "a soft limit marked in its budget's line as already passed by the option approved",
         ),
         ("propose_replace_one_pick", "Replace that pick alone"),
         (
-            "propose_take_an_approved_pick_back",
-            "take the pick approved back where nothing speaks against it and the picks now fit",
+            "propose_closest_on_other_days",
+            "only where the parties changed the dates or a number of rooms since the approval, come "
+            "the same flights or the same hotel on other days",
         ),
-        ("propose_tell_what_was_kept", "Say in its rationale what was kept and what was replaced"),
+        ("propose_closest_terms", "Next come the same terms"),
+        (
+            "propose_take_an_approved_pick_back",
+            "choose the closest to the pick approved that now fits together with the others",
+        ),
+        (
+            "propose_tell_what_was_kept",
+            "Say in its rationale what was kept, what was kept on other days",
+        ),
         (
             "propose_reasons_of_rejections",
             "Read every reason the parties gave with a rejection",

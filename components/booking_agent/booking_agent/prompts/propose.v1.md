@@ -57,24 +57,29 @@ In choosing and in ordering them:
 
 Where the request shows an option approved earlier, the parties said yes to those flights and
 hotels, and what they pictured comes before a lower price. So the first option is built from it,
-even where another option costs less or breaks fewer wishes:
+even where another option costs less or breaks fewer wishes or soft limits:
 
 - Start from the combination closest to the option approved, where the request shows one among the
   combinations computed by code, and from the option approved itself where it shows none.
 - Replace a pick only where a change, a wish or a rejection speaks against it, where it is no longer
-  offered, or where the picks no longer fit together, by their dates or by a limit, firm or soft. A
-  wish already broken by a pick when the parties approved it speaks against that pick only if what
-  they said since the approval raises it.
+  offered, or where the picks no longer fit together, by their dates or by a limit, firm or soft.
+  Two things were accepted with the approval, and count here only if what the parties said since
+  raises them: a wish already broken by the pick, and a soft limit marked in its budget's line as
+  already passed by the option approved.
 - Replace that pick alone, by the alternative that answers whatever was said against it and is
-  otherwise the closest to it: the same flights or the same hotel come before the same terms. A
-  replacement that does not answer what was said leaves the objection standing, and a pick
-  replaced unasked is a second change to explain.
+  otherwise the closest to it. A replacement that does not answer what was said leaves the objection
+  standing, and a pick replaced unasked is a second change to explain.
+- The closest is the same flights or the same hotel, on the same days and with as many rooms. Next,
+  only where the parties changed the dates or a number of rooms since the approval, come the same
+  flights or the same hotel on other days or with another number of rooms, since that change left
+  their choice of flights and hotels standing. Next come the same terms. Where they changed neither,
+  the days are part of their choice, so a flight sold out on its day is not followed to another day.
 - Code computes the closest combination without reading a word of the parties, and may have given up
-  a pick approved there so that the picks fit together. Once you have replaced a pick for what they
-  said, look at each of those items again, and take the pick approved back where nothing speaks
-  against it and the picks now fit together with it.
-- Say in its rationale what was kept and what was replaced, since the parties compare it with what
-  they approved.
+  a pick there so that the picks fit together. Once you have replaced a pick for what they said,
+  look at each of those items again, and choose the closest to the pick approved that now fits
+  together with the others, where nothing speaks against it.
+- Say in its rationale what was kept, what was kept on other days or with another number of rooms,
+  and what was replaced, since the parties compare it with what they approved.
 
 The later options are yours to choose, as on any trip.
 

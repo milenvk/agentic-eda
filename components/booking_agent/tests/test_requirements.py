@@ -16,14 +16,17 @@ from booking_agent.requirements import (
     budget_on,
     covered,
     coverage,
+    dates_or_rooms_changed,
     limit_passed,
     moved_limits,
+    passed_and_unchanged,
     revised,
     rooms,
     suggestions,
 )
-from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, trip
-from travel_agency.events.booking import Items, WholeTrip, Wish
+from conftest import ANNA, DAVID, J, P, budget, d, flights, limit, stay, trip, usd
+from travel_agency.events.booking import BrokenLimit, Items, WholeTrip, Wish
+from travel_agency.events.planning import Money
 
 
 def no_check(requirements):
@@ -410,3 +413,118 @@ def test_a_moved_limit_is_made_on_the_budget_however_its_items_are_written():
     after = revised(written, MovedLimits((MovedLimit(on([2, 3]), "at_most", Decimal(2100)),)))
     assert after.budgets[0].at_most.amount.amount == Decimal(2100)
     assert after.budgets[0].covers == written.budgets[0].covers  # kept as written
+
+
+# --- the limits passed by an option approved, and unchanged since
+
+
+def passed(covers, end: str = "at_most", amount=None) -> BrokenLimit:
+    """A soft limit passed by an option, as the option states it."""
+    on_items = budget(covers, at_most=limit(1)).covers
+    return BrokenLimit(covers=on_items, end=end, limit=amount or usd(900), by=usd(50))
+
+
+def in_force(*budgets):
+    return LISBON.model_copy(update={"budgets": list(budgets)})
+
+
+def test_a_limit_passed_at_the_approval_stands_for_the_same_limit_in_force_alone():
+    """The same items in any order, the same end and the same amount, still soft."""
+    soft = limit(900, firm=False)
+    asked = in_force(budget([2, 3], at_most=soft, at_least=limit(900, firm=False)))
+    assert passed_and_unchanged(asked, [passed([3, 2])]) == {(on([2, 3]), "at_most")}
+    assert passed_and_unchanged(asked, [passed([2, 3], "at_least")]) == {(on([2, 3]), "at_least")}
+    assert passed_and_unchanged(asked, [passed([2, 3], amount=usd("900.00"))])
+    euros = Money(amount=Decimal(900), currency="EUR")
+    for other in (
+        passed([2]),
+        passed("stay"),
+        passed([2, 3], amount=usd(901)),
+        passed([2, 3], amount=usd(899)),
+        passed([2, 3], amount=euros),
+    ):
+        assert passed_and_unchanged(asked, [other]) == frozenset()
+    for changed in (in_force(budget([2, 3], at_most=limit(900))), in_force()):
+        assert passed_and_unchanged(changed, [passed([2, 3])]) == frozenset()
+
+
+def test_each_limit_passed_at_the_approval_stands_for_its_own_end_and_budget():
+    asked = in_force(
+        budget(at_most=limit(3000, firm=False)), budget("stay", at_most=limit(900, firm=False))
+    )
+    assert passed_and_unchanged(asked, [passed("stay")]) == {(on("stay"), "at_most")}
+    both = [passed("stay"), passed("everything", amount=usd(3000))]
+    assert len(passed_and_unchanged(asked, both)) == 2
+
+
+# --- the dates and the rooms changed since the approval
+
+# Anna's flights, home on the 14th or a day later, and a stay of Anna and David with two rooms.
+FLYING = flights(1, [P(ANNA)], J(10), J(14, 0, 1))
+STAYING = stay(2, [P(ANNA), P(DAVID)], 10, 14)
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        flights(1, [P(ANNA)], J(10), J(15, 0, 1)),
+        flights(1, [P(ANNA)], J(10), J(14, 0, 2)),
+        flights(1, [P(ANNA)], J(10), J(15, 1, 0)),
+        flights(1, [P(ANNA)], J(10)),
+        stay(2, [P(ANNA), P(DAVID)], 10, 15),
+        stay(2, [P(ANNA), P(DAVID)], 11, 14),
+        stay(2, [P(ANNA), P(DAVID)], 10, 14, latest_check_out=15),
+        stay(2, [P(ANNA), P(DAVID, 11)], 10, 14),
+        stay(2, [P(ANNA), P(DAVID)], 10, 14, rooms=1),
+        stay(2, [P(ANNA), P(DAVID), P(3)], 10, 14),
+        stay(2, [P(ANNA)], 10, 14),
+    ],
+    ids=[
+        "a journey's day",
+        "a journey's window",
+        "another day in the same window",
+        "a journey fewer",
+        "a night more",
+        "a night fewer",
+        "a stay's own range",
+        "a party's own nights",
+        "the rooms stated",
+        "a party more, and its room",
+        "a party fewer, and its room",
+    ],
+)
+def test_an_item_asking_for_other_dates_or_rooms_changes_them(item):
+    before = trip(FLYING, STAYING)
+    after = trip(*(item if each.item == item.item else each for each in before.items))
+    assert dates_or_rooms_changed(before, after) and dates_or_rooms_changed(after, before)
+
+
+@pytest.mark.parametrize(
+    "after",
+    [
+        trip(FLYING, STAYING),
+        trip(FLYING, STAYING, stay(3, [P(ANNA)], 14, 16)),
+        trip(FLYING),
+        trip(FLYING, STAYING, budgets=[budget(at_most=limit(900))]),
+        trip(flights(1, [P(ANNA), P(DAVID)], J(10), J(14, 0, 1)), STAYING),
+        trip(FLYING, stay(2, [P(ANNA)], 10, 14, rooms=2)),
+        trip(FLYING, stay(2, [P(ANNA), P(DAVID)], 10, 14, rooms=2)),
+        trip(FLYING, stay(2, [P(ANNA), P(DAVID)], 10, 14, earliest_check_in=10)),
+        trip(FLYING, stay(2, [P(ANNA), P(DAVID, 10, 14)], 10, 14)),
+        trip(FLYING, stay(2, [P(ANNA), P(3, 11, 13)], 10, 14)),
+    ],
+    ids=[
+        "nothing",
+        "an item added",
+        "an item removed",
+        "a budget",
+        "a party added to flights",
+        "a party fewer in as many rooms",
+        "as many rooms, now stated",
+        "the day asked for, written as a range",
+        "the stay's nights, stated for a party",
+        "a party with nights of its own in the place of another",
+    ],
+)
+def test_any_other_change_leaves_the_dates_and_the_rooms_as_they_were(after):
+    assert not dates_or_rooms_changed(trip(FLYING, STAYING), after)

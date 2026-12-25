@@ -28,6 +28,7 @@ from decimal import Decimal
 from typing import Literal
 
 from travel_agency.events.booking import (
+    BrokenLimit,
     Budget,
     Covers,
     Suggestion,
@@ -47,6 +48,8 @@ Limit = Literal["at_most", "at_least"]
 # A budget's key: its kind, with its kinds or items sorted and each taken once, as
 # ("items", (4, 5)) for a budget written on items 5, 4 and 4. A tuple, so it hashes.
 Coverage = tuple[Literal["everything", "kinds", "items"], tuple[str | int, ...]]
+
+LimitName = tuple[Coverage, Limit]  # one end of one budget, the budget by its key
 
 
 @dataclass(frozen=True)
@@ -123,6 +126,51 @@ def covered(budget: Budget, requirements: TripRequirements) -> list[int]:
 def rooms(item: TripItem) -> int:
     """A stay's rooms: the number stated, or one room per party of the item."""
     return item.wanted.rooms if item.wanted.rooms is not None else len(item.parties)
+
+
+def dates_or_rooms_changed(before: TripRequirements, after: TripRequirements) -> bool:
+    """Whether an item held by both requirements asks for other dates, or for another number of
+    rooms. An item added or removed is no such change, and neither is a wish, a budget, or a
+    party joining or leaving, but where the rooms change with it: a stay stating no rooms has one
+    for each of its parties."""
+    now = {item.item: item for item in after.items}
+    return any(_moved(item, now[item.item]) for item in before.items if item.item in now)
+
+
+def _moved(one: TripItem, other: TripItem) -> bool:
+    """Whether two items of one number ask for other dates, or for another number of rooms: the
+    day and the window of each journey; or a stay's days, its own ranges, its rooms, and the
+    nights stated for a party held by both. An item of another kind is another item."""
+    if one.wanted.kind != other.wanted.kind:
+        return False
+    if _days_asked(one) != _days_asked(other):
+        return True
+    if one.wanted.kind == "flights":
+        return False
+    nights, others = _own_nights(one), _own_nights(other)
+    own = any(nights[party] != others[party] for party in nights.keys() & others.keys())
+    return own or rooms(one) != rooms(other)
+
+
+def _days_asked(item: TripItem) -> tuple:
+    """The days asked for by an item, each with its range."""
+    wanted = item.wanted
+    if wanted.kind == "flights":
+        return tuple((journey.departure_date, window(journey)) for journey in wanted.journeys)
+    return (
+        (wanted.check_in, own_window(wanted, "arriving")),
+        (wanted.check_out, own_window(wanted, "leaving")),
+    )
+
+
+def _own_nights(stay: TripItem) -> dict[int, tuple[date, date]]:
+    """The first night and the end of the last night of each party of a stay, the stay's own
+    where the party states none."""
+    asked = stay.wanted
+    return {
+        part.party: (part.from_date or asked.check_in, part.to_date or asked.check_out)
+        for part in stay.parties
+    }
 
 
 def revised(requirements: TripRequirements, change: Change) -> TripRequirements:
@@ -311,6 +359,28 @@ def moved_limits(requirements: TripRequirements, sums: Sequence[Decimal]) -> Mov
         if least is not None and least.firm and total < least.amount.amount:
             moves.append(MovedLimit(coverage(budget.covers), "at_least", total))
     return MovedLimits(tuple(moves))
+
+
+def soft_limits(requirements: TripRequirements) -> dict[LimitName, Money]:
+    """Every soft limit in force, by its name, with its amount."""
+    return {
+        (coverage(budget.covers), end): limit.amount
+        for budget in requirements.budgets
+        for end, limit in (("at_most", budget.at_most), ("at_least", budget.at_least))
+        if limit is not None and not limit.firm
+    }
+
+
+def passed_and_unchanged(
+    requirements: TripRequirements, passed: Sequence[BrokenLimit]
+) -> frozenset[LimitName]:
+    """The soft limits in force standing as they were when an option passed them: `passed` holds
+    that option's `broken_limits`. The same end of the same budget, of the same amount and still
+    soft, is unchanged, and an item added to the trip since changes no budget; another amount, or
+    a limit made firm, is a changed budget."""
+    in_force = soft_limits(requirements)
+    named = {(coverage(each.covers), each.end): each.limit for each in passed}
+    return frozenset(name for name, amount in named.items() if in_force.get(name) == amount)
 
 
 def _limits_said(requirements: TripRequirements, moved: MovedLimits) -> tuple[str, str]:

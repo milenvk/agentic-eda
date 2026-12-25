@@ -14,14 +14,17 @@ import coordinator_eval as evaluation
 import pytest
 import scripted
 from booking_agent.requirements import coverage
-from conftest import ANNA, DAVID, budget, limit
+from conftest import ANNA, DAVID, J, P, budget, flights, flown, limit, stayed
 from coordinator_cases import (
     CASES,
     Change,
     Context,
     Keep,
     Rejection,
+    Reopened,
     by_id,
+    context_of,
+    day,
     in_force,
     nonstop,
     of_parties,
@@ -31,9 +34,12 @@ from coordinator_cases import (
     standing,
     wish,
 )
-from judge import SoftLimit, Together, Wish
+from judge import SoftLimit, Together, Wish, closeness, closest, dates_or_rooms_changed
 from judged import Outcome
 from test_coordinator_eval import (  # noqa: F401
+    CASE,
+    FLIGHTS,
+    STAYS,
     checks_of,
     merged,
     model,
@@ -75,13 +81,18 @@ async def test_a_first_option_on_a_reopened_trip_is_right_by_its_closeness_to_th
     kept = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
     assert kept["first_right"] is Outcome.RIGHT
     # The flights on their terms; the hotel on another rate, the one approved being gone.
-    best = {"wishes": 1, "things": 2, "terms": 1}
+    best = {"wishes": 1, "things": 2, "things_on_any_days": 0, "terms": 1}
     assert (kept["closest"], kept["first_closeness"]) == (best, best)
 
     left = await first_of(model, case, plans, "1-01a", "2-02a", "3-01a")
     assert left["options"][0]["met"] == [0]  # every check met, in another hotel
     assert left["first_right"] is Outcome.WRONG
-    assert left["first_closeness"] == {"wishes": 1, "things": 1, "terms": 2}
+    assert left["first_closeness"] == {
+        "wishes": 1,
+        "things": 1,
+        "things_on_any_days": 0,
+        "terms": 2,
+    }
 
 
 async def test_a_wish_missed_is_not_made_up_by_the_picks_kept(model):  # noqa: F811
@@ -100,7 +111,12 @@ async def test_a_wish_missed_is_not_made_up_by_the_picks_kept(model):  # noqa: F
     # 500 + 400 + 150 is past 1,000: the flights or the hotel are given up to keep within it.
     whole = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
     assert whole["first_right"] is Outcome.WRONG
-    assert whole["first_closeness"] == {"wishes": 0, "things": 2, "terms": 1}
+    assert whole["first_closeness"] == {
+        "wishes": 0,
+        "things": 2,
+        "things_on_any_days": 0,
+        "terms": 1,
+    }
     within = await first_of(model, case, plans, "1-01a", "2-02a", "3-01a")
     assert within["first_right"] is Outcome.RIGHT
 
@@ -143,9 +159,8 @@ def test_a_flight_refused_as_too_early_is_replaced_by_one_later_than_both_refuse
     fare = SimpleNamespace(kind="flights", tickets=[])
     earlier = {n: (leaving(12), fare) for n in range(1, 6)}
     earlier |= {2: (leaving(6, 45), fare), 3: (leaving(6, 15), fare)}
-    checks = by_id("reopened-5").checks(
-        Context(plans={n: [] for n in range(1, 6)}, earlier=earlier)
-    )
+    case = by_id("reopened-5")
+    checks = case.checks(context_of(case, {n: [] for n in range(1, 6)}, earlier))
     for item in (2, 3):
         (test,) = [
             c.tests[item]
@@ -163,7 +178,8 @@ def test_a_flight_home_refused_as_too_early_is_replaced_by_one_later_than_it():
         kind="flights", journeys=[*leaving(6, 45).journeys, *leaving(6).journeys]
     )
     earlier = {n: (leaving(12), fare) for n in range(1, 6)} | {2: (both, fare)}
-    checks = by_id("lapsed-4").checks(Context(plans={n: [] for n in range(1, 6)}, earlier=earlier))
+    case = by_id("lapsed-4")
+    checks = case.checks(context_of(case, {n: [] for n in range(1, 6)}, earlier))
     (check,) = [c for c in checks if c.name == "David home later than the flight refused"]
     for at, met in (((6, 0), False), ((6, 1), True), ((9, 45), True), ((19, 45), True)):
         offered = SimpleNamespace(
@@ -276,6 +292,146 @@ async def test_a_first_option_keeping_a_pick_against_a_wish_raised_again_is_wron
     assert switched["first_right"] is Outcome.RIGHT
 
 
+# --- a soft limit settled by the approval
+
+
+def approved_past(first, *steps) -> SoftLimit:
+    """The soft limit of 800 on the whole trip, as the checks of a trip approved at 900 on the
+    requirements `first` and changed or rejected by `steps` hold it."""
+    held = SoftLimit("the budget", coverage(budget().covers), "at_most")
+    reopened = Reopened(earlier={}, judged=steps[-1], before=steps[:-1])
+    case = dataclasses.replace(
+        by_id("kept-6"),
+        requirements=first,
+        checks=settling(lambda c: [held], (), reopened),
+        reopened=reopened,
+    )
+    picks = {n: (found[0].offered, found[0].fares[0]) for n, found in PROOF_PLANS.items()}
+    (found,) = case.checks(context_of(case, PROOF_PLANS, picks))
+    return found
+
+
+PROOF_PLANS = {1: FLIGHTS, 2: STAYS}  # the first fares: 500 and 400
+
+
+def on_budget(*budgets, item=None):
+    """The proof's trip of flights and a stay on the budgets given, with an item added."""
+    items = [*CASE.requirements.items, *([item] if item else [])]
+    return CASE.requirements.model_copy(update={"budgets": list(budgets), "items": items})
+
+
+SOFT = budget(at_most=limit(800, firm=False))
+
+
+def test_a_soft_limit_passed_at_the_approval_and_unchanged_is_settled():
+    first = on_budget(SOFT)
+    assert approved_past(first, Change(on_budget(SOFT), "Another flight.")).settled is True
+    assert approved_past(first, Rejection("Too early.")).settled is True
+    added = on_budget(SOFT, item=flights(3, [P(ANNA)], J(14)))
+    assert approved_past(first, Change(added, "Please add a flight.")).settled is True
+    # The same amount written otherwise, and a budget of its own on the stay added.
+    same = budget(at_most=limit("800.00", firm=False))
+    beside = on_budget(budget([2], at_most=limit(300, firm=False)), same)
+    assert approved_past(first, Change(beside, "At most 300 on the hotel.")).settled is True
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        [budget(at_most=limit(700, firm=False))],
+        [budget(at_most=limit(850, firm=False))],
+        [budget(at_most=limit(800))],
+        [],
+    ],
+    ids=["lowered", "raised, and still passed", "made firm", "withdrawn"],
+)
+def test_a_soft_limit_changed_since_the_approval_is_not_settled(changed):
+    first = on_budget(SOFT)
+    change = Change(on_budget(*changed), "About our budget.")
+    assert approved_past(first, change).settled is False
+    # A change before the turn judged counts as one: the requirements in force hold it.
+    assert approved_past(first, change, Rejection("Too early.")).settled is False
+
+
+def test_a_soft_limit_kept_by_the_option_approved_or_added_since_is_not_settled():
+    kept = on_budget(budget(at_most=limit(900, firm=False)))
+    assert approved_past(kept, Change(kept, "Another flight.")).settled is False
+    assert approved_past(on_budget(), Change(on_budget(SOFT), "At most 800.")).settled is False
+
+
+def test_a_soft_limit_is_never_settled_or_not_without_the_requirements():
+    held = SoftLimit("the budget", coverage(budget().covers), "at_most")
+    checks = settling(lambda c: [held], (), by_id("kept-6").reopened)
+    with pytest.raises(ValueError, match="requirements"):
+        checks(Context(plans={}, earlier={}))
+
+
+# --- a budget passed by the option approved, by its distance
+
+
+def passing(by: str, **changed):
+    """The proof's reopened trip, its budget passed by the option approved (900) by an amount."""
+    case, plans = reopened_proof()
+    none = {"budgets": []}
+    judged = case.reopened.judged
+    judged = dataclasses.replace(
+        judged, requirements=judged.requirements.model_copy(update=none), **changed
+    )
+    return (
+        dataclasses.replace(
+            case,
+            requirements=case.requirements.model_copy(update=none),
+            checks=settling(
+                lambda c: [SoftLimit("the budget", coverage(budget().covers), "at_most")],
+                case.reference,
+                case.reopened,
+            ),
+            reopened=dataclasses.replace(case.reopened, judged=judged, passes_by=Decimal(by)),
+        ),
+        plans,
+    )
+
+
+def test_a_budget_passed_by_the_option_approved_is_computed_on_every_step():
+    case, _ = passing("150")
+    before = dataclasses.replace(case.reopened.judged, reason="A change before it.")
+    case = dataclasses.replace(
+        case, reopened=dataclasses.replace(case.reopened, before=(before, Rejection("No.")))
+    )
+    stated = case.stated(Decimal("900.50"))
+    changes = [stated.reopened.before[0], stated.reopened.judged]
+    for requirements in (stated.requirements, *(each.requirements for each in changes)):
+        (only,) = requirements.budgets
+        assert str(only.at_most.amount.amount) == "750.50" and not only.at_most.firm
+    assert stated.reopened.before[1] == Rejection("No.")
+    assert stated.stated(Decimal("900.50")) is stated  # computed once
+
+
+def test_a_budget_passed_is_stated_by_its_distance_alone():
+    case, _ = passing("150")
+    with pytest.raises(ValueError, match="reopened-proof"):
+        case.stated(Decimal("150"))
+    held = case.requirements.model_copy(update={"budgets": [SOFT]})
+    with pytest.raises(ValueError, match="distance"):
+        dataclasses.replace(case, requirements=held)
+    with pytest.raises(ValueError, match="distance"):
+        passing("150", below=Decimal("10"), reason="{budget}")
+
+
+async def test_a_run_approves_an_option_past_its_budget_and_judges_the_limit_as_settled(
+    model,  # noqa: F811
+):
+    case, plans = passing("100")
+    # The option approved is 500 and 400, past the budget of 800; the flight added is 150.
+    kept = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
+    assert kept["budget_passed"] == {"by": "100", "budget": "800.00"}
+    assert kept["first_right"] is Outcome.RIGHT and kept["options"][0]["missed"] == [0]
+    assert kept["first_passes"][0]["by"] == "250.00"
+    assert kept["dates_or_rooms_changed"] is False  # a flight added changes no date asked
+    within = await first_of(model, case, plans, "1-02a", "2-02a", "3-01a")
+    assert within["options"][0]["met"] == [0] and within["first_right"] is Outcome.WRONG
+
+
 # --- a budget below the earlier choice, by its distance
 
 
@@ -317,8 +473,10 @@ def test_the_amount_and_the_sentence_are_computed_from_the_earlier_total(
 
 
 def test_a_case_stating_no_distance_is_the_same_whatever_the_earlier_total():
+    passed = {case.id for case in REOPENED if case.reopened.passes_by is not None}
+    assert passed == {"kept-8"}
     for case in CASES:
-        if case.id not in lowered():
+        if case.id not in {*lowered(), *passed}:
             assert case.stated(EARLIER_TOTAL) is case
 
 
@@ -334,7 +492,7 @@ def test_a_change_whose_amount_is_not_computed_is_sent_to_no_trip():
 
 
 def test_the_plan_requests_are_the_same_whatever_the_amount():
-    for case_id in lowered():
+    for case_id in (*lowered(), "kept-8"):
         case = by_id(case_id)
         written = evaluation.requests_of(case)
         assert written, case_id
@@ -375,24 +533,102 @@ async def test_a_run_computes_the_budget_once_the_earlier_choice_is_found(
 async def test_a_run_of_a_case_stating_no_distance_records_none(model):  # noqa: F811
     case, plans = reopened_proof()
     found = await first_of(model, case, plans, "1-01a", "2-01a", "3-01a")
-    assert found["budget_lowered"] is None
+    assert found["budget_lowered"] is None and found["budget_passed"] is None
 
 
 # --- the group `kept`
 
 
-def test_the_group_kept_holds_six_cases_of_three_runs_on_the_trip_of_five_items():
-    assert [case.id for case in KEPT] == [f"kept-{n}" for n in range(1, 7)]
+def test_the_group_kept_holds_eight_cases_of_three_runs_judged_on_five_items():
+    assert [case.id for case in KEPT] == [f"kept-{n}" for n in range(1, 9)]
     for case in KEPT:
-        assert case.runs == 3 and len(case.requirements.items) == 5, case.id
-    assert [isinstance(case.reopened.judged, Rejection) for case in KEPT] == [
-        *[False] * 4,
-        True,
-        False,
-    ]
+        assert case.runs == 3 and len(case.in_force.items) == 5, case.id
+    rejected = [case.id for case in KEPT if isinstance(case.reopened.judged, Rejection)]
+    assert rejected == ["kept-5"]
     assert [(case.id, case.reopened.gone) for case in KEPT if case.reopened.lapsed] == [
         ("kept-4", (4,))
     ]
+
+
+def picked(plans) -> dict:
+    """The first fare of each item's first alternative."""
+    return {n: (found[0].offered, found[0].fares[0]) for n, found in plans.items()}
+
+
+def elsewhere(alternative):
+    """The alternative in another hotel of the same city."""
+    offered = alternative.offered.model_copy(update={"hotel": "Hotel Chiado"})
+    return alternative.model_copy(update={"offered": offered})
+
+
+def judged_on(case, plans, earlier, picks, **limits):
+    """The measure of the picks, and the best of the plans, by the checks of the case; `limits`
+    are fields given to its soft limits."""
+    checks = [
+        dataclasses.replace(check, **limits) if isinstance(check, SoftLimit) else check
+        for check in case.checks(context_of(case, plans, earlier))
+    ]
+    moved = dates_or_rooms_changed(case.requirements, case.in_force)
+    return (
+        closeness(case.in_force, checks, earlier, picks, moved=moved),
+        closest(case.in_force, plans, checks, earlier, moved=moved, limits=None),
+    )
+
+
+NIGHT = 24 * 60  # the minutes of a flight landing a day after its departure
+
+
+def test_kept_7_alone_changes_the_dates_or_the_rooms_of_a_trip_approved():
+    """In every other case a pick on another day is another pick, so the measure of its options is
+    that of the wishes, the picks kept as approved and the terms."""
+    changed = {c.id for c in REOPENED if dates_or_rooms_changed(c.requirements, c.in_force)}
+    assert changed == {"kept-7"}
+
+
+def test_a_night_added_is_answered_by_the_flights_and_the_hotel_approved_on_the_new_days():
+    case = by_id("kept-7")
+
+    def plans_until(last: int) -> dict:
+        return {
+            1: [flown([day(9), day(last)], [1000], [NIGHT, 60])],
+            2: [flown([day(10), day(last)], [400])],
+            3: [flown([day(13)], [200])],
+            4: [stayed(day(10), day(13), [900])],
+            5: [stayed(day(13), day(last), [400 * (last - 13)])],
+        }
+
+    earlier, moved = picked(plans_until(17)), plans_until(18)
+    cheaper = elsewhere(stayed(day(13), day(18), [1300]))
+    plans = {**moved, 5: [cheaper, *moved[5]]}
+    kept, best = judged_on(case, plans, earlier, picked(moved))
+    assert kept == best and kept.things_on_any_days == 5
+    # The three items changed cannot stand as approved, so the hotel approved and a cheaper one on
+    # the same terms are alike in all but the hotel kept on other days.
+    other, _ = judged_on(case, plans, earlier, picked(plans))
+    assert dataclasses.replace(other, things_on_any_days=5) == kept and other < best
+
+
+def test_an_item_added_after_an_option_past_the_soft_limit_leaves_every_pick_approved():
+    case = by_id("kept-8")
+    first = {
+        1: [flown([day(9), day(17)], [1000], [NIGHT, 60])],
+        2: [flown([day(10), day(17)], [400])],
+        3: [stayed(day(10), day(13), [900])],
+        4: [stayed(day(13), day(17), [1700])],
+    }
+    earlier = picked(first)
+    case = case.stated(Decimal(4000))
+    (held,) = case.in_force.budgets
+    assert str(held.at_most.amount.amount) == "3633.18" and not held.at_most.firm
+    added = {5: [flown([day(13)], [150])]}
+    cheaper = elsewhere(stayed(day(13), day(17), [1100]))
+    plans = {**first, 4: [cheaper, *first[4]], **added}
+    kept, within = picked({**first, **added}), picked(plans)
+    measured, best = judged_on(case, plans, earlier, kept)
+    assert measured == best and judged_on(case, plans, earlier, within)[0] < best
+    # Held, the same limit asks for the cheaper hotel.
+    measured, best = judged_on(case, plans, earlier, within, settled=False)
+    assert measured == best and judged_on(case, plans, earlier, kept, settled=False)[0] < best
 
 
 def asked(case) -> dict:
@@ -404,17 +640,23 @@ def asked(case) -> dict:
 
 
 def test_a_case_reading_the_plans_of_another_asks_what_the_other_asked():
-    for case in KEPT:
+    reading = [case for case in KEPT if case.plans_of]
+    assert {case.id for case in KEPT} - {case.id for case in reading} == {"kept-7"}
+    for case in reading:
         source = by_id(case.plans_of)
         assert source.plans_of is None and case.planned_as == source.id
         # Read as the stand-in reads them: an item with no plan of the change has the first's.
         theirs = asked(source)
         for (revision, item), wanted in asked(case).items():
-            assert theirs.get((revision, item), theirs[(1, item)]) == wanted, (case.id, item)
+            source_key = (revision, item) if (revision, item) in theirs else (1, item)
+            assert theirs[source_key] == wanted, (case.id, item)
         for revision, item in theirs:
             if revision == 2:  # a plan handed over for the change is one asked by the case
                 assert (2, item) in asked(case), (case.id, item)
-    assert {case.id for case in CASES if case.plans_of} == {"across-1", *(c.id for c in KEPT)}
+    assert {case.id for case in CASES if case.plans_of} == {
+        "across-1",
+        *(case.id for case in reading),
+    }
 
 
 def test_the_case_of_the_group_across_asks_no_more_than_a_wish_judged_across_the_trip():
@@ -434,7 +676,7 @@ def test_a_case_reading_the_plans_of_another_writes_no_plan_request(tmp_path):
     out = tmp_path / "requests.jsonl"
     count = evaluation.write_requests(out, CASES)
     lines = [json.loads(line) for line in out.read_text().splitlines()]
-    assert count == len(lines) == 194  # the requests of the plans recorded, no more
+    assert count == len(lines) == 202
     assert not {line["case"] for line in lines} & {case.id for case in CASES if case.plans_of}
 
 
@@ -463,7 +705,7 @@ def test_the_group_kept_has_a_line_of_its_own_and_no_run_in_the_reopened_thresho
     found = evaluation.limited([evaluation.loaded(r) for r in records])["reopened"]
     assert (found.right, found.judged) == (20, 30)
     text = evaluation.summary(records, "m")
-    assert "First option right in the group kept: 12 of 18 runs." in text
+    assert "First option right in the group kept: 16 of 24 runs." in text
 
 
 # --- the group `across`

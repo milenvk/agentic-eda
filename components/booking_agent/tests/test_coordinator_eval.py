@@ -41,6 +41,7 @@ from coordinator_cases import (
     Reopened,
     area_says,
     by_id,
+    context_of,
     lands_before,
     nonstop,
     reference_ids,
@@ -398,7 +399,12 @@ async def test_a_reopened_trip_whose_offers_lapsed_is_approved_changed_and_plann
     (first_option,) = found["options"]
     assert first_option["met"] == [0, 1, 2] and first_option["keep_missed"] == 0
     # Both picks kept; the hotel on another rate, since the rate approved is gone.
-    assert found["first_closeness"] == found["closest"] == {"wishes": 1, "things": 2, "terms": 1}
+    assert found["first_closeness"] == found["closest"] == {
+        "wishes": 1,
+        "things": 2,
+        "things_on_any_days": 0,
+        "terms": 1,
+    }
     # The change adds an item with a wish on items in force: the merge is due, and its one
     # request places the wish on the item added. No change is read again from the start.
     assert found["merge_requests"] == 1 and found["proposing_requests"] == 1
@@ -436,17 +442,19 @@ def test_every_case_opens_and_its_plan_requests_are_written_with_no_model():
         "after-2": [1, 3],
         "kept-3": [1],
         "kept-4": [1, 2, 3, 4, 5],
+        "kept-7": [1, 2, 5],
+        "kept-8": [5],
     }
-    assert len(CASES) == 56
-    assert sum(case.runs for case in CASES) == 156
+    assert len(CASES) == 58
+    assert sum(case.runs for case in CASES) == 162
     # The groups judged on the reading or the merge alone ask for no plan.
     assert not {line["case"] for line in lines} & {
         case.id for case in CASES if case.group in ("owners", "merge")
     }
-    # The groups kept and across ask for what the plans recorded for other cases answer.
+    # The groups kept (but for kept-7) and across ask for what the plans of other cases answer.
     own = [line for line in lines if by_id(line["case"]).plans_of is None]
     after = [line for line in own if by_id(line["case"]).group == "after"]
-    assert (len(own) - len(after), len(after), len(lines) - len(own)) == (179, 15, 41)
+    assert (len(own) - len(after), len(after), len(lines) - len(own)) == (187, 15, 46)
 
 
 def test_each_line_written_holds_its_item_and_the_request_as_booking_publishes_it():
@@ -654,7 +662,7 @@ class _Earlier(dict):
 
 
 def checks_of(case) -> list:
-    return case.checks(Context(plans={n: [] for n in range(1, 6)}, earlier=_Earlier()))
+    return case.checks(context_of(case, {n: [] for n in range(1, 6)}, _Earlier()))
 
 
 def test_every_wish_of_a_case_has_the_words_naming_it():
@@ -708,7 +716,8 @@ def test_the_hardest_case_keeps_the_flights_of_annas_ticket_gone():
     earlier = _Earlier()
     flown_before = FLIGHTS[0].offered
     earlier[1] = (flown_before, FLIGHTS[0].fares[0])
-    checks = by_id("lapsed-4").checks(Context(plans={n: [] for n in range(1, 6)}, earlier=earlier))
+    case = by_id("lapsed-4")
+    checks = case.checks(context_of(case, {n: [] for n in range(1, 6)}, earlier))
     (same,) = [c for c in checks if isinstance(c, ItemTest) and c.item == 1]
     assert same.test(flown_before, None) is True
     assert same.test(FLIGHTS[1].offered, None) is False
@@ -815,8 +824,8 @@ def test_every_list_merged_by_a_change_is_the_list_the_trip_holds_after_it():
             assert listed(trip.revision.wishes) == listed(numbered), case.id
             # The ids read for the reference's list are those given by the Trip.
             assert reference_ids(change.merged) == [each.id for each in numbered], case.id
-    # The groups merge and after; six reopened and lapsed; one kept.
-    assert merged_lists == 9 + 2 + 6 + 1
+    # The groups merge and after; six reopened and lapsed; three kept.
+    assert merged_lists == 9 + 2 + 6 + 3
 
 
 def test_a_change_of_the_group_after_calls_for_no_merge_and_its_wishes_are_of_ordinary_strength():

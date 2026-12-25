@@ -117,11 +117,14 @@ from .pricing import (
 )
 from .requests import planning_wish
 from .requirements import (
+    LimitName,
     budget_on,
     covered,
+    dates_or_rooms_changed,
     items_words,
     limit_passed,
     moved_limits,
+    passed_and_unchanged,
     rooms,
     suggestions,
 )
@@ -538,6 +541,26 @@ class Trip(BaseModel, extra="forbid"):
         if self.accepted is None:
             return None
         return self.revisions[self.proposals[self.accepted.proposal - 1].requirements_revision - 1]
+
+    @property
+    def limits_passed_when_approved(self) -> frozenset[LimitName]:
+        """The soft limits in force passed by the option accepted last and unchanged since: the
+        parties said yes to that option with these limits shown as passed. Read from the option's
+        `broken_limits`; empty where no option was accepted."""
+        if self.accepted is None:
+            return frozenset()
+        _, option = self._option(self.accepted.proposal, self.accepted.rank)
+        return passed_and_unchanged(self.requirements, option.broken_limits)
+
+    @property
+    def dates_or_rooms_changed_since_approval(self) -> bool:
+        """Whether an item of the requirements approved last and of those in force asks for other
+        dates or another number of rooms. Computed from the two revisions at each reading, and
+        stored nowhere; false where no option was accepted."""
+        approved = self.approved_revision
+        if approved is None:
+            return False
+        return dates_or_rooms_changed(approved.requirements, self.requirements)
 
     def since_approval(self, revision: RequirementsRevision, at: datetime) -> bool:
         """Whether something recorded on a revision, at the time of its request's event, was said
@@ -956,6 +979,8 @@ class Trip(BaseModel, extra="forbid"):
         # Code reads no word, so after a rejection it cannot tell which picks were spoken
         # against, and the closest combination would still hold them: none is computed.
         kept_to = [] if self.revision.rejected else picks
+        not_held = self.limits_passed_when_approved if kept_to else frozenset()
+        on_any_days = self.dates_or_rooms_changed_since_approval
 
         def request_alone() -> dict[int, set[Place]]:
             return places_of(cut(offer, cap=cap, kept=kept_alternatives(earlier)))
@@ -966,6 +991,8 @@ class Trip(BaseModel, extra="forbid"):
             alternatives,
             among=offer,
             earlier=kept_to,
+            on_any_days=on_any_days,
+            not_held=not_held,
             fallback=request_alone,
             limits=limits,
         )
@@ -985,6 +1012,7 @@ class Trip(BaseModel, extra="forbid"):
             on_offer=offer,
             rejected=rejected,
             earlier=kept_to,
+            on_any_days=on_any_days,
         )
         shown = catalogue(
             on_offer=offer, cap=cap, suggestions=listed, computed=combinations, earlier=earlier

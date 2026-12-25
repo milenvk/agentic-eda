@@ -14,6 +14,7 @@ from booking_agent import trip as trip_module
 from booking_agent.catalogue import CLOSEST
 from booking_agent.prompts import render, text
 from booking_agent.requests import (
+    PASSED_WHEN_APPROVED,
     merge_request,
     planning_wish,
     propose_request,
@@ -189,9 +190,9 @@ def test_a_proposing_turn_of_a_cause_the_request_does_not_name_raises(cause):
 def test_the_request_shows_every_budget_with_its_firmness_and_codes_combinations_priced():
     trip = proposing_turn(SIX, found_for(SIX))
     said = propose_request(trip)
-    budgets = said.split(heading_of("propose", "budgets"))[1].split(
-        heading_of("propose", "items")
-    )[0]
+    budgets = said.split(heading_of("propose", "budgets"))[1].split(heading_of("propose", "items"))[
+        0
+    ]
     assert budgets.splitlines()[1:4] == [
         (
             "  the budget on the whole trip: a firm highest total of 9,000.00 USD and a soft "
@@ -385,10 +386,140 @@ def test_a_reopened_trip_holding_a_rejected_option_computes_and_shows_no_closest
     assert "the closest to the option approved earlier: 1-01a 2-01b" in propose_request(trip)
 
 
+def approved_past_a_liking() -> tuple[Trip, list]:
+    """A trip approved at 700.00 past a liking of 600.00, then planned again for a night more:
+    the hotel approved is there at 500.00, and another at 200.00. Its plans too."""
+    requirements = trip_of(
+        flights(1, [P(ANNA)], J(10), J(14)),
+        stay(2, [P(ANNA)], 10, 14),
+        budgets=[budget(at_most=limit(600, firm=False))],
+    )
+    found = {
+        1: [quoted(flown([d(10), d(14)], [300]), "f-1")],
+        2: [quoted(stayed(d(10), d(14), [400, 380]), "h-1", "h-2")],
+    }
+    trip, plans = planned(requirements, found)
+    trip.combine(plans, ids=ids)
+    trip.present([option("1-01a", "2-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    longer = [flights(1, [P(ANNA)], J(10), J(15)), stay(2, [P(ANNA)], 10, 15)]
+    assert (
+        trip.change(change_requested(trip, requirements.model_copy(update={"items": longer})))
+        is None
+    )
+    asked = trip.request_planning(plans, ids=ids)
+    hotel = stayed(d(10), d(15), [200])
+    elsewhere = hotel.offered.model_copy(update={"hotel": "Hotel Chiado"})
+    again = {
+        1: [quoted(flown([d(10), d(15)], [310]), "f-9")],
+        2: [
+            quoted(hotel.model_copy(update={"offered": elsewhere}), "h-8"),
+            quoted(stayed(d(10), d(15), [500]), "h-9"),
+        ],
+    }
+    plans = answer_with(trip, asked, again)
+    assert trip.combine(plans, ids=ids) == []
+    return trip, plans
+
+
+PASSED_THEN = (
+    "\n  the budget on the whole trip: a soft highest total of 600.00 USD (already passed by the "
+    "option approved, and unchanged since)"
+)
+
+
+def budgets_said(trip: Trip) -> str:
+    return propose_request(trip).split(heading_of("propose", "budgets"))[1].split("\n\n")[0]
+
+
+def test_a_limit_passed_by_the_option_approved_is_said_and_does_not_replace_its_picks():
+    trip, _ = approved_past_a_liking()
+    assert budgets_said(trip) == PASSED_THEN
+    computed = propose_request(trip).split(heading_of("propose", "computed"))[1]
+    assert computed.split("\n\n")[0].splitlines()[-1] == (
+        "  the closest to the option approved earlier: 1-01a 2-02a: total 810.00 USD; the budget "
+        "on the whole trip, 810.00 USD, past its soft highest total of 600.00 USD by 210.00 USD; "
+        "beside the option approved: item 1, the same flights on other days, on the same terms; "
+        "item 2, the same hotel on other days or with another number of rooms, on the same terms"
+    )
+
+
+def test_a_hotel_gone_from_its_days_is_replaced_where_no_date_and_no_room_changed():
+    """A stay ending on the 14th or a day later: a budget alone changed, and the hotel approved is
+    left for a night more alone, at 210.00. Another at 220.00 is there on the days approved. Then
+    the dates change, and the hotel approved comes first."""
+    requirements = trip_of(stay(1, [P(ANNA)], 10, 14, latest_check_out=15))
+    trip, plans = planned(
+        requirements, {1: [quoted(stayed(d(10), d(14), [200, 205]), "h-1", "h-2")]}
+    )
+    trip.combine(plans, ids=ids)
+    trip.present([option("1-01a")])
+    trip.approve(selected(trip, 1), ids=ids)
+    chiado = stayed(d(10), d(14), [220])
+    elsewhere = chiado.offered.model_copy(update={"hotel": "Hotel Chiado"})
+    left = [
+        quoted(chiado.model_copy(update={"offered": elsewhere}), "h-8"),
+        quoted(of_plan("SAVER", stayed(d(10), d(15), [210])), "h-9"),
+    ]
+
+    def closest_after(changed) -> str:
+        assert (
+            trip.change(change_requested(trip, changed, id=f"change-{len(trip.revisions)}")) is None
+        )
+        found = answer_with(trip, trip.request_planning(plans, ids=ids), {1: left})
+        assert found and trip.combine(found, ids=ids) == []
+        said = propose_request(trip).split(heading_of("propose", "computed"))[1].split("\n\n")[0]
+        (line,) = [each for each in said.splitlines() if CLOSEST in each]
+        return line
+
+    budgets = [budget([1], at_most=limit(900))]
+    said = closest_after(requirements.model_copy(update={"budgets": budgets}))
+    assert not trip.dates_or_rooms_changed_since_approval
+    assert "1-01a" in said and said.endswith("beside the option approved: item 1, another pick")
+
+    trip.propose_unanswered()
+    later = trip_of(stay(1, [P(ANNA)], 10, 15, earliest_check_out=14), budgets=budgets)
+    said = closest_after(later)
+    assert trip.dates_or_rooms_changed_since_approval
+    assert "1-02a" in said and said.endswith("another number of rooms, on other terms")
+
+
+def of_plan(rate_plan: str, alternative):
+    """The hotel with every fare on the rate plan given."""
+    fares = [fare.model_copy(update={"rate_plan": rate_plan}) for fare in alternative.fares]
+    return alternative.model_copy(update={"fares": fares})
+
+
+def test_a_limit_passed_by_the_option_approved_is_said_after_a_rejection_too():
+    trip, plans = approved_past_a_liking()
+    trip.present([option("1-01a", "2-02a")])
+    trip.reject(rejected(trip, 2, "not that hotel"))
+    assert trip.combine(plans, ids=ids) == []
+    assert trip.proposing.answers.closest is None
+    assert budgets_said(trip) == PASSED_THEN
+
+
+@pytest.mark.parametrize("changed", [limit(620, firm=False), limit(600)], ids=["raised", "firm"])
+def test_a_limit_changed_since_the_approval_is_not_said_to_be_passed_by_it(changed):
+    trip, plans = approved_past_a_liking()
+    trip.propose_unanswered()
+    later = trip.requirements.model_copy(update={"budgets": [budget(at_most=changed)]})
+    assert trip.change(change_requested(trip, later, id="change-2")) is None
+    assert trip.request_planning(plans, ids=ids) == []
+    assert trip.combine(plans, ids=ids) == []
+    assert trip.accepted is not None and PASSED_WHEN_APPROVED not in propose_request(trip)
+    assert trip.dates_or_rooms_changed_since_approval  # by the change before, a night more
+    if not changed.firm:
+        closest = trip.proposing.answers.closest
+        assert [choice.alternative for choice in closest.choices] == [0, 0]  # within 620.00
+
+
 def test_a_trip_never_approved_shows_no_closest_combination():
     trip = proposing_turn(TWO, found_for(TWO))
     assert trip.proposing.answers.closest is None
-    assert CLOSEST not in propose_request(trip)
+    said = propose_request(trip)
+    assert CLOSEST not in said and PASSED_WHEN_APPROVED not in said
+    assert not trip.dates_or_rooms_changed_since_approval
 
 
 def test_the_codes_of_the_request_name_the_fare_by_its_place():
@@ -482,9 +613,7 @@ def test_a_scoping_request_with_no_writer_leaves_the_writers_line_out():
 def test_the_scoping_request_shows_the_words_without_the_spaces_at_their_ends():
     trip = Trip(trip_id=1)
     trip.open(requested(SIX, preferences="  a hotel near the river\n "))
-    assert scope_request(trip).endswith(
-        f"{heading_of('scope', 'text')}\na hotel near the river\n"
-    )
+    assert scope_request(trip).endswith(f"{heading_of('scope', 'text')}\na hotel near the river\n")
 
 
 # --- a wish as planning reads it
@@ -925,6 +1054,8 @@ WITH_BEA = ANNA_AND_DAVID.model_copy(
         "items": [*ANNA_AND_DAVID.items, stay(4, [P(BEA)], 10, 14)],
     }
 )
+
+
 def test_the_merge_request_names_the_items_new_or_changed_and_none_for_no_new_words():
     said = merge_request(merging(ANNA_AND_DAVID, THEIR_WISHES, WITH_BEA))
     prefix = heading_of("merge", "changed_items")
@@ -949,10 +1080,7 @@ def test_a_writer_added_by_the_change_is_shown_in_the_merge_request():
     )
     said = merge_request(trip)
     writer_line = line_of("merge", "writer").format(writer="party 3, Bea")
-    assert (
-        f"\n\n{writer_line}\n\n"
-        f"{heading_of('merge', 'text')}\nI would like a pool.\n"
-    ) in said
+    assert (f"\n\n{writer_line}\n\n{heading_of('merge', 'text')}\nI would like a pool.\n") in said
 
 
 def test_a_writer_absent_from_the_trip_after_the_change_is_not_shown_in_the_merge_request():
@@ -985,7 +1113,9 @@ def test_every_request_shows_the_stored_words_as_they_are():
     request strips them again: words stored with spaces at their ends keep them."""
     trip = scoping(SIX)
     trip.revision.said = [" a hotel near the river "]
-    assert scope_request(trip).endswith(f"{heading_of('scope', 'text')}\n a hotel near the river \n")
+    assert scope_request(trip).endswith(
+        f"{heading_of('scope', 'text')}\n a hotel near the river \n"
+    )
     trip = merging(NAMED, NAMED_WISHES, preferences="a pool")
     trip._merging = dataclasses.replace(trip.merging, words=" a pool ")
     assert merge_request(trip).endswith(f"{heading_of('merge', 'text')}\n a pool \n")

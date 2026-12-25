@@ -474,8 +474,11 @@ Chapter 11 weighs cost and time against each other.
 - **How combinations are computed and cut.** Code finds whether any combination is valid, the
   cheapest, the cheapest on the dates asked for, the fastest, the one of best-value fares, and,
   on a reopened trip, the closest to the option approved (the same flights or the same hotel
-  before the same terms), exactly, by pruning; past a limit of work it cuts the alternatives by
-  equal share, and "no combination is valid" then holds of those examined.
+  first; then, where the dates or the rooms asked for changed since the approval, the same on
+  other days or with other rooms; then the same terms), exactly, by pruning. A soft limit passed
+  by the option approved and unchanged since is no reason to replace its picks. Past a limit of
+  work, code cuts the alternatives by equal share, and "no combination is valid" then holds of
+  those examined.
 - **The cap of the proposing request.** `BOOKING_PROPOSING_CAP` bounds the alternatives shown,
   and the request says, item by item, how many were cut.
 - **Planning again for expired offers.** An offer lapses after 30 minutes. A plan whose offers

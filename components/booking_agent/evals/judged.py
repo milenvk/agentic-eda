@@ -18,6 +18,7 @@ import json
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
@@ -290,11 +291,13 @@ def verdicts_issue_for_counted(verdict_rows: Sequence[Mapping[str, Any]]) -> str
 
 def dummy_checks(case: Any) -> list[Any]:
     """Build `case.checks` without `plans.jsonl`, preserving names, parties, and references."""
-    from coordinator_cases import Context
+    from coordinator_cases import context_of
 
     dummy_offered = SimpleNamespace(journeys=[], hotel="", kind="flights")
-    dummy_fare = SimpleNamespace(kind="flights", tickets=[])
-    ctx = Context(defaultdict(list), defaultdict(lambda: (dummy_offered, dummy_fare)))
+    dummy_fare = SimpleNamespace(
+        kind="flights", tickets=[], total=SimpleNamespace(amount=Decimal(0))
+    )
+    ctx = context_of(case, defaultdict(list), defaultdict(lambda: (dummy_offered, dummy_fare)))
     return case.checks(ctx)
 
 

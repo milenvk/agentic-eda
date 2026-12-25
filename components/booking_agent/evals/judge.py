@@ -36,16 +36,23 @@ On a trip approved earlier and changed since, the first option is judged in two 
 (`closeness`, `closest`): first the wishes, then the nearness to the option approved. The checks
 of the wishes are every check but a `Keep`, which states a pick of the earlier choice kept and
 nothing asked by the parties. Among the valid combinations meeting the most of them, the right
-ones keep the flights or the hotel of the most items of the earlier choice (`same_thing`), and
-among those the terms of the most items (`same_terms`). A total is no part of it. Both facts are
-read here from the fields of a pick and its fare, sharing no code with the agent's own answers.
+ones keep the flights or the hotel of the most items of the earlier choice exactly as approved
+(`same_thing`), among those the flights or the hotel of the most items on whatever days and with
+whatever rooms (`same_on_any_days`), and among those the terms of the most items (`same_terms`).
+The second count holds the items of the first too, and is taken only where the parties changed the
+dates or the rooms of the trip since the approval (`dates_or_rooms_changed`): the hotel approved
+with a night added comes before another hotel. Where they changed neither, it is 0 for every
+combination, since a pick merely sold out is not to be moved to another day unasked. A total is no
+part of the verdict. Each fact is read here from the fields of the requirements, of a pick and of
+its fare, sharing no code with the agent's own answers.
 
 The parties may have approved a pick knowing that it fails one of their wishes. The rule for such
 a wish, in full: on an item whose earlier pick failed it, the wish counts as met by a combination
-keeping that pick's flights or hotel, where the wish is settled for the item (`settled`), and
-counts as any wish everywhere else (`as_approved`). A wish is settled for an item where it was in
-force when the pick was approved, and nothing said since raises it again: two facts of the case,
-neither read from words. So:
+keeping that pick's flights or hotel (on whatever days and with whatever rooms, where the parties
+changed the dates or the rooms of the trip since; exactly as approved, where not), if the wish is
+settled for the item (`settled`), and counts as any wish everywhere else (`as_approved`). A wish
+is settled for an item where it was in force when the pick was approved, and nothing said since
+raises it again: two facts of the case, neither read from words. So:
 
 - an option keeping the pick and one meeting the wish by another count the same on the wish, and
   the nearness to the option approved puts the first before the second;
@@ -54,27 +61,34 @@ neither read from words. So:
 - a pick replaced for another reason, such as a limit, is best replaced by one meeting the wish;
 - a pick kept on other terms, its fare no longer offered, is excused as before; where its flights
   or hotel are gone, no combination keeps them, and the wish counts in full;
-- a wish raised again, a wish added since, and the words of a rejection count in full;
-- a soft limit counts in full too: it is a limit of the whole option in force now, and the
-  approval of a pick is no reason to pass it.
+- a pick kept through a change of the trip's dates or rooms is excused as before: without it, the
+  hotel approved with a night added would come after another one meeting the wish;
+- a wish raised again, a wish added since, and the words of a rejection count in full.
+
+The parties may have approved an option passing a soft limit too, the limit shown as passed. Such
+a limit, unchanged since, is settled (`SoftLimit.settled`), and counts as met by every
+combination in this verdict alone: every other count reads it as it stands. A limit is unchanged
+where the budget in force has the same coverage and end, the same amount, and is still soft. A
+limit of another amount, or one added since, counts in full, and one made firm decides whether a
+combination is valid.
 
 The first step counts every wish and every soft limit alike, so a case of a reopened trip has
 plans with a valid combination meeting them all: its right first option is then the same in any
 order of them. A new case must not hold two shapes, each decided by the count alone: a wish raised
-or added since the approval, met only by passing a soft limit; and two soft limits kept together
-by no valid combination.
+or added since the approval, met only by passing a soft limit not settled; and two such limits
+kept together by no valid combination.
 """
 
 import time
 from collections import Counter
 from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from decimal import Decimal
 from typing import get_args
 
 from booking_agent.combinations import Limits, _Trip  # the agent's own build, read here
 from booking_agent.requirements import Coverage, Limit, budget_on, covered, coverage
-from travel_agency.events.booking import TripRequirements
+from travel_agency.events.booking import TripItem, TripRequirements
 from travel_agency.events.planning import Alternative, Fare
 
 # The judge's limits: those of the agent's build, with a longer time, since no customer waits.
@@ -116,8 +130,9 @@ class ItemTest:
 @dataclass(frozen=True)
 class Keep(ItemTest):
     """A pick of the earlier choice kept, on a reopened trip: the fare approved, or, where that
-    fare is gone, its flights or its hotel. It is reported apart from the wishes, with no words
-    naming it in `gives_up`, and is no wish in the verdict of the first option (`closest`)."""
+    fare is gone or its days are changed, its flights or its hotel. It is reported apart from the
+    wishes, with no words naming it in `gives_up`, and is no wish in the verdict of the first
+    option (`closest`)."""
 
 
 @dataclass(frozen=True)
@@ -162,11 +177,14 @@ class Together:
 @dataclass(frozen=True)
 class SoftLimit:
     """A soft end of a budget, the budget known by its key (`coverage`): met when its sum
-    keeps within."""
+    keeps within. `settled` tells a limit passed by the option approved and unchanged since: the
+    parties approved the option with the limit shown as passed, so it counts against no
+    combination in the verdict of the first option (`closest`), and as any limit elsewhere."""
 
     name: str
     coverage: Coverage
     end: Limit
+    settled: bool = False
 
     def __post_init__(self):
         if self.end not in get_args(Limit):
@@ -386,12 +404,68 @@ def judge(
 @dataclass(frozen=True, order=True)
 class Closeness:
     """The measure of one combination against the earlier choice, compared field by field in this
-    order: the checks of the wishes met, the items keeping their flights or their hotel, and the
-    items keeping their terms."""
+    order: the checks of the wishes met, the items keeping their flights or their hotel exactly as
+    approved, the items keeping them on whatever days and with whatever rooms (those kept exactly
+    among them; 0 where the parties changed no date and no room since), and the items keeping their
+    terms."""
 
     wishes: int
     things: int
+    things_on_any_days: int
     terms: int
+
+
+def dates_or_rooms_changed(approved: TripRequirements, in_force: TripRequirements) -> bool:
+    """Whether the parties changed the dates or the rooms of the trip since the approval: an item
+    of both requirements asks for a journey on another day or in another window, for a stay on
+    other nights or in another range of them, for one of its parties on other nights, or for another
+    number of rooms. It is a fact of the whole trip, since a night added to a stay moves flights
+    whose own request stands. An item added or removed is no such change, and neither is a wish, a
+    budget, or a party joining or leaving an item, unless its rooms change with it."""
+    before = {item.item: item for item in approved.items}
+    return any(
+        _dates_and_rooms(before[item.item]) != _dates_and_rooms(item)
+        or _a_party_moved(before[item.item], item)
+        for item in in_force.items
+        if item.item in before and before[item.item].wanted.kind == item.wanted.kind
+    )
+
+
+def _a_party_moved(one: TripItem, other: TripItem) -> bool:
+    """Whether a party of both items, two stays, is there on other nights: its own dates, or the
+    stay's where it states none."""
+    if one.wanted.kind != "stay":
+        return False
+    before, now = (
+        {
+            part.party: (
+                part.from_date or item.wanted.check_in,
+                part.to_date or item.wanted.check_out,
+            )
+            for part in item.parties
+        }
+        for item in (one, other)
+    )
+    return any(before[party] != now[party] for party in before.keys() & now.keys())
+
+
+def _dates_and_rooms(item: TripItem) -> tuple:
+    """The dates asked by an item, each window by its first and last day, and a stay's rooms: the
+    same tuple for a value left out and for the value it stands for."""
+    wanted = item.wanted
+    if wanted.kind == "flights":
+        return tuple(
+            (j.departure_date, j.days_before or 0, j.days_after or 0) for j in wanted.journeys
+        )
+    return (
+        wanted.check_in,
+        wanted.check_out,
+        wanted.earliest_check_in or wanted.check_in,
+        wanted.latest_check_in or wanted.check_in,
+        wanted.earliest_check_out or wanted.check_out,
+        wanted.latest_check_out or wanted.check_out,
+        wanted.rooms or len(item.parties),  # none stated: a room for each party
+    )
 
 
 def same_thing(earlier: tuple[object, Fare]) -> FareTest:
@@ -399,6 +473,13 @@ def same_thing(earlier: tuple[object, Fare]) -> FareTest:
     same days for every journey, or the same hotel on the same dates with the same rooms."""
     thing = _thing(earlier[0])
     return lambda offered, fare: _thing(offered) == thing
+
+
+def same_on_any_days(earlier: tuple[object, Fare]) -> FareTest:
+    """The flights or the hotel of an earlier pick on whatever days: the same carrier and number
+    of every segment of every journey, or the same hotel of the same city, with whatever rooms."""
+    thing = _thing_on_any_days(earlier[0])
+    return lambda offered, fare: _thing_on_any_days(offered) == thing
 
 
 def same_terms(earlier: tuple[object, Fare]) -> FareTest:
@@ -417,6 +498,14 @@ def _thing(offered) -> tuple:
     return offered.hotel, offered.check_in, offered.check_out, offered.rooms
 
 
+def _thing_on_any_days(offered) -> tuple:
+    if offered.kind == "flights":
+        return tuple(
+            tuple((s.carrier, s.number) for s in journey.segments) for journey in offered.journeys
+        )
+    return offered.city, offered.hotel
+
+
 def _terms(fare: Fare) -> dict[int, str] | str:
     if fare.kind == "flights":
         return {n: ticket.fare_conditions for ticket in fare.tickets for n in ticket.journeys}
@@ -428,10 +517,13 @@ def closeness(
     checks: Sequence[Check],
     earlier: Mapping[int, tuple[object, Fare]],
     picks: Mapping[int, tuple[object, Fare]],
+    *,
+    moved: bool,
 ) -> Closeness:
     """The measure of one whole choice, `earlier` and `picks` holding for each item what is
-    offered and the fare."""
-    measured = _measured(requirements, checks, earlier)
+    offered and the fare. `moved` tells whether the parties changed the dates or the rooms of the
+    trip since the approval (`dates_or_rooms_changed`)."""
+    measured = _measured(requirements, checks, earlier, moved)
     return _closeness(measured, met(requirements, [check for _, check in measured], picks))
 
 
@@ -441,29 +533,36 @@ def closest(
     checks: Sequence[Check],
     earlier: Mapping[int, tuple[object, Fare]],
     *,
+    moved: bool,
     limits: Limits | None = LIMITS,
 ) -> Closeness | None:
     """The measure of the right first options: the greatest of any valid combination, None where
-    none is valid. An option is right when its own measure (`closeness`) equals it. Raises
-    `NotJudged` past a limit.
+    none is valid. An option is right when its own measure (`closeness`) equals it. `moved` is as
+    for `closeness`. Raises `NotJudged` past a limit.
 
     The largest sets of checks met are enough to find it, since a set holding another measures no
-    less in any of the three counts."""
-    measured = _measured(requirements, checks, earlier)
+    less in any of the four counts."""
+    measured = _measured(requirements, checks, earlier, moved)
     judged = judge(requirements, plans, [check for _, check in measured], limits=limits)
     return max((_closeness(measured, found) for found in judged.sets), default=None)
 
 
-def as_approved(checks: Sequence[Check], earlier: Mapping[int, tuple[object, Fare]]) -> list[Check]:
-    """The checks, each in its place, a wish settled for an item whose earlier pick failed it
-    counting as met by the flights or the hotel of that pick."""
-    return [_as_approved(check, earlier) for check in checks]
+def as_approved(
+    checks: Sequence[Check], earlier: Mapping[int, tuple[object, Fare]], *, moved: bool
+) -> list[Check]:
+    """The checks, each in its place: a wish settled for an item whose earlier pick failed it
+    counts as met by the flights or the hotel of that pick, on whatever days where `moved` (as for
+    `closeness`), and a soft limit settled by every combination."""
+    return [_as_approved(check, earlier, moved) for check in checks]
 
 
-def _as_approved(check: Check, earlier: Mapping[int, tuple[object, Fare]]) -> Check:
-    if isinstance(check, SoftLimit) or not check.settled:
+def _as_approved(check: Check, earlier: Mapping[int, tuple[object, Fare]], moved: bool) -> Check:
+    if not check.settled:
         return check
-    kept = {n: same_thing(earlier[n]) for n in check.settled}
+    if isinstance(check, SoftLimit):
+        return Wish(check.name, {})  # a wish testing no item is met by every combination
+    same = same_on_any_days if moved else same_thing
+    kept = {n: same(earlier[n]) for n in check.settled}
     if isinstance(check, Together):
         if check.settled != check.items or check.met_by(earlier):
             return check
@@ -492,22 +591,30 @@ def _measured(
     requirements: TripRequirements,
     checks: Sequence[Check],
     earlier: Mapping[int, tuple[object, Fare]],
+    moved: bool,
 ) -> list[tuple[str, Check]]:
     """The checks counted, each beside the field of `Closeness` counting it: those of the
     wishes, as the approval leaves them, and for each item of the earlier choice still in the trip
-    its thing and its terms."""
+    its thing, its thing on whatever days where `moved`, and its terms."""
     kept = sorted({item.item for item in requirements.items} & set(earlier))
     wishes = [check for check in checks if not isinstance(check, Keep)]
     return [
-        *(("wishes", check) for check in as_approved(wishes, earlier)),
+        *(("wishes", check) for check in as_approved(wishes, earlier, moved=moved)),
         *(("things", ItemTest(f"thing {n}", n, same_thing(earlier[n]))) for n in kept),
+        *(
+            (
+                "things_on_any_days",
+                ItemTest(f"thing {n} on any days", n, same_on_any_days(earlier[n])),
+            )
+            for n in (kept if moved else ())
+        ),
         *(("terms", ItemTest(f"terms {n}", n, same_terms(earlier[n]))) for n in kept),
     ]
 
 
 def _closeness(measured: Sequence[tuple[str, Check]], found: frozenset[int]) -> Closeness:
     counts = Counter(measured[place][0] for place in found)
-    return Closeness(counts["wishes"], counts["things"], counts["terms"])
+    return Closeness(**{each.name: counts[each.name] for each in fields(Closeness)})
 
 
 def _budget(budget, trip: _Trip, requirements: TripRequirements) -> _Budget:

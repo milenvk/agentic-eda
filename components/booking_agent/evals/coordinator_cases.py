@@ -44,12 +44,14 @@ The groups:
   `lapsed`, four in which the change comes after the offers approved lapsed and some of them
   are gone from the new plans; the hardest of these (two picks gone, an item added, after a no
   about David's flight home) is reported apart;
-- `kept`, six more trips approved and then changed, for the order in which the approved picks
+- `kept`, eight more trips approved and then changed, for the order in which the approved picks
   are kept, the flights or the hotel before their terms: a cut of the budget reached by other
   terms alone, a cut reached only by replacing a hotel, a wish against one pick while the budget
   falls, a pick no longer offered with other terms alone reaching the cut, a proposal
-  rejected for one flight, its bound in the customer's words, and a hotel approved though it
-  fails a wish, with the budget raised since and the wish not mentioned again;
+  rejected for one flight, its bound in the customer's words, a hotel approved though it
+  fails a wish, with the budget raised since and the wish not mentioned again, a night added at
+  the end, leaving three picks to be kept on other days alone, and an item added after an
+  option approved past the soft limit, with nothing said of money;
 - `across`, one trip with a wish of one party on two bookings of its own, the hours between the
   landing of its ticket and the departure of its next flight: no item shows it, so it is read
   with scope `trip` and judged on each option;
@@ -79,20 +81,24 @@ four-star hotels, a choice not put first by the wishes alone. Its total differs 
 plans, so a budget lowered below it is stated by its distance under that total (`Change.below`),
 never as an amount: the cut asked for is then the same on any plans. The amount, and the
 customer's sentence holding it, are computed in a run once the earlier choice is found
-(`Case.stated`).
+(`Case.stated`). In the same way a budget passed by the earlier choice when it was approved is
+stated by its distance under that choice's total (`Reopened.passes_by`).
 
 On those trips a check of the parties' wishes, or of the reason of a rejection, is told by its
-class from a pick kept (`Keep`): the fare approved, or, where it is gone from the plans, its
-flights or its hotel. The first option is judged on the first and then on its closeness to the
-earlier choice (`judge.closest`). A check drawn from a rejection follows the customer's words: two
-flights called too early are each replaced by one leaving later than both, and by no hour chosen
-by the reference.
+class from a pick kept (`Keep`): the fare approved, or, where it is gone from the plans or its
+days are changed, its flights or its hotel. The first option is judged on the first and then on
+its closeness to the earlier choice (`judge.closest`). A check drawn from a rejection follows the
+customer's words: two flights called too early are each replaced by one leaving later than both,
+and by no hour chosen by the reference.
 
 The parties may approve a pick failing one of their wishes. Whether the wish still speaks against
 that pick is told by fields: the wishes in force at the approval are those of the first reading,
 and a step after it (`Change`, `Rejection`) names in `raised` each of them raised again by its
 words. A wish raised by no step is settled for each item of the earlier choice (`settling`), and
-the judge excuses an option keeping the pick's flights or hotel (`judge.as_approved`).
+the judge excuses an option keeping the pick's flights or hotel, on other days too where the
+parties changed the trip's dates or rooms since (`judge.as_approved`). A soft limit passed by the
+earlier choice is settled in the same way, told by fields as well: the limit at the approval and
+the limit in force are of the same amount, and both soft. It then counts against no first option.
 """
 
 from collections.abc import Callable, Mapping, Sequence
@@ -104,7 +110,18 @@ from booking_agent.pricing import offer_ids
 from booking_agent.requirements import coverage
 from booking_agent.timeline import travel_minutes
 from booking_agent.trip import ItemAnswer, ReadWish
-from judge import Check, FareTest, ItemTest, Keep, SoftLimit, Together, Wish, same_thing
+from judge import (
+    Check,
+    FareTest,
+    ItemTest,
+    Keep,
+    SoftLimit,
+    Together,
+    Wish,
+    met,
+    same_on_any_days,
+    same_thing,
+)
 from pydantic import Field, model_validator
 from travel_agency.events.booking import (
     Budget,
@@ -217,6 +234,19 @@ def four_items() -> list[TripItem]:
         david,
         madrid.model_copy(update={"item": 3}),
         lisbon.model_copy(update={"item": 4}),
+    ]
+
+
+def a_night_longer() -> list[TripItem]:
+    """The trip's five items with a night more in Lisbon, to the 18th, and both tickets home on
+    that day."""
+    _, _, shared, madrid, _ = five_items()
+    return [
+        _flights(1, [ANNA], _journey("NYC", "MAD", 9), _journey("LIS", "NYC", 18)),
+        _flights(2, [DAVID], _journey("LON", "MAD", 10), _journey("LIS", "LON", 18)),
+        shared,
+        madrid,
+        _stay(5, "LIS", 13, 18),
     ]
 
 
@@ -432,10 +462,13 @@ def departs_later_than(place: int, *refused):
 @dataclass(frozen=True)
 class Context:
     """The input of a case's checks: the plans judged, by item, and on a reopened trip the earlier
-    choice, by item, as what was offered and the fare."""
+    choice, by item, as what was offered and the fare, the requirements at its approval, and
+    those in force at the turn judged. `context_of` fills it from a case."""
 
     plans: Mapping[int, Sequence[Alternative]]
     earlier: Mapping[int, tuple] = field(default_factory=dict)
+    approved: TripRequirements | None = None
+    in_force: TripRequirements | None = None
 
 
 @dataclass(frozen=True)
@@ -534,13 +567,24 @@ class Reopened:
     before the turn judged (a change, or a rejection of the proposal answering it); `judged` is
     the request opening the turn judged. Where `lapsed`, the turn judged comes after every
     offer of the first plans lapsed, and the plans then made lack the earlier picks of the
-    items in `gone`."""
+    items in `gone`.
+
+    Where the option is approved past the trip's soft budget, and no step changes the budget, the
+    case states the budget by its distance under the option's total (`passes_by`), so it asks the
+    same on any plans. Until the earlier choice is found, the requirements of the case and of each
+    change hold no budget; `Case.stated` computes it."""
 
     earlier: Mapping[int, Finder]
     judged: Change | Rejection
     before: tuple[Change | Rejection, ...] = ()
     lapsed: bool = False
     gone: tuple[int, ...] = ()
+    passes_by: Decimal | None = None
+
+    @property
+    def changes(self) -> list[Change]:
+        """The changes up to the turn judged, its own included, in order."""
+        return [step for step in (*self.before, self.judged) if isinstance(step, Change)]
 
 
 @dataclass(frozen=True)
@@ -563,6 +607,24 @@ class Case:
     # the plans are its own.
     plans_of: str | None = None
 
+    def __post_init__(self):
+        if self.reopened is None or self.reopened.passes_by is None:
+            return
+        changes = self.reopened.changes
+        held = [self.requirements, *(change.requirements for change in changes)]
+        if any(each.budgets for each in held) or any(each.below is not None for each in changes):
+            raise ValueError(
+                f"{self.id}: a budget stated by its distance under the option approved has its "
+                "amount computed, in no field"
+            )
+
+    @property
+    def in_force(self) -> TripRequirements:
+        """The requirements in force at the turn judged on a reopened trip: those of the last
+        change up to it, or the first ones."""
+        changes = self.reopened.changes if self.reopened is not None else []
+        return changes[-1].requirements if changes else self.requirements
+
     @property
     def runs(self) -> int:
         """The runs of the case in a full evaluation: two of a base case, three of any other."""
@@ -574,8 +636,12 @@ class Case:
         return self.plans_of or self.id
 
     def stated(self, total: Decimal) -> "Case":
-        """The case with the amount of its judged change computed from the earlier choice's
-        total, where the change states a distance under it (`Change.stated`)."""
+        """The case with the amount of its budget computed from the earlier choice's total, where
+        it states a distance under it: the budget passed by the option approved, on the case and
+        on each change (`Reopened.passes_by`), or the budget of its judged change
+        (`Change.stated`)."""
+        if self.reopened is not None and self.reopened.passes_by is not None:
+            return self._passed(total)
         judged = None if self.reopened is None else self.reopened.judged
         if not isinstance(judged, Change) or judged.below is None:
             return self
@@ -584,6 +650,40 @@ class Case:
         except ValueError as refused:
             raise ValueError(f"{self.id}: {refused}") from None
         return replace(self, reopened=replace(self.reopened, judged=change))
+
+    def _passed(self, total: Decimal) -> "Case":
+        """The case with its budget passed by the option approved, of the total given."""
+        amount = total - self.reopened.passes_by
+        if amount <= 0:
+            raise ValueError(f"{self.id}: no budget is passed by {self.reopened.passes_by}")
+
+        def on(requirements: TripRequirements) -> TripRequirements:
+            return requirements.model_copy(update={"budgets": [budget(amount)]})
+
+        def step(each: Change | Rejection) -> Change | Rejection:
+            if isinstance(each, Rejection):
+                return each
+            return replace(each, requirements=on(each.requirements))
+
+        return replace(
+            self,
+            requirements=on(self.requirements),
+            reopened=replace(
+                self.reopened,
+                before=tuple(step(each) for each in self.reopened.before),
+                judged=step(self.reopened.judged),
+                passes_by=None,
+            ),
+        )
+
+
+def context_of(
+    case: Case,
+    plans: Mapping[int, Sequence[Alternative]],
+    earlier: Mapping[int, tuple] | None = None,
+) -> Context:
+    """The input of the checks of a case, on the plans judged and the earlier choice."""
+    return Context(plans, {} if earlier is None else earlier, case.requirements, case.in_force)
 
 
 def find(alternatives: Sequence[Alternative], finder: Finder) -> tuple[int, int]:
@@ -611,6 +711,12 @@ def _keep_thing(name: str, context: Context, item: int) -> Keep:
     """The flights or the hotel of an item's earlier pick kept, at any fare: for a pick whose
     fare is gone from the plans."""
     return Keep(name, item, same_thing(context.earlier[item]))
+
+
+def _keep_moved(name: str, context: Context, item: int) -> Keep:
+    """The flights or the hotel of an item's earlier pick kept on other days, at any fare: for an
+    item with its days changed since."""
+    return Keep(name, item, same_on_any_days(context.earlier[item]))
 
 
 # --- a wish settled by the approval
@@ -650,18 +756,36 @@ def settling(
     checks: Callable[[Context], list[Check]], reference: Sequence[Reference], reopened: Reopened
 ) -> Callable[[Context], list[Check]]:
     """The checks of a reopened trip, each check of a wish standing since the approval settled for
-    its items in the earlier choice (`judge.ItemTest.settled`)."""
+    its items in the earlier choice (`judge.ItemTest.settled`), and each soft limit passed by that
+    choice and unchanged since settled too (`judge.SoftLimit.settled`)."""
     known = standing(reference, reopened)
 
-    def settled(context: Context) -> list[Check]:
-        return [
-            check
-            if isinstance(check, SoftLimit) or check.reference not in known
-            else replace(check, settled=check.items & set(context.earlier))
-            for check in checks(context)
-        ]
+    def settled(check: Check, context: Context) -> Check:
+        if isinstance(check, SoftLimit):
+            return replace(check, settled=_limit_settled(check, context))
+        if check.reference not in known:
+            return check
+        return replace(check, settled=check.items & set(context.earlier))
 
-    return settled
+    return lambda context: [settled(check, context) for check in checks(context)]
+
+
+def _limit_settled(check: SoftLimit, context: Context) -> bool:
+    """Whether a soft limit was passed by the option approved and stands unchanged: the budget of
+    its coverage had, when the option was approved, the limit now in force, of the same amount
+    and as soft. No word of a change is read."""
+    if context.approved is None or context.in_force is None:
+        raise ValueError(f"{check.name!r} is settled or not by the requirements, and none is given")
+    approved, now = (
+        next(
+            (getattr(b, check.end) for b in held.budgets if coverage(b.covers) == check.coverage),
+            None,
+        )
+        for held in (context.approved, context.in_force)
+    )
+    if approved is None or approved != now or now.firm:
+        return False
+    return not met(context.approved, [check], context.earlier)
 
 
 # --- a wish, by party
@@ -1826,7 +1950,7 @@ def _reopened_case(
     """A case of a trip approved on the wishes of `words`, nonstop flights unless said otherwise,
     and changed since; `more` holds the other fields of `Reopened`."""
     reopened = Reopened(judged=judged, **more)
-    in_force = [step for step in (*more.get("before", ()), judged) if isinstance(step, Change)]
+    changes = reopened.changes
     return Case(
         id=f"{group}-{number}",
         group=group,
@@ -1835,7 +1959,7 @@ def _reopened_case(
         words=words,
         reference=tuple(reference),
         checks=settling(
-            _by_party(checks, in_force[-1].requirements if in_force else first),
+            _by_party(checks, changes[-1].requirements if changes else first),
             reference,
             reopened,
         ),
@@ -1851,6 +1975,9 @@ def _lowered(distance: str, reason: str, **more) -> Change:
 
 
 FLIGHTS_OF_FIVE = wish(NONSTOP, 1, 2, 3, by=BOTH, strength="important")
+FLIGHTS_OF_FOUR = wish(NONSTOP, 1, 2, by=BOTH, strength="important", of=(1, 2, 3, 4))
+# The wish in force, w1, kept on the shared flight added too.
+WITH_SHARED_FLIGHT = wish(NONSTOP, 1, 2, 5, by=BOTH, strength="important", id="w1")
 AFTERNOON = "Anna's flight home from Lisbon should leave in the afternoon."
 # The list merged by a change asking for Anna's flight home in the afternoon: the wish in force,
 # w1, kept on its flights, and the wish added.
@@ -1869,12 +1996,12 @@ def _reopened() -> list[Case]:
     def case(number, group, *stated, **more):
         cases.append(_reopened_case(number, group, *stated, lapsed=group == "lapsed", **more))
 
-    flights_of_four = [wish(NONSTOP, 1, 2, by=BOTH, strength="important", of=(1, 2, 3, 4))]
+    flights_of_four = [FLIGHTS_OF_FOUR]
     flights_of_five = [FLIGHTS_OF_FIVE]
-    # The wish in force, w1, kept on the item added too.
-    placed = wish(NONSTOP, 1, 2, 5, by=BOTH, strength="important", id="w1")
     add_shared = Change(
-        added, "Please add a flight from Madrid to Lisbon on 13 May for the two of us.", (placed,)
+        added,
+        "Please add a flight from Madrid to Lisbon on 13 May for the two of us.",
+        (WITH_SHARED_FLIGHT,),
     )
     case(
         1,
@@ -2064,10 +2191,13 @@ def _reopened() -> list[Case]:
 
 
 def _kept() -> list[Case]:
-    """The group `kept`: the trip of five items approved and changed. In five cases some of its
-    picks cannot stand, for the order in which the others are kept: the flights or the hotel
-    before the terms. In the sixth one pick fails a wish known when it was approved, and every
-    pick stands. Every item's request is that of a case before it, whose plans it reads."""
+    """The group `kept`: the trip of five items approved and changed. In the first five cases some
+    of its picks cannot stand, for the order in which the others are kept: the flights or the
+    hotel before the terms. In the sixth one pick fails a wish known when it was approved, and
+    every pick stands. In the seventh a night is added: two flights and a hotel can be kept on
+    other days alone. In the eighth the shared flight is added after the other four items were
+    approved past the soft limit, and every pick stands. All but the seventh ask what a case
+    before them asks, and read its plans."""
     five, reference = trip(), [FLIGHTS_OF_FIVE]
     return [
         _reopened_case(
@@ -2170,6 +2300,46 @@ def _kept() -> list[Case]:
             words=LIGHT_SLEEPERS,
             earlier=NOT_QUIET,
             plans_of="base-3",
+        ),
+        _reopened_case(
+            7,
+            "kept",
+            "a night added at the end: the same flights home a day later, the same hotel a night "
+            "longer, and every other pick kept",
+            five,
+            reference,
+            Change(
+                trip(items=a_night_longer()),
+                "We would love one more night in Lisbon. Could we stay there until 18 May, and "
+                "both fly home that day?",
+                (in_force(FLIGHTS_OF_FIVE, 1),),
+            ),
+            lambda c: [
+                _keep_moved("Anna's same flights, home a day later", c, 1),
+                _keep_moved("David's same flights, home a day later", c, 2),
+                *_keep(c, 3, 4),
+                _keep_moved("the same hotel in Lisbon, a night longer", c, 5),
+                _nonstop_wish((1, 2, 3)),
+                _budget_check(),
+            ],
+            earlier=FIVE,
+        ),
+        _reopened_case(
+            8,
+            "kept",
+            "an item added after an option approved past the soft limit: every pick kept",
+            trip(items=four_items(), budgets=[]),
+            [FLIGHTS_OF_FOUR],
+            Change(
+                trip(items=[*four_items(), shared_flight(5)], budgets=[]),
+                "One thing is missing: the two of us still need a flight from Madrid to Lisbon on "
+                "13 May.",
+                (WITH_SHARED_FLIGHT,),
+            ),
+            lambda c: [*_keep(c, 1, 2, 3, 4), _nonstop_wish((1, 2, 5)), _budget_check()],
+            earlier=FOUR,
+            passes_by=Decimal("366.82"),
+            plans_of="reopened-1",
         ),
     ]
 

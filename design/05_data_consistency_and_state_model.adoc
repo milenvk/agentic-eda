@@ -1462,22 +1462,54 @@ fields alone, so it is code's work. Code computes it, shows it, and holds no pro
 which what the customer said yes to, the flights and the hotels, comes before their terms, and
 both come before a lower price:
 
-. it passes no soft limit, where one such combination exists;
-. it keeps the same flights or the same hotel on the most items: the same flight numbers on the
-  same days for every journey of the item, or the same hotel on the same dates with as many
-  rooms;
+. it passes no soft limit held (below), where one such combination exists;
+. it keeps the same flights or the same hotel exactly on the most items: the same flight numbers
+  on the same days for every journey of the item, or the same hotel on the same dates with as
+  many rooms;
+. where the dates or the rooms asked for changed since the approval (below), it keeps the same
+  flights or the same hotel on whatever days and with whatever rooms, on the most items: the same
+  carrier and flight number for every flight of every journey, in order, or the same hotel of the
+  same city; an exact match is one of these too;
 . it keeps the same terms on the most items, whatever flights or hotel they are on: for flights,
   the fare conditions of the ticket of each journey, so that a return ticket and two one-way
   tickets of the same conditions are on the same terms; for a stay, its rate plan;
 . it has the lowest total, then the least travel time.
 
-An item with no earlier pick counts for neither the second rule nor the third, and an earlier
-pick of an item no longer in the trip is passed over. The request shows the combination among
-those computed by code, under the name `the closest to the option approved earlier`, and says
-for each item what it keeps: the pick approved, the same flights or the same hotel on other
-terms, another pick, or that the item had no earlier pick. So a pick replaced still keeps what
-the customer chose in it, a ticket open to change or a room open to cancel, where the plans
-allow it.
+An item with no earlier pick counts for none of the rules on what is kept, and an earlier
+pick of an item no longer in the trip is passed over.
+
+*The same on other days counts only where the dates or the rooms changed.* A change of them can
+leave no fare exactly as approved, and the third rule then keeps the hotel or the flights: with a
+night added, the hotel approved comes before a cheaper one. With no such change, a flight sold out
+on its day is replaced by the other rules, since the same flight a day later would move the
+customer for no reason of the customer's. The Trip computes the condition from fields alone, for
+the whole trip, by comparing the requirements approved with those in force: at least one item held
+by both asks for other dates (the day or the window of a journey, the days or the ranges of a
+stay, the nights stated for a party held by both) or for another number of rooms, a stay stating
+none having one for each of its parties. It is read for the whole trip and not item by item, since
+a night added to a stay also moves flights with a request of their own unchanged, within their
+flexible days. An item added or removed is no such change, and neither is a wish, a budget, or a
+party joining or leaving, unless the rooms change with it. Nothing of it is stored.
+
+*A soft limit passed by the option approved, and unchanged since, is not held.* The customer said
+yes with that limit shown as passed, so it is no reason to replace a pick approved. The fact is a
+field: the `broken_limits` of the option approved, kept by the Trip in its proposal. Each entry
+stands for the limit in force of the same `covers` and the same `end`, of the same amount and
+still soft. A limit of another amount, or made firm, is a changed budget and is held, as is every
+other soft limit; a firm limit is always held. An item added to the trip does not change the
+budget. As a consequence, a limit not held restrains no replacement either: where the hotel
+approved is gone, a dearer hotel on its terms comes before a cheaper one within the limit. The
+request says beside each such limit, in the line of its budget, that the option approved passed it
+already and that it is unchanged since; it says so after a rejection too, when no closest
+combination is shown.
+
+The request shows the combination among those computed by code, under the name `the closest to the
+option approved earlier`, and says for each item what it keeps: the pick approved; the same
+flights or the same hotel on other terms; where the dates or the rooms changed since the approval,
+the same flights on other days, or the same hotel on other days or with another number of rooms,
+each on the same terms or on others; another pick; or that the item had no earlier pick. So a pick
+replaced still keeps what the customer chose in it, a ticket open to change or a room open to
+cancel, where the plans allow it.
 
 *After a rejection the closest combination is not computed.* On a revision in force holding a
 rejected option, the request shows the earlier choice and the options rejected with their
@@ -1507,10 +1539,11 @@ The alternatives of the earlier picks and of the closest combination are always 
 and the prompt asks the model to build its first option from the closest combination, where the
 request shows one, and otherwise from the option approved. The model replaces a pick only where a
 change, a wish, or a rejection speaks against it, where it is no longer offered, or where the picks
-no longer fit together, by their dates or by a limit, firm or soft, and then that pick alone, by the
-alternative answering what was said against it and otherwise the closest to it. A wish already
-broken by a pick when the customer approved it speaks against that pick only if something said
-since the approval raises it: the customer said yes to the pick with that wish shown as not met.
+no longer fit together, by their dates or by a limit, firm or soft, but for a soft limit passed by
+the option approved and unchanged since; and then that pick alone, by the alternative answering
+what was said against it and otherwise the closest to it. A wish already broken by a pick when the
+customer approved it speaks against that pick only if something said since the approval raises it:
+the customer said yes to the pick with that wish shown as not met.
 The closest combination is found without reading a word, and may have given up an approved pick
 so that the picks fit together; a pick replaced for the customer's words can make room for it
 again. So the model then looks at each such item once more, and takes the approved pick back
@@ -1643,12 +1676,14 @@ dropped at once; and a partial below a firm lowest total on several items is dro
 when no item of that budget is still to come. The nearest combination comes from a build of
 its own, which removes no fare and drops no partial for a firm limit, comparing partials in
 the same way. The closest to the earlier choice comes from builds of its own too, the first
-holding the soft limits as firm, and a second without them where the first finds nothing; they
-drop a partial only for one with the same dates at every link still open that comes first by
-the order of the closest, with no less room to every limit still open. Of two partials equal on every measure, the one with the lower places in the
-plans stays, so a tie gives the same combination on every run. The answers are tested
-against a brute-force listing of every combination on 6,000 generated trips of two to six
-items, with and without windows, with several fares an alternative and soft and firm
+holding as firm the soft limits to be held, and a second without them where the first finds
+nothing, or alone where no soft limit is to be held; they drop a partial only for one with the
+same dates at every link still open that comes first by the order of the closest, with no less
+room to every limit still open. Every measure of that order is a sum over the items, so what is
+added to both partials leaves their order as it is. Of two partials equal on every measure, the
+one with the lower places in the plans stays, so a tie gives the same combination on every run.
+The answers are tested against a brute-force listing of every combination on 6,000 generated trips
+of two to six items, with and without windows, with several fares an alternative and soft and firm
 limits, and the closest on 2,000 more, each with an option approved earlier.
 
 A computation of the answers has a limit of 200,000 partials kept by a build and of two
@@ -1762,11 +1797,12 @@ again.
 
 **What the proposing turn is sent.** `propose_request(trip)` builds the text from the
 proposing turn opened by `combine`, which holds the plans drawn on, the cause, and the catalogue:
-the parties, every budget with its ends and the firmness of each in words, and the items;
-the parties' words about their wishes, every text said, in the order said; the wishes in
-force, each under its id, with its strength, the parties asking it, and its items or the
-words "the whole option"; the list of suggestions; the combinations computed by code (four, and
-on a reopened trip a fifth, the closest to the earlier choice), already
+the parties, every budget with its ends and the firmness of each in words, and on a reopened trip
+with each soft limit passed by the option approved and unchanged since marked as such, and the
+items; the parties' words about their wishes, every text said, in the order said; the wishes in
+force, each under its id, with its strength, the parties asking it, and its items or the words
+"the whole option"; the list of suggestions; the combinations computed by code (four, and on a
+reopened trip a fifth, the closest to the earlier choice), already
 priced; and last the catalogue, the data of the decision
 (`04_implementation_design.adoc`, Prompts as Configuration). The catalogue lists, for every item, its alternatives in the
 Planner's order, each with the facts shared by its fares stated once (flights with times

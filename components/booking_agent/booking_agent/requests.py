@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import date, datetime
 from typing import TYPE_CHECKING
 
@@ -39,8 +39,10 @@ from .catalogue import CAP, Catalogue, Computed, EarlierPick, Kept, Shown, cut_w
 from .pricing import BudgetSum, choice_of, fare_code, offer_ids
 from .prompts import render
 from .requirements import (
+    LimitName,
     budget_name,
     budget_on,
+    coverage,
     items_words,
     limit_passed,
     money_words,
@@ -51,6 +53,9 @@ from .timeline import travel_minutes
 
 if TYPE_CHECKING:
     from .trip import RequirementsRevision, Trip
+
+# Said beside a soft limit, in its budget's line (`Trip.limits_passed_when_approved`).
+PASSED_WHEN_APPROVED = "already passed by the option approved, and unchanged since"
 
 
 def planning_wish(wish: Wish) -> planning.Wish:
@@ -159,7 +164,8 @@ def propose_request(trip: Trip) -> str:
     and the earlier choice, the suggestions, code's combinations already priced, and last the
     catalogue, the data of the decision.
 
-    Where the option approved earlier is shown, what the parties said is told apart by that
+    Where the option approved earlier is shown, a soft limit passed by it and unchanged since is
+    said to be so in its budget's line, and what the parties said is told apart by that
     approval: their words and the reasons of the rejections each carry a mark, and every reason
     given with a change since is shown. Elsewhere nothing is marked, and the reason of the
     change in force is shown alone."""
@@ -171,12 +177,13 @@ def propose_request(trip: Trip) -> str:
     catalogue = turn.catalogue
     alternatives = {item: plan.alternatives for item, plan in turn.plans.items()}
     approved = trip.approved_revision if catalogue.earlier else None
+    passed = trip.limits_passed_when_approved if catalogue.earlier else frozenset()
     return render(
         "propose",
         most_options=MOST_OPTIONS,
         most_suggestions=MOST_SUGGESTIONS,
         parties=_parties(requirements),
-        budgets=_block(_budget_line(budget) for budget in requirements.budgets),
+        budgets=_block(_budget_line(budget, passed) for budget in requirements.budgets),
         items="\n".join(_item_line(requirements, item) for item in requirements.items),
         text=_said(revision.said, approved),
         scoped=_block(_scoped_line(requirements, wish) for wish in revision.wishes),
@@ -213,9 +220,19 @@ def _computed_line(requirements: TripRequirements, combination: Computed) -> str
 
 
 def _kept(kept: Kept, kind: str) -> str:
-    if kept.keeps == "other terms":
-        return f"the same {'flights' if kind == 'flights' else 'hotel'} on other terms"
-    return kept.keeps
+    """What the closest combination keeps of one item's pick, in words."""
+    flown = kind == "flights"
+    same = f"the same {'flights' if flown else 'hotel'}"
+    moved = "on other days" if flown else "on other days or with another number of rooms"
+    match kept.keeps:
+        case "other terms":
+            return f"{same} on other terms"
+        case "other days or rooms":
+            return f"{same} {moved}, on the same terms"
+        case "other days or rooms, on other terms":
+            return f"{same} {moved}, on other terms"
+        case _:
+            return kept.keeps
 
 
 def _budget_sum(sums: BudgetSum) -> str:
@@ -515,15 +532,19 @@ def _item_days(requirements: TripRequirements, number: int) -> str:
     return f"item {number} from {wanted.check_in} to {wanted.check_out}"
 
 
-def _budget_line(budget: Budget) -> str:
-    """A budget with its ends and their firmness, named by what it covers."""
+def _budget_line(budget: Budget, passed: Collection[LimitName]) -> str:
+    """A budget with its ends and their firmness, named by what it covers. `passed` names the
+    soft limits passed by the option approved earlier and unchanged since."""
     ends = []
     for end, word in (("at_most", "highest"), ("at_least", "lowest")):
         limit = getattr(budget, end)
         if limit is not None:
             firmness = "firm" if limit.firm else "soft"
             amount = money_words(limit.amount.amount, limit.amount.currency)
-            ends.append(f"a {firmness} {word} total of {amount}")
+            said = f"a {firmness} {word} total of {amount}"
+            if (coverage(budget.covers), end) in passed:
+                said += f" ({PASSED_WHEN_APPROVED})"
+            ends.append(said)
     return f"the budget on {budget_name(budget.covers)}: {' and '.join(ends)}"
 
 

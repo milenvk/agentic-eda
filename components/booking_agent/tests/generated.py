@@ -10,8 +10,8 @@ import random
 from datetime import date, timedelta
 
 from booking_agent.timeline import Ambiguous, links, links_of, planned_days, window
-from conftest import J, P, budget, flights, flown, limit, stay, stayed, trip
-from travel_agency.events.booking import Pick
+from conftest import J, P, budget, flights, flown, limit, stay, stayed, trip, usd
+from travel_agency.events.booking import BrokenLimit, Pick
 
 START = date(2027, 3, 10)
 DAY = timedelta(days=1)
@@ -286,8 +286,8 @@ def _other_terms(rng: random.Random, fare):
 
 def earlier_of(rng: random.Random, plans: dict) -> list[Pick]:
     """The picks of an option approved earlier: for most items a fare of the plan, at times on
-    terms or with an offer of its own, for some items none, and at times a pick of an item no
-    longer in the trip."""
+    terms or with an offer of its own, at times on other days or with other rooms, for some items
+    none, and at times a pick of an item no longer in the trip."""
     picks = []
     for item, alternatives in plans.items():
         if not alternatives or rng.random() < 0.15:
@@ -295,6 +295,8 @@ def earlier_of(rng: random.Random, plans: dict) -> list[Pick]:
         alternative = rng.choice(alternatives)
         if rng.random() < 0.2:
             alternative = _varied(rng, alternative)
+        if rng.random() < 0.4:
+            alternative = _moved(rng, alternative)
         fare = rng.choice(alternative.fares)
         picks.append(Pick(item=item, offered=alternative.offered, fare=fare))
     if picks and rng.random() < 0.2:
@@ -302,9 +304,54 @@ def earlier_of(rng: random.Random, plans: dict) -> list[Pick]:
     return picks
 
 
+def _moved(rng: random.Random, alternative):
+    """The same flights with one journey or more on other days, or the same hotel for a night
+    more or with a room more."""
+    offered = alternative.offered
+    if offered.kind == "stay":
+        longer = {"check_out": offered.check_out + DAY}
+        changed = rng.choice([longer, {"rooms": offered.rooms + 1}])
+    else:
+        moving = _some(rng, [journey.journey for journey in offered.journeys])
+        changed = {
+            "journeys": [
+                _a_day_later(journey) if journey.journey in moving else journey
+                for journey in offered.journeys
+            ]
+        }
+    return alternative.model_copy(update={"offered": offered.model_copy(update=changed)})
+
+
+def _a_day_later(journey):
+    segments = [
+        s.model_copy(update={"departs": s.departs + DAY, "arrives": s.arrives + DAY})
+        for s in journey.segments
+    ]
+    return journey.model_copy(update={"segments": segments})
+
+
+def passed_of(rng: random.Random, requirements) -> list[BrokenLimit]:
+    """The soft limits passed by an option approved earlier, as it states them: about half of the
+    limits in force, some firm by now and some of another amount by now, and at times a limit no
+    longer in force."""
+    passed = []
+    for each in requirements.budgets:
+        for end in ("at_most", "at_least"):
+            now = getattr(each, end)
+            if now is None or rng.random() < 0.4:
+                continue
+            amount = now.amount.amount + (rng.choice([-10, 10]) if rng.random() < 0.2 else 0)
+            passed.append(BrokenLimit(covers=each.covers, end=end, limit=usd(amount), by=usd(5)))
+    if rng.random() < 0.1:
+        gone = budget([99], at_most=limit(1)).covers
+        passed.append(BrokenLimit(covers=gone, end="at_most", limit=usd(1), by=usd(5)))
+    return passed
+
+
 def approved_case(seed: int, windows: bool):
-    """The requirements, the plans and the earlier picks of one generated trip."""
+    """The requirements, the plans, the earlier picks and the limits passed by the option
+    approved, of one generated trip."""
     requirements, plans = case(seed, windows)
     rng = random.Random(f"{seed} {windows}")
     plans = varied(rng, plans)
-    return requirements, plans, earlier_of(rng, plans)
+    return requirements, plans, earlier_of(rng, plans), passed_of(rng, requirements)

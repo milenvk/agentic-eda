@@ -26,7 +26,12 @@ from booking_agent.combinations import (
     build_order,
     nearest,
 )
-from booking_agent.requirements import suggestions
+from booking_agent.requirements import (
+    coverage,
+    dates_or_rooms_changed,
+    passed_and_unchanged,
+    suggestions,
+)
 from booking_agent.timeline import links, planned_days
 from conftest import (
     ANNA,
@@ -41,8 +46,9 @@ from conftest import (
     stay,
     stayed,
     trip,
+    usd,
 )
-from travel_agency.events.booking import Pick
+from travel_agency.events.booking import BrokenLimit, Pick
 
 
 def picks(found) -> tuple:
@@ -372,13 +378,17 @@ def test_the_answers_equal_a_brute_force_listing_on_generated_trips(seeds, recor
 # --- the combination closest to the option approved earlier
 
 
-def flying(numbers: str, *fares: tuple, days=(10, 14)):
+def flying(numbers: str, *fares: tuple, days=(10, 14), carrier: str = "WW"):
     """Flights by their numbers, one a journey ("401 402"), each fare its total and its tickets,
     each ticket its journeys and its conditions."""
     found = flown([d(day) for day in days], [total for total, *_ in fares])
     journeys = [
         journey.model_copy(
-            update={"segments": [journey.segments[0].model_copy(update={"number": n})]}
+            update={
+                "segments": [
+                    journey.segments[0].model_copy(update={"number": n, "carrier": carrier})
+                ]
+            }
         )
         for journey, n in zip(found.offered.journeys, numbers.split(), strict=True)
     ]
@@ -427,12 +437,22 @@ APPROVED_PLANS = {
     ],
 }
 APPROVED = approved(APPROVED_PLANS, (1, 0, 0), (2, 0, 0))
+WHEN_APPROVED = trip(*ROUND)  # the requirements approved
 
 
-def closest_of(requirements, plans=APPROVED_PLANS, earlier=APPROVED):
-    """The closest combination's picks, equal to those found by the listing."""
-    found = answer(requirements, plans, earlier=earlier).closest
-    assert brute_force.same(found, brute_force.answers(requirements, plans, earlier).closest)
+def closest_of(
+    requirements, plans=APPROVED_PLANS, earlier=APPROVED, passed=(), before=WHEN_APPROVED
+):
+    """The closest combination's picks, equal to those found by the listing. `passed` holds the
+    limits passed by the option approved, as it states them, and `before` the requirements
+    approved."""
+    not_held = passed_and_unchanged(requirements, passed)
+    on_any_days = dates_or_rooms_changed(before, requirements)
+    found = answer(
+        requirements, plans, earlier=earlier, on_any_days=on_any_days, not_held=not_held
+    ).closest
+    listed = brute_force.answers(requirements, plans, earlier, passed, on_any_days)
+    assert brute_force.same(found, listed.closest)
     return None if found is None else picks(found)
 
 
@@ -529,19 +549,243 @@ def test_an_item_with_no_earlier_pick_and_a_pick_of_no_item_count_for_nothing():
     assert closest_of(requirements, plans, [*APPROVED, gone]) == ((1, 0, 0), (2, 0, 0), (3, 0, 1))
 
 
+# The trip a night longer, or with a room more: the flights and the hotel approved are there on
+# other days or with other rooms alone, and dearer than the others on the terms approved.
+LONGER = (flights(1, [P(ANNA)], J(10), J(15)), stay(2, [P(ANNA)], 10, 15))
+CHEAPER_FLIGHTS = flying("501 502", (100, *RETURN), days=(10, 15))
+
+
+def test_a_night_added_keeps_the_hotel_approved_before_a_lower_total():
+    plans = {
+        1: [flying("401 402", (300, *RETURN), days=(10, 15))],
+        2: [
+            staying("Chiado", (900, "FLEXIBLE"), days=(10, 15)),
+            staying("Alfama", (1000, "FLEXIBLE"), days=(10, 15)),
+        ],
+    }
+    assert closest_of(trip(*LONGER), plans) == ((1, 0, 0), (2, 1, 0))
+
+
+def test_a_room_added_alone_keeps_the_hotel_approved_before_a_lower_total():
+    plans = {
+        1: APPROVED_PLANS[1],
+        2: [
+            staying("Chiado", (480, "FLEXIBLE"), rooms=2),
+            staying("Alfama", (800, "FLEXIBLE"), rooms=2),
+        ],
+    }
+    two_rooms = trip(ROUND[0], stay(2, [P(ANNA)], 10, 14, rooms=2))
+    assert closest_of(two_rooms, plans) == ((1, 0, 0), (2, 1, 0))
+
+
+def test_one_journey_of_two_moved_to_another_day_keeps_the_flights_approved():
+    plans = {1: [CHEAPER_FLIGHTS, flying("401 402", (400, *RETURN), days=(10, 15))]}
+    earlier = approved(APPROVED_PLANS, (1, 0, 0))
+    assert closest_of(trip(LONGER[0]), plans, earlier) == ((1, 1, 0),)
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        flying("401 402", (400, *RETURN), days=(10, 15), carrier="XX"),
+        flying("402 401", (400, *RETURN), days=(10, 15)),
+        flying("401 403", (400, *RETURN), days=(10, 15)),
+    ],
+    ids=["the numbers of another carrier", "the numbers in another order", "one number alone"],
+)
+def test_a_flight_of_another_carrier_or_number_is_another_flight_on_other_days_too(other):
+    earlier = approved(APPROVED_PLANS, (1, 0, 0))
+    assert closest_of(trip(LONGER[0]), {1: [other, CHEAPER_FLIGHTS]}, earlier) == ((1, 1, 0),)
+
+
+def test_the_pick_approved_exactly_comes_before_the_same_on_other_days():
+    """Dearer and on other terms, the flights on the days approved come first."""
+    either_day = trip(flights(1, [P(ANNA)], J(10), J(14, 0, 1)))
+    moved = flying("401 402", (200, *RETURN), days=(10, 15))
+    plans = {1: [moved, flying("401 402", (500, *SAVER))]}
+    earlier = approved(APPROVED_PLANS, (1, 0, 0))
+    assert closest_of(either_day, plans, earlier) == ((1, 1, 0),)
+
+
+def test_the_hotel_approved_on_other_days_comes_before_the_same_terms():
+    plans = {
+        2: [
+            staying("Chiado", (500, "FLEXIBLE"), days=(10, 15)),
+            staying("Alfama", (700, "SAVER"), days=(10, 15)),
+        ]
+    }
+    earlier = approved(APPROVED_PLANS, (2, 0, 0))
+    assert closest_of(trip(LONGER[1]), plans, earlier) == ((2, 1, 0),)
+
+
+def test_no_soft_limit_passed_comes_before_the_hotel_approved_on_other_days():
+    plans = {
+        2: [
+            staying("Chiado", (500, "FLEXIBLE"), days=(10, 15)),
+            staying("Alfama", (700, "FLEXIBLE"), days=(10, 15)),
+        ]
+    }
+    earlier = approved(APPROVED_PLANS, (2, 0, 0))
+    liking = trip(LONGER[1], budgets=[budget(at_most=limit(600, firm=False))])
+    assert closest_of(liking, plans, earlier) == ((2, 0, 0),)
+
+
+# A flight on the 10th or a day later, approved on the 10th and sold out there since: it is left on
+# the 11th alone, dearer and on other terms than another flight on the 10th.
+ONE_WAY, ONE_WAY_SAVER = [([1], "refundable")], [([1], "no refund")]
+EITHER_DAY = flights(1, [P(ANNA)], J(10, 0, 1))
+SOLD_OUT = {
+    1: [
+        flying("501", (250, *ONE_WAY), days=(10,)),
+        flying("401", (320, *ONE_WAY_SAVER), days=(11,)),
+    ]
+}
+ON_THE_TENTH = approved({1: [flying("401", (300, *ONE_WAY), days=(10,))]}, (1, 0, 0))
+
+
+def test_a_flight_sold_out_on_its_day_is_not_kept_a_day_later_where_no_date_changed():
+    asked = trip(EITHER_DAY)
+    assert closest_of(asked, SOLD_OUT, ON_THE_TENTH, before=asked) == ((1, 0, 0),)
+
+
+def test_a_flight_sold_out_on_its_day_is_kept_a_day_later_where_a_date_changed():
+    a_day_later = trip(flights(1, [P(ANNA)], J(11, 1)))  # the same days open, another asked for
+    found = closest_of(a_day_later, SOLD_OUT, ON_THE_TENTH, before=trip(EITHER_DAY))
+    assert found == ((1, 1, 0),)
+
+
+def test_a_night_added_to_a_stay_keeps_the_flights_of_an_item_asked_for_as_before():
+    """The flights' own request, home on the 14th or a day later, is the one approved."""
+    flexible = flights(1, [P(ANNA)], J(10), J(14, 0, 1))
+    before, longer = trip(flexible, ROUND[1]), trip(flexible, LONGER[1])
+    plans = {
+        1: [CHEAPER_FLIGHTS, flying("401 402", (400, *SAVER), days=(10, 15))],
+        2: [staying("Alfama", (500, "FLEXIBLE"), days=(10, 15))],
+    }
+    assert closest_of(longer, plans, before=before) == ((1, 1, 0), (2, 0, 0))
+
+
+def test_a_party_moving_its_own_first_night_keeps_the_hotel_approved():
+    """Anna is alone in the stay, so it checks in on her first night: the 11th, the stay's own
+    dates left as they were."""
+    later = trip(stay(2, [P(ANNA, 11)], 10, 14))
+    plans = {
+        2: [
+            staying("Chiado", (300, "FLEXIBLE"), days=(11, 14)),
+            staying("Alfama", (400, "FLEXIBLE"), days=(11, 14)),
+        ]
+    }
+    earlier = approved(APPROVED_PLANS, (2, 0, 0))
+    assert closest_of(later, plans, earlier, before=trip(ROUND[1])) == ((2, 1, 0),)
+
+
+def test_an_item_added_alone_keeps_no_flight_on_another_day():
+    added = trip(EITHER_DAY, stay(3, [P(DAVID)], 20, 22))
+    plans = {**SOLD_OUT, 3: [staying("Baixa", (90, "FLEXIBLE"), days=(20, 22))]}
+    found = closest_of(added, plans, ON_THE_TENTH, before=trip(EITHER_DAY))
+    assert found == ((1, 0, 0), (3, 0, 0))
+
+
+def broken(amount, covers="everything", end: str = "at_most") -> BrokenLimit:
+    """A soft limit passed by the option approved, as that option states it."""
+    on = budget(covers, at_most=limit(amount)).covers
+    return BrokenLimit(covers=on, end=end, limit=usd(amount), by=usd(1))
+
+
+# The option approved, 700 in all, passed a liking of 600 for the whole trip.
+LIKING = budget(at_most=limit(600, firm=False))
+AS_APPROVED = ((1, 0, 0), (2, 0, 0))
+
+
+def test_a_soft_limit_passed_at_the_approval_and_unchanged_is_not_held():
+    asked = trip(*ROUND, budgets=[LIKING])
+    assert closest_of(asked, passed=[broken(600)]) == AS_APPROVED
+    assert closest_of(asked) != AS_APPROVED
+    lowest = trip(*ROUND, budgets=[budget(at_least=limit(730, firm=False))])
+    plans = {**APPROVED_PLANS, 2: [*APPROVED_PLANS[2], staying("Baixa", (500, "FLEXIBLE"))]}
+    assert closest_of(lowest, plans, passed=[broken(730, end="at_least")]) == AS_APPROVED
+    assert closest_of(lowest, plans) == ((1, 0, 0), (2, 2, 0))
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [limit(550, firm=False), limit(650, firm=False), limit(600, firm=True)],
+    ids=["lowered", "raised", "made firm"],
+)
+def test_a_limit_changed_since_the_approval_is_held(changed):
+    found = closest_of(trip(*ROUND, budgets=[budget(at_most=changed)]), passed=[broken(600)])
+    assert found == closest_of(trip(*ROUND, budgets=[budget(at_most=changed)])) != AS_APPROVED
+
+
+def test_a_firm_limit_is_held_though_it_is_named_among_the_limits_not_held():
+    asked = trip(*ROUND, budgets=[budget(at_most=limit(600))])
+    named = {(coverage(asked.budgets[0].covers), "at_most")}
+    found = answer(asked, APPROVED_PLANS, earlier=APPROVED, not_held=named).closest
+    assert found.past == 0 and found.total <= 600
+
+
+def test_of_two_soft_limits_the_one_not_passed_at_the_approval_is_held():
+    """A liking of 350 on the stays came since: the hotel approved is taken at its other rate, and
+    630 in all passes the liking of 600 as the option approved did."""
+    hotel = budget("stay", at_most=limit(350, firm=False))
+    asked = trip(*ROUND, budgets=[LIKING, hotel])
+    assert closest_of(asked, passed=[broken(600)]) == ((1, 0, 0), (2, 0, 1))
+    assert closest_of(asked) == ((1, 0, 1), (2, 0, 1))
+    assert closest_of(asked, passed=[broken(600), broken(350, "stay")]) == AS_APPROVED
+
+
+def test_an_item_added_does_not_change_the_budget():
+    asked = trip(*ROUND, stay(3, [P(DAVID)], 20, 22), budgets=[LIKING])
+    added = staying("Baixa", (90, "FLEXIBLE"), (80, "SAVER"), days=(20, 22))
+    plans = {**APPROVED_PLANS, 3: [added]}
+    assert closest_of(asked, plans, passed=[broken(600)]) == (*AS_APPROVED, (3, 0, 1))
+
+
+def test_no_build_is_made_twice_where_no_soft_limit_is_left_to_hold(monkeypatch):
+    made = []
+    build = combinations._Trip.build
+
+    def counted(self, deadline, *, closest=False, **asked):
+        made.append(closest)
+        return build(self, deadline, closest=closest, **asked)
+
+    monkeypatch.setattr(combinations._Trip, "build", counted)
+    out_of_reach = trip(*ROUND, budgets=[budget(at_most=limit(10, firm=False))])
+    for passed, builds in (([], 2), ([broken(10)], 1)):
+        made.clear()
+        not_held = passed_and_unchanged(out_of_reach, passed)
+        answer(out_of_reach, APPROVED_PLANS, earlier=APPROVED, not_held=not_held)
+        assert made.count(True) == builds
+
+
 @pytest.mark.parametrize("seeds", [range(500), range(500, 1000)])
 def test_the_closest_combination_equals_a_brute_force_listing_on_generated_trips(seeds):
     """1,000 seeds with windows and 1,000 without: 2,000 trips in all, of flights, hotels and terms
-    alike at times. The other answers stay as they are without the earlier picks."""
+    alike at times, on the days approved and on others, and of soft limits passed at the approval,
+    each with dates or rooms changed since the approval and with none. The other answers stay as
+    they are without the earlier picks."""
     seen: Counter = Counter()
     wrong: list = []
     for seed in seeds:
         for windows in (False, True):
-            requirements, plans, earlier = generated.approved_case(seed, windows)
-            found = answer(requirements, plans, earlier=earlier, limits=None)
-            listed = brute_force.answers(requirements, plans, earlier)
-            if not brute_force.same(found.closest, listed.closest):
-                wrong.append((seed, windows, "closest"))
+            requirements, plans, earlier, passed = generated.approved_case(seed, windows)
+            not_held = passed_and_unchanged(requirements, passed)
+            every = brute_force.listing(requirements, plans)
+            expected = {}
+            for on_any_days in (False, True):
+                found = answer(
+                    requirements,
+                    plans,
+                    earlier=earlier,
+                    on_any_days=on_any_days,
+                    not_held=not_held,
+                    limits=None,
+                )
+                expected[on_any_days] = brute_force.closest(
+                    requirements, plans, earlier, every, passed, on_any_days
+                )
+                if not brute_force.same(found.closest, expected[on_any_days]):
+                    wrong.append((seed, windows, on_any_days, "closest"))
             if replace(found, closest=None) != answer(requirements, plans, limits=None):
                 wrong.append((seed, windows, "another answer"))
             seen["found"] += found.closest is not None
@@ -552,11 +796,24 @@ def test_the_closest_combination_equals_a_brute_force_listing_on_generated_trips
                 for end in (b.at_most, b.at_least)
             )
             seen["beside a soft limit"] += soft and found.closest is not None
+            if expected[True] is None:
+                continue
+            seen["decided by the change of dates or rooms"] += expected[True] != expected[False]
+            for kind in brute_force.moved(plans, earlier, expected[True]):
+                seen[f"{kind} kept on other days or with other rooms"] += 1
+            every_limit_held = brute_force.closest(
+                requirements, plans, earlier, every, on_any_days=True
+            )
+            seen["decided by a limit not held"] += every_limit_held != expected[True]
     print(f"\n{dict(sorted(seen.items()))}")
     assert wrong == []
     # each case is generated often enough to be tested (of 1,000 trips)
     assert seen["found"] >= 500 and seen["not the cheapest"] >= 400
     assert seen["beside a soft limit"] >= 200
+    for kind in ("flights", "stay"):
+        assert seen[f"{kind} kept on other days or with other rooms"] >= 100
+    assert seen["decided by a limit not held"] >= 30
+    assert seen["decided by the change of dates or rooms"] >= 100
 
 
 def _soft(requirements):
@@ -693,7 +950,7 @@ def test_the_closest_combination_of_thirteen_items_is_found_within_the_same_seco
     fastest = answer(requirements, plans).fastest
     earlier = approved(plans, *picks(fastest))
     started = time.perf_counter()
-    found = answer(requirements, plans, earlier=earlier)
+    found = answer(requirements, plans, earlier=earlier, on_any_days=True)
     seconds = time.perf_counter() - started
     print(f"\nthirteen items with an option approved earlier, window {window}: {seconds:.3f} s")
     assert found.closest is not None and seconds < 1.0

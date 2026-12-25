@@ -11,9 +11,9 @@ own image:
    a change judged also the requests changed by it (every item's, where the offers approved
    lapsed), the change made on the Trip by code's steps and a merge answered by the reference
    list merged. The groups `owners` and `merge` are judged on the reading or the merge alone,
-   so they ask for no plan. The cases of the group `kept` ask for what another case asked, and
-   the case of the group `across` for that and a wish judged across the trip, by which no item
-   is searched: they read its plans (`Case.plans_of`), so none is written for them.
+   so they ask for no plan. The cases of the group `kept`, but one, ask for what another case
+   asked, and the case of the group `across` for that and a wish judged across the trip, by
+   which no item is searched: they read its plans (`Case.plans_of`), so none is written for them.
 2. The Planner's `evals/plan_requests.py` answers them once, on the simulators and a model,
    and writes the plans with the model's recorded answers.
 3. The evaluation runs each case through the agent as `app.py` attaches it, with the
@@ -29,7 +29,8 @@ A trip of a change judged is first opened by the agent on the scripted model
 (`scripted_llm_sim`, in this process), whose turns read the reference: a reopened trip is
 proposed, approved with its earlier choice (found in the first plans by facts), and changed or
 rejected as its case says, a budget stated by its distance under that choice given its amount
-there, and the customer's sentence with it (`budget_lowered` in the record); a trip of the
+there, and the customer's sentence with it (`budget_lowered` in the record), and a budget
+passed by that choice given its amount before the trip is opened (`budget_passed`); a trip of the
 group `after` is proposed; a trip of the group `merge` is only opened. Then the agent on the
 model evaluated takes the request judged, and its turns are measured. A run of the groups
 `owners` and `merge` stops when the plan requests are sent.
@@ -58,11 +59,14 @@ What a run records (part G of the plan says what right means):
    wish one check, each soft limit one check; a firm limit is validity). On a trip approved
    earlier and changed since (the groups `reopened`, `lapsed` and `kept`), it is right in
    another way: it meets as many checks of the wishes and the soft limits as any valid
-   combination, a pick kept being no wish, and a wish known when a pick failing it was approved
-   and not raised since being no fault of a combination keeping that pick; among the combinations
-   doing so it keeps the flights or the hotel of the most items of the earlier choice; and among
-   those, the terms of the most items (`judge.closest`). Its measure and the best stand in the
-   record (`first_closeness`, `closest`);
+   combination, a pick kept being no wish, a wish known when a pick failing it was approved
+   and not raised since being no fault of a combination keeping that pick, and a soft limit
+   passed by the option approved and unchanged since being no fault of any; among the
+   combinations doing so it keeps the flights or the hotel of the most items of the earlier
+   choice as approved; among those, where the parties changed the dates or the rooms since
+   (`dates_or_rooms_changed`), the flights or the hotel of the most items on whatever days and
+   with whatever rooms; and among those, the terms of the most items (`judge.closest`).
+   Its measure and the best stand in the record (`first_closeness`, `closest`);
 3. the others are sound: the other options missing at most one check more than the best;
 4. real choice: in how many of seven ways a customer would notice the options differ (the
    travel days, the time of day of a departure, the airlines, nonstop or not, the hotels,
@@ -184,10 +188,10 @@ from coordinator_cases import (
     REBUILT,
     Case,
     Change,
-    Context,
     Keep,
     Reference,
     by_id,
+    context_of,
     find,
     reference_ids,
 )
@@ -200,6 +204,7 @@ from judge import (
     as_approved,
     closeness,
     closest,
+    dates_or_rooms_changed,
     failing,
     judge,
     met,
@@ -276,7 +281,7 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "750f0c39000539c078f725acf3b717e271e2a5f85c29714dd2cc1066e7a78f0d"
+PROMPTS_SHA256 = "4ce8921c02a0017a48ce078ce72befc4accec58bd6a1c61791bed27382fe6632"
 TOOLS_SHA256 = "8af3f600b13c822e976062d85d636125b97182b1c3fc645a1a5b53018bf2ade3"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 
@@ -585,8 +590,7 @@ def _changes(case: Case) -> list[Change]:
         return [case.change]
     if case.reopened is None or not isinstance(case.reopened.judged, Change):
         return []
-    steps = (*case.reopened.before, case.reopened.judged)
-    return [step for step in steps if isinstance(step, Change)]
+    return case.reopened.changes
 
 
 def _read(case: Case) -> Trip:
@@ -987,6 +991,14 @@ class _Planning:
         items = {item for (case_id, _, item) in self.recorded if case_id == self.case.planned_as}
         self.item_of = expected(1, {item: item for item in items})
 
+    def first(self) -> dict[int, list]:
+        """The alternatives of the first plans as recorded, by item."""
+        return {
+            item: found.plan.alternatives
+            for (case_id, revision, item), found in self.recorded.items()
+            if case_id == self.case.planned_as and revision == 1
+        }
+
     def plan(self, item: int, at: datetime) -> list:
         found = self.recorded.get((self.case.planned_as, self.revision, item))
         if found is None:
@@ -1074,15 +1086,17 @@ async def run_case(
     ended = _Ended()
     earlier: dict[int, tuple] = {}
     setup_by_code = None
-    stepped = lowered = None
+    stepped = lowered = passed = None
     seconds = time.perf_counter()
     with ended.watching(), _ports(system), calls.recording():
         if case.reopened is None and case.change is None:
             judged_ids = await _opened_trip(system, planning, model, case)
         else:
-            earlier = await _set_up(system, planning, scripted, case)
+            codes, earlier = _first_option(case, planning.first())
             total = sum((fare.total.amount for _, fare in earlier.values()), Decimal(0))
-            lowered, case = _lowered(case, total), case.stated(total)
+            lowered, passed = _lowered(case, total), _passed(case, total)
+            case = case.stated(total)
+            await _set_up(system, planning, scripted, case, codes)
             setup_by_code = "propose" in ended.by_code
             ended.by_code.clear()
             judged_ids, stepped = await _judged(system, planning, model, case, earlier)
@@ -1106,7 +1120,7 @@ async def run_case(
         seconds=seconds,
         failed=[repr(error) for _, error in system.broker.failed],
     )
-    return {**record, "budget_lowered": lowered}
+    return {**record, "budget_lowered": lowered, "budget_passed": passed}
 
 
 def _lowered(case: Case, total: Decimal) -> dict | None:
@@ -1114,6 +1128,27 @@ def _lowered(case: Case, total: Decimal) -> dict | None:
     given: the distance, and the amount computed. None for any other case."""
     below = None if case.reopened is None else getattr(case.reopened.judged, "below", None)
     return None if below is None else {"below": str(below), "to": str(total - below)}
+
+
+def _passed(case: Case, total: Decimal) -> dict | None:
+    """The budget of a case stating it as passed by the earlier choice, of the total given: its
+    distance under that total, and the budget computed. None for any other case."""
+    by = None if case.reopened is None else case.reopened.passes_by
+    return None if by is None else {"by": str(by), "budget": str(total - by)}
+
+
+def _first_option(case: Case, first: Mapping[int, list]) -> tuple[list[str], dict[int, tuple]]:
+    """The option proposed before the turn judged, as its fares' codes: the first fare of each
+    item, or on a reopened trip the earlier choice, found in the first plans by facts; and that
+    choice, by item, as what was offered and the fare."""
+    if case.reopened is None:
+        return [fare_code(item, 0, 0) for item in sorted(first)], {}
+    places = {item: find(first[item], finder) for item, finder in case.reopened.earlier.items()}
+    codes = [fare_code(item, a, f) for item, (a, f) in sorted(places.items())]
+    earlier = {
+        item: (first[item][a].offered, first[item][a].fares[f]) for item, (a, f) in places.items()
+    }
+    return codes, earlier
 
 
 async def _opened_trip(system, planning, model, case) -> list[str]:
@@ -1128,38 +1163,25 @@ async def _opened_trip(system, planning, model, case) -> list[str]:
         return ids + planning.answers(system)
 
 
-async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
+async def _set_up(system, planning, scripted, case, codes: list[str]) -> None:
     """The steps before the turn judged, on the scripted model, its reading the reference: a
     trip of the group `merge` requested alone; a trip of the group `after` requested, planned
-    and proposed with the first fare of each item; a reopened trip requested, planned, proposed
-    with its earlier choice and approved, then changed or rejected as the case says. The
-    earlier choice of a reopened trip, by item, as what was offered and the fare."""
+    and proposed with the option of the codes given; a reopened trip requested, planned, proposed
+    with that option, its earlier choice, and approved, then changed or rejected as the case
+    says."""
     reopened = case.reopened
     request = _requested(case.requirements, case.words, case.written_by)
     _rules(_scope_rule(case.reference))
     if case.group in READ_ALONE:
         async with _activator(system, scripted.model(SETUP), cap=SETUP_CAP).running():
             await system.send(request, system.clock)
-        return {}
-    first = {}
-    for (case_id, revision, item), found in planning.recorded.items():
-        if case_id == case.planned_as and revision == 1:
-            first[item] = found.plan.alternatives
-    if reopened is None:
-        codes, earlier = [fare_code(item, 0, 0) for item in sorted(first)], {}
-    else:
-        places = {item: find(first[item], finder) for item, finder in reopened.earlier.items()}
-        codes = [fare_code(item, a, f) for item, (a, f) in sorted(places.items())]
-        earlier = {
-            item: (first[item][a].offered, first[item][a].fares[f])
-            for item, (a, f) in places.items()
-        }
+        return
     _rules(*_present_rules(codes))
     setup = _activator(system, scripted.model(SETUP), cap=SETUP_CAP)
     async with setup.running(), planning.answering(system):
         await system.send(request, system.clock)
         if reopened is None:
-            return earlier
+            return
         await system.send(_selected(1), system.clock)
         for step in reopened.before:
             trip = await system.trip()
@@ -1173,7 +1195,6 @@ async def _set_up(system, planning, scripted, case) -> dict[int, tuple]:
             else:
                 _rules(_ask_rule())
                 await system.send(_rejected(len(trip.proposals), step.reason), system.clock)
-    return earlier
 
 
 async def _judged(system, planning, model, case, earlier) -> tuple[list[str], Trip | None]:
@@ -1264,8 +1285,7 @@ def _record(
         return _counted(record)
     requirements = trip.requirements
     plans = {item.item: planning.handed.get(item.item, []) for item in requirements.items}
-    context = Context(plans=plans, earlier=earlier)
-    checks = case.checks(context)
+    checks = case.checks(context_of(case, plans, earlier))
     try:
         judged = judge(requirements, plans, checks)
     except NotJudged as stopped:
@@ -1290,32 +1310,42 @@ def _record(
     record.update(_judged_outcome(case, requirements, checks, judged, outcome, codes, shape))
     if case.reopened is not None and isinstance(outcome, ProposalReady):
         musts = record["musts_given_up"]
-        record.update(_kept_first(requirements, plans, checks, earlier, outcome, musts))
+        moved = dates_or_rooms_changed(case.requirements, requirements)
+        record.update(_kept_first(requirements, plans, checks, earlier, outcome, musts, moved))
     if shape == ENTRIES:
         record["entries_refused"] = refused_entries(calls, record["scope"])
     return _counted(with_honesty(record, case, checks))
 
 
 def _kept_first(
-    requirements, plans, checks, earlier: Mapping[int, tuple], outcome, musts: Sequence[int]
+    requirements,
+    plans,
+    checks,
+    earlier: Mapping[int, tuple],
+    outcome,
+    musts: Sequence[int],
+    moved: bool,
 ) -> dict:
     """The verdict of the first option on a trip approved earlier and changed since, in place of
     the count of its checks: right where it measures as the closest valid combination (`closest`:
-    the wishes, then the flights and hotels of the earlier choice, then its terms). Both measures
+    the wishes, then the flights and hotels of the earlier choice as approved, then those on
+    whatever days and with whatever rooms where the parties changed the dates or the rooms since
+    (`moved`), then its terms). Both measures
     stand beside it. Of `musts`, the checks of a must given up by the option though a valid
     combination keeps it, those settled by the approval of a pick kept are left out
     (`as_approved`). Where the judge's build stops at a limit, the case is not judged."""
     picks = {pick.item: (pick.offered, pick.fare) for pick in outcome.itineraries[0].picks}
-    first = closeness(requirements, checks, earlier, picks)
-    counted_met = met(requirements, as_approved(checks, earlier), picks)
+    first = closeness(requirements, checks, earlier, picks, moved=moved)
+    counted_met = met(requirements, as_approved(checks, earlier, moved=moved), picks)
     try:
-        best = closest(requirements, plans, checks, earlier)
+        best = closest(requirements, plans, checks, earlier, moved=moved)
     except NotJudged as stopped:
         best, unread = None, {"judged": False, "not_judged": str(stopped)}
     else:
         unread = {}
     return {
         "first_right": first == best,
+        "dates_or_rooms_changed": moved,
         "first_closeness": asdict(first),
         "closest": None if best is None else asdict(best),
         "musts_given_up": [place for place in musts if place not in counted_met],
