@@ -113,30 +113,30 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "propose_closest_as_it_stands",
-            "it is the first option as it stands, unless something said by the parties speaks",
+            "it is the first option as it stands, unless something said speaks",
         ),
         (
             "propose_wishes_settled_by_the_count",
-            "show no broken wish, the wishes named are settled there",
+            "show no broken wish, those wishes are settled there",
         ),
         (
             "propose_wishes_planning_could_not_judge",
-            "is the pick replaced, since planning marks only the wishes it could judge",
+            "speak against such a wish, since planning marks only what it could judge",
         ),
         (
             "propose_broken_wish_still_shown",
             "still shown, the count did not tell one wish from another, nor a stronger from a weaker",
         ),
-        ("propose_words_not_read_by_code", "Code read no words. So check the picks against"),
+        ("propose_words_not_read_by_code", "Code read no words, so check the picks against"),
         (
             "propose_look_once_after_a_replacement",
             "Only after a replacement, look once at each flight or stay given up by code",
         ),
         (
             "propose_first_option_without_the_closest",
-            "Where the request shows no such combination, the first option is the option approved",
+            "Where no such combination is shown, the first option is the option approved",
         ),
-        ("propose_limits_of_the_picks", "by their dates or by a limit, firm or soft"),
+        ("propose_limits_of_the_picks", "by their dates or a limit, firm or soft"),
         (
             "propose_wish_broken_when_approved",
             "speak against a pick only if the parties have raised them since: a wish already broken "
@@ -144,16 +144,28 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         (
             "propose_limit_passed_when_approved",
-            "a soft limit marked in its budget's line as already passed by the option approved",
+            "a soft limit marked in its budget's line as already passed.",
         ),
         (
             "propose_each_flight_on_its_own",
             "Each stay, and each journey's flight with its connections, is kept or replaced on its",
         ),
-        ("propose_replace_nothing_unasked", "one replaced unasked is a second change to explain"),
+        (
+            "propose_words_reach_only_what_they_name",
+            "Words against some speak against those alone, or all of a kind where they name it",
+        ),
+        (
+            "propose_replace_nothing_unasked",
+            "they did not object to it, so replacing it is a second change",
+        ),
         (
             "propose_replacement",
-            "of those answering what was said and fitting together with the other picks, the closest",
+            "It answers what was said, or the objection stands. Of those answering it and fitting "
+            "the other picks",
+        ),
+        (
+            "propose_replacement_keeping_the_other_flights",
+            "take first those keeping the item's other flights, then the closest",
         ),
         (
             "propose_order_of_the_closest",
@@ -172,7 +184,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("propose_closest_total", "4. the lowest total."),
         (
             "propose_tell_what_was_kept",
-            "Say in its rationale which flights and stays were kept, which of them on other days",
+            "Say in its rationale which flights and stays were kept, which on other days",
         ),
         (
             "propose_reasons_of_rejections",

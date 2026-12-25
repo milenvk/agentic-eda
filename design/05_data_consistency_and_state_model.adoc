@@ -1587,10 +1587,12 @@ Where the request shows the closest combination, the prompt makes it the first o
 unless something said by the customer speaks against one of its picks: code compared every valid
 combination, so the model has no closer one to search for. Code settled the dates, the budgets, and
 the wishes named in that combination's line, on the items named there, where the fare chosen and its
-alternative show no broken wish and nothing shown of the pick speaks against such a wish. Where one is still shown, the model reads which wish is broken and
-replaces the pick if, judged by strength, another fare answers better what was said since. The model
-also reads the picks against the words not read by code: the reasons given with a change or a
-rejection, and every wish in force not named in that line, or not for that item. Code may have given
+alternative show no broken wish. The model replaces such a pick only where its own facts, such as
+its times, speak against such a wish, since planning marks only the wishes it could judge. Where a
+broken wish is still shown, the model reads which one and replaces the pick if, judged by strength,
+another fare answers better what was said since. The model also reads the picks against the words
+not read by code: the reasons given with a change or a rejection, and every wish in force not named
+in that line, or not for that item. Code may have given
 up an approved flight or stay so that the picks fit together, and a pick replaced for the customer's
 words can make room for it again. So after such a replacement, and only then, the model looks once
 at each flight or stay given up.
@@ -1598,10 +1600,15 @@ Where the request shows no closest combination, the first option is the option a
 flight or a stay replaced only where something said or a wish in force speaks against it, where it
 or its fare is no longer offered, or where the picks no longer fit together, by their dates or by a
 limit, firm or soft.
-In both cases a replacement is the fare answering what was said, fitting together with the other
-picks, and otherwise the closest to the pick approved by the order above, from the rules on what is
-kept down to the total. Two things speak against a pick only if something said since the approval
-raises them: a wish already broken by the pick when the customer approved it, since the customer
+In both cases what the customer says against the picks named speaks against those alone. Another
+pick with the same fault, shown to the customer and not named, stays in the first option (a flight
+home at six stays when only the flight out at seven is called too early), and a later option may
+change it too and say so: the customer saw it and did not object. The model otherwise extends the
+complaint by itself, and changes a flight nobody spoke against. A replacement is another fare of the
+item. Among the fares answering what was said and fitting the other picks, the prompt takes first
+those keeping the item's other flights, and of these the closest to the pick approved by the order
+above, from the rules on what is kept down to the total. Two things speak against a pick only if
+something said since the approval raises them: a wish already broken by the pick when the customer approved it, since the customer
 said yes with that wish shown as not met, and a soft limit passed by the option approved and
 unchanged since. The prompt says that the first
 option is built so even where another option costs less or breaks fewer wishes, and that its
