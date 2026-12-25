@@ -31,7 +31,8 @@ Their own ordering, most important first: {order}
 What they say does not matter, or matters less than what they named: {dismissed}
 Choices of flights open after the firm requirements: {open}. Kept by an ordering of code alone when still too many: {cut}.
 
-{listing}
+The lines are listed by {listed_by}.
+The lines are in the parties' own order, as stated above: {own_order}, then by price against convenience. You need not compare the lines' {compared}. Change the order only for what the wishes ask beyond it.
 
 The {count} choices of flights listed:
 {lines}

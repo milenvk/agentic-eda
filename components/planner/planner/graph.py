@@ -405,7 +405,7 @@ def _ranking_request(
         "open": narrowed.open,
         "cut": notes.cut_told(narrowed, specialist.words.rows),
         "count": len(shown),
-        "listing": listing(wishes.keys),
+        **listing(wishes.keys),
         "lines": "\n".join(lines),
     }
 

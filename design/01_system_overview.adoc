@@ -1387,9 +1387,12 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   they stated one, so that the model is never asked to find the lowest of sixty totals, and by
   day otherwise. The model orders the rows best first, naming each by the code of the fare
   chosen (every fare of every row has a code of its own, and the answer's schema allows those
-  codes only, so that the model never copies a fare's text) and saying what it gives up. Code
-  reads the first 30 entries naming a row shown, one entry a row (`RANKED_AT_MOST`, the value
-  of the measured runs), and drops and counts every other entry. The words of what
+  codes only, so that the model never copies a fare's text) and saying what it gives up. An
+  answer holding one code never shown does not fit the schema, so the whole ranking is lost:
+  the rows stay in code's order, and the plan's note says that the wishes were not weighed in
+  the ranking. Of an answer fitting the schema, code reads the first 30 entries, one entry a
+  row (`RANKED_AT_MOST`, the value of the measured runs), and drops and counts every other
+  entry. The words of what
   a row gives up are the model's, cut at a word to 300 characters (`GIVES_UP_AT_MOST`), and
   are kept as the alternative's rationale after its place ("Ranked 2 of 14 by the model for
   the parties' wishes. It gives up: ..."); every fact of an alternative (its flights,

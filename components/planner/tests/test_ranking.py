@@ -200,7 +200,7 @@ def test_what_a_choice_gives_up_is_cut_at_a_word_and_the_cut_marked_without_its_
     assert gives_up("  it lands late. ") == "it lands late."
 
 
-# The sentence telling the ranking how its lines are listed
+# The values telling the ranking how its lines are listed: the sentences are the prompt files'
 
 
 def keys(*written: tuple[str, str]):
@@ -217,24 +217,29 @@ def keys(*written: tuple[str, str]):
     return read(Translation(hard=[], soft=[], order=order, does_not_matter=[]), schema, ()).keys
 
 
-def test_with_no_key_the_lines_are_said_to_be_listed_by_day():
-    assert listing([]) == "The lines are listed by day."
+def test_with_no_key_the_lines_are_listed_by_day_and_no_order_of_the_parties_is_told():
+    assert listing([]) == {"listed_by": "day", "own_order": "", "compared": ""}
 
 
-def test_with_one_key_the_lines_are_said_to_be_in_the_parties_order_with_nothing_to_compare():
-    assert listing(keys(("total", "lower"))) == (
-        "The lines are in the parties' own order, as stated above: "
-        "by total, lower first (in bands of 2 percent), "
-        "then by price against convenience. You need not compare the lines' total. "
-        "Change the order only for what the wishes ask beyond it."
-    )
+def test_with_one_key_the_parties_order_is_told_with_its_band_and_the_field_compared_by_it():
+    assert listing(keys(("total", "lower"))) == {
+        "listed_by": "",
+        "own_order": "by total, lower first (in bands of 2 percent)",
+        "compared": "total",
+    }
 
 
-def test_with_two_keys_the_sentence_names_both_in_their_order():
-    assert listing(keys(("departure_time", "lower"), ("stops", "lower"))) == (
-        "The lines are in the parties' own order, as stated above: "
-        "by departure_time, lower first (in bands of 15 minutes), "
-        "then by stops, lower first, then by price against convenience. "
-        "You need not compare the lines' departure_time or stops. "
-        "Change the order only for what the wishes ask beyond it."
-    )
+def test_with_two_keys_both_are_told_in_their_order():
+    assert listing(keys(("departure_time", "lower"), ("stops", "lower"))) == {
+        "listed_by": "",
+        "own_order": (
+            "by departure_time, lower first (in bands of 15 minutes), then by stops, lower first"
+        ),
+        "compared": "departure_time or stops",
+    }
+
+
+def test_a_field_of_two_keys_is_named_once_among_the_fields_compared():
+    twice = listing(keys(("stops", "lower"), ("total", "lower"), ("stops", "higher")))
+
+    assert twice["compared"] == "stops or total"

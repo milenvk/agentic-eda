@@ -329,7 +329,8 @@ async def test_the_rows_are_listed_by_day_each_with_every_fare_its_total_and_tic
         "R01c FLEX out, BASIC back 1,350.00, 2 tickets; R01d FLEX 1,350.00, one ticket | "
     ) in first
     assert "> HUB (change, 1h00)" in line_of(lines, "R02")
-    assert model.variables("rank_flights")["listing"] == "The lines are listed by day."
+    asked = model.variables("rank_flights")
+    assert (asked["listed_by"], asked["own_order"], asked["compared"]) == ("day", "", "")
 
 
 def test_a_fare_whose_terms_differ_by_airline_is_listed_once_for_each_airline_selling_it():
@@ -799,6 +800,22 @@ def test_an_order_key_on_the_shortest_change_over_every_journey_takes_the_shorte
     assert (specialist.key_value(key, two_tight), specialist.key_value(key, one_easy)) == (60, 90)
 
 
+def test_an_order_key_on_the_shortest_change_counts_the_change_of_any_journey():
+    """The shortest change is the second journey's, so the first journey's alone is not read."""
+    legs = candidates.legs_of(
+        flight_offer("r", "WW", "BASIC", 500, changing(0, 90), changing(7, 60)), (0, 1)
+    )
+    candidate = candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 50_000)
+    asked = request(ROUND_TRIP)
+    (key,) = read(
+        translated(order=[ordering("shortest_layover_minutes", "higher")]),
+        flights_module.schema(asked, candidates.splits(2), {}),
+        flights_module.VOCABULARY,
+    ).keys
+
+    assert flights_module.Flights(asked).key_value(key, candidate) == 60
+
+
 def test_an_order_key_on_the_shortest_change_puts_a_nonstop_choice_in_the_best_band():
     """A nonstop choice has no change: it counts as the best, so it shares the best band with
     the shortest change, and the general value orders the two."""
@@ -859,6 +876,24 @@ def test_an_order_key_on_a_number_of_every_journey_sums_the_journeys_numbers():
 
     assert specialist.key_value(stops, candidate) == 1 + 1
     assert specialist.key_value(minutes, candidate) == (11 + 5) * 60
+
+
+def test_an_order_key_over_every_journey_on_a_day_or_a_time_reads_the_first_journey_alone():
+    asked = request(ROUND_TRIP)
+    out = itinerary("WW", "1", "NYC", "LIS", datetime(2026, 10, 1, 8, tzinfo=UTC), 7)
+    home = itinerary("WW", "2", "LIS", "NYC", datetime(2026, 10, 4, 12, tzinfo=UTC), 5)
+    legs = candidates.legs_of(flight_offer("r", "WW", "BASIC", 700, out, home), (0, 1))
+    candidate = candidates.Candidate(legs, (legs[0].offer,), ((0, 1),), 70_000)
+    day, departs, lands = read(
+        translated(order=[ordering(f) for f in ("day", "departure_time", "arrival_time")]),
+        flights_module.schema(asked, candidates.splits(2), {}),
+        flights_module.VOCABULARY,
+    ).keys
+    specialist = flights_module.Flights(asked)
+
+    assert specialist.key_value(day, candidate) == out.departs.date()
+    assert specialist.key_value(departs, candidate) == 8 * 60
+    assert specialist.key_value(lands, candidate) == 15 * 60
 
 
 def test_every_journey_field_an_order_key_may_take_is_read_over_every_journey_by_a_rule_of_its_own():

@@ -1628,12 +1628,14 @@ The prompt file is the whole prompt: every sentence the LLM reads is in the file
 code passes values only. The worked example is the Booking agent's `propose.v1.md`, rendered
 by `propose_request(trip)`: the rule of lining up the dates, stated for a
 window, and every instruction are words of the file, while the number of items, the
-budgets, and the lines of items, wishes, and alternatives are values formatted by code. In
-that renderer a line with every variable rendering empty is left out, which is how
-a sentence about something absent from many requests, the options already rejected with the
-customer's reason, is written in the file and still absent from the prompt when there are none.
-No tool's description names a count. The Planner's renderer is a
-plain format of the file.
+budgets, and the lines of items, wishes, and alternatives are values formatted by code. The
+Booking agent and the Planner each have a renderer of their own, and the two follow one rule: a
+line with every variable rendering empty is left out, and a variable missing from the caller or
+from the file raises. So a sentence about something absent from many requests, the options
+already rejected with the customer's reason, is written in the file and still absent from the
+prompt when there are none. The Planner's two ranking files hold both sentences on how the rows
+are listed, by day and in the parties' own order, and each request holds the one that applies.
+No tool's description names a count.
 
 == Code and Model in One Agent
 

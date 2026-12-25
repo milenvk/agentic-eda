@@ -199,7 +199,7 @@ class Unmeasured(Exception):
 # canonical JSON. Both are set anew at each change of a prompt or of an answer's class, and the
 # evaluation measures those texts alone. PLANNER_RANK_ROWS is stamped on each record beside
 # them, and not frozen: a file holds the runs of one value.
-PROMPTS_SHA256 = "ce7071f6bcc1f8442b2d89269891bdcaf63c28b2a276faa7a03870a1c80d37e4"
+PROMPTS_SHA256 = "94933cafb6079446bbcca4e7e827211670a0478c8ea0d816dc0d05c86fa6262a"
 ANSWERS_SHA256 = "3b822aa08ddcb8a9d022529f947c2c96828c714c28f8c489a08f23e07e77f4ca"
 FROZEN = {"prompts_sha256": PROMPTS_SHA256, "answers_sha256": ANSWERS_SHA256}
 CHECKSUMMED = {"prompts_sha256": "prompts", "answers_sha256": "typed answers"}

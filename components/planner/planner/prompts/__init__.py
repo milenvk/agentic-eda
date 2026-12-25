@@ -1,23 +1,29 @@
 """Prompts are configuration: versioned files, the version chosen by `PROMPT_VERSION`.
 
-The files are in this package, beside this module, so they are installed with it. `ask` is
-the Planner's one call of the model: a prompt's name and a typed answer's class in, an
-instance out. The settings of the call are the Planner's own, set here.
+The files are in this package, beside this module, so they are installed with it. Every word
+of instruction is in a file, and code passes values only. A line whose variables all render
+empty is left out, so each way of listing the rows of a ranking, by day or in the parties' own
+order, has a sentence of its own in the file, and a request holds the one that applies; the
+blank lines around a paragraph left out become one.
+
+`ask` is the Planner's one call of the model: a prompt's name and a typed answer's class in,
+an instance out. The settings of the call are the Planner's own, set here.
 
 A request's wishes are fields, and the text of them read by the Planner's two prompts is
-composed by `item_wishes` from the template of the same name, so that no word of instruction
-is in code. The template holds five paragraphs, in this order: the heading of the
-wishes judged on the item, the sentence that none is, the heading of the wishes judged across
-the whole, and the two lines of a wish's words with the label of its strength, a must and a
-nice to have. The text holds the first, with the wishes numbered, or else the second; then,
-when there are any, the third, with those wishes numbered. A wish of ordinary strength is its
-words alone, and a must or a nice to have is written in its line.
+composed by `item_wishes` from the template of the same name. The template holds five
+paragraphs, in this order: the heading of the wishes judged on the item, the sentence that
+none is, the heading of the wishes judged across the whole, and the two lines of a wish's
+words with the label of its strength, a must and a nice to have. The text holds the first,
+with the wishes numbered, or else the second; then, when there are any, the third, with those
+wishes numbered. A wish of ordinary strength is its words alone, and a must or a nice to have
+is written in its line.
 """
 
 import logging
 import os
 from collections.abc import Sequence
 from importlib import resources
+from string import Formatter
 from typing import TypeVar
 
 import litellm
@@ -50,7 +56,22 @@ def text(name: str) -> str:
 
 
 def render(name: str, **variables: object) -> str:
-    return text(name).format(**variables)
+    """A prompt file with its variables filled, leaving out each line whose variables all render
+    empty. A variable of the file missing from `variables` raises, and so does one of
+    `variables` written nowhere in the file, so a file and its caller cannot part."""
+    written = text(name)
+    unused = set(variables) - {field for _, field, _, _ in Formatter().parse(written) if field}
+    if unused:
+        raise ValueError(f"written nowhere in {name}: {', '.join(sorted(unused))}")
+    lines = []
+    for line in written.splitlines():
+        fields = [field for _, field, _, _ in Formatter().parse(line) if field]
+        if fields and all(str(variables[field]) == "" for field in fields):
+            continue
+        if not line.strip() and lines and not lines[-1].strip():
+            continue  # a paragraph left out leaves one blank line between its neighbours
+        lines.append(line.format(**variables))
+    return "\n".join(lines) + "\n"
 
 
 def item_wishes(wishes: Sequence[Wish]) -> str:

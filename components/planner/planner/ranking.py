@@ -1,15 +1,19 @@
 """The ranking: the rows shown to the model, ordered by it, and its answer as code reads it.
 
 The rows are listed in the parties' own order where they gave one, and by day otherwise,
-and a sentence written by code tells the model which. Each variant of a row (a fare of a
-choice of flights, or a rate plan of a stay) has a code of its own, the row's code and a
-letter (`facts.variant_codes`). The model orders the choices worth proposing, best first,
-each named by its variant's code, with what it gives up: a choice is named by a code, never by
-copied text. The answer's class is built for each call with the codes shown as the only
-values a code may take, and code still checks every entry: a code never shown is dropped and
-counted, a second entry for a row already named is dropped and counted, and an entry past
-RANKED_AT_MOST is dropped and counted. What the model says a choice gives up is its
-rationale, in the model's words, cut to GIVES_UP_AT_MOST characters.
+and a line of the prompt file tells the model which, filled by `listing`. Each variant of a
+row (a fare of a choice of flights, or a rate plan of a stay) has a code of its own, the row's
+code and a letter (`facts.variant_codes`). The model orders the choices worth proposing, best
+first, each named by its variant's code, with what it gives up: a choice is named by a code,
+never by copied text.
+
+The answer's class is built for each call with the codes shown as the only values a code may
+take, so an answer holding one code never shown does not fit it: the whole answer is refused,
+its other entries with it, and the rows stay in code's order. In an answer fitting its class, a
+second entry for a row already named is dropped and counted, and so is an entry past
+RANKED_AT_MOST. `read_ranking` drops and counts a code never shown too, for a ranking read
+through the base class, `Ranking`, whose codes are any text. What the model says a choice gives
+up is its rationale, in the model's words, cut to GIVES_UP_AT_MOST characters.
 """
 
 from collections import Counter
@@ -26,7 +30,6 @@ from .wishes import OrderKey, Predicate
 
 RANKED_AT_MOST = 30  # the entries read from the ranking, as measured
 GIVES_UP_AT_MOST = 300  # the most characters kept of what the model says a choice gives up
-BY_DAY = "The lines are listed by day."
 CODE = (
     "The choice's code exactly as listed, such as R01b: "
     "the row's code and the letter of the fare or rate plan chosen."
@@ -35,23 +38,20 @@ GIVES_UP = "What it gives up against the choices ranked above it; empty when not
 ORDER = "Best first, one code a row at most."
 
 
-def listing(keys: list[OrderKey]) -> str:
-    """The sentence telling the model how the lines are listed: in the parties' own order,
-    key by key, or by day where they gave no order key."""
+def listing(keys: list[OrderKey]) -> dict[str, str]:
+    """The values telling the model how the lines are listed, each for a variable of the two
+    ranking prompts: `own_order`, the parties' order key by key, each key with its band, and
+    `compared`, the fields already compared by it; or `listed_by`, the day, where they gave no
+    order key. Those of the other way are empty, so the prompt's line on it is left out."""
     if not keys:
-        return BY_DAY
-    by = ", then ".join(
+        return {"listed_by": "day", "own_order": "", "compared": ""}
+    own_order = ", then ".join(
         f"by {key.expression()}"
         + ("" if band_width(key) is None else f" (in bands of {band_width(key)})")
         for key in keys
     )
-    fields = " or ".join(dict.fromkeys(key.field.name for key in keys))
-    return (
-        "The lines are in the parties' own order, as stated above: "
-        f"{by}, then by price against convenience. "
-        f"You need not compare the lines' {fields}. "
-        "Change the order only for what the wishes ask beyond it."
-    )
+    compared = " or ".join(dict.fromkeys(key.field.name for key in keys))
+    return {"listed_by": "", "own_order": own_order, "compared": compared}
 
 
 def gives_up(said: str) -> str:

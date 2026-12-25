@@ -583,9 +583,7 @@ async def test_the_rows_kept_by_the_cut_are_listed_by_the_parties_keys(model, ai
     assert hotel_codes == ["H2", "H2", "H3", "H3", "H1", "H1", "H4", "H4"]
     # the dates asked for first
     assert "Thu 2026-10-01 to Sun 2026-10-04" in line_of(asked["lines"], "R01")
-    assert asked["listing"].startswith(
-        "The lines are in the parties' own order, as stated above: by stars, higher first"
-    )
+    assert asked["own_order"] == "by stars, higher first"
     # the key repeats the stars
     assert asked["cut"] == f"none; instead, code kept the 8 choices of a hotel and dates {UNBEATEN}"
 

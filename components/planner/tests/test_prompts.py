@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from planner import prompts
 from planner.ranking import Ranking
 from planner.wishes import Translation
-from planner.prompts import ask, check_route, fallback
+from planner.prompts import ask, check_route, fallback, render
 
 VARIABLES = {
     "vocabulary": "day",
@@ -45,7 +45,9 @@ RANK_VARIABLES = (
     "open",
     "cut",
     "count",
-    "listing",
+    "listed_by",
+    "own_order",
+    "compared",
     "lines",
 )
 
@@ -61,6 +63,34 @@ def test_the_two_translations_hold_these_slots_and_no_other():
     assert slots("translate_flights") == common | {"fares"}
     assert slots("translate_stays") == common | {"rate_plans"}
     assert set(VARIABLES) == slots("translate_flights")  # the list rendered by these tests
+
+
+def written(monkeypatch, text: str) -> None:
+    """Stand a text in place of every prompt file."""
+    monkeypatch.setattr(prompts, "text", lambda name: text)
+
+
+def test_a_line_whose_variables_all_render_empty_is_left_out(monkeypatch):
+    written(monkeypatch, "Always.\nDropped: {a}\nKept: {a} and {b}\nThe count: {n}\n")
+
+    assert render("any", a="", b="here", n=0) == "Always.\nKept:  and here\nThe count: 0\n"
+
+
+def test_the_blank_lines_around_a_paragraph_left_out_become_one_and_a_value_is_kept_as_it_is(
+    monkeypatch,
+):
+    written(monkeypatch, "First.\n\nDropped: {a}\n\nLast:\n{b}\n")
+
+    assert render("any", a="", b="one\n\n\n{two}") == "First.\n\nLast:\none\n\n\n{two}\n"
+
+
+def test_a_variable_missing_from_the_caller_or_from_the_file_is_refused():
+    with pytest.raises(KeyError):
+        render("translate_flights")  # a variable missing from the caller never renders empty
+    with pytest.raises(KeyError, match="wishes"):
+        render("translate_flights", **{k: v for k, v in VARIABLES.items() if k != "wishes"})
+    with pytest.raises(ValueError, match="written nowhere in translate_flights: rooms"):
+        render("translate_flights", **VARIABLES, rooms="")  # nor one the file lacks
 
 
 @pytest.fixture
@@ -313,7 +343,27 @@ def test_neither_ranking_states_an_unconditional_preference_for_the_days_asked_f
         "the days asked for are the better days." not in text
         and "the dates asked for are the better dates." not in text
     )
-    assert "\n{listing}\n" in text  # how the lines are listed, in a sentence filled by code
+
+
+@pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])
+def test_a_ranking_is_told_the_one_way_its_lines_are_listed(name):
+    """Of the file's lines on it, those whose variables hold a value are rendered: by day, or
+    in the parties' own order with the fields not to compare."""
+    lines = prompt(name).splitlines()
+    by_day = [line for line in lines if "{listed_by}" in line]
+    in_order = [line for line in lines if "{own_order}" in line or "{compared}" in line]
+    assert by_day and in_order and not set(by_day) & set(in_order)
+    others = {slot: "x" for slot in slots(name) - {"listed_by", "own_order", "compared"}}
+    day = {"listed_by": "day", "own_order": "", "compared": ""}
+    order = {"listed_by": "", "own_order": "by total, lower first", "compared": "total"}
+
+    def told(values: dict, written: list[str]) -> list[bool]:
+        """Whether each line is in the request, by its words before its first variable."""
+        rendered = render(name, **others, **values)
+        return [line.split("{")[0] in rendered for line in written]
+
+    assert all(told(day, by_day)) and not any(told(day, in_order))
+    assert all(told(order, in_order)) and not any(told(order, by_day))
 
 
 @pytest.mark.parametrize("name", ["rank_flights", "rank_stays"])

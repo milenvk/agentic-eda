@@ -78,6 +78,16 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "the wishes speaks for other days. Where they say so, a choice on other days is as "
             "good as one on the days asked for.",
         ),
+        ("rank_flights_listed_by_day", "The lines are listed by {listed_by}."),
+        (
+            "rank_flights_own_order",
+            "The lines are in the parties' own order, as stated above: {own_order}, then by price "
+            "against convenience. You need not compare the lines' {compared}.",
+        ),
+        (
+            "rank_flights_beyond_the_order",
+            "Change the order only for what the wishes ask beyond it.",
+        ),
         ("rank_flights_answer_codes", "Answer with the codes exactly as listed."),
     ],
     "rank_stays": [
@@ -93,6 +103,16 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "does not matter, below), the dates asked for are the better dates where nothing in "
             "the wishes speaks for other dates. Where they say so, a stay on other dates is as "
             "good as one on the dates asked for.",
+        ),
+        ("rank_stays_listed_by_day", "The lines are listed by {listed_by}."),
+        (
+            "rank_stays_own_order",
+            "The lines are in the parties' own order, as stated above: {own_order}, then by price "
+            "against convenience. You need not compare the lines' {compared}.",
+        ),
+        (
+            "rank_stays_beyond_the_order",
+            "Change the order only for what the wishes ask beyond it.",
         ),
         ("rank_stays_answer_codes", "Answer with the codes exactly as listed."),
     ],

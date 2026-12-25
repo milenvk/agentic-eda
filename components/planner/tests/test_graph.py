@@ -49,7 +49,7 @@ from planner import plan as planner_plan
 from planner import prompts
 from planner.plan import CAP
 from planner.prompts import render
-from planner.ranking import Ranking, ranking_for
+from planner.ranking import RANKED_AT_MOST, Ranking, ranking_for
 from planner.state import PlannerState
 from planner.wishes import Translation
 from travel_agency.event_types import PLAN_PROPOSED, PLAN_REQUESTED
@@ -542,6 +542,16 @@ async def test_the_wishes_reach_both_prompts_as_the_planners_own_template_render
     rendered = prompts.item_wishes(request(ROUND_TRIP, wishes=[must]).wishes)
     assert model.variables("translate_flights")["wishes"] == rendered
     assert model.variables("rank_flights")["wishes"] == rendered
+
+
+async def test_each_ranking_is_told_the_most_entries_read_from_its_answer(model, airline, hotels):
+    """The count named by the prompts is the count held by the reading of the answer, so no
+    entry asked for is dropped as past it."""
+    await planned(graph(model, airline, hotels), request(ROUND_TRIP))
+    await planned(graph(model, airline, hotels), request(stay()), "[1,2]")
+
+    assert model.variables("rank_flights")["keep"] == RANKED_AT_MOST
+    assert model.variables("rank_stays")["keep"] == RANKED_AT_MOST
 
 
 def test_the_agent_module_knows_nothing_of_events():

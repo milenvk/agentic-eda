@@ -667,10 +667,9 @@ async def test_with_a_key_the_rows_are_listed_in_the_parties_order_and_the_codes
         asked["lines"], "R01"
     ) and "back WW1C+WW91C LIS 08:00" in line_of(asked["lines"], "R01")
     assert numbers(plan.alternatives[0]) == ("1C", "1C")  # R01 as listed
-    assert asked["listing"].startswith(
-        "The lines are in the parties' own order, as stated above: by total, lower first"
-    )
-    assert asked["listing"] in render("rank_flights", **asked)
+    assert asked["own_order"] == "by total, lower first (in bands of 2 percent)"
+    assert (asked["listed_by"], asked["compared"]) == ("", "total")
+    assert asked["own_order"] in render("rank_flights", **asked)
 
 
 async def test_the_parties_keys_order_the_rows_listed_and_the_rows_after_the_ranked(
