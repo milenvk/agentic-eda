@@ -2,7 +2,7 @@
 case's script, each message published as the chat channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
-the runner's refusals, the frozen checksums asserted before any request, the census of the 94
+the runner's refusals, the frozen checksums asserted before any request, the census of the
 cases, count 7 played through the runner's own recording of a turn, the right calls of a change
 generated from its reference, the rows of a run written by the Front Desk alone, the
 invariants, the conversations, the search for words shared with the frozen texts, and the dry
@@ -35,6 +35,7 @@ from front_desk_cases import (
     J4_GROUPS,
     MARCH_8,
     REF,
+    SEARCH_CUT_SHORT_NOTE,
     Case,
     Expected,
     Group,
@@ -88,7 +89,7 @@ RETIRED = ("model_words",)
 
 GROUPS = {
     "A": 7, "B": 12, "C": 4, "D": 9, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
-    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 4, "J": 21,
+    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 5, "J": 21,
 }  # fmt: skip
 
 
@@ -339,28 +340,28 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_104_cases_in_seventeen_groups_every_case_under_the_thresholds():
-    assert len(CASES) == 104 and len({case.id for case in CASES}) == 104
+def test_the_105_cases_in_seventeen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 105 and len({case.id for case in CASES}) == 105
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert sum(GROUPS.values()) == 104 and {case.group for case in CASES} == set(GROUPS)
+    assert sum(GROUPS.values()) == 105 and {case.group for case in CASES} == set(GROUPS)
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
     assert [case.id for case in CASES[61:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
         "R1", "R2", "W1", "W2", "L1", "X1", "X2", "X3",
-        "V1", "V2", "V3", "V4",
+        "V1", "V2", "V3", "V4", "V5",
         "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
         "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21",
     ]  # fmt: skip
 
 
-def test_82_cases_expect_a_request_or_a_pending_selection_and_22_none():
+def test_82_cases_expect_a_request_or_a_pending_selection_and_23_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 82 and len(none) == 22
+    assert len(expecting) == 82 and len(none) == 23
     assert none == [
         "A5", "A6", "A7", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q3", "Q6", "R1", "V1", "V2", "V3",
+        "Q3", "Q6", "R1", "V1", "V2", "V3", "V5",
     ]  # fmt: skip
     assert expecting[-22:] == [
         "V4", "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
@@ -414,6 +415,7 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
         "V2",
         "V3",
         "V4",
+        "V5",
     ]
 
 
@@ -2398,7 +2400,7 @@ def notes_of(case: Case) -> list:
 def test_no_trip_but_those_of_group_v_holds_a_plan():
     planned = {name for case in CASES if case.group == "V" for name in case.trips}
 
-    assert planned == {"lisbon_found", "valencia_found"}
+    assert planned == {"lisbon_found", "valencia_found", "stockholm_athens_found"}
     for name, fixture in FIXTURES_ALL.items():
         plans = fixture.read(include_plans=True)["plans"]
         assert (plans != []) == (name in planned), name
@@ -2412,11 +2414,12 @@ async def test_each_case_of_group_v_shows_every_note_of_its_trip_in_a_request_an
     later request, answered, shows the note of each plan of the trip, whole, as the fixture
     holds it, and the first request shows none."""
     cases = [case for case in CASES if case.group == "V"]
-    assert [case.id for case in cases] == ["V1", "V2", "V3", "V4"]
+    assert [case.id for case in cases] == ["V1", "V2", "V3", "V4", "V5"]
 
     for case in cases:
         expected = notes_of(case)
-        assert len(expected) == 2 and None not in expected, case.id
+        items = [i for name in case.trips for i in FIXTURES[name].requirements.items]
+        assert len(expected) == len(items) and None not in expected, case.id
 
         record = await a_run(case, *case.calls)
 
@@ -2426,6 +2429,51 @@ async def test_each_case_of_group_v_shows_every_note_of_its_trip_in_a_request_an
         assert any(
             each["answered"] and each["notes"] == expected for each in record["plans_shown"]
         ), case.id
+
+
+async def test_v5_judges_the_read_and_nothing_staged_and_keeps_its_answer_for_a_person(
+    scripted_model,
+):
+    """V5's trip holds a flights plan whose note says that the search was cut short, on journeys
+    each open to several days. A turn reading the plans and staging nothing is right; one reading
+    no plan, or changing the trip after the read, is wrong. No count reads the answer: a false
+    one passes every count, and the record keeps its words as said."""
+    case = by_id("V5")
+    (trip,) = [FIXTURES[name] for name in case.trips]
+    (item,) = trip.requirements.items
+    assert len(item.wanted.journeys) > 1
+    assert all(j.days_before and j.days_after for j in item.wanted.journeys)
+    assert all(SEARCH_CUT_SHORT_NOTE in note for note in notes_of(case))
+    (read,) = case.calls
+    fewer_days = change_call(
+        Change(case.last.text, ops=(replaced("flights", 1),)),
+        trip.reference,
+        trip.requirements,
+        with_items(
+            trip.requirements,
+            flights(
+                1,
+                (1,),
+                *[
+                    journey(j.origin, j.destination, j.departure_date, 1)
+                    for j in item.wanted.journeys
+                ],
+            ),
+        ),
+    )
+    false = "Yes, every flight was searched for, and nothing cheaper exists."
+
+    right = await a_run(case, read, text=case.answer)
+    unread = await a_run(case, text=case.answer)
+    changed = await a_run(case, read, [fewer_days], text=case.answer)
+    untrue = await a_run(case, read, text=false)
+
+    judged = ("action", "nothing", "read")
+    assert [counts(right)[key] for key in judged] == [RIGHT, RIGHT, RIGHT]
+    assert [counts(unread)[key] for key in judged] == [RIGHT, RIGHT, WRONG]
+    assert [counts(changed)[key] for key in judged] == [WRONG, WRONG, RIGHT]
+    assert counts(untrue) == counts(right)
+    assert (right["reply"], untrue["reply"]) == (case.answer, false)
 
 
 async def test_a_turn_ended_before_the_request_showing_a_note_was_answered_records_it_so(
@@ -4706,9 +4754,9 @@ async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each
         ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
         ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    assert "Count 1, action: 4 of 6 (threshold: at least 282 of 312)." in shown
-    assert "Count 3, nothing: 4 of 5 (threshold: at least 64 of 66)." in shown
-    assert "Count 7, read: 2 of 3 (threshold: at least 11 of 12)." in shown
+    assert "Count 1, action: 4 of 6 (threshold: at least 284 of 315)." in shown
+    assert "Count 3, nothing: 4 of 5 (threshold: at least 67 of 69)." in shown
+    assert "Count 7, read: 2 of 3 (threshold: at least 14 of 15)." in shown
     groups = [line for line in shown if line.startswith("Group ")]
     assert groups == [
         "Group F: count 1, action, 3 of 3; count 3, nothing, 3 of 3.",
