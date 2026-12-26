@@ -269,7 +269,7 @@ class Unmeasured(Exception):
 # The sha256 of the four prompt files at the version in use, and of the tools of the three
 # turns as the ADK adapter declares them to the model, each in canonical JSON. Both are set anew
 # at each freeze of the prompts and the tools, and the evaluation measures those texts alone.
-PROMPTS_SHA256 = "dc5f3c998adf28b3ba1283c69b4a009b0461e41fdd65d868860b96a712fcd75c"
+PROMPTS_SHA256 = "99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581"
 TOOLS_SHA256 = "e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e"
 PROMPTS = ("scope", "merge", "propose", "wish_reading")
 

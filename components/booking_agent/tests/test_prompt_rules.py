@@ -19,6 +19,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "scope": [
         ("scope_role", "You read the wishes of the parties of a trip"),
         ("scope_separate_wishes", "Break the text into separate wishes"),
+        ("scope_every_wish", "and record every one, whichever party asks it"),
         ("scope_only_the_text_states_wishes", "Only the parties' text states wishes"),
         ("scope_answer_by_a_call", "Give your answer by a call of `scope`, never as text"),
         ("scope_the_writer", "The text is written by:"),
@@ -74,7 +75,11 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "wish_reading_several_parties",
             "A wish stated for several parties at once is each party's own",
         ),
-        ("wish_reading_in_doubt", "every other wish, and any wish in doubt"),
+        (
+            "wish_reading_manner_of_asking",
+            "by what the parties say of the wish, not by how politely or how briefly they ask",
+        ),
+        ("wish_reading_in_doubt", "and any wish in doubt"),
         (
             "wish_reading_words_of_strength",
             "Words saying how much a wish matters set the strength of the wish they speak of",

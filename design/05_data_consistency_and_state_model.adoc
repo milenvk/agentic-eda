@@ -1814,7 +1814,9 @@ corrects it. Where it applies, as measured: every item answered, or the mark of 
 covers an item added later with no model request. How strong it is: `must` where the parties
 state it as firm, `nice to have` where they place it below another wish or call it optional,
 and `important` for every other wish and every wish in doubt, since a wrong must loses the
-right candidate and a wrong liking loses nothing; words about how much a wish matters set its
+right candidate and a wish set too low is given up too easily. The manner of asking says nothing of
+the strength: a wish asked politely ("we would like") and one only named ("a quiet hotel") are
+both `important`. Words about how much a wish matters set its
 strength and are no wish of their own. Code then maps each wish applying to this item, and
 then each wish judged across the whole trip, to planning's `Wish` (its words, its strength,
 and whether it is judged on the item or across the whole); the Planner renders them with its
