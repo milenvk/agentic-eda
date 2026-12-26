@@ -2113,7 +2113,9 @@ and the customer's words establish it, together or apart. The grouping is never 
   grouping of the people making the whole trip together is unknown and asked for, and where
   the words imply it without saying it outright, a question first is no fault (Asking,
   refusing and showing, above). Which words say it is the model's reading, under this general
-  rule.
+  rule. On a new trip it is asked in the same round as every other unknown piece, a budget
+  among them: only words already said settle it. No refusal can name it, since a call always
+  states its parties, so the tool's description and the prompt say so to the model.
 * The question is put in the customer's terms, about paying together or each their own way,
   never "how many parties": the party is the domain's word, not the customer's (above).
 
