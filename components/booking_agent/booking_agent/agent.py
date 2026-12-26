@@ -58,7 +58,9 @@ from google.adk.models.lite_llm import LiteLlm
 from google.adk.utils.context_utils import Aclosing
 from google.genai import types
 from travel_agency.events.booking import (
+    ClarificationRequested,
     OptionSelectionRequested,
+    ProposalReady,
     ProposalRejected,
     ProposalRejectionRequested,
     TripChangeRequested,
@@ -102,71 +104,128 @@ class BookingAgent(BaseAgent):
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         activation = eda.activation()
         request, trip = activation.request, activation.state
-        if isinstance(request, TripRequested):
-            rejected = trip.open(request)
-            if rejected is not None:
-                activation.answer(rejected)
-                return
-            async for event in self._scoped(ctx, trip):
-                yield event
-            hand_over(trip.created(request), *trip.request_planning(ids=activation.ids_of))
-        elif isinstance(request, TripChangeRequested):
-            refused = trip.change(request)
-            if refused is not None:
-                activation.answer(refused)
-                return
-            async for event in self._merged(ctx, trip):
-                yield event
-            activation.answer(trip.changed())
-            plans = await self._plans(trip)
-            made = trip.request_planning(plans, reason=request.reason, ids=activation.ids_of)
-            hand_over(*made)
-            if not made and not trip.awaiting:
-                async for event in self._combined(ctx, trip, plans):
-                    yield event
-        elif isinstance(request, PlanProposed):
-            answering = getattr(request.attributes_, "causationid", None)
-            if answering is None:
-                named = f"{activation.event.id} names no request: it holds no causationid"
-                activation.answer(eda.Nothing(reason=f"the answer {named}"))
-                return
-            plan = trip.record_answer(request)
-            if plan is None:
-                activation.answer(eda.Nothing(reason=f"no request {answering} is awaited"))
-                return
-            activation.create(plan)
-            if trip.awaiting:
-                activation.answer(eda.Nothing(reason="answers of other items are awaited"))
-                return
-            async for event in self._combined(ctx, trip, [*await self._plans(trip), plan]):
-                yield event
-        elif isinstance(request, OptionSelectionRequested):
-            hand_over(*trip.approve(request, ids=activation.ids_of))
-        elif isinstance(request, ProposalRejectionRequested):
-            rejected = trip.reject(request)
-            activation.answer(rejected)
-            if isinstance(rejected, ProposalRejected):
-                async for event in self._combined(ctx, trip, await self._plans(trip)):
-                    yield event
-        else:
-            raise TypeError(f"the dispatch answers no {type(request).__name__}")
+        match request:
+            case TripRequested():
+                async for trace in self._on_trip_requested(ctx, request, trip):
+                    yield trace
+            case TripChangeRequested():
+                async for trace in self._on_trip_change_requested(ctx, request, trip):
+                    yield trace
+            case PlanProposed():
+                async for trace in self._on_plan_proposed(ctx, request, trip):
+                    yield trace
+            case OptionSelectionRequested():
+                self._on_option_selection_requested(request, trip)
+            case ProposalRejectionRequested():
+                async for trace in self._on_proposal_rejection_requested(ctx, request, trip):
+                    yield trace
+            case _:
+                raise TypeError(f"the dispatch answers no {type(request).__name__}")
 
-    async def _scoped(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
-        """The scoping turn, where one is due; with no accepted call, code's rule."""
-        if not trip.scoping_due:
+    # One method for each class of request. A `trace` is an event of ADK's own, reporting a step
+    # of a model turn, and is no domain event: the facts answered go to `hand_over`. A selection
+    # leads to no model turn, so its method is a plain one.
+
+    async def _on_trip_requested(
+        self, ctx: InvocationContext, request: TripRequested, trip: Trip
+    ) -> AsyncGenerator[Event, None]:
+        """Open the trip, read the parties' words, and ask for a plan of every item."""
+        rejected = trip.open(request)
+        if rejected is not None:
+            hand_over(rejected)
             return
-        async for event in self._turn(self.scope, ctx, lambda: not trip.scoping_due):
-            yield event
+        if trip.scoping_due:
+            async for trace in self._scoping_turn(ctx, trip):
+                yield trace
+        hand_over(trip.created(request), *trip.request_planning(ids=eda.activation().ids_of))
+
+    async def _on_trip_change_requested(
+        self, ctx: InvocationContext, request: TripChangeRequested, trip: Trip
+    ) -> AsyncGenerator[Event, None]:
+        """Change the trip, merge the change into its wishes, and plan again where needed; with
+        no plan asked and none awaited, propose from the plans held."""
+        refused = trip.change(request)
+        if refused is not None:
+            hand_over(refused)
+            return
+        if trip.merge_due:
+            async for trace in self._merge_turn(ctx, trip):
+                yield trace
+        hand_over(trip.changed())
+        plans = await self._plans(trip)
+        ids = eda.activation().ids_of
+        asked = trip.request_planning(plans, reason=request.reason, ids=ids)
+        hand_over(*asked)
+        if asked or trip.awaiting:
+            return
+        hand_over(*await self._combine(trip, plans))
+        if trip.proposing is not None:
+            async for trace in self._proposing_turn(ctx, trip):
+                yield trace
+
+    async def _on_plan_proposed(
+        self, ctx: InvocationContext, answer: PlanProposed, trip: Trip
+    ) -> AsyncGenerator[Event, None]:
+        """Record planning's answer for one item, and propose once no other is awaited."""
+        activation = eda.activation()
+        answering = getattr(answer.attributes_, "causationid", None)
+        if answering is None:
+            reason = f"the answer {activation.event.id} names no request: it holds no causationid"
+            hand_over(eda.Nothing(reason=reason))
+            return
+        plan = trip.record_answer(answer)
+        if plan is None:
+            hand_over(eda.Nothing(reason=f"no request {answering} is awaited"))
+            return
+        activation.create(plan)
+        if trip.awaiting:
+            hand_over(eda.Nothing(reason="answers of other items are awaited"))
+            return
+        # The plan created is committed after the activation: the view does not hold it yet.
+        hand_over(*await self._combine(trip, [*await self._plans(trip), plan]))
+        if trip.proposing is not None:
+            async for trace in self._proposing_turn(ctx, trip):
+                yield trace
+
+    def _on_option_selection_requested(self, request: OptionSelectionRequested, trip: Trip) -> None:
+        """Approve the option selected: code's rules alone, with no model turn."""
+        hand_over(*trip.approve(request, ids=eda.activation().ids_of))
+
+    async def _on_proposal_rejection_requested(
+        self, ctx: InvocationContext, request: ProposalRejectionRequested, trip: Trip
+    ) -> AsyncGenerator[Event, None]:
+        """Record the rejection, and propose again from the plans held."""
+        outcome = trip.reject(request)
+        hand_over(outcome)
+        if not isinstance(outcome, ProposalRejected):
+            return
+        hand_over(*await self._combine(trip, await self._plans(trip)))
+        if trip.proposing is not None:
+            async for trace in self._proposing_turn(ctx, trip):
+                yield trace
+
+    async def _combine(
+        self, trip: Trip, plans: Sequence[Plan]
+    ) -> list[Asked | ProposalReady | ClarificationRequested]:
+        """Combine, off the event loop, since the builds of code's answers are long: the facts
+        answered by code alone, or none where a proposing turn is now open."""
+        ids = eda.activation().ids_of
+        return await asyncio.to_thread(trip.combine, plans, ids=ids, cap=self.cap)
+
+    async def _scoping_turn(
+        self, ctx: InvocationContext, trip: Trip
+    ) -> AsyncGenerator[Event, None]:
+        """The model reads the parties' words into wishes; with no accepted call, code's rule."""
+        async for trace in self._turn(self.scope, ctx, lambda: not trip.scoping_due):
+            yield trace
         if trip.scoping_due:
             log.info("the scoping turn ended with no accepted call: the whole text is one wish")
             trip.scope_unanswered()
 
-    async def _merged(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
-        """The merge turn, where one is due; with no accepted call, code's rule."""
-        if not trip.merge_due:
-            return
-        async for event in self._turn(self.merge, ctx, lambda: not trip.merge_due):
-            yield event
+    async def _merge_turn(self, ctx: InvocationContext, trip: Trip) -> AsyncGenerator[Event, None]:
+        """The model merges a change into the wishes; with no accepted call, code's rule."""
+        async for trace in self._turn(self.merge, ctx, lambda: not trip.merge_due):
+            yield trace
         if trip.merge_due:
             log.info("the merge turn ended with no accepted call: code's rule records the words")
             if trip.merging.items:
@@ -177,21 +236,16 @@ class BookingAgent(BaseAgent):
                 )
             trip.merge_unanswered()
 
-    async def _combined(
-        self, ctx: InvocationContext, trip: Trip, plans: Sequence[Plan]
+    async def _proposing_turn(
+        self, ctx: InvocationContext, trip: Trip
     ) -> AsyncGenerator[Event, None]:
-        """Combine, off the event loop, since the builds of code's answers are long; then the
-        proposing turn where one opens, and code's own answer where it ends with none."""
-        activation = eda.activation()
-        found = await asyncio.to_thread(trip.combine, plans, ids=activation.ids_of, cap=self.cap)
-        hand_over(*found)
-        if trip.proposing is None:
-            return
-        async for event in self._turn(self.propose, ctx, lambda: trip.proposing is None):
-            yield event
+        """The model proposes options or asks a question, answered by its accepted call; with
+        none, code's own proposal or question."""
+        async for trace in self._turn(self.propose, ctx, lambda: trip.proposing is None):
+            yield trace
         if trip.proposing is not None:
             log.info("the proposing turn ended with no accepted call: code answers by rule")
-            activation.answer(trip.propose_unanswered())
+            hand_over(trip.propose_unanswered())
 
     async def _turn(
         self, agent: LlmAgent, ctx: InvocationContext, done: Callable[[], bool]
@@ -199,10 +253,10 @@ class BookingAgent(BaseAgent):
         """One model turn on a branch of its own, stopped at the third refused call."""
         refused = 0
         turn = ctx.model_copy(update={"branch": agent.name})
-        async with Aclosing(agent.run_async(turn)) as events:
-            async for event in events:
-                yield event
-                refused += sum(1 for r in event.get_function_responses() if _refused(r.response))
+        async with Aclosing(agent.run_async(turn)) as traces:
+            async for trace in traces:
+                yield trace
+                refused += sum(1 for r in trace.get_function_responses() if _refused(r.response))
                 if refused >= REFUSED_CALLS and not done():
                     log.info("the %s turn was stopped at its third refused call", agent.name)
                     break
@@ -215,10 +269,10 @@ class BookingAgent(BaseAgent):
 
 
 def hand_over(*facts) -> None:
-    """Hand the facts of an operation of the Trip to the running activation's `answer`, in the
-    order returned: each plan request asked in a call of its own, in the lane of the trip and
-    its item, and every other fact as it is. The one place of the agent handing a plan request
-    over, and of composing its key."""
+    """Hand facts to the running activation's `answer`, in the order given: each plan request
+    asked in a call of its own, in the lane of the trip and its item, and every other fact as it
+    is. The dispatch answers through this function alone, the one place of the agent handing a
+    plan request over, and of composing its key."""
     activation = eda.activation()
     for fact in facts:
         if isinstance(fact, Asked):

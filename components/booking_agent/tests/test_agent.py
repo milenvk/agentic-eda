@@ -722,6 +722,119 @@ def read_trip(loaded) -> Trip:
     return eda.read_tolerantly(Trip, document)
 
 
+# --- the branches of the dispatch ending with no turn of the model
+
+
+async def test_a_request_refused_by_the_trip_is_answered_by_its_refusal_alone(system):
+    """The request states words, and no model reads them; no item is planned."""
+    async with running(system):
+        await send(system, requested(PAIR, preferences=WORDS, written_by=9), "request-1")
+
+    assert system.published("request-1") == ["booking.TripRequestRejected"]
+    assert scripted.requests() == [] and scripted.unanswered() == []
+    assert system.broker.failed == []
+
+
+async def test_a_change_refused_by_the_trip_is_answered_by_its_refusal_alone(system):
+    """The change states new words, and no model merges them; no item is planned."""
+    async with running(system):
+        await proposed(system)
+        scripted.script()
+        await send(system, changed(PAIR_WITH_WISHES, revision=9, words=AISLE), "change-1")
+
+    assert system.published("change-1") == ["booking.TripActionRefused"]
+    assert scripted.requests() == [] and scripted.unanswered() == []
+    assert system.broker.failed == []
+
+
+async def test_a_change_planning_nothing_while_answers_are_awaited_leaves_the_combining_to_the_last(
+    system,
+):
+    """A party's name changed before planning answers: the change is recorded, no item is asked
+    again, and nothing is combined until the last answer arrives."""
+    parties = [party.model_copy(update={"name": "Anna"}) for party in PAIR.parties[:1]]
+    named = PAIR.model_copy(update={"parties": [*parties, *PAIR.parties[1:]]})
+    scripted.script(answers(present(CHEAPEST)))
+    async with running(system):
+        await send(system, requested(PAIR), "request-1")
+        await send(system, changed(named), "change-1")
+        asked_by_then = scripted.requests()
+        last = await answer_every(system)
+
+    assert system.published("change-1") == ["booking.TripChanged"]
+    assert asked_by_then == []
+    assert len(system.of_turn(last)) == 1
+    assert system.broker.failed == []
+
+
+async def test_an_answer_to_no_awaited_request_is_answered_with_nothing_and_creates_no_plan(
+    system, caplog
+):
+    async with running(system):
+        await send(system, requested(PAIR), "request-1")
+        with caplog.at_level("INFO", logger="Activator"):
+            await publish_fact(
+                system.broker,
+                PLANNER,
+                PlanProposed(alternatives=FOUND[1]),
+                attributes={"causationid": "request-never-asked"},
+                id="answer-1",
+                subject="1",
+                order_by=(1, 1),
+            )
+            await system.broker.settled()
+
+    assert system.published("answer-1") == []
+    assert "no request request-never-asked is awaited" in caplog.text
+    assert system.journal.created_store.rows == {}
+    assert system.broker.failed == [] and system.broker.poisoned == []
+
+
+async def test_an_answer_arriving_before_the_others_is_kept_as_a_plan_and_answered_with_nothing(
+    system, caplog
+):
+    async with running(system):
+        await send(system, requested(PAIR), "request-1")
+        with caplog.at_level("INFO", logger="Activator"):
+            first = await system.planner.answer(key=render_key((1, 1)))
+
+    assert system.published(first.id) == []
+    assert "answers of other items are awaited" in caplog.text
+    assert len(system.journal.created_store.rows) == 1
+    assert scripted.requests() == [] and scripted.unanswered() == []
+    assert system.broker.failed == []
+
+
+async def test_a_rejection_is_answered_before_the_proposal_of_its_combination(system):
+    scripted.script(answers(present(CHEAPEST)))
+    async with running(system):
+        last = await planned(system)
+        (proposal,) = system.of_turn(last)
+        scripted.script(answers(present(FASTEST)))
+        await send(system, rejecting(proposal.proposal), "rejection-1")
+
+    assert system.published("rejection-1") == ["booking.ProposalRejected", "booking.ProposalReady"]
+
+
+async def test_a_rejection_refused_by_the_trip_combines_nothing(system):
+    scripted.script(answers(present(CHEAPEST)))
+    async with running(system):
+        await planned(system)
+        scripted.script()
+        await send(system, rejecting(proposal=9), "rejection-1")
+
+    assert system.published("rejection-1") == ["booking.TripActionRefused"]
+    assert scripted.requests() == [] and scripted.unanswered() == []
+    assert system.broker.failed == []
+
+
+def rejecting(proposal: int) -> ProposalRejectionRequested:
+    """The customer's rejection of the proposal numbered."""
+    return ProposalRejectionRequested(
+        trip_id=1, customer_id=1, proposal=proposal, reason="too slow"
+    )
+
+
 # --- every cell of the table of how a proposing turn ends, and its variants
 
 
