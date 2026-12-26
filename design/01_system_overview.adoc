@@ -68,7 +68,7 @@ decisions:
 * **Frameworks:** the roster is fixed by Chapter 1: **LangGraph, Google ADK, PydanticAI,
   CrewAI, LlamaIndex**. Framework agents are the showcases; every other agent is plain Python
   against the Ports. Debut order: LangGraph in ch 2 (the Planner), ADK in ch 3 (the Booking
-  agent as a custom agent hosting deterministic steps beside two reasoning sub-agents), PydanticAI
+  agent as a custom agent hosting deterministic steps beside three reasoning sub-agents), PydanticAI
   in ch 4 (`FrontDesk`) and CrewAI in ch 4 (`DestinationInspirationAgent`), LlamaIndex in ch 6
   (`DestinationResearchAgent` as an MCP tool server over the claim-checked brochures), ADK again
   in ch 7 (the Hotel Negotiator) and ch 9 (the Recovery agent). Every ADK agent runs

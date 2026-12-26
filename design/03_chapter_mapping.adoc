@@ -168,10 +168,12 @@ chapter: a chapter's demonstration may follow a part of one, and this table says
   publishing) and five sections: the workflow; the Trip; reasoning over the Trip, where "how
   to act" teaches the scoping turn and then the proposing turn, and "when to reason" holds
   one measured comparison, a rule alone against the model proposing; the practical section;
-  the summary. A trip of items for parties is the example and not a lesson. Built here and
-  named only in the README's limits: how dates line up, how combinations are computed and
-  cut, the cap of the proposing request, planning again for expired offers, how a rejected
-  option is recognised, a change after approval, and the fallback of a model turn. The
+  the summary. A trip of items for parties is the example and not a lesson. Section 3.3 also
+  teaches all three turns (scoping, merge, and proposing), the three-refusal fallback of a model
+  turn to deterministic rules, and context preparation for a change after approval. Built here
+  and named only in the README's limits: how dates line up, how combinations are computed and
+  cut, the cap of the proposing request, planning again for expired offers, and how a rejected
+  option is recognised. The
   measured cost and time of the turns are ch 11's, and the lesson that an agent advances by
   consuming its own event is ch 4's
 
