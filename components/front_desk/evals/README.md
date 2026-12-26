@@ -50,7 +50,6 @@ changes no reference: a form says how long a text is, never what it asks or pass
 model may also read the channel of an earlier entry, through `read_earlier_messages`. No case
 calls for it, so that reading is not measured.
 
-
 A script whose words leave a piece of a request unknown names each such piece in its field
 `unknown`, from a closed list holding one value for each piece asked for in design 06's table of
 how a request is collected: how the people are grouped, the rooms of a stay of more than one
@@ -488,7 +487,6 @@ read from those fields alone, a turn's rows found by the field naming the turn (
    of the newest message answered, a fact's record on the channel of the model's words in its
    workflow, and each entry is announced by the event of its own channel.
 
-
 A failed invariant is a defect of code: the record is written, and the evaluation stops. The
 earlier turns played before any request of the model in use are checked too, so an earlier turn
 failed stops the evaluation before it costs anything.
@@ -740,19 +738,22 @@ first.
 
 ## What a run costs
 
-These figures are of the 103 cases before D9, V5 and group S were added, every message on the
-chat, measured on 19 December 2026 on the prompt of that day, earlier than the one shipped now,
-and on the tools and the refusal sentences shipped that day, on Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million
-input tokens and 0.50 USD a million output tokens. A run of the 103 cases (one turn, or two
-where the first asked and the customer's answer was played) took 2.4 requests (1 to 7), each
-holding the prompt and the twelve tool schemas: 63,436 input and 1,304 output tokens, 6.2
-seconds, and about 0.70 cents. The 309 runs cost 2.16 USD; with the 66 runs of the blind cases
-(0.40 USD) and the 18 runs of the whole conversations (0.51 USD), 3.07 USD for 393 runs. A run
-of the blind cases took 2.3 requests, 54,630 input and 1,054 output tokens, and about 0.60
-cents; a turn of the whole conversations 2.2 requests, 57,069 input and 967 output tokens, and
-about 0.62 cents. The slowest request took 11.8 seconds. No run of the prompt in its two files,
-and none by SMS, is recorded here yet.
+Measured on 26 December 2026 on the prompt, the tools and the refusal sentences shipped now, on
+Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD
+a million output tokens, each request holding the prompt and the twelve tool schemas:
 
+| Of one run or turn | Requests | Input tokens | Output tokens | Seconds | Cents |
+|---|---|---|---|---|---|
+| A case in the chat (one turn, or two where the first asked) | 2.4 | 63,252 | 1,316 | 6.0 | 0.70 |
+| A case by SMS | 2.4 | 64,591 | 1,201 | 5.7 | 0.71 |
+| A blind case in the chat | 2.3 | 55,338 | 1,114 | 5.9 | 0.61 |
+| A blind case by SMS | 2.2 | 53,081 | 944 | 5.3 | 0.58 |
+| A turn of a whole conversation in the chat | 2.1 | 56,738 | 964 | 5.1 | 0.62 |
+| A turn of a whole conversation by SMS | 2.4 | 63,857 | 1,101 | 6.0 | 0.69 |
+
+The whole measure of one channel (336 runs of the cases, 18 of the conversations and 66 of the blind
+cases, with the model judge) cost 3.34 USD in the chat and 3.36 by SMS. The slowest request took 11.9
+seconds.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
 then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of
