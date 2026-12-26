@@ -1,29 +1,32 @@
-"""A customer at the web chat, as the demo's four acts play one: the chat channel's routes and
+"""A customer at the web chat, as the demo's five acts play one: the chat channel's routes and
 socket, and the events of the customer's workflows read through the port.
 
 A message is posted over HTTP under a `client_msg_id` generated for it in this run, holding the
 customer's web account, so that no id generated here is shared by two customers, and a message of
 a second run is never taken for one of the first run's delivered again. The chat channel generates
 the event's id from the customer and that value, and answers with it: it is also the correlation
-id of the workflow started by the message, so every fact of that workflow holds it. The Front
-Desk's entries reach the customer on the socket, each as a frame of the stored row's fields:
-`{seq, kind, text}`, a record's `parts` and an `agent` entry's `sent` items. `shown` writes an
-entry as the page shows it, by those fields alone: the front desk's words or a record under a
-label chosen by `kind`, a record's quoted part in the page's form (a desk's text in quotation
-marks, a wish not met after its mark, and a party's name in the record of what was sent after its
-label), and one marker for each request sent, from the page's words. A terminal has no element, so
-`shown` gives the script's own text a place of its own: every line of an entry's text is indented,
-and column 0 holds the script's labels and markers alone. The markers stand there, under a label
-of their own, so words of the model copying a marker stand indented as words. Of an entry's text,
-`shown` prints a printable character as itself and the line feed as a new indented line, and any
-other character in its escaped form, so no character of the text moves the cursor, brings a line
-back to column 0 or reorders a line, and none is hidden.
+id of the workflow started by the message, so every fact of that workflow holds it. The entries
+of the chat reach the customer on the socket, the customer's own messages among them once they
+are stored, each as a frame of the stored row's fields: `{seq, kind, text}`, a record's `parts` and
+an `agent` entry's `sent` items. `shown` writes an entry as the page shows it, by those fields
+alone: the front desk's words or a record under a label chosen by `kind`, a record's quoted part in
+the page's form (a desk's text in quotation marks, a wish not met after its mark, and a party's name
+in the record of what was sent after its label), a record's ask under a label of the script's own,
+where the page has a paragraph apart, and one marker for each request sent, from the page's words. A
+terminal has no element, so `shown` gives the script's own text a place of its own: every line of an
+entry's text is indented, and column 0 holds the script's labels and markers alone. The markers
+stand there, under a label of their own, so words of the model copying a marker stand indented as
+words. Of an entry's text, `shown` prints a printable character as itself and the line feed as a new
+indented line, and any other character in its escaped form, so no character of the text moves the
+cursor, brings a line back to column 0 or reorders a line, and none is hidden.
 
 The scripts read the events of their workflows through the port, as Chapter 3's scripts do,
-from the start of the broker's history for a new reader, and keep only those holding the id of
-a message posted in this run. Every such event is shown as a card, and a request for a trip and
+from the start of the broker's history for a new reader, and show and act on those holding the id of
+a message posted in this run; Act 5 also finds among the others the trip's earlier proposal. Every
+event of the run is shown as a card, and a request for a trip and
 the trip opened are also shown as booking read them: the parties, the customer's own words and
-who wrote them, and the list of wishes.
+who wrote them, and the list of wishes. Act 5, showing two screens, gives `Heard` a showing of its
+own.
 """
 
 import asyncio
@@ -47,12 +50,14 @@ TRIPS_VIEW = os.environ.get("TRIPS_VIEW_URL", "http://trips-view:8000")
 ANNA, DAVID = "anna", "david"
 CUSTOMER_IDS = {ANNA: 1, DAVID: 2}
 
-# The events read: the customer's messages and the Front Desk's, booking's requests and facts,
-# and planning's requests, each of a workflow of this run.
+# The events read: the customer's messages and the Front Desk's on both channels, booking's
+# requests and facts, and planning's requests.
 HEARD = [
     types.CHAT_CUSTOMER_SENT,
-    types.CHAT_CUSTOMER_RECEIVED,
+    types.SMS_CUSTOMER_SENT,
+    types.MESSAGE_RECEIVED,
     types.CHAT_FRONT_DESK_SENT,
+    types.SMS_FRONT_DESK_SENT,
     types.TRIP_REQUESTED,
     types.TRIP_CHANGE_REQUESTED,
     types.OPTION_SELECTION_REQUESTED,
@@ -86,6 +91,9 @@ LABELS = {
 }
 # The label of the markers of the front desk's words, at column 0 under the words.
 SENT = "The requests sent:"
+# The label of a part asking the customer for an answer, at column 0 above its words, by what the
+# part asks.
+ASKS = {"confirm_choice": "The agency asks for a yes to this choice:"}
 # The label of a party's name quoted from the request, the mark of a wish by what its part says of
 # it, and the marker of each request sent by its desk and its request (its words, and the words
 # joining the item's reference), as the chat page writes them
@@ -158,8 +166,8 @@ class WebChat:
     @asynccontextmanager
     async def socket(self):
         """The customer's socket, open while the context lasts: a queue of its frames, each
-        entry of the Front Desk a frame of its fields, and the signal of a reply being prepared
-        `{typing: true}`."""
+        entry of the chat a frame of its fields, the customer's own among them, and the signal of
+        a reply being prepared `{typing: true}`."""
         address = self.address.replace("http://", "ws://", 1)
         frames: asyncio.Queue[dict] = asyncio.Queue()
         async with connect(f"{address}/ws/chat?web_account_id={self.account}") as opened:
@@ -179,22 +187,31 @@ class WebChat:
 
 def shown(entry: dict) -> str:
     """An entry of the chat, as the page shows it, chosen by its fields alone: its label by
-    `kind`; a record's parts, each quoted one in its form (`part_text`); the front desk's
-    words, then, under a label of their own, one marker for each request sent. Every line of
-    the entry's text is indented, and every character of it is printed as `printed` prints it,
-    so column 0 holds the labels and the markers alone, and nothing of the text moves the
-    cursor. An entry of a kind of no label, or a part of a mark of no row, raises."""
+    `kind`; a record's parts, each quoted one in its form (`part_text`), and an ask, a paragraph
+    apart on the page, under the script's label for its field; the front desk's words, then, under a
+    label of their own, one marker for each request sent. Every line of the entry's text is
+    indented, and every character of it is printed as `printed` prints it, so column 0 holds the
+    labels and the markers alone, and nothing of the text moves the cursor. An entry of a kind of no
+    label, or a part of a mark or an ask of no row, raises."""
     kind = entry.get("kind")
     if kind not in LABELS:
         raise ValueError(f"no label for an entry of kind {kind!r}")
+    lines = [LABELS[kind]]
     if kind == "record":
-        texts = [part_text(part) for part in entry["parts"]]
+        for part in entry["parts"]:
+            if part.get("ask") is not None:
+                lines.append(ASKS[part["ask"]])
+            lines += indented(part_text(part))
     else:
-        texts = [entry["text"]]
-    lines = [LABELS[kind], *(f"  {printed(line)}" for text in texts for line in lines_of(text))]
+        lines += indented(entry["text"])
     if kind == "agent" and (sent := entry.get("sent")):
         lines += [SENT, *(f"[{marker(item)}]" for item in sent)]
     return "\n".join(lines)
+
+
+def indented(text: str) -> list[str]:
+    """The lines of an entry's text as the terminal prints them, each one indented."""
+    return [f"  {printed(line)}" for line in lines_of(text)]
 
 
 def part_text(part: dict) -> str:
@@ -245,9 +262,11 @@ async def trips_of(customer_id: int) -> list[dict]:
 
 class Heard:
     """The events read through the port, and among them those of this run's workflows: each event
-    holding, as its correlation id, the id of a message posted in this run."""
+    holding, as its correlation id, the id of a message posted in this run. Each of those is
+    handed to `showing`, a card where the script names no other."""
 
     def __init__(self) -> None:
+        self.showing: Callable[[WireEvent], None] = show
         self.events: list[WireEvent] = []
         self.workflows: list[str] = []
         self._news = asyncio.Event()
@@ -259,7 +278,7 @@ class Heard:
     async def _receive(self, event: WireEvent) -> None:
         self.events.append(event)
         if workflow(event) in self.workflows:
-            show(event)
+            self.showing(event)
         self._news.set()
 
     def started(self, id: str) -> None:
@@ -268,7 +287,7 @@ class Heard:
         self.workflows.append(id)
         for event in self.events:
             if workflow(event) == id:
-                show(event)
+                self.showing(event)
         self._news.set()
 
     def of_run(self, *wanted: str) -> list[WireEvent]:

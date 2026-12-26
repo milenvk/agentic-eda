@@ -35,11 +35,11 @@ decisions:
   judge).
 * **Front door:** every entry into the *system* is a published event. Four channel components
   in Customer Relations terminate external transports without LLM dependencies: `ChatChannel`
-  (ch 4, Web Chat), `WebPortal` (ch 5, self-service trip pages publishing
-  booking's typed requests directly), `EmailChannel` (ch 5, registered-sender admission onto
-  `customer`, with automatic mail dropped and quoted text removed in code, and outbound SMTP to
-  Mailpit), and `SmsChannel` (ch 5, registered-phone
-  admission onto `customer` and 160-character multi-segment splitting). No router stands
+  (ch 4, Web Chat), `SmsChannel` (ch 4, registered-phone
+  admission onto `customer` and 160-character multi-segment splitting), `WebPortal` (ch 5,
+  self-service trip pages publishing booking's typed requests directly), and `EmailChannel`
+  (ch 5, registered-sender admission onto `customer`, with automatic mail dropped and quoted
+  text removed in code, and outbound SMTP to Mailpit). No router stands
   between a channel and the conversation: every message of a known customer is answered by a
   turn of `FrontDesk`, which answers every message of the customer not yet answered. Behind them,
   `FrontDesk` (ch 4, PydanticAI) runs as a headless `Activator` component over the `Customer`
@@ -166,23 +166,22 @@ book's spine runs through it anyway, because every pattern attaches to the trip'
 
 | Customer Relations (supporting)
 | `customer`
-| customer, preference, channel, message, sequence, pending selection, restatement,
-  confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
-  `ChatCustomerReceived` (internal to `FrontDesk`), `ChatFrontDeskSent`, `EmailCustomerSent`,
-  `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`, `PreferencesUpdated`; one
-  aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name, `web_account_id`, email,
-  phone, preferences, the count of its messages, a pending selection, from ch 8 a corporate
-  affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow `Trip`
-  fields). Beside it, inside the `customer` PostgreSQL schema, each entry of the customer's
+| customer, preference, channel, form of a channel, message, sequence, pending selection,
+  restatement, confirmation, email perimeter, SMS segment, delivery; `ChatCustomerSent`,
+  `MessageReceived` (a customer's message stored, of any channel), `ChatFrontDeskSent`,
+  `EmailCustomerSent`, `EmailFrontDeskSent`, `SmsCustomerSent`, `SmsFrontDeskSent`,
+  `PreferencesUpdated`; one aggregate, `FrontDesk`'s: the Customer (`customer_id`, full name,
+  `web_account_id`, email, phone, preferences, the count of its messages, a pending selection, from
+  ch 8 a corporate affiliation, and from ch 13 segregated `TravelDocument` entities; zero shadow
+  `Trip` fields). Beside it, inside the `customer` PostgreSQL schema, each entry of the customer's
   conversation log is a state of its own (`messages` table: `customer_id`, `seq` given by the
-  Customer's count, `created_at`, `channel`, `direction`, `content`, `correlation_id`, and
-  `kind`, naming its one author: the customer's words, the model's words with the fields of
-  each request sent, or a record written by code), created with the Customer and committed
-  with it, read through `StateView`, and compacted into
-  `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel` admit registered senders in
-  code and publish their messages directly onto `customer`; `FrontDesk` writes open-host
-  requests in each serving context's published language, and `WebPortal` writes booking's
-  typed requests directly (`06_customer_relations.adoc`).
+  Customer's count, `created_at`, `channel`, `direction`, `content`, `correlation_id`, and `kind`,
+  naming its one author: the customer's words, the model's words with the fields of each request
+  sent, or a record written by code), created with the Customer and committed with it, read through
+  `StateView`, and compacted into `SemanticViewStore` from ch 6. `EmailChannel` and `SmsChannel`
+  admit registered senders in code and publish their messages directly onto `customer`; `FrontDesk`
+  writes open-host requests in each serving context's published language, and `WebPortal` writes
+  booking's typed requests directly (`06_customer_relations.adoc`).
 | `ChatChannel`, `WebPortal`, `EmailChannel`, `SmsChannel`, `FrontDesk`
 
 | Trip Planning (core)
@@ -333,14 +332,18 @@ label, the adults, the children) and booking's own `Child`, held by it, are defi
 booking's module (`travel_agency.events.booking`), and a person's name joins them with the
 Traveler entity.
 The shared kernel is otherwise the identities and the catalog of event types, as code in
-`lib/travel_agency`: the contracts, the trip reference, and one rule of the Trip read by two
-components, the link rule of a stay's ends (`travel_agency.stay_links`), and no other rule of
-any context. The rules of the Trip (its checks, the lining up of dates, the requirements of a
-suggestion) are the Booking agent's own code, the link rule aside, and a caller composing
-requirements does so with code of its own, so that the agents stay independent: the Front
-Desk reads the link rule from the library, to refuse before sending a stay stating a window
-of its own at an end tied to a journey, and imports nothing of the Booking agent. The event
-envelope is not in it: the envelope is the library's (`lib/agentic_eda`), which no context owns and any business could use. Every cross-context reference is by id; no context holds a copy of another's aggregate.
+`lib/travel_agency`: the contracts, the trip reference, one rule of the Trip read by two
+components, the link rule of a stay's ends (`travel_agency.stay_links`), one rule of a customer's
+message for every channel, the characters allowed in it (`travel_agency.characters`), one
+reading of the Front Desk's events and stored entries for every channel
+(`travel_agency.conversation`), and no other rule of any context. The rules of the Trip (its
+checks, the lining up of dates, the requirements of a suggestion) are the Booking agent's own
+code, the link rule aside, and a caller composing requirements does so with code of its own, so
+that the agents stay independent: the Front Desk reads the link rule from the library, to refuse
+before sending a stay stating a window of its own at an end tied to a journey, and imports
+nothing of the Booking agent. The event envelope is not in it: the envelope is the library's
+(`lib/agentic_eda`), owned by no context and usable by any business. Every cross-context
+reference is by id; no context holds a copy of another's aggregate.
 
 ==== The Trip of Items
 
@@ -790,8 +793,9 @@ book.
 | offer
 | planning
 | A supplier's priced, expiring, immutable option, and what the Planner selects from (NDC's
-  Offer, OpenTravel's availability response). Its validity travels with the proposal to the
-  customer.
+  Offer, OpenTravel's availability response). Its validity travels with the proposal, and the
+  customer is told it wherever the option is written in full: in a proposal in the chat, and in the
+  restatement of a choice on every channel.
 
 | request
 | planning
@@ -861,9 +865,9 @@ The map's rules:
   key (ch 13's dual key). Before ch 8 no Gate runs and the Booking agent's configuration lets
   the step proceed on `ItineraryApproved` alone.
 * **Delivery is a subscription.** Booking publishes facts and never addresses a channel.
-  `FrontDesk` consumes its customers' facts directly and tells each on the channel of the
-  customer's message that started its workflow, found among its own stored messages by
-  correlation id, according to the routing matrix in `06_customer_relations.adoc`
+  `FrontDesk` consumes its customers' facts directly and tells each on the channel of its
+  own reply in the fact's workflow, the `agent` entry holding the fact's correlation id among
+  its stored messages, according to the routing matrix in `06_customer_relations.adoc`
   (`ChatFrontDeskSent`, `EmailFrontDeskSent`, `SmsFrontDeskSent`), while the chat, email,
   and SMS channels deliver over WebSocket, SMTP, and SMS. The Booking agent consumes booking's
   requests and planning's answers, never a `customer.*` type, and depends on no channel and on
@@ -967,7 +971,7 @@ flowchart TB
         CHAT_CH[ChatChannel - Web Chat + WS, ch 4]
         WEB_PORTAL[WebPortal - Trips UI + actions, ch 5]
         EMAIL_CH[EmailChannel - webhook + SMTP, ch 5]
-        SMS_CH[SmsChannel - webhook + 160c split, ch 5]
+        SMS_CH[SmsChannel - webhook + 160c split, ch 4]
         SCRIPTS[Demo scripts]
         PARTNER[Partner adapter - ch 14]
     end
@@ -1118,8 +1122,8 @@ Identity conventions, in the book's order of introduction:
   is keyed by `customer_id`, and `id` and `partitionkey` never coincide on any event.
   The requester generates only its event id and learns the trip's id from `TripCreated`, matched by
   correlation id in the ch 3 script (one request per workflow). From ch 4 `FrontDesk` keeps no
-  link from a trip to a conversation: it finds the customer's message that started a fact's
-  workflow among its own stored messages, by the correlation id copied to the fact
+  link from a trip to a conversation: it finds its own reply in a fact's workflow, an `agent`
+  entry among its stored messages, by the correlation id copied to the fact
   (`06_customer_relations.adoc`). In ch 2, with no Booking agent, the demo script generates a
   timestamp-based integer and hands it as its plan requests' `subject` and in their key; ch
   1's request is a plain dictionary of its own shape. Store-generated identity is a choice: the id
@@ -1237,6 +1241,16 @@ copied by code, and each text of a model or a customer shown by it is quoted in 
 own; a model is never shown the records written by code as its own words, no record and no
 marker tells the customer of a request or a fact before code has staged or received it, and
 the model's words are shown as the model's.
+
+A channel changes form, never substance. One `FrontDesk` holds one conversation with a customer
+across the channels, and each channel declares its form as data in the customer context's
+contracts: the most characters of the model's words, and whether the record of a fact is written
+in full or in brief. The `FrontDesk` writes its model's words and its record of a fact to the
+declared form, read from the form's fields and never from the channel's name. The limit on the
+model's words is an instruction of its prompt, and a longer reply is sent whole. Each channel shows
+by its own means the facts held in fields: a wish not met, a request sent, an ask for a yes. A form
+never changes what is asked, refused, or passed on, and whatever is confirmed or corrected by the
+customer is written in full on every channel (`06_customer_relations.adoc`, Channel Forms).
 
 Chapter 1's request-response scenario and its cascade figure use design-true components only:
 the Booking agent calls the Planner agent, the Planner calls the Airline Reservation
@@ -1705,19 +1719,20 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `06_customer_relations.adoc`). Owns the `Customer` aggregate in `StateStore(table="customers")`,
   with each message a state of its own (`messages` table) created with the `Customer` and
   committed with it, and each handled-event note recorded under the label of its state's
-  table. One activator. A chat message takes two activations: the first, on
-  `ChatCustomerSent`, runs no model, stores the message with the next `seq`, and publishes
-  `customer.ChatCustomerReceived`; the second, on that event, reads the customer's stored
-  messages, runs the model turn, stores the turn's entries, and publishes one
-  `ChatFrontDeskSent` for each customer-facing entry. Email
-  and SMS messages (`EmailCustomerSent`, `SmsCustomerSent`) join in ch 5. A turn answers and
-  acts on every message of the customer not yet answered, up to the newest stored, in one
+  table. One activator. A customer's message takes two activations: the first, on
+  `ChatCustomerSent` or `SmsCustomerSent`, runs no model, stores the message with the next
+  `seq`, and publishes `customer.MessageReceived`; the second, on that event, reads the
+  customer's stored messages, runs the model turn, stores the turn's entries on the channel of
+  the newest message answered, and publishes one `ChatFrontDeskSent` or `SmsFrontDeskSent` for
+  each customer-facing entry. Email messages (`EmailCustomerSent`) join in ch 5. A turn answers
+  and acts on every message of the customer not yet answered, up to the newest stored, in one
   reply, the `Customer`'s answered mark set by its commit, and the activations of the messages
   answered with it answer nothing; its window is counted in the customer's messages, the
   unanswered ones and the eight before them with every entry between and after, under a cap
   on rows, so it opens on the customer's words; the model's own calls of
   earlier turns are replayed from the log as they were made, by a view with no framework in it
-  and a thin adapter; and its tool `read_earlier_messages` reads further back. Inside the turn it answers greetings,
+  and a thin adapter, the view marking each move of the conversation to another channel; and its
+  tool `read_earlier_messages` reads further back. Inside the turn it answers greetings,
   out-of-scope refusals, slot gathering, and the agency's FAQ (`lookup_agency_faq`), reads trips from `TripsView`'s `/mcp`
   (`list_customer_trips`, `get_trip`), and sends open-host requests through typed tools
   (`request_trip`, `change_trip`, `take_suggestion`, `reject_proposal`, `propose_selection`,
@@ -1741,8 +1756,9 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   `ItineraryApproved`, `TripActionRefused`), `destination.SuggestionPackReady`, and
   `support.SupportTicketResolved` directly, loading the `Customer` by each event's
   `customer_id`, and tells each fact, stored as a message of its own, on the channel of the
-  customer's message that started its workflow, found among the stored messages by correlation id; a fact of a workflow started by
-  no message of the customer (a script, the portal) is told nothing. In ch 3 the demo script
+  Front Desk's reply in its workflow, the `agent` entry found among the stored messages by
+  correlation id; a fact of a workflow holding no reply (started by a script or the portal) is
+  told on no channel. In ch 3 the demo script
   stands in for it.
 
 | Destination Research agent
@@ -1893,13 +1909,18 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
 | ChatChannel
 | 4
 | Customer Relations' Web Chat gateway: resolves `web_account_id` via
-  `StateView(table="customers")`, serves history from the customer's stored messages, read
-  through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`, and relays
-  each entry announced by `customer.ChatFrontDeskSent` across replicas over `LiveRelay`, as a
-  frame of the stored row's fields with no event type and no event id. Its page places each
-  entry by `kind`, each quoted part of a record in an element of its own (a party's name in
-  the record of what was sent among them), and a marker for each request sent, worded from the
-  page's table by the item's fields (`06_customer_relations.adoc`).
+  `StateView(table="customers")`, serves history from the customer's stored messages of the
+  chat, read through `StateView` and ordered by `seq`, publishes `customer.ChatCustomerSent`,
+  and relays each customer's message and each customer-facing entry of the chat across replicas
+  over `LiveRelay`, the first announced by `customer.MessageReceived` and the second by
+  `customer.ChatFrontDeskSent`, as a frame of the stored row's fields, with the page's own
+  `client_msg_id` beside them on the sending page's socket alone, and with no event type and no
+  event id. A message of
+  another channel is skipped by the event's `channel`. Its page places each
+  entry by `kind`, each quoted part of a record in an element of its own (a party's name in the
+  record of what was sent among them), the part asking for a yes to a choice in a paragraph of its
+  own by its `ask`, and a marker for each request sent, worded from the page's table by the item's
+  fields (`06_customer_relations.adoc`).
 
 | TripsView
 | 4
@@ -1918,6 +1939,14 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   calls the Support Desk AaaS sim over HTTP, and stamps `ticket_id`, `customer_id`, and
   `trip_id` onto `support.SupportTicketResolved`. Taught in ch 4 (`ch04_external_boundaries`).
 
+| SmsChannel
+| 4
+| Customer Relations' SMS webhook and egress splitter: refuses unknown numbers synchronously
+  without broker events, publishes registered texts directly as `customer.SmsCustomerSent`, and
+  on `customer.SmsFrontDeskSent` renders the stored entry from its fields and splits a text
+  exceeding 160 characters on word boundaries. No SMS gateway stands behind it: a line of its
+  log for each segment is the send, and a mock handset page shows a phone's texts.
+
 | WebPortal
 | 5
 | Customer Relations' self-service trip UI: renders trip lists and detail pages from `TripsView`
@@ -1933,12 +1962,6 @@ Planners, the Booking agent, the audit consumer, and the airline and hotel simul
   the customer's own words directly as `customer.EmailCustomerSent`. It delivers
   `customer.EmailFrontDeskSent` over SMTP to Mailpit
   (guarded in ch 10 by `eda.idempotent_step`).
-
-| SmsChannel
-| 5
-| Customer Relations' SMS webhook and egress splitter: refuses unknown numbers synchronously
-  without broker events, publishes registered texts directly as `customer.SmsCustomerSent`, and
-  splits `customer.SmsFrontDeskSent` texts exceeding 160 characters on word boundaries.
 
 | Claim-check ingestion
 | 6

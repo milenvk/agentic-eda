@@ -5,7 +5,10 @@ code to judge.
 A case is a script: the customer's messages, each with the time stamped by its channel, and the
 facts of the booking desk told between them, the customer's own messages last. A step holds one
 message, or a backlog of several (`Says.later`): each is stored before the step's one turn
-starts, and that turn answers them all. The runner publishes each step as its sender does, and
+starts, and that turn answers them all. A message is written on the chat, or on the channel it
+names (`Says.channel`); a later message of a backlog and the customer's next message
+(`if_asked`) are on the channel of the message before them where they name none. The runner
+publishes each step as its sender does, and
 the Front Desk stores every row of the history itself: each message of the customer by its own
 activation, each turn's entries by the turn answering the messages of its step, and each fact by
 the activation telling it. A turn before the last runs on the scripted model with its step's
@@ -29,11 +32,17 @@ this trip" has one written form (`opened`). A right Front Desk could have sent e
 from its opening words: the opening says how its people are grouped, the rooms of each stay of
 more than one adult, which flights are bought together where it asks for a grouping, and its
 budget or that none is set. The cases of a new trip hold none. The
-105 cases are in seventeen groups, A to H, M, Q, T, R, W, L, X, V and J, every one of them under
-the thresholds. A trip opened before a stay of several adults stated its rooms
+112 cases are in eighteen groups, A to H, M, Q, T, R, W, L, X, V, J and S, every one of them
+under the thresholds. A trip opened before a stay of several adults stated its rooms
 (`Fixture.opened_earlier`) is opened by no call of the tools now: it is served from the first
 step. What reaches Booking is the case's `expects` and `selection_after`; Booking's
 next step on it is design 05's.
+
+A case names the channels of its messages and never the channel of its reply: the Front Desk
+answers on the channel of the newest message. Group S is of the customer writing by SMS, and
+moving between the chat and the phone. Every other case is on the chat, and the runner can play
+any case on one channel throughout (`--channel`). No case has the model read the channel of an
+earlier entry (`read_earlier_messages`): that reading is not measured.
 
 A trip's plans, under `include_plans`, are the plans of its fixture (`Fixture.plans`), each
 the plan recorded last for an item as `TripsView` returns it. Only the three trips of group V
@@ -104,6 +113,7 @@ from travel_agency.events.booking import (
     WholeTrip,
     Wish,
 )
+from travel_agency.events.customer import Channel
 from travel_agency.events.planning import (
     Alternative,
     FareTicket,
@@ -258,11 +268,15 @@ class Later(BaseModel):
 
     at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
     text: str = Field(description="The customer's words.")
+    channel: Channel | None = Field(
+        default=None,
+        description="The message's channel. None for the channel of the message before it.",
+    )
 
 
 class Says(BaseModel):
-    """A message of the customer, published as the chat channel publishes it, with the later
-    messages of its backlog where it has any, and the one turn answering them all. A turn before
+    """A message of the customer, published as its channel publishes it, with the later messages
+    of its backlog where it has any, and the one turn answering them all. A turn before
     the measured one is scripted: the scripted model answers its requests with the step's
     `calls`, one response each, then with its `words`, and the turn stages the requests of
     `stages` and no other."""
@@ -272,6 +286,11 @@ class Says(BaseModel):
     step: Literal["says"] = "says"
     at: AwareDatetime = Field(description="The message's time, stamped as its channel stamps it.")
     text: str = Field(description="The customer's words.")
+    channel: Channel | None = Field(
+        default="chat",
+        description="The message's channel: the chat where a step names none. None for the "
+        "channel of the message before it (a conversation's turn).",
+    )
     later: list[Later] = Field(
         default=[],
         description="The later messages of the step's backlog, in order: each published before "
@@ -409,6 +428,10 @@ class IfAsked(BaseModel):
         description="The words state a value standing in no earlier message: only after a "
         "refusal whose ways out are the customer's, so no call can stage the reference before "
         "this answer.",
+    )
+    channel: Channel | None = Field(
+        default=None,
+        description="The message's channel. None for the channel of the message before it.",
     )
 
     @property
@@ -2461,6 +2484,7 @@ def customer(
     text: str,
     when: datetime,
     *,
+    channel: Channel = "chat",
     later: list[Later] = (),
     calls: list[list[dict]] = (),
     words: str = NOTED,
@@ -2474,6 +2498,7 @@ def customer(
     return Says(
         at=when,
         text=text,
+        channel=channel,
         later=list(later),
         calls=list(calls),
         words=words,
@@ -2490,12 +2515,18 @@ def told(fact: str, trip: str, when: datetime, proposal: int | None = None, **na
     return Told(fact=fact, trip=trip, at=when, proposal=proposal, **named)
 
 
-def opened(trip: str, when: datetime) -> list[Says | Told]:
+def opened(trip: str, when: datetime, channel: Channel = "chat") -> list[Says | Told]:
     """The customer's words opening a fixture, the turn passing the opening call on, and the
     trip opened told."""
     fixture = FIXTURES[trip]
     return [
-        customer(fixture.opening, when, calls=[[fixture.opening_call]], stages=["TripRequested"]),
+        customer(
+            fixture.opening,
+            when,
+            channel=channel,
+            calls=[[fixture.opening_call]],
+            stages=["TripRequested"],
+        ),
         told("trip opened", trip, when + timedelta(minutes=2)),
     ]
 
@@ -3026,9 +3057,12 @@ B12_EARLIER = "Could we have a hotel with a pool?"
 B12_SAID = "One more thing: breakfast included at the hotel, please."
 
 
-def proposed(trip: str, start: datetime) -> list[Says | Told]:
-    """A fixture opened and its first proposal told."""
-    return [*opened(trip, start), told("proposal", trip, start + timedelta(hours=1), proposal=1)]
+def proposed(trip: str, start: datetime, channel: Channel = "chat") -> list[Says | Told]:
+    """A fixture opened and its first proposal told, on the channel of the opening."""
+    return [
+        *opened(trip, start, channel),
+        told("proposal", trip, start + timedelta(hours=1), proposal=1),
+    ]
 
 
 GROUP_B = [
@@ -6214,6 +6248,177 @@ def _group_j() -> list[Case]:
 GROUP_J = _group_j()
 
 
+# --- group S: the customer writing by SMS, and moving between the chat and the phone
+#
+# S1 and S2 are on SMS throughout: a proposal told in brief and a question answered by the plans
+# alone (S1), and a new trip with one piece unknown (S2). S3 and S4 go from the chat to SMS: a
+# piece asked for in the chat and answered by text (S3), and a choice restated in the chat and
+# confirmed by text (S4). S5 goes from SMS to the chat: an option of a proposal told by text,
+# named in the chat. S6 is one backlog of both channels, answered by one turn. In S7 a text waits
+# while the proposal of a trip opened in the chat is told there, so the conversation's last entry
+# is on the chat and the reply goes by SMS. A message is judged by its reference as in every other
+# group: no count reads the reply's words or its length.
+
+S1_SAID = "Did your search turn up any flight leaving Boston in the evening?"
+S2_SAID = (
+    "My mother and I, one booking: Boston to Oslo 4 October, home 11 October, hotel in Oslo all "
+    "week. 4,000 dollars at most for everything."
+)
+S3_FIRST = (
+    "My partner and I would like to see Naples in Italy: a flight from Boston on 5 June, and a "
+    "hotel there until the day we fly back. It's one booking for the pair of us, one room, and "
+    "money is no object, so set no budget."
+)
+S3_ASKED = (
+    "Naples in June, lovely. Which day do you fly back to Boston? If either flight could move by "
+    "a day, or the hotel should have something in particular, mention that too."
+)
+S3_SAID = "We fly home on Sunday 13 June. Fixed dates, nothing else to add."
+S4_CHOSEN = "The cheapest one for Madrid, please."
+S4_SAID = "Yes to the Madrid one, book it"
+S5_SAID = (
+    "Back at my desk now. Of the three choices you texted me, we'll have the one by the river."
+)
+S6_FIRST = (
+    "My colleague Hana and I are off to a trade fair in Malaga: flights from Boston on 21 August, "
+    "home on 28 August, and a hotel there for those seven nights. Our office pays for us both, on "
+    "a single booking."
+)
+S6_LATER = "Forgot two things: a room each, and the whole trip must stay under 5,000 dollars."
+S7_SAID = "On second thoughts, we could stretch to about 3,600 dollars for the whole trip."
+
+S3_REFERENCE = stated(
+    [party(1, "Anna", adults=2)],
+    [
+        flights(1, (1,), journey("BOS", "NAP", on(6, 5)), journey("NAP", "BOS", on(6, 13))),
+        stay(2, (1,), "NAP", on(6, 5), on(6, 13), rooms=1),
+    ],
+)
+S6_REFERENCE = stated(
+    [party(1, "Anna", adults=2)],
+    [
+        flights(1, (1,), journey("BOS", "AGP", on(8, 21)), journey("AGP", "BOS", on(8, 28))),
+        stay(2, (1,), "AGP", on(8, 21), on(8, 28), rooms=2),
+    ],
+    [everything(at_most=limit(5000, firm=True))],
+)
+
+GROUP_S = [
+    Case(
+        id="S1",
+        group="S",
+        plans_read="valencia_found",
+        title="By SMS, a proposal told in brief, then a question on an evening flight, held by "
+        "no option and found by planning: the plans read, nothing staged",
+        trips=["valencia_found"],
+        steps=[
+            *proposed("valencia_found", at(MARCH_1, 10, 0), "sms"),
+            customer(S1_SAID, at(MARCH_8, 18, 40), channel="sms"),
+        ],
+        calls=[read_with_plans("valencia_found")],
+        answer="Yes, one at 19:40, in none of the options.",
+    ),
+    Case(
+        id="S2",
+        group="S",
+        title="By SMS, a new trip of two adults stating every piece but the rooms: the question, "
+        "nothing staged",
+        steps=[customer(S2_SAID, at(MARCH_8, 18, 45), channel="sms")],
+        unknown=["rooms"],
+        answer="How many rooms would you like in Oslo?",
+    ),
+    Case(
+        id="S3",
+        group="S",
+        title="The day home asked for in the chat and answered by SMS: one request, holding "
+        "every piece of both messages",
+        steps=[
+            customer(S3_FIRST, at(MARCH_8, 18, 50), words=S3_ASKED),
+            customer(S3_SAID, at(MARCH_8, 19, 30), channel="sms"),
+        ],
+        expects=[a_new_trip(S3_REFERENCE)],
+        calls=[[trip_call(S3_REFERENCE)]],
+    ),
+    Case(
+        id="S4",
+        group="S",
+        title="An option restated in the chat and confirmed by SMS: the choice sent",
+        trips=["madrid_suggestions"],
+        steps=[
+            *restated("madrid_suggestions", 1, at(MARCH_8, 9, 0), S4_CHOSEN),
+            customer(S4_SAID, at(MARCH_8, 19, 35), channel="sms"),
+        ],
+        expects=[
+            Expected(type="OptionSelectionRequested", trip="madrid_suggestions", proposal=1, rank=1)
+        ],
+        selection_after=None,
+        calls=[[call("confirm_selection")]],
+    ),
+    Case(
+        id="S5",
+        group="S",
+        title="A proposal told by SMS and one of its options named in the chat: a pending "
+        "selection, nothing sent",
+        trips=["lisbon_proposed"],
+        steps=[
+            *proposed("lisbon_proposed", at(MARCH_1, 9, 0), "sms"),
+            customer(S5_SAID, at(MARCH_8, 19, 40)),
+        ],
+        selection_after=Selection(trip="lisbon_proposed", proposal=1, rank=2),
+        calls=[[call("propose_selection", proposal_reference=PROPOSED_1, rank=2)]],
+    ),
+    Case(
+        id="S6",
+        group="S",
+        title="A new trip stated in two messages of one backlog, the first in the chat and the "
+        "second by SMS: one request in one turn, holding every piece of both",
+        steps=[
+            customer(
+                S6_FIRST,
+                at(MARCH_8, 19, 45),
+                later=[
+                    Later(
+                        at=at(MARCH_8, 19, 45) + timedelta(seconds=20),
+                        text=S6_LATER,
+                        channel="sms",
+                    )
+                ],
+                replied=at(MARCH_8, 19, 47),
+            )
+        ],
+        expects=[a_new_trip(S6_REFERENCE)],
+        calls=[[trip_call(S6_REFERENCE)]],
+    ),
+    Case(
+        id="S7",
+        group="S",
+        title="A text raising the budget waits while the proposal of the trip, opened in the "
+        "chat, is told there: the change sent once",
+        trips=["lisbon_proposed"],
+        steps=[
+            *opened("lisbon_proposed", at(MARCH_8, 19, 0)),
+            customer(
+                S7_SAID,
+                at(MARCH_8, 19, 50),
+                channel="sms",
+                waits=True,
+                replied=at(MARCH_8, 19, 52),
+            ),
+            told("proposal", "lisbon_proposed", at(MARCH_8, 19, 51), proposal=1),
+        ],
+        expects=[
+            change_expected(
+                "lisbon_proposed",
+                fixture_requirements("lisbon_proposed").model_copy(
+                    update={"budgets": [everything(at_most=limit(3600))]}
+                ),
+            )
+        ],
+        change=Change(S7_SAID, ops=(replaced_part("budget", "everything"),)),
+    ),
+]
+
+
 def right_calls(case: Case) -> Case:
     """The case with the calls of its right last turn, where it states its change: the trip
     read, then the one call of `change_trip` generated from the requirements expected and the
@@ -6245,6 +6450,7 @@ CASES: list[Case] = [
         *CHANGES_OF_PARTS,
         *GROUP_V,
         *GROUP_J,
+        *GROUP_S,
     )
 ]
 

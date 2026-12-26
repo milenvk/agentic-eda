@@ -1,9 +1,10 @@
-# Chapter 4: a customer plans a trip in the web chat. Kafka, PostgreSQL, the chat channel on
-# http://localhost:8000, the Front Desk on PydanticAI with its customers and their messages in
-# the state store, TripsView reading the Booking agent's trips, Chapter 3's Booking agent and
-# Planner with the two suppliers, and the audit consumer, one replica each, and, behind its
-# profile, the event dashboard. The destination and support components of the chapter's
-# design are not among them yet. See README.md for the walkthrough.
+# Chapter 4: a customer plans a trip in the web chat, or by SMS. Kafka, PostgreSQL, the chat
+# channel on http://localhost:8000, the SMS channel on http://localhost:8003, the Front Desk on
+# PydanticAI with its customers and their messages in the state store, TripsView reading the
+# Booking agent's trips, Chapter 3's Booking agent and Planner with the two suppliers, and the
+# audit consumer, one replica each, and, behind its profile, the event dashboard. The destination
+# and support components of the chapter's design are not among them yet. See README.md for the
+# walkthrough.
 
 include:
   - path: ../../compose/kafka.yaml
@@ -20,7 +21,7 @@ x-llm: &llm
     - "host.docker.internal:host-gateway"  # host-Ollama variant works on Linux too
 
 # An act of the demo: a script run once in the Python image, with the chapter's directory
-# mounted, at the chat channel's routes and on the broker.
+# mounted, at the channels' routes and on the broker.
 x-act: &act
   profiles: [demo]
   build:
@@ -150,7 +151,7 @@ services:
       booking-agent-prepare:
         condition: service_completed_successfully
 
-  # The Front Desk's preparation step: run once before the Front Desk and the chat channel
+  # The Front Desk's preparation step: run once before the Front Desk and the two channels
   # start, it creates the schema `customer` and the tables of the customers, their messages
   # and the events handled, seeds Anna and David, and exits.
   front-desk-prepare:
@@ -226,6 +227,29 @@ services:
       front-desk-prepare:
         condition: service_completed_successfully
 
+  # The texts of a customer's phone: the webhook called by an SMS gateway, the Front Desk's
+  # messages sent as segments, and a mock handset showing them, at /feed.
+  sms-channel:
+    restart: on-failure  # a process that ends with a failure is started again
+    build:
+      context: ../..
+      dockerfile: components/sms_channel/Dockerfile
+    ports:
+      - "8003:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      STATE_STORE_URL: postgresql://agency:agency@postgres:5432/agency
+      STATE_STORE_SCHEMA: customer
+      FORCE_COLOR: "1"
+      REPORT_RECEIVED_EVENTS: "1"
+    depends_on:
+      kafka:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      front-desk-prepare:
+        condition: service_completed_successfully
+
   # Records every event of the five contexts holding an event type in Chapter 4, one prefix
   # subscription a context.
   audit-consumer:
@@ -262,7 +286,7 @@ services:
       kafka:
         condition: service_healthy
 
-  # The demo's four acts, one service each, each started with:
+  # The demo's five acts, one service each, each started with:
   #   docker compose --profile demo up -d --build --force-recreate <service>
   # Acts 1 and 2: the customer, a model of its own with the goal of its act. Its model is the
   # reader's LLM_MODEL, with LLM_TEMPERATURE and LLM_REASONING_EFFORT each sent only when set,
@@ -290,7 +314,7 @@ services:
     environment: *customer-environment
     depends_on: *customer-waits
 
-  # Acts 3 and 4: fixed messages, with no model and nothing read from .env.
+  # Acts 3, 4 and 5: fixed messages, with no model and nothing read from .env.
   demo-redelivered:
     <<: *act
     command: ["python", "delivered_twice.py"]
@@ -305,5 +329,19 @@ services:
       TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, read by David's act
     depends_on:
       <<: *act-waits
+      trips-view:
+        condition: service_healthy
+
+  demo-texts:
+    <<: *act
+    command: ["python", "text_messages.py"]
+    environment:
+      <<: *act-environment
+      SMS_CHANNEL_URL: http://sms-channel:8000  # Anna's phone, beside her chat
+      TRIPS_VIEW_URL: http://trips-view:8000  # Anna's trips, one of them changed by her text
+    depends_on:
+      <<: *act-waits
+      sms-channel:
+        condition: service_healthy
       trips-view:
         condition: service_healthy

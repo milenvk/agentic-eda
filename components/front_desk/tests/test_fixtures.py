@@ -57,8 +57,8 @@ async def test_the_stand_in_lists_a_trip_with_the_keys_of_trips_views_list_alone
 
 
 async def test_one_clock_is_read_by_the_front_desk_and_by_a_customers_message(desk):
-    """Each reading is later than the one before: a fact is told after the message starting its
-    workflow, and a message said after the fact is later than its telling."""
+    """Each reading is later than the one before: a message is answered after it is said, a fact
+    is told after that reply, and a message said after the fact is later than its telling."""
     await desk.say(ANNA, "A trip to Lisbon, please.", "chat-1")
     await desk.settled()
     await desk.tell(itinerary_approved(), "fact-1", correlation="chat-1")
@@ -66,8 +66,9 @@ async def test_one_clock_is_read_by_the_front_desk_and_by_a_customers_message(de
     await desk.say(ANNA, "Thank you.", "chat-2")
     await desk.settled()
 
-    said, told, said_again = (datetime.fromisoformat(m["created_at"]) for m in desk.messages(ANNA))
-    assert said < told < said_again
+    times = [datetime.fromisoformat(m["created_at"]) for m in desk.messages(ANNA)]
+    assert len(times) == 5  # said, replied, told, said again, replied
+    assert times == sorted(set(times))
     assert turns.now() < turns.now()
 
 

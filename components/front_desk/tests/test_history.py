@@ -1,6 +1,6 @@
 """Reading the stored entries (design 06, What a model turn answers and reads), with no framework:
 
-- the routing lookup finds the inbound message of a workflow;
+- the routing lookup finds the Front Desk's own reply in a workflow;
 - the window of a turn holds every message of the customer not yet answered (above the
   `Customer`'s answered mark), the eight messages of the customer before the first of them, and
   every entry between and after, under a cap on rows; it opens on a message of the customer, and
@@ -13,6 +13,9 @@
   and nowhere else, a replaced call with a field naming the later call, a fact as its desk's
   update, a record of no call as the agency system's, and a call no route takes again as a
   stub; every id is generated from the entry's `seq` and the call's position;
+- where an entry shown stands on another channel than the one shown before it, the view holds an
+  update of the move, naming both channels: none in a window on one channel, none before the
+  first entry and none after the last;
 - a row with no `kind`, and a fact with no desk, as an earlier build stored them, raise at
   every reader: an earlier volume is started anew.
 """
@@ -23,10 +26,11 @@ import pathlib
 import typing
 
 import pytest
+import scripted
 
 from agentic_eda.memory_state_store import InMemoryStateStore
 from agentic_eda.memory_state_view import InMemoryStateView
-from front_desk import agent, history, messages
+from front_desk import adapter, agent, history, messages, model
 from front_desk.history import Call, Response, Result, Results, Said
 from front_desk.messages import Message, Part, RecordType, joined
 
@@ -118,19 +122,26 @@ async def stored(*rows: dict) -> InMemoryStateView:
 # --- the routing lookup
 
 
-async def test_the_routing_lookup_finds_the_inbound_message_of_the_workflow():
+async def test_the_routing_lookup_finds_the_front_desks_own_reply_in_the_workflow():
+    """The reply alone: neither the message starting the workflow, nor the turn's calls, nor a
+    fact told in it already. A workflow of a message alone holds none, and nor does another
+    customer's."""
+    flow = {"correlation_id": "flow-1"}
     view = await stored(
-        row(1, "customer", correlation_id="flow-1"),
-        row(1, "customer", correlation_id="flow-1", customer_id=DAVID),
-        words(2) | {"correlation_id": "flow-1"},
-        row(3, "customer", correlation_id="flow-2"),
+        said(1) | flow | {"channel": "sms"},
+        run(2, step(call("list_trips", "{}"))) | flow,
+        words(3) | flow,
+        record(4, "fact_received", "Your trip is open.") | flow,
+        said(5) | {"correlation_id": "flow-2"},
+        said(1) | flow | {"customer_id": DAVID},
     )
 
     found = await history.routing(view, ANNA, "flow-1")
 
-    assert (found["customer_id"], found["seq"], found["direction"]) == (ANNA, 1, "inbound")
+    assert (found["customer_id"], found["seq"], found["channel"]) == (ANNA, 3, "chat")
+    assert await history.routing(view, ANNA, "flow-2") is None
     assert await history.routing(view, ANNA, "flow-9") is None
-    assert await history.routing(view, DAVID, "flow-2") is None
+    assert await history.routing(view, DAVID, "flow-1") is None
 
 
 # --- the window
@@ -513,15 +524,180 @@ def test_ids_are_generated_from_the_entrys_seq_and_the_calls_position_and_are_un
     assert answered == ids
 
 
+# --- the channel told in the view
+
+
+def by_sms(row: dict) -> dict:
+    return {**row, "channel": "sms"}
+
+
+def moved(seq: int, moved_from: str, moved_to: str) -> list:
+    """The update of a move leading to the entry `seq`."""
+    made = Call(f"fd_{seq}_0", "channel_update", "{}")
+    told = {"moved_from": moved_from, "moved_to": moved_to}
+    return [Response(None, (made,)), Results((Result(made.id, made.name, told),))]
+
+
+def a_turn_between_facts(channel: str) -> list[dict]:
+    """A window of every kind of entry on one channel: two turns, the second one's choice shown in
+    its call, and a fact between them."""
+    rows = [
+        said(1),
+        run(2, step(call("get_trip"), text="Reading it.")),
+        words(3),
+        fact(4),
+        said(5),
+        record(6, "choice_awaiting", "Please confirm.", reference="QFREML-2", rank=3),
+        run(7, step(call("propose_selection", answer={"selection": "set"}, records=[6]))),
+        words(8),
+        said(9),
+    ]
+    return [{**each, "channel": channel} for each in rows]
+
+
+VIEW_ON_ONE_CHANNEL = [
+    Said("message 1"),
+    Response("Reading it.", (Call("fd_2_1", "get_trip", "{}"),)),
+    Results((Result("fd_2_1", "get_trip", history.NOT_KEPT),)),
+    Response("Noted.", ()),
+    Response(None, (Call("fd_4_1", "booking_desk_update", '{"event": "booking.ProposalReady"}'),)),
+    Results((Result("fd_4_1", "booking_desk_update", "Proposal QFREML-2 is ready."),)),
+    Said("message 5"),
+    Response(None, (Call("fd_7_1", "propose_selection", "{}"),)),
+    Results(
+        (
+            Result(
+                "fd_7_1",
+                "propose_selection",
+                {
+                    "selection": "set",
+                    "records": [{"record_type": "choice_awaiting", "text": "Please confirm."}],
+                },
+            ),
+        )
+    ),
+    Response("Noted.", ()),
+    Said("message 9"),
+]
+
+
+@pytest.mark.parametrize("channel", ["chat", "sms"])
+def test_a_window_on_one_channel_holds_no_update_of_a_move(channel):
+    """Its view is the log alone, whichever the channel: the channel stands in the prompt."""
+    assert history.view(a_turn_between_facts(channel), OFFERED) == VIEW_ON_ONE_CHANNEL
+
+
+def test_a_move_stands_before_the_entry_it_leads_to_and_names_both_channels():
+    window = [said(1), words(2), by_sms(said(3)), by_sms(words(4)), said(5)]
+
+    assert history.view(window, OFFERED) == [
+        Said("message 1"),
+        Response("Noted.", ()),
+        *moved(3, "chat", "sms"),
+        Said("message 3"),
+        Response("Noted.", ()),
+        *moved(5, "sms", "chat"),
+        Said("message 5"),
+    ]
+
+
+VIEW_OF_FACT_2 = [
+    Response(None, (Call("fd_2_1", "booking_desk_update", '{"event": "booking.ProposalReady"}'),)),
+    Results((Result("fd_2_1", "booking_desk_update", "Proposal QFREML-2 is ready."),)),
+]
+
+
+def test_a_fact_told_on_the_chat_between_two_texts_stands_between_two_moves():
+    shown = history.view([by_sms(said(1)), fact(2), by_sms(said(3))], OFFERED)
+
+    assert shown == [
+        Said("message 1"),
+        *moved(2, "sms", "chat"),
+        *VIEW_OF_FACT_2,
+        *moved(3, "chat", "sms"),
+        Said("message 3"),
+    ]
+
+
+def test_two_messages_waiting_on_two_channels_stand_on_the_two_sides_of_the_move():
+    shown = history.view([said(1), by_sms(said(2))], OFFERED)
+
+    assert shown == [Said("message 1"), *moved(2, "chat", "sms"), Said("message 2")]
+
+
+def test_a_move_led_to_by_a_record_shown_in_its_call_stands_before_the_call():
+    """The record of a choice stands in the log before its turn's calls, and is shown in their
+    answer alone: the update stands before the first entry shown, never beside a hidden one."""
+    window = [
+        said(1),
+        by_sms(record(2, "choice_awaiting", "Please confirm.", reference="QFREML-2", rank=3)),
+        by_sms(run(3, step(call("propose_selection", answer={"selection": "set"}, records=[2])))),
+        by_sms(said(4)),
+    ]
+
+    shown = history.view(window, OFFERED)
+
+    assert shown[1:3] == moved(3, "chat", "sms")
+    assert shown[3].calls[0].name == "propose_selection"
+    assert [c.name for each in shown if isinstance(each, Response) for c in each.calls].count(
+        "channel_update"
+    ) == 1
+
+
+MIXED = [
+    said(1),
+    by_sms(said(2)),
+    by_sms(run(3, step(call("get_trip"), call("get_trip")), step(call("get_trip")))),
+    by_sms(words(4)),
+    fact(5),
+    by_sms(fact(6)),
+    said(7),
+    by_sms(fact(8)),
+]
+
+
+def test_every_id_of_a_view_with_moves_is_unique_and_no_id_of_a_run_and_stable_on_a_rerun():
+    """A run numbers its own calls by their place after the history's (`model.call_id`)."""
+    shown = history.view(MIXED, OFFERED)
+
+    ids = [c.id for each in shown if isinstance(each, Response) for c in each.calls]
+    assert sum(id.endswith("_0") for id in ids) == 5
+    sent = adapter.messages(shown)
+    of_the_run = [model.call_id(sent, n) for n in range(3)]
+    assert len({*ids, *of_the_run}) == len(ids) + len(of_the_run)
+    assert not [id for id in ids if id.startswith("fd_call_")]
+    answered = [r.id for each in shown if isinstance(each, Results) for r in each.results]
+    assert answered == ids
+    assert history.view([dict(each) for each in MIXED], OFFERED) == shown
+
+
+@pytest.mark.parametrize("length", range(1, len(MIXED) + 1))
+def test_a_view_opens_on_the_customers_words_and_ends_on_its_last_entry_whatever_the_moves(length):
+    """No update stands first or last, so the framework's messages take each view: it ends in a
+    request wherever a view of the same window with no move does."""
+    window = MIXED[:length]
+    shown = history.view(window, OFFERED)
+    on_one = history.view([{**each, "channel": "chat"} for each in window], OFFERED)
+
+    assert shown[0] == Said("message 1") and shown[-1] == on_one[-1]
+    assert [each for each in shown if each in on_one] == on_one
+    if isinstance(shown[-1], Response):
+        with pytest.raises(ValueError, match="ends in a request"):
+            adapter.messages(shown)
+    else:
+        assert len(adapter.messages(shown)) == len(shown)
+
+
 def test_the_entry_of_each_kind_as_read_back():
     sent = [{"desk": "booking_desk", "request": "new_trip", "reference": None, "event_type": "e",
              "event_id": "i"}]  # fmt: skip
     made = run(4, step(call("get_trip", '{"trip_reference": "QFREML"}', None)))
 
     assert history.entry(said(1, "Hi.")) == {
-        "seq": 1, "kind": "customer", "from": "customer", "at": said(1)["created_at"],
-        "text": "Hi.",
+        "seq": 1, "kind": "customer", "from": "customer", "channel": "chat",
+        "at": said(1)["created_at"], "text": "Hi.",
     }  # fmt: skip
+    assert history.entry(by_sms(said(1)))["channel"] == "sms"
     assert history.entry(words(2, "Ok.", sent))["sent"] == [
         {"desk": "booking_desk", "request": "new_trip", "reference": None}
     ]
@@ -529,7 +705,7 @@ def test_the_entry_of_each_kind_as_read_back():
     assert history.entry(made)["calls"] == [
         {"name": "get_trip", "arguments": '{"trip_reference": "QFREML"}'}
     ]
-    assert "text" not in history.entry(made)
+    assert "text" not in history.entry(made) and history.entry(made)["channel"] == "chat"
 
 
 def test_an_entry_read_as_neither_text_nor_calls_raises_when_read_back(monkeypatch):
@@ -617,9 +793,16 @@ def test_a_fact_named_by_a_call_raises():
 
 def test_the_views_own_names_are_one_list_apart_from_every_tool():
     assert set(history.VIEWS_OWN) == {
-        history.AGENCY_SYSTEM, history.NOT_REPLAYED, *history.UPDATES.values()
+        history.AGENCY_SYSTEM, history.CHANNEL, history.NOT_REPLAYED, *history.UPDATES.values()
     }  # fmt: skip
     assert not set(history.VIEWS_OWN) & set(agent.tools.tools)
+
+
+def test_the_scripted_model_takes_every_call_which_may_stand_after_the_customers_message():
+    """Each name of the view's own but the stub of the model's own call, which stands in a turn's
+    entry, stored before the messages waiting: a name missing from the list would make a rule fit
+    a turn or not by the order of a fact and a message."""
+    assert set(scripted.LOG_CALLS) == set(history.VIEWS_OWN) - {history.NOT_REPLAYED}
 
 
 @pytest.mark.parametrize("direction", ["inbound", "outbound"])

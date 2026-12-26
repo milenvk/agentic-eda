@@ -1,10 +1,10 @@
 """Telling a fact, on in-memory ports: each of the eight facts is told once on the channel of the
-customer's message starting its workflow, found by the routing lookup, as one record and one
-`ChatFrontDeskSent`, its own text written by code from typed values and a supplier's values,
-with references and never an id, and each free text of the fact a part of its own, quoted from
-the desk sending it, below one line of code's naming that desk. A fact of a workflow started
-by no stored message is told on no channel; a fact naming a customer missing from the store is
-a poison pill.
+Front Desk's reply in its workflow, found by the routing lookup, as one record and one event
+announcing it (on two channels: `test_channels.py`), its own text written by code from typed values
+and a supplier's values, with references and never an id, and each free text of the fact a part of
+its own, quoted from the desk sending it, below one line of code's naming that desk. A fact of a
+workflow with no reply is told on no channel; a fact naming a customer missing from the store is a
+poison pill.
 """
 
 import re
@@ -37,7 +37,7 @@ from facts import (
     wish,
 )
 from front_desk import notifications, records, selection, turns
-from travel_agency.events.customer import ChatFrontDeskSent
+from travel_agency.events.customer import FORMS, ChatFrontDeskSent
 
 SENT = "customer.ChatFrontDeskSent"
 B = "From the booking desk:"  # code's line naming the desk, once above its texts
@@ -108,8 +108,8 @@ IDS = (str(TRIP_ID), CONVERSATION, TICKET, "w1", "w2", "w3")
 
 
 async def told(desk, fact, *, said: str = "chat-1", id: str = "fact-1") -> str:
-    """Anna's message starting the workflow, then the fact in that workflow: the record's whole
-    text told."""
+    """Anna's message, answered by the Front Desk's reply, then the fact in that workflow: the
+    record's whole text told."""
     await desk.say(ANNA, "A trip to Lisbon, please.", said)
     await desk.settled()
     await desk.tell(fact, id, correlation=said)
@@ -131,17 +131,17 @@ async def test_each_fact_is_told_once_on_chat_in_a_record_with_its_text_and_no_i
 
     (sent,) = desk.answered("fact-1")
     assert sent.type == SENT
-    assert sent.data == {"customer_id": ANNA, "seq": 2, "text": text, "kind": "record"}
+    assert sent.data == {"customer_id": ANNA, "seq": 3, "text": text, "kind": "record"}
     assert sent.id == derived_id(SOURCE, "fact-1", SENT, 0)
     assert sent.correlationid == "chat-1"
-    inbound, outbound = desk.messages(ANNA)
+    outbound = desk.messages(ANNA)[-1]
     parts = outbound.pop("parts")
     named = {
         key: outbound.pop(key) for key in ("trip_id", "proposal", "reference") if key in outbound
     }
     assert outbound == {
         "customer_id": ANNA,
-        "seq": 2,
+        "seq": 3,
         "created_at": iso(desk.clock.readings[-1]),
         "channel": "chat",
         "direction": "outbound",
@@ -180,8 +180,8 @@ async def test_a_fact_delivered_again_is_told_once(desk):
     await desk.tell(itinerary_approved(), "fact-1", correlation="chat-1")
     await desk.settled()
 
-    assert len(desk.broker.of_type(SENT)) == 1
-    assert [m["direction"] for m in desk.messages(ANNA)] == ["inbound", "outbound"]
+    assert len(desk.answered("fact-1")) == 1
+    assert [m["kind"] for m in desk.messages(ANNA)] == ["customer", "agent", "record"]
 
 
 # --- the desk, named once above its texts
@@ -191,7 +191,7 @@ async def test_a_fact_delivered_again_is_told_once(desk):
 def test_every_text_of_a_desk_stands_below_the_one_line_naming_it(fact):
     """In each option of a proposal, and in every other record, the desk is named once at most,
     above its first text; a record of no such text names no desk."""
-    parts = notifications.told(fact)
+    parts = notifications.told(fact, FORMS["chat"])
     line = notifications.FROM[notifications.DESKS[type(fact)]]
     named = 0
     for part in parts:
@@ -431,7 +431,7 @@ def test_a_wish_given_up_is_told_by_its_words_and_its_parties_names_never_by_a_n
     entry = given_up(asked, **{"Ines\nMaria": 8762, "Hugo": 8763})
     giving_up = option(1, the_picks(), gives_up=[entry])
     if telling == "a proposal told":
-        record = records.fact_received(proposal_ready([giving_up]), "event-1")
+        record = records.fact_received(proposal_ready([giving_up]), "event-1", FORMS["chat"])
     else:
         at = datetime(2027, 2, 1, tzinfo=UTC)
         record = records.choice_awaiting(
@@ -607,6 +607,7 @@ async def test_no_text_numbers_a_budget(desk):
 async def test_a_fact_of_a_trip_opened_by_a_script_says_nothing_stores_nothing_parks_nothing(
     desk,
 ):
+    """The conversation holds a reply, of another workflow."""
     await desk.say(ANNA, "A trip to Lisbon, please.", "chat-1")
     await desk.settled()
 
@@ -614,7 +615,7 @@ async def test_a_fact_of_a_trip_opened_by_a_script_says_nothing_stores_nothing_p
     await desk.settled()
 
     assert desk.answered("fact-1") == []
-    assert [m["direction"] for m in desk.messages(ANNA)] == ["inbound"]
+    assert [m["kind"] for m in desk.messages(ANNA)] == ["customer", "agent"]
     assert desk.broker.poisoned == [] and desk.broker.failed == []
 
 
@@ -628,31 +629,31 @@ async def test_a_fact_naming_a_customer_missing_from_the_store_is_a_poison_pill(
     assert desk.answered("fact-1") == []
 
 
-async def test_the_lookup_reads_the_inbound_message_of_the_workflow_alone(desk):
-    """A mail of the Front Desk sent beside a chat message of the same workflow holds its
-    correlation id, and the second fact is still told on chat."""
-    await told(desk, trip_created(), said="chat-1", id="fact-1")
-    mailed = await desk.store_message(
-        ANNA,
-        created_at=iso(desk.clock.now()),
-        channel="email",
-        direction="outbound",
-        content="Your trip is open.",
-        correlation_id="chat-1",
-    )
-    assert mailed == 3
+async def test_the_lookup_reads_the_reply_of_the_workflow_alone(desk):
+    """The customer's text starting the workflow, and a mail of the Front Desk sent beside its
+    reply, hold the reply's correlation id: the fact is still told on the reply's channel, chat."""
+    for channel, direction, kind in [("sms", "inbound", "customer"), ("chat", "outbound", "agent"),
+                                     ("email", "outbound", "record")]:  # fmt: skip
+        await desk.store_message(
+            ANNA,
+            created_at=iso(desk.clock.now()),
+            channel=channel,
+            direction=direction,
+            content="Your trip is open.",
+            correlation_id="flow-1",
+            kind=kind,
+        )
 
-    await desk.tell(proposal_ready(), "fact-2", correlation="chat-1")
+    await desk.tell(proposal_ready(), "fact-1", correlation="flow-1")
     await desk.settled()
 
-    (sent,) = desk.answered("fact-2")
+    (sent,) = desk.answered("fact-1")
     assert sent.type == SENT and sent.data["text"].startswith("Proposal 79K4LU-1 is ready")
-    told_on = [(m["seq"], m["channel"], m["direction"]) for m in desk.messages(ANNA)]
-    assert told_on == [
-        (1, "chat", "inbound"),
-        (2, "chat", "outbound"),
-        (3, "email", "outbound"),
-        (4, "chat", "outbound"),
+    assert [(m["seq"], m["channel"]) for m in desk.messages(ANNA)] == [
+        (1, "sms"),
+        (2, "chat"),
+        (3, "email"),
+        (4, "chat"),
     ]
 
 
@@ -666,8 +667,8 @@ async def test_a_fact_is_told_to_its_own_customer_in_their_own_conversation(desk
     await desk.settled()
 
     (sent,) = desk.answered("fact-1")
-    assert (sent.data["customer_id"], sent.data["seq"]) == (DAVID, 2)
-    assert [m["seq"] for m in desk.messages(ANNA)] == [1]
+    assert (sent.data["customer_id"], sent.data["seq"]) == (DAVID, 3)
+    assert [m["kind"] for m in desk.messages(ANNA)] == ["customer", "agent"]
 
 
 # --- the version of the Customer, and the messages' (design 06, One commit mode)
@@ -688,64 +689,25 @@ async def test_the_customers_version_rises_by_one_in_every_activation_and_messag
     versions.append((await desk.customer(ANNA))[1])
 
     assert versions == [1, 3, 4, 5]
-    assert desk.message_versions() == [1, 1]
+    assert desk.message_versions() == [1, 1, 1]
     assert (await desk.customer(DAVID))[1] == 1
 
 
 async def test_a_message_is_created_at_the_time_its_activation_stages_it(desk):
     await told(desk, itinerary_approved())
 
-    said, _, told_at = desk.clock.readings  # the message said, the fact published, the telling
-    inbound, outbound = desk.messages(ANNA)
-    assert inbound["created_at"] == iso(said)
-    assert outbound["created_at"] == iso(told_at)
+    # the message said, the reply, the fact published, the telling
+    said, replied_at, _, told_at = desk.clock.readings
+    times = [m["created_at"] for m in desk.messages(ANNA)]
+    assert times == [iso(said), iso(replied_at), iso(told_at)]
 
 
-# --- the channels of a workflow, and the classes handled, each named
-
-
-@pytest.mark.parametrize("channel", ["email", "sms"])
-async def test_a_fact_of_a_workflow_started_on_email_or_sms_is_told_on_no_channel(desk, channel):
-    """Chapter 5's two channels are named: in Chapter 4 a fact of their workflow is told on
-    none, and the activation answers nothing."""
-    await desk.store_message(
-        ANNA,
-        created_at=iso(desk.clock.now()),
-        channel=channel,
-        direction="inbound",
-        content="A trip to Lisbon, please.",
-        correlation_id="mail-1",
-        kind="customer",
-    )
-    await desk.tell(trip_created(), "fact-1", correlation="mail-1")
-    await desk.settled()
-
-    assert desk.answered("fact-1") == []
-    assert desk.broker.failed == []
-    assert len(desk.messages(ANNA)) == 1
-
-
-async def test_a_fact_of_a_workflow_started_on_a_channel_named_nowhere_fails(desk):
-    await desk.store_message(
-        ANNA,
-        created_at=iso(desk.clock.now()),
-        channel="fax",
-        direction="inbound",
-        content="A trip to Lisbon, please.",
-        correlation_id="fax-1",
-        kind="customer",
-    )
-    await desk.tell(trip_created(), "fact-1", correlation="fax-1")
-    await desk.settled()
-
-    ((failed, _),) = desk.broker.failed
-    assert failed.id == "fact-1"
-    assert desk.answered("fact-1") == []
+# --- the classes handled, each named
 
 
 async def test_an_event_of_a_class_handled_by_no_branch_raises():
-    """The handler names each class it handles: the customer's message, its stored answer, and
-    each fact of `notifications.DESKS`; any other class raises, never told as a fact."""
+    """The handler names each class it handles: a customer's message on each channel, its storing,
+    and each fact of `notifications.DESKS`; any other class raises, never told as a fact."""
     produced = ChatFrontDeskSent(customer_id=ANNA, seq=1, text="Hi.", kind="agent")
 
     with pytest.raises(TypeError, match="ChatFrontDeskSent"):

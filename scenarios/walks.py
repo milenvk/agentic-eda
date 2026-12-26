@@ -1,4 +1,5 @@
-"""The trips of the three walks, as the customer states them and as the Front Desk passes them on.
+"""The trips of Walks 1, 5 and 6, as the customer states them and as the Front Desk passes them on
+(Walk 2's trip is `trips.Lisbon`).
 
 Every date is counted from the first day of a run's trips (`days.first_day`), so a trip keeps
 its days of the week on every run, and none is written out. Every amount resting on a price is

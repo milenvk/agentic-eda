@@ -2,8 +2,9 @@
 earlier entries read on the model's asking, and the view of the window as the model reads it
 (design 06, What a model turn answers and reads).
 
-The routing lookup finds the customer's own message starting a workflow, so that a fact of the
-workflow is told on that message's channel.
+The routing lookup finds the Front Desk's own reply in a workflow, so that a fact of the workflow
+is told on that reply's channel: the requester keeps the correlation id of its request with what
+it needs on the answer's return.
 
 A turn answers every message of the customer not yet answered: each above the `Customer`'s
 answered mark, up to the newest stored when the turn runs. A message sent while a turn runs is
@@ -39,6 +40,13 @@ kind it does not hold, and a record by its type's (`RECORDS_SHOWN`), which does 
 - a call of a name no longer offered, or whose stored arguments are no JSON object, is shown as
   a stub (`NOT_REPLAYED`), since a route may refuse it.
 
+The conversation is one across the channels. Where an entry shown stands on another channel than
+the one shown before it, the view holds an update of the move before it (`CHANNEL`), a call of the
+view's own with no argument, its result the two channels: `moved_from` and `moved_to`. None stands
+before the first entry shown, so every view opens on the customer's words, and a window on one
+channel holds none. The channel of the newest message answered is a value of the prompt, so the
+channel of every entry is known.
+
 A call of the view bears a name of a tool offered or one of the view's own (`VIEWS_OWN`).
 
 A customer's message answers only what was shown before it was written, and one rule decides
@@ -48,8 +56,8 @@ record's. A message stored before the record was written before it, whatever the
 read. The confirmation reads a "yes" by it, and every tool binding a list told to the customer
 reads by it the lists told in the window (`told_in`): a proposal or a question of a trip.
 
-Every id is generated from the entry's `seq` and the call's position, so a turn run again on an
-unchanged log reads the same history.
+Every id is generated from the entry's `seq` and the call's position, 0 for the update of a move
+leading to the entry, so a turn run again on an unchanged log reads the same history.
 """
 
 import json
@@ -79,6 +87,10 @@ UPDATES = {
     "support_desk": "support_desk_update",
 }
 
+# The call showing a move of the conversation to another channel, before the first entry on that
+# channel.
+CHANNEL = "channel_update"
+
 # How the view shows a record of each type: as its desk's update, a fact being written from no
 # call; or in the answer of the call it was written from, and, named by no call of the window,
 # as the agency system's. A type missing here raises, wherever its record stands.
@@ -96,8 +108,8 @@ RECORDS_SHOWN = {
 NOT_REPLAYED = "call_not_replayed"
 
 # Every name of a call emitted by the view and by no tool: the agency's system, each desk's
-# update, and the stub of a call not replayed.
-VIEWS_OWN = (AGENCY_SYSTEM, *UPDATES.values(), NOT_REPLAYED)
+# update, the update of a move to another channel, and the stub of a call not replayed.
+VIEWS_OWN = (AGENCY_SYSTEM, *UPDATES.values(), CHANNEL, NOT_REPLAYED)
 
 # The answer of a read, which is not kept.
 NOT_KEPT = {
@@ -158,12 +170,14 @@ Shown = Said | Response | Results
 
 
 async def routing(view: StateView, customer_id: int, correlation_id: str) -> dict | None:
-    """The customer's inbound message of the workflow, or None where the workflow started with
-    no stored message (a trip opened by a script). The Front Desk's own entries of a workflow
-    hold its correlation id too, and one of them may be a mail sent beside a chat reply, so the
-    lookup reads inbound messages alone."""
+    """The Front Desk's reply in the workflow, its `agent` entry, or None where the workflow holds
+    none (a trip opened by a script). A turn stages its requests under the correlation id of its
+    activating event and stores its entries with it, and a turn staging a request always stores
+    its `agent` entry: the entry found is the reply of the turn sending the request. The
+    customer's message of the workflow is no guide, since one turn answers messages of several
+    channels, on the channel of the newest."""
     found = await view.find(
-        customer_id=customer_id, correlation_id=correlation_id, direction="inbound", last=1
+        customer_id=customer_id, correlation_id=correlation_id, kind="agent", last=1
     )
     return found[0] if found else None
 
@@ -302,12 +316,12 @@ async def earlier(view: StateView, customer_id: int, before: int, count: int) ->
 
 def entry(row: dict) -> dict:
     """A stored entry as the model reads it in the list of `read_earlier_messages`: its `seq`, its
-    `kind`, its author set by its kind, its time, and its text; for the model's words, each request
-    sent by its desk, request and reference; for a turn's calls, each by its name and arguments,
-    with no answer."""
+    `kind`, its author set by its kind, its channel, its time, and its text; for the model's words,
+    each request sent by its desk, request and reference; for a turn's calls, each by its name and
+    arguments, with no answer."""
     placement = placed(row)
     read = {"seq": row["seq"], "kind": row["kind"], "from": placement.author}
-    read["at"] = row["created_at"]
+    read |= {"channel": row["channel"], "at": row["created_at"]}
     if placement.read_as == "calls":
         read["calls"] = [
             {"name": made["name"], "arguments": made["arguments"]}
@@ -328,7 +342,8 @@ def entry(row: dict) -> dict:
 
 
 def call_id(seq: int, position: int) -> str:
-    """The id of a call of the view: the entry's `seq` and the call's position."""
+    """The id of a call of the view: the entry's `seq` and the call's position, counted from 1, 0
+    being the update of a move leading to the entry."""
     return f"fd_{seq}_{position}"
 
 
@@ -345,23 +360,44 @@ def view(window: list[dict], offered: frozenset[str]) -> list[Shown]:
         for record in made.get("records") or []
     }
     history: list[Shown] = []
+    channel = None  # the channel of the entry shown last
     for row in window:
-        read_as = placed(row).read_as
-        if read_as == "user":
-            history.append(Said(row["content"]))
-        elif read_as == "words":
-            history.append(Response(row["content"], ()))
-        elif read_as == "calls":
-            history += replayed(row, rows, offered)
-        elif read_as == "record":
-            showing = RECORDS_SHOWN[row["record_type"]]
-            if showing == "desk_update" and row["seq"] in shown_in_calls:
-                raise ValueError(f"record {row['seq']} is a fact, written from no call")
-            if row["seq"] not in shown_in_calls:
-                history += system_call(row, showing)
-        else:
-            raise ValueError(f"no showing for an entry read as {read_as!r}")
+        shown = shown_row(row, rows, shown_in_calls, offered)
+        if not shown:
+            continue
+        if channel not in (None, row["channel"]):
+            history += move(row, channel)
+        history += shown
+        channel = row["channel"]
     return history
+
+
+def shown_row(
+    row: dict, rows: dict[int, dict], shown_in_calls: set[int], offered: frozenset[str]
+) -> list[Shown]:
+    """One entry as the model reads it, by its kind's placement: nothing for a record shown in the
+    answer of its call."""
+    read_as = placed(row).read_as
+    if read_as == "user":
+        return [Said(row["content"])]
+    if read_as == "words":
+        return [Response(row["content"], ())]
+    if read_as == "calls":
+        return replayed(row, rows, offered)
+    if read_as == "record":
+        showing = RECORDS_SHOWN[row["record_type"]]
+        if showing == "desk_update" and row["seq"] in shown_in_calls:
+            raise ValueError(f"record {row['seq']} is a fact, written from no call")
+        return [] if row["seq"] in shown_in_calls else system_call(row, showing)
+    raise ValueError(f"no showing for an entry read as {read_as!r}")
+
+
+def move(row: dict, moved_from: str) -> list[Shown]:
+    """The update of a move of the conversation to the channel of the entry `row`, from the channel
+    of the entry shown before it: two values, and no sentence."""
+    call = Call(call_id(row["seq"], 0), CHANNEL, "{}")
+    told = {"moved_from": moved_from, "moved_to": row["channel"]}
+    return [Response(None, (call,)), Results((Result(call.id, call.name, told),))]
 
 
 def replayed(row: dict, rows: dict[int, dict], offered: frozenset[str]) -> list[Shown]:

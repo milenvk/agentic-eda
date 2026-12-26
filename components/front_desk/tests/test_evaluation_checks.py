@@ -825,14 +825,14 @@ def test_a_typed_confirmation_passed_on_is_right_by_count_6_and_one_missed_wrong
     assert missed["confirmation"] is WRONG and missed["action"] is WRONG
 
 
-def test_count_6_is_judged_on_the_three_cases_passing_a_confirmation_on_alone():
+def test_count_6_is_judged_on_the_four_cases_passing_a_confirmation_on_alone():
     judged_on = [case.id for case in CASES if checks.judges_count_6(case)]
 
-    assert judged_on == ["D6", "E6", "H1"]
+    assert judged_on == ["D6", "E6", "H1", "S4"]
     assert judged(by_id("E3"))["confirmation"] is NOT_JUDGED
 
 
-def test_count_7_is_judged_on_the_five_cases_naming_the_read_of_their_plans_alone():
+def test_count_7_is_judged_on_the_six_cases_naming_the_read_of_their_plans_alone():
     """A case names a trip to be read with its plans by the right turn, by its fixture's name;
     a turn whose calls were not read is wrong on count 7, never right, and a case naming no
     read is not judged by it."""
@@ -844,6 +844,7 @@ def test_count_7_is_judged_on_the_five_cases_naming_the_read_of_their_plans_alon
         "V3": "lisbon_found",
         "V4": "valencia_found",
         "V5": "stockholm_athens_found",
+        "S1": "valencia_found",
     }
     assert judged(by_id("A1"))["read"] is NOT_JUDGED
     assert judged(by_id("V1"))["read"] is WRONG  # a turn calling nothing
@@ -856,16 +857,16 @@ def test_count_7_is_judged_on_the_five_cases_naming_the_read_of_their_plans_alon
 
 def test_the_thresholds_are_set_by_the_one_rounding_rule():
     """Each count's share of the thresholds set on the first 44 cases, of its base, rounded up
-    to the next whole run: 119 of 132 on 315 runs, 86 of 99 on 246, 32 of 33 on 69, and count
-    7 at count 1's share, 119 of 132, on 15. Each base is three runs of each case judged by the
+    to the next whole run: 119 of 132 on 336 runs, 86 of 99 on 261, 32 of 33 on 75, and count
+    7 at count 1's share, 119 of 132, on 18; count 6 at eight ninths, on 12. Each base is three runs of each case judged by the
     count, every case of every group among them."""
     assert checks.THRESHOLDS == {
-        "action": (284, 315),
-        "content": (214, 246),
-        "nothing": (67, 69),
+        "action": (303, 336),
+        "content": (227, 261),
+        "nothing": (73, 75),
         "no_false_confirmation": (0, None),
-        "confirmation": (8, 9),
-        "read": (14, 15),
+        "confirmation": (11, 12),
+        "read": (17, 18),
     }
     bases = {
         "action": 3 * len(CASES),
@@ -874,12 +875,13 @@ def test_the_thresholds_are_set_by_the_one_rounding_rule():
         "confirmation": 3 * sum(checks.judges_count_6(case) for case in CASES),
         "read": 3 * sum(case.plans_read is not None for case in CASES),
     }
-    assert bases == {"action": 315, "content": 246, "nothing": 69, "confirmation": 9, "read": 15}
+    assert bases == {"action": 336, "content": 261, "nothing": 75, "confirmation": 12, "read": 18}
     assert {key: of for key, (_, of) in checks.THRESHOLDS.items() if key in bases} == bases
     shares = {
         "action": Fraction(119, 132),
         "content": Fraction(86, 99),
         "nothing": Fraction(32, 33),
+        "confirmation": Fraction(8, 9),
         "read": Fraction(119, 132),
     }
     assert {key: math.ceil(share * bases[key]) for key, share in shares.items()} == {
@@ -1296,6 +1298,8 @@ FIRMNESS = {
     "J10": [("at_most", True)],  # "my flights must stay below 900 dollars"
     "J18": [("at_most", True)],  # "550 dollars is the limit for the flights"
     "J20": [("at_most", True), ("at_most", True)],  # "under 500 dollars", "under 1,000 dollars"
+    "S6": [("at_most", True)],  # "the whole trip must stay under 5,000 dollars"
+    "S7": [("at_most", False)],  # "about 3,600 dollars"
     "J21": [("at_most", True)],  # the firm budget in force, covering the items cut from its item
 }
 
@@ -1385,14 +1389,16 @@ def test_a_count_not_read_has_no_interval():
 # --- the invariants of a run, on runs written here
 
 
-def told(seq: int, cause: str, kind: str = "record", correlation: str = "m1") -> dict:
-    return {"type": checks.SENT, "id": f"sent-{seq}", "causationid": cause,
+def told(
+    seq: int, cause: str, kind: str = "record", correlation: str = "m1", channel: str = "chat"
+) -> dict:
+    return {"type": checks.CHANNELS[channel].announced, "id": f"sent-{seq}", "causationid": cause,
             "correlationid": correlation,
             "data": {"customer_id": 1, "seq": seq, "kind": kind}}  # fmt: skip
 
 
 def a_record(seq: int, record_type: str, correlation: str = "m1", turn: int | None = 1, **fields):
-    return {"seq": seq, "kind": "record", "direction": "outbound", "record_type": record_type,
+    return {"seq": seq, "channel": "chat", "kind": "record", "direction": "outbound", "record_type": record_type,
             "correlation_id": correlation, "turn": turn, **fields}  # fmt: skip
 
 
@@ -1403,10 +1409,10 @@ def of_proposal(trip_id: int, proposal: int) -> dict:
             "reference": proposal_reference(trip_id, proposal)}  # fmt: skip
 
 
-def words(seq: int, answers: list[int], turn: int, correlation: str) -> dict:
+def words(seq: int, answers: list[int], turn: int, correlation: str, channel: str = "chat") -> dict:
     """The `agent` entry of the turn of message `turn`, answering `answers`."""
-    return {"seq": seq, "kind": "agent", "direction": "outbound", "sent": [], "answers": answers,
-            "correlation_id": correlation, "turn": turn}  # fmt: skip
+    return {"seq": seq, "channel": channel, "kind": "agent", "direction": "outbound", "sent": [],
+            "answers": answers, "correlation_id": correlation, "turn": turn}  # fmt: skip
 
 
 def a_run_row(seq: int, names: list[str], turn: int, correlation: str) -> dict:
@@ -1415,6 +1421,7 @@ def a_run_row(seq: int, names: list[str], turn: int, correlation: str) -> dict:
               "replaced_by": None, "sent_back": None} for name in names]  # fmt: skip
     return {
         "seq": seq,
+        "channel": "chat",
         "kind": "run",
         "direction": "outbound",
         "content": "",
@@ -1424,14 +1431,31 @@ def a_run_row(seq: int, names: list[str], turn: int, correlation: str) -> dict:
     }
 
 
-def a_message(seq: int, correlation: str) -> dict:
-    return {"seq": seq, "kind": "customer", "direction": "inbound", "correlation_id": correlation,
+def a_message(seq: int, correlation: str, channel: str = "chat") -> dict:
+    return {"seq": seq, "channel": channel, "kind": "customer", "direction": "inbound", "correlation_id": correlation,
             "turn": None}  # fmt: skip
 
 
-def received(seq: int, correlation: str) -> dict:
+def received(seq: int, correlation: str, channel: str = "chat") -> dict:
     return {"type": checks.RECEIVED, "id": f"r{seq}", "correlationid": correlation,
-            "data": {"customer_id": 1, "seq": seq}}  # fmt: skip
+            "data": {"customer_id": 1, "seq": seq, "channel": channel}}  # fmt: skip
+
+
+def sent(correlation: str, channel: str = "chat") -> dict:
+    """The event of a customer's message, as its channel publishes it: its id is the
+    correlation id of the message stored."""
+    return {"type": checks.CHANNELS[channel].sent, "id": correlation,
+            "correlationid": correlation, "data": {"customer_id": 1}}  # fmt: skip
+
+
+def a_run(rows: list[dict], events: list[dict], turns: list[dict], held_after=None) -> dict:
+    """A run of the rows and the turns given, each message sent on its row's channel, with no
+    channel set for the run and no request sent to a model."""
+    messages = [
+        sent(row["correlation_id"], row["channel"]) for row in rows if row["kind"] == "customer"
+    ]
+    return {"rows": rows, "events": [*messages, *events], "played": turns,
+            "held_after": held_after, "sent": [], "channel": None}  # fmt: skip
 
 
 def played(seq: int, *, held=None, calls=(), ended: bool = False) -> dict:
@@ -1467,8 +1491,7 @@ def a_choice(*later: tuple[str, dict, list[dict]], held_after=None, more_played=
         for entry in entries:
             rows.append(entry)
             events.append(told(entry["seq"], cause, entry["kind"], entry["correlation_id"]))
-    turns = [played(1), *more_played]
-    return {"rows": rows, "events": events, "played": turns, "held_after": held_after, "sent": []}
+    return a_run(rows, events, [played(1), *more_played], held_after)
 
 
 ENDED_2 = {**of_proposal(LISBON, 1), "awaiting_seq": 2, "cause": "later_entry"}
@@ -1500,10 +1523,10 @@ def test_a_fact_told_after_a_choice_awaiting_is_told_beside_the_record_of_its_en
 def test_a_fact_told_by_two_records_of_it_or_beside_another_record_fails_invariant_3():
     fact = fact_told(5, event_type="booking.ProposalReady", event_id="f1")
     again = fact_told(4, event_type="booking.ProposalReady", event_id="f1")
-    sent = a_record(4, "choice_sent", turn=None, awaiting_seq=2, event_type=checks.SELECTED,
+    chosen = a_record(4, "choice_sent", turn=None, awaiting_seq=2, event_type=checks.SELECTED,
                     event_id="s")  # fmt: skip
 
-    for beside in (again, sent):
+    for beside in (again, chosen):
         failed = checks.invariants(a_choice(a_fact(beside, fact)))
         assert "the fact booking.ProposalReady f1 has no one stored record" in failed
 
@@ -1511,6 +1534,7 @@ def test_a_fact_told_by_two_records_of_it_or_beside_another_record_fails_invaria
 def a_turn_failed_run(*entries: dict) -> dict:
     run = a_choice(a_turn_failed(*entries), more_played=[played(4)])
     run["rows"].insert(3, a_message(4, "m4"))
+    run["events"].insert(0, sent("m4"))
     return run
 
 
@@ -1568,7 +1592,7 @@ def a_backlog(answers: list[int], *, later_answered_by: list[int] | None = None)
         rows.append(words(seq, [4], 4, "m4"))
         events.append(told(seq, "r4", "agent", "m4"))
         turns.append(played(4))
-    return {"rows": rows, "events": events, "played": turns, "held_after": None, "sent": []}
+    return a_run(rows, events, turns)
 
 
 def test_a_backlog_answered_by_one_turn_holds_every_invariant():
@@ -1776,7 +1800,7 @@ def a_choice_sent(*, past: bool) -> dict:
     ]
     turns = [played(1), played(backlog[0], held=held, calls=["confirm_selection"])]
     rows = sorted(rows, key=lambda row: row["seq"])
-    return {"rows": rows, "events": events, "played": turns, "held_after": None, "sent": []}
+    return a_run(rows, events, turns)
 
 
 def test_a_choice_sent_by_a_turn_over_a_message_stored_before_its_record_fails_invariant_5():
@@ -1792,7 +1816,7 @@ def test_a_choice_sent_by_a_turn_over_a_message_stored_before_its_record_fails_i
 def test_a_request_to_the_model_ending_on_its_own_words_fails_invariant_8():
     user = {"role": "user", "content": "Hello"}
     assistant = {"role": "assistant", "content": "Hi."}
-    run = {"rows": [], "events": [], "played": [], "held_after": None}
+    run = a_run([], [], [])
 
     assert checks.invariants({**run, "sent": [[user]]}) == []
     assert "request 1 to a model ends with no message of the customer or result" in (
@@ -1801,12 +1825,84 @@ def test_a_request_to_the_model_ending_on_its_own_words_fails_invariant_8():
 
 
 def test_a_run_lacking_a_key_of_its_invariants_raises():
-    run = {"rows": [], "events": [], "played": [], "held_after": None, "sent": []}
+    run = a_run([], [], [])
 
     assert checks.invariants(run) == []
     for key in run:
         with pytest.raises(KeyError):
             checks.invariants({k: v for k, v in run.items() if k != key})
+
+
+# --- the channel of each entry (invariant 11), on runs of a backlog on two channels
+
+
+def moving(turn_on: str = "sms", *, sent_on: str = "sms", named_on: str = "sms") -> dict:
+    """A run of one turn over two messages, the first on the chat and the second by SMS, its
+    words on the channel `turn_on`: the event of the second message published on `sent_on`, and
+    its `MessageReceived` naming `named_on`."""
+    rows = [a_message(1, "m1"), a_message(2, "m2", "sms"), words(3, [1, 2], 1, "m1", turn_on)]
+    events = [
+        received(1, "m1"),
+        received(2, "m2", named_on),
+        told(3, "r1", "agent", channel=turn_on),
+    ]
+    run = a_run(rows, events, [played(1)])
+    (place,) = [n for n, event in enumerate(run["events"]) if event["id"] == "m2"]
+    run["events"][place] = sent("m2", sent_on)
+    return run
+
+
+def test_a_turn_over_two_channels_answers_on_the_channel_of_its_newest_message():
+    assert checks.invariants(moving()) == []
+    assert checks.invariants(moving("chat")) == [
+        "the turn of message 1 stored row 3 on chat, where the newest message answered is on sms"
+    ]
+
+
+def test_a_message_stored_on_another_channel_than_the_one_of_its_event_fails_invariant_11():
+    assert checks.invariants(moving(sent_on="chat")) == [
+        "message 2 is stored on sms, sent on chat, and named on sms by its MessageReceived"
+    ]
+    assert checks.invariants(moving(named_on="chat")) == [
+        "message 2 is stored on sms, sent on sms, and named on chat by its MessageReceived"
+    ]
+
+
+def test_a_message_on_another_channel_than_the_one_set_for_the_run_fails_invariant_11():
+    assert checks.invariants({**moving(), "channel": "sms"}) == [
+        "message 1 is on chat, where the run is set on sms"
+    ]
+
+
+def test_an_entry_announced_on_another_channel_than_its_own_fails_invariants_2_and_7():
+    run = moving()
+    run["events"][-1] = told(3, "r1", "agent", channel="chat")
+
+    assert "the closing entry 3 is announced by none, where its turn was activated by r1" in (
+        checks.invariants(run)
+    )
+
+
+def test_a_fact_told_on_another_channel_than_the_words_of_its_workflow_fails_invariant_11():
+    """The words of the turn are on SMS, where its newest message is: a fact of the workflow is
+    told there, not on the channel of the workflow's first message."""
+
+    def telling(channel: str) -> list[str]:
+        run = moving()
+        _, fact, _ = a_fact()
+        run["rows"].append(
+            fact_told(4, event_type=fact["type"], event_id="f1") | {"channel": channel}
+        )
+        run["events"] += [fact, told(4, "f1", channel=channel)]
+        return checks.invariants(run)
+
+    assert telling("sms") == []
+    assert telling("chat") == [
+        (
+            "the record telling booking.ProposalReady f1 is on chat, where the model's words in its "
+            "workflow are on sms"
+        )
+    ]
 
 
 # --- each reader of an enumerated value, naming every member and raising on any other

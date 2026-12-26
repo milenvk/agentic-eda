@@ -39,6 +39,7 @@ from facts import (
 from front_desk import history, records, sentences
 from scripted import call
 from travel_agency.events.booking import ClarificationRequested, ProposalReady
+from travel_agency.events.customer import FORMS
 from travel_agency.reference import proposal_reference, trip_reference
 from trips_read import REFERENCE, proposal, trip_read
 
@@ -117,7 +118,8 @@ async def told(talking, fact, at=None) -> int:
     """The record of the fact, written by the Front Desk's writer of records and stored straight
     into the log at the next `seq`, its time `at` or the clock's next reading. Returns its
     `seq`."""
-    written = records.fact_received(fact, f"fact-{fact.trip_id}-{getattr(fact, 'proposal', 0)}")
+    id = f"fact-{fact.trip_id}-{getattr(fact, 'proposal', 0)}"
+    written = records.fact_received(fact, id, FORMS["chat"])
     written["parts"] = [part.model_dump() for part in written["parts"]]
     return await talking.store_message(
         ANNA,

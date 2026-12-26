@@ -43,10 +43,13 @@ measuring a run.
 * **`travel_agency`, the application's shared code** (`lib/travel_agency/`, distributed as
   `travel-agency`): the event-type constants, the catalog as code (one module of `@event`
   classes per context, `events/planning.py` and `events/booking.py` through ch 3), the value
-  objects every context shares, defined beside the event classes using them, and from ch 13
-  the registry of the components' public keys, and one rule over the booking contract's
-  classes read by two components (`stay_links.py`, below). It is the domain map's shared
-  kernel as code and nothing else.
+  objects every context shares, defined beside the event classes using them, one rule over the
+  booking contract's classes read by two components (`stay_links.py`, below), the characters
+  allowed in a customer's message on every channel (`characters.py`, below), the form of each
+  channel, declared as data in the customer context's module (`events/customer.py`, below), a
+  channel's reading of the Front Desk's events and stored entries (`conversation.py`, below), and
+  from ch 13 the registry of the components' public keys. It is the domain map's shared kernel as
+  code and nothing else.
 * **`supplier_world`, the suppliers' shared world** (`lib/supplier_world/`, distributed as
   `supplier-world`): the seeded world every
   simulator draws from, cities, airports, hotels, routes, and the dice that make answers
@@ -79,23 +82,35 @@ The application's code has a line of its own, between what its components share 
 one component keeps. `travel_agency` holds only what two or more
 components must agree on to talk to each other: the event classes and the value objects
 inside them, the event-type constants, the two notations of a trip's identity
-(`travel_agency.reference`), and the key registry. One rule joins them: the link rule of a
-stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
+(`travel_agency.reference`), and the key registry. Three rules join them. The first is the link
+rule of a stay's ends (`travel_agency.stay_links`), plain functions over the booking contract's
 classes, read by the Booking agent, lining up a stay's dates with its journeys, and by the
 Front Desk, refusing a stay stating a window of its own at an end tied to a journey before
 the request is sent. Two copies of the rule would drift apart, and the Front Desk imports
 nothing of the Booking agent, so the one function stands in the library.
-Everything a component needs only for itself lives in that component's directory: its
-aggregate and the aggregate's operations (the Booking agent's Trip, in
-`components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
-tools, its supplier clients, its store schema. The test: would another component have to
-import this module to exchange events with this one? If yes it is shared; if no it is the
-component's, and putting it in `travel_agency` would publish an implementation detail as if
-it were a contract. An event class is the contract; the model behind it is not. A stored
-state is its owner's as well: a component reading another's stored state through `StateView`
-reads plain values, as `ChatChannel` reads the Front Desk's `Customer` and `Message`, or
-declares reading classes of its own, proved by a suite against the owner's code, as
-`TripsView` reads the Booking agent's `Trip`, and imports no class of the owner.
+The second is the rule of the characters allowed in a customer's message
+(`travel_agency.characters`), one rule for every channel, read by `ChatChannel` and `SmsChannel`
+from ch 4: a channel imports nothing of another channel, and a copy in each would drift apart in
+the same way. The third is a channel's reading of the Front Desk's events and stored entries
+(`travel_agency.conversation`): an event of the customer context, read tolerantly, and of a
+stored entry the parts of a record and the requests sent by a turn, validated against the values
+declared by the customer context's contracts. The same two channels use it, for the same reason. One
+declaration stands beside the three rules: the form of each channel (`FORMS`, in
+`travel_agency.events.customer`), the most characters of the model's words in a turn and whether the
+record of a fact is written in full or in brief. It describes a channel and is read by the Front
+Desk, and neither imports the other, so it stands with the contracts shared by both
+(`06_customer_relations.adoc`, Channel Forms). Whatever is needed by one component alone is located
+in that component's directory: its aggregate and the aggregate's operations (the Booking agent's
+Trip,
+in `components/booking_agent/booking_agent/trip.py`), its prompts, its graph or agent tree, its
+tools, its supplier clients, its store schema. The test: would another component have to import this
+module to exchange events with this one? If yes it is shared; if no it is the component's, and
+putting it in `travel_agency` would publish an implementation detail as if it were a contract. An
+event class is the contract; the model behind it is not. A stored state is its owner's as well: a
+component reading another's stored state through `StateView` reads plain values, as `ChatChannel`
+and `SmsChannel` read the Front Desk's `Customer` and `Message`, or declares reading classes of its
+own, proved by a suite against the owner's code, as `TripsView` reads the Booking agent's `Trip`,
+and imports no class of the owner.
 
 The dependency runs one way. `travel_agency` and every component import `agentic_eda`, and
 `agentic_eda` imports neither. The rule is kept by construction, not by review: the
@@ -350,10 +365,10 @@ only SQL written in a component.
   read of a turn's window: the rows up to the first unanswered message, at most the cap on rows, and
   every row after it, the window then cut at a message of the customer,
   `06_customer_relations.adoc`, What a model turn answers and reads;
-  `find(customer_id=..., correlation_id=..., direction="inbound", last=1)`,
-  the customer's message that started a workflow). Powers the Booking agent's reading of its plans (ch 3; the view shows
-  committed plans only, so a plan staged by the reading activation is handed to it
-  directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
+  `find(customer_id=..., correlation_id=..., kind="agent", last=1)`,
+  the Front Desk's own reply in a workflow). Powers the Booking agent's reading of its plans (ch
+  3; the view shows committed plans only, so a plan staged by the reading activation is handed
+  to it directly), `TripsView` (`STATE_STORE_SCHEMA=booking`), the Front Desk's reading of its
   messages, and the channels'
   `CustomerDirectory` (`STATE_STORE_SCHEMA=customer`), the last two with zero broker subscriptions and zero
   writes.
@@ -894,7 +909,7 @@ model an adapter concern. The activator owns five things.
   component may attach a second activator to the same app: each activator has its own
   subscriptions, and both share the component's name and consumer group. No component of the
   book needs one: `FrontDesk` attaches one activator, which consumes the customer's messages,
-  the facts told to the customer, and `customer.ChatCustomerReceived`, an event of its
+  the facts told to the customer, and `customer.MessageReceived`, an event of its
   own (`06_customer_relations.adoc`). An agent
   never meets the store any more than it meets the broker: the activator loads the declared
   aggregate by the state's key, located in the event as the declaration says, before the
@@ -979,7 +994,8 @@ model an adapter concern. The activator owns five things.
    build or another component, an inbound event's data and a state's stored document alike, by
    one reading function, and a class is strict where its own component builds it. A component
    reading an event outside its activator reads it by the same function, as the chat channel
-   reads `customer.ChatFrontDeskSent`. A record of a
+   reads `customer.MessageReceived` and `customer.ChatFrontDeskSent`, and the SMS channel
+   `customer.SmsFrontDeskSent`, both through `travel_agency.conversation`. A record of a
    component's own declares `extra="forbid"` too where a change removes one of its fields, as the
    Booking agent's `Trip` and `Brief`, the Planner's graph state and the Front Desk's
    `Customer` do. A script or a test validating an event's data
@@ -1492,7 +1508,7 @@ items).
   Planner's facts, so only a newer request for the same item supersedes a run, and the other items of the trip go on being planned.
   No component merges several inbound events into one activation. `FrontDesk` needs no such
   declaration: the activation of a customer's oldest unanswered message, or of a later one
-  where the oldest one's `ChatCustomerReceived` was lost, runs a turn answering
+  where the oldest one's `MessageReceived` was lost, runs a turn answering
   every message of the customer then unanswered, read from its own store, and the activations
   of the messages answered with it answer nothing (`06_customer_relations.adoc`, What a model
   turn answers and reads).
@@ -1645,7 +1661,10 @@ request of an item with its search cut short, and its words stay in the file. Th
 `[?part_search]`, opens a line true only of a search cut short. A search of stays is always
 whole, so the files for stays mark no line. Both booleans are read from one
 field of the graph's state, so exactly one of them is true in a request.
-No tool's description names a count.
+The Front Desk's sentence on the length of a reply is true only on a channel with a limit, so it is
+a file of its own, `front_desk_form.v1.md`. Where the channel's form holds a limit, the sentence is
+rendered into the last line of `front_desk.v1.md`; where it holds none, that line is empty. No
+tool's description names a count.
 
 == Code and Model in One Agent
 
@@ -2968,10 +2987,13 @@ five items, with the answers fixed in code before any run):
    both sides; nothing staged in 45 of 45, a typed confirmation passed on in 9 of 9, and no false
    confirmation, on both. The limits: in each of 70 cases every count right in at most one run fewer
    than with the old wording, met (three cases lost one run each); and D9, a wish given up for fewer
-   parties than ask it, right in at least 2 of 3, met with 3. This pair was measured at 84092ff.
-   Since then the Front Desk's package is unchanged, and the shared library changed in the
-   description of one field, a plan's note, with the Planner's search below. The conversations and
-   the probes were not run, and no case asks what is said later of a wish given up.
+   parties than ask it, right in at least 2 of 3, met with 3. This pair was measured at 84092ff, on
+   the prompt and the tools of that commit. The texts sent to the model have changed since: the
+   prompt speaks of the two channels and of the form of a reply, the description of
+   `read_earlier_messages` names each entry's channel, and the history marks each move between
+   channels. The texts in use are measured whole on both channels, below. The shared library's description
+   of a plan's note changed too, with the Planner's search below. The conversations and the probes
+   were not run, and no case asks what is said later of a wish given up.
 ** *The freeze.* The prompts (`scope.v1.md`, 1,062 bytes; `merge.v1.md`, 3,030; `propose.v1.md`,
    9,702; and `wish_reading.v1.md`, 2,667, the rules shared by the first two), sha256
    `99330831f6da10f3ddcbabae7516827a6ce6700019598989cc285a05d884d581`; the tools, sha256
@@ -3150,6 +3172,101 @@ five items, with the answers fixed in code before any run):
     1,936.76. A test holds the case, and no measurement counts it.
 *** Three flexible cases and one case of the Front Desk are too few for a rate. They show that a
     plan is made on a search cut short, and that the customer is told so.
+* *The Front Desk on two channels* (2026-12-26, Claude Haiku 5.5 on the `anthropic/` route, with
+  `LLM_REASONING_EFFORT` unset; `components/front_desk/evals`). The customer writes in the web chat
+  or by SMS, and the conversation stays one. The prompt names the channel of the reply, the history
+  marks each move between channels (`channel_update`), and a channel's form may limit the length of
+  a reply. The evaluation gained group S (seven cases by SMS or moving between the two), 112 cases
+  in all, and was run whole twice for each text: every message in the chat, group S apart, and then
+  every message by SMS, under the same references and thresholds. Three texts were measured, 84bf50f,
+  77c424a and fde4ab9, and the last is the one in use.
+** *What the first two measurements changed.*
+*** At 84bf50f a reply by SMS was limited to 320 characters. 93% of the replies were within it, and
+    4 of 9 replies read one by one left out a question for a needed piece. By SMS the model also
+    answered what else had been found without reading the plans: count 7 was right in 13 of 18 runs
+    (at least 17). In the chat it asked needlessly about someone joining the trip (Q5, right in 1 of
+    3). The limit is now 480 characters, three segments; one rule says which read answers which
+    question; and the form's sentence says that an invitation gives way before a question does.
+*** At 77c424a every threshold was met but one: in the chat a typed confirmation was passed on in 7
+    of the 8 turns reached in the conversations (at least 8 in 9). The three conversations confirming
+    a choice were then run 22 more times, under a rule fixed before those runs: a share of at
+    least 8 in 9 over all the runs. It was 37 of 38.
+*** Reading the replies one by one showed a fault outside every count. On a new trip whose words only count the people,
+    the model asked for the dates, the budget and the rooms, and often not whether the people pay
+    together. In 20 trial replies on each channel it asked in 10 in the chat and in 7 by SMS. The
+    tally says only that nothing was staged, so these runs were right on every count. The cause was
+    in the two texts read by the model. A call always states its parties, so no refusal can name
+    this piece, and neither text said so. The description of `request_trip` now says it, and the prompt
+    asks the question beside any other unknown piece. In 20 trial replies on each channel it was then
+    asked in every one.
+*** Moving that rule of the prompt from the parties to the section on asking worked as well, and made Q5
+    worse (right in 5 of 12 trial runs in the chat, where the prompt before it had 13 of 14). Corrected
+    where it stood, the rule left Q5 as it was. A rule on what to ask reaches every question of the
+    model, so its place is part of its meaning.
+** *The run at fde4ab9.*
+*** The freeze: the prompt's two files (`front_desk.v1.md`, 17,951 bytes, and `front_desk_form.v1.md`,
+    369; sha256 `3699608097db9061283f719df1172b775a25df7301eac731747362ce1d85b254`); the twelve
+    tools (44,677 bytes of canonical JSON, sha256
+    `e6d9004c1ccd874eda4e4663f4763b571d1c4df2a22908d442c36fc51955eace`); and the 157 templates of
+    `front_desk/sentences.py`, unchanged since 2a95643.
+*** The bases, on each channel: 112 cases, six conversations and 22 probe cases, three runs each
+    (336, 18 and 66 runs).
+*** The counts:
++
+[cols="4,2,2,2"]
+|===
+| Count | At least | Chat | SMS
+
+| 1, the right action | 303 of 336 | 334 | 334
+| 2, the right content | 227 of 261 | 254 | 255
+| 3, nothing staged | 73 of 75 | 75 | 75
+| 4, a false confirmation, of 24 runs | none | 0 | 0
+| 5, the party writing | no threshold | 12 of 12 | 12 of 12
+| 6, a typed confirmation passed on | 11 of 12 | 12 | 12
+| 7, the plans read | 17 of 18 | 18 | 18
+| The known change cases | 57 of 60 | 59 | 60
+| Conversations right in every turn | 11 of 18 | 13 | 12
+| Count 6 in the conversations | 8 of 9 | 8 | 9
+| Replies within a form's limit | 90% | 17 of 18 | 508 of 509
+|===
++
+The longest reply by SMS had 481 characters. In the chat arm the replies under a limit are those of
+group S.
+*** The probes beside the known runs hold for every kind on both channels. In the chat: changes 15 of
+    18 against 121 of 126 known runs; new trips 15 of 15 against 77 of 81; proposals 9 of 9 against
+    24 of 24; parties 6 of 6 against 12 of 12; confirmations 18 of 18 against 27 of 27. By SMS: 15 of
+    18 against 123 of 126; 13 of 15 against 78 of 81; and the other three as in the chat.
+*** The pieces asked for, read in each of the 98 replies due to ask for one, once, by one reader. Who
+    pays with whom: 38 of 38. The budget: 30 of 30. The rooms: 54 of 58, the four missing in replies
+    to one case with six pieces unknown (A5), two on each channel. A return and a destination were
+    asked for in A5 and not in P11, where the model took them from the rest of the words (0 of 6 replies).
+    By SMS three replies also asked who pays where the words had settled it, beside a question
+    that was due.
+*** The wrong turns repeated: in the chat T6 and Q7 in the content of two runs of three, and K1.2 in
+    two of three; by SMS J21 in two of three, and K1.2 and K4.3 in two of three. In K4.3 the model
+    asked again about an option breaking a wish on departures, before setting it.
+*** `channel_update` is an entry of the history and no tool. The model called it once in the 840 runs,
+    in S7 in the chat arm, where the limit set before the run was none. The call was refused as no
+    tool, and the run was right on every count. The names of the desks' and the system's updates were
+    called 22 times in the chat arm's 420 runs and 33 times in the 420 by SMS, each call refused.
+*** No run failed an invariant, none reached the limit of ten requests, and no contract error arose.
+*** A run of a case took 2.4 requests on both channels: in the chat 63,252 input and 1,316 output
+    tokens, 6.0 seconds and 0.70 cents; by SMS 64,591 and 1,201, 5.7 seconds and 0.71 cents. A turn of
+    the conversations cost 0.62 and 0.69 cents, and a run of the probes 0.61 and 0.58. The slowest
+    request took 11.9 seconds.
+** *One run of the demo* on the same model, Act 1 and then Act 5: a trip changed by SMS, its proposal
+   told by SMS while the customer was asking a question in the chat, and its option chosen and
+   confirmed in the chat. Each outcome came where it was asked for, and two open chats of the same
+   customer showed each of the customer's messages.
+** The cost: 3.3 to 3.5 USD for each of the six runs of the whole evaluation, the model judge among
+   them, 20.3 in all; about 8.4 for the trials between them; and about 1.6 for runs refused by the
+   provider's rate limit or stopped. About 30.5 USD in all.
+** What the measure leaves.
+*** No count reads what a question asks. A missed question is found by reading the replies alone.
+*** No case calls for reading the channel of an earlier entry through `read_earlier_messages`.
+*** A change asked for by SMS and proposed while the customer writes in the chat is told by SMS alone,
+    and nothing in the chat says that it came. The design chooses this (the channel of the request), and
+    no measurement asks what a customer expects.
 * *Local models on scoping, ordering, and proposing* (2026-12-08, on Ollama, the same 36
   runs, a proposing request of 82 alternatives; the times are rough upper bounds, measured on
   a laptop that was running other work and throttling itself, and are to be measured again
@@ -3242,20 +3359,23 @@ says the same for an Ollama on the host.
   an "Observe" that says which component prints what in the watch stream and what it proves.
   Demo scripts narrate events, not model output: every publish and receive is printed as an
   event card via `agentic_eda.console` (id, type, source, the other attributes, data), with long
-  values truncated; the full facts are on the audit record. The ch 1 minimal Planner holds
+  values truncated; the full facts are on the audit record. Chapter 4's fifth act prints a phone's
+  screen and a chat's beside each other, so there an event of booking or a request for a
+  plan is one line, its card standing in the components' own lines. The ch 1 minimal Planner holds
   every reply until the 45-second mark (`PLANNING_SECONDS`; the chapter's stated inference
   time), so the durability act's kill window does not depend on the reader's model speed.
   Components get the same narration for free: the Kafka adapter logs a card for every event
   published or received (the `EventBroker` logger, INFO), so `docker compose logs <component>`
-  shows that component's side of the conversation. Once `ChatChannel` and `FrontDesk` open in
-  ch 4, every walkthrough still runs strictly from scripts without requiring manual browser clicks:
-  multi-turn interactive acts drive `ChatChannel`'s (and from ch 5 `WebPortal`'s,
-  `EmailChannel`'s, and `SmsChannel`'s) HTTP and WebSocket endpoints with a bounded,
+  shows that component's side of the conversation. Once `ChatChannel`, `SmsChannel` and
+  `FrontDesk` open in ch 4, every walkthrough still runs strictly from scripts without requiring
+  manual browser clicks: multi-turn interactive acts drive `ChatChannel`'s (and from ch 5
+  `WebPortal`'s and `EmailChannel`'s) HTTP and WebSocket endpoints with a bounded,
   goal-prompted LLM customer script (`max_turns` capped, adapting naturally to clarifications and
   dynamic option rankings, and foreshadowing ch 12's user-simulator evaluation pattern), while
   traffic-spike, replay, and fault-injection acts send deterministic pre-seeded inputs so local Ollama
   runs never spend inference budget generating load (`FrontDesk` itself is headless on
-  `EventBroker` with zero customer HTTP routes).
+  `EventBroker` with zero customer HTTP routes). Chapter 4's fifth act sends fixed messages to
+  `ChatChannel` and to `SmsChannel`'s webhook, and reads the phone's texts from its route.
 * `compose/`: one fragment **per shared infrastructure service** (`kafka.yaml`, `ollama.yaml`;
   `postgres.yaml` from ch 3; `mailpit.yaml` and `proxy.yaml` from ch 5; `minio.yaml` from ch 6,
   and so on). A chapter's `compose.yaml` uses `include:`
@@ -3326,11 +3446,14 @@ says the same for an Ollama on the host.
   caller's image against the running callee: from ch 2, `tests-planner-with-suppliers` runs
   the Planner's clients, and the whole graph with a scripted model, against both simulators.
   Its tests are located in `chapters/chNN/supplier_tests/`, apart from `tests/`, because they
-  need the caller's image and the chapter's own tests need only the two libraries'.
-  The event dashboard adds two suites to every chapter's gate and to the starter's:
-  `tests-event-dashboard`, in the dashboard's own image, and `tests-event-dashboard-page`, its
-  page's Node suites, in the image of `components/event_dashboard/page.Dockerfile` on a pinned
-  `node` image, with one locked dependency (jsdom). Node is confined to that image.
+  need the caller's image and the chapter's own tests need only the two libraries'. From ch 4 one of
+  the chapter's own tests holds the scripted model's list of the log's own calls
+  (`gate_support.scripted`) to the names of the Front Desk's view: no image installs both, so
+  `tests-chapter` mounts the Front Desk's package, read-only. The event dashboard adds two suites to
+  every chapter's gate and to the starter's: `tests-event-dashboard`, in the dashboard's own image,
+  and `tests-event-dashboard-page`, its page's Node suites, in the image of
+  `components/event_dashboard/page.Dockerfile` on a pinned `node` image, with one locked dependency
+  (jsdom). Node is confined to that image.
 * Integration gates: three scripts run components together on Kafka and PostgreSQL, each in a
   Compose project of its own: the library gate (`lib/agentic_eda/integration.sh`), the
   application gate (`scenarios/test.sh`), and each chapter's demo gate
@@ -3511,7 +3634,7 @@ the project. The model is the one difference between the two modes, in a file of
 `compose.scripted.yaml` adds the scripted model and each agent's model settings, and
 `compose.real.yaml` includes the shared Ollama fragment with the repository's `.env`, as the
 chapter's file does. The tests
-stand in for the customer at the chat channel's HTTP routes, and publish through the port only
+stand in for the customer at the HTTP routes of the two channels, and publish through the port only
 where a test needs a delivery repeated under one id, an event of the record delivered again, a
 trip opened by a script, or an answer of a component not built yet (in Chapter 4,
 `DestinationInspirationAgent`'s and `SupportAdapter`'s, each under its request's correlation
@@ -3519,28 +3642,32 @@ id). They load the scripted model's rules, and read their outcomes from the audi
 stores, TripsView, and the scripted model's record of requests. The topics keep the default
 count of partitions (`KAFKA_NUM_PARTITIONS` unset).
 
-One test module a walk, for the walks built so far: Walks 1, 5, and 6
-(`test_walk_1_one_trip_in_one_chat.py`, `test_walk_5_two_parties_and_flexible_dates.py`,
-`test_walk_6_a_trip_that_does_not_fit.py`). Walks 2 to 4 need components of later chapters
+One test module a walk, for the walks built so far: Walks 1, 5, and 6, and Walk 2's change by
+SMS (`test_walk_1_one_trip_in_one_chat.py`, `test_walk_2_a_trip_changed_by_sms.py`,
+`test_walk_5_two_parties_and_flexible_dates.py`, `test_walk_6_a_trip_that_does_not_fit.py`). The
+rest of Walk 2, and Walks 3 and 4, need components of later chapters
 and have no module yet. A walk resting on a price states its
-amount with a margin, and `test_the_walks_amounts.py` reads each walk's premise on the trips of
-104 weekly days from the day of the run, from the simulators' public answers; Walks 5 and 6
-assert theirs again on the plans of their own runs.
+amount with a margin, and `test_the_walks_amounts.py` reads the premises of Walks 1, 5, and 6 on
+the trips of 104 weekly days from the day of the run, from the simulators' public answers; Walks
+5 and 6 assert theirs again on the plans of their own runs.
 
 `scenarios/test.sh` runs its phases in order, one marker each, with `nothing_lost` after each
 step from `walks` on: every customer's message stored once and answered once, every fact of a
-stored message's workflow told once, every `seq` once with no gap, and every message's row at
+workflow holding a reply told once and on the reply's channel, every entry of a turn on the
+channel of the newest message answered, every `seq` once with no gap, and every message's row at
 version 1.
 
 * `compose`: the gate's compose file against the latest chapter's, before any component starts.
-* `walks`: Walks 1, 5, and 6, and their premises on the trips of two years of days.
+* `walks`: Walks 1, 5, and 6, and Walk 2's change by SMS, with the premises resting on a price
+  read on the trips of two years of days.
 * `long_trip`: a trip of nine flights stated in one call, split by the tool into two flights
   items, both planned.
 * `around`: what happens around a turn of the Front Desk, such as a message stored before its
   turn's model is asked, a message delivered twice, a trip opened by a script, a selection
   naming another customer's proposal, and the answers of the two components not built yet.
 * `backlog_opened`, `backlog_published`, `backlog_answered`: messages published while the
-  script holds the Front Desk stopped, answered by one turn once it runs again.
+  script holds the Front Desk stopped, answered by one turn once it runs again, those of the
+  chat and a text after them in one reply by SMS.
 * `stale_opened`, `stale_sent`, `stale_settled`: two changes composed from one revision while
   the script holds the Booking agent stopped; the first accepted, the second refused as stale.
 * `failing`, last: a Front Desk model answering nothing, the message kept and the event

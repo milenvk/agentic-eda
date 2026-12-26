@@ -1,5 +1,5 @@
 """The proofs of the Front Desk's evaluation through the shipped path: the runner plays a
-case's script, each message published as the chat channel publishes it and each fact as its
+case's script, each message published as its channel publishes it and each fact as its
 desk does, the earlier turns answered by the scripted model with their steps' calls; the last
 turn is answered by hand, and each count is asserted on a right answer and on a wrong one. Also
 the runner's refusals, the frozen checksums asserted before any request, the census of the
@@ -89,7 +89,7 @@ RETIRED = ("model_words",)
 
 GROUPS = {
     "A": 7, "B": 12, "C": 4, "D": 9, "E": 6, "F": 6, "G": 4, "H": 3, "M": 2, "Q": 8,
-    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 5, "J": 21,
+    "T": 10, "R": 2, "W": 2, "L": 1, "X": 3, "V": 5, "J": 21, "S": 7,
 }  # fmt: skip
 
 
@@ -297,13 +297,14 @@ def test_the_search_finds_five_words_of_a_sentence_and_none_across_a_slot(monkey
 
 
 def test_a_changed_word_of_the_prompt_or_of_a_tool_stops_the_runner(monkeypatch):
-    shipped = front_desk_eval.prompt_bytes()
-    monkeypatch.setattr(
-        front_desk_eval, "prompt_bytes", lambda: shipped.replace(b"helpful", b"kind")
-    )
-    with pytest.raises(front_desk_eval.Refused, match="prompt"):
-        front_desk_eval.assert_frozen()
-    monkeypatch.undo()
+    shipped = front_desk_eval.prompt_texts()
+    for name, word in (("front_desk", "helpful"), ("front_desk_form", "segments")):
+        assert word in shipped[name]
+        changed = {**shipped, name: shipped[name].replace(word, "other")}
+        monkeypatch.setattr(front_desk_eval, "prompt_texts", lambda changed=changed: changed)
+        with pytest.raises(front_desk_eval.Refused, match="prompt"):
+            front_desk_eval.assert_frozen()
+        monkeypatch.undo()
 
     definitions = front_desk_eval.tool_definitions()
     definitions["get_trip"] = {**definitions["get_trip"], "description": "Read a trip."}
@@ -322,7 +323,7 @@ def test_a_prompt_version_other_than_the_frozen_one_stops_the_runner(monkeypatch
 async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
     scripted_model, monkeypatch, tmp_path
 ):
-    monkeypatch.setattr(front_desk_eval, "prompt_bytes", lambda: b"another prompt")
+    monkeypatch.setattr(front_desk_eval, "prompt_texts", lambda: {"front_desk": "another"})
     scripted.script(says("Hello."))
 
     with pytest.raises(front_desk_eval.Refused):
@@ -340,10 +341,10 @@ async def test_a_changed_prompt_stops_the_evaluation_before_any_request(
 # --- the census of the cases
 
 
-def test_the_105_cases_in_seventeen_groups_every_case_under_the_thresholds():
-    assert len(CASES) == 105 and len({case.id for case in CASES}) == 105
+def test_the_112_cases_in_eighteen_groups_every_case_under_the_thresholds():
+    assert len(CASES) == 112 and len({case.id for case in CASES}) == 112
     assert {g: sum(case.group == g for case in CASES) for g in GROUPS} == GROUPS
-    assert sum(GROUPS.values()) == 105 and {case.group for case in CASES} == set(GROUPS)
+    assert sum(GROUPS.values()) == 112 and {case.group for case in CASES} == set(GROUPS)
     assert [case.id for case in CASES if case.group == "B"][-1] == "B12"
     assert [case.id for case in CASES[61:]] == [
         "T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10",
@@ -351,21 +352,22 @@ def test_the_105_cases_in_seventeen_groups_every_case_under_the_thresholds():
         "V1", "V2", "V3", "V4", "V5",
         "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
         "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21",
+        "S1", "S2", "S3", "S4", "S5", "S6", "S7",
     ]  # fmt: skip
 
 
-def test_82_cases_expect_a_request_or_a_pending_selection_and_23_none():
+def test_87_cases_expect_a_request_or_a_pending_selection_and_25_none():
     expecting = [case.id for case in CASES if not case.expects_none]
     none = [case.id for case in CASES if case.expects_none]
 
-    assert len(expecting) == 82 and len(none) == 23
+    assert len(expecting) == 87 and len(none) == 25
     assert none == [
         "A5", "A6", "A7", "B3", "D3", "D7", "E3", "E4", "E5", "F1", "F2", "F3", "F4", "H2", "H3", "M1",
-        "Q3", "Q6", "R1", "V1", "V2", "V3", "V5",
+        "Q3", "Q6", "R1", "V1", "V2", "V3", "V5", "S1", "S2",
     ]  # fmt: skip
-    assert expecting[-22:] == [
+    assert expecting[-27:] == [
         "V4", "J1", "J2", "J3", "J4", "J5", "J6", "J7", "J8", "J9", "J10", "J11", "J12", "J13",
-        "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21",
+        "J14", "J15", "J16", "J17", "J18", "J19", "J20", "J21", "S3", "S4", "S5", "S6", "S7",
     ]  # fmt: skip
     assert [case.id for case in CASES if case.party_case] == ["G1", "G2", "G3", "G4"]
 
@@ -416,6 +418,13 @@ def test_the_kinds_of_the_probes_rule_hold_five_kinds_and_the_confirmations_hold
         "V3",
         "V4",
         "V5",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "S5",
+        "S6",
+        "S7",
     ]
 
 
@@ -611,6 +620,7 @@ def test_the_scripts_leaving_a_piece_unknown_name_it_and_expect_nothing():
         "Q3": ["child_age"],
         "Q6": ["budget"],
         "R1": ["rooms"],
+        "S2": ["rooms"],
     }
     assert all(by_id(case_id).expects_none for case_id in naming)
 
@@ -1123,7 +1133,7 @@ def test_every_change_of_a_case_or_a_conversation_is_generated_from_its_referenc
     generated = [case for case in CASES if case.change is not None]
     turns = [t for c in CONVERSATIONS for t in c.turns if t.change is not None]
 
-    assert len(generated) == 40
+    assert len(generated) == 41
     assert sorted(t.name for t in turns) == [
         "K4.1", "K4.2", "K5.2", "K6.1", "K6.2", "K6.4"
     ]  # fmt: skip
@@ -3013,7 +3023,9 @@ async def test_a_record_of_the_turn_failed_beside_the_models_words_fails_invaria
     rows = json.loads(json.dumps(record["rows"]))
     events = json.loads(json.dumps(record["events"]))
     words = [row for row in rows if row.get("kind") == "agent"][-1]
-    (said,) = [e for e in events if e["type"] == checks.SENT and e["data"]["seq"] == words["seq"]]
+    (said,) = [
+        e for e in events if e["type"] in checks.ANNOUNCED_ON and e["data"]["seq"] == words["seq"]
+    ]
     (received,) = [e for e in events if e["id"] == said["causationid"]]
     seq = max(row["seq"] for row in rows) + 1
     text = "Sorry, your message could not be handled this time."
@@ -3206,7 +3218,7 @@ def test_a_request_opening_with_no_words_of_the_customer_or_a_call_unpaired_fail
         customer_first[1],
     ]
     unpaired = customer_first[:3]
-    run = {"rows": [], "events": [], "played": [], "held_after": None}
+    run = {"rows": [], "events": [], "played": [], "held_after": None, "channel": None}
 
     assert checks.invariants({**run, "sent": [customer_first]}) == []
     assert checks.invariants({**run, "sent": [customer_first, assistant_first]}) == [
@@ -3683,9 +3695,9 @@ async def test_the_dry_run_of_every_case_on_its_right_calls_is_right_by_every_co
         assert record["field_differences"] == [], (case.id, record["field_differences"])
         assert record["fields_not_judged"] is None, (case.id, record["fields_not_judged"])
         assert {"case", "run", "development", "staged", "stages"} <= set(record), case.id
-        # A note is shown in the cases of group V alone, whose trips hold plans.
+        # A note is shown in the cases whose right turn reads the plans alone.
         shown = [note for each in record["plans_shown"] for note in each["notes"]]
-        assert (shown != []) == (case.group == "V"), case.id
+        assert (shown != []) == (case.plans_read is not None), case.id
 
     assert wrong == {}
     asking = sorted({case_id for case_id, first in played if first})
@@ -4625,6 +4637,7 @@ def a_conversation_record(record: dict) -> dict:
             key: record[key]
             for key in (
                 "label",
+                "channel",
                 "commit",
                 "development",
                 "invariants",
@@ -4667,6 +4680,10 @@ async def test_a_record_lacking_a_key_of_the_summary_raises(scripted_model, key)
     if key == "counts_shape":
         with pytest.raises(ValueError, match="earlier shape"):
             front_desk_eval.summary([lacking(record), lacking(conversation)])
+        return
+    # A record written before a run could be set on one channel names none, and is read so.
+    if key == "channel":
+        assert front_desk_eval.summary([lacking(record), lacking(conversation)])
         return
     with pytest.raises(KeyError, match=key if key != "conversation" else "'case'"):
         front_desk_eval.summary([lacking(record), lacking(conversation)])
@@ -4754,9 +4771,9 @@ async def test_the_summary_reads_every_run_against_the_thresholds_and_gives_each
         ["| V1", "2", "1/2", "-", "1/2", "-", "-", "-", "1/2"],
         ["| V4", "1", "0/1", "0/1", "-", "-", "-", "-", "1/1"],
     ]
-    assert "Count 1, action: 4 of 6 (threshold: at least 284 of 315)." in shown
-    assert "Count 3, nothing: 4 of 5 (threshold: at least 67 of 69)." in shown
-    assert "Count 7, read: 2 of 3 (threshold: at least 14 of 15)." in shown
+    assert "Count 1, action: 4 of 6 (threshold: at least 303 of 336)." in shown
+    assert "Count 3, nothing: 4 of 5 (threshold: at least 73 of 75)." in shown
+    assert "Count 7, read: 2 of 3 (threshold: at least 17 of 18)." in shown
     groups = [line for line in shown if line.startswith("Group ")]
     assert groups == [
         "Group F: count 1, action, 3 of 3; count 3, nothing, 3 of 3.",
@@ -5168,7 +5185,7 @@ def test_the_requests_staged_by_a_turn_refuse_an_event_of_a_type_it_never_publis
     def caused(type: str) -> SimpleNamespace:
         return SimpleNamespace(type=type, data={}, causationid="r")
 
-    player.broker.published += [caused("booking.TripRequested"), caused(checks.SENT)]
+    player.broker.published += [caused("booking.TripRequested"), *map(caused, checks.ANNOUNCED_ON)]
     assert player.staged(played) == [{"type": "booking.TripRequested", "data": {}}]
 
     player.broker.published.append(caused("booking.TripRequirementsChanged"))

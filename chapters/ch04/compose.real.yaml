@@ -6,3 +6,6 @@ services:
 
   event-dashboard:
     ports: !reset []
+
+  sms-channel:
+    ports: !reset []

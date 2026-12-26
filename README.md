@@ -36,8 +36,11 @@ Everything lives on `main`, organized so the whole book's code is visible at a g
   one part per chapter, with no promise of a release cycle. Its integration gate,
   `lib/agentic_eda/integration.sh`, runs its mechanisms in a small bank built on the library
   alone, as two replicas on Kafka and PostgreSQL, with no model.
-- **`lib/travel_agency/`**: the application's shared code, holding the event-type constants
-  and the event catalog as code, with the value objects the events share.
+- **`lib/travel_agency/`**: the application's shared code, holding the event-type constants,
+  the event catalog as code with its shared value objects, the form of each channel, the
+  channels' one reading of the
+  Front Desk's entries, and the few rules read by several components, such as the characters
+  allowed in a customer's message.
 - **`lib/supplier_world/`**: the one seeded world the supplier simulators share (cities,
   airports, hotels, routes), installed by the simulators and the tests that build requests
   for them, never by an agent: the suppliers stand for systems outside the agency.
@@ -189,7 +192,8 @@ A machine with the memory for it may raise the three settings together: the defa
 limits need a context length of 131072.
 
 Per-chapter setup instructions are in each chapter directory's README. Minimal web UIs join
-as the channels grow: Web Chat (`:8000`) in chapter 4, the self-service Web Portal (`:8001`)
-plus email (`:8002` webhook, `:8025` Mailpit) and SMS (`:8003`) behind an NGINX reverse proxy
-in chapter 5, and a manager approval console (`:8004`) in chapter 8. The book's examples run
-from scripts and never depend on the browser shells; they are included for convenience.
+as the channels grow: Web Chat (`:8000`) and SMS (`:8003`, a mock handset at `/feed`) in
+chapter 4, the self-service Web Portal (`:8001`) plus email (`:8002` webhook, `:8025` Mailpit)
+behind an NGINX reverse proxy in chapter 5, and a manager approval console (`:8004`) in
+chapter 8. The book's examples run from scripts and never depend on the browser shells; they are
+included for convenience.

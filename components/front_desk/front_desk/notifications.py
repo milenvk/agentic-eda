@@ -18,13 +18,15 @@ classifies each `str` field of the facts.
 A text names a trip by its reference and a proposal by its proposal reference, written from the
 fact's trip id and proposal number, and holds no id: no trip's, request's, ticket's or wish's.
 An item is named by its number, so the Booking agent's own texts, quoted as written, read
-against the picks shown. A limit passed is named by what its budget covers, in the words of
+against the picks shown. In a brief record (`Form.records`) each option of a proposal is told
+with no rationale, no pick and no validity of its prices (`Told.detail`), and everything else is
+told as in full. A limit passed is named by what its budget covers, in the words of
 `coverage.words`, from the coverage carried in the limit itself, and never from a list of
 budgets: no text numbers a budget. Every time is told in UTC, as the contract states it, with
 "UTC" written beside it.
 """
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from functools import singledispatch
 
@@ -48,7 +50,7 @@ from travel_agency.events.booking import (
     TripRequestRejected,
     Wish,
 )
-from travel_agency.events.customer import WishShown
+from travel_agency.events.customer import Ask, Form, WishShown
 from travel_agency.events.destination import SuggestionPackReady
 from travel_agency.events.planning import JourneyFlights, Money
 from travel_agency.events.support import SupportTicketResolved
@@ -93,15 +95,18 @@ REFUSED = {
 class Told:
     """A record's text, built in order: code's lines, joined into one part where they follow
     each other, and each free text quoted from `desk` as a part of its own, on one line. The
-    record of what was sent quotes its parties' names from the request (`shown.py`)."""
+    record of what was sent quotes its parties' names from the request (`shown.py`). A record is
+    written in full unless `brief` is given: what the customer confirms or corrects (a choice
+    restated, a request sent) is written in full on every channel."""
 
-    def __init__(self, desk: Source) -> None:
+    def __init__(self, desk: Source, brief: bool = False) -> None:
         self.desk = desk
+        self.brief = brief
         self.parts: list[Part] = []
 
     def line(self, *lines: str) -> "Told":
         for each in lines:
-            if self.parts and self.parts[-1].quoted_from is None:
+            if self.parts and self.parts[-1].quoted_from is None and self.parts[-1].ask is None:
                 self.parts[-1] = Part(text=f"{self.parts[-1].text}\n{each}")
             else:
                 self.parts.append(Part(text=each))
@@ -118,17 +123,30 @@ class Told:
             self.parts.append(Part(text=one_line(text), quoted_from=self.desk, wish=wish))
         return self
 
+    def ask(self, text: str, ask: Ask) -> "Told":
+        """Code's words asking the customer for an answer, a part of its own joined to no line, so
+        a channel finds the ask by its field and may word it in its own form."""
+        self.parts.append(Part(text=text, ask=ask))
+        return self
+
+    def detail[T](self, write: Callable[[T, "Told"], None], of: T) -> "Told":
+        """What a brief record leaves out, written by `write` in a full record alone."""
+        if not self.brief:
+            write(of, self)
+        return self
+
 
 def one_line(text: str) -> str:
     """A text on one line: each of its line breaks, of any kind, replaced by a space."""
     return " ".join(text.splitlines())
 
 
-def told(fact: EventContract) -> list[Part]:
-    """The parts of the record telling the fact to the customer."""
+def told(fact: EventContract, form: Form) -> list[Part]:
+    """The parts of the record telling the fact to the customer, in the form of the channel telling
+    it."""
     if type(fact) not in DESKS:
         raise TypeError(f"{type(fact).__name__} is not a fact told to the customer")
-    writing = Told(DESKS[type(fact)])
+    writing = Told(DESKS[type(fact)], brief=form.records == "brief")
     tell(fact, writing)
     return writing.parts
 
@@ -264,16 +282,11 @@ def an_item(item: TripItem) -> str:
 
 def option_parts(option: TripItinerary, writing: Told) -> None:
     """An option: its total, then, under one line naming the desk, its label and its rationale,
-    each pick under its item's number with the likings not met by its fare, the wishes given up,
-    every soft limit passed, and the validity of its offers, naming the items quoted where an
-    item has no quote."""
+    its picks, the wishes given up, every soft limit passed, and the validity of its offers. In
+    brief, the rationale, the picks and the validity are left out."""
     writing.line(f"Option {option.rank}: {money(option.total)}.")
-    writing.from_desk().quoted(option.label, option.rationale)
-    for pick in option.picks:
-        writing.line(f"  - {pick_words(pick)}")
-        if pick.fare.breaks:
-            writing.line(f"  item {pick.item} does not meet:")
-            writing.quoted(*pick.fare.breaks, wish="not_met")
+    writing.from_desk().quoted(option.label)
+    writing.detail(rationale_parts, option.rationale).detail(pick_parts, option.picks)
     given_up_parts(option.gives_up, writing)
     for broken in option.broken_limits:
         side, end = ENDS[broken.end]
@@ -281,10 +294,29 @@ def option_parts(option: TripItinerary, writing: Told) -> None:
             f"  {side} the soft {end} total of {money(broken.limit)} on "
             f"{coverage.words(broken.covers)}, by {money(broken.by)}."
         )
-    held = valid_until(option.picks)
+    writing.detail(validity_parts, option.picks)
+
+
+def rationale_parts(rationale: str, writing: Told) -> None:
+    writing.quoted(rationale)
+
+
+def pick_parts(picks: Sequence[Pick], writing: Told) -> None:
+    """Each pick under its item's number, with the likings not met by its fare."""
+    for pick in picks:
+        writing.line(f"  - {pick_words(pick)}")
+        if pick.fare.breaks:
+            writing.line(f"  item {pick.item} does not meet:")
+            writing.quoted(*pick.fare.breaks, wish="not_met")
+
+
+def validity_parts(picks: Sequence[Pick], writing: Told) -> None:
+    """The earliest end of validity of the picks' offers, naming the items quoted where an item
+    has no quote; nothing where none is quoted."""
+    held = valid_until(picks)
     if held is not None:
-        quoted = [pick.item for pick in option.picks if valid_until([pick]) is not None]
-        whose = "" if len(quoted) == len(option.picks) else f" of {numbered(quoted)}"
+        quoted = [pick.item for pick in picks if valid_until([pick]) is not None]
+        whose = "" if len(quoted) == len(picks) else f" of {numbered(quoted)}"
         writing.line(f"  Prices{whose} held until {moment(held)}.")
 
 

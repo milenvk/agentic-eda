@@ -5,7 +5,7 @@ the chat channel generates the event's id from the customer and that value, so b
 publish `customer.ChatCustomerSent` under one id: a broker promising at-least-once delivery
 may deliver one event twice in the same way. The Front Desk's first activation stores the
 message once, and the second delivery finds the event handled: one
-`customer.ChatCustomerReceived`, one turn, one reply. A reply is the front desk's words of a
+`customer.MessageReceived`, one turn, one reply. A reply is the front desk's words of a
 turn: the `customer.ChatFrontDeskSent` of kind `agent`, one for each turn, so a record published
 by the same turn (a choice awaiting, a choice ended) is no reply. The script waits a few seconds
 after the reply, counts the deliveries, the messages stored and the replies of its workflow, and
@@ -54,7 +54,7 @@ async def deliver_twice(
 ) -> bool:
     """Post the message twice under one `client_msg_id`, wait for both deliveries and the reply,
     then `grace` seconds more: True when the workflow holds two deliveries, one
-    `customer.ChatCustomerReceived` and one reply; False otherwise, or when no reply comes within
+    `customer.MessageReceived` and one reply; False otherwise, or when no reply comes within
     the limit."""
     text, client_msg_id = message(today), generated_id(chat.account)
     print(f"\nDavid writes, under client_msg_id {client_msg_id}: {text}", flush=True)
@@ -76,18 +76,18 @@ async def deliver_twice(
     print(f"\nThe front desk's reply:\n  {reply.data['text']}", flush=True)
     await asyncio.sleep(grace)
     delivered = len(heard.of_run(types.CHAT_CUSTOMER_SENT))
-    received = len(heard.of_run(types.CHAT_CUSTOMER_RECEIVED))
+    received = len(heard.of_run(types.MESSAGE_RECEIVED))
     replies = len(replies_of(heard))
     counts = (
         f"{delivered} {'delivery' if delivered == 1 else 'deliveries'} of {first}, {received} "
-        f"customer.ChatCustomerReceived, and {replies} {'reply' if replies == 1 else 'replies'} "
+        f"customer.MessageReceived, and {replies} {'reply' if replies == 1 else 'replies'} "
         f"of the front desk, counted {grace:g} seconds after the reply"
     )
     if (delivered, received, replies) == (2, 1, 1):
         print(f"\n{counts}: the message is stored once and answered once.", flush=True)
         return True
     print(
-        f"\n{counts}: the act expected 2 deliveries, 1 customer.ChatCustomerReceived and 1 "
+        f"\n{counts}: the act expected 2 deliveries, 1 customer.MessageReceived and 1 "
         "reply of the front desk.",
         flush=True,
     )

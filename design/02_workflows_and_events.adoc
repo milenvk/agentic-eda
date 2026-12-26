@@ -33,21 +33,22 @@ and separate from `conversation_id`; every booking and policy fact after
 `planning.*` event carries as its key the two values handed by Booking (the trip's id, then
 the item's number), echoed by the Planner and read back by no one, `TripRequested` and
 `TripRequestRejected` carry `customer_id`, and every
-`customer.*` fact carries `customer_id`. The chapter in brackets is where a step first runs. Before ch 3 the demo
-script stands in for the Booking agent; in ch 3 it stands in for the customer, writing booking's
-requests and printing what booking publishes; `ChatChannel` and `FrontDesk` form the customer
-channel in ch 4, joined by `WebPortal`, `EmailChannel`, and `SmsChannel` in
-ch 5 (`06_customer_relations.adoc`).
+`customer.*` fact carries `customer_id`. The chapter in brackets is where a step first runs.
+Before ch 3 the demo script stands in for the Booking agent; in ch 3 it stands in for the
+customer, writing booking's requests and printing what booking publishes; `ChatChannel`,
+`SmsChannel` and `FrontDesk` form the customer channel in ch 4, joined by `WebPortal` and
+`EmailChannel` in ch 5 (`06_customer_relations.adoc`).
 
 *End-state flow:*
 
 1. **The customer asks** [4]. The customer writes in Web Chat (`ChatChannel` ->
    `customer.ChatCustomerSent`), email (`EmailChannel` -> `customer.EmailCustomerSent`, ch 5),
-   or SMS (`SmsChannel` -> `customer.SmsCustomerSent`, ch 5). `FrontDesk` stores a chat
-   message as a state of its own in one short activation with no model, and publishes
-   `customer.ChatCustomerReceived` (`customer_id`, `seq`), keyed by the customer and consumed
-   by `FrontDesk` alone; the activation of that event reads the customer's stored messages and
-   runs the model turn, which answers every message of the customer not yet answered, that
+   or SMS (`SmsChannel` -> `customer.SmsCustomerSent`). `FrontDesk` stores a chat
+   message or an SMS as a state of its own in one short activation with no model, and publishes
+   `customer.MessageReceived` (`customer_id`, `seq`, `channel`), keyed by the customer and
+   consumed by `FrontDesk` and by `ChatChannel`, which shows a message of the chat in each of
+   the customer's open pages; the Front Desk's activation of that event reads the customer's
+   stored messages and runs the model turn, which answers every message of the customer not yet answered, that
    message among them. The turn collects the request's pieces by the rules of
    `06_customer_relations.adoc`, Collecting a Request, and when the trip requirements are complete its tool sends
    `booking.TripRequested` in booking's published language (`conversation_id`, `customer_id`,
@@ -66,9 +67,10 @@ ch 5 (`06_customer_relations.adoc`).
    adapter of ch 14) writes the items of its own requests and meets the same check. The request's causation id is the event that activated
    the turn, and its partition key is `customer_id`: no trip exists yet, so the customer is the subject, and
    one customer's requests reach the Booking agent one at a time, in order. When
-   `booking.TripCreated` arrives, `FrontDesk` tells the customer on the channel of the
-   customer's message that started the workflow, found among its own stored messages by the
-   workflow's correlation id. No other business context reads the Front Desk's messages (the
+   `booking.TripCreated` arrives, `FrontDesk` tells the customer on the channel of its
+   own reply in the workflow, the `agent` entry found among its stored messages by the
+   workflow's correlation id: the originating channel, below. No other business context reads
+   the Front Desk's messages (the
    platform's Observer reads them through `StateView` for the customer's narrative, from ch
    6); a request carries only the domain fields needed by the serving context. In
    ch 3 the demo script writes `TripRequested` directly.
@@ -189,17 +191,18 @@ ch 5 (`06_customer_relations.adoc`).
    of requirements, the customer's own or a suggestion taken, plans again the items whose
    brief changed, and no other.
 6. **The customer sees the options** [4]. `FrontDesk` stores a record of the fact as a state
-   and delivers the options with their offers' validity, what each gives up, and the proposal
-   reference on the channel of the customer's message that started the workflow
-   (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus
-   an `EmailFrontDeskSent` durable copy when `EMAIL_OUTREACH_ENABLED=1` in ch 5+); `WebPortal`
-   shows the trip and its proposals from `TripsView` (ch 5). The Booking
-   agent never reads a `customer.*` type; from ch 8, when it publishes `ProposalReady`, it
-   schedules `booking.CustomerFollowUpDue` (and `booking.PlanningTimedOut` when it publishes a
-   `PlanRequested`), and nudges
-   via `booking.FollowUpRequested` (`SmsFrontDeskSent`) if no request comes. In ch 1 and 2 the demo
-   script receives `PlanProposed` and prints the alternatives; in ch 3 it receives
-   `ProposalReady`.
+   and delivers the proposal reference and each option with its total, its label, the wishes given
+   up and the soft limits passed; where the channel's form asks for records in full, each option's
+   rationale, its picks and the validity of its prices are told too (`06_customer_relations.adoc`,
+   Channel Forms). The record goes out on the originating channel, that of the Front Desk's own
+   reply in the workflow (`ChatFrontDeskSent`, `EmailFrontDeskSent`, or `SmsFrontDeskSent`, plus an
+   `EmailFrontDeskSent` durable copy when `EMAIL_OUTREACH_ENABLED=1` in ch 5+); `WebPortal` shows
+   the trip and its proposals from `TripsView` (ch 5). The Booking agent never reads a `customer.*`
+   type; from ch 8, when it publishes `ProposalReady`, it schedules `booking.CustomerFollowUpDue`
+   (and `booking.PlanningTimedOut` when it publishes a `PlanRequested`), and nudges via
+   `booking.FollowUpRequested` (`SmsFrontDeskSent` and `EmailFrontDeskSent`) if no request comes.
+   In ch 1 and 2 the demo script receives `PlanProposed` and prints the alternatives; in ch 3 it
+   receives `ProposalReady`.
 7. **The customer chooses** [3]. Every action is a typed request in booking's published
    language, and the Booking agent reads the customer's own words only as the `preferences`
    of a request or a change, and a rejection's reason. In chat, email, or
@@ -223,7 +226,8 @@ ch 5 (`06_customer_relations.adoc`).
    its plans and reacts to none of booking's facts. A question has no cap:
    `booking.ClarificationRequested` is asked as often as the trip needs, and
    `booking.HandoffRequested` (ch 8) comes from policy escalation only (W4). `FrontDesk`
-   confirms `"selection is recorded"` on `ItineraryApproved`. The Trip answers each request
+   confirms `"selection is recorded"` on `ItineraryApproved`, on the originating channel, with a
+   copy by email from ch 5 as in step 6. The Trip answers each request
    in code, after two guards (the requester is the trip's customer, and the trip is not
    approved, except for a change, which reopens an approved trip);
    every refusal of its own, the guards included, is `booking.TripActionRefused`
@@ -339,10 +343,10 @@ audit consumer; one topic per context and per-key lanes in the adapter), ch 2 (t
 Planner replacing the plain one on the same events; CloudEvents contracts, correlation and
 causation, `partitionkey`), ch 3 (the Booking agent takes planning's end and the demo script the
 customer's: steps 2, 5, and 7, with the scoping turn before the plan requests and the
-proposing turn after the answers), ch 4 (`ChatChannel` and `FrontDesk` become the
-customer channel, with `TripsView` as booking's read view: steps 1 and 6 for chat), ch 5 (`WebPortal`, `EmailChannel`, `SmsChannel`,
-and two-replica scaling), ch 6 (the Research agent's tool in step 3, plus
-`Observer` and `SemanticViewStore`), ch 7 (step 9 with its rate requests, and
+proposing turn after the answers), ch 4 (`ChatChannel`, `SmsChannel` and `FrontDesk` become the
+customer channel, with `TripsView` as booking's read view: steps 1 and 6 for chat and SMS), ch 5
+(`WebPortal`, `EmailChannel`, and two-replica scaling), ch 6 (the Research agent's tool in step
+3, plus `Observer` and `SemanticViewStore`), ch 7 (step 9 with its rate requests, and
 the partial re-plan: the demonstration ends with the trip reserved, both holds in place), ch 8
 (steps 8 and 11, the follow-up nudge), ch 10 (step 10, idempotent).
 
@@ -365,19 +369,19 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | customer
 | 4
 
-| 1a. The Front Desk hands the stored message to its model turn
-| `customer.ChatCustomerReceived` (`customer_id`, `seq`)
+| 1a. The Front Desk announces the stored message, for its model turn and for the chat
+| `customer.MessageReceived` (`customer_id`, `seq`, `channel`)
 | `FrontDesk` (`customer`), in the activation that stored the message, with no model
-| `FrontDesk` (the model turn), audit
+| `FrontDesk` (the model turn), `ChatChannel` (the message in the customer's open pages), audit
 | customer
 | 4
 
-| 1'. Or by email or SMS
-| `customer.EmailCustomerSent` or `customer.SmsCustomerSent`
-| `EmailChannel` or `SmsChannel` (`customer`), each after its perimeter check in code
-| `FrontDesk`, audit, Observer
+| 1'. Or by SMS or email
+| `customer.SmsCustomerSent` or `customer.EmailCustomerSent`
+| `SmsChannel` or `EmailChannel` (`customer`), each after its perimeter check in code
+| `FrontDesk` (stores the message), audit, Observer
 | customer
-| 5
+| 4, 5
 
 | 2. The Front Desk sends a trip request
 | `booking.TripRequested` (`conversation_id`, `customer_id`, the parties, the items with their
@@ -450,7 +454,7 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 | 7'. No reply in time
 | `booking.CustomerFollowUpDue`, then `booking.FollowUpRequested`
 | `EventScheduler` (scheduled when `ProposalReady` is published); Booking agent
-| Booking agent; `FrontDesk` (`SmsFrontDeskSent`)
+| Booking agent; `FrontDesk` (`SmsFrontDeskSent` + `EmailFrontDeskSent`)
 | trip
 | 8
 
@@ -559,9 +563,9 @@ Booking agent never reads a `customer.*` type, and the Planner reads none of boo
 
 `FrontDesk` consumes every event listed above with it as a consumer directly, from the
 owning context's topic, and loads the `Customer` by the event's `customer_id`; it tells the
-customer on the channel of the customer's message that started the workflow, found among its
-own stored messages by the workflow's correlation id (`06_customer_relations.adoc`). No fact
-is copied onto the `customer` topic.
+customer on the originating channel, that of its own reply in the workflow, the `agent` entry
+found among its stored messages by the workflow's correlation id
+(`06_customer_relations.adoc`). No fact is copied onto the `customer` topic.
 
 [source,mermaid]
 ----
@@ -663,8 +667,8 @@ the lowercased `from_address` against `CustomerDirectory` (`StateView(table="cus
 refuses an unknown sender at the webhook, with zero events. It drops automatic mail by the
 `Auto-Submitted` header (RFC 3834). It removes the quoted reply chain with a splitter of its
 own. The customer's own words are then published directly as `customer.EmailCustomerSent`,
-keyed by `customer_id`, and `FrontDesk` runs them as one conversation turn, as it does a chat
-message or an SMS. No model, no perimeter topic, and no router take part: the `inbox` topic
+keyed by `customer_id`, and `FrontDesk` stores and answers them as it does a chat message or an
+SMS. No model, no perimeter topic, and no router take part: the `inbox` topic
 and the `SemanticRouter` formerly on this path are removed. Every message
 of a known customer goes to `FrontDesk`'s conversation turn. The book's semantic router routes
 support tickets (S3).
@@ -897,7 +901,8 @@ and `EmailFrontDeskSent`; a disruptive advisory can open the W5 compensation pat
 is stateless: it publishes a detection and never a trip fact. The Booking agent's planning
 timeout (`booking.PlanningTimedOut`) and follow-up nudge share the mechanism:
 `booking.CustomerFollowUpDue`, scheduled when `ProposalReady` is published, triggers
-`booking.FollowUpRequested` (`SmsFrontDeskSent`) if no `OptionSelectionRequested`, `ProposalRejectionRequested`, or
+`booking.FollowUpRequested` (`SmsFrontDeskSent` and `EmailFrontDeskSent`) if no
+`OptionSelectionRequested`, `ProposalRejectionRequested`, or
 `TripChangeRequested` has arrived. `booking.PlanningTimedOut`, scheduled when a
 `PlanRequested` is published, fires when that request receives no `PlanProposed` in time, and
 the Booking agent then asks the customer with `booking.ClarificationRequested` under the
@@ -916,7 +921,8 @@ anticorruption layer at the vendor's boundary, strips the internal `customer_id`
 Support Desk AaaS sim over HTTP with a deterministic edge prompt, and publishes
 `support.SupportTicketResolved` with the vendor's `resolution` as untrusted text. `FrontDesk`
 consumes that fact from the `support` topic and delivers the
-resolution on the originating channel. No trip fact is written: support is a context of its
+resolution on the originating channel (plus an `EmailFrontDeskSent` durable copy when
+`EMAIL_OUTREACH_ENABLED=1` in ch 5+). No trip fact is written: support is a context of its
 own.
 
 Tentatively from ch 8, a semantic router in the support context reads
@@ -1011,7 +1017,7 @@ Conventions:
   prefix's events
   travel on one topic (the adapter's mapping from ch 1). No event carries a sequence number or a
   per-event ordinal for ordering: order is the transport's, per key, never the consumer's by content.
-  The `seq` on `customer.ChatCustomerReceived` and the `*FrontDeskSent` events is the message's
+  The `seq` on `customer.MessageReceived` and the `*FrontDeskSent` events is the message's
   position among the customer's stored messages (`06_customer_relations.adoc`), a reference
   for the channels and never an ordering mechanism. The
   full identity conventions (UUID event ids, causation, `customer_id`, `trip_id`, the trip
@@ -1029,23 +1035,23 @@ Conventions:
   events naming it below and to no other (`01_system_overview.adoc`, Ports).
 * Wherever Front Desk is listed as a consumer of a `booking`, `destination`, or `support`
   event, it consumes that event directly from the owning context's topic, loads the
-  `Customer` by the event's `customer_id`, and tells the customer on the channel of the
-  customer's message that started the workflow, found among its own stored messages by the
-  workflow's correlation id (`06_customer_relations.adoc`). No fact is copied onto the
-  `customer` topic.
+  `Customer` by the event's `customer_id`, and tells the customer on the originating channel,
+  that of its own reply in the workflow, the `agent` entry found among its stored
+  messages by the workflow's correlation id (`06_customer_relations.adoc`). No fact is
+  copied onto the `customer` topic.
 
 [cols="2,1,2,1", options="header"]
 |===
 | Event | Producer | Typical consumers | Debut
 
 4+e| customer: registered customer accounts, channels, and `FrontDesk` deliveries (W1, W2, S2)
-| ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `ChatCustomerReceived`), Observer, audit | ch 4
-| ChatCustomerReceived | Front Desk, in the activation that stores a customer's chat message, with no model; internal to the Front Desk; keyed by `customer_id`, carrying `customer_id` and the stored message's `seq`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), audit | ch 4
+| ChatCustomerSent | `ChatChannel`, carrying `customer_id`, `client_msg_id`, and `text` | Front Desk (stores the message and publishes `MessageReceived`), Observer, audit | ch 4
+| MessageReceived | Front Desk, in the activation that stores a customer's message, of any channel, with no model; keyed by `customer_id`, carrying `customer_id`, the stored message's `seq`, and its `channel`, with an id generated from the message's event, so a redelivery publishes it once | Front Desk (the model turn on the stored message), `ChatChannel` (via `LiveRelay`, for a message of the chat), audit | ch 4
 | ChatFrontDeskSent | Front Desk, one for each customer-facing entry stored on chat, carrying `customer_id`, `seq`, `text`, and optional `kind` (`agent` or `record`) | `ChatChannel` (via `LiveRelay`), Observer, audit | ch 4
 | EmailCustomerSent | `EmailChannel`, a registered customer's own words with the quoted reply chain removed in code, stamped with `customer_id` and published directly onto `customer` | Front Desk, Observer, audit | ch 5
 | EmailFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_address`, `subject`, `body_text`, optional `in_reply_to`, `kind`, and `sent` | `EmailChannel` (SMTP to Mailpit), Observer, audit | ch 5
-| SmsCustomerSent | `SmsChannel`, registered E.164 phone text published directly onto `customer` (`customer_id`) | Front Desk, Observer, audit | ch 5
-| SmsFrontDeskSent | Front Desk, carrying `customer_id`, `seq`, `to_phone`, `text`, `kind`, and `sent` | `SmsChannel` (160-character word-boundary splitter), Observer, audit | ch 5
+| SmsCustomerSent | `SmsChannel`, a text of a registered E.164 phone published directly onto `customer`, carrying `customer_id`, the gateway's `message_id`, `from_phone`, and `text` | Front Desk (stores the message and publishes `MessageReceived`), Observer, audit | ch 4
+| SmsFrontDeskSent | Front Desk, one for each customer-facing entry stored by SMS, carrying `customer_id`, `seq`, `to_phone`, `text`, and `kind` (`agent` or `record`) | `SmsChannel` (reads the stored entry by `seq`, writes its text for the phone from the entry's fields, and splits that text into segments of up to 160 characters on word boundaries), Observer, audit | ch 4
 | PreferencesUpdated | Front Desk (`save_preference`), carrying authoritative `preferences` list | Observer, audit | ch 7
 
 4+e| planning: trip planning, one plan per item
@@ -1078,7 +1084,7 @@ Conventions:
 | ApprovalTimedOut | EventScheduler, relaying for the Booking agent | Booking agent (escalation) | ch 8
 | PlanningTimedOut | EventScheduler, relaying for the Booking agent when a `PlanRequested` receives no `PlanProposed` in time | Booking agent (emits `ClarificationRequested` with the cause `nothing found`, naming the items whose request was not answered, the question giving the reason that the planner did not answer in time) | ch 8
 | CustomerFollowUpDue | EventScheduler, relaying for the Booking agent, scheduled when the Booking agent publishes `ProposalReady` | Booking agent (emits `FollowUpRequested` if still awaiting reply) | ch 8
-| FollowUpRequested | Booking agent, on `CustomerFollowUpDue` when the proposal still awaits a customer decision | Front Desk (`SmsFrontDeskSent`), audit | ch 8
+| FollowUpRequested | Booking agent, on `CustomerFollowUpDue` when the proposal still awaits a customer decision | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), audit | ch 8
 | HandoffRequested | Booking agent, when policy escalation hands the trip to a human agent (W4) | Approval console, Front Desk, audit | ch 8
 | DisruptionAlerted | Booking agent, recording a `servicing.TravelRiskDetected` warning on an active trip | Front Desk (`SmsFrontDeskSent` + `EmailFrontDeskSent`), Observer, audit | ch 8
 | TripConfirmed | Booking agent, repeating the 6-character trip reference (`status = "confirmed"`) | Front Desk, Observer, audit | ch 8

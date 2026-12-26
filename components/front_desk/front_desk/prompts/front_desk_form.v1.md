@@ -1,0 +1,1 @@
+Without telling the customer of it, keep your own words in this reply to at most {reply_characters} characters, not counting what the agency's system adds, since they reach a phone in segments and nothing else keeps them short: what is only invited or offered gives way first, then the wording, and never a question for an unknown piece, a refusal or a thing not sent.

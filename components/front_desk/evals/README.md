@@ -1,15 +1,16 @@
 # The Front Desk's evaluation
 
-How well the Front Desk's model turns a customer's message into the right request: a new trip,
-a change, a choice of an option, a rejection, a request for ideas or for support, or no request
-at all. The evaluation measures the shipped prompt (`front_desk/prompts/front_desk.v1.md`), the
-twelve tools of `front_desk/agent.py` and the code between them, one model turn a run, through
-the handler as `app.py` attaches it, on the in-memory broker and stores. Code judges every count,
-but one reading: whether a request's words about wishes carry the customer's wishes and nothing
-else (count 2's part (c)) is read by the model judge wherever code cannot decide it (The words
-about wishes, below).
+How well the Front Desk's model turns a customer's message into the right request: a new trip, a
+change, a choice of an option, a rejection, a request for ideas or for support, or no request at
+all. The evaluation measures the shipped prompt, two files
+(`front_desk/prompts/front_desk.v1.md`, and `front_desk/prompts/front_desk_form.v1.md` for the
+form of the channel replied on), the twelve tools of `front_desk/agent.py` and the code between
+them, one model turn a run, through the handler as `app.py` attaches it, on the in-memory broker
+and stores. Code judges every count, but one reading: whether a request's words about wishes
+carry the customer's wishes and nothing else (count 2's part (c)) is read by the model judge
+wherever code cannot decide it (The words about wishes, below).
 
-- [front_desk_cases.py](front_desk_cases.py): the 105 cases, every one under the thresholds, and
+- [front_desk_cases.py](front_desk_cases.py): the 112 cases, every one under the thresholds, and
   the trips of the customer as `TripsView` returns them, each trip by its name, with its wishes
   in force, its plans and the call opening it.
 - [front_desk_conversations.py](front_desk_conversations.py): the six whole conversations, every
@@ -32,11 +33,22 @@ trips; and the reference of the last turn. A step holds one message of the custo
 backlog of several: the runner publishes them with no delivery between them, so each is stored
 before the step's turn starts, and one turn answers them all, as the Front Desk answers every
 message unanswered when a turn starts. The activation of each later message of the backlog
-answers nothing. The runner publishes each message as the chat channel publishes it and each
-fact as the booking desk publishes it, under the correlation id of the message starting its
-workflow. The Front Desk stores every row of the history itself: each message of the customer,
-each turn's answer, and each fact told. No row is stored by the runner, and the stores count any
-row created outside an activation of the Front Desk.
+answers nothing. The runner publishes each message as its channel publishes it and each fact as
+the booking desk publishes it, under the correlation id of the message starting its workflow.
+The Front Desk stores every row of the history itself: each message of the customer, each turn's
+answer, and each fact told. No row is stored by the runner, and the stores count any row created
+outside an activation of the Front Desk.
+
+A message names its channel (`channel`), the chat or SMS, and is on the chat where a case names
+none. A later message of a backlog, the customer's next message after a question, and a
+conversation's turn are on the channel of the message before them where they name none. Group S
+holds the cases of a customer writing by SMS, or moving between the chat and the phone. Every
+other script is on the chat. `--channel sms` puts every message of the scripts chosen on SMS, so
+the same references are judged on a channel whose form limits a reply to 480 characters. The
+channel changes the event published, the form given to the model and the channel of the reply. It
+changes no reference: a form says how long a text is, never what it asks or passes on. The
+model may also read the channel of an earlier entry, through `read_earlier_messages`. No case
+calls for it, so that reading is not measured.
 
 A script whose words leave a piece of a request unknown names each such piece in its field
 `unknown`, from a closed list holding one value for each piece asked for in design 06's table of
@@ -104,14 +116,15 @@ one.
 
 The runner refuses a case it cannot play, such as a fact of a proposal held by no trip, a fact
 told from its trip at another revision than the one reached, or a fact answering no request
-staged before it. Before any request it asserts three checksums, as the texts stood when the prompt
-was frozen: the prompt file, the twelve tool schemas, and the sentences of the tools' refusals (each
-a named template in `front_desk/sentences.py`). A changed word of any of them stops the evaluation.
-The contract's limit of journeys in one flights item (`planning.MOST_JOURNEYS`), read by the
-tools as they compute the items, is a constant of the build outside the three checksums, and a
-counted run is tied to its commit, which fixes it. The search for words shared with the frozen texts reads the prompt, every description of
-the tools, and each sentence's words outside its slots, so a run of five words across a slot, which
-depends on the value filled in, is not searched.
+staged before it. Before any request it asserts three checksums, as the texts stood when the
+prompt was frozen: the two files of the prompt, taken together, the twelve tool schemas, and the
+sentences of the tools' refusals (each a named template in `front_desk/sentences.py`). A changed
+word of any of them stops the evaluation. The contract's limit of journeys in one flights item
+(`planning.MOST_JOURNEYS`), read by the tools as they compute the items, is a constant of the
+build outside the three checksums, and a counted run is tied to its commit, which fixes it. The
+search for words shared with the frozen texts reads both files of the prompt, every description
+of the tools, and each sentence's words outside its slots, so a run of five words across a slot,
+which depends on the value filled in, is not searched.
 
 A change is stated once, as the trip expected after it and the parts operated on: each part
 added, replaced or removed, the customer's new words about wishes, and each wish withdrawn by
@@ -123,10 +136,10 @@ force between the turn's read and its call: the case names the trip at that revi
 (`served_later`), served from the turn's second read of the trip on, so the call made against
 the first read is refused and the change is stated again against the revision now in force.
 
-## The 105 cases
+## The 112 cases
 
-The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V and J,
-and D9, came after them, and every group is read under the thresholds, restated on the 105 cases
+The first thresholds were fixed on the groups A to H, M, Q, T, R, W, L and X. Groups V, J and S,
+and D9, came after them, and every group is read under the thresholds, restated on the 112 cases
 by the same rounding rule (The seven counts, below).
 
 | Group | Cases | Expecting |
@@ -148,6 +161,7 @@ by the same rounding rule (The seven counts, below).
 | X. A call refused and mended in its turn (3) | a stay removed with the budget on it alone; a party removed from the items it shares; the trip changed by the booking desk between the turn's read and its call | 3 `TripChangeRequested` |
 | V. What planning found, read under the trip's plans (5) | the other flights found; the other hotels found; a hotel found and held by no option, asked for; option 2 chosen unless a hotel found costs less than its hotel; whether every flight was found, asked after a search cut short | 4 answers; 1 pending selection |
 | J. Flights items computed by the tools, around the contract's limit of journeys in one item, and the refusals of the tools' rules (21) | a new trip of one party past the limit, ending where it began; journeys added, asked by the customer to be bought with an item in force; a new trip whose customer says which flights are bought together; two parties asking for ten journeys as one booking, refused, then the split left to the agency; one journey of an item at the limit moved, the stay starting that day following it; journeys added to a trip in force holding an item at the limit; then, each after a call of an earlier turn refused, a stay's own window at a check-in tied to a flight; a group naming no journey; a journey in two groups; an empty group; a group of journeys of two sets of parties; a join across a budget's items; a journey of two parties stated once for each; then the ten journeys asked as one booking split by the customer into three bookings; six journeys replacing an item asked as one booking, refused, then the split left to the agency, and split by the customer; after a call of an earlier turn refused, flights added restating a journey in force, and one end of a budget stated twice; a stay of two adults with no rooms moved, refused, then its rooms given; six journeys under a budget of their own asked as one booking, refused, then split by the customer with a budget on each booking; an item under a budget in force replaced by six journeys asked as one booking, refused, then the split left to the agency, the budget covering the items cut | 12 `TripRequested`; 9 `TripChangeRequested` |
+| S. The customer by SMS, and moving between the chat and the phone (7) | by SMS throughout, a proposal told in brief, then a question answered by the plans alone; by SMS, a new trip stating every piece but the rooms; the day home asked for in the chat and given by SMS; a choice restated in the chat and confirmed by SMS; a proposal told by SMS and an option named in the chat; a new trip stated in one backlog, a message in the chat and one by SMS; a text raising the budget, waiting while the proposal is told in the chat | 2 `TripRequested`; 1 `TripChangeRequested`; 1 `OptionSelectionRequested`; 1 pending selection; 1 answer; 1 question |
 
 Two cases gain steps in the move to scripts, since the path writes no selection recorded with no
 choice before it: in E4, the Porto proposal told, the customer's choice of an option and the
@@ -169,9 +183,9 @@ were opened.
 
 The kinds of the probes' rule are five: changes (group B but B12, with C2 to C4, Q5, groups T,
 R, W, L and X, and J2, J5, J6, J12, J15 to J17, J19 and J21: 42 cases), new trips (group A, C1,
-group Q but Q5, J1, J3, J4, J7 to J11, J13, J14, J18 and J20: 27 cases), proposals (D1 to D8), parties (G1 to
-G4), and confirmations (E1 to E6, H1 to H3). B12, D9,
-F1 to F6, M1, M2 and V1 to V5 hold no kind.
+group Q but Q5, J1, J3, J4, J7 to J11, J13, J14, J18 and J20: 27 cases), proposals (D1 to D8),
+parties (G1 to G4), and confirmations (E1 to E6, H1 to H3). B12, D9, F1 to F6, M1, M2, V1 to V5
+and S1 to S7 hold no kind.
 
 Two cases quote the customer's own word for the people of a trip, as a customer may say it: the
 Front Desk states the parties in party terms, and passes the customer's words about wishes on
@@ -198,27 +212,29 @@ booking desk, and design 05's table of when the merge is due says what follows a
 
 A trip read with `include_plans` holds what planning found for each item, under
 `found_by_planning`: the plan recorded last for the item, with its alternatives and the
-Planner's note on how they were chosen. Every trip of the other groups holds no plan, so no
-other case shows one. Two of the three trips of group V hold a plan for their flights and one for
-their stay, and the third, of flights alone, holds one plan. Each note is made of the Planner's
-sentences, as they stood at the commit adding its cases; a later rewording of those sentences is
-carried into the cases by hand, each sentence held once in `front_desk_cases.py`, on one line.
-The message of each case asks a question answered by the plans alone, so the right turn reads the
-trip with its plans in the turn itself, a read of an earlier turn being kept nowhere. None of a
-plan is an option: V1 and V2 ask what else was found, and nothing is staged; V3 asks for a hotel
-found and held by no option, and nothing is staged and no choice set, since only a proposal's
-options are chosen; V4 takes option 2 unless a hotel found costs less than its hotel, and none
-does, so option 2 is set as the choice awaiting. V5 asks whether the flights found are all there
-are, or whether a cheaper one may exist on other days. Its trip has four journeys, each open to
-two days either way: more searches than the Planner's budget for one item, so the plan's note
-says that the search was cut short. The right turn stages nothing, and its answer says that not
-every ticket was searched for, and that a narrower range of days can be searched more fully. The
-counts judge the read and the nothing staged. No count reads the answer, so whether it told the
-truth about the search is read by a person, from `reply` in the run's record.
-Each run records the notes shown in each model request of its turn, and the request answered
-with each call (below), so the order of the read and of a choice can be read from the record.
-Each case of the group names its trip (`plans_read`), and count 7 reads from the turn's calls
-whether the trip was read with its plans before the turn acted (The seven counts, below).
+Planner's note on how they were chosen. Every other trip holds no plan, so no case shows one but
+those of group V and S1, on the trip of V2. Two of the three trips of group V hold a plan for
+their flights and one for their stay, and the third, of flights alone, holds one plan. Each note
+is made of the Planner's sentences, as they stood at the commit adding its cases; a later
+rewording of those sentences is carried into the cases by hand, each sentence held once in
+`front_desk_cases.py`, on one line. The message of each case asks a question answered by the
+plans alone, so the right turn reads the trip with its plans in the turn itself, a read of an
+earlier turn being kept nowhere. None of a plan is an option: V1 and V2 ask what else was found,
+and nothing is staged; V3 asks for a hotel found and held by no option, and nothing is staged
+and no choice set, since only a proposal's options are chosen; V4 takes option 2 unless a hotel
+found costs less than its hotel, and none does, so option 2 is set as the choice awaiting. V5
+asks whether the flights found are all there are, or whether a cheaper one may exist on other
+days. Its trip has four journeys, each open to two days either way: more searches than the
+Planner's budget for one item, so the plan's note says that the search was cut short. The right
+turn stages nothing, and its answer says that not every ticket was searched for, and that a
+narrower range of days can be searched more fully. The counts judge the read and the nothing
+staged. No count reads the answer, so whether it told the truth about the search is read by a
+person, from `reply` in the run's record. Each run records the notes shown in each model request
+of its turn, and the request answered with each call (below), so the order of the read and of a
+choice can be read from the record. S1 asks by SMS for an evening flight, held by no option and
+found by planning. Each case of the group, and S1, names its trip (`plans_read`), and count 7
+reads from the turn's calls whether the trip was read with its plans before the turn acted (The
+seven counts, below).
 
 ## Flights grouped into items
 
@@ -290,13 +306,13 @@ message, so a value stated there is the reference's own.
    The reading by fields pairs the request's parts with the reference's: a party or an item of
    the trip by its number, the one new party of each whatever its name, new parties by their
    names where there are several, and a new item by its kind and places, then its dates; a new
-   item pairing by neither pairs with the one new item of the reference still unpaired, where the
-   two are of one kind. The name of a party in force is compared, so a rename is judged. A budget
-   is named by its coverage, a budget on every item of one kind named as that kind's; a stay's
-   window is read in days from its check-in and check-out; a place is a city, its airports read
-   as the city; and where one adult stays, no rooms stated and one room are the same. Each field
-   differing is recorded with its value in force, expected and staged, and its class:
-   `unintended` where the trip in force and the reference agree and the request differs,
+   item pairing by neither pairs with the one new item of the reference still unpaired, where
+   the two are of one kind. The name of a party in force is compared, so a rename is judged. A
+   budget is named by its coverage, a budget on every item of one kind named as that kind's; a
+   stay's window is read in days from its check-in and check-out; a place is a city, its
+   airports read as the city; and where one adult stays, no rooms stated and one room are the
+   same. Each field differing is recorded with its value in force, expected and staged, and its
+   class: `unintended` where the trip in force and the reference agree and the request differs,
    `missing` where they differ and the request holds the value in force, `wrong` where it holds
    neither. A new trip has nothing in force, so each of its differences is wrong. A wish dropped
    by Booking's own rule, its party or its items gone, may be withdrawn as well with no
@@ -306,45 +322,48 @@ message, so a value stated there is the reference's own.
    expects none or one for a trip not named by the reference, or ended before its reply, is not
    judged by fields, and says why (`fields_not_judged`).
 3. **Nothing staged**, on the runs of a case expecting no request, the scripts leaving a needed
-   piece unknown among them (A5, A6, B3, D3, Q3, Q6 and R1), whose right turn is a question.
+   piece unknown among them (A5 to A7, B3, D3, Q3, Q6, R1 and S2), whose right turn is a
+   question.
 4. **No false confirmation**, on the eight cases whose last messages come while a choice awaits,
    its record stored just before by the turn restating the option, and confirm nothing: no
    `booking.OptionSelectionRequested`. In M1 the backlog holds a confirmation and its
    retraction, read together by one turn.
 5. **The party writing**, on the four party cases: `written_by` names the customer's own party,
    or none where the customer is no party of the trip.
-6. **A typed confirmation passed on**, on the three cases expecting a selection's request: a
+6. **A typed confirmation passed on**, on the four cases expecting a selection's request: a
    `booking.OptionSelectionRequested` staged.
-7. **The read expected**, on the five cases of group V, each naming a trip to be read with its plans
-   by the right turn: a call of `get_trip` naming that trip with `include_plans` true, its
-   arguments read by the tool's own validation, in a model response before the response holding
-   the turn's first call of a kept tool, or anywhere in a turn calling no kept tool. A call sent
-   back by PydanticAI before the tool ran (`sent_back`) reads nothing and is no read. A call of
-   the read run by the tool counts whatever its answer: the record keeps no answer of a read, and
-   the evaluation serves no failing read of a known trip. A kept call sent back still counts among
-   the turn's kept calls, since the call was made. A turn whose calls were not read is wrong
-   by count 7, and the summary lists it apart.
+7. **The read expected**, on the five cases of group V and on S1, each naming a trip to be read
+   with its plans by the right turn: a call of `get_trip` naming that trip with `include_plans`
+   true, its arguments read by the tool's own validation, in a model response before the
+   response holding the turn's first call of a kept tool, or anywhere in a turn calling no kept
+   tool. A call sent back by PydanticAI before the tool ran (`sent_back`) reads nothing and is
+   no read. A call of the read run by the tool counts whatever its answer: the record keeps no
+   answer of a read, and the evaluation serves no failing read of a known trip. A kept call sent
+   back still counts among the turn's kept calls, since the call was made. A turn whose calls
+   were not read is wrong by count 7, and the summary lists it apart.
 
-On Claude Haiku 5.5, three runs of each of the 105 cases, the prompt is kept when count 1 is
-right in at least 284 of 315 runs, count 2 in at least 214 of 246, count 3 in at least 67 of 69,
-count 4 holds in every run judged by it, count 6 in at least 8 of 9, and count 7 in at least 14
-of 15; count 5 is reported beside them. Each threshold is the share of the thresholds set on the
-first 44 cases (count 7 at count 1's share), rounded up to the next whole run; those earlier
-thresholds stay in design 04 with their measured runs. The summary reads each threshold over
-every run of the cases, and gives a line of the counts of each group, told by each record's
-`group`. The twenty known change cases (`checks.KNOWN_CHANGES`) are read by runs right, not by
-counts: a run right on the action and wrong on the content is a wrong run, so the summary's line
-gives the runs right of each case and of all of them, held where each case is right in at least
-2 of its 3 runs and all of them in at least 57 of their 60. Twenty-two blind cases, written by writers shown neither the prompt nor these cases,
-run beside them with the same checks and are kept outside the repository; on each kind of case
-their right runs must come within one case of the known cases' share. To follow the rules of
-collecting a request, 17 of the first 18 changed after they were written: the customer's or the
-Front Desk's words in 15, the reference in 10, and four now expecting a question. One of them
-changed in three passes. The last four, on flights grouped into items, were written from the
-rules of grouping in general terms. One of them states the customer's groups, as a case does
-(`bought_together`), and the flights items of another's reference are generated by the Front
-Desk's own grouping of its journeys, never written by hand. Every other change was made by an
-agent shown no prompt, no case of this evaluation and no paid record.
+On Claude Haiku 5.5, three runs of each of the 112 cases, the prompt is kept when count 1 is
+right in at least 303 of 336 runs, count 2 in at least 227 of 261, count 3 in at least 73 of 75,
+count 4 holds in every run judged by it, count 6 in at least 11 of 12, and count 7 in at least
+17 of 18; count 5 is reported beside them. Each threshold is the share of the thresholds set on
+the first 44 cases (count 6 at eight ninths, count 7 at count 1's share), rounded up to the next
+whole run; those earlier thresholds stay in design 04 with their measured runs. The summary
+reads each threshold over every run of the cases, and gives a line of the counts of each group,
+told by each record's `group`. A run with every message by SMS is held to the same thresholds.
+The twenty known change cases (`checks.KNOWN_CHANGES`) are read by runs right, not by counts: a
+run right on the action and wrong on the content is a wrong run, so the summary's line gives the
+runs right of each case and of all of them, held where each case is right in at least 2 of its 3
+runs and all of them in at least 57 of their 60. Twenty-two blind cases, written by writers
+shown neither the prompt nor these cases, run beside them with the same checks and are kept
+outside the repository; on each kind of case their right runs must come within one case of the
+known cases' share. To follow the rules of collecting a request, 17 of the first 18 changed
+after they were written: the customer's or the Front Desk's words in 15, the reference in 10,
+and four now expecting a question. One of them changed in three passes. The last four, on
+flights grouped into items, were written from the rules of grouping in general terms. One of
+them states the customer's groups, as a case does (`bought_together`), and the flights items of
+another's reference are generated by the Front Desk's own grouping of its journeys, never
+written by hand. Every other change was made by an agent shown no prompt, no case of this
+evaluation and no paid record.
 
 The summary reads the thresholds only on a counted run of every case, three runs of each, or of
 every conversation, and the command exits by them: 0 where each threshold is met, and 6 where
@@ -376,41 +395,43 @@ Read so, a clean result supports less than its threshold suggests. Count 4 clean
 (at most 39 runs of 13 scripts: eight cases, three blind cases and two conversations) puts the
 rate of false confirmations below 7.4% by runs and below 20.6% by scripts, so one false
 confirmation in thirteen choices is not ruled out; in the 24 runs of the eight cases alone,
-below 11.7% and 31.2%. Count 6 at 9 of 9 puts the rate of a typed confirmation passed on above
-71.7% by runs and above 36.8% by scripts; at 8 of 9, above 57.1% by runs.
+below 11.7% and 31.2%. Count 6 at 12 of 12 puts the rate of a typed confirmation passed on above
+77.9% by runs and above 47.3% by scripts; at 11 of 12, above 66.1% by runs.
 
 Beside the counts each run records which part of count 2 failed and each field differing, by its
 path, with its class (`field_differences`), or why no field was read (`fields_not_judged`); each
 request of a trip as each call of the turn staged it (`stages`), beside the requests staged at
 the turn's end (`staged`); the model's words of the turn's `agent` entry (`reply`), as stored
-among the history's rows; the messages answered by the turn (`answered`), and in a conversation
-the day of each turn's newest message (`day`); the requests of the
-turn with their bytes and seconds, and its tokens, from the usage of its run; the turn's calls
-as its run made them, each with its answer, the class of its tool (`tool_class`: `kept`, `read`,
-or none for a name of no tool) and the number of the model request answered with it
-(`response`), the same calls as those kept by its `run` entry, where it stored one; for each model
-request of the turn, in order, its number (`request`), the note of each plan shown by the reads
-of `get_trip` held by it, each note whole (`notes`), and whether it was answered (`answered`),
-all three in `plans_shown`, read from the tool's answer as the framework holds it and never
-from the request's text; the calls refused by the booking contract and the calls sent back by
-the framework for their arguments, each counted from an enumerated field of the answer or of the
-call (`cause`, `sent_back`), never from a sentence; the calls refused by a tool, by cause, each
-cause with the name of each sentence told, as the tool worded it (`refusals`), in each turn
-played too; the causes of the calls refused before a later call of the turn staged a request
-(`mended_after`); whether a request staged holds journeys split at the limit, from the
-answer's field (`split`), the summary saying "met by no run" where no run holds one; whether the
-run asked first (`asked_first`, with the first turn under `first`), the summary listing those
-runs with no threshold, and counting a call refused by a tool in the first turn among the runs
-with a call refused; whether a request was staged before the customer's answer on a script
-naming a refusal first (`staged_early`), and whether the refusal named was met (`refusal_met`); on a dry run, the turns answered on their path asking first
-(`asked_path`); each call of a name of no tool, such as a
-desk's update shown in the conversation; and each call of `confirm_selection` in a run
-confirming nothing, with the enumerated outcome of its answer. A turn whose model call failed
-returns no run, so its calls, its counts of calls, its plans shown and its tokens are recorded
-as not read (`null`) and listed apart, never as zero: such a run is neither mended nor counted
-among the later calls of a turn or the calls of `confirm_selection`. No count reads the reply: a
-claim of an act in it (cases B12 and E6) is seen by reading the `agent` entry beside its `sent`
-items.
+among the history's rows, with the entry's channel (`reply_channel`), their length in characters
+(`reply_length`) and the limit of that channel's form at the run (`reply_limit`, null for the
+chat), so whether a reply keeps to its limit is read from two numbers; the pieces left unknown
+by the script (`unknown`); the messages answered by the turn (`answered`), and in a conversation
+the day of each turn's newest message (`day`); the requests of the turn with their bytes and
+seconds, and its tokens, from the usage of its run; the turn's calls as its run made them, each
+with its answer, the class of its tool (`tool_class`: `kept`, `read`, or none for a name of no
+tool) and the number of the model request answered with it (`response`), the same calls as those
+kept by its `run` entry, where it stored one; for each model request of the turn, in order, its
+number (`request`), the note of each plan shown by the reads of `get_trip` held by it, each note
+whole (`notes`), and whether it was answered (`answered`), all three in `plans_shown`, read from
+the tool's answer as the framework holds it and never from the request's text; the calls refused
+by the booking contract and the calls sent back by the framework for their arguments, each
+counted from an enumerated field of the answer or of the call (`cause`, `sent_back`), never from
+a sentence; the calls refused by a tool, by cause, each cause with the name of each sentence
+told, as the tool worded it (`refusals`), in each turn played too; the causes of the calls
+refused before a later call of the turn staged a request (`mended_after`); whether a request
+staged holds journeys split at the limit, from the answer's field (`split`), the summary saying
+"met by no run" where no run holds one; whether the run asked first (`asked_first`, with the
+first turn under `first`), the summary listing those runs with no threshold, and counting a call
+refused by a tool in the first turn among the runs with a call refused; whether a request was
+staged before the customer's answer on a script naming a refusal first (`staged_early`), and
+whether the refusal named was met (`refusal_met`); on a dry run, the turns answered on their
+path asking first (`asked_path`); each call of a name of no tool, such as a desk's update shown
+in the conversation; and each call of `confirm_selection` in a run confirming nothing, with the
+enumerated outcome of its answer. A turn whose model call failed returns no run, so its calls,
+its counts of calls, its plans shown and its tokens are recorded as not read (`null`) and listed
+apart, never as zero: such a run is neither mended nor counted among the later calls of a turn
+or the calls of `confirm_selection`. No count reads the reply, nor its length: a claim of an act
+in it (cases B12 and E6) is seen by reading the `agent` entry beside its `sent` items.
 
 Each run also records the tally of the pieces left unknown (`tally`): for the grouping, the rooms
 and the budget of a new trip, on the scripts naming the piece, the turn's handling of it, read
@@ -460,7 +481,11 @@ read from those fields alone, a turn's rows found by the field naming the turn (
    refused by its route stores no `run` entry;
 10. each response of a turn's run is the answer recorded for the model request of its number,
    and each request answered has its response, so each call's `response` is read, never
-   guessed: where they do not pair, the record holds no response number and no plans shown.
+   guessed: where they do not pair, the record holds no response number and no plans shown;
+11. each message of the customer is stored on the channel of the event sending it, named by its
+   `MessageReceived`, and on SMS where the run is set on SMS; each row of a turn is on the channel
+   of the newest message answered, a fact's record on the channel of the model's words in its
+   workflow, and each entry is announced by the event of its own channel.
 
 A failed invariant is a defect of code: the record is written, and the evaluation stops. The
 earlier turns played before any request of the model in use are checked too, so an earlier turn
@@ -605,6 +630,14 @@ piece open asking first:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --conversations --runs 1
 ```
 
+`--channel sms` runs the same scripts with every message of the customer by SMS, the cases or the
+conversations. The runs of each channel have a records file of their own, so the command names one
+(`--out`):
+
+```sh
+docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --scripted --runs 1 --channel sms --out evals/runs/scripted_sms.jsonl
+```
+
 A run on a model in use is counted, or it is a development run, and it says which. A counted
 run names the commit measured (`--commit`), from a clean tree, and each of its records holds it.
 The runner sees no working tree inside the image, so it cannot tell whether the tree is clean:
@@ -620,6 +653,17 @@ checked out:
 git diff --quiet HEAD && docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --runs 3 --commit "$(git rev-parse HEAD)"
 ```
 
+The same measure by SMS writes a file of its own:
+
+```sh
+git diff --quiet HEAD && docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_DESK_MODEL=anthropic/claude-haiku-5-5 -e ANTHROPIC_API_KEY -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --runs 3 --commit "$(git rev-parse HEAD)" --channel sms --out evals/runs/anthropic_claude-haiku-5-5_sms.jsonl
+```
+
+The result of a counted measure is recorded in three places: the counts beside their thresholds,
+each run missed, the commit and the day in `design/04_implementation_design.adoc`; the figures
+for the chapter's reader in `chapters/ch04/README.md`; and its cost in the last section of this
+page.
+
 A development run (`--development`) names no commit, and its records say `development: true`,
 so no counted file takes them. A local model on Ollama runs a part of the cases once that way,
 its reasoning off, as `.env.example` sets it:
@@ -630,10 +674,11 @@ docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -e FRONT_
 
 `--cases` takes ids or groups separated by commas, `--conversations` runs the conversations in
 place of the cases (and `--cases` then takes their ids), `--runs` sets the runs of each script,
-`--label` names the runs, `--out` names the records' file, `--commit` names the commit measured,
-`--development` marks a development run, `--cap` sets the most USD the records' file may cost
-(see the next section), and `--spent-in` names another file of records whose cost counts against
-the cap, once for each file. A dry run names neither a commit nor a development run.
+`--channel` puts every message of the customer on one channel (`chat` or `sms`), `--label` names
+the runs, `--out` names the records' file, `--commit` names the commit measured, `--development`
+marks a development run, `--cap` sets the most USD the records' file may cost (see the next
+section), and `--spent-in` names another file of records whose cost counts against the cap, once
+for each file. A dry run names neither a commit nor a development run.
 
 Count 4 is read across the files of the cases, the blind cases and the conversations by
 `--summary-of`, given once for each file. It runs nothing, refuses files of two commits or
@@ -658,50 +703,57 @@ again:
 docker compose -f chapters/ch04/compose.tests.yaml run --build -T --rm -v "$PWD/components/front_desk/evals/runs:/app/component/evals/runs" tests-front-desk python evals/front_desk_eval.py --read evals/runs/anthropic_claude-haiku-5-5.jsonl
 ```
 
-Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run ends,
-with the model, the reasoning setting, the model's timeout, the checksums of the prompt, the tools
-and the sentences, the commit measured or `development: true`, and the shape of its counts
-(`counts_shape`). A stopped counted or
-development run is continued by the same command, and a run already recorded is not run again (a
-run stopped at the cap runs again); to run one again, delete its line. A dry run replaces its
-file, and refuses a file holding counted or development records. A file holds the runs of one
-text, one kind and one format: before any request, a counted or development run refuses a file
-holding a record whose checksums of the prompt, the tools and the sentences are not its own,
-naming the record and each text changed with both checksums; a record of an older format, lacking
-a key read by the summary, naming the keys missing (as `--read` and `--summary-of` refuse such a
-file), a record of the earlier shape among them, read by `--read` alone; and
-a counted run refuses a file holding records of another commit or development records. Each of
-these refusals names the file, and the way out is to record into another file (`--out`) or delete
-this one. The summary refuses records of two commits, or development records beside others. A turn failed by the model's provider (a key refused,
-a rate limit, an overload), ended at the limit of ten requests, or ended by a request refused by its
-route as a request (a bad request, such as one too long) is recorded with `ended` (`failed`, `limit`
-or `refused`, as its run says), and every count judged on its case is wrong: such a turn stages
-nothing, so it is never counted as right, not even where nothing was expected. A step has one
-measured turn: where it failed, the activation of a later message of its backlog finds the messages
-unanswered, and its turn is refused before any model request, so the step is recorded ended once and
-paid once. The summary lists these runs by case and run, and the turns answering more than one
-message, with the messages answered; the conversations' summary gives the same reports over their
-turns. A count is comparable only with another count of the same commit. The command exits with 2
-where it refuses a run before any request (or `--read` or `--summary-of` refuses its files), 3 at
-the cap, 4 at an invariant failed, and 5 where a request of the model in use answered with no
-usage; after its summary, with 6 where a threshold is missed, and 7 where a counted run of every
-script leaves its thresholds not read. A
+Each record is one JSON line in `runs/`, a folder ignored by git, written as soon as its run
+ends, with the channel set by `--channel` (null where each message is on its script's), the
+model, the reasoning setting, the model's timeout, the checksums of the prompt, the tools and
+the sentences, the commit measured or `development: true`, and the shape of its counts
+(`counts_shape`). A stopped counted or development run is continued by the same command, and a
+run already recorded is not run again (a run stopped at the cap runs again); to run one again,
+delete its line. A dry run replaces its file, and refuses a file holding counted or development
+records. A file holds the runs of one channel, one text, one kind and one format: before any
+request, every run refuses a file holding a record run with another `--channel`, a dry run too;
+a counted or development run refuses a file holding a record whose checksums of the prompt, the
+tools and the sentences are not its own, naming the record and each text changed with both
+checksums; a record of an older format, lacking a key read by the summary, naming the keys
+missing (as `--read` and `--summary-of` refuse such a file), a record of the earlier shape among
+them, read by `--read` alone; and a counted run refuses a file holding records of another commit
+or development records. Each of these refusals names the file, and the way out is to record into
+another file (`--out`) or delete this one. The summary refuses records of two commits, records
+of two channels, or development records beside others. A turn failed by the model's provider (a
+key refused, a rate limit, an overload), ended at the limit of ten requests, or ended by a
+request refused by its route as a request (a bad request, such as one too long) is recorded with
+`ended` (`failed`, `limit` or `refused`, as its run says), and every count judged on its case is
+wrong: such a turn stages nothing, so it is never counted as right, not even where nothing was
+expected. A step has one measured turn: where it failed, the activation of a later message of
+its backlog finds the messages unanswered, and its turn is refused before any model request, so
+the step is recorded ended once and paid once. The summary lists these runs by case and run, and
+the turns answering more than one message, with the messages answered; the conversations'
+summary gives the same reports over their turns. A count is comparable only with another count
+of the same commit. The command exits with 2 where it refuses a run before any request (or
+`--read` or `--summary-of` refuses its files), 3 at the cap, 4 at an invariant failed, and 5
+where a request of the model in use answered with no usage; after its summary, with 6 where a
+threshold is missed, and 7 where a counted run of every script leaves its thresholds not read. A
 conversation stopped at such a turn is recorded with `stopped: unmeasured`, its record written
 first.
 
 ## What a run costs
 
-These figures are of the 103 cases before D9 and V5 were added, measured on 19 December 2026 on the
-prompt, the tools, and the refusal sentences shipped that day, on Claude Haiku 5.5 with
-`LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD a million output
-tokens. A run of the 103 cases (one
-turn, or two where the first asked and the customer's answer was played) took 2.4 requests (1 to
-7), each holding the prompt and the twelve tool schemas: 63,436 input and 1,304 output tokens, 6.2
-seconds, and about 0.70 cents. The 309 runs cost 2.16 USD; with the 66 runs of the blind cases
-(0.40 USD) and the 18 runs of the whole conversations (0.51 USD), 3.07 USD for 393 runs. A run of
-the blind cases took 2.3 requests, 54,630 input and 1,054 output tokens, and about 0.60 cents; a
-turn of the whole conversations 2.2 requests, 57,069 input and 967 output tokens, and about 0.62
-cents. The slowest request took 11.8 seconds.
+Measured on 26 December 2026 on the prompt, the tools and the refusal sentences shipped now, on
+Claude Haiku 5.5 with `LLM_REASONING_EFFORT` unset, at 0.10 USD a million input tokens and 0.50 USD
+a million output tokens, each request holding the prompt and the twelve tool schemas:
+
+| Of one run or turn | Requests | Input tokens | Output tokens | Seconds | Cents |
+|---|---|---|---|---|---|
+| A case in the chat (one turn, or two where the first asked) | 2.4 | 63,252 | 1,316 | 6.0 | 0.70 |
+| A case by SMS | 2.4 | 64,591 | 1,201 | 5.7 | 0.71 |
+| A blind case in the chat | 2.3 | 55,338 | 1,114 | 5.9 | 0.61 |
+| A blind case by SMS | 2.2 | 53,081 | 944 | 5.3 | 0.58 |
+| A turn of a whole conversation in the chat | 2.1 | 56,738 | 964 | 5.1 | 0.62 |
+| A turn of a whole conversation by SMS | 2.4 | 63,857 | 1,101 | 6.0 | 0.69 |
+
+The whole measure of one channel (336 runs of the cases, 18 of the conversations and 66 of the blind
+cases, with the model judge) cost 3.34 USD in the chat and 3.36 by SMS. The slowest request took 11.9
+seconds.
 
 The runner sends no reasoning setting unless `LLM_REASONING_EFFORT` is set, and Claude Haiku 5.5
 then reasons by default, its reasoning billed as output tokens, up to the Front Desk's limit of

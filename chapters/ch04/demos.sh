@@ -110,11 +110,12 @@ fi
 echo "== Terminal 1: start the system and watch"
 "${compose[@]}" up -d --build
 "${compose[@]}" --profile demo logs -f demo demo-parties demo-redelivered \
-    demo-other-trip chat-channel front-desk booking-agent planner audit-consumer &
+    demo-other-trip demo-texts chat-channel sms-channel front-desk booking-agent planner \
+    audit-consumer &
 watching=$!
 "${compose[@]}" --profile demo build demo  # the image of the acts, where demos.py runs
 for component in BookingAgent:booking-agent PlannerAgent:planner FrontDesk:front-desk \
-    ChatChannel:chat-channel AuditConsumer:audit-consumer; do
+    ChatChannel:chat-channel SmsChannel:sms-channel AuditConsumer:audit-consumer; do
     wait_for "${component#*:}" "${component%%:*} is subscribed and waiting for events"
 done
 
@@ -141,3 +142,9 @@ script_model 4
 "${compose[@]}" --profile demo up -d --build --force-recreate demo-other-trip
 act_ends demo-other-trip
 check 4
+
+echo "== Act 5: one conversation on two channels"
+script_model 5
+"${compose[@]}" --profile demo up -d --build --force-recreate demo-texts
+act_ends demo-texts
+check 5

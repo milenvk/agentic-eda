@@ -33,9 +33,9 @@ Three things hold in every walk and are not repeated in its steps. The audit con
 every event, and the Observer projects the events naming it in the catalog. Every
 fact of another context listed with `FrontDesk` as a consumer reaches `FrontDesk` directly,
 from its owning context's topic and under its own key: `FrontDesk` loads `Customer` by the
-fact's `customer_id`, stores the message telling it, and tells it on the channel of the
-customer's message that started its workflow, found among the stored messages by the
-workflow's correlation id (`06`, `FrontDesk`; Outbound Channel Routing Matrix). And an
+fact's `customer_id`, stores the message telling it, and tells it on the channel of its own
+reply in the workflow, the `agent` entry found among the stored messages by the workflow's
+correlation id (`06`, `FrontDesk`; Outbound Channel Routing Matrix). And an
 activation commits its state, the states created with it (the Booking agent's plans,
 `FrontDesk`'s messages), and the handled event id in one transaction, and publishes its
 answer after the commit; a fact
@@ -111,7 +111,9 @@ an approval is walked in Walks 3 and 4.
   customer 1), with a derived id scoped to Anna (`06`, `ChatChannel`).
 . *`FrontDesk` stores the message, then handles it.* The first activation runs no model: it
   loads `Customer`, stores the message as a state of its own with the next `seq`, and
-  publishes `customer.ChatCustomerReceived` (key: customer 1). The second, on that event, reads
+  publishes `customer.MessageReceived` (key: customer 1), naming the message's `seq` and its
+  channel, the chat. On that event `ChatChannel` shows the message in each of Anna's open pages.
+  The second activation, on that event, reads
   Anna's stored messages and runs the model turn, which answers every message of Anna's not
   yet answered, here that message alone: it answers
   greetings and FAQs itself and asks for what is missing (the parties, the journeys, the
@@ -139,9 +141,9 @@ an approval is walked in Walks 3 and 4.
   item 2), each carrying its item's wishes and the wishes judged across the trip, as fields.
   The plan requests are caused by `booking.TripRequested`: `booking.TripCreated` is their
   sibling, not their cause (`02`, W1 step 2; `05`, The operations).
-. *`FrontDesk` tells Anna.* On `booking.TripCreated` it finds Anna's stored message by the
-  workflow's correlation id and tells her on chat, naming the trip by `4SZLCW` (`06`, Outbound
-  Channel Routing Matrix).
+. *`FrontDesk` tells Anna.* On `booking.TripCreated` it finds its own reply in the workflow by
+  the workflow's correlation id and tells her on the channel of that reply, the chat, naming the
+  trip by `4SZLCW` (`06`, Outbound Channel Routing Matrix).
 . *The Planner plans each item.* One `planning.PlanProposed` per item, under its request's
   key: the item's alternatives in the Planner's order, each with its offers and their
   validity. The two items are planned side by side (`02`, W1 step 3).
@@ -187,7 +189,7 @@ an approval is walked in Walks 3 and 4.
 . *Anna confirms.* Her next message ("yes") is answered by the next turn, the turn before it
   having answered every message up to then, and `confirm_selection`
   stages `booking.OptionSelectionRequested` (key: trip 1; proposal 1, rank 2), with an id
-  derived through the turn's `customer.ChatCustomerReceived`, whose own id is derived from the
+  derived through the turn's `customer.MessageReceived`, whose own id is derived from the
   event of her message, because the selection loaded is sendable: its record of the choice
   awaiting was committed by the earlier turn, and her message was stored after that record
   and sent after it was saved. The turn's commit stores a record of the choice sent and
@@ -212,7 +214,8 @@ Anna opens a trip in Web Chat, changes it by SMS, and then selects by email from
 proposal while the change is being proposed. Every agency component runs two replicas, and
 the Kafka topics have three partitions, so the topics of one trip can reach different
 replicas (`04`, the partition count); inside one replica the events of different keys run at
-once (`05`, Multiple Replicas of the Same Writer).
+once (`05`, Multiple Replicas of the Same Writer). The change by SMS runs from Chapter 4, on
+one replica of each component; the mail, the portal, and the replicas are Chapter 5's.
 
 . *Anna opens trip 2 in Web Chat and closes the browser.* Steps 1 to 9 of Walk 1 run again,
   with the scoping turn before the plan requests and the proposing turn after the answers:
@@ -236,7 +239,13 @@ once (`05`, Multiple Replicas of the Same Writer).
   its own, its sender id set by its `kind`: the model's words, longer than 160 characters, go
   in segments, `1/2` and `2/2`, from the front desk's sender, with one line appended by
   the channel for the change's marker, written from the entry's `sent` item (`06`,
-  `FrontDesk`; `SmsChannel`).
+  `FrontDesk`; `SmsChannel`). The change's outcome follows its reply: trip 2 awaited no plan
+  when the change came, so every plan awaited now is asked for by the change. `SGS8YK-2`, if it
+  is published, is told by SMS, in brief: each option by its number, its total, its label, the
+  wishes given up and the soft limits passed, with no rationale, no picks and no validity of its
+  prices (`06`, Channel Forms). A copy goes by mail from Chapter 5, as in step 2, and the chat shows
+  nothing of the proposal. The proposal of a change sent before the first proposal may be told in
+  the chat instead (`06`, Outbound Channel Routing Matrix).
 . *Anna selects from the first proposal by email.* While the items are planned again, and
   within the 30 minutes of the first proposal's offers (the simulators' offers last 30
   minutes, so a selection the next morning would be refused for expired offers), she
@@ -265,7 +274,7 @@ once (`05`, Multiple Replicas of the Same Writer).
   ignored and the activation answers nothing. One model turn is discarded, and no event is
   lost (`04`, The Agent Activator, A refused commit; `05`, The operations). The Booking agent's
   log shows the refusal and the rerun. The approval is told to Anna by email, the channel of
-  the mail confirming the selection (`06`, Outbound Channel Routing Matrix).
+  the reply to the mail confirming the selection (`06`, Outbound Channel Routing Matrix).
 
 *Variations:* a vacation notice from Anna's address with `Auto-Submitted: auto-replied` is
 dropped at `EmailChannel`'s webhook, with no event and no model call; mail from an address of
@@ -275,17 +284,17 @@ itself, with no `FrontDesk` between and no model call, the button being the conf
 Booking agent answers with `booking.ItineraryApproved`, told on no channel, and the page shows
 it by reading the trip from `TripsView` (`06`, `WebPortal`; Outbound Channel Routing Matrix).
 
-*What a test checks:* the model's words by SMS in segments `1/2` and `2/2` from the front desk's
-sender,
-with the change's marker appended from its `sent` item; no event for the refused and dropped
-mail; one `booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the
-proposal of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with
-revision 1 in force; and no event lost or duplicated, whether or not the two activations met.
-`SGS8YK-2` is published only when the proposing turn commits before the approval. The refusal
-and the rerun themselves are the library's mechanism, tested in the library and not through a
-trip (`04`, Integration Testing Strategy, The Library Gate). Covers design 06's Scenario
-3 up to the approval (its selection is by email, as here), and the mail and SMS refusals of
-its Scenario 10.
+*What a test checks:* each entry by SMS longer than 160 characters in numbered segments, the
+model's words from the front desk's sender with the change's marker appended from its `sent` item;
+the first proposal told in the chat with the picks of its options, and the second, where it is
+published, by SMS with its options and no pick; no event for the refused and dropped mail; one
+`booking.OptionSelectionRequested`, sent only after Anna's confirming mail and naming the proposal
+of the subject's reference; one `booking.ItineraryApproved` naming `SGS8YK-1`, with revision 1 in
+force; and no event lost or duplicated, whether or not the two activations met. `SGS8YK-2` is
+published only when the proposing turn commits before the approval. The refusal and the rerun
+themselves are the library's mechanism, tested in the library and not through a trip (`04`,
+Integration Testing Strategy, The Library Gate). Covers design 06's Scenario 3 up to the approval
+(its selection is by email, as here), and the mail and SMS refusals of its Scenario 10.
 
 == Walk 3: Negotiation and Reservation, the Two Paris Runs
 
@@ -385,7 +394,8 @@ before the stay.
   scoping turn before the plan requests and the proposing turn after the answers: trip 5 is
   `GKVL2S`, and its first proposal `GKVL2S-1`. David selects an option by naming its reference
   and confirms it in his next message, and the Booking agent commits
-  `booking.ItineraryApproved` (`02`, W1 step 7).
+  `booking.ItineraryApproved`, told in the chat and by email (`02`, W1 step 7; `06`, Outbound
+  Channel Routing Matrix).
 . *The Policy Gate checks the approval.* On `booking.ItineraryApproved` it reads the client's
   rules and publishes `policy.PolicyViolationDetected` (key: trip 5) (`02`, W4).
 . *The Booking agent waits durably.* It saves the status `awaiting policy approval` and writes

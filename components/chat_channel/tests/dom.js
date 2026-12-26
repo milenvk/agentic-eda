@@ -1,6 +1,6 @@
 // A stand-in for the browser around the chat page's script, run in V8 by the tests (`browser.py`):
 // elements with a class, a text, children and a `dataset`, the page's own elements by their ids,
-// the script's three forms of selector, a WebSocket recorded and opened or closed by the test, a
+// the script's two forms of selector, a WebSocket recorded and opened or closed by the test, a
 // `fetch` recorded and answered by the test, timers recorded and run by the test, the form
 // submitted by the test, and a console recorded. Nothing connects.
 // A selector of any other form throws, so a change of the script fails here, loudly, instead of
@@ -74,11 +74,9 @@ class Element {
 // The test of an element for each form of selector in the script.
 function matcher(selector) {
   let found;
-  if ((found = selector.match(/^\[data-(\w+)="([^"]*)"\]$/))) {
-    return (element) => element.dataset[found[1]] === found[2];
-  }
-  if ((found = selector.match(/^\[data-(\w+)\]$/))) {
-    return (element) => Object.hasOwn(element.dataset, found[1]);
+  if ((found = selector.match(/^\[data-([\w-]+)="([^"]*)"\]$/))) {
+    const key = found[1].replace(/-(\w)/g, (_, letter) => letter.toUpperCase());
+    return (element) => element.dataset[key] === found[2];
   }
   if ((found = selector.match(/^(\w+):not\(\[data-(\w+)\]\)$/))) {
     return (element) => element.tagName === found[1] && !Object.hasOwn(element.dataset, found[2]);
@@ -229,12 +227,14 @@ function entriesShown() {
 }
 
 // What the page's connection shows the test, as plain data in JSON: each socket's address, state
-// and frames sent, the URLs fetched, the timers waiting, the status line, and the typed box.
+// and frames sent, the URLs fetched, the timers waiting, whether the line of a reply on its way is
+// visible, the status line, and the typed box.
 function connection() {
   return JSON.stringify({
     sockets: sockets.map((socket) => ({ url: socket.url, state: socket.readyState, sent: socket.sent })),
     fetched,
     timers: timers.map((timer) => timer.delay),
+    typing: !document.getElementById("typing").hidden,
     status: document.getElementById("status").textContent,
     box: document.getElementById("text").value,
   });

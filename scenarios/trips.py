@@ -1,5 +1,5 @@
-"""The trips of the gate's phases after the walks, as the customer states them and as the Front Desk
-passes them on, and the opening of one up to its first proposal.
+"""The trips of Walk 2 and of the gate's phases after the walks, as the customer states them and as
+the Front Desk passes them on, and the opening of one up to its first proposal.
 
 Each trip is a flight from New York to Lisbon and back with a hotel in Lisbon between, as Walk
 1's is, a whole number of weeks after the first day of a run's trips: Walk 1's premise of two

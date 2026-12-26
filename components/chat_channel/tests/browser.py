@@ -59,7 +59,8 @@ class Page:
 
     def connection(self) -> dict:
         """Each socket's address, state and frames sent; the URLs fetched; the delays of the
-        timers waiting; the status line; and the text in the box."""
+        timers waiting; whether the line of a reply on its way is visible; the status line; and
+        the text in the box."""
         return json.loads(self._v8.eval("connection()"))
 
     def entries(self) -> list[dict]:

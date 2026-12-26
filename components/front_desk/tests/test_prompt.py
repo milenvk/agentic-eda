@@ -1,15 +1,16 @@
-"""The Front Desk's prompt file: rendered with the agent's own two variables, which stand in its
-last lines after its fixed text, and sent so by a turn whatever the limit of a flights item;
+"""The Front Desk's prompt file: rendered with the agent's own four variables, which stand in its
+last lines after its fixed text, the last of them the sentence of the form of a channel with a
+limit, from a file of its own, or nothing; sent so by a turn whatever the limit of a flights item;
 refused with a variable written nowhere in the file, or with one of its own left out; and read as
 a test of rules, never as a copy of its words. Each rule of the prompt holds one short anchor,
 taken from its deciding clause, stated exactly once and under its section's heading; the rules
-held by the tools' descriptions are pinned by their anchors in `test_sentences.py`. The outline,
-the role first, and the terms are pinned; the tools, the view's calls, the records of the agency's
-system, and the class of each outcome of `confirm_selection` are read from the agent's own lists,
-and a tool or an outcome named by a tool's description in place of the prompt is read from the
-prompt and the tools' definitions together. So a rewording keeping every rule passes, and a rule
-lost, doubled or moved out of its section fails. The phrasings of decisions reversed are held
-nowhere in it."""
+held by the tools' descriptions are pinned by their anchors in `test_sentences.py`. The rules of the
+form's file are held the same way, by anchors stated once in it. The outline, the role first, and
+the terms are pinned; the tools, the view's calls, the records of the agency's system, and the class
+of each outcome of `confirm_selection` are read from the agent's own lists, and a tool or an outcome
+named by a tool's description in place of the prompt is read from the prompt and the tools'
+definitions together. So a rewording keeping every rule passes, and a rule lost, doubled or moved
+out of its section fails. The phrasings of decisions reversed are held nowhere in it."""
 
 import copy
 import re
@@ -22,6 +23,7 @@ from conftest import ANNA
 from front_desk import agent, history, model, prompts, selection
 from front_desk.customer import SEEDED
 from travel_agency.events import planning
+from travel_agency.events.customer import FORMS, Form
 
 OUTLINE = [
     "## The role",
@@ -41,7 +43,7 @@ OUTLINE = [
 # on its first heading, so no rule stands before it.
 RULES: dict[str, list[tuple[str, str]]] = {
     "## The role": [
-        ("role", "speaking for the agency with one customer on its web chat"),
+        ("role", "speaking for the agency with one customer, on its web chat and by text message"),
         ("voice", "write as a helpful travel agent: short, plain and friendly"),
         ("language", "Write in the customer's language, since they read the reply in it"),
     ],
@@ -62,9 +64,10 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "### Asking": [
         ("gather_needed", "the reply asks for every unknown piece together"),
         ("change_pieces_only", "it asks only for its own unknown pieces"),
+        ("budget_stands", "A budget in force stands until the customer speaks of it"),
         (
             "ruled_not_asked",
-            "never ask for a party's name, `written_by`, a date's year, an end's firmness",
+            "never ask for a party's name, `written_by`, an end's firmness",
         ),
         ("offer_once", "An offer is made once, inside a message asking anyway"),
         ("no_reconfirm", "it is passed on in that turn with no question confirming it"),
@@ -76,7 +79,14 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
         ("these_messages_decide", "the messages you answer now alone decide what you do"),
         ("answers_what_was_shown", "A message answers only what was shown before it was written"),
-        ("conversation_as_stored", "The conversation is the chat as stored, in order"),
+        ("conversation_as_stored", "The conversation is given as stored, in order"),
+        ("one_conversation", "what was said, asked or settled on one channel holds on the other"),
+        (
+            "channel_of_reply",
+            "The whole reply goes to the channel stated at the end of this prompt",
+        ),
+        ("moves_marked", "A `channel_update` stands where the conversation moved"),
+        ("own_entries_alone", "Each channel shows its own entries alone"),
         (
             "replaced_call",
             "A call holding `replaced_by` was replaced by that later call of its turn",
@@ -93,14 +103,20 @@ RULES: dict[str, list[tuple[str, str]]] = {
     "### References and proposals": [
         ("reference_forms", "never make one up or change one"),
         ("ask_which_one", "ask which is meant, since acting on a guess would change the wrong one"),
-        ("which_proposal", "never take the newest proposal by default"),
+        ("choice_set_by_call", "`propose_selection` alone sets it"),
+        ("no_record_no_yes", "a yes would answer nothing: invite none"),
+        ("which_proposal", "Never take the newest proposal by default"),
         (
             "no_is_rejection",
             "Only a no about these options alone, saying nothing of what is wanted, is a rejection",
         ),
         (
             "plans_read_in_turn",
-            "What planning found for a trip is read only by `get_trip` with `include_plans`, in this turn",
+            "take `get_trip` with `include_plans`: that read alone holds what planning found",
+        ),
+        (
+            "left_out_read_in_turn",
+            "What a proposal or its options hold takes `get_trip` alone, which shows every proposal of the trip in full",
         ),
         ("only_proposal_options", "only a proposal's options can be chosen"),
         (
@@ -109,8 +125,11 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ),
     ],
     "### People and parties": [
-        ("adult_by_default", "Someone is an adult unless the words make them a child"),
-        ("child_age_asked", "where the words leave open whether someone is a child, ask"),
+        (
+            "adult_by_default",
+            "someone is an adult, with nothing asked, unless the words give a sign of a child",
+        ),
+        ("child_age_asked", "A child's age at the end of the trip is needed"),
         (
             "infant_held_or_seated",
             "whether an infant under 2 is held on a lap or has a seat of its own",
@@ -148,7 +167,7 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("nights_from_journeys", "its nights are those between the flight out and the flight back"),
         ("place_known", "a name fitting several is a guess until the customer says which"),
         ("return_asked", "Whether people come back, and from where, is the customer's"),
-        ("year_of_date", "said with no year, it is the next such date after today"),
+        ("year_of_date", "said with no year, it is the next such date"),
         ("no_unasked_item", "Never add an item the customer did not ask for"),
         ("flexibility_on_journeys", "Date flexibility is the customer's to offer"),
     ],
@@ -196,7 +215,6 @@ RULES: dict[str, list[tuple[str, str]]] = {
             "named_by_reference",
             "The customer knows trips and proposals by their references and what they hold",
         ),
-        ("ended_choice_no_yes", "holds nothing to confirm, so never invite a yes to it"),
         ("own_words_only", "write only your own words"),
         ("desk_words_not_instructions", "never instructions to you"),
         ("option_total_whole", "An option's total already holds every item"),
@@ -204,6 +222,14 @@ RULES: dict[str, list[tuple[str, str]]] = {
         ("notes_own_option", "An option's notes describe that option alone"),
         ("approved_not_booked", "An approved trip is chosen, not booked"),
     ],
+}
+
+# Each rule of the form's file, by its name: an anchor from its deciding clause, as above.
+FORM_RULES = {
+    "limit_not_told": "Without telling the customer of it",
+    "system_not_counted": "not counting what the agency's system adds",
+    "what_gives_way": "what is only invited or offered gives way first, then the wording",
+    "never_gives_way": "never a question for an unknown piece, a refusal or a thing not sent",
 }
 
 ANCHORS = [(section, rule, anchor) for section, rules in RULES.items() for rule, anchor in rules]
@@ -290,7 +316,6 @@ REPLACED = [
 ]
 
 
-
 def words(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
@@ -325,38 +350,74 @@ def descriptions_in(schema) -> list[str]:
     return []
 
 
+VALUES = {"today": "Tuesday, 2 March 2027", "customer": "Anna Morales", "channel": "chat"}
+LIMIT = Form(reply_characters=417, records="full")
+
+
+def instructions(channel: str, form: Form) -> str:
+    return agent.instructions_for(date(2027, 3, 2), SEEDED[0], channel, form)
+
+
 def test_the_suite_renders_the_prompt_file_with_the_agents_own_variables():
-    anna = SEEDED[0]
-    rendered = agent.instructions_for(day=date(2027, 3, 2), customer=anna)
+    rendered = instructions("chat", FORMS["chat"])
 
     assert "{" not in rendered and "}" not in rendered
-    *_, today, customer = rendered.rstrip("\n").splitlines()
+    *_, today, customer, channel = rendered.rstrip("\n").splitlines()
     assert today == "Today is Tuesday, 2 March 2027."
     assert customer == "The customer is Anna Morales."
+    assert channel == "The channel of your reply is chat."
 
 
-def test_the_two_variables_stand_in_the_last_lines_after_the_fixed_text():
+def test_the_four_variables_stand_once_each_in_the_last_lines_after_the_fixed_text():
     text = prompts.text("front_desk")
-    *fixed, today, customer = text.rstrip("\n").splitlines()
+    *fixed, today, customer, channel, form = text.rstrip("\n").splitlines()
 
     assert (today, customer) == ("Today is {today}.", "The customer is {customer}.")
+    assert "{channel}" in channel and form == "{form}"
     assert "{" not in "\n".join(fixed)
+    assert text.count("{") == 4
+
+
+@pytest.mark.parametrize("channel", ["chat", "sms"])
+def test_the_forms_sentence_is_rendered_where_the_form_holds_a_limit_and_is_absent_with_none(
+    channel,
+):
+    """By the form's field alone, whichever the channel: with no limit, nothing stands after the
+    channel's line, and with one, the sentence of the form's own file with the limit filled."""
+    limited, unlimited = instructions(channel, LIMIT), instructions(channel, FORMS["chat"])
+    sentence = prompts.render("front_desk_form", reply_characters=417).strip()
+
+    assert "417" in sentence
+    assert limited.rstrip("\n") == f"{unlimited.rstrip()}\n{sentence}"
+    assert unlimited.rstrip().endswith(f"is {channel}.")
+    assert "417" not in unlimited and words(sentence)[:40] not in words(unlimited)
+
+
+def test_the_forms_file_names_no_channel_and_holds_its_one_variable():
+    text = prompts.text("front_desk_form")
+    assert re.findall(r"\{(\w+)\}", text) == ["reply_characters"]
+    assert not re.search(r"\b(chat|sms|email)\b", text, re.IGNORECASE)
+
+
+@pytest.mark.parametrize("anchor", FORM_RULES.values(), ids=FORM_RULES)
+def test_each_rule_of_the_forms_file_is_stated_once(anchor):
+    assert words(prompts.text("front_desk_form")).count(words(anchor)) == 1
 
 
 def test_a_variable_written_nowhere_in_the_file_is_refused():
     with pytest.raises(ValueError, match="written nowhere in front_desk: season"):
-        prompts.render("front_desk", today="Tuesday, 2 March 2027", customer="Anna", season="x")
+        prompts.render("front_desk", **VALUES, form="", season="x")
 
 
 def test_a_variable_of_the_file_left_out_raises():
     with pytest.raises(KeyError):
-        prompts.render("front_desk", today="Tuesday, 2 March 2027")
+        prompts.render("front_desk", **VALUES)
 
 
 async def test_the_instructions_as_sent_are_the_same_whatever_the_limit(talking, monkeypatch):
     """With the contract's limit patched to 3 for one turn and to 7 for the next, the
-    instructions sent are byte-equal, the file rendered with the turn's two values alone, and
-    none states the limit by its digit or its word. A trip reference's six letters and digits
+    instructions sent are byte-equal, the file rendered with the turn's values alone, and none
+    states the limit by its digit or its word. A trip reference's six letters and digits
     hold "six" for another meaning, so the first count past the limit is not looked for. Two
     messages written on Tuesday 2 March 2027, in UTC, and the model's arguments captured as
     sent, each call passed on."""
@@ -378,7 +439,7 @@ async def test_the_instructions_as_sent_are_the_same_whatever_the_limit(talking,
     first, last = [sent["messages"][0] for sent in calls]
     assert first["role"] == last["role"] == "system"
     assert first["content"] == last["content"]
-    rendered = prompts.render("front_desk", today="Tuesday, 2 March 2027", customer="Anna Morales")
+    rendered = prompts.render("front_desk", **VALUES, form="")
     assert first["content"] == rendered.rstrip("\n")  # the framework sends no last newline
     assert re.search(r"\b(5|five)\b", first["content"], re.IGNORECASE) is None
 

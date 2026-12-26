@@ -1,4 +1,4 @@
-"""The demo's four acts, with stand-ins for the chat channel, TripsView and the customer's model,
+"""The demo's five acts, with stand-ins for the two channels, TripsView and the customer's model,
 and the in-memory broker in Kafka's place.
 
 - The customer of Acts 1 and 2: its loop ends in four ways, decided by code. The awaited fact
@@ -17,10 +17,13 @@ and the in-memory broker in Kafka's place.
   point, a character of an entry's text is printed as itself where Python calls it printable,
   and in its escaped form otherwise, while code's labels and markers print unchanged.
 - Act 3 posts one message twice under one `client_msg_id`, and passes only on two deliveries,
-  one `customer.ChatCustomerReceived` and one reply, an entry of kind `agent`, counted a few
+  one `customer.MessageReceived` and one reply, an entry of kind `agent`, counted a few
   seconds after the reply, whatever the records of the turn; Act 4 has David name Anna's latest
   trip, prints every entry of the turn, and says whether any request of the workflow reached
   booking.
+- Act 5 plays Anna's phone and her chat at once, each entry printed on the screen of its channel.
+  It passes only where each outcome is told on the channel where it was asked for, whichever comes
+  first of the answer in the chat and the proposal by SMS, and stops at the first outcome missing.
 - The days: every day of the goal files and of the fixed acts' messages lies after the day of the
   run and keeps its day of the week, whatever that day; and every amount of a goal is a liking.
 
@@ -41,6 +44,7 @@ import another_customers_trip
 import customer
 import delivered_twice
 import pytest
+import text_messages
 import web_chat
 from customer import ACTS, CAP, Conversation
 from web_chat import Heard
@@ -49,7 +53,7 @@ from agentic_eda.broker import WireEvent
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.publishing import derived_id
 from travel_agency import event_types as types
-from travel_agency.events.customer import SENT_TO, WishShown
+from travel_agency.events.customer import SENT_TO, Ask, WishShown
 
 GOALS = Path(__file__).parent.parent / "goals"
 ACT_1, ACT_2 = ACTS["a_trip_in_one_chat"], ACTS["two_parties"]
@@ -105,6 +109,13 @@ class StandInChat:
             entry = {"seq": self.seq, "kind": kind, "text": text, "sent": list(sent)}
         self.stored[self.seq] = entry
         return entry
+
+    def echo(self, text: str) -> None:
+        """The customer's own message, stored by the Front Desk, as the socket's frame."""
+        self.frames.put_nowait({"typing": True})
+        self.seq += 1
+        self.stored[self.seq] = {"seq": self.seq, "kind": "customer", "text": text}
+        self.frames.put_nowait(self.stored[self.seq])
 
     def tell(self, text: str, kind: str = "agent", *sent: dict) -> None:
         """An entry of the Front Desk, as the socket's frame, after a typing frame."""
@@ -180,11 +191,21 @@ REQUIREMENTS = {"parties": [{"party": 1, "name": "Anna", "adults": 1, "children"
 NEW_TRIP = {"desk": "booking_desk", "request": "new_trip"}  # a `sent` item, as the frame holds it
 
 
-def a_whole_trip(*, approves: bool = True):
-    """The agency's side of Act 1: the trip opened and proposed after the request, the option
-    restated after the selection, and the approval after the "yes"."""
+def a_whole_trip(*, approves: bool = True, after: float = 0):
+    """The agency's side of Act 1: each message stored, and sent back on the socket; then the trip
+    opened and proposed after the request, the option restated after the selection, and the
+    approval after the "yes", each `after` that many seconds."""
 
     async def answer(chat: StandInChat, text: str, id: str) -> None:
+        chat.echo(text)
+        if after:
+            asyncio.get_running_loop().call_later(
+                after, lambda: asyncio.ensure_future(replies(chat, text, id))
+            )
+        else:
+            await replies(chat, text, id)
+
+    async def replies(chat: StandInChat, text: str, id: str) -> None:
         if text == REQUEST:
             await publish(
                 chat.broker,
@@ -280,6 +301,23 @@ async def test_the_act_ends_with_exit_code_0_when_code_sees_the_awaited_fact(cap
         "The agency's record:\n"
         "  Proposal AB12CD-1 is ready, with 1 option."
     )
+
+
+async def test_the_customers_own_message_on_the_socket_is_no_message_of_the_agencys(capsys):
+    """The socket sends the customer's own message back once it is stored, before the reply: the
+    script prints it once, as it posts it, and asks the customer's model at the reply alone."""
+    async with listening() as (broker, heard):
+        chat = StandInChat(broker, answer=a_whole_trip(after=0.2))
+        model = the_customer()
+        ending = await Conversation(ACT_1, "the goal", model, chat, heard, within=10).run()
+
+    assert ending.status == 0
+    assert len(model.asked) == 3
+    read = [m["content"] for m in model.asked[-1] if m["role"] == "user"]
+    assert not any(text in content for text in (REQUEST, SELECT, YES) for content in read)
+    shown = capsys.readouterr().out
+    assert shown.count(f"Anna writes: {REQUEST}") == 1
+    assert "The customer writes:" not in shown
 
 
 async def test_the_customers_request_and_the_trip_are_shown_as_booking_read_them(capsys):
@@ -620,6 +658,33 @@ def test_a_record_of_what_was_sent_prints_each_partys_name_under_the_requests_la
     )
 
 
+@pytest.mark.parametrize("before", ["code's own part", "a quoted part"])
+def test_an_ask_stands_under_a_label_of_the_terminals_from_its_field(before):
+    """The label at column 0 is the script's, chosen by the part's `ask`: a part of the same text
+    with no `ask` stands among the record's lines, with no label."""
+    if before == "a quoted part":
+        parts = [{"text": "a pool", "quoted_from": "booking_desk", "wish": "not_met"}, {"text": ""}]
+        line = "    \N{CROSS MARK} a pool"
+    else:
+        parts, line = [{"text": "Option 1: 1,490.00 USD.\n"}], "  Option 1: 1,490.00 USD."
+    asking = {"text": "Answer yes in your next message.", "ask": "confirm_choice"}
+    entry = {"seq": 5, "kind": "record", "text": "", "parts": [*parts, asking]}
+
+    assert web_chat.shown(entry) == (
+        f"The agency's record:\n{line}\n{web_chat.ASKS['confirm_choice']}\n"
+        "  Answer yes in your next message."
+    )
+    entry["parts"][-1] = {"text": asking["text"]}
+    assert column_0(web_chat.shown(entry)) == [web_chat.LABELS["record"]]
+
+
+def test_a_part_of_an_ask_of_no_row_raises():
+    entry = {"seq": 5, "kind": "record", "text": "", "parts": [{"text": "Pay now.", "ask": "pay"}]}
+
+    with pytest.raises(KeyError):
+        web_chat.shown(entry)
+
+
 def test_the_front_desks_words_carry_one_marker_for_each_sent_item_from_its_fields():
     entry = {
         "seq": 2,
@@ -770,6 +835,7 @@ def test_a_part_of_a_mark_of_no_row_raises():
 def test_the_scripts_table_of_markers_holds_a_row_for_each_pair_set_by_the_front_desk():
     assert set(web_chat.MARKERS) == {(desk, request) for request, desk in SENT_TO.items()}
     assert set(web_chat.WISH_MARKS) == set(get_args(WishShown))
+    assert set(web_chat.ASKS) == set(get_args(Ask))
 
 
 # --- the fixed acts: Act 3
@@ -798,7 +864,7 @@ def the_front_desk(
 
     async def reply(chat, id):
         chat.seq += 1
-        received = await chat.broker.publish(types.CHAT_CUSTOMER_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": chat.seq}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
+        received = await chat.broker.publish(types.MESSAGE_RECEIVED, "FrontDesk", {"customer_id": 2, "seq": chat.seq, "channel": "chat"}, attributes={"correlationid": id, "causationid": id})  # fmt: skip
         for record in records:
             await told(chat, id, "record", record, causationid=received.id)
         for _ in range(words):
@@ -831,7 +897,7 @@ async def test_act_3_posts_one_message_twice_under_one_client_msg_id(capsys):
     assert client_msg_id.startswith("david-")
     shown = capsys.readouterr().out
     assert "the same id" in shown
-    assert "2 deliveries" in shown and "1 customer.ChatCustomerReceived" in shown
+    assert "2 deliveries" in shown and "1 customer.MessageReceived" in shown
     assert "and 1 reply of the front desk," in shown and "stored once and answered once" in shown
     assert "Free until 30 days before." in shown
 
@@ -844,7 +910,7 @@ async def test_act_3_fails_when_the_second_delivery_is_stored_and_answered_again
 
     assert not done
     shown = capsys.readouterr().out
-    assert "2 customer.ChatCustomerReceived" in shown and "2 replies" in shown
+    assert "2 customer.MessageReceived" in shown and "2 replies" in shown
     assert "stored once and answered once" not in shown
 
 
@@ -855,7 +921,7 @@ async def test_act_3_counts_a_second_reply_arriving_within_its_grace(capsys):
 
     assert not done
     shown = capsys.readouterr().out
-    assert "1 customer.ChatCustomerReceived" in shown and "2 replies of the front desk" in shown
+    assert "1 customer.MessageReceived" in shown and "2 replies of the front desk" in shown
 
 
 async def test_act_3_passes_with_a_turn_publishing_a_record_beside_its_words(capsys):
@@ -956,6 +1022,276 @@ async def test_act_4_with_no_trip_of_annas_posts_nothing_and_says_which_act_to_r
 
     assert not done and chat.posted == []
     assert "Act 1" in capsys.readouterr().out
+
+
+# --- the fixed acts: Act 5
+
+
+def own_trip(trip_id: int, reference: str, status: str = "approved", parties: int = 1, journeys: int = 2, kinds: tuple = ("flights", "stay")) -> dict:  # fmt: skip
+    """A trip as TripsView lists it, the flights home on 30 May 2027 and the hotel until then."""
+    legs = [
+        {"origin": "NYC", "destination": "LIS", "departure_date": "2027-05-23"},
+        {"origin": "LIS", "destination": "NYC", "departure_date": "2027-05-30"},
+    ]
+    nights = {"check_in": "2027-05-24", "check_out": "2027-05-30"}
+    wanted = {
+        "flights": {"kind": "flights", "journeys": legs[:journeys]},
+        "stay": {"kind": "stay", "city": "LIS", **nights},
+    }
+    return {
+        "trip_id": trip_id,
+        "trip_reference": reference,
+        "status": status,
+        "parties": [{"party": n} for n in range(1, parties + 1)],
+        "items": [{"item": n, "wanted": wanted[kind]} for n, kind in enumerate(kinds, 1)],
+    }
+
+
+CHANGE_SENT = {"desk": "booking_desk", "request": "trip_change", "reference": "AAA111"}
+RESTATED = {"text": "Answer yes in your next message.", "ask": "confirm_choice"}
+
+
+class TwoChannels:
+    """The Front Desk and booking of Act 5, on the in-memory broker: the entries of Anna's one
+    conversation, each announced by the event of its channel, the text's workflow on `told_on`. The
+    reply to the text holds the requests `sent`, None for a turn failed, with a record alone; the
+    record of the choice's turn ends with the part `restated`, None for no record."""
+
+    def __init__(self, broker, *, first: str = "answer", told_on: str = "sms", sent=(CHANGE_SENT,), restated=RESTATED, words_after: float = 0, answered_with=types.PROPOSAL_READY, chosen_with=types.ITINERARY_APPROVED) -> None:  # fmt: skip
+        self.broker, self.first, self.told_on = broker, first, told_on
+        self.sent, self.restated = sent, restated
+        self.answered_with, self.chosen_with = answered_with, chosen_with
+        self.words_after = words_after  # the seconds from a record to the words of its turn
+        self.chat = StandInChat(broker, "anna", self.in_the_chat)
+        self.by_sms: list[dict] = []
+        self.texted: list[tuple[str, str]] = []  # (number, words)
+        self.change = ""  # the workflow of the text
+
+    def phone(self, number: str) -> SimpleNamespace:
+        async def text(words: str, message_id: str) -> dict:
+            self.texted.append((number, words))
+            if number != text_messages.ANNAS_PHONE:
+                return {"accepted": False, "reply": "Registered customers only."}
+            data = {"customer_id": 1, "message_id": message_id, "from_phone": number, "text": words}
+            self.change = f"text-{message_id}"
+            await self.broker.publish(types.SMS_CUSTOMER_SENT, "SmsChannel", data, id=self.change, attributes={"correlationid": self.change})  # fmt: skip
+            if self.sent is None:
+                await self.entry("sms", self.change, "record", "Sorry, no answer this time.")
+            else:
+                await self.entry("sms", self.change, "agent", "Passed on.", sent=self.sent)
+            return {"accepted": True}
+
+        async def messages(last: int = 50) -> list[dict]:
+            return self.by_sms[-last:]
+
+        return SimpleNamespace(number=number, text=text, messages=messages)
+
+    async def entry(self, channel: str, workflow: str, kind: str, said: str, cause: str = "", sent=(), last_part: dict | None = None) -> None:  # fmt: skip
+        entry = self.chat.entry(said, kind, *sent)
+        if last_part is not None:
+            entry["parts"].append(last_part)
+        if channel == "sms":
+            del self.chat.stored[entry["seq"]]
+            sender = "Travel Agency records" if kind == "record" else "Travel Agency front desk"
+            by_sms = {"seq": entry["seq"], "kind": kind, "sender": sender, "segments": [f"1/2 {said}", "2/2 The rest."]}  # fmt: skip
+            self.by_sms.append(by_sms | ({"sent": list(sent)} if kind == "agent" else {}))
+        type_ = types.SMS_FRONT_DESK_SENT if channel == "sms" else types.CHAT_FRONT_DESK_SENT
+        data = {"customer_id": 1, "seq": entry["seq"], "text": said, "kind": kind}
+        await self.broker.publish(type_, "FrontDesk", data, attributes={"correlationid": workflow, "causationid": cause})  # fmt: skip
+
+    async def fact(self, event_type: str, workflow: str, channel: str, said: str, proposal: int) -> None:  # fmt: skip
+        data = {"trip_id": 3, "customer_id": 1, "proposal": proposal, "proposal_reference": f"AAA111-{proposal}"}  # fmt: skip
+        fact = await self.broker.publish(event_type, "BookingAgent", data, attributes={"correlationid": workflow})  # fmt: skip
+        await self.entry(channel, workflow, "record", said, fact.id)
+
+    async def in_the_chat(self, chat: StandInChat, text: str, id: str) -> None:
+        async def answer() -> None:
+            await self.entry("chat", id, "agent", "No fee.")
+
+        async def proposed() -> None:
+            words = "The new one, in brief."
+            await self.fact(self.answered_with, self.change, self.told_on, words, 2)
+
+        if text == text_messages.QUESTION:
+            steps = [answer, proposed] if self.first == "answer" else [proposed, answer]
+            for each in steps:
+                await each()
+        elif text == text_messages.YES:
+            await self.fact(self.chosen_with, id, "chat", "Recorded.", 2)
+        else:
+            if self.restated is not None:
+                full = "Option 1, in full."
+                await self.entry("chat", id, "record", full, last_part=self.restated)
+
+            async def words() -> None:
+                await asyncio.sleep(self.words_after)
+                await self.entry("chat", id, "agent", "Shall I pass it on?")
+
+            asyncio.create_task(words())
+
+
+async def play_act_5(trips=(own_trip(3, "AAA111"),), earlier: bool = True, slow_reading: float = 0, act_within: float = 5, **played):  # fmt: skip
+    async def read(customer_id: int) -> list[dict]:
+        assert customer_id == 1
+        return list(trips)
+
+    async with listening() as (broker, heard):
+        channels = TwoChannels(broker, **played)
+        stored = channels.chat.messages
+
+        async def read_slowly(last: int = 50) -> list[dict]:
+            await asyncio.sleep(slow_reading)
+            return await stored(last)
+
+        channels.chat.messages = read_slowly
+        if earlier:  # Act 1's proposal, told in the chat before this run
+            await channels.fact(types.PROPOSAL_READY, "act-1", "chat", "The first one, in full.", 1)
+        annas = channels.phone(text_messages.ANNAS_PHONE)
+        act = text_messages.TwoScreens(annas, channels.chat, heard, within=act_within)
+        heard.showing = act.noted
+        unknown = channels.phone(text_messages.UNKNOWN_PHONE)
+        done = await text_messages.on_two_channels(
+            act, unknown, read, within=0.5, proposed_within=0.5
+        )
+    return done, channels
+
+
+@pytest.mark.parametrize("first", ["answer", "proposal"])
+async def test_act_5_shows_each_entry_on_the_screen_of_its_channel_in_either_order(capsys, first):
+    done, channels = await play_act_5(first=first)
+
+    assert done
+    change = text_messages.change(own_trip(3, "AAA111"))
+    assert channels.texted == [
+        (text_messages.UNKNOWN_PHONE, text_messages.HELLO),
+        (text_messages.ANNAS_PHONE, change),
+    ]
+    assert "Monday 31 May 2027" in change
+    posted = [text for text, _ in channels.chat.posted]
+    assert posted == [text_messages.QUESTION, text_messages.choice("AAA111-2"), text_messages.YES]
+    out = capsys.readouterr().out
+    assert "[phone]   Registered customers only." in out
+    assert (
+        "[phone] Travel Agency records, in 2 segments:\n"
+        "[phone]   1/2 The new one, in brief.\n"
+        "[phone]   2/2 The rest."
+    ) in out
+    for said in ("No fee.", "The first one, in full.", "Option 1, in full.", "Recorded."):
+        assert out.count(f"[chat]    {said}") == 1
+    assert "[event] booking.ProposalReady, in the workflow of the text" in out
+    assert "Told on the phone: the reply to Anna's text, the change's proposal." in out
+    assert "Told in the chat: the answer to her question, the approval." in out
+    # Every line holding text is a screen's, an event's, or the script's own.
+    own = ("[phone]", "[chat]", "[event]", "== ", "Told ", "The text of", "\N{HEAVY CHECK MARK}", "\x1b")  # fmt: skip
+    assert [line for line in out.splitlines() if line and not line.startswith(own)] == []
+
+
+async def test_act_5_shows_every_entry_arrived_before_anna_writes_again(capsys):
+    """The words of the choice's turn follow its record, while the record is read from its route."""
+    done, _ = await play_act_5(slow_reading=0.1, words_after=0.05)
+
+    assert done
+    out = capsys.readouterr().out
+    yes = f"Anna writes:\n[chat]    {text_messages.YES}"
+    assert out.index("Shall I pass it on?") < out.index(yes)
+
+
+async def test_act_5_fails_where_the_proposal_is_told_away_from_the_text(capsys):
+    done, _ = await play_act_5(told_on="chat")
+
+    assert not done
+    out = capsys.readouterr().out
+    assert "== 4. The change's proposal came in the chat, where it was due by SMS." in out
+    in_the_chat = "the change's proposal, the answer to her question, the approval"
+    assert f"Told in the chat: {in_the_chat}." in out
+    assert "The act expected the change's proposal on the phone." in out
+
+
+async def test_act_5_stops_where_booking_asks_a_question_in_place_of_proposing(capsys):
+    done, channels = await play_act_5(answered_with=types.CLARIFICATION_REQUESTED)
+
+    assert not done and len(channels.chat.posted) == 1
+    assert f"The act stops: booking answered the change with {types.CLARIFICATION_REQUESTED}" in capsys.readouterr().out  # fmt: skip
+
+
+@pytest.mark.parametrize("sent", [(), ({**CHANGE_SENT, "reference": "BBB222"},), ({**CHANGE_SENT, "request": "suggestion_taken"},)])  # fmt: skip
+async def test_act_5_stops_at_once_where_the_reply_marks_no_change_of_the_trip_sent(capsys, sent):
+    """A question of the front desk in place of the change: nothing more is asked, or waited for."""
+    done, channels = await play_act_5(sent=sent)
+
+    assert not done and channels.chat.posted == []
+    out = capsys.readouterr().out
+    assert "The act stops: the front desk sent no change of the trip AAA111." in out
+    assert "being planned" not in out
+
+
+async def test_act_5_tells_a_turn_failed_from_no_answer_at_all(capsys):
+    done, channels = await play_act_5(sent=None)
+
+    assert not done and channels.chat.posted == []
+    out = capsys.readouterr().out
+    assert "[phone]   1/2 Sorry, no answer this time." in out
+    assert "The act stops: no words of the front desk answered Anna's text in 0.5 seconds." in out
+
+
+async def test_act_5_stops_with_the_refusal_where_booking_refuses_the_choice(capsys):
+    done, _ = await play_act_5(chosen_with=types.TRIP_ACTION_REFUSED)
+
+    assert not done
+    out = capsys.readouterr().out
+    assert out.index("[chat]    Recorded.") < out.index("The act stops: booking refused the choice")
+
+
+async def test_act_5_ends_at_the_acts_own_time_limit_saying_what_is_missing(capsys):
+    done, _ = await play_act_5(sent=None, act_within=0.1)
+
+    assert not done
+    assert "answered Anna's text by the act's time limit of 0.1 seconds." in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("restated", [None, {"text": "Your choice awaits your yes no longer."}])
+async def test_act_5_says_no_yes_where_no_option_is_restated(capsys, restated):
+    """Any other record of the turn, such as the end of an earlier choice, asks for no yes."""
+    done, channels = await play_act_5(restated=restated)
+
+    assert not done
+    assert text_messages.YES not in [text for text, _ in channels.chat.posted]
+    assert "restated no option" in capsys.readouterr().out
+
+
+async def test_act_5_with_no_proposal_heard_from_the_chat_says_where_to_read_one(capsys):
+    done, _ = await play_act_5(earlier=False)
+
+    assert done
+    assert "compare with Act 1's" in capsys.readouterr().out
+
+
+async def test_act_5_changes_annas_latest_approved_trip_of_her_own_and_no_other(capsys):
+    trips = [
+        own_trip(2, "BBB222"),
+        own_trip(3, "AAA111"),
+        own_trip(4, "CCC333", parties=2),
+        own_trip(5, "DDD444", status="proposed"),
+        own_trip(6, "EEE555", kinds=("stay",)),
+        own_trip(7, "FFF666", kinds=("flights",)),
+        own_trip(8, "GGG777", journeys=1),
+        own_trip(9, "HHH888", kinds=("flights", "stay", "stay")),
+    ]
+    assert text_messages.trip_to_change(trips)["trip_reference"] == "AAA111"
+
+    done, channels = await play_act_5(trips=[trips[2], *trips[4:]])
+    assert not done and channels.texted == []
+    assert "run Act 1 first" in capsys.readouterr().out
+
+
+async def test_act_5_names_the_trip_left_reopened_by_a_run_that_stopped(capsys):
+    trips = [own_trip(3, "AAA111", status="planning"), own_trip(4, "CCC333", parties=2)]
+    done, channels = await play_act_5(trips=trips)
+
+    assert not done and channels.texted == []
+    out = capsys.readouterr().out
+    assert "Anna's trip AAA111 has no option approved: its status is planning." in out
+    assert "run Act 1 first" not in out
 
 
 # --- the days, and the amounts

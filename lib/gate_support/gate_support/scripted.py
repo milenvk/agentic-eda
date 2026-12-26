@@ -5,12 +5,12 @@ imported where no simulator runs. A test loads the rules of a scenario and reads
 request answered or refused. Each rule matches the request of one component by texts of its own:
 
 - the Front Desk's turns by the customer's last message opening the turn's first request,
-  followed there by nothing but a fact stored after it, at its place in the log, and by the tool's
-  answer, the last message of the request after a tool call. A turn reading a trip before
-  changing it is matched by both: its change answers the read's answer in the turn opened by
-  the customer's message (`read_then_change`). Every rule of the Front Desk answers any number
-  of requests (`times` null), so that a turn run again is answered the same and leaves no
-  request unanswered;
+  followed there by nothing but a fact stored after it, at its place in the log, behind the update
+  of a move where the fact is told on another channel, and by the tool's answer, the last message of
+  the request after a tool call. A turn reading a trip before changing it is matched by both: its
+  change answers the read's answer in the turn opened by the customer's message
+  (`read_then_change`). Every rule of the Front Desk answers any number of requests (`times` null),
+  so that a turn run again is answered the same and leaves no request unanswered;
 - the Planner's translation and ranking steps, matched by the typed answer's schema, each
   answered for every plan with no filter and no order so code's own order stands;
 - the Booking agent's three turns, matched by the tools offered in each (`scope_wishes`;
@@ -131,13 +131,15 @@ def holding(
 # --- the Front Desk
 
 
-# The calls of the log, standing for a fact or a note of the agency's system: a fact stored after
-# the customer's last message stands after it in the turn's request.
+# The calls of the log, standing for a fact, a note of the agency's system or a move to another
+# channel: a fact stored after the customer's last message stands after it in the turn's request,
+# behind the update of a move where it is told on another channel.
 LOG_CALLS = [
     "booking_desk_update",
     "destination_desk_update",
     "support_desk_update",
     "agency_system_update",
+    "channel_update",
 ]
 
 

@@ -32,9 +32,11 @@ from travel_agency.events.booking import (
     TripRequestRejected,
 )
 from travel_agency.events.customer import (
-    ChatCustomerReceived,
     ChatCustomerSent,
     ChatFrontDeskSent,
+    MessageReceived,
+    SmsCustomerSent,
+    SmsFrontDeskSent,
 )
 from travel_agency.events.destination import InspirationRequested, SuggestionPackReady
 from travel_agency.events.support import SupportRequested, SupportTicketResolved
@@ -61,7 +63,8 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
     assert declared["app"] is hosting.app and declared["agent"] is turns.handle
     assert set(declared["consumes"].classes) == {
         ChatCustomerSent,
-        ChatCustomerReceived,
+        SmsCustomerSent,
+        MessageReceived,
         TripCreated,
         TripRequestRejected,
         ProposalReady,
@@ -71,12 +74,13 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
         SuggestionPackReady,
         SupportTicketResolved,
     }
-    assert len(declared["consumes"].classes) == 10
-    told = set(declared["consumes"].classes) - {ChatCustomerSent, ChatCustomerReceived}
+    assert len(declared["consumes"].classes) == 11
+    told = set(declared["consumes"].classes) - {*turns.STORED_ON, MessageReceived}
     assert told == set(notifications.DESKS)  # every fact consumed is told, by its desk
     assert set(declared["produces"].__produces__) == {
-        ChatCustomerReceived,
+        MessageReceived,
         ChatFrontDeskSent,
+        SmsFrontDeskSent,
         TripRequested,
         TripChangeRequested,
         OptionSelectionRequested,
@@ -95,12 +99,12 @@ def test_the_app_declares_one_activator_with_the_classes_of_chapter_4(monkeypatc
     assert (created.cls, created.table) == (Message, "messages")
 
 
-async def test_in_memory_a_customer_whose_id_is_a_messages_id_is_not_handled_by_its_note(desk):
-    await desk.say(ANNA, "Lisbon in March?", "chat-1")
-    await desk.say(ANNA, "For two.", "chat-2")  # stored as the message of id 2, David's id
-    await desk.settled()
+async def test_in_memory_a_customer_whose_id_is_a_messages_id_is_not_handled_by_its_note(storing):
+    await storing.say(ANNA, "Lisbon in March?", "chat-1")
+    await storing.say(ANNA, "For two.", "chat-2")  # stored as the message of id 2, David's id
+    await storing.settled()
 
-    customers, messages = desk.journal.state_store, desk.journal.created_store
+    customers, messages = storing.journal.state_store, storing.journal.created_store
     assert messages.rows[DAVID]["state"]["seq"] == 2
     assert await messages.handled(DAVID, "chat-2")
     assert await customers.handled(ANNA, "chat-2")
@@ -112,9 +116,10 @@ async def test_on_postgres_the_app_tells_a_fact_and_a_messages_id_is_not_taken_f
     monkeypatch, scripted_model
 ):
     """The app's own lifespan checks the model's route, opens the view of the messages and the
-    client of `TripsView`, and runs the activator: a fact of a chat workflow is found by the
-    routing lookup on PostgreSQL and told once on chat. The model turn is left out."""
-    from conftest import Clock, Desk, left_out
+    client of `TripsView`, and runs the activator: the reply of a chat workflow is found by
+    the routing lookup on PostgreSQL, and the workflow's fact told once on its channel. No model
+    is asked: each turn stores its reply alone."""
+    from conftest import Clock, Desk, replied
     from front_desk import app as served
     from front_desk.trips import TripsViewClient
 
@@ -131,7 +136,7 @@ async def test_on_postgres_the_app_tells_a_fact_and_a_messages_id_is_not_taken_f
     monkeypatch.setattr(connect, "event_broker", event_broker)
     monkeypatch.setattr(turns.opened, "messages", None)  # set by the app's lifespan alone
     monkeypatch.setattr(turns.opened, "trips", None)
-    monkeypatch.setattr(turns, "turn", left_out)
+    monkeypatch.setattr(turns, "turn", replied)
     async with served.app.router.lifespan_context(served.app):
         assert isinstance(turns.opened.trips, TripsViewClient)
         desk = Desk(broker, journal=None, clock=Clock())
@@ -141,8 +146,9 @@ async def test_on_postgres_the_app_tells_a_fact_and_a_messages_id_is_not_taken_f
         await desk.tell(itinerary_approved(), "fact-1", correlation="chat-1")
         await desk.settled()
     assert broker.failed == [] and broker.poisoned == []
-    (sent,) = broker.of_type("customer.ChatFrontDeskSent")
-    assert (sent.data["customer_id"], sent.data["seq"]) == (ANNA, 3)
+    (sent,) = desk.answered("fact-1")
+    assert sent.type == "customer.ChatFrontDeskSent"
+    assert (sent.data["customer_id"], sent.data["seq"]) == (ANNA, 5)  # after the two replies
     assert sent.data["text"].startswith("Your selection is recorded: option 2 of proposal")
 
     url = os.environ["STATE_STORE_URL"]
@@ -155,7 +161,7 @@ async def test_on_postgres_the_app_tells_a_fact_and_a_messages_id_is_not_taken_f
         assert await messages.handled(DAVID, "chat-2")
         assert await customers.handled(ANNA, "chat-2")
         assert not await customers.handled(DAVID, "chat-2")
-        told, version = await messages.load(3)
+        told, version = await messages.load(5)
         assert (told["channel"], told["direction"], told["correlation_id"], version) == (
             "chat",
             "outbound",

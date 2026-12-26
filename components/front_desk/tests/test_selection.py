@@ -89,13 +89,13 @@ from travel_agency.events.booking import (
     TripChangeRequested,
     TripRequested,
 )
-from travel_agency.events.customer import ChatCustomerReceived
+from travel_agency.events.customer import FORMS, MessageReceived
 from travel_agency.events.destination import InspirationRequested
 from travel_agency.events.support import SupportRequested
 from travel_agency.reference import proposal_reference, trip_reference
 from trips_read import REFERENCE, budget, limit, proposal, trip_read
 
-RECEIVED = "customer.ChatCustomerReceived"
+RECEIVED = "customer.MessageReceived"
 SENT = "customer.ChatFrontDeskSent"
 SELECTED = "booking.OptionSelectionRequested"
 
@@ -182,7 +182,7 @@ def selections(talking) -> list:
 
 
 def received(id: str) -> str:
-    """The id of the `ChatCustomerReceived` of the customer's message `id`."""
+    """The id of the `MessageReceived` of the customer's message `id`."""
     return derived_id(SOURCE, id, RECEIVED, 0)
 
 
@@ -1109,7 +1109,7 @@ async def stored(text: str, at: datetime | None = None) -> int:
     return seq
 
 
-RECEIVED_TYPE = "customer.ChatCustomerReceived"
+RECEIVED_TYPE = "customer.MessageReceived"
 
 
 async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
@@ -1118,14 +1118,15 @@ async def answered(seq: int, *calls: dict, at_the_limit: bool = False) -> None:
     attributes = ContextAttributes(  # as the activator hands the request, in the workflow
         id=f"received-{seq}", type=RECEIVED_TYPE, source=SOURCE, correlationid=f"m-{seq}"
     )
-    request = ChatCustomerReceived(customer_id=ANNA, seq=seq, attributes_=attributes)
+    request = MessageReceived(customer_id=ANNA, seq=seq, channel="chat", attributes_=attributes)
     await Run.activated(request, lambda activation: turns.turn(activation, request))
     Run.branch.own_of[Run.branch.activations] = seq
     Run.branch.calls_of[Run.branch.activations] = [each["name"] for each in calls]
 
 
 async def told(fact) -> None:
-    """A fact of another desk, in the workflow of Anna's first message."""
+    """A fact of another desk, in the workflow of Anna's first message, answered by a turn before
+    the walk's first step: the fact is told on the channel of that reply."""
     fact.attributes_ = SimpleNamespace(correlationid="m-1", id="fact")
     await Run.activated(fact, lambda activation: turns.tell(activation, fact))
 
@@ -1288,7 +1289,7 @@ async def test_after_every_prefix_of_every_sequence_of_five_steps_the_state_hold
     monkeypatch.setattr(agent, "converse", Run.converse)
     monkeypatch.setattr(turns, "now", lambda: Run.branch.now())
     Run.branch = Branch(customer=SEEDED[0].model_copy(deep=True))
-    await stored("Lisbon in March, please.")
+    await answered(await stored("Lisbon in March, please."))
     root = Run.branch
     counted: list = []
     Run.branch = root.copy()
@@ -1952,13 +1953,18 @@ def test_each_kind_of_request_staged_by_a_tool_is_marked_from_its_class_and_type
 
 
 def test_every_kind_of_request_produced_by_the_front_desk_has_a_marker_or_a_record():
-    """The requests declared by the app's activator, its own chat events and `Nothing` left
-    out, are the kinds marked by a `sent` item, and the selection, told by its record."""
+    """The requests declared by the app's activator, its own events of the conversation and
+    `Nothing` left out, are the kinds marked by a `sent` item, and the selection, told by its
+    record."""
     from agentic_eda.contracts import Nothing
     from front_desk import app as served
-    from travel_agency.events.customer import ChatCustomerReceived, ChatFrontDeskSent
+    from travel_agency.events.customer import (
+        ChatFrontDeskSent,
+        MessageReceived,
+        SmsFrontDeskSent,
+    )
 
-    own = {ChatCustomerReceived, ChatFrontDeskSent, Nothing}
+    own = {MessageReceived, ChatFrontDeskSent, SmsFrontDeskSent, Nothing}
     requests = set(served.activator._produced) - own
     marked = {type(request) for request, _ in KINDS_MARKED}
     assert requests == marked | {OptionSelectionRequested}
@@ -2160,7 +2166,7 @@ def told_lines(*options) -> list[str]:
         itineraries=list(options),
         suggestions=[],
     )
-    return joined(notifications.told(fact)).splitlines()
+    return joined(notifications.told(fact, FORMS["chat"])).splitlines()
 
 
 def test_the_restatement_tells_each_pick_under_its_items_number_as_the_notification_does():

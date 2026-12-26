@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sms-channel"
+version = "0.1.0"
+description = "SmsChannel: the texts between a customer's phone and the agency, over a webhook and a mock handset, with no model call and no trip read."
+requires-python = ">=3.13"
+# The two libraries in lib/ are installed alongside this package; see Dockerfile.
+dependencies = [
+    "fastapi==0.167.0",
+    "uvicorn==0.56.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "httpx==0.29.0",  # FastAPI's test client calls the app through it
+    "mini-racer==0.14.1",  # V8 in a wheel: the tests run the page's script, with no browser
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["sms_channel"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = ["postgres: needs the database named by STATE_STORE_URL"]

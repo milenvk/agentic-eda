@@ -3,8 +3,12 @@ customer's words in a request read by the model judge's verdicts where code cann
 
 A run plays a script (`front_desk_cases.py`, `front_desk_conversations.py`) through the handler
 as `app.py` attaches it, on the in-memory broker and stores. Each message of the customer is
-published as the chat channel publishes it, a `customer.ChatCustomerSent` whose `time` is the
-message's own, and the Front Desk stores it. A step's messages are published with no delivery
+published as its channel publishes it (`SENDERS`), a `customer.ChatCustomerSent` or a
+`customer.SmsCustomerSent` whose `time` is the message's own, and the Front Desk stores it. A
+message is on the channel named by its script, the chat where a step names none; the customer's
+next message, a later message of a backlog and a conversation's turn naming none are on the
+channel of the message before them. `--channel` sets one channel for every message of the run,
+in place of the scripts'. A step's messages are published with no delivery
 between them, so each is stored before the step's turn starts: one turn answers every message
 of the step, and the activation of each later message answers nothing. Each fact of the booking
 desk is published as that desk publishes it, under the correlation id of the message starting
@@ -35,91 +39,92 @@ turn where the run asked first.
 
 Before any request the runner refuses a script it cannot play, a run on a model in use naming
 neither the commit measured (`--commit`) nor that it is a development run (`--development`), or
-setting a fallback model, a file of records of another commit, of another kind of run, or of
-other texts (a record whose three checksums are not the runner's own), and a prompt, a tool or
-a sentence of a tool's refusal no longer the frozen one (`PROMPT_SHA256`, `TOOLS_SHA256` and
-`SENTENCES_SHA256`, asserted together). Before the first
-request of a model in use, it plays every script's earlier turns on the scripted model, so a
-script refused costs nothing. The commit measured is named by the person running the
-evaluation: the runner, inside the image, sees no working tree, so it cannot tell whether the
-tree was clean.
+setting a fallback model, a file of records of another commit, of another kind of run, or of other
+texts (a record whose three checksums are not the runner's own), or of runs set on another channel,
+and a prompt file, a tool or a sentence of a tool's refusal no longer the frozen one
+(`PROMPT_SHA256`, `TOOLS_SHA256` and `SENTENCES_SHA256`, asserted together). Before the first
+request of a model in use, it plays every script's earlier turns on the scripted model, so a script
+refused costs nothing. The commit measured is named by the person running the evaluation: the
+runner, inside the image, sees no working tree, so it cannot tell whether the tree was clean.
 
 Each run's record is one JSON line, written as soon as the run ends: the seven counts of
 `checks.py`, each an outcome by its name (`checks.Outcome`: `right`, `wrong`, `not_judged`,
-`awaiting` or `unsettled`), as are each part of count 2 and a conversation's right and each of
-its turns', the record naming the shape of its counts (`counts_shape`, `checks.SHAPE`), the
-reading by fields (`field_differences`, the fields read as differing, kept
-whatever the verdict, and `fields_not_judged`: null where the run is judged by its fields, else
-the reason), whether a request was staged before the customer's answer on a script expecting a
-refusal first (`staged_early`), and whether that refusal was met (`refusal_met`, None on any
-other script), the requests staged, each request of a trip as each call
-of the turn staged it (`stages`), the model's words of the turn's `agent` entry (`reply`, empty
-at the limit), the messages answered by the turn (`answered`, from the field of its closing
-entry), the pending selection before and after, and the reference's after the turn
-(`selection_expected`), the turn's calls as its run made them, response
-by response, each with its answer, its tool's class (`tool_class`) and the number of the model
-request answered with it (`response`), the same calls as its `run` entry's where it stored
-one (invariant 9), the notes of the plans shown by the reads of `get_trip` in each model request of
-the turn, and whether the request was answered (`plans_shown`), the model requests with their
-bytes and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`, from the usage
-passed on by the Front Desk's model, at the limit too) and of each of its requests
-(`request_tokens`), the calls refused by the contract, the
-calls refused by a tool, by cause and by the name of the sentence told (`refusals`, recorded where
-the tool words its refusal), the causes of the calls refused before a later call of the turn
-staged a request (`mended_after`), whether a request staged holds journeys split at the limit
-(`split`), and the calls sent back by the framework, each read from an enumerated field, and the
-names of the calls of no tool (`unoffered_calls`), such as a desk's update shown in the window,
-and whether the run asked first (`asked_first`): where it did, the record's fields are the turn
-answering the customer's next message, its tokens those of both turns summed, the first turn's
-calls, refusals, words and usage under `first`, and the selection before the first turn;
-`stopped` is `cap` where the cap stopped the run before that message. A dry run names the
-measured turns answered on their path asking first (`asked_path`). A turn whose model
-call raised returned no run: its calls, its counts of calls and its tokens are recorded as not
-read (None), never as zero. Beside them, the commit measured or `development: true`, the log's
-rows as stored, the events published, each turn played, with the activation recorded for it and
-the calls of its run, and the failures of the invariants (`checks.invariants`): a failure is a
-defect of code, and stops the evaluation once its record is written. A request of the model in
-use answered with no usage stops it too, its record written, since its cost cannot be read. No
-count reads the reply. A turn failed, ended at the limit of ten requests, or ended by a request
-refused by its route as a request (as its run says: `failed`, `limit` or `refused`), is recorded
-with `ended`, every count judged on its case wrong and its fields not read; a run the checks could not judge is recorded with `unjudged` and the
-same counts. A measured step has one turn: where it failed, the activation of a later message
-of its backlog is refused before its model request. A conversation's record holds each turn
-reached, with its counts and the day of its newest message (`day`), and `stopped`: `wrong` at a
-wrong turn, `unmeasured` at a turn with a request answered with no usage, `cap` at the cap, None
-at its end. A stopped counted or development run is
-continued by the same command, and a run already recorded is not run again (a conversation
-stopped at the cap is run again): to run one again, its line is deleted from the records. A
-resumed file holding a record of other texts or of an older format is refused, a record of the
-earlier shape (naming no `counts_shape`) among them. A dry run resumes nothing: it plays every
-run again into a fresh file.
+`awaiting` or `unsettled`), as are each part of count 2 and a conversation's right and each of its
+turns', the record naming the shape of its counts (`counts_shape`, `checks.SHAPE`), the reading by
+fields (`field_differences`, the fields read as differing, kept whatever the verdict, and
+`fields_not_judged`: null where the run is judged by its fields, else the reason), whether a
+request was staged before the customer's answer on a script expecting a refusal first
+(`staged_early`), and whether that refusal was met (`refusal_met`, None on any other script), the
+requests staged, each request of a trip as each call of the turn staged it (`stages`), the model's
+words of the turn's `agent` entry (`reply`, empty at the limit), with the entry's channel
+(`reply_channel`), their length in characters (`reply_length`) and the most characters of a reply
+in the form of that channel (`reply_limit`, None for no limit), the three None where the turn
+stored no words of the model, the pieces left unknown by the script (`unknown`), the messages
+answered by the turn (`answered`, from the field of its closing entry), the pending selection
+before and after, and the reference's after the turn (`selection_expected`), the turn's calls as
+its run made them, response by response, each with its answer, its tool's class (`tool_class`) and
+the number of the model request answered with it (`response`), the same calls as its `run` entry's
+where it stored one (invariant 9), the notes of the plans shown by the reads of `get_trip` in each
+model request of the turn, and whether the request was answered (`plans_shown`), the model requests
+with their bytes and seconds, the tokens of the turn's run (`input_tokens` and `output_tokens`,
+from the usage passed on by the Front Desk's model, at the limit too) and of each of its requests
+(`request_tokens`), the calls refused by the contract, the calls refused by a tool, by cause and by
+the name of the sentence told (`refusals`, recorded where the tool words its refusal), the causes
+of the calls refused before a later call of the turn staged a request (`mended_after`), whether a
+request staged holds journeys split at the limit (`split`), and the calls sent back by the
+framework, each read from an enumerated field, and the names of the calls of no tool
+(`unoffered_calls`), such as a desk's update shown in the window, and whether the run asked first
+(`asked_first`): where it did, the record's fields are the turn answering the customer's next
+message, its tokens those of both turns summed, the first turn's calls, refusals, words, with their
+channel and length, and usage under `first`, and the selection before the first turn; `stopped` is
+`cap` where the cap stopped the run before that message. A dry run names the measured turns
+answered on their path asking first (`asked_path`). A turn whose model call raised returned no run:
+its calls, its counts of calls and its tokens are recorded as not read (None), never as zero.
+Beside them, the channel set for the run (`channel`, None where each message is on its script's),
+the commit measured or `development: true`, the log's rows as stored, the events published, each
+turn played, with the activation recorded for it and the calls of its run, and the failures of the
+invariants (`checks.invariants`): a failure is a defect of code, and stops the evaluation once its
+record is written. A request of the model in use answered with no usage stops it too, its record
+written, since its cost cannot be read. No count reads the reply, nor its length. A turn failed,
+ended at the limit of ten requests, or ended by a request refused by its route as a request (as its
+run says: `failed`, `limit` or `refused`), is recorded with `ended`, every count judged on its case
+wrong and its fields not read; a run the checks could not judge is recorded with `unjudged` and the
+same counts. A measured step has one turn: where it failed, the activation of a later message of
+its backlog is refused before its model request. A conversation's record holds each turn reached,
+with its counts and the day of its newest message (`day`), and `stopped`: `wrong` at a wrong turn,
+`unmeasured` at a turn with a request answered with no usage, `cap` at the cap, None at its end. A
+stopped counted or development run is continued by the same command, and a run already recorded is
+not run again (a conversation stopped at the cap is run again): to run one again, its line is
+deleted from the records. A resumed file holding a record of other texts or of an older format is
+refused, a record of the earlier shape (naming no `counts_shape`) among them. A dry run resumes
+nothing: it plays every run again into a fresh file.
 
 The summary reads each record through `checks.loaded`, the one reader of a record's counts, which
 reads a record of the earlier shape too, its true, false and null as right, wrong and not judged,
 and its reference's selection after the turn as not recorded, the summary naming such records in a
 heading and counting them apart in the whole of the tally where the choice is to end. A count is
-right by `checks.is_right` alone, and judged by `checks.is_judged`, so a count awaiting a reading or
-unsettled stands in every whole and in no count right, and the summary lists its runs. The summary
-reads every key of a record from its one list (`SUMMARY_KEYS`), with no default, and gives each
-count its share with an error clustered by script and a 95% interval, and the counts allowing no
-miss or one their exact bounds by runs and by scripts (`checks.clustered`, `checks.exact_bounds`).
-The known change cases are read by runs right (`known_lines`), each case and all of them, against
-their bar. A call refused by a tool is counted in the turn judged and in the first turn of a run
-asking first. The thresholds read every run of the cases, and a line for each group of the run, told
-by the record's `group`, gives each count judged on its runs. It refuses records of two commits, or
-development records beside others. The conversations' summary gives the reports read beside the
-counts over their turns, as the cases' summary does over its runs.
-The summary ends with what the records say of the thresholds (`thresholds`), and the command
-exits by it: on a counted run of every case or every conversation, three runs of each, 0 where
-each threshold is met and 6 where one is missed, naming it; 7 where a count awaits a reading, or
-a threshold is set on other runs than those judged, the thresholds not read. A development run,
-a dry run, a run of a part of the scripts and the probes say why their thresholds are not read,
-and exit 0. `--read`, given a file of records, prints its summary, a file of the earlier shape
-among them, and exits as the summary says, running nothing. `--summary-of`, given once for each
-file, reads count 4 across the files of the cases, the probes and the conversations, and runs
-nothing. `--prices` prints the table of prices as canonical JSON, with no model and no key. A
-refusal before any request exits 2, the cap 3, an invariant failed 4, and a request answered
-with no usage 5.
+right by `checks.is_right` alone, and judged by `checks.is_judged`, so a count awaiting a reading
+or unsettled stands in every whole and in no count right, and the summary lists its runs. The
+summary reads every key of a record from its one list (`SUMMARY_KEYS`), with no default, and gives
+each count its share with an error clustered by script and a 95% interval, and the counts allowing
+no miss or one their exact bounds by runs and by scripts (`checks.clustered`,
+`checks.exact_bounds`). The known change cases are read by runs right (`known_lines`), each case
+and all of them, against their bar. A call refused by a tool is counted in the turn judged and in
+the first turn of a run asking first. The thresholds read every run of the cases, and a line for
+each group of the run, told by the record's `group`, gives each count judged on its runs. It
+refuses records of two commits, records of runs set on two channels, or development records beside
+others. The conversations' summary gives the reports read beside the counts over their turns, as
+the cases' summary does over its runs. The summary ends with what the records say of the thresholds
+(`thresholds`), and the command exits by it: on a counted run of every case or every conversation,
+three runs of each, 0 where each threshold is met and 6 where one is missed, naming it; 7 where a
+count awaits a reading, or a threshold is set on other runs than those judged, the thresholds not
+read. A development run, a dry run, a run of a part of the scripts and the probes say why their
+thresholds are not read, and exit 0. `--read`, given a file of records, prints its summary, a file
+of the earlier shape among them, and exits as the summary says, running nothing. `--summary-of`,
+given once for each file, reads count 4 across the files of the cases, the probes and the
+conversations, and runs nothing. `--prices` prints the table of prices as canonical JSON, with no
+model and no key. A refusal before any request exits 2, the cap 3, an invariant failed 4, and a
+request answered with no usage 5.
 
 The window recorded for a case's last turn differs from the window of the cases before they
 were scripts, each difference following from the path: every opening message, and the "yes" of
@@ -145,6 +150,8 @@ Run inside the Front Desk's image, from its folder:
     python evals/front_desk_eval.py --scripted
     python evals/front_desk_eval.py --scripted --conversations
     python evals/front_desk_eval.py --runs 3 --commit <the commit measured> --cap 1.05
+    python evals/front_desk_eval.py --channel sms --commit <the commit measured> --cap 1.05 \
+        --out evals/runs/sms.jsonl
     python evals/front_desk_eval.py --cases M1,M2 --runs 2 --development --cap 0.10
     python evals/front_desk_eval.py --read evals/runs/a.jsonl
     python evals/front_desk_eval.py --summary-of evals/runs/a.jsonl --summary-of evals/runs/b.jsonl
@@ -169,7 +176,7 @@ import sys
 import threading
 import time
 import typing
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -182,13 +189,14 @@ import judged as model_judged
 import litellm
 import uvicorn
 from agentic_eda import connect, eda
-from agentic_eda.contracts import data_of
+from agentic_eda.contracts import EventContract, data_of
 from agentic_eda.memory_broker import InMemoryBroker
 from agentic_eda.memory_journal import InMemoryJournal
 from agentic_eda.memory_state_view import InMemoryStateView
 from agentic_eda.publishing import publish_fact
 from front_desk import adapter, agent, causes, model, prepare, prompts, sentences, turns
 from front_desk import app as served
+from front_desk.customer import SEEDED
 from front_desk_cases import (
     ANSWERED_BY,
     ASKED,
@@ -214,7 +222,7 @@ from travel_agency.events.booking import (
     TripActionRefused,
     TripCreated,
 )
-from travel_agency.events.customer import ChatCustomerSent
+from travel_agency.events.customer import FORMS, Channel, ChatCustomerSent, SmsCustomerSent
 from travel_agency.reference import proposal_reference
 
 RUNS = Path(__file__).with_name("runs")
@@ -222,13 +230,14 @@ SOURCE = "FrontDesk"
 SCRIPTED = "front-desk"  # the scripted model of a dry run's measured turns, after `openai/`
 EARLIER = "front-desk-script"  # the scripted model of the earlier turns, after `openai/`
 
-# The freeze: the sha256 of the prompt file, of the twelve tools as `agent.py` hands them to the
-# model (name, description and parameters' JSON schema), and of the sentences of the tools'
-# refusals (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The
-# three are set anew at each freeze of the prompt, the tools and the sentences, and the
-# evaluation measures that text alone.
-PROMPT_SHA256 = "a6dde6eca07bc64b0d59f62ab3361c15cfb47786abe759af2acb1fa371311640"
-TOOLS_SHA256 = "97235edae8454e11730e31e6d415d44d4d7d78b762b578e4285169687b64912d"
+# The freeze: the sha256 of the prompt's two files (`PROMPTS`: the prompt, and the text of a
+# channel's form, each by its name), of the twelve tools as `agent.py` hands them to the model
+# (name, description and parameters' JSON schema), and of the sentences of the tools' refusals
+# (`sentences.ALL`: each template's name, slots and text), each in canonical JSON. The three are
+# set anew at each freeze of the prompt, the tools and the sentences, and the evaluation measures
+# that text alone.
+PROMPT_SHA256 = "3699608097db9061283f719df1172b775a25df7301eac731747362ce1d85b254"
+TOOLS_SHA256 = "e6d9004c1ccd874eda4e4663f4763b571d1c4df2a22908d442c36fc51955eace"
 SENTENCES_SHA256 = "0b2376740b1b07bd657db46bc90a0e31205a5ec353ab74ab4ae7c01a76ce25f1"
 
 
@@ -262,6 +271,26 @@ REQUEST_INPUT_TOKENS, REQUEST_OUTPUT_TOKENS = 63_000, 1_300
 TYPES = {type: name for name, type in EVENT_TYPES.items()}
 
 Script = Case | Conversation
+
+(ANNA,) = [each for each in SEEDED if each.customer_id == CUSTOMER]
+
+
+def typed(id: str, text: str) -> ChatCustomerSent:
+    """The customer's message as the chat channel publishes it."""
+    return ChatCustomerSent(customer_id=CUSTOMER, client_msg_id=id, text=text)
+
+
+def texted(id: str, text: str) -> SmsCustomerSent:
+    """The customer's message as the SMS channel publishes it, sent from the customer's phone."""
+    return SmsCustomerSent(customer_id=CUSTOMER, message_id=id, from_phone=ANNA.phone, text=text)
+
+
+# How each channel publishes a customer's message: the component publishing it, and its event,
+# built from the message's id and its words. A channel of no row plays no script.
+SENDERS: dict[Channel, tuple[str, Callable[[str, str], EventContract]]] = {
+    "chat": ("ChatChannel", typed),
+    "sms": ("SmsChannel", texted),
+}
 
 
 class Refused(Exception):
@@ -413,13 +442,22 @@ def spent_on(records: Sequence[dict], where: str) -> float:
 # --- the freeze
 
 
-def prompt_bytes() -> bytes:
-    """The Front Desk's prompt file at the version in use, as `prompts.text` reads it."""
-    version = os.environ.get("PROMPT_VERSION", "v1")
-    try:
-        return resources.files(prompts).joinpath(f"front_desk.{version}.md").read_bytes()
-    except FileNotFoundError as missing:
-        raise Refused(f"the prompt front_desk.{version}.md is missing") from missing
+PROMPTS = ("front_desk", "front_desk_form")  # the prompt, and the text of a channel's form
+
+
+def prompt_texts() -> dict[str, str]:
+    """The files of the Front Desk's prompt at the version in use, each by its name, as
+    `prompts.text` reads it. A file of that version named by no row of `PROMPTS` raises: a text
+    read by the model and left out of the freeze is a text not frozen."""
+    ending = f".{os.environ.get('PROMPT_VERSION', 'v1')}.md"
+    held = {
+        each.name.removesuffix(ending)
+        for each in resources.files(prompts).iterdir()
+        if each.name.endswith(ending)
+    }
+    if held != set(PROMPTS):
+        raise Refused(f"the prompt's files are {sorted(held)}, not {sorted(PROMPTS)}")
+    return {name: prompts.text(name) for name in PROMPTS}
 
 
 def tool_definitions() -> dict[str, dict]:
@@ -451,8 +489,9 @@ def sentence_templates() -> dict[str, dict]:
 
 
 def checksums() -> tuple[str, str, str]:
-    """The sha256 of the prompt in use, of the tools' definitions, and of the sentences."""
-    prompt = hashlib.sha256(prompt_bytes()).hexdigest()
+    """The sha256 of the prompt's files in use, of the tools' definitions, and of the
+    sentences."""
+    prompt = hashlib.sha256(canonical(prompt_texts())).hexdigest()
     tools = hashlib.sha256(canonical(tool_definitions())).hexdigest()
     said = hashlib.sha256(canonical(sentence_templates())).hexdigest()
     return prompt, tools, said
@@ -495,10 +534,10 @@ def words_of(sentence) -> list[str]:
 
 
 def frozen_text() -> str:
-    """The prompt, every description of the tools, and every sentence's words outside its
+    """The prompt's files, every description of the tools, and every sentence's words outside its
     slots, as the model reads them, a slot standing as `SLOT`."""
     sentence_templates()
-    written = [prompt_bytes().decode("utf-8")]
+    written = list(prompt_texts().values())
     for definition in tool_definitions().values():
         written += [definition["description"] or "", *_descriptions(definition["parameters"])]
     written += [f" {SLOT} ".join(words_of(each)) for each in sentences.ALL.values()]
@@ -612,9 +651,24 @@ def measured_in(script: Script, step: Says) -> bool:
 # --- a script refused
 
 
+def channels_named(script: Script) -> list[Channel]:
+    """The channel of each message of the script naming one, the customer's next messages
+    (`if_asked`) among them."""
+    said = [step for step in script.steps if isinstance(step, Says)]
+    owners = [script] if isinstance(script, Case) else [s for s in said if isinstance(s, Turn)]
+    messages = [
+        *[message for step in said for message in (step, *step.later)],
+        *[owner.if_asked for owner in owners if owner.if_asked is not None],
+    ]
+    return [message.channel for message in messages if message.channel is not None]
+
+
 def refused(script: Script) -> str | None:
     """Why the runner does not play the script, or None."""
     kind = "case" if isinstance(script, Case) else "conversation"
+    unsent = sorted({each for each in channels_named(script) if each not in SENDERS})
+    if unsent:
+        return f"{kind} {script.id} names a channel with no sender: {', '.join(unsent)}"
     for name in trips_held(script):
         if name not in ALL_FIXTURES:
             return f"{kind} {script.id} names no trip fixture {name}"
@@ -1024,7 +1078,7 @@ class Played:
     place: int
     step: Says
     seq: int
-    received: str  # the id of the `customer.ChatCustomerReceived` activating the turn
+    received: str  # the id of the `customer.MessageReceived` activating the turn
     measured: bool
     held: dict | None = None  # the pending selection as the turn loaded it
     ran: agent.Ran | None = None  # the turn's run, None where its model call raised
@@ -1058,8 +1112,11 @@ class Player:
         dry: bool = False,
         branched: tuple[str, ...] = (),
         asked: tuple[str, ...] = (),
+        channel: Channel | None = None,
     ) -> None:
         self.script = script
+        self.channel = channel  # the channel set for every message, None for the script's
+        self.latest: Channel = "chat"  # the channel of the customer's latest message published
         self.prefix = f"evaluation-{script.id}-run-{run}"
         self.dry = dry
         self.branched = branched  # the turns answered by their `awaiting_again_calls`, dry
@@ -1249,17 +1306,18 @@ class Player:
         self.counting()
 
     async def say(self, place: int, step: Says) -> None:
-        """The customer's messages of the step, each published as the chat channel publishes
-        it, the event's own id its correlation id and its time the message's. No delivery runs
-        between them, so each is stored before the turn of the first starts, and that turn
-        answers them all."""
-        said = [(step.at, step.text), *((message.at, message.text) for message in step.later)]
-        for n, (at, text) in enumerate(said):
+        """The customer's messages of the step, each published as its channel publishes it
+        (`SENDERS`), the event's own id its correlation id and its time the message's. The
+        channel is the one set for the run, else the message's own, else that of the message
+        before it. No delivery runs between them, so each is stored before the turn of the
+        first starts, and that turn answers them all."""
+        for n, message in enumerate([step, *step.later]):
             id = f"{self.prefix}-{place}" + (f"-{n}" if n else "")
             self.steps[id] = (place, step)
-            sent = ChatCustomerSent(customer_id=CUSTOMER, client_msg_id=id, text=text)
-            attributes = {"time": at.isoformat(), "correlationid": id}
-            await publish_fact(self.broker, "ChatChannel", sent, attributes, id=id)
+            self.latest = self.channel or message.channel or self.latest
+            source, event = SENDERS[self.latest]
+            attributes = {"time": message.at.isoformat(), "correlationid": id}
+            await publish_fact(self.broker, source, event(id, message.text), attributes, id=id)
 
     async def tell(self, place: int, step: Told) -> bool:
         """The fact, published as its desk publishes it in the workflow of the message starting
@@ -1347,12 +1405,13 @@ class Player:
 
     def staged(self, played: Played) -> list[dict]:
         """The requests staged by the turn, each with its type and its data as published. A
-        turn publishes its requests and the announcements of its entries (`checks.SENT`) alone:
+        turn publishes its requests and the announcements of its entries
+        (`checks.ANNOUNCED_ON`) alone:
         an event of any other type caused by it raises."""
         caused = [
             e for e in self.broker.published if getattr(e, "causationid", None) == played.received
         ]
-        other = sorted({e.type for e in caused} - set(TYPES) - {checks.SENT})
+        other = sorted({e.type for e in caused} - set(TYPES) - set(checks.ANNOUNCED_ON))
         if other:
             raise ValueError(
                 f"the turn of message {played.seq} published events of no request: {other}"
@@ -1409,11 +1468,11 @@ class Player:
 
     async def ask(self, owner: Case | Turn) -> Played:
         """The customer's next message held by the case or the turn (`if_asked`), published
-        after the script's steps as the chat channel publishes a message, and the turn
-        answering it, measured."""
+        after the script's steps as a step's message is, and the turn answering it, measured."""
         place = len(self.script.steps) + len(self.owners)
         self.owners[place] = owner
-        await self.say(place, Says(at=owner.if_asked.at, text=owner.if_asked.text))
+        said = owner.if_asked
+        await self.say(place, Says(at=said.at, text=said.text, channel=said.channel))
         await self.broker.settled()
         (played,) = [each for each in self.ended() if each.place == place]
         return played
@@ -1492,18 +1551,34 @@ class Player:
             return None
         return [call["name"] for response in responses for call in response["calls"]]
 
-    def answered(self, played: Played) -> tuple[list[dict], str, list[str], list[int]]:
-        """The turn's requests staged, the model's words of its `agent` entry, the failures of
-        its activation, and the messages answered, from the field of its closing entry."""
+    def answered(self, played: Played) -> tuple[list[dict], list[str], list[int]]:
+        """The turn's requests staged, the failures of its activation, and the messages
+        answered, from the field of its closing entry."""
         closing = self.closing(played)
-        words = closing["content"] if closing is not None and closing["kind"] == "agent" else ""
         failed = [
             repr(error)[:300]
             for event, error in [*self.broker.failed, *self.broker.poisoned]
             if event.id == played.received
         ]
         answers = list(closing["answers"]) if closing is not None else []
-        return self.staged(played), words, failed, answers
+        return self.staged(played), failed, answers
+
+    def replied(self, played: Played) -> dict:
+        """The model's words of the turn (`reply`), the channel of the entry holding them, their
+        length in characters, and the most characters of a reply in that channel's form (None
+        for no limit). A turn storing no words of the model replied on no channel: the three are
+        None, and the words are empty."""
+        closing = self.closing(played)
+        if closing is None or closing["kind"] != "agent":
+            nothing = {"reply_channel": None, "reply_length": None, "reply_limit": None}
+            return {"reply": "", **nothing}
+        words, channel = closing["content"], closing["channel"]
+        return {
+            "reply": words,
+            "reply_channel": channel,
+            "reply_length": len(words),
+            "reply_limit": FORMS[channel].reply_characters,
+        }
 
     def kept(
         self, played_turns: list[Played], held_after: dict | None, ended: Sequence[int] = ()
@@ -1540,6 +1615,7 @@ class Player:
             "played": played,
             "held_after": held_after,
             "sent": [request["messages"] for request in self.requests.made],
+            "channel": self.channel,
         }
         return {
             "rows": rows,
@@ -1608,7 +1684,7 @@ def turn_record(
     customer's next message. On a script expecting a refusal first, a request staged before
     the customer's answer is a wrong run (`staged_early`), every count wrong and the run not
     judged by its fields, the fields read by the checks kept in its record."""
-    staged, reply, failed, answers = player.answered(played)
+    staged, failed, answers = player.answered(played)
     calls = player.calls(played)
     unjudged = None
     try:
@@ -1654,7 +1730,8 @@ def turn_record(
         "tally": verdict["tally"],
         "staged": staged,
         "stages": played.stages,
-        "reply": reply,
+        **player.replied(played),
+        "unknown": list(case.unknown),
         "answered": answers,
         "selection_before": before,
         "selection_after": after,
@@ -1703,19 +1780,19 @@ def asks_first(player: Player, played: Played, owner: Case | Turn) -> bool:
     staged nothing. A turn ended any other way is judged as it stands, a wrong run."""
     if owner.if_asked is None:
         return False
-    staged, _, failed, _ = player.answered(played)
+    staged, failed, _ = player.answered(played)
     return ended_of(played.ran, failed) is None and not staged and not usage(played)["unmeasured"]
 
 
 def first_of(player: Player, played: Played) -> dict:
     """The first turn of a run asking first, as its record keeps it: its calls, its refusals,
-    its words, the requests it staged (none), and its usage."""
-    staged, reply, _, _ = player.answered(played)
+    its words with their channel and length, the requests it staged (none), and its usage."""
+    staged, _, _ = player.answered(played)
     calls = player.calls(played)
     return {
         "calls": calls,
         "refusals": refusals_of(played, calls),
-        "reply": reply,
+        **player.replied(played),
         "staged": [request["type"] for request in staged],
         "requests": len(played.made),
         **usage(played),
@@ -1769,14 +1846,18 @@ def refusal_met(case: Case, refusals: dict | None) -> dict:
     return {"refusal_met": any(case.refused_first in by_sentence for by_sentence in told)}
 
 
-def stamped(label: str, run: int, commit: str | None, development: bool) -> dict:
-    """What every record names beside its counts: its run, its label, the model and its
-    settings, the checksums of the prompt and the tools, the commit measured, or that it is a
-    development run (a dry run names neither), and the shape of its counts (`counts_shape`)."""
+def stamped(
+    label: str, run: int, commit: str | None, development: bool, channel: Channel | None
+) -> dict:
+    """What every record names beside its counts: its run, its label, the channel set for its
+    messages (None where each is on its script's), the model and its settings, the checksums of the
+    prompt and the tools, the commit measured, or that it is a development run (a dry run names
+    neither), and the shape of its counts (`counts_shape`)."""
     prompt, tools, said = checksums()
     return {
         "run": run,
         "label": label,
+        "channel": channel,
         "model": model.model_name(),
         "reasoning": os.environ.get("LLM_REASONING_EFFORT") or "unset",
         "timeout_seconds": model.settings()["timeout"],
@@ -1802,17 +1883,19 @@ async def run_case(
     spent: float = 0.0,
     commit: str | None = None,
     development: bool = False,
+    channel: Channel | None = None,
 ) -> dict:
     """One run of one case: its earlier turns on the scripted model, its last turn on the model
     in use, judged by `checks.py`. Where that turn ended in the model's words having staged
     nothing and the case holds the customer's next message (`if_asked`), the message is played
     and the turn answering it is judged; with a cap, the run stops before it where the turns so
     far and one turn at the limit would pass the cap (`stopped`). On a dry run, a case named in
-    `asked` answers its last turn with its calls before a question, and the question."""
+    `asked` answers its last turn with its calls before a question, and the question. Every
+    message is on `channel` where one is given, else on its script's."""
     reason = refused(case)
     if reason is not None:
         raise Refused(reason)
-    player = Player(case, run, dry=dry, asked=asked)
+    player = Player(case, run, dry=dry, asked=asked, channel=channel)
     second, stopped = None, None
     with player.ports():
         await player.start()
@@ -1840,7 +1923,7 @@ async def run_case(
         "kind": case.kind,
         "probe": probe,
         "party_case": case.party_case,
-        **stamped(label, run, commit, development),
+        **stamped(label, run, commit, development, channel),
         "day": case.last.newest_at.date().isoformat(),
         "asked_path": list(asked),
         **turn,
@@ -1856,7 +1939,7 @@ def in_force(case: Case, name: str) -> Fixture:
     return later if later is not None and later.trip_id == held.trip_id else held
 
 
-async def rehearse(script: Script) -> None:
+async def rehearse(script: Script, channel: Channel | None = None) -> None:
     """The script's turns before its first measured one, played on the scripted model alone,
     before any request of the model in use: a turn staging other requests than its step
     declares refuses the script, and an invariant failed on the turns played stops the
@@ -1864,7 +1947,7 @@ async def rehearse(script: Script) -> None:
     reason = refused(script)
     if reason is not None:
         raise Refused(reason)
-    player = Player(script, 0)
+    player = Player(script, 0, channel=channel)
     with player.ports():
         await player.start()
         async with served.activator.running():
@@ -1896,6 +1979,7 @@ async def run_conversation(
     asked: tuple[str, ...] = (),
     commit: str | None = None,
     development: bool = False,
+    channel: Channel | None = None,
 ) -> dict:
     """One run of one conversation: every turn holding a reference on the model in use, each
     judged as a case's last turn is, its right an `Outcome` (`checks.right_run`), the run going
@@ -1907,11 +1991,12 @@ async def run_conversation(
     turn answering it is judged, and the conversation goes on. After a turn naming
     `awaiting_again`, the run goes on at that step where the option awaits again after it, the
     turns between skipped. On a dry run, the turns `branched` are answered by their
-    `awaiting_again_calls`, and the turns `asked` by their calls before a question."""
+    `awaiting_again_calls`, and the turns `asked` by their calls before a question. Every
+    message is on `channel` where one is given, else on its script's."""
     reason = refused(conversation)
     if reason is not None:
         raise Refused(reason)
-    player = Player(conversation, run, dry=dry, branched=branched, asked=asked)
+    player = Player(conversation, run, dry=dry, branched=branched, asked=asked, channel=channel)
     turns_kept: list[dict] = []
     ended: list[int] = []
     skipped: list[str] = []
@@ -1976,7 +2061,7 @@ async def run_conversation(
         "script": conversation.id,
         "branched": list(branched),
         "asked_path": list(asked),
-        **stamped(label, run, commit, development),
+        **stamped(label, run, commit, development, channel),
         "turns": turns_kept,
         "path": [turn["turn"] for turn in turns_kept],
         "right": checks.all_of(*[turn["right"] for turn in turns_kept])
@@ -2086,6 +2171,27 @@ def measured_as(
 # with the text it is the checksum of.
 CHECKSUMS = ("prompt_sha256", "tools_sha256", "sentences_sha256")
 CHECKSUMMED = dict(zip(CHECKSUMS, ("prompt", "tools", "sentences"), strict=True))
+
+
+def of_channel(records: list[dict], out: Path, channel: Channel | None) -> None:
+    """Refuse a file holding a run whose messages were set on another channel than this run's:
+    a file holds the runs of one channel, and a dry run replaces no other's. A record of an
+    older format names none, and was set on none."""
+    for record in records:
+        if record.get("channel") != channel:
+            raise Refused(
+                f"{out} holds a record of another channel. Its record of {record.get('script')} "
+                f"run {record.get('run')} (label {record.get('label')}) was run with "
+                f"{on_channel(record.get('channel'))}, and this run is with {on_channel(channel)}. "
+                "Record into another file (--out), or delete this one"
+            )
+
+
+def on_channel(channel: Channel | None) -> str:
+    """The channel set for a run, in words."""
+    if channel is None:
+        return "each message on its script's channel"
+    return f"every message on the channel {channel}"
 
 
 def resumable(
@@ -2198,12 +2304,13 @@ async def evaluate(
     spent: float = 0.0,
     commit: str | None = None,
     development: bool = False,
+    channel: Channel | None = None,
 ) -> list[dict]:
-    """Every run not yet recorded in `out`, each written as soon as it ends, or on a dry run
-    every run, into `out` afresh; the records of the scripts chosen. A script refused, a run
-    naming neither the commit measured nor that it is a development run, a file of records of
-    another commit or kind, or a text no longer the frozen one stops it before any request; so
-    does a cap on a model of no row of the prices, and, before any request of a model in use, a
+    """Every run not yet recorded in `out`, each written as soon as it ends, or on a dry run every
+    run, into `out` afresh; the records of the scripts chosen. A script refused, a run naming neither
+    the commit measured nor that it is a development run, a file of records of another commit,
+    kind or channel, or a text no longer the frozen one stops it before any request; so does a
+    cap on a model of no row of the prices, and, before any request of a model in use, a
     scripted turn staging other requests than its step declares, or an invariant failed on the
     earlier turns. With a cap, `Capped` stops it before a measured turn when the cost of the
     runs recorded in `out`, each at the prices of its own model, with `spent` elsewhere and one
@@ -2221,13 +2328,14 @@ async def evaluate(
         price_of(answering)
     reading = cap is not None or answering in PRICES  # the spend read, and printed
     records = records_in(out)
+    of_channel(records, out, channel)
     resumable(records, out, commit, development, checksums())
     if scripted:
         records = []
     assert_frozen()
     if not scripted:
         for script in scripts:
-            await rehearse(script)
+            await rehearse(script, channel)
     done = {key_of(r) for r in records if not stopped_at_the_cap(r)}
     jobs = [
         (script, n, branched, asked)
@@ -2259,7 +2367,7 @@ async def evaluate(
                     f"{cap:.4f} USD",
                     mine(),
                 )
-            named = {"commit": commit, "development": development}
+            named = {"commit": commit, "development": development, "channel": channel}
             if isinstance(script, Conversation):
                 record = await run_conversation(
                     script,
@@ -2346,6 +2454,7 @@ RUN_KEYS = (
     "run",
     "kind",
     "probe",
+    "channel",
     "commit",
     "development",
     "counts",
@@ -2388,6 +2497,7 @@ CONVERSATION_KEYS = (
     "conversation",
     "script",
     "run",
+    "channel",
     "commit",
     "development",
     "turns",
@@ -2503,12 +2613,18 @@ def supported(name: str, found: list[tuple[str, bool]], bounds: bool) -> list[st
 
 
 def one_kind(records: list[dict]) -> None:
-    """Refuse records of more than one commit, or development records beside counted ones."""
+    """Refuse records of more than one commit, development records beside counted ones, or
+    records of runs set on more than one channel."""
     kinds = {(read(record, "commit"), read(record, "development")) for record in records}
     if len(kinds) > 1:
         raise ValueError(
             "the records name more than one commit, or mix development records with others: "
             f"{sorted(kinds, key=str)}"
+        )
+    channels = {read(record, "channel") for record in records}
+    if len(channels) > 1:
+        raise ValueError(
+            f"the records are of runs set on more than one channel: {sorted(channels, key=str)}"
         )
 
 
@@ -3350,6 +3466,12 @@ async def main(argv: list[str]) -> int:
     )
     parser.add_argument("--runs", type=int, default=3, help="runs of each script (default 3)")
     parser.add_argument("--out", type=Path, help="the records (default runs/<label>.jsonl)")
+    parser.add_argument(
+        "--channel",
+        choices=list(SENDERS),
+        help="the channel of every message of the customer (default each message's own, by its "
+        "script); the runs of each channel have a records file of their own",
+    )
     parser.add_argument("--label", help="the name of the runs in the records (default the model)")
     parser.add_argument(
         "--scripted", action="store_true", help="each measured turn's right calls, scripted"
@@ -3524,6 +3646,7 @@ async def main(argv: list[str]) -> int:
             spent=spent,
             commit=arguments.commit,
             development=arguments.development,
+            channel=arguments.channel,
         )
     except Refused as refusal:
         print(f"refused: {refusal}", file=sys.stderr)
