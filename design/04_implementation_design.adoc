@@ -2978,6 +2978,22 @@ five items, with the answers fixed in code before any run):
    `e0e94bd79ac9f196d6df8279342a3f002e314bf8a010ecd979741427fba5fb1e`. The base's prompts were
    2,836, 4,237 and 6,191 bytes: the proposing prompt grew by its section on the option approved
    earlier.
+** *The two operations on the wishes renamed* (2026-12-26, 4f9324c). `Trip.scope` and `Trip.merge`
+   became `Trip.scope_wishes` and `Trip.merge_wishes`. A tool takes the name of its operation, so
+   the model reads the new names in the tools and in one sentence each of `scope.v1.md` (1,069
+   bytes) and `merge.v1.md` (3,037), and nothing else read by it changed. The measurement was run
+   again whole, on the same cases, plans and limits, and every limit was met.
+*** The first option right in 36 of 36 of the base and hard cases, 29 of 30 of the reopened and
+    lapsed ones (one run of reopened-5 wrong, lapsed-4 right in 3 of 3), 24 of 24 of the group
+    `kept`, and 3 of 3 of across-1.
+*** Who asks a wish right in 20 of 20, its strength in 19 of 20, the scope in 20 of 24, the first
+    readings in 17 of 18, the merges in 27 of 27, and the group after a wish withdrawn in 6 of 6:
+    the counts of the measurement before. The options honest in 382 of 392, and 2 of 394 not
+    judged. No turn was ended by code.
+*** The prompts, sha256
+    `fc587d4a3ab5bd74bed9a2550281d9df3278f70acabbf1fbbf03f1f040471412`; the tools, sha256
+    `c7095d1a9761f14ad14c261549ecd158683c35f45e37ec960da28fd5d876b134`. The cost: 1.24 USD, the
+    model judge's readings included.
 ** The cost: 1.06 USD for the base's 162 runs and 1.15 to 1.18 for each later measurement, with 0.06
    for the model judge of each; 1.60 and 1.57 for the two sides of the Front Desk's pair, with 0.02
    for its judge; 2.20 for the trials between; and 0.34 for the twelve texts on strength. About
